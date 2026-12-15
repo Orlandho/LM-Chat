@@ -27,6 +27,8 @@ def _world_with_attributes(usd: UsdApi) -> object:
         "lm:xform": types.Matrix4d,
         "lm:points": types.Point3fArray,
         "lm:weights": types.DoubleArray,
+        "lm:indices": types.IntArray,
+        "lm:mask": types.BoolArray,
     }.items():
         prim.CreateAttribute(name, type_name)
     return stage
@@ -88,6 +90,19 @@ def test_coerce_arrays(usd: UsdApi) -> None:
     assert list(weights) == [0.25, 0.75]
 
 
+def test_integer_and_bool_arrays_take_the_floats_the_tools_send(usd: UsdApi) -> None:
+    """``AttrValue`` arrays are float tuples, so int[] and bool[] must accept integral floats."""
+    stage = _world_with_attributes(usd)
+    indices = usd.values.coerce_attribute_value(stage, "/World/Cube", "lm:indices", (0.0, 1.0, 2.0))
+    assert isinstance(indices, usd.Vt.IntArray)
+    assert list(indices) == [0, 1, 2]
+    mask = usd.values.coerce_attribute_value(stage, "/World/Cube", "lm:mask", (1.0, 0.0))
+    assert list(mask) == [True, False]
+    count = usd.values.coerce_attribute_value(stage, "/World/Cube", "lm:count", 2.0)
+    assert count == 2
+    assert type(count) is int
+
+
 @pytest.mark.parametrize(
     ("name", "value"),
     [
@@ -101,6 +116,8 @@ def test_coerce_arrays(usd: UsdApi) -> None:
         ("lm:offset", (1.0, 2.0)),
         ("lm:offset", "up"),
         ("lm:points", (1.0, 2.0, 3.0, 4.0)),
+        ("lm:indices", (0.0, 1.5)),
+        ("lm:mask", (0.0, 2.0)),
         ("purpose", "everything"),
         ("lm:missing", 1),
     ],

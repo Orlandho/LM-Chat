@@ -53,8 +53,10 @@ def coerce_attribute_value(stage: Usd.Stage, path: str, name: str, value: AttrVa
 
     Supported: bool, integer, floating point, string, token and asset scalars; Gf
     vectors, matrices and quaternions from a flat tuple of numbers; arrays of those
-    from a flat tuple (``(1, 0, 0)`` is a one-element ``color3f[]``). A token is
-    checked against the attribute's ``allowedTokens`` when it declares them.
+    from a flat tuple (``(1, 0, 0)`` is a one-element ``color3f[]``). Integer types
+    also take integral floats (``2.0``), and ``bool[]`` takes 0 and 1, because number
+    arrays arrive as floats. A token is checked against the attribute's
+    ``allowedTokens`` when it declares them.
 
     Raises:
         PrimNotFoundError: the prim does not exist.
@@ -80,9 +82,10 @@ def _convert_scalar(type_name: Sdf.ValueTypeName, value: AttrValue) -> object:
         if isinstance(value, bool):
             return value
     elif key in _INT_TYPES:
-        if isinstance(value, int) and not isinstance(value, bool):
-            _check_int_range(key, value)
-            return value
+        number = _as_int(value)
+        if number is not None:
+            _check_int_range(key, number)
+            return number
     elif key in _FLOAT_TYPES:
         if isinstance(value, int | float) and not isinstance(value, bool):
             return float(value)
@@ -114,7 +117,12 @@ def _convert_array(type_name: Sdf.ValueTypeName, value: AttrValue) -> object:
     if array_class is None:
         raise ValueError(f"attribute type {type_name} is not supported")
     numbers = _numbers(type_name, value)
-    if str(element_type) in _NUMERIC_TYPES:
+    if str(element_type) in _BOOL_TYPES:
+        # Arrays are number tuples in the domain (AttrValue), so bool[] takes 0 and 1.
+        if any(item not in (0, 1) for item in numbers):
+            raise ValueError(f"{type_name} needs 0 or 1 for each item")
+        elements: list[object] = [bool(item) for item in numbers]
+    elif str(element_type) in _NUMERIC_TYPES:
         elements = [_convert_scalar(element_type, item) for item in numbers]
     else:
         element_class = element_type.type.pythonClass
@@ -136,6 +144,21 @@ def _numbers(type_name: Sdf.ValueTypeName, value: AttrValue) -> tuple[float, ...
     if not isinstance(value, tuple) or any(isinstance(item, bool) for item in value):
         raise ValueError(f"expected a tuple of numbers for {type_name}")
     return value
+
+
+def _as_int(value: AttrValue) -> int | None:
+    """Return ``value`` as an int when it is one, or a float with an integral value.
+
+    Number arrays reach the gateway as floats (``AttrValue`` holds ``tuple[float, ...]``)
+    and JSON does not tell ``2`` from ``2.0``, so ``2.0`` is accepted; ``2.5`` is not.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
 
 
 def _check_int_range(key: str, value: int) -> None:
