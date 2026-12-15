@@ -1,0 +1,98 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""Error types shared by every v2 layer.
+
+Rule: an operation that fails raises one of these. No layer reports failure by
+returning a status dict or a boolean flag.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+
+class LMChatError(Exception):
+    """Base class for every error raised by the v2 core."""
+
+
+class ConfigError(LMChatError):
+    """Invalid or unreadable configuration."""
+
+
+class ProviderErrorKind(StrEnum):
+    """Normalized cause of a provider failure."""
+
+    AUTH = "auth"
+    NOT_FOUND = "not_found"
+    BAD_REQUEST = "bad_request"
+    CONTEXT_LENGTH = "context_length"
+    RATE_LIMIT = "rate_limit"
+    SERVER = "server"
+    NETWORK = "network"
+    TIMEOUT = "timeout"
+    PROTOCOL = "protocol"
+    UNKNOWN = "unknown"
+
+
+class ProviderError(LMChatError):
+    """A provider call failed outside of a stream (for example, listing models).
+
+    ``message`` is human-readable and never contains secrets.
+    """
+
+    def __init__(
+        self,
+        kind: ProviderErrorKind,
+        message: str,
+        *,
+        status: int | None = None,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+        self.status = status
+        self.retryable = retryable
+
+
+class SceneError(LMChatError):
+    """Base class for scene gateway failures."""
+
+
+class SceneUnavailableError(SceneError):
+    """No stage is open, or the stage cannot be reached."""
+
+
+class PrimNotFoundError(SceneError):
+    """The requested prim path does not exist on the stage."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(f"prim not found: {path}")
+        self.path = path
+
+
+class SceneApplyError(SceneError):
+    """A batch of scene operations failed.
+
+    ``failed_index`` is the position of the failing op in the batch.
+    ``rolled_back`` is True when every op applied before it was reverted, so the
+    stage is unchanged; False means the revert itself failed.
+    """
+
+    def __init__(self, failed_index: int, reason: str, *, rolled_back: bool) -> None:
+        super().__init__(f"scene op #{failed_index} failed: {reason}")
+        self.failed_index = failed_index
+        self.reason = reason
+        self.rolled_back = rolled_back
+
+
+class ToolError(LMChatError):
+    """Base class for tool failures. The message is returned to the model."""
+
+
+class ToolArgumentError(ToolError):
+    """Tool arguments are missing, malformed, or of the wrong type."""
+
+
+class ToolExecutionError(ToolError):
+    """A tool ran and failed for an expected reason (for example, a scene op failed)."""
