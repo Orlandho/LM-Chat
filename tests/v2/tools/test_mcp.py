@@ -121,6 +121,34 @@ async def test_silent_legacy_server_falls_back_after_probe_timeout(tmp_path: Pat
         await started.hub.aclose()
 
 
+async def test_legacy_server_that_exits_on_the_probe_is_restarted_for_initialize(tmp_path: Path) -> None:
+    started = await _start(_config("strict", "legacy-strict", tmp_path))
+    try:
+        assert await started.tools["mcp__strict__echo"].run({"c": 3}) == '{"c": 3}'
+    finally:
+        await started.hub.aclose()
+
+
+async def test_aclose_during_a_restart_leaves_no_child_process(tmp_path: Path) -> None:
+    started = await _start(_config("slow", "legacy-silent", tmp_path), probe_timeout_s=1.0)
+    first_pid = _pid("slow", tmp_path)
+    with pytest.raises(ToolExecutionError):
+        await started.tools["mcp__slow__crash"].run({})
+    call = asyncio.ensure_future(started.tools["mcp__slow__echo"].run({}))
+    pid_file = tmp_path / "slow.pid"
+    for _ in range(100):  # wait until the restarted server is up and waiting on the probe
+        await asyncio.sleep(0.05)
+        text = pid_file.read_text(encoding="utf-8")
+        if text and int(text) != first_pid:
+            break
+    restarted_pid = _pid("slow", tmp_path)
+    assert restarted_pid != first_pid
+    await started.hub.aclose()
+    with pytest.raises(ToolExecutionError, match="shut down"):
+        await call
+    assert not _pid_alive(restarted_pid)
+
+
 async def test_server_without_common_version_is_skipped_without_fallback(tmp_path: Path) -> None:
     started = await _start(_config("future", "modern-future", tmp_path), _config("ok", "modern", tmp_path))
     try:
@@ -148,6 +176,12 @@ async def test_disabled_server_is_not_started(tmp_path: Path) -> None:
     assert started.tools == {}
     assert not (tmp_path / "off.pid").exists()
     await started.hub.aclose()
+
+
+async def test_arguments_with_a_lone_surrogate_are_sent(modern: Started) -> None:
+    # json.loads accepts "\ud800" from the model; UTF-8 cannot encode it unescaped.
+    echo = modern.tools["mcp__modern__echo"]
+    assert await echo.run({"s": "\ud800x"}) == '{"s": "\\ud800x"}'
 
 
 async def test_tool_error_result_raises(modern: Started) -> None:

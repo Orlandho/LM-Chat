@@ -57,6 +57,16 @@ class McpRpcError(McpError):
 _CREATE_NO_WINDOW = 0x08000000  # Windows: no console window flashes inside Kit
 
 
+def _encode(message: JsonObject) -> bytes:
+    """Serialize one message as one line.
+
+    ``json.dumps`` escapes newlines inside strings, so the message has no embedded
+    newline. ``ensure_ascii`` also escapes lone surrogates, which a model can send as
+    JSON escapes and which UTF-8 cannot encode.
+    """
+    return (json.dumps(message, ensure_ascii=True, separators=(",", ":")) + "\n").encode("ascii")
+
+
 async def _spawn(executable: str, args: tuple[str, ...], env: dict[str, str]) -> asyncio.subprocess.Process:
     pipe = asyncio.subprocess.PIPE
     if sys.platform == "win32":
@@ -149,16 +159,20 @@ class StdioConnection:
         future: asyncio.Future[JsonObject] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = future
         try:
-            await self._write({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
-            async with asyncio.timeout(timeout_s):
+            async with asyncio.timeout(timeout_s):  # also bounds a write to a server that stopped reading
+                await self._write({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
                 return await future
         except (TimeoutError, asyncio.CancelledError):
+            # Best effort and without awaiting the pipe: a server that does not read its
+            # stdin must not hold up the timeout or the cancellation.
             if self.is_running:
-                with contextlib.suppress(McpError, OSError):
-                    await self.notify(
-                        "notifications/cancelled",
-                        {"requestId": request_id, "reason": "cancelled by the client"},
-                    )
+                self._write_nowait(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "notifications/cancelled",
+                        "params": {"requestId": request_id, "reason": "cancelled by the client"},
+                    }
+                )
             raise
         finally:
             self._pending.pop(request_id, None)
@@ -171,13 +185,19 @@ class StdioConnection:
         stdin = self._process.stdin
         if stdin is None or stdin.is_closing():
             raise McpConnectionClosed(self._closed_reason or "the server stdin is closed")
-        # json.dumps escapes newlines inside strings, so one message is one line.
-        line = json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n"
         try:
-            stdin.write(line.encode("utf-8"))
+            stdin.write(_encode(message))
             await stdin.drain()
         except (ConnectionError, OSError) as exc:
             raise McpConnectionClosed(f"cannot write to the server: {exc}") from exc
+
+    def _write_nowait(self, message: JsonObject) -> None:
+        """Queue ``message`` without waiting for the pipe; errors are ignored."""
+        stdin = self._process.stdin
+        if stdin is None or stdin.is_closing():
+            return
+        with contextlib.suppress(ConnectionError, OSError):
+            stdin.write(_encode(message))
 
     async def _read_stdout(self) -> None:
         stdout = self._process.stdout

@@ -152,11 +152,15 @@ class _Server:
             if session is not None:
                 await session.aclose(self.hub.shutdown_grace_s)
             try:
-                return await self.open()
-            except McpError as exc:
+                session = await self.open()
+            except (McpError, TimeoutError) as exc:
                 raise ToolExecutionError(
-                    f"the MCP server {self.config.name!r} could not be restarted: {exc}"
+                    f"the MCP server {self.config.name!r} could not be restarted: {exc or 'timed out'}"
                 ) from exc
+            if self.hub.closed:  # McpHub.aclose ran while the server was restarting
+                await self.aclose()
+                raise ToolExecutionError(f"the MCP server {self.config.name!r} has been shut down")
+            return session
 
     async def aclose(self) -> None:
         session, self.session = self.session, None

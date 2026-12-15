@@ -8,6 +8,7 @@ Modes:
     modern         answers ``server/discover``; requires modern ``_meta`` on every request.
     legacy         2025-06-18 server: ``initialize`` first; unknown methods get -32601.
     legacy-silent  like ``legacy``, but never answers requests sent before ``initialize``.
+    legacy-strict  like ``legacy``, but exits on any request sent before ``initialize``.
     modern-future  modern server that only supports "2099-01-01".
 """
 
@@ -150,6 +151,8 @@ def handle_legacy(message: dict[str, Any]) -> None:
     if not state["initialized"]:
         if MODE == "legacy-silent":
             return
+        if MODE == "legacy-strict":
+            sys.exit(2)
         error(request_id, -32601, f"Method not found: {method}")
         return
     if method == "tools/list":

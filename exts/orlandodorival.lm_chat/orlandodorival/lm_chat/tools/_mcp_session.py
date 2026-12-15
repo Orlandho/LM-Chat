@@ -19,6 +19,8 @@ Detection follows the stdio backward-compatibility rules: probe with
 3. Any other error, or no answer within the probe timeout: legacy. Run the
    ``initialize`` handshake. The fallback is not keyed to one error code, because
    legacy servers answer unknown methods with implementation-defined errors.
+4. The server exits during negotiation: some legacy servers treat a request before
+   ``initialize`` as fatal. Start it once more and run ``initialize`` directly.
 
 The era is cached for the life of the process. Results without ``resultType`` are
 treated as ``"complete"``; ``"input_required"`` (multi round-trip requests, such as
@@ -41,7 +43,7 @@ from enum import StrEnum
 from typing import cast
 
 from ..domain.values import JsonObject, JsonValue
-from ._mcp_rpc import McpError, McpRpcError, StdioConnection
+from ._mcp_rpc import McpConnectionClosed, McpError, McpRpcError, StdioConnection
 
 _log = logging.getLogger(__name__)
 
@@ -110,7 +112,16 @@ class McpSession:
         """
         connection = await StdioConnection.start(name, command, args, env)
         try:
-            era, version = await cls._negotiate(name, connection, probe_timeout_s, request_timeout_s)
+            try:
+                era, version = await cls._negotiate(name, connection, probe_timeout_s, request_timeout_s)
+            except McpConnectionClosed:
+                # Some legacy servers exit on a request that arrives before initialize
+                # (the spec allows any error, or none). Start the server once more and
+                # go straight to the legacy handshake.
+                _log.debug("MCP server %r exited during negotiation; restarting it for initialize", name)
+                await connection.aclose(grace_s=0.5)
+                connection = await StdioConnection.start(name, command, args, env)
+                era, version = Era.LEGACY, await _initialize(name, connection, request_timeout_s)
         except BaseException:
             await connection.aclose(grace_s=0.5)
             raise
