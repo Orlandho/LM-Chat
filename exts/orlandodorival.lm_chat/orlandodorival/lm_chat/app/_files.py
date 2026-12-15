@@ -1,0 +1,105 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""Private JSON files: atomic writes, owner-only permissions, tolerant reads.
+
+Behaviour salvaged from v1 ``logic/settings_manager.py`` and ``logic/chat_history.py``:
+the directory is created ``0o700``; a write goes to a temporary file in the same
+directory, created ``0o600``, is flushed and fsynced, and then replaces the target with
+``os.replace``, so a reader never sees a half-written file and a failed write leaves
+the old file in place. On Windows the POSIX modes are best effort (only the read-only
+bit exists); the files live in the user's profile, which other users cannot read.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+from pathlib import Path
+from typing import cast
+
+from ..domain.errors import ConfigError
+from ..domain.values import JsonObject
+
+DIR_MODE = 0o700
+FILE_MODE = 0o600
+
+
+def ensure_private_dir(directory: Path) -> None:
+    """Create ``directory`` (and missing parents) with mode ``0o700``.
+
+    Only directories created here are chmod-ed: an existing directory, such as one the
+    user chose with ``LM_CHAT_STORAGE_PATH``, keeps its permissions.
+
+    Raises:
+        ConfigError: the directory cannot be created.
+    """
+    missing: list[Path] = []
+    current = directory
+    while not current.exists() and current.parent != current:
+        missing.append(current)
+        current = current.parent
+    try:
+        directory.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ConfigError(f"cannot create {directory}: {exc.strerror or exc}") from exc
+    for created in missing:  # mkdir's mode is reduced by the umask
+        with contextlib.suppress(OSError):
+            created.chmod(DIR_MODE)
+
+
+def write_json_atomic(path: Path, data: JsonObject) -> None:
+    """Write ``data`` to ``path`` atomically, readable by the owner only.
+
+    Raises:
+        ConfigError: the file could not be written; the previous file is unchanged.
+    """
+    ensure_private_dir(path.parent)
+    text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(temp, flags, FILE_MODE)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(text.encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        with contextlib.suppress(OSError):
+            temp.chmod(FILE_MODE)
+        os.replace(temp, path)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            temp.unlink()
+        raise ConfigError(f"cannot write {path}: {exc.strerror or exc}") from exc
+    with contextlib.suppress(OSError):
+        path.chmod(FILE_MODE)
+
+
+def read_json_object(path: Path, *, max_bytes: int | None = None) -> JsonObject | None:
+    """Read a JSON object from ``path``; None when the file does not exist.
+
+    Error messages name the file and the problem, never its content.
+
+    Raises:
+        ConfigError: the file cannot be read, is larger than ``max_bytes``, is not
+            valid JSON, or does not hold a JSON object.
+    """
+    try:
+        if max_bytes is not None and path.stat().st_size > max_bytes:
+            raise ConfigError(f"{path} is larger than {max_bytes} bytes")
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ConfigError(f"cannot read {path}: {exc.strerror or exc}") from exc
+    try:
+        decoded: object = json.loads(raw.decode("utf-8-sig"))
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{path} is not UTF-8 text") from exc
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"{path} is not valid JSON (line {exc.lineno}, column {exc.colno})") from None
+    except (ValueError, RecursionError):  # e.g. an integer over the digit limit, deep nesting
+        raise ConfigError(f"{path} is not JSON this app can read") from None
+    if not isinstance(decoded, dict):
+        raise ConfigError(f"{path} does not hold a JSON object")
+    return cast("JsonObject", decoded)

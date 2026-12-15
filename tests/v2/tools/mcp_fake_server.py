@@ -4,6 +4,9 @@
 
 Usage: ``python mcp_fake_server.py MODE PID_FILE``
 
+It writes its PID to ``PID_FILE`` and the names (never the values) of its
+environment variables to ``PID_FILE.env``.
+
 Modes:
     modern         answers ``server/discover``; requires modern ``_meta`` on every request.
     legacy         2025-06-18 server: ``initialize`` first; unknown methods get -32601.
@@ -167,6 +170,10 @@ def handle_legacy(message: dict[str, Any]) -> None:
 def main() -> None:
     with open(sys.argv[2], "w", encoding="utf-8") as pid_file:
         pid_file.write(str(os.getpid()))
+    # The names of the variables this process received, one per line. Names only:
+    # the values may be secrets and are never written.
+    with open(sys.argv[2] + ".env", "w", encoding="utf-8") as env_file:
+        env_file.write("\n".join(sorted(os.environ)))
     print(f"fake MCP server starting in mode {MODE}", file=sys.stderr, flush=True)
     handler = handle_modern if MODE.startswith("modern") else handle_legacy
     for raw in sys.stdin.buffer:

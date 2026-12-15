@@ -180,13 +180,19 @@ class AttributeInfo:
 
 @dataclass(frozen=True, slots=True)
 class PrimDetail:
-    """Detailed view of one prim."""
+    """Detailed view of one prim.
+
+    ``world_bbox`` is the world-space axis-aligned bounds ``(min, max)`` of the prim
+    and its descendants (default purpose, default time), or None when they are empty
+    or the gateway cannot compute them.
+    """
 
     path: str
     type_name: str
     attributes: tuple[AttributeInfo, ...]
     children: tuple[str, ...]
     material_binding: str | None = None
+    world_bbox: tuple[Vec3, Vec3] | None = None
 
 
 @dataclass(frozen=True, slots=True)

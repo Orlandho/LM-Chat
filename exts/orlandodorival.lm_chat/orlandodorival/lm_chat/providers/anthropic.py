@@ -21,8 +21,9 @@ Protocol references:
     - Tool definitions (``input_schema``) and ``tool_choice`` (``none`` is accepted on every
       model): https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools
     - Thinking blocks: pass them back unchanged, empty text included; within a tool-use
-      turn they are required; ``redacted_thinking`` must be returned too:
-      https://platform.claude.com/docs/en/build-with-claude/thinking
+      turn they are required; outside tool use, prior turns' thinking may be left out,
+      but not a block between two that are kept; ``redacted_thinking`` must be returned
+      too: https://platform.claude.com/docs/en/build-with-claude/thinking
     - Prefix check (Claude Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.1/5.2, Mythos 5.1/5.2):
       a change to ``system`` or ``tools`` invalidates every earlier thinking block; leaving
       out all thinking blocks is allowed; to turn tools off for one request the docs say
@@ -32,6 +33,12 @@ Protocol references:
 
 Deliberate choices:
     - ``ChatRequest.temperature`` is not sent: API version 2026-10-21 rejects it.
+    - Thinking goes back only for the assistant messages after the last USER message.
+      The agent rebuilds ``system`` (with a fresh scene snapshot) on every user turn, and
+      on models with the prefix check that change invalidates every earlier thinking
+      block (a 400 error on some). The tool-use chain in progress was produced under the
+      current ``system`` and ``tools``, so its thinking stays valid; earlier turns are
+      left out, consistently, so the kept run of blocks is never broken.
     - No ``thinking`` parameter is sent. Models whose default is adaptive thinking (all
       Claude 5 models) still think and return thinking blocks; with the default display
       their text is empty and the ``signature`` carries the content. They are kept and
@@ -47,12 +54,18 @@ Deliberate choices:
       neither states nor rules out this check). That ``tools`` array differs from the one
       the earlier thinking blocks were produced with, so they would fail the prefix check;
       in that request every thinking block is left out.
+    - Block order: when the model interleaves blocks (thinking after text or a tool
+      call), the parsed message records the order in ``Message.blocks`` and the next
+      request sends the blocks back in that order. Adjacent text blocks are merged.
+    - ``ChatRequest.tool_choice`` maps to ``auto`` / ``none`` / ``any`` / ``tool`` and is
+      sent only with a non-empty tool list.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Iterable
+from dataclasses import replace
 from typing import Any
 
 from ..domain.events import (
@@ -64,7 +77,16 @@ from ..domain.events import (
     ToolCallDelta,
     Usage,
 )
-from ..domain.messages import Message, ReasoningBlock, Role, ToolCall, ToolResult
+from ..domain.messages import (
+    BlockKind,
+    ContentBlock,
+    Message,
+    ReasoningBlock,
+    Role,
+    ToolCall,
+    ToolResult,
+)
+from ..domain.tools import ToolChoice, ToolChoiceMode
 from ..domain.values import JsonObject, parse_json_object
 from ._http import (
     HttpClient,
@@ -118,12 +140,15 @@ def _tool_result_block(result: ToolResult) -> dict[str, Any]:
 def _wire_messages(messages: tuple[Message, ...], *, keep_thinking: bool) -> tuple[str, list[dict[str, Any]]]:
     """Map messages to ``(system, wire messages)``.
 
-    Consecutive TOOL messages become one user turn of ``tool_result`` blocks.
+    Consecutive TOOL messages become one user turn of ``tool_result`` blocks. Thinking
+    is sent only for assistant messages after the last USER message (the tool-use chain
+    in progress, where the docs require it); earlier turns go without it.
     """
     system = ""
     wire: list[dict[str, Any]] = []
     results: list[dict[str, Any]] = []
-    for message in messages:
+    last_user = max((i for i, m in enumerate(messages) if m.role == Role.USER), default=-1)
+    for position, message in enumerate(messages):
         if message.tool_result is not None:
             results.append(_tool_result_block(message.tool_result))
             continue
@@ -134,7 +159,7 @@ def _wire_messages(messages: tuple[Message, ...], *, keep_thinking: bool) -> tup
             system = message.content
         elif message.role == Role.USER:
             wire.append({"role": "user", "content": message.content})
-        elif blocks := _assistant_blocks(message, keep_thinking=keep_thinking):
+        elif blocks := _assistant_blocks(message, keep_thinking=keep_thinking and position > last_user):
             wire.append({"role": "assistant", "content": blocks})
     if results:
         wire.append({"role": "user", "content": results})
@@ -159,6 +184,8 @@ def build_body(request: ChatRequest) -> dict[str, Any]:
             {"name": t.name, "description": t.description, "input_schema": t.parameters()}
             for t in request.tools
         ]
+        if request.tool_choice is not None:
+            body["tool_choice"] = _tool_choice(request.tool_choice)
     elif stub_tools:
         body["tools"] = [
             {"name": name, "description": name, "input_schema": {"type": "object"}} for name in used_tools
@@ -176,15 +203,38 @@ def _thinking_block(reasoning: ReasoningBlock) -> dict[str, Any] | None:
     return {"type": "thinking", "thinking": reasoning.text, "signature": signature}
 
 
+def _tool_choice(choice: ToolChoice) -> dict[str, Any]:
+    """Map a ``ToolChoice`` to the API's ``tool_choice`` object.
+
+    ``any`` and ``tool`` are refused by some models and with manual extended thinking
+    (https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools); the
+    API's error then reaches the caller as a ``StreamError``.
+    """
+    if choice.mode == ToolChoiceMode.TOOL:
+        return {"type": "tool", "name": choice.tool_name}
+    if choice.mode == ToolChoiceMode.REQUIRED:
+        return {"type": "any"}
+    return {"type": choice.mode.value}  # "auto" or "none"
+
+
 def _assistant_blocks(message: Message, *, keep_thinking: bool) -> list[dict[str, Any]]:
+    """Wire blocks of an assistant message, in ``Message.ordered_blocks`` order.
+
+    Interleaved thinking must go back in the order the model produced it, so the
+    adapter follows ``Message.blocks`` when the parser recorded one.
+    """
     blocks: list[dict[str, Any]] = []
-    if keep_thinking:
-        blocks.extend(b for r in message.reasoning if (b := _thinking_block(r)) is not None)
-    if message.content:
-        blocks.append({"type": "text", "text": message.content})
-    blocks.extend(
-        {"type": "tool_use", "id": c.id, "name": c.name, "input": _tool_input(c)} for c in message.tool_calls
-    )
+    for item in message.ordered_blocks():
+        if item.kind == BlockKind.REASONING:
+            wire = _thinking_block(message.reasoning[item.index]) if keep_thinking else None
+            if wire is not None:
+                blocks.append(wire)
+        elif item.kind == BlockKind.TEXT:
+            if item.text:  # the API rejects empty text blocks
+                blocks.append({"type": "text", "text": item.text})
+        else:
+            call = message.tool_calls[item.index]
+            blocks.append({"type": "tool_use", "id": call.id, "name": call.name, "input": _tool_input(call)})
     return blocks
 
 
@@ -334,15 +384,27 @@ class _AnthropicParser(StreamParser):
         text: list[str] = []
         calls: list[ToolCall] = []
         reasoning: list[ReasoningBlock] = []
+        order: list[ContentBlock] = []
         for _, block in sorted(self._blocks.items()):
             joined = "".join(block.parts)
             if block.kind == "text":
                 text.append(joined)
+                if not joined:
+                    continue
+                if order and order[-1].kind == BlockKind.TEXT:  # adjacent text blocks merge
+                    order[-1] = ContentBlock(BlockKind.TEXT, text=order[-1].text + joined)
+                else:
+                    order.append(ContentBlock(BlockKind.TEXT, text=joined))
             elif block.kind == "tool":
+                order.append(ContentBlock(BlockKind.TOOL_CALL, len(calls)))
                 calls.append(ToolCall(block.id, block.name, joined or block.initial_input or "{}"))
             elif block.kind == "thinking":
+                order.append(ContentBlock(BlockKind.REASONING, len(reasoning)))
                 reasoning.append(ReasoningBlock(joined, block.signature or None))
         message = Message.assistant("".join(text), tool_calls=tuple(calls), reasoning=tuple(reasoning))
+        if tuple(order) != message.ordered_blocks():
+            # Interleaved blocks (thinking after text or a tool call): keep the order.
+            message = replace(message, blocks=tuple(order))
         finish = self._stop or (FinishReason.TOOL_CALLS if calls else FinishReason.STOP)
         usage = Usage(self._input_tokens, self._output_tokens)
         return Done(message, finish, usage)

@@ -31,7 +31,21 @@ Deliberate choices:
       strips that prefix so the id is the bare name its chat endpoint documents.
     - Reasoning from earlier turns is not sent back: this wire format has no standard
       field for it, and some servers reject unknown message fields.
+    - Gemini 3 thought signatures: a tool call may carry
+      ``extra_content.google.thought_signature`` (in parallel calls, only the first).
+      It is kept in ``ToolCall.signature`` and sent back the same way, to the Gemini
+      host only. Gemini 3 rejects a function call of the current turn without its
+      signature (400). Sources: Gemini 3 supports thought signatures in chat
+      completions (https://ai.google.dev/gemini-api/docs/openai); required for Gemini 3
+      function calling, first call only
+      (https://ai.google.dev/gemini-api/docs/thought-signatures); the
+      ``extra_content.google.thought_signature`` field
+      (https://docs.cloud.google.com/vertex-ai/generative-ai/docs/migrate/openai/overview).
     - Only the first choice (``choices[0]``) is read.
+    - ``ChatRequest.tool_choice`` is sent only with a non-empty tool list, as "auto",
+      "none", "required" or ``{"type": "function", "function": {"name": ...}}``
+      (https://developers.openai.com/api/reference/resources/chat). Local servers may
+      ignore it.
 """
 
 from __future__ import annotations
@@ -52,6 +66,7 @@ from ..domain.events import (
     Usage,
 )
 from ..domain.messages import Message, ReasoningBlock, Role, ToolCall
+from ..domain.tools import ToolChoice, ToolChoiceMode
 from ..domain.values import JsonObject
 from ._http import (
     HttpClient,
@@ -93,6 +108,7 @@ class _Dialect:
     max_tokens_field: str = "max_tokens"
     include_usage: bool = False
     strip_model_prefix: str = ""
+    send_thought_signatures: bool = False
 
 
 def dialect_for(base_url: str) -> _Dialect:
@@ -101,7 +117,9 @@ def dialect_for(base_url: str) -> _Dialect:
     if host == _OPENAI_HOST:
         return _Dialect(max_tokens_field="max_completion_tokens", include_usage=True)
     if host == _GEMINI_HOST:
-        return _Dialect(include_usage=True, strip_model_prefix=_GEMINI_MODEL_PREFIX)
+        return _Dialect(
+            include_usage=True, strip_model_prefix=_GEMINI_MODEL_PREFIX, send_thought_signatures=True
+        )
     return _Dialect()
 
 
@@ -110,7 +128,7 @@ def build_body(request: ChatRequest, dialect: _Dialect | None = None) -> dict[st
     dialect = dialect or _Dialect()
     body: dict[str, Any] = {
         "model": request.model,
-        "messages": [_wire_message(m) for m in request.messages],
+        "messages": [_wire_message(m, dialect.send_thought_signatures) for m in request.messages],
         "stream": True,
     }
     if dialect.include_usage:
@@ -123,6 +141,8 @@ def build_body(request: ChatRequest, dialect: _Dialect | None = None) -> dict[st
             }
             for t in request.tools
         ]
+        if request.tool_choice is not None:
+            body["tool_choice"] = _tool_choice(request.tool_choice)
     if request.temperature is not None:
         body["temperature"] = request.temperature
     if request.max_output_tokens is not None:
@@ -130,7 +150,14 @@ def build_body(request: ChatRequest, dialect: _Dialect | None = None) -> dict[st
     return body
 
 
-def _wire_message(message: Message) -> dict[str, Any]:
+def _tool_choice(choice: ToolChoice) -> str | dict[str, Any]:
+    """Map a ``ToolChoice`` to ``tool_choice``: "auto", "none", "required" or a named function."""
+    if choice.mode == ToolChoiceMode.TOOL:
+        return {"type": "function", "function": {"name": choice.tool_name}}
+    return choice.mode.value
+
+
+def _wire_message(message: Message, send_signatures: bool = False) -> dict[str, Any]:
     if message.role == Role.TOOL and message.tool_result is not None:
         return {
             "role": "tool",
@@ -140,26 +167,31 @@ def _wire_message(message: Message) -> dict[str, Any]:
     wire: dict[str, Any] = {"role": message.role.value, "content": message.content}
     if message.tool_calls:
         wire["content"] = message.content or None
-        wire["tool_calls"] = [
-            {
-                "id": call.id,
-                "type": "function",
-                "function": {"name": call.name, "arguments": call.arguments_json},
-            }
-            for call in message.tool_calls
-        ]
+        wire["tool_calls"] = [_wire_call(call, send_signatures) for call in message.tool_calls]
+    return wire
+
+
+def _wire_call(call: ToolCall, send_signature: bool) -> dict[str, Any]:
+    wire: dict[str, Any] = {
+        "id": call.id,
+        "type": "function",
+        "function": {"name": call.name, "arguments": call.arguments_json},
+    }
+    if send_signature and call.signature is not None:
+        wire["extra_content"] = {"google": {"thought_signature": call.signature}}
     return wire
 
 
 class _CallAcc:
     """Mutable state of one tool call while it streams."""
 
-    __slots__ = ("args", "id", "name")
+    __slots__ = ("args", "id", "name", "signature")
 
     def __init__(self) -> None:
         self.id = ""
         self.name = ""
         self.args: list[str] = []
+        self.signature: str | None = None
 
 
 class _OpenAIParser(StreamParser):
@@ -237,6 +269,10 @@ class _OpenAIParser(StreamParser):
             acc.name = new_name
         if fragment:
             acc.args.append(fragment)
+        google = as_dict(as_dict(raw.get("extra_content")).get("google"))
+        signature = google.get("thought_signature")
+        if isinstance(signature, str) and signature:
+            acc.signature = signature
         return ToolCallDelta(slot, id=new_id, name=new_name, arguments_fragment=fragment)
 
     def _slot(self, index: int | None, call_id: str) -> int:
@@ -270,7 +306,7 @@ class _OpenAIParser(StreamParser):
     def _complete(slot: int, acc: _CallAcc) -> ToolCall:
         if not acc.name:
             raise protocol_failure("a tool call has no name")
-        return ToolCall(acc.id or f"call_{slot}", acc.name, "".join(acc.args) or "{}")
+        return ToolCall(acc.id or f"call_{slot}", acc.name, "".join(acc.args) or "{}", acc.signature)
 
 
 class OpenAICompatProvider(ChatProvider):

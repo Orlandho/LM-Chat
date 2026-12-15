@@ -8,10 +8,11 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
+from urllib.parse import urlsplit
 
 from ..domain.events import StreamEvent
 from ..domain.messages import Message, Role
-from ..domain.tools import ToolSpec
+from ..domain.tools import ToolChoice, ToolChoiceMode, ToolSpec
 
 
 class ProviderKind(StrEnum):
@@ -21,13 +22,33 @@ class ProviderKind(StrEnum):
     ANTHROPIC = "anthropic"
 
 
-@dataclass(frozen=True, slots=True)
+def redact_url(url: str) -> str:
+    """Return ``url`` without userinfo, query or fragment, for ``repr`` and logs.
+
+    Credentials can hide in each of those parts (``https://user:key@host``,
+    ``?key=...``). A URL that cannot be parsed is replaced by a placeholder.
+    """
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        port = parts.port
+    except ValueError:
+        return "<invalid url>"
+    if ":" in host:
+        host = f"[{host}]"  # IPv6 literal
+    netloc = f"{host}:{port}" if port else host
+    return f"{parts.scheme}://{netloc}{parts.path}"
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class ProviderConfig:
     """Connection settings for one provider endpoint.
 
     ``base_url`` includes the API version prefix, e.g. "http://localhost:1234/v1".
-    ``api_key`` and ``extra_headers`` are excluded from ``repr``. An empty key means
-    no auth header is sent.
+    An empty key means no auth header is sent.
+
+    ``repr`` shows no credentials: ``api_key`` and ``extra_headers`` are left out, and
+    ``base_url`` is shown without its userinfo, query and fragment (``redact_url``).
     """
 
     kind: ProviderKind
@@ -42,6 +63,13 @@ class ProviderConfig:
             raise ValueError("base_url must be an http(s) URL")
         if self.request_timeout_s <= 0 or self.connect_timeout_s <= 0:
             raise ValueError("timeouts must be positive")
+
+    def __repr__(self) -> str:
+        return (
+            f"ProviderConfig(kind={self.kind.value!r}, base_url={redact_url(self.base_url)!r}, "
+            f"has_api_key={bool(self.api_key)}, request_timeout_s={self.request_timeout_s!r}, "
+            f"connect_timeout_s={self.connect_timeout_s!r}, extra_headers={len(self.extra_headers)})"
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +88,10 @@ class ChatRequest:
     A SYSTEM message, if any, must be first. ``temperature`` and
     ``max_output_tokens`` are omitted from the wire request when None (the Anthropic
     adapter still sends its own default ``max_tokens``, which that API requires).
+
+    ``tool_choice`` None leaves the provider default (the model decides). REQUIRED and
+    TOOL need ``tools``, and TOOL must name one of them. Adapters send it only with a
+    non-empty tool list.
     """
 
     model: str
@@ -67,6 +99,7 @@ class ChatRequest:
     tools: tuple[ToolSpec, ...] = ()
     temperature: float | None = None
     max_output_tokens: int | None = None
+    tool_choice: ToolChoice | None = None
 
     def __post_init__(self) -> None:
         if not self.model:
@@ -75,6 +108,12 @@ class ChatRequest:
             raise ValueError("at least one message is required")
         if any(m.role == Role.SYSTEM for m in self.messages[1:]):
             raise ValueError("a SYSTEM message may only be the first message")
+        choice = self.tool_choice
+        if choice is not None and choice.mode in (ToolChoiceMode.REQUIRED, ToolChoiceMode.TOOL):
+            if not self.tools:
+                raise ValueError(f"tool_choice {choice.mode.value!r} needs at least one tool")
+            if choice.mode == ToolChoiceMode.TOOL and all(t.name != choice.tool_name for t in self.tools):
+                raise ValueError(f"tool_choice names a tool that is not offered: {choice.tool_name!r}")
 
 
 class ChatProvider(Protocol):

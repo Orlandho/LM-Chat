@@ -66,6 +66,7 @@ class FakeScene(SceneGateway):
             (AttributeInfo("size", "double", "2.0"),),
             (),
             "/World/Looks/Red",
+            world_bbox=((0.0, 1.0, 2.0), (2.0, 3.0, 4.5)),
         )
 
     def find_prims(self, query: PrimQuery) -> tuple[str, ...]:

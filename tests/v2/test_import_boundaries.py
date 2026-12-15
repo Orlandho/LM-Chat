@@ -20,6 +20,7 @@ ALLOWED_LAYERS: dict[str, frozenset[str]] = {
     "scene": frozenset({"domain"}),
     "tools": frozenset({"domain", "scene"}),
     "agent": frozenset({"domain", "providers", "scene", "tools"}),
+    "app": frozenset({"domain", "providers", "scene", "tools", "agent"}),
     "kit": frozenset(LAYERS),
 }
 
@@ -59,6 +60,7 @@ def test_domain_uses_only_the_standard_library(module: ModuleInfo) -> None:
 def test_package_inits_of_kit_and_scene_stay_light() -> None:
     by_name = {m.name: m for m in MODULES}
     assert not by_name[f"{PACKAGE}.kit"].imports
+    assert not by_name[f"{PACKAGE}.app"].imports
     scene_init = by_name[f"{PACKAGE}.scene"]
     for name in scene_init.imports:
         target = by_name.get(name)

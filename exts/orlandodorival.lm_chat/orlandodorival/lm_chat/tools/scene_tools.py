@@ -186,6 +186,10 @@ def format_snapshot(snapshot: SceneSnapshot) -> str:
 def _format_prim_detail(detail: PrimDetail) -> str:
     lines = [f"path: {detail.path}", f"type: {detail.type_name or '-'}"]
     lines.append(f"material_binding: {detail.material_binding or '-'}")
+    bbox = detail.world_bbox
+    lines.append(
+        f"world_bbox: min={_format_vec(bbox[0])} max={_format_vec(bbox[1])}" if bbox else "world_bbox: -"
+    )
     lines.append(f"children ({len(detail.children)}): " + (", ".join(detail.children) or "-"))
     lines.append(f"attributes ({len(detail.attributes)}):")
     lines.extend(f"  {a.name} ({a.type_name}) = {a.value_repr}" for a in detail.attributes)
@@ -422,7 +426,8 @@ class _SnapshotTool(_SceneTool):
 class _DescribePrimTool(_SceneTool):
     _SPEC = _spec(
         "describe_prim",
-        "Return the type, authored attributes, children and material binding of one prim.",
+        "Return the type, authored attributes, children, material binding and world-space "
+        "bounding box (min/max) of one prim.",
         _DESCRIBE_SCHEMA,
         ToolEffect.READ,
     )

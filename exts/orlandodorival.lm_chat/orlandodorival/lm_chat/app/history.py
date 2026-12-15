@@ -1,0 +1,373 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""Chat session persistence, Kit-free (port of v1 ``logic/chat_history.py``).
+
+One JSON file per session, ``<id>.json``, in ``default_history_dir()``:
+``$LM_CHAT_STORAGE_PATH`` when set, else ``~/.lm_chat/sessions`` (both as in v1). The
+directory is ``0o700`` and every file is written atomically with mode ``0o600``.
+
+v2 file::
+
+    {"schema_version": 2, "id", "title", "created_at", "updated_at",   # Unix seconds
+     "messages": [{"role", "content", "tool_calls": [{"id", "name", "arguments_json", "signature"}],
+                   "tool_result": {"call_id", "tool_name", "content", "is_error", "trusted"},
+                   "reasoning": [{"text", "signature"}],
+                   "blocks": [{"kind", "index", "text"}]}]}
+
+Empty message fields are left out. Reasoning signatures, the ``trusted`` flag of tool
+results and the block order are kept, so a restored conversation can be sent back to
+the provider unchanged.
+
+v1 files (``session_id``, ISO times, messages with ``role``/``content``/``metadata``)
+are read too: user and assistant text is kept, other roles are dropped (v1 kept no
+tool-call ids, so its tool messages cannot be paired again).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import re
+import time
+import uuid
+from dataclasses import dataclass, replace
+from datetime import datetime
+from pathlib import Path
+from typing import cast
+
+from ..domain.errors import ConfigError
+from ..domain.messages import BlockKind, ContentBlock, Message, ReasoningBlock, Role, ToolCall, ToolResult
+from ..domain.values import JsonObject, JsonValue
+from ._files import ensure_private_dir, read_json_object, write_json_atomic
+
+_LOG = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 2
+DEFAULT_TITLE = "New chat"
+MAX_IMPORT_BYTES = 10_000_000  # as v1: a bound on memory for one session file
+STORAGE_PATH_VARIABLE = "LM_CHAT_STORAGE_PATH"
+_UNSAFE_ID_CHARS = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def default_history_dir() -> Path:
+    """``$LM_CHAT_STORAGE_PATH`` when set, else ``~/.lm_chat/sessions``."""
+    override = os.environ.get(STORAGE_PATH_VARIABLE, "").strip()
+    return Path(override).expanduser() if override else Path.home() / ".lm_chat" / "sessions"
+
+
+def safe_session_id(session_id: str) -> str:
+    """``session_id`` without characters that are unsafe in a file name.
+
+    Raises:
+        ValueError: nothing is left.
+    """
+    safe = _UNSAFE_ID_CHARS.sub("", session_id)
+    if not safe:
+        raise ValueError("a session id needs at least one letter, digit, '_' or '-'")
+    return safe
+
+
+def new_session_id() -> str:
+    """A random session id."""
+    return uuid.uuid4().hex
+
+
+def generate_title(prompt: str, max_chars: int = 42) -> str:
+    """A title from the first prompt: code fences and extra whitespace removed, cut with '...'."""
+    cleaned = re.sub(r"^```\w*\s*", "", prompt.strip())
+    cleaned = re.sub(r"\s+", " ", cleaned.replace("```", "")).strip()
+    if not cleaned:
+        return DEFAULT_TITLE
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return cleaned[:max_chars].rstrip() + "..."
+
+
+@dataclass(frozen=True, slots=True)
+class SessionSummary:
+    """List entry for one stored session. Times are Unix seconds."""
+
+    id: str
+    title: str
+    updated_at: float
+    message_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class ChatSession:
+    """A stored conversation, including tool calls, tool results and reasoning."""
+
+    id: str
+    title: str
+    created_at: float
+    updated_at: float
+    messages: tuple[Message, ...]
+
+
+class HistoryStore:
+    """One JSON file per session in ``directory``; reads v1 session files too."""
+
+    def __init__(self, directory: Path | None = None) -> None:
+        self._directory = default_history_dir() if directory is None else directory
+
+    @property
+    def directory(self) -> Path:
+        """Where session files are stored."""
+        return self._directory
+
+    def _path(self, session_id: str) -> Path:
+        """The file of ``session_id``.
+
+        Raises:
+            ValueError: the id has a character that is unsafe in a file name. Ids are
+                not sanitised here, so "a.b" and "ab" can never share one file.
+        """
+        if safe_session_id(session_id) != session_id:
+            raise ValueError("a session id may hold only letters, digits, '_' and '-'")
+        return self._directory / f"{session_id}.json"
+
+    def list_sessions(self) -> tuple[SessionSummary, ...]:
+        """Return stored sessions, newest first. Unreadable files are skipped with a warning."""
+        if not self._directory.is_dir():
+            return ()
+        summaries: list[SessionSummary] = []
+        for path in self._directory.glob("*.json"):
+            if path.name.startswith("."):
+                continue  # a temporary file of an interrupted write
+            try:
+                session = self._read(path)
+            except ConfigError as exc:
+                _LOG.warning("history: %s skipped: %s", path.name, exc)
+                continue
+            summaries.append(
+                SessionSummary(session.id, session.title, session.updated_at, len(session.messages))
+            )
+        summaries.sort(key=lambda s: s.updated_at, reverse=True)
+        return tuple(summaries)
+
+    def load(self, session_id: str) -> ChatSession:
+        """Load one session.
+
+        Raises:
+            KeyError: no session with ``session_id``.
+            ConfigError: the file exists but cannot be parsed.
+        """
+        try:
+            path = self._path(session_id)
+        except ValueError:
+            raise KeyError(session_id) from None
+        if not path.is_file():
+            raise KeyError(session_id)
+        return self._read(path)
+
+    def save(self, session: ChatSession) -> None:
+        """Write one session atomically.
+
+        Raises:
+            ConfigError: the file could not be written; the previous file is unchanged.
+            ValueError: the session id is not a safe file name (see ``safe_session_id``).
+        """
+        write_json_atomic(self._path(session.id), session_to_json(session))
+
+    def delete(self, session_id: str) -> None:
+        """Delete one session. Missing sessions are ignored.
+
+        Raises:
+            ConfigError: the file exists but could not be deleted.
+        """
+        try:
+            path = self._path(session_id)
+        except ValueError:
+            return
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            raise ConfigError(f"cannot delete {path}: {exc.strerror or exc}") from exc
+
+    def export_json(self, session_id: str) -> str:
+        """The session as v2 JSON text, for sharing or backup.
+
+        Raises:
+            KeyError: no session with ``session_id``.
+            ConfigError: the stored file cannot be parsed.
+        """
+        return json.dumps(session_to_json(self.load(session_id)), ensure_ascii=False, indent=2)
+
+    def import_json(self, text: str) -> ChatSession:
+        """Store a session from exported JSON (v1 or v2). A taken id gets a new one.
+
+        Raises:
+            ConfigError: the text is too large or is not a valid session.
+        """
+        if len(text.encode("utf-8")) > MAX_IMPORT_BYTES:
+            raise ConfigError(f"the session is larger than {MAX_IMPORT_BYTES} bytes")
+        try:
+            decoded: object = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ConfigError(f"not valid JSON (line {exc.lineno}, column {exc.colno})") from None
+        except (ValueError, RecursionError):  # e.g. an integer over the digit limit, deep nesting
+            raise ConfigError("not JSON this app can read") from None
+        if not isinstance(decoded, dict):
+            raise ConfigError("a session must be a JSON object")
+        session = session_from_json(cast("JsonObject", decoded), new_session_id())
+        try:
+            session_id = safe_session_id(session.id)
+        except ValueError:
+            session_id = new_session_id()
+        if (self._directory / f"{session_id}.json").exists():
+            session_id = new_session_id()
+        session = replace(session, id=session_id)
+        ensure_private_dir(self._directory)
+        self.save(session)
+        return session
+
+    def _read(self, path: Path) -> ChatSession:
+        """Read one session file. The file name is the id; an id inside the file is ignored."""
+        data = read_json_object(path, max_bytes=MAX_IMPORT_BYTES)
+        if data is None:
+            raise ConfigError(f"{path.name} disappeared while it was read")
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = time.time()
+        return replace(session_from_json(data, path.stem, mtime), id=path.stem)
+
+
+# --- serialization ------------------------------------------------------------------
+
+
+def _call_to_json(call: ToolCall) -> JsonObject:
+    data: JsonObject = {"id": call.id, "name": call.name, "arguments_json": call.arguments_json}
+    if call.signature is not None:
+        data["signature"] = call.signature
+    return data
+
+
+def _message_to_json(message: Message) -> JsonObject:
+    data: JsonObject = {"role": message.role.value, "content": message.content}
+    if message.tool_calls:
+        data["tool_calls"] = [_call_to_json(c) for c in message.tool_calls]
+    if message.tool_result is not None:
+        r = message.tool_result
+        data["tool_result"] = {
+            "call_id": r.call_id,
+            "tool_name": r.tool_name,
+            "content": r.content,
+            "is_error": r.is_error,
+            "trusted": r.trusted,
+        }
+    if message.reasoning:
+        data["reasoning"] = [{"text": r.text, "signature": r.signature} for r in message.reasoning]
+    if message.blocks:
+        data["blocks"] = [{"kind": b.kind.value, "index": b.index, "text": b.text} for b in message.blocks]
+    return data
+
+
+def session_to_json(session: ChatSession) -> JsonObject:
+    """The v2 JSON object of ``session``."""
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "id": session.id,
+        "title": session.title,
+        "created_at": session.created_at,
+        "updated_at": session.updated_at,
+        "messages": [_message_to_json(m) for m in session.messages],
+    }
+
+
+def _text(value: JsonValue) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _time(value: JsonValue, fallback: float) -> float:
+    """Unix seconds from a number or an ISO 8601 string (v1); ``fallback`` when absent.
+
+    Raises:
+        ConfigError: the value is out of range, not finite, or not a valid date.
+    """
+    try:
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            seconds = float(value)
+        elif isinstance(value, str) and value:
+            seconds = datetime.fromisoformat(value).timestamp()
+        else:
+            return fallback
+    except (ValueError, OverflowError, OSError):
+        raise ConfigError("a session time is not a valid date") from None
+    if not math.isfinite(seconds):
+        raise ConfigError("a session time is not a valid date")
+    return seconds
+
+
+def _objects(value: JsonValue) -> list[JsonObject]:
+    if not isinstance(value, list):
+        return []
+    return [cast("JsonObject", item) for item in value if isinstance(item, dict)]
+
+
+def _message_from_json(raw: JsonObject) -> Message:
+    role = Role(_text(raw.get("role")))
+    calls = tuple(
+        ToolCall(
+            _text(c.get("id")),
+            _text(c.get("name")),
+            _text(c.get("arguments_json")) or "{}",
+            sig if isinstance(sig := c.get("signature"), str) else None,
+        )
+        for c in _objects(raw.get("tool_calls"))
+    )
+    result: ToolResult | None = None
+    if isinstance(raw_result := raw.get("tool_result"), dict):
+        r = cast("JsonObject", raw_result)
+        result = ToolResult(
+            _text(r.get("call_id")),
+            _text(r.get("tool_name")),
+            _text(r.get("content")),
+            is_error=r.get("is_error") is True,
+            trusted=r.get("trusted") is not False,
+        )
+    reasoning = tuple(
+        ReasoningBlock(_text(r.get("text")), sig if isinstance(sig := r.get("signature"), str) else None)
+        for r in _objects(raw.get("reasoning"))
+    )
+    blocks = tuple(
+        ContentBlock(
+            BlockKind(_text(b.get("kind"))),
+            idx if isinstance(idx := b.get("index"), int) and not isinstance(idx, bool) else 0,
+            _text(b.get("text")),
+        )
+        for b in _objects(raw.get("blocks"))
+    )
+    return Message(role, _text(raw.get("content")), calls, result, reasoning, blocks)
+
+
+def session_from_json(data: JsonObject, fallback_id: str, fallback_time: float | None = None) -> ChatSession:
+    """Parse a v2 or v1 session object.
+
+    Raises:
+        ConfigError: a v2 message is not valid (the whole session is refused, so a
+            tool call is never left without its result).
+    """
+    now = time.time() if fallback_time is None else fallback_time
+    is_v1 = "schema_version" not in data and "session_id" in data
+    raw_id = _text(data.get("session_id" if is_v1 else "id")) or fallback_id
+    created = _time(data.get("created_at"), now)
+    updated = _time(data.get("updated_at"), created)
+    title = _text(data.get("title")).strip() or DEFAULT_TITLE
+    messages: list[Message] = []
+    for number, raw in enumerate(_objects(data.get("messages")), start=1):
+        if is_v1:
+            role = _text(raw.get("role"))
+            if role in (Role.USER.value, Role.ASSISTANT.value):
+                messages.append(Message(Role(role), _text(raw.get("content"))))
+            continue
+        try:
+            message = _message_from_json(raw)
+        except ValueError as exc:
+            raise ConfigError(f"message #{number} is not valid: {exc}") from None
+        if message.role == Role.SYSTEM:
+            continue  # the loop builds its own system message
+        messages.append(message)
+    return ChatSession(raw_id, title, created, updated, tuple(messages))

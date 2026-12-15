@@ -96,6 +96,13 @@ def test_describe_prim_lists_children_and_no_binding(usd: UsdApi) -> None:
     detail = usd.gateway.UsdSceneGateway(usd.new_world()).describe_prim("/World/Looks")
     assert detail.children == ("/World/Looks/Red",)
     assert detail.material_binding is None
+    assert detail.world_bbox is None  # no geometry below it
+
+
+def test_describe_prim_fills_world_bbox(usd: UsdApi) -> None:
+    gateway = usd.gateway.UsdSceneGateway(usd.new_world())
+    assert gateway.describe_prim("/World/Cube").world_bbox == ((0.0, 1.0, 2.0), (2.0, 3.0, 4.0))
+    assert gateway.describe_prim("/World").world_bbox is not None  # bounds of the descendants
 
 
 def test_describe_missing_prim_raises(usd: UsdApi) -> None:

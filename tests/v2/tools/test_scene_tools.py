@@ -210,6 +210,7 @@ async def test_describe_prim(scene: FakeScene) -> None:
     text = await tool.run({"path": "/World/Cube"})
     assert "size (double) = 2.0" in text
     assert "material_binding: /World/Looks/Red" in text
+    assert "world_bbox: min=(0, 1, 2) max=(2, 3, 4.5)" in text
     with pytest.raises(ToolExecutionError, match="prim not found: /Missing"):
         await tool.run({"path": "/Missing"})
     with pytest.raises(ToolArgumentError):

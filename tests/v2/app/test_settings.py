@@ -1,0 +1,249 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""``app.settings``: v1 and v2 formats, tolerant load, env-first keys, private atomic writes.
+
+Keys in these tests are placeholders, never real credentials.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import stat
+import sys
+from pathlib import Path
+
+import pytest
+
+from orlandodorival.lm_chat.agent import AgentBudgets
+from orlandodorival.lm_chat.app.settings import (
+    SCHEMA_VERSION,
+    AppSettings,
+    ProviderProfile,
+    SettingsStore,
+    default_settings,
+    default_settings_path,
+)
+from orlandodorival.lm_chat.domain import ConfigError
+from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
+from orlandodorival.lm_chat.tools.mcp import McpServerConfig
+
+PLACEHOLDER = "placeholder-key-0000"
+ENV_PLACEHOLDER = "placeholder-env-key-1111"
+
+# The shape v1 ``SettingsManager`` wrote (keys are placeholders).
+V1_FILE = {
+    "default_provider": "claude",
+    "default_model": "claude-opus-5-5-latest",
+    "execution_mode": "safe",
+    "turbo_mode": False,
+    "providers": {
+        "LM Studio": {
+            "provider_key": "lm_studio",
+            "base_url": "http://192.168.1.20:1234/v1",
+            "api_key": "",
+            "env_key": None,
+            "default_model": "qwen2.5-coder-7b",
+            "timeout": 300.0,
+        },
+        "Claude API": {
+            "provider_key": "claude",
+            "base_url": "https://api.anthropic.com/v1",
+            "api_key": PLACEHOLDER,
+            "env_key": "ANTHROPIC_API_KEY",
+            "default_model": "claude-opus-5-5-latest",
+            "timeout": 600.0,
+        },
+        "Google Gemini API": {
+            "provider_key": "gemini",
+            "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+            "api_key": "",
+            "env_key": "GEMINI_API_KEY",
+            "default_model": "gemini-3.8-flash",
+        },
+        "Local Cluster": {"provider_key": "cluster", "base_url": "http://localhost:1234/v1"},
+        "Broken": {"base_url": "ftp://nope"},
+    },
+    "mcp_servers": [
+        {"name": "fs", "command": "npx", "args": ["-y", "server-fs"], "env": {"TOKEN": "x"}, "enabled": True},
+        {"name": "", "command": "missing-name"},
+    ],
+}
+
+
+def _write(path: Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_default_path_is_the_v1_file_under_home() -> None:
+    assert default_settings_path() == Path.home() / ".omni_lm_chat" / "settings.json"
+
+
+def test_missing_file_gives_defaults(tmp_path: Path) -> None:
+    settings = SettingsStore(tmp_path / "none.json").load()
+    assert settings == default_settings()
+    assert settings.profile().name == "LM Studio"
+    assert {p.config.kind for p in settings.profiles} == {ProviderKind.OPENAI_COMPAT, ProviderKind.ANTHROPIC}
+
+
+def test_v1_file_is_read(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, V1_FILE)
+    with caplog.at_level(logging.WARNING):
+        settings = SettingsStore(path).load()
+
+    names = [p.name for p in settings.profiles]
+    assert names == ["LM Studio", "Claude API", "Google Gemini API"]  # cluster and broken dropped
+    assert settings.active_profile == "Claude API"  # alias "claude"
+    claude = settings.profile("Claude API")
+    assert claude.config.kind is ProviderKind.ANTHROPIC
+    assert claude.default_model == ""  # v1 placeholder model dropped
+    assert claude.api_key_env == ("ANTHROPIC_API_KEY",)
+    assert bool(claude.config.api_key)
+    lm_studio = settings.profile("LM Studio")
+    assert lm_studio.default_model == "qwen2.5-coder-7b"
+    assert lm_studio.config.base_url == "http://192.168.1.20:1234/v1"
+    assert lm_studio.config.request_timeout_s == 300.0
+    assert settings.profile("Google Gemini API").api_key_env == ("GEMINI_API_KEY", "GOOGLE_API_KEY")
+    assert settings.mcp_servers == (
+        McpServerConfig("fs", "npx", ("-y", "server-fs"), (("TOKEN", "x"),), enabled=True),
+    )
+    assert settings.budgets == AgentBudgets()
+    assert PLACEHOLDER not in caplog.text
+    assert "'Broken'" in caplog.text
+
+
+def test_v1_file_is_rewritten_as_v2_on_save(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, V1_FILE)
+    store = SettingsStore(path)
+    store.save(store.load())
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["schema_version"] == SCHEMA_VERSION
+    assert "providers" not in data
+    assert store.load() == SettingsStore(path).load()
+
+
+def _sample() -> AppSettings:
+    profile = ProviderProfile(
+        "Cloud",
+        ProviderConfig(ProviderKind.ANTHROPIC, "https://api.anthropic.com/v1", api_key=PLACEHOLDER),
+        default_model="model-x",
+        api_key_env=("LMCHAT_TEST_KEY",),
+    )
+    local = ProviderProfile("Local", ProviderConfig(ProviderKind.OPENAI_COMPAT, "http://localhost:1234/v1"))
+    servers = (McpServerConfig("s", "cmd", ("a",), (("K", "v"),), enabled=False),)
+    budgets = AgentBudgets(max_tool_rounds=3, tool_timeout_s=9.5)
+    return AppSettings((profile, local), "Local", servers, budgets)
+
+
+def test_v2_round_trip(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path / "dir" / "settings.json")
+    store.save(_sample())
+    assert store.load() == _sample()
+
+
+def test_env_var_wins_over_the_file_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    profile = _sample().profile("Cloud")
+    monkeypatch.delenv("LMCHAT_TEST_KEY", raising=False)
+    assert profile.resolved_config().api_key == PLACEHOLDER
+    assert profile.key_source() == "file"
+    monkeypatch.setenv("LMCHAT_TEST_KEY", ENV_PLACEHOLDER)
+    assert profile.resolved_config().api_key == ENV_PLACEHOLDER
+    assert profile.key_source() == "env:LMCHAT_TEST_KEY"
+    assert profile.resolved_config({"LMCHAT_TEST_KEY": "  "}).api_key == PLACEHOLDER  # blank is unset
+
+
+def test_gemini_falls_back_to_google_api_key() -> None:
+    gemini = default_settings().profile("Gemini")
+    config = gemini.resolved_config({"GOOGLE_API_KEY": ENV_PLACEHOLDER})
+    assert config.api_key == ENV_PLACEHOLDER
+    assert gemini.resolved_config({}).api_key == ""
+    assert gemini.key_source({}) == "none"
+
+
+def test_save_never_writes_the_env_value(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LMCHAT_TEST_KEY", ENV_PLACEHOLDER)
+    path = tmp_path / "settings.json"
+    SettingsStore(path).save(_sample())
+    assert ENV_PLACEHOLDER not in path.read_text(encoding="utf-8")
+
+
+def test_repr_shows_no_key() -> None:
+    assert PLACEHOLDER not in repr(_sample())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+def test_file_and_directory_are_private(tmp_path: Path) -> None:
+    path = tmp_path / "new" / "settings.json"
+    SettingsStore(path).save(_sample())
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+
+
+def test_failed_write_keeps_the_old_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "conf" / "settings.json"
+    store = SettingsStore(path)
+    store.save(_sample())
+    before = path.read_bytes()
+
+    def failing_replace(_src: object, _dst: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+    with pytest.raises(ConfigError, match="cannot write"):
+        store.save(default_settings())
+    assert path.read_bytes() == before
+    assert [p.name for p in path.parent.iterdir()] == ["settings.json"]  # temp file removed
+
+
+@pytest.mark.parametrize("content", ["{not json", "[1, 2]", '"text"'])
+def test_unreadable_file_raises_config_error_without_content(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(ConfigError) as raised:
+        SettingsStore(path).load()
+    assert content not in str(raised.value)
+
+
+def test_tolerant_v2_load(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    path = tmp_path / "settings.json"
+    _write(
+        path,
+        {
+            "schema_version": SCHEMA_VERSION + 1,
+            "future_field": {"anything": 1},
+            "active_profile": "Missing",
+            "profiles": [
+                {"name": "Good", "kind": "openai_compat", "base_url": "http://h/v1", "extra": True},
+                {"name": "Good", "kind": "openai_compat", "base_url": "http://dup/v1"},
+                {"name": "BadKind", "kind": "smoke-signals", "base_url": "http://h/v1"},
+                {"name": "BadUrl", "base_url": "file:///etc", "api_key": PLACEHOLDER},
+                "not an object",
+            ],
+            "mcp_servers": [{"name": "s", "command": "c", "args": "not-a-list"}, {"command": "c"}],
+            "budgets": {"max_tool_rounds": 0},
+        },
+    )
+    with caplog.at_level(logging.WARNING):
+        settings = SettingsStore(path).load()
+    assert [p.name for p in settings.profiles] == ["Good"]
+    assert settings.profile("Good").config.base_url == "http://h/v1"
+    assert settings.active_profile == "Good"
+    assert settings.mcp_servers == (McpServerConfig("s", "c"),)
+    assert settings.budgets == AgentBudgets()
+    assert "newer" in caplog.text
+    assert PLACEHOLDER not in caplog.text
+
+
+def test_no_valid_profile_falls_back_to_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, {"schema_version": 2, "profiles": []})
+    assert SettingsStore(path).load().profiles == default_settings().profiles
+
+
+def test_unknown_profile_raises_config_error() -> None:
+    with pytest.raises(ConfigError, match="not defined"):
+        default_settings().profile("Nope")

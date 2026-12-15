@@ -89,10 +89,11 @@ def build_snapshot(stage: Usd.Stage, limits: SnapshotLimits, selection: Sequence
 
 
 def describe_prim(stage: Usd.Stage, path: str) -> PrimDetail:
-    """Describe one prim: authored attributes, children and bound material.
+    """Describe one prim: authored attributes, children, bound material and world bounds.
 
     ``material_binding`` is the material ``UsdShade.MaterialBindingAPI`` resolves for
-    the prim (all purposes), which may come from an ancestor.
+    the prim (all purposes), which may come from an ancestor. ``world_bbox`` is
+    ``compute_world_bbox`` (None when the bounds are empty).
 
     Raises:
         PrimNotFoundError: ``path`` does not exist.
@@ -113,6 +114,7 @@ def describe_prim(stage: Usd.Stage, path: str) -> PrimDetail:
         attributes=attributes,
         children=tuple(str(child.GetPath()) for child in prim.GetChildren()),
         material_binding=str(material.GetPath()) if material else None,
+        world_bbox=compute_world_bbox(stage, path),
     )
 
 
