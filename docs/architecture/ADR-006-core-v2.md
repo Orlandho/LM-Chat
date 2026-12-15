@@ -1,0 +1,262 @@
+# ADR-006: LM-Chat core v2
+
+- Status: Accepted
+- Date: 2026-12-14
+- Target release: 2.0.0
+- License of new code: Apache-2.0 (SPDX header in every new file)
+
+## Context
+
+An audit of the v1 code (1.2.x) found problems in the design, not just in single
+functions:
+
+1. **Kit everywhere.** `logic/` and `core/` import `omni` and `pxr` behind
+   `try/except` fallbacks. When Kit is missing, several functions report a
+   "simulated" success. Tests run only because `tests/conftest.py` replaces every
+   `omni*`/`pxr*` import with a mock, so they cannot catch misuse of Kit APIs.
+2. **Failures that are easy to ignore.** USD wrappers return `{"success": False}`,
+   and `omni.kit.commands.execute` returns `(False, None)` instead of raising.
+   Callers do not always check either.
+3. **One class does everything.** The agent manager mixes provider handling, tool
+   routing, code execution and retries. Tool rounds and repairs share a single
+   retry counter, and a turn can end without a final answer.
+4. **Provider adapters are lossy.**
+   - The Anthropic path drops tool messages and always sends `temperature`.
+   - Provider normalization is duplicated in the extension and the router.
+5. **The code "sandbox" is not one.** The AST allowlist includes `omni` and `pxr`.
+   That lets it delete files, export layers, enable extensions and run any Kit
+   command. The undo group is also kept open across an `await`.
+6. **MCP is unused.** The MCP registry is never instantiated. Its output would have
+   reached the model unmarked.
+7. **Packaging.**
+   - The package `__init__` star-imports the legacy module.
+   - The `MyExtension` alias makes Kit start the extension twice: Kit starts every
+     `IExt` subclass it finds in the module namespace and does not deduplicate them
+     (Kit SDK `kernel/py/omni/ext/_impl/_internal.py`).
+
+## Decision
+
+### Structure
+
+The extension stays a single Kit extension with one Python package,
+`orlandodorival.lm_chat`. Its v2 code is split into six layers. Each layer may only
+import the layers listed for it:
+
+| Layer | Purpose | May import |
+|---|---|---|
+| `domain` | Immutable values, the stream events (`StreamEvent` union) and the error types. Standard library only. | (nothing) |
+| `providers` | The `ChatProvider` port, plus two HTTP adapters on aiohttp. | `domain` |
+| `scene` | The `SceneGateway` port, plus pxr read and conversion helpers. | `domain` |
+| `tools` | The `Tool` port, typed scene tools, `run_python` and the MCP client. | `domain`, `scene` |
+| `agent` | The `AgentLoop` port and its implementation, the `ApprovalGate` port, UI events. | `domain`, `providers`, `scene`, `tools` |
+| `kit` | Composition root, the single `IExt`, the omni.ui window, Kit adapters, and the settings and history stores. | everything |
+
+Two hard rules apply on top of the layering:
+
+- Only `kit/` imports `omni` or `carb`.
+- Only `scene/` imports `pxr`. `kit/` gets pxr objects from `omni.usd` and calls
+  `scene` helpers when it needs pxr values.
+
+Both rules, and the layer table, are enforced by `tests/v2/test_import_boundaries.py`
+(static, on the source) and `tests/v2/test_import_isolation.py` (a clean interpreter
+without Kit).
+
+### Contracts
+
+The contracts are in code. They are Protocols, and each skeleton implementation
+explicitly subclasses its Protocol, so pyright checks that it conforms. The full
+contract text is in each docstring.
+
+- **`domain`**
+  - `Message`, `ToolCall`, `ToolResult` and `ReasoningBlock` are frozen dataclasses.
+  - Fields that hold JSON (tool arguments, tool schemas) store JSON text, so every
+    domain value is deeply immutable and hashable.
+  - `ToolCall.arguments_json` is kept exactly as the model sent it, even when it is
+    not valid JSON. The agent needs it as-is to ask for a repair.
+- **`StreamEvent`** is the union `TextDelta | ReasoningDelta | ToolCallDelta | Done | StreamError`.
+  - A stream ends with exactly one terminal event, `Done` or `StreamError`.
+  - `Done.message` is the complete assistant message, including tool calls and
+    reasoning signatures. It is the only thing the agent uses to update the
+    conversation. Deltas are for display only.
+- **`ChatProvider`**
+  - `stream(ChatRequest) -> AsyncIterator[StreamEvent]` never raises for HTTP,
+    network, timeout or protocol failures; those become a `StreamError`. Only
+    cancellation propagates. Closing the iterator releases the connection.
+  - `list_models()` returns the model catalog.
+  - `aclose()` releases the session.
+- **`SceneGateway`**
+  - Reads: `snapshot(limits)`, `describe_prim(path)`, `find_prims(query)`.
+  - Writes: `apply(ops: Sequence[SceneOp]) -> ApplyResult`, all or nothing.
+  - Every method is synchronous and runs on the main thread.
+  - In Kit, a batch is one undo step. Each command runs inside the undo group with no
+    `await` in between, and a `(False, _)` result counts as a failure.
+  - On failure, the ops already applied are reverted and `SceneApplyError` is raised.
+- **`Tool`**: `spec` (a `ToolSpec` with an `effect`), `preview(arguments)` and
+  `async run(arguments) -> str`.
+- **`ApprovalGate`**: `async request(ApprovalRequest) -> ApprovalDecision`.
+- **`AgentLoop`**: `run_turn(history, user_message) -> AsyncIterator[AgentEvent]`.
+  - `AgentBudgets` has separate limits: `max_tool_rounds`, `max_repairs` and
+    `max_calls_per_round`.
+  - When a budget is exhausted, the loop makes one final request with no tools, so
+    the user always gets an answer.
+  - `TurnFinished.new_messages` is the only way to update the history.
+
+### Error model
+
+An operation that fails raises a subclass of `LMChatError`. No layer reports failure
+through status dicts or booleans. The one exception is the provider stream: it
+reports failure in-band, as `StreamError`, so that the consumer always sees a
+terminal event.
+
+### Concurrency model
+
+- One asyncio loop, Kit's own, on the main thread.
+- The UI starts a turn with `asyncio.ensure_future` and keeps the task so it can
+  cancel it. omni.ui callbacks have no running loop.
+- Scene calls are synchronous inside the coroutine, so they run on the main thread.
+  No `await` happens inside an undo group.
+- Cancelling a turn propagates `CancelledError`. The history does not change, and any
+  scene changes already applied stay applied and can be undone.
+
+### Security model
+
+1. **Typed tools are the main path.** Scene changes go through `SceneOp` batches.
+   Each op is validated when it is constructed, and the batch is applied all or
+   nothing as one undo step.
+2. **Every tool declares an effect**, and the agent loop enforces it. The approval
+   gate only asks the user.
+   - `READ`: never asks for approval.
+   - `WRITE`: asks for approval. The gate may remember a per-session opt-in.
+   - `EXTERNAL`: asks for approval on every call. It is never remembered.
+3. **`run_python` runs trusted code. It is not a sandbox.**
+   - The code runs in the Kit process with every right that process has: files,
+     network, subprocesses, Kit settings and extensions.
+   - Its effect is `EXTERNAL`, so every call is confirmed. The user sees the full
+     code plus lint warnings before approving.
+   - The lint is a usability aid, not a security control. There is no import
+     allowlist.
+   - Real isolation would need a separate process that we can kill and that has no
+     access to the live stage. That is out of scope for 2.0 (see the rejected
+     alternatives).
+4. **MCP output is untrusted.**
+   - MCP servers are subprocesses that the user configures. Every MCP tool is
+     `EXTERNAL`.
+   - Tool descriptions and outputs are untrusted data. Their `ToolResult.trusted` is
+     False, and the agent puts that content in an untrusted-data envelope before the
+     model sees it. The UI marks it too.
+   - This follows the MCP specification: tool descriptions "should be considered
+     untrusted" unless they come from a trusted server.
+5. **Secrets.**
+   - `ProviderConfig.api_key`, `ProviderConfig.extra_headers` and
+     `McpServerConfig.env` are excluded from `repr`.
+   - Error messages and events never contain secrets.
+   - Request headers are never logged.
+6. **Prompt injection.** Scene text (prim names, attribute strings) and tool output
+   can carry instructions aimed at the model. The control against that is approval
+   of `WRITE` and `EXTERNAL` calls, not prompt wording.
+
+### Providers
+
+There are two wire adapters:
+
+- **OpenAI-compatible Chat Completions.** This covers LM Studio, Ollama, OpenAI, and
+  Gemini through its OpenAI-compatible endpoint.
+- **Anthropic Messages.**
+
+The model catalog comes from `GET /models`. The adapters use aiohttp, which Kit
+already bundles (`exts/omni.kit.pip_archive/pip_prebundle/aiohttp`, 3.12.14 in Kit
+107.3.7).
+
+MCP runs on our side for every provider, as `EXTERNAL` tools.
+
+### Logging and tooling
+
+- **Logging.** Library code uses stdlib `logging` only, with no file handlers. `kit/`
+  decides where logs go. (v1's logger writes to the user's home directory, including
+  during tests.)
+- **Linting and type checking.**
+  - `ruff.toml` and `pyrightconfig.json` cover only the v2 package and `tests/v2`.
+  - pyright runs in strict mode. Its rules are relaxed only for missing stubs: `omni`
+    in `kit/`, and `pxr` in `scene/` because usd-core ships no type stubs.
+
+## Rejected alternatives
+
+1. **Refactor v1 in place.** The coupling to Kit runs through every module, and the
+   contracts would keep v1's shapes (dict results, fallbacks).
+2. **Several Kit extensions (core, UI, MCP).** This adds versioning and dependency
+   overhead for one product. Layers inside one package give the same isolation, and
+   tests enforce it.
+3. **Official provider SDKs, or an agent framework.** Either would add dependencies
+   to Kit's Python and risk version conflicts with Kit's bundled packages. We need
+   only two wire formats, and the transport is already in Kit.
+4. **LM Studio's native API for MCP.** Its native `/api/v1/chat` endpoint supports
+   MCP, but its OpenAI-compatible endpoints do not. Using it would tie MCP to one
+   vendor.
+5. **Keep the AST allowlist as a security boundary.** With `omni` and `pxr` allowed it
+   is not a boundary, and calling it one misleads users.
+6. **Run `run_python` in a separate process now.** The code needs the live stage,
+   which a separate process cannot reach without a remote stage API. Deferred.
+7. **Pydantic models for the domain.** That would add a dependency to Kit, and frozen
+   dataclasses with small validators are enough.
+
+## Consequences
+
+### Positive
+
+- Each layer can be tested without Kit:
+  - providers against local HTTP test servers;
+  - scene logic against usd-core;
+  - the agent with scripted fake providers.
+- Parallel work by file ownership (see `v2-work-breakdown.md`).
+- Failures cannot be silently ignored.
+- The UI always gets a terminal event and a final answer.
+
+### Negative
+
+- Until cutover, v1 and v2 code coexist. `config/extension.toml` still loads v1, and
+  the package `__init__` still star-imports the legacy `extension` module. Importing
+  any v2 module therefore runs that guarded import first.
+- pyright cannot check pxr attribute access without stubs.
+- `run_python` stays as powerful as Kit itself, so users must read what they approve.
+
+### Cutover steps
+
+The cutover is done by the Kit/UI work and the migration work together:
+
+1. In `config/extension.toml`, list two python modules:
+   - `orlandodorival.lm_chat.kit.extension`: the single `IExt`;
+   - `orlandodorival.lm_chat.kit`: so that omni.kit.test discovers
+     `orlandodorival.lm_chat.kit.tests`. omni.kit.test looks for a `.tests` submodule
+     of each listed python module (Kit SDK
+     `exts/omni.kit.test/omni/kit/test/ext_utils.py`).
+2. Reduce the package `__init__` to metadata, with no imports.
+3. Set the version to 2.0.0.
+4. Delete the v1 modules and the meta-path mocks.
+
+## References
+
+- Kit SDK 107.3.7, local copy (source of truth for Kit APIs):
+  - `exts/omni.kit.commands/omni/kit/undo/undo.py`: `begin_group`, `end_group`,
+    `group`.
+  - `exts/omni.usd/omni/usd/commands/usd_commands.py`: command signatures.
+  - `extscore/omni.kit.async_engine`: loop running only during `run_once`.
+  - `exts/omni.ui/omni/ui/_ui.pyi`: omni.ui API.
+- LM Studio REST API (native `/api/v1/chat` and MCP; OpenAI-compatible endpoints):
+  https://lmstudio.ai/docs/developer/rest
+- Gemini OpenAI compatibility (base URL
+  `https://generativelanguage.googleapis.com/v1beta/openai/`, streaming, tools):
+  https://aistudio.google.com/docs/openai
+- Anthropic streaming events:
+  - event types: `message_start`, `content_block_*`, `message_delta`, `message_stop`,
+    `ping`, `error`;
+  - delta types: `text_delta`, `input_json_delta`, `thinking_delta`,
+    `signature_delta`.
+
+  https://platform.claude.com/docs/en/build-with-claude/streaming
+- MCP specification 2026-07-28:
+  - Transports: stdio uses newline-delimited JSON-RPC, and clients fall back for
+    servers on earlier revisions, which use an `initialize` handshake.
+    https://modelcontextprotocol.io/specification/2026-07-28/basic/transports
+  - Security principles: hosts must get consent before invoking tools, and tool
+    descriptions are untrusted.
+    https://modelcontextprotocol.io/specification/latest
