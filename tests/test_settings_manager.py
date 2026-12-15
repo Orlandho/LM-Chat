@@ -26,6 +26,27 @@ class TestSettingsManager(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
+    def test_save_enforces_restrictive_permissions(self):
+        """Verifica que save() aplique permisos restrictivos (0o600 / 0o700) en sistemas POSIX."""
+        self.manager.save()
+        self.assertTrue(os.path.exists(self.config_file))
+        if os.name == "posix":
+            mode = os.stat(self.config_file).st_mode & 0o777
+            self.assertEqual(mode, 0o600)
+            parent_dir = os.path.dirname(self.config_file)
+            parent_mode = os.stat(parent_dir).st_mode & 0o777
+            self.assertEqual(parent_mode, 0o700)
+
+    def test_save_leaves_file_writable_and_no_temp_files(self):
+        """Verifica que save() deje el archivo escribible (también en Windows) y sin .tmp residuales."""
+        self.assertTrue(self.manager.save())
+        self.assertTrue(os.access(self.config_file, os.W_OK))
+        with open(self.config_file, "r", encoding="utf-8") as f:
+            self.assertIsInstance(json.load(f), dict)
+        leftovers = [n for n in os.listdir(os.path.dirname(self.config_file)) if n.endswith(".tmp")]
+        self.assertEqual(leftovers, [])
+        self.assertTrue(self.manager.save())
+
     def test_default_initialization(self):
         """Verifica los valores de inicialización por defecto."""
         self.assertEqual(self.manager.get_default_provider(), "LM Studio")
