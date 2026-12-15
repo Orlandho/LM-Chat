@@ -50,14 +50,14 @@ def _pretty_arguments(arguments_json: str) -> str:
 
 
 class _Prompt:
-    """The omni.ui window for one request. ``on_answer`` is called at most once."""
+    """The omni.ui window for one request. Its future is resolved at most once."""
 
     def __init__(self, request: ApprovalRequest, future: asyncio.Future[ApprovalDecision]) -> None:
         self.request = request
         self._future = future
         self._remember = ui.SimpleBoolModel(False)
         self._closing = False
-        self.window = ui.Window(
+        window = ui.Window(
             PROMPT_TITLE,
             width=560,
             height=0,
@@ -65,12 +65,15 @@ class _Prompt:
             flags=ui.WINDOW_FLAGS_NO_COLLAPSE | ui.WINDOW_FLAGS_NO_DOCKING,
             visibility_changed_fn=self._on_visibility_changed,
         )
-        self._build()
+        self._window = window
+        with window.frame:
+            self._build()
 
     def _build(self) -> None:
+        """Build the prompt in the current omni.ui container."""
         request = self.request
         allow_remember = request.effect == ToolEffect.WRITE
-        with self.window.frame, ui.VStack(spacing=6, height=0, style=_STYLE):
+        with ui.VStack(spacing=6, height=0, style=_STYLE):
             ui.Label(request.tool_name, name="title", height=0)
             ui.Label(
                 f"Effect: {request.effect.value.upper()}. {_EFFECT_NOTES[request.effect]}",
@@ -121,10 +124,18 @@ class _Prompt:
             self.answer(ApprovalDecision.DENIED)
 
     def destroy(self) -> None:
-        """Close the window without answering again."""
+        """Close the window without answering again. Idempotent.
+
+        The window reference is dropped too: a cancelled turn can keep this prompt alive
+        (through its traceback), and the destroyed window would stay listed by
+        ``ui.Workspace`` for as long as Python holds it.
+        """
+        window, self._window = self._window, None
+        if window is None:
+            return
         self._closing = True
-        self.window.visible = False
-        self.window.destroy()
+        window.visible = False
+        window.destroy()
 
 
 class KitApprovalGate(ApprovalGate):
@@ -163,9 +174,16 @@ class KitApprovalGate(ApprovalGate):
         prompt.answer(decision)
 
     def close(self) -> None:
-        """Deny the open request and every later one. Used on shutdown."""
+        """Deny the open request and every later one, and close the prompt now.
+
+        Used on shutdown: the waiting turn may never resume, so the prompt window is
+        destroyed here rather than when ``request`` returns.
+        """
         self._closed = True
+        prompt = self._prompt
         self.answer(ApprovalDecision.DENIED)
+        if prompt is not None:
+            prompt.destroy()
 
     async def request(self, request: ApprovalRequest) -> ApprovalDecision:
         """See ``ApprovalGate.request``."""

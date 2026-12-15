@@ -343,6 +343,26 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
         self.assertEqual(running_count(), 1)
         self.assertEqual(extension.controller.history, ())
 
+    async def test_shutdown_closes_an_open_prompt_and_runs_nothing(self) -> None:
+        """Shutdown while a run_python call waits: the prompt closes at once, nothing runs."""
+        call = ToolCall("call-4", "run_python", '{"code": "print(1)"}')
+        provider = ScriptedProvider([_tool_round(call), _text_round("Never sent.")])
+        tool = RecordingTool("run_python", ToolEffect.EXTERNAL)
+        extension = await self._connect(provider, tools=(tool,))
+        turn = await self._submit(extension, "Run some code")
+        await self._wait_for_prompt(extension)
+
+        ext_id = extension.ext_id
+        extension.on_shutdown()
+        try:
+            self.assertNotIn(True, _window_visibility(PROMPT_TITLE))
+            await asyncio.wait_for(_require(extension.closing, "release task"), timeout=10)
+            self.assertTrue(turn.cancelled())
+            self.assertEqual(tool.runs, [])
+            self.assertEqual(_pending_extension_tasks(), [])
+        finally:
+            extension.on_startup(ext_id)
+
     # 3. A prompt round-trips through a fake provider that a test hook injects.
     async def test_prompt_round_trips_through_a_fake_provider(self) -> None:
         """Typing a prompt and clicking Send streams the fake answer into the window."""
