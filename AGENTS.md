@@ -1,5 +1,5 @@
 # 🤖 Universal Charter for AI & Human Collaboration (AGENTS.md)
-**Project: LM-Chat™ — Autonomous Spatial AI Copilot for NVIDIA Omniverse**
+**Project: LM-Chat, an AI chat and tool-calling extension for NVIDIA Omniverse Kit**
 
 This document establishes the universal development laws, architectural invariants, code quality standards, and automated release protocols for **all contributors**—whether autonomous AI coding agents (Antigravity, Jules, Claude Code, Codex, Devin, Aider), AI-assisted IDEs (Cursor, GitHub Copilot), or human software engineers.
 
@@ -7,9 +7,9 @@ This document establishes the universal development laws, architectural invarian
 
 ## 🌟 1. Core Mission & Technical Identity
 
-- **Commercial Brand:** `LM-Chat™`
+- **Name:** `LM-Chat`
 - **NVIDIA Omniverse Extension ID:** `orlandodorival.lm_chat`
-- **Target Runtime:** NVIDIA Omniverse Kit SDK 105 / 106 / 107+ (USD Composer, Isaac Sim, Omniverse Code)
+- **Target Runtime:** NVIDIA Omniverse Kit SDK. The Kit test suite passes on Kit 107.3.7; the extension also loads in Kit 110. Earlier Kit versions are not tested.
 - **Primary Interface:** Native `omni.ui` dockable chat window (GUI).
 - **Secondary Interface:** None at the moment. The v1 terminal CLI was removed with the rest of v1; a v2 CLI is planned.
 - **Philosophy:** *"Mejor que sobre a que falte"* — We prioritize depth, maximum cognitive reasoning, and bulletproof engineering over hasty, incomplete shortcuts.
@@ -115,7 +115,7 @@ For multi-agent swarms operating within this repository:
 
 ## 🌐 7. Universal Invariant: Zero Outdated Knowledge & Mandatory Pre-Flight Research
 
-To guarantee that `LM-Chat™` remains permanently at the cutting edge of Spatial and Generative AI, **all contributors (AI and human) are strictly bound to this invariant**:
+To guarantee that `LM-Chat` remains permanently at the cutting edge of Spatial and Generative AI, **all contributors (AI and human) are strictly bound to this invariant**:
 
 1. **Strict Prohibition of Static / Parametric Assumptions:**
    - Never assume that LLM model catalogs, API parameters, inference endpoints, library versions, or hardware microservices remain unchanged.

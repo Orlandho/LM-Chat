@@ -1,7 +1,7 @@
 [project]
 name = "omni-lm-chat"
 version = "1.2.0"
-description = "LM-Chat™: Autonomous Spatial AI Assistant & Neural Copilot for NVIDIA Omniverse"
+description = "LM-Chat: an Omniverse Kit extension where a language model reads the open OpenUSD stage and, with the user's approval, edits it through typed tool calls"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
