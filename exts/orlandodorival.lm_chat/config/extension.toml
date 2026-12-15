@@ -26,6 +26,7 @@ name = "orlandodorival.lm_chat.kit"
 "omni.kit.pip_archive" = {}  # bundles aiohttp, used by the provider adapters
 "omni.kit.uiapp" = {}
 "omni.kit.commands" = {}
+"omni.kit.usd_undo" = {}  # UsdLayerUndo, for the exact undo of SetTransform
 "omni.usd" = {}
 
 [settings]

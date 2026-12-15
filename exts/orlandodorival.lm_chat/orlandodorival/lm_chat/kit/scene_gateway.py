@@ -11,7 +11,8 @@ Op to command (signatures from Kit SDK ``exts/omni.usd/omni/usd/commands/usd_com
 ====================  ==================================================================
 ``CreatePrim``        ``CreatePrimWithDefaultXform(prim_type, prim_path, select_new_prim=False)``
 ``DeletePrims``       ``DeletePrims(paths)``
-``SetTransform``      ``TransformPrimSRT(path, new_translation, new_rotation_euler, new_scale)``
+``SetTransform``      ``TransformPrimSRT(path, new_translation, new_rotation_euler, new_scale)``,
+                      after ``LMChatReserveTransformSpecs(path)`` (see below)
 ``SetAttribute``      ``ChangeProperty(prop_path, value, prev=None)``
 ``BindMaterial``      ``BindMaterial(prim_path, material_path)``
 ``GroupPrims``        ``GroupPrims(prim_paths)``
@@ -36,6 +37,17 @@ was none.
 
 ``SetTransform`` rotation is Euler XYZ in degrees. ``new_rotation_order`` is not passed,
 so ``TransformPrimSRT`` keeps the rotation order of the prim's existing rotate op.
+
+``SetTransform`` also runs ``LMChatReserveTransformSpecs`` right before
+``TransformPrimSRT``. When the prim has no xformOps yet (Kit creates prims without them
+when ``/persistent/app/primCreation/PrimCreationWithDefaultXformOps`` is off, and many
+loaded assets have none), ``TransformPrimSRT`` adds them, and its ``undo()`` only
+restores the resolved transform: the new xformOps and ``xformOpOrder`` stay authored
+(see the comment in its ``undo()``). The reserve command snapshots the specs the
+transform may author (``scene.usd_read.transform_spec_paths``) with
+``omni.kit.usd_undo.UsdLayerUndo``; undo runs in reverse order, so it restores them
+exactly after ``TransformPrimSRT.undo()``. Undo and rollback then leave the layers as
+they were.
 """
 
 from __future__ import annotations
@@ -43,11 +55,12 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Sequence, Sized
-from typing import cast
+from typing import Protocol, cast
 
 import omni.kit.commands
 import omni.kit.undo
 import omni.usd
+from omni.kit.usd_undo import UsdLayerUndo
 
 from ..domain.errors import SceneApplyError, SceneError, SceneUnavailableError
 from ..domain.scene import (
@@ -73,6 +86,58 @@ from .undo import AtomicUndoGroup
 
 _LOGGER = logging.getLogger(__name__)
 _GROUP_NAME = "Group"
+RESERVE_TRANSFORM_SPECS = "LMChatReserveTransformSpecs"
+
+
+class _LayerUndo(Protocol):
+    """The part of ``omni.kit.usd_undo.UsdLayerUndo`` used here (omni has no stubs)."""
+
+    def reserve(self, path: str) -> None:
+        """Snapshot the spec at ``path`` (or record that there is none)."""
+        ...
+
+    def undo(self) -> None:
+        """Put every reserved spec back as it was."""
+        ...
+
+
+class LMChatReserveTransformSpecsCommand(omni.kit.commands.Command):
+    """Snapshot of the specs a transform of one prim may author; ``undo`` restores it.
+
+    ``do`` changes nothing on the stage. Registered as ``LMChatReserveTransformSpecs``.
+    """
+
+    def __init__(self, path: str, usd_context_name: str = "") -> None:
+        self._path = path
+        self._usd_context_name = usd_context_name
+        self._reserved: list[_LayerUndo] = []
+
+    def do(self) -> None:
+        """Snapshot the specs (again, on redo)."""
+        stage = cast("object", omni.usd.get_context(self._usd_context_name).get_stage())
+        reserved: list[_LayerUndo] = []
+        for layer, spec_paths in usd_read.transform_spec_paths(stage, self._path):
+            layer_undo = cast("_LayerUndo", UsdLayerUndo(layer))
+            for spec_path in spec_paths:
+                layer_undo.reserve(spec_path)
+            reserved.append(layer_undo)
+        self._reserved = reserved
+
+    def undo(self) -> None:
+        """Restore every snapshotted spec; remove specs that did not exist."""
+        for layer_undo in reversed(self._reserved):
+            layer_undo.undo()
+
+
+def register_commands() -> None:
+    """Register this module's Kit commands. Idempotent; the gateway calls it on use."""
+    if omni.kit.commands.get_command_class(RESERVE_TRANSFORM_SPECS) is not LMChatReserveTransformSpecsCommand:
+        omni.kit.commands.register(LMChatReserveTransformSpecsCommand)
+
+
+def unregister_commands() -> None:
+    """Unregister this module's Kit commands (extension shutdown)."""
+    omni.kit.commands.unregister(LMChatReserveTransformSpecsCommand)
 
 
 class _OpFailedError(Exception):
@@ -117,6 +182,7 @@ class KitSceneGateway(SceneGateway):
         stage = self._stage()
         if not ops:
             return ApplyResult(applied=0)
+        register_commands()
         group = AtomicUndoGroup()
         created: list[str] = []
         self._unrecorded = False
@@ -167,6 +233,7 @@ class KitSceneGateway(SceneGateway):
             case DeletePrims(paths=paths):
                 self._execute("DeletePrims", paths=list(paths), context_name=context)
             case SetTransform(path=path, translate=translate, rotate_xyz_deg=rotate, scale=scale):
+                self._execute(RESERVE_TRANSFORM_SPECS, path=path, usd_context_name=context)
                 self._execute(
                     "TransformPrimSRT",
                     path=path,

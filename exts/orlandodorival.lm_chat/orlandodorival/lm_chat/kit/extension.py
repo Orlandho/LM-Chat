@@ -18,7 +18,9 @@ Startup:
 
 Shutdown: cancel the running turn, deny any open approval prompt, close the window,
 then await ``McpHub.aclose`` and ``ChatProvider.aclose`` in a task on Kit's loop
-(``LMChatExtension.closing``).
+(``LMChatExtension.closing``), and unregister the Kit command of ``kit.scene_gateway``.
+No undo group can be open at that point: ``atomic_undo_group`` opens and closes its
+group within one synchronous call, with no ``await`` in between.
 
 Kit starts every ``IExt`` subclass it finds in the namespace of each python module the
 extension lists, and does not deduplicate them. This module therefore defines exactly
@@ -51,7 +53,7 @@ from ..tools.run_python import RunPythonTool
 from ..tools.scene_tools import make_scene_tools
 from .approval import KitApprovalGate
 from .python_executor import KitPythonExecutor
-from .scene_gateway import KitSceneGateway
+from .scene_gateway import KitSceneGateway, unregister_commands
 from .settings import AppSettings, ProviderProfile, SettingsStore
 from .window import ChatController, ChatWindow
 
@@ -251,6 +253,7 @@ class LMChatExtension(omni.ext.IExt):
         pending = tuple(task for task in (turn, connecting) if task is not None)
         resources = services.resources if services is not None else ()
         self._closing = asyncio.ensure_future(_release(pending, resources))
+        unregister_commands()
         if self in _running:
             _running.remove(self)
 
