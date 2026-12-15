@@ -49,6 +49,15 @@ if (-not $KitExe -or -not (Test-Path -LiteralPath $KitExe -PathType Leaf)) {
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $kitDir = Split-Path -Parent (Resolve-Path -LiteralPath $KitExe)
+# The run writes and caches extensions under the portable root. Refuse Kit's own data
+# folder, so a run can never write to, or prune, the extension cache of other apps.
+if ($env:LOCALAPPDATA) {
+    $kitDataDir = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA "ov")).TrimEnd("\")
+    $rootFull = [IO.Path]::GetFullPath($PortableRoot).TrimEnd("\")
+    if ($rootFull -ieq $kitDataDir -or $rootFull.StartsWith("$kitDataDir\", [StringComparison]::OrdinalIgnoreCase)) {
+        throw "PortableRoot must not be inside $kitDataDir (Kit's shared data and extension cache)."
+    }
+}
 New-Item -ItemType Directory -Force -Path $PortableRoot | Out-Null
 $PortableRoot = (Resolve-Path -LiteralPath $PortableRoot).Path -replace "\\", "/"
 $outputDir = "$PortableRoot/testoutput"
