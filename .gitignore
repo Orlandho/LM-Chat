@@ -22,6 +22,10 @@ uv.lock
 # Pytest y archivos de desarrollo local
 .pytest_cache/
 .pytest_temp/
+.coverage
+.coverage.*
+coverage.xml
+junit.xml
 scratch/
 
 .jules/
