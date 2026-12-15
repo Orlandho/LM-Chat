@@ -26,6 +26,10 @@
 .PARAMETER LogFile
     Where to save the full console log. Defaults to kit-tests.log in the portable root.
 
+.PARAMETER TestFilter
+    Optional omni.kit.test filter: only tests whose name contains it run, for example
+    "test_smoke" or "TestKitSceneGateway".
+
 .EXAMPLE
     ./scripts/run_kit_tests.ps1 -KitExe C:\kit-sdk\kit.exe
 #>
@@ -33,7 +37,8 @@
 param(
     [string] $KitExe = $env:KIT_EXE,
     [string] $PortableRoot = (Join-Path ([IO.Path]::GetTempPath()) "lm_chat_kit_tests"),
-    [string] $LogFile = ""
+    [string] $LogFile = "",
+    [string] $TestFilter = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -82,6 +87,9 @@ $kitArgs = @(
 ) + $registrySettings
 for ($i = 0; $i -lt $registrySettings.Count; $i++) {
     $kitArgs += "--/exts/omni.kit.test/testExtArgs/$i=$($registrySettings[$i])"
+}
+if ($TestFilter) {
+    $kitArgs += "--/exts/omni.kit.test/runTestsFilter=$TestFilter"
 }
 foreach ($folder in $extFolders) {
     $kitArgs += @("--ext-folder", $folder)

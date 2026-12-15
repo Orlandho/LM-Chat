@@ -74,9 +74,12 @@ class TestOmniverseExtensionLayout(unittest.TestCase):
         self.assertIn("module", data["python"])
         modules = data["python"]["module"]
         self.assertTrue(len(modules) > 0)
-        mod_name = modules[0].get("name")
-        self.assertEqual(mod_name, "orlandodorival.lm_chat")
-        self.assertFalse(mod_name.startswith("omni."), "Terceros no deben usar el namespace reservado omni.*")
+        # v2 (ADR-006): Kit loads the single IExt from orlandodorival.lm_chat.kit.extension.
+        names = [module.get("name") for module in modules]
+        self.assertEqual(names, ["orlandodorival.lm_chat.kit.extension", "orlandodorival.lm_chat.kit"])
+        for mod_name in names:
+            self.assertTrue(mod_name.startswith("orlandodorival.lm_chat"))
+            self.assertFalse(mod_name.startswith("omni."), "Terceros no deben usar el namespace reservado omni.*")
 
     def test_visual_assets_png_integrity(self):
         """Verifica que icon.png y preview.png sean archivos PNG válidos con cabecera y dimensiones estándar."""
@@ -101,13 +104,10 @@ class TestOmniverseExtensionLayout(unittest.TestCase):
     def test_orlandodorival_lm_chat_import_and_public_function(self):
         """Verifica la importabilidad real del namespace orlandodorival.lm_chat."""
         mod = importlib.import_module("orlandodorival.lm_chat")
-        self.assertTrue(hasattr(mod, "some_public_function"))
-        self.assertEqual(mod.some_public_function(3), 81)
 
         # Garantizar que se cargó el módulo real desde el sistema de archivos y no un mock huérfano
         self.assertTrue(hasattr(mod, "__file__"), "El módulo importado carece de __file__")
         self.assertIn("exts", mod.__file__.replace("\\", "/"), "El módulo no proviene de la ruta exts/")
-        self.assertTrue(hasattr(mod, "LMChatExtension"), "Falta la clase principal LMChatExtension en el paquete")
         self.assertTrue(hasattr(mod, "__version__"), "Falta __version__ en orlandodorival.lm_chat")
         self.assertTrue(re.match(r"^\d+\.\d+\.\d+", mod.__version__), f"Versión inválida: {mod.__version__}")
 
