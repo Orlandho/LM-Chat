@@ -258,6 +258,63 @@ def group_parent_path(paths: Sequence[str]) -> str:
     return str(common)
 
 
+# Every property Kit's TransformPrimSRT command may author on the prim it transforms.
+TRANSFORM_PROPERTIES = (
+    "xformOpOrder",
+    "xformOp:translate",
+    "xformOp:rotateX",
+    "xformOp:rotateY",
+    "xformOp:rotateZ",
+    "xformOp:rotateXYZ",
+    "xformOp:rotateXZY",
+    "xformOp:rotateYXZ",
+    "xformOp:rotateYZX",
+    "xformOp:rotateZXY",
+    "xformOp:rotateZYX",
+    "xformOp:orient",
+    "xformOp:scale",
+    "xformOp:transform",
+)
+
+
+def transform_spec_paths(stage: Usd.Stage, path: str) -> tuple[tuple[Sdf.Layer, tuple[str, ...]], ...]:
+    """Return, per layer, the spec paths a transform of the prim at ``path`` may author.
+
+    Kit's ``TransformPrimSRT`` writes to the stage's edit target, or to the session
+    layer (or one of its sublayers) that defines the prim or holds the xformOp. So the
+    layers are the session layer stack plus the edit target's layer; in the edit
+    target's layer, ``path`` is mapped with ``EditTarget.MapToSpecPath``.
+
+    In a layer with a prim spec at ``path``, the spec paths are its
+    ``TRANSFORM_PROPERTIES``. In a layer without one, authoring creates an ``over``
+    (and ``over`` parents as needed), so the spec path is the highest missing ancestor.
+    """
+    stack = list(stage.GetLayerStack(includeSessionLayers=True))
+    root = stage.GetRootLayer()
+    session_layers = stack[: stack.index(root)] if root in stack else []
+    edit_target = stage.GetEditTarget()
+    targets: list[tuple[Sdf.Layer, Sdf.Path]] = [(layer, Sdf.Path(path)) for layer in session_layers]
+    edit_layer = edit_target.GetLayer()
+    if edit_layer not in session_layers:
+        mapped = edit_target.MapToSpecPath(Sdf.Path(path))
+        targets.append((edit_layer, mapped))
+        # TransformPrimSRT sets values through GetEditTargetForLocalLayer, an identity
+        # mapping, so a mapped (variant) edit target may also get specs at the plain path.
+        if mapped != Sdf.Path(path):
+            targets.append((edit_layer, Sdf.Path(path)))
+    return tuple((layer, _transform_specs_in_layer(layer, spec_path)) for layer, spec_path in targets)
+
+
+def _transform_specs_in_layer(layer: Sdf.Layer, prim_path: Sdf.Path) -> tuple[str, ...]:
+    if layer.GetObjectAtPath(prim_path):
+        return tuple(str(prim_path.AppendProperty(name)) for name in TRANSFORM_PROPERTIES)
+    missing = prim_path
+    parent = missing.GetParentPath()
+    while not parent.IsAbsoluteRootPath() and not layer.GetObjectAtPath(parent):
+        missing, parent = parent, parent.GetParentPath()
+    return (str(missing),)
+
+
 def _prim_or_raise(stage: Usd.Stage, path: str) -> Usd.Prim:
     prim = stage.GetPseudoRoot() if path == "/" else stage.GetPrimAtPath(path)
     if not prim:

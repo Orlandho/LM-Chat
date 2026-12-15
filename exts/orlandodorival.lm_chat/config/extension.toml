@@ -14,9 +14,36 @@ repository = "https://github.com/Orlandho/LM-Chat"
 [package.write_protect]
 enabled = false
 
+# The single IExt (see docs/architecture/ADR-006-core-v2.md, cutover steps).
 [[python.module]]
-name = "orlandodorival.lm_chat"
+name = "orlandodorival.lm_chat.kit.extension"
+
+# Listed so that omni.kit.test discovers orlandodorival.lm_chat.kit.tests.
+[[python.module]]
+name = "orlandodorival.lm_chat.kit"
 
 [dependencies]
+"omni.kit.pip_archive" = {}  # bundles aiohttp, used by the provider adapters
 "omni.kit.uiapp" = {}
+"omni.kit.commands" = {}
+"omni.kit.usd_undo" = {}  # UsdLayerUndo, for the exact undo of SetTransform
 "omni.usd" = {}
+
+[settings]
+# Build the agent from the user's settings when the extension starts.
+exts."orlandodorival.lm_chat".connectOnStartup = true
+
+# Kit tests never read the user's settings or start MCP servers: they connect fakes.
+# Run them with scripts/run_kit_tests.ps1.
+[[test]]
+name = "startup"
+args = ["--/exts/orlandodorival.lm_chat/connectOnStartup=false"]
+
+[[test]]
+args = [
+    "--no-window",
+    "--/app/window/dpiScaleOverride=1.0",
+    "--/app/window/scaleToMonitor=false",
+    "--/exts/orlandodorival.lm_chat/connectOnStartup=false",
+]
+dependencies = ["omni.kit.ui_test"]

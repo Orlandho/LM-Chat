@@ -11,8 +11,14 @@ Behavior:
   ``kit.undo.atomic_undo_group``: the Kit commands it executes form one undo step.
 - If the code raises, the commands it executed are undone, and the formatted
   exception (traceback trimmed to the user's code) goes to ``ExecutionOutcome.error``.
-  ``SystemExit`` from ``sys.exit()`` is reported the same way, so the code cannot
-  close Kit through it (``os._exit`` still can: this is not a sandbox).
+- ``sys.exit()``, ``exit()`` and ``quit()`` are reported the same way and do not close
+  Kit. With ``/app/fastShutdown`` on, Kit replaces ``sys.exit`` with a function that
+  calls ``omni.kit.app.get_app().post_quit()`` before raising ``SystemExit`` (Kit SDK
+  ``kernel/py/omni/kit/app/_impl/__init__.py``); catching ``SystemExit`` does not undo
+  that posted quit. So, during the run only, ``sys.exit`` is swapped for a function
+  that raises ``SystemExit`` and posts nothing, and the globals shadow the ``exit`` and
+  ``quit`` builtins (which would also close ``sys.stdin``). Code that calls
+  ``post_quit()`` or ``os._exit()`` itself still ends Kit: this is not a sandbox.
 - Only ``omni.kit.commands`` are undoable. Direct USD API edits (``attr.Set(...)``)
   bypass Kit's undo stack and are neither undone nor rolled back.
 - ``print`` output is captured with ``contextlib.redirect_stdout``. ``sys.stdout`` is
@@ -26,9 +32,11 @@ from __future__ import annotations
 import builtins
 import contextlib
 import io
+import sys
 import time
 import traceback
 from types import TracebackType
+from typing import NoReturn
 
 import omni
 import omni.usd
@@ -37,6 +45,11 @@ from ..tools.run_python import CodeExecutor, ExecutionOutcome
 from .undo import atomic_undo_group
 
 _FILENAME = "<run_python>"
+
+
+def _contained_exit(status: object = None, /) -> NoReturn:
+    """``sys.exit`` without Kit's ``post_quit``: only raises ``SystemExit``."""
+    raise SystemExit(status)
 
 
 def _format_error(exc: BaseException) -> str:
@@ -66,12 +79,18 @@ class KitPythonExecutor(CodeExecutor):
             "__builtins__": builtins,
             "omni": omni,
             "stage": self._context.get_stage(),
+            "exit": _contained_exit,
+            "quit": _contained_exit,
         }
         buffer = io.StringIO()
         error: str | None = None
+        kit_exit = sys.exit
+        sys.exit = _contained_exit
         try:
             with contextlib.redirect_stdout(buffer), atomic_undo_group():
                 exec(compiled, namespace)  # noqa: S102 - user-approved code; see the module docstring
         except (Exception, SystemExit) as exc:
             error = _format_error(exc)
+        finally:
+            sys.exit = kit_exit
         return ExecutionOutcome(buffer.getvalue(), error, time.perf_counter() - start)

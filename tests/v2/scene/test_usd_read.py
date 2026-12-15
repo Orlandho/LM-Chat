@@ -174,3 +174,27 @@ def test_format_value_is_cut_at_the_limit(usd: UsdApi) -> None:
 def test_group_parent_path(usd: UsdApi) -> None:
     assert usd.read.group_parent_path(["/World/A/B", "/World/C"]) == "/World"
     assert usd.read.group_parent_path(["/A"]) == "/"
+
+
+def test_transform_spec_paths_cover_session_and_edit_target_layers(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    targets = usd.read.transform_spec_paths(stage, "/World/Cube")
+
+    assert [layer for layer, _ in targets] == [stage.GetSessionLayer(), stage.GetRootLayer()]
+    # No spec in the session layer: authoring there would create the over "/World".
+    assert targets[0][1] == ("/World",)
+    # The root layer defines the cube: every transform property of it.
+    expected = tuple(f"/World/Cube.{name}" for name in usd.read.TRANSFORM_PROPERTIES)
+    assert targets[1][1] == expected
+
+
+def test_transform_spec_paths_with_the_session_layer_as_edit_target(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    session = stage.GetSessionLayer()
+    usd.Sdf.CreatePrimInLayer(session, "/World")
+    stage.SetEditTarget(session)
+
+    targets = usd.read.transform_spec_paths(stage, "/World/Cube")
+
+    assert [layer for layer, _ in targets] == [session]
+    assert targets[0][1] == ("/World/Cube",)

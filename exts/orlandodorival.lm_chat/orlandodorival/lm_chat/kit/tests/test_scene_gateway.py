@@ -144,6 +144,37 @@ class TestKitSceneGateway(omni.kit.test.AsyncTestCase):
         self.assertEqual(self._scene(), before)
         self.assertEqual(len(_undo_stack()), 0)
 
+    async def test_set_transform_undo_is_exact_and_redo_reapplies_it(self) -> None:
+        """Undo removes the xformOps a transform added; redo applies the transform again.
+
+        The prim is created without xformOps, whatever ``PrimCreationWithDefaultXformOps``
+        says, so ``TransformPrimSRT`` creates them and its own undo would leave them
+        authored.
+        """
+        bare = f"{_ROOT}/Bare"
+        omni.kit.commands.execute(
+            "CreatePrimWithDefaultXform",
+            prim_type="Cube",
+            prim_path=bare,
+            select_new_prim=False,
+            create_default_xform=False,
+        )
+        omni.kit.undo.clear_stack()
+        before = self._scene()
+        names = {attribute.name for attribute in self._gateway.describe_prim(bare).attributes}
+        self.assertFalse({name for name in names if name.startswith("xformOp")}, names)
+
+        self._gateway.apply([SetTransform(bare, translate=(1.0, 2.0, 3.0), scale=(2.0, 2.0, 2.0))])
+        for _ in range(2):
+            self.assertTrue(omni.kit.undo.undo())
+            self.assertEqual(self._scene(), before)
+            self.assertTrue(omni.kit.undo.redo())
+            values = {item.name: item.value_repr for item in self._gateway.describe_prim(bare).attributes}
+            self.assertEqual(values["xformOp:translate"], "[1, 2, 3]")
+            self.assertEqual(values["xformOp:scale"], "[2, 2, 2]")
+        self.assertTrue(omni.kit.undo.undo())
+        self.assertEqual(self._scene(), before)
+
     async def test_failing_batch_leaves_stage_and_undo_stack_unchanged(self) -> None:
         """A batch that fails at op k is rolled back and leaves no undo or redo entry."""
         before = self._scene()
