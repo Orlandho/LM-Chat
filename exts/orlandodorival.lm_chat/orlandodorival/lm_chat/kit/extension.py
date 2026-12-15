@@ -234,6 +234,7 @@ class LMChatExtension(omni.ext.IExt):
         self._services: Services | None = None
         self._connect_task: asyncio.Task[None] | None = None
         self._closing: asyncio.Task[None] | None = None
+        self._releases: list[asyncio.Task[None]] = []
         self._approval = KitApprovalGate()
         self._controller = ChatController()
         self._window = ChatWindow(self._controller)
@@ -250,7 +251,8 @@ class LMChatExtension(omni.ext.IExt):
         self._approval.close()
         self._window.destroy()
         services, self._services = self._services, None
-        pending = tuple(task for task in (turn, connecting) if task is not None)
+        # Releases of replaced graphs are awaited, not cancelled.
+        pending = (*(task for task in (turn, connecting) if task is not None), *self._releases)
         resources = services.resources if services is not None else ()
         self._closing = asyncio.ensure_future(_release(pending, resources))
         unregister_commands()
@@ -296,17 +298,16 @@ class LMChatExtension(omni.ext.IExt):
         old, self._services = self._services, None
         pending = (previous_turn,) if previous_turn is not None else ()
         resources = old.resources if old is not None else ()
-        self._connect_task = asyncio.ensure_future(self._connect(factory, pending, resources))
+        # Its own task, so the old graph closes even if the connect task is cancelled
+        # before it first runs (a newer connect, or shutdown).
+        release = asyncio.ensure_future(_release(pending, resources))
+        self._releases.append(release)
+        release.add_done_callback(self._releases.remove)
+        self._connect_task = asyncio.ensure_future(self._connect(factory, release))
         return self._connect_task
 
-    async def _connect(
-        self,
-        factory: ServiceFactory,
-        pending: tuple[asyncio.Task[None], ...],
-        old_resources: tuple[AsyncClosable, ...],
-    ) -> None:
-        # Shielded: a newer connect may cancel this task, but the old graph must still close.
-        await asyncio.shield(_release(pending, old_resources))
+    async def _connect(self, factory: ServiceFactory, release: asyncio.Task[None]) -> None:
+        await asyncio.shield(release)
         try:
             services = await factory.build(self._approval)
         except LMChatError as exc:

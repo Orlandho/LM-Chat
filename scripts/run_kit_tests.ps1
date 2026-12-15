@@ -107,6 +107,8 @@ foreach ($folder in $extFolders) {
 Write-Host "Kit:           $KitExe"
 Write-Host "Portable root: $PortableRoot"
 Write-Host "Log:           $LogFile"
+# Kit writes to stderr; in Windows PowerShell 5.1, "Stop" would abort on that output.
+$ErrorActionPreference = "Continue"
 & $KitExe @kitArgs 2>&1 | Tee-Object -FilePath $LogFile
 $exitCode = $LASTEXITCODE
 Write-Host "Kit exit code: $exitCode (per-process logs in $outputDir)"

@@ -296,7 +296,12 @@ def transform_spec_paths(stage: Usd.Stage, path: str) -> tuple[tuple[Sdf.Layer, 
     targets: list[tuple[Sdf.Layer, Sdf.Path]] = [(layer, Sdf.Path(path)) for layer in session_layers]
     edit_layer = edit_target.GetLayer()
     if edit_layer not in session_layers:
-        targets.append((edit_layer, edit_target.MapToSpecPath(Sdf.Path(path))))
+        mapped = edit_target.MapToSpecPath(Sdf.Path(path))
+        targets.append((edit_layer, mapped))
+        # TransformPrimSRT sets values through GetEditTargetForLocalLayer, an identity
+        # mapping, so a mapped (variant) edit target may also get specs at the plain path.
+        if mapped != Sdf.Path(path):
+            targets.append((edit_layer, Sdf.Path(path)))
     return tuple((layer, _transform_specs_in_layer(layer, spec_path)) for layer, spec_path in targets)
 
 
