@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""Conversions from domain values to pxr values.
+"""Conversions between domain values and pxr values.
 
 ``kit/`` does not import pxr; it calls these helpers when a Kit command needs pxr
 arguments. Owner: work piece (b), scene.
@@ -8,22 +8,169 @@ arguments. Owner: work piece (b), scene.
 
 from __future__ import annotations
 
-from pxr import Gf, Usd
+from typing import Any, cast
 
+from pxr import Gf, Sdf, Usd
+
+from ..domain.errors import PrimNotFoundError
 from ..domain.scene import AttrValue
 from ..domain.values import Vec3
+
+# Scalar USD value type names, grouped by the Python value they accept.
+_BOOL_TYPES = frozenset({"bool"})
+_INT_TYPES = frozenset({"int", "uint", "int64", "uint64", "uchar"})
+_UNSIGNED_TYPES = frozenset({"uint", "uint64", "uchar"})
+_FLOAT_TYPES = frozenset({"half", "float", "double"})
+_NUMERIC_TYPES = _BOOL_TYPES | _INT_TYPES | _FLOAT_TYPES
+_TEXT_TYPES = frozenset({"string", "token"})
+_ASSET_TYPES = frozenset({"asset"})
+_UCHAR_MAX = 255
+_VEC3_SIZE = 3
 
 
 def to_vec3d(value: Vec3) -> Gf.Vec3d:
     """Convert a domain ``Vec3`` to ``Gf.Vec3d``."""
-    raise NotImplementedError("work piece (b)")
+    return Gf.Vec3d(float(value[0]), float(value[1]), float(value[2]))
+
+
+def from_vec3(value: object) -> Vec3 | None:
+    """Convert a 3-component pxr vector (``Gf.Vec3d``, ``Gf.Vec3f``...) to a ``Vec3``.
+
+    Gf vectors support ``len`` and indexing but not ``iter``, so they are read by
+    index. Returns None when ``value`` is not a 3-component numeric sequence.
+    """
+    vector = cast("Any", value)
+    try:
+        if len(vector) != _VEC3_SIZE:
+            return None
+        return (float(vector[0]), float(vector[1]), float(vector[2]))
+    except (TypeError, ValueError, IndexError):
+        return None
 
 
 def coerce_attribute_value(stage: Usd.Stage, path: str, name: str, value: AttrValue) -> object:
     """Convert ``value`` to the Python/pxr type of attribute ``path.name``.
 
+    Supported: bool, integer, floating point, string, token and asset scalars; Gf
+    vectors, matrices and quaternions from a flat tuple of numbers; arrays of those
+    from a flat tuple (``(1, 0, 0)`` is a one-element ``color3f[]``). Integer types
+    also take integral floats (``2.0``), and ``bool[]`` takes 0 and 1, because number
+    arrays arrive as floats. A token is checked against the attribute's
+    ``allowedTokens`` when it declares them.
+
     Raises:
         PrimNotFoundError: the prim does not exist.
         ValueError: the attribute does not exist or ``value`` cannot be converted.
     """
-    raise NotImplementedError("work piece (b)")
+    prim = stage.GetPrimAtPath(path)
+    if not prim:
+        raise PrimNotFoundError(path)
+    attribute = prim.GetAttribute(name)
+    if not attribute:
+        raise ValueError(f"attribute not found: {path}.{name}")
+    type_name = attribute.GetTypeName()
+    if type_name.isArray:
+        return _convert_array(type_name, value)
+    converted = _convert_scalar(type_name, value)
+    _check_allowed_tokens(attribute, converted)
+    return converted
+
+
+def _convert_scalar(type_name: Sdf.ValueTypeName, value: AttrValue) -> object:
+    key = str(type_name)
+    if key in _BOOL_TYPES:
+        if isinstance(value, bool):
+            return value
+    elif key in _INT_TYPES:
+        number = _as_int(value)
+        if number is not None:
+            _check_int_range(key, number)
+            return number
+    elif key in _FLOAT_TYPES:
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            return float(value)
+    elif key in _TEXT_TYPES:
+        if isinstance(value, str):
+            return value
+    elif key in _ASSET_TYPES:
+        if isinstance(value, str):
+            return Sdf.AssetPath(value)
+    else:
+        return _convert_gf(type_name, value)
+    raise ValueError(f"expected a {key} value, got {type(value).__name__}")
+
+
+def _convert_gf(type_name: Sdf.ValueTypeName, value: AttrValue) -> object:
+    python_class = type_name.type.pythonClass
+    if python_class is None:
+        raise ValueError(f"attribute type {type_name} is not supported")
+    numbers = _numbers(type_name, value)
+    try:
+        return python_class(*numbers)
+    except (TypeError, ValueError) as error:  # Boost.Python.ArgumentError is a TypeError
+        raise ValueError(f"cannot build a {type_name} value from {len(numbers)} numbers") from error
+
+
+def _convert_array(type_name: Sdf.ValueTypeName, value: AttrValue) -> object:
+    array_class = type_name.type.pythonClass
+    element_type = type_name.scalarType
+    if array_class is None:
+        raise ValueError(f"attribute type {type_name} is not supported")
+    numbers = _numbers(type_name, value)
+    if str(element_type) in _BOOL_TYPES:
+        # Arrays are number tuples in the domain (AttrValue), so bool[] takes 0 and 1.
+        if any(item not in (0, 1) for item in numbers):
+            raise ValueError(f"{type_name} needs 0 or 1 for each item")
+        elements: list[object] = [bool(item) for item in numbers]
+    elif str(element_type) in _NUMERIC_TYPES:
+        elements = [_convert_scalar(element_type, item) for item in numbers]
+    else:
+        element_class = element_type.type.pythonClass
+        if element_class is None:
+            raise ValueError(f"attribute type {type_name} is not supported")
+        size = len(element_class())
+        if size == 0 or len(numbers) % size:
+            raise ValueError(f"{type_name} needs a multiple of {size} numbers, got {len(numbers)}")
+        elements = [
+            _convert_gf(element_type, numbers[start : start + size]) for start in range(0, len(numbers), size)
+        ]
+    try:
+        return array_class(elements)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"cannot build a {type_name} value") from error
+
+
+def _numbers(type_name: Sdf.ValueTypeName, value: AttrValue) -> tuple[float, ...]:
+    if not isinstance(value, tuple) or any(isinstance(item, bool) for item in value):
+        raise ValueError(f"expected a tuple of numbers for {type_name}")
+    return value
+
+
+def _as_int(value: AttrValue) -> int | None:
+    """Return ``value`` as an int when it is one, or a float with an integral value.
+
+    Number arrays reach the gateway as floats (``AttrValue`` holds ``tuple[float, ...]``)
+    and JSON does not tell ``2`` from ``2.0``, so ``2.0`` is accepted; ``2.5`` is not.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
+
+
+def _check_int_range(key: str, value: int) -> None:
+    if key in _UNSIGNED_TYPES and value < 0:
+        raise ValueError(f"{key} must not be negative")
+    if key == "uchar" and value > _UCHAR_MAX:
+        raise ValueError(f"uchar must be at most {_UCHAR_MAX}")
+
+
+def _check_allowed_tokens(attribute: Usd.Attribute, value: object) -> None:
+    if str(attribute.GetTypeName()) != "token":
+        return
+    allowed = [str(token) for token in attribute.GetMetadata("allowedTokens") or ()]
+    if allowed and value not in allowed:
+        raise ValueError(f"{value!r} is not an allowed token; expected one of {allowed}")

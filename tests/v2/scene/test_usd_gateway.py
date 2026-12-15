@@ -1,0 +1,193 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""``UsdSceneGateway.apply`` on an in-memory usd-core stage."""
+
+from __future__ import annotations
+
+import pytest
+
+from orlandodorival.lm_chat.domain.errors import SceneApplyError
+from orlandodorival.lm_chat.domain.scene import (
+    ApplyResult,
+    BindMaterial,
+    CreatePrim,
+    DeletePrims,
+    GroupPrims,
+    MovePrim,
+    SceneOp,
+    SetAttribute,
+    SetTransform,
+)
+from orlandodorival.lm_chat.scene.gateway import SceneGateway
+
+from .conftest import UsdApi
+
+
+def test_gateway_satisfies_the_port(usd: UsdApi) -> None:
+    gateway: SceneGateway = usd.gateway.UsdSceneGateway(usd.new_world())
+    assert isinstance(gateway, usd.gateway.UsdSceneGateway)
+
+
+def test_create_prim(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    result = usd.gateway.UsdSceneGateway(stage).apply([CreatePrim("/World/Box", "Cube")])
+    assert result == ApplyResult(applied=1, created_paths=("/World/Box",))
+    assert stage.GetPrimAtPath("/World/Box").GetTypeName() == "Cube"
+
+
+def test_delete_prims_with_descendants(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    result = usd.gateway.UsdSceneGateway(stage).apply([DeletePrims(("/World/Looks", "/World/Looks/Red"))])
+    assert result == ApplyResult(applied=1)
+    assert not stage.GetPrimAtPath("/World/Looks")
+    assert not stage.GetPrimAtPath("/World/Looks/Red")
+
+
+def test_set_transform(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    op = SetTransform(
+        "/World/Sphere", translate=(1.0, 2.0, 3.0), rotate_xyz_deg=(0.0, 90.0, 0.0), scale=(2.0, 2.0, 2.0)
+    )
+    usd.gateway.UsdSceneGateway(stage).apply([op])
+    prim = stage.GetPrimAtPath("/World/Sphere")
+    assert tuple(prim.GetAttribute("xformOp:translate").Get()) == (1.0, 2.0, 3.0)
+    assert tuple(prim.GetAttribute("xformOp:rotateXYZ").Get()) == (0.0, 90.0, 0.0)
+    assert tuple(prim.GetAttribute("xformOp:scale").Get()) == (2.0, 2.0, 2.0)
+
+
+def test_set_transform_keeps_unset_components(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    usd.gateway.UsdSceneGateway(stage).apply([SetTransform("/World/Cube", scale=(3.0, 3.0, 3.0))])
+    prim = stage.GetPrimAtPath("/World/Cube")
+    assert tuple(prim.GetAttribute("xformOp:translate").Get()) == (1.0, 2.0, 3.0)
+    assert tuple(prim.GetAttribute("xformOp:scale").Get()) == (3.0, 3.0, 3.0)
+
+
+def test_set_attribute_scalar_and_array(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    usd.gateway.UsdSceneGateway(stage).apply(
+        [
+            SetAttribute("/World/Cube", "size", 4),
+            SetAttribute("/World/Cube", "primvars:displayColor", (1.0, 0.0, 0.0)),
+            SetAttribute("/World/Cube", "purpose", "proxy"),
+        ]
+    )
+    cube = stage.GetPrimAtPath("/World/Cube")
+    assert cube.GetAttribute("size").Get() == 4.0
+    assert [tuple(color) for color in cube.GetAttribute("primvars:displayColor").Get()] == [(1.0, 0.0, 0.0)]
+    assert cube.GetAttribute("purpose").Get() == "proxy"
+
+
+def test_bind_material(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    gateway = usd.gateway.UsdSceneGateway(stage)
+    gateway.apply([BindMaterial("/World/Cube", "/World/Looks/Red")])
+    assert gateway.describe_prim("/World/Cube").material_binding == "/World/Looks/Red"
+
+
+def test_group_prims_reports_the_group(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    result = usd.gateway.UsdSceneGateway(stage).apply([GroupPrims(("/World/Cube", "/World/Sphere"))])
+    assert result.created_paths == ("/World/Group",)
+    assert stage.GetPrimAtPath("/World/Group").GetTypeName() == "Xform"
+    assert stage.GetPrimAtPath("/World/Group/Cube")
+    assert stage.GetPrimAtPath("/World/Group/Sphere")
+    assert not stage.GetPrimAtPath("/World/Cube")
+
+
+def test_group_name_follows_kit_when_taken(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    stage.DefinePrim("/World/Group", "Xform")
+    result = usd.gateway.UsdSceneGateway(stage).apply([GroupPrims(("/World/Cube",))])
+    assert result.created_paths == ("/World/Group_01",)
+
+
+def test_move_prim_renames_and_reparents(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    result = usd.gateway.UsdSceneGateway(stage).apply(
+        [MovePrim("/World/Cube", "/World/Box"), MovePrim("/World/Box", "/World/Looks/Box")]
+    )
+    assert result.created_paths == ("/World/Looks/Box",)
+    assert stage.GetPrimAtPath("/World/Looks/Box").GetTypeName() == "Cube"
+    assert not stage.GetPrimAtPath("/World/Box")
+
+
+def test_created_paths_skip_prims_deleted_later_in_the_batch(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    result = usd.gateway.UsdSceneGateway(stage).apply(
+        [CreatePrim("/World/A", "Xform"), CreatePrim("/World/B", "Xform"), DeletePrims(("/World/A",))]
+    )
+    assert result == ApplyResult(applied=3, created_paths=("/World/B",))
+
+
+def test_empty_batch_is_a_no_op(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    before = stage.GetRootLayer().ExportToString()
+    assert usd.gateway.UsdSceneGateway(stage).apply([]) == ApplyResult(applied=0)
+    assert stage.GetRootLayer().ExportToString() == before
+
+
+_GOOD_OPS: tuple[SceneOp, ...] = (
+    CreatePrim("/World/New", "Cone"),
+    SetTransform("/World/New", translate=(5.0, 0.0, 0.0)),
+    SetAttribute("/World/Cube", "size", 9.0),
+    BindMaterial("/World/Sphere", "/World/Looks/Red"),
+    GroupPrims(("/World/Cube",)),
+    MovePrim("/World/Lamp", "/World/Light"),
+    DeletePrims(("/World/Looks",)),
+)
+
+_FAILING_OPS: dict[str, SceneOp] = {
+    "missing prim": DeletePrims(("/World/Missing",)),
+    "path taken": CreatePrim("/World/Sphere", "Cube"),
+    "unknown type": CreatePrim("/World/Thing", "NotAType"),
+    "bad path": CreatePrim("/World/my cube", "Cube"),
+    "wrong value type": SetAttribute("/World/Sphere", "radius", "big"),
+    "token not allowed": SetAttribute("/World/Sphere", "purpose", "everything"),
+    "missing attribute": SetAttribute("/World/Sphere", "noSuchAttr", 1.0),
+    "not a material": BindMaterial("/World/Sphere", "/World/Cube"),
+    "not xformable": SetTransform("/World/Looks/Red", translate=(1.0, 1.0, 1.0)),
+    "move onto existing": MovePrim("/World/Lamp", "/World/Sphere"),
+    "move below itself": MovePrim("/World/Looks", "/World/Looks/Inner"),
+    "move to missing parent": MovePrim("/World/Lamp", "/Nowhere/Lamp"),
+}
+
+
+@pytest.mark.parametrize("failed_index", [0, 3, len(_GOOD_OPS)])
+@pytest.mark.parametrize("failing", list(_FAILING_OPS.values()), ids=list(_FAILING_OPS))
+def test_failed_batch_restores_the_root_layer(usd: UsdApi, failed_index: int, failing: SceneOp) -> None:
+    stage = usd.new_world()
+    before = stage.GetRootLayer().ExportToString()
+    ops = [*_GOOD_OPS[:failed_index], failing, *_GOOD_OPS[failed_index:]]
+
+    with pytest.raises(SceneApplyError) as raised:
+        usd.gateway.UsdSceneGateway(stage).apply(ops)
+
+    assert raised.value.failed_index == failed_index
+    assert raised.value.rolled_back is True
+    assert raised.value.reason
+    assert stage.GetRootLayer().ExportToString() == before
+
+
+def test_good_ops_apply_together(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    result = usd.gateway.UsdSceneGateway(stage).apply(list(_GOOD_OPS))
+    assert result.applied == len(_GOOD_OPS)
+    assert result.created_paths == ("/World/New", "/World/Group", "/World/Light")
+
+
+def test_unexpected_exception_is_rolled_back(usd: UsdApi, monkeypatch: pytest.MonkeyPatch) -> None:
+    stage = usd.new_world()
+    before = stage.GetRootLayer().ExportToString()
+
+    def explode(_stage: object, _op: object, _created: object = None) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(usd.gateway, "verify_op", explode)
+    with pytest.raises(SceneApplyError) as raised:
+        usd.gateway.UsdSceneGateway(stage).apply([CreatePrim("/World/New", "Cube")])
+
+    assert raised.value.failed_index == 0
+    assert raised.value.reason == "RuntimeError: boom"
+    assert raised.value.rolled_back is True
+    assert stage.GetRootLayer().ExportToString() == before

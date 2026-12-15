@@ -4,23 +4,65 @@
 
 Used as the test double for everything above the scene layer and for headless
 runs. Owner: work piece (b), scene.
+
+Writes go to the root layer and mirror the Kit commands closely enough for tests:
+
+- ``SetTransform`` uses ``UsdGeom.XformCommonAPI`` (translate, rotateXYZ, scale), so a
+  prim whose op stack the common API cannot edit fails the batch.
+- ``MovePrim`` and ``GroupPrims`` are namespace edits of the root layer. Unlike Kit,
+  they keep local (not world) transforms and do not retarget relationships, and they
+  fail for prims that have no spec in the root layer.
 """
 
 from __future__ import annotations
 
+import logging
+import re
 from collections.abc import Sequence
 
-from pxr import Usd
+from pxr import Gf, Kind, Sdf, Usd, UsdGeom, UsdShade
 
+from ..domain.errors import SceneApplyError, SceneError
 from ..domain.scene import (
     ApplyResult,
+    BindMaterial,
+    CreatePrim,
+    DeletePrims,
+    GroupPrims,
+    MovePrim,
     PrimDetail,
     PrimQuery,
     SceneOp,
     SceneSnapshot,
+    SetAttribute,
+    SetTransform,
     SnapshotLimits,
 )
+from ..domain.values import Vec3
 from .gateway import SceneGateway
+from .usd_read import (
+    build_snapshot,
+    describe_prim,
+    existing_prims,
+    find_prims,
+    group_parent_path,
+    validate_op,
+    verify_op,
+)
+from .usd_values import coerce_attribute_value, to_vec3d
+
+_LOGGER = logging.getLogger(__name__)
+_GROUP_NAME = "Group"
+_INDEX_SUFFIX = re.compile(r"_(\d+)$")
+
+
+class _OpFailedError(Exception):
+    """Internal: carries the failing op's index and reason to ``apply``."""
+
+    def __init__(self, index: int, reason: str) -> None:
+        super().__init__(reason)
+        self.index = index
+        self.reason = reason
 
 
 class UsdSceneGateway(SceneGateway):
@@ -30,17 +72,133 @@ class UsdSceneGateway(SceneGateway):
         self._stage = stage
 
     def snapshot(self, limits: SnapshotLimits) -> SceneSnapshot:
-        """See ``SceneGateway.snapshot``."""
-        raise NotImplementedError("work piece (b)")
+        """See ``SceneGateway.snapshot``. The selection is always empty."""
+        return build_snapshot(self._stage, limits)
 
     def describe_prim(self, path: str) -> PrimDetail:
         """See ``SceneGateway.describe_prim``."""
-        raise NotImplementedError("work piece (b)")
+        return describe_prim(self._stage, path)
 
     def find_prims(self, query: PrimQuery) -> tuple[str, ...]:
         """See ``SceneGateway.find_prims``."""
-        raise NotImplementedError("work piece (b)")
+        return find_prims(self._stage, query)
 
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
-        """See ``SceneGateway.apply``."""
-        raise NotImplementedError("work piece (b)")
+        """See ``SceneGateway.apply``.
+
+        The root layer is saved with ``ExportToString`` before the batch and restored
+        with ``ImportFromString`` if an op fails.
+        """
+        if not ops:
+            return ApplyResult(applied=0)
+        layer = self._stage.GetRootLayer()
+        saved = layer.ExportToString()
+        created: list[str] = []
+        try:
+            with Usd.EditContext(self._stage, Usd.EditTarget(layer)):
+                for index, op in enumerate(ops):
+                    new_path = self._apply_checked(layer, index, op)
+                    if new_path is not None:
+                        created.append(new_path)
+        except _OpFailedError as failure:
+            error = SceneApplyError(failure.index, failure.reason, rolled_back=self._restore(layer, saved))
+            raise error from failure.__cause__
+        return ApplyResult(applied=len(ops), created_paths=existing_prims(self._stage, created))
+
+    def _apply_checked(self, layer: Sdf.Layer, index: int, op: SceneOp) -> str | None:
+        try:
+            validate_op(self._stage, op)
+            new_path = self._apply_one(layer, op)
+            verify_op(self._stage, op, new_path)
+        except (SceneError, ValueError) as error:
+            raise _OpFailedError(index, str(error)) from error
+        except Exception as error:
+            _LOGGER.warning("scene op #%d raised unexpectedly", index, exc_info=True)
+            raise _OpFailedError(index, f"{type(error).__name__}: {error}") from error
+        return new_path
+
+    def _apply_one(self, layer: Sdf.Layer, op: SceneOp) -> str | None:
+        stage = self._stage
+        new_path: str | None = None
+        match op:
+            case CreatePrim(path=path, prim_type=prim_type):
+                stage.DefinePrim(path, prim_type)
+                new_path = path
+            case DeletePrims(paths=paths):
+                for path in Sdf.Path.RemoveDescendentPaths([Sdf.Path(p) for p in paths]):
+                    stage.RemovePrim(path)
+            case SetTransform(path=path, translate=translate, rotate_xyz_deg=rotate, scale=scale):
+                _set_transform(stage.GetPrimAtPath(path), translate, rotate, scale)
+            case SetAttribute(path=path, name=name, value=value):
+                converted = coerce_attribute_value(stage, path, name, value)
+                if not stage.GetPrimAtPath(path).GetAttribute(name).Set(converted):
+                    raise ValueError(f"could not set {path}.{name}")
+            case BindMaterial(path=path, material_path=material_path):
+                material = UsdShade.Material(stage.GetPrimAtPath(material_path))
+                if not UsdShade.MaterialBindingAPI.Apply(stage.GetPrimAtPath(path)).Bind(material):
+                    raise ValueError(f"could not bind {material_path} to {path}")
+            case GroupPrims(paths=paths):
+                new_path = self._group(layer, paths)
+            case MovePrim(path=path, new_path=target):
+                _move_specs(layer, {path: target})
+                new_path = target
+        return new_path
+
+    def _group(self, layer: Sdf.Layer, paths: tuple[str, ...]) -> str:
+        sources = Sdf.Path.RemoveDescendentPaths([Sdf.Path(p) for p in paths])
+        parent = Sdf.Path(group_parent_path([str(p) for p in sources]))
+        group_path = _next_free_path(self._stage, parent.AppendChild(_GROUP_NAME))
+        group = UsdGeom.Xform.Define(self._stage, group_path)
+        Usd.ModelAPI(group.GetPrim()).SetKind(Kind.Tokens.group)
+        moves: dict[str, str] = {}
+        taken: dict[str, int] = {}
+        for source in sources:
+            # Same naming as Kit's GroupPrimsCommand when two prims share a name.
+            name = source.name
+            count = taken.get(name, -1) + 1
+            taken[name] = count
+            target = group_path.AppendChild(name if count == 0 else f"{name}_{count - 1}")
+            moves[str(source)] = str(target)
+        _move_specs(layer, moves)
+        return str(group_path)
+
+    def _restore(self, layer: Sdf.Layer, saved: str) -> bool:
+        try:
+            restored = bool(layer.ImportFromString(saved))
+        except Exception:
+            _LOGGER.exception("could not restore the root layer after a failed batch")
+            return False
+        return restored and layer.ExportToString() == saved
+
+
+def _set_transform(prim: Usd.Prim, translate: Vec3 | None, rotate: Vec3 | None, scale: Vec3 | None) -> None:
+    api = UsdGeom.XformCommonAPI(prim)
+    if not api:
+        raise ValueError(f"{prim.GetPath()} has an xformOp stack that XformCommonAPI cannot edit")
+    ok = True
+    if translate is not None:
+        ok = api.SetTranslate(to_vec3d(translate)) and ok
+    if rotate is not None:
+        ok = api.SetRotate(Gf.Vec3f(*rotate), UsdGeom.XformCommonAPI.RotationOrderXYZ) and ok
+    if scale is not None:
+        ok = api.SetScale(Gf.Vec3f(*scale)) and ok
+    if not ok:
+        raise ValueError(f"could not set the transform of {prim.GetPath()}")
+
+
+def _move_specs(layer: Sdf.Layer, moves: dict[str, str]) -> None:
+    edit = Sdf.BatchNamespaceEdit()
+    for source, target in moves.items():
+        edit.Add(source, target)
+    if not layer.CanApply(edit) or not layer.Apply(edit):
+        raise ValueError(f"cannot move {', '.join(moves)} in the root layer")
+
+
+def _next_free_path(stage: Usd.Stage, path: Sdf.Path) -> Sdf.Path:
+    """Return ``path`` or the first free ``<path>_01``, ``_02``... (Kit's naming)."""
+    text = str(path)
+    while stage.GetPrimAtPath(text):
+        match = _INDEX_SUFFIX.search(text)
+        number = int(match.group(1)) + 1 if match else 1
+        text = _INDEX_SUFFIX.sub("", text) + f"_{number:02d}"
+    return Sdf.Path(text)
