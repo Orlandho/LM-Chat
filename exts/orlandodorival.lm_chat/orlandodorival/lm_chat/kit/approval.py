@@ -1,0 +1,187 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""``ApprovalGate`` that asks the user in an omni.ui prompt window.
+
+Owner: work piece (d), kit and UI.
+
+Rules (see ``agent.approval.ApprovalGate``):
+    - The prompt shows the tool name, its effect and the ``Tool.preview`` summary. The
+      raw arguments are in a collapsed section.
+    - EXTERNAL calls always ask. Only WRITE prompts offer "remember for this session",
+      which is off by default. EXTERNAL approvals are never remembered.
+    - Closing the prompt, cancelling the waiting turn, or shutting the gate down counts
+      as DENIED.
+    - Requests are shown one at a time, in arrival order.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+from omni import ui
+
+from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest
+from ..domain.tools import ToolEffect
+
+PROMPT_TITLE = "LM-Chat: approve tool call"
+
+_EFFECT_NOTES: dict[ToolEffect, str] = {
+    ToolEffect.WRITE: "Changes the open stage. The whole batch is one undo step.",
+    ToolEffect.EXTERNAL: (
+        "May act beyond the stage, with every right of the Kit process (files, network, "
+        "settings). Its output is untrusted data."
+    ),
+}
+
+_STYLE = {
+    "Label::title": {"font_size": 18},
+    "Label::effect_write": {"color": 0xFF3FB0FF},
+    "Label::effect_external": {"color": 0xFF4040FF},
+}
+
+
+def _pretty_arguments(arguments_json: str) -> str:
+    """Indent the arguments for reading; invalid JSON is shown as received."""
+    try:
+        return json.dumps(json.loads(arguments_json), indent=2, ensure_ascii=False)
+    except ValueError:
+        return arguments_json
+
+
+class _Prompt:
+    """The omni.ui window for one request. ``on_answer`` is called at most once."""
+
+    def __init__(self, request: ApprovalRequest, future: asyncio.Future[ApprovalDecision]) -> None:
+        self.request = request
+        self._future = future
+        self._remember = ui.SimpleBoolModel(False)
+        self._closing = False
+        self.window = ui.Window(
+            PROMPT_TITLE,
+            width=560,
+            height=0,
+            auto_resize=True,
+            flags=ui.WINDOW_FLAGS_NO_COLLAPSE | ui.WINDOW_FLAGS_NO_DOCKING,
+            visibility_changed_fn=self._on_visibility_changed,
+        )
+        self._build()
+
+    def _build(self) -> None:
+        request = self.request
+        allow_remember = request.effect == ToolEffect.WRITE
+        with self.window.frame, ui.VStack(spacing=6, height=0, style=_STYLE):
+            ui.Label(request.tool_name, name="title", height=0)
+            ui.Label(
+                f"Effect: {request.effect.value.upper()}. {_EFFECT_NOTES[request.effect]}",
+                name=f"effect_{request.effect.value}",
+                word_wrap=True,
+                height=0,
+            )
+            with ui.ScrollingFrame(height=ui.Pixel(180)):
+                ui.Label(request.summary, word_wrap=True, identifier="lm_chat_approval_summary")
+            with ui.CollapsableFrame("Arguments", collapsed=True, height=0):
+                ui.StringField(
+                    ui.SimpleStringModel(_pretty_arguments(request.arguments_json)),
+                    multiline=True,
+                    read_only=True,
+                    height=ui.Pixel(140),
+                )
+            if allow_remember:
+                with ui.HStack(height=0, spacing=6):
+                    ui.CheckBox(self._remember, width=20, identifier="lm_chat_approval_remember")
+                    ui.Label("Approve stage changes for the rest of this session")
+            with ui.HStack(height=0, spacing=8):
+                ui.Spacer()
+                ui.Button(
+                    "Deny",
+                    width=100,
+                    identifier="lm_chat_approval_deny",
+                    clicked_fn=lambda: self.answer(ApprovalDecision.DENIED),
+                )
+                ui.Button(
+                    "Approve",
+                    width=100,
+                    identifier="lm_chat_approval_approve",
+                    clicked_fn=lambda: self.answer(ApprovalDecision.APPROVED),
+                )
+
+    @property
+    def remember(self) -> bool:
+        """True when the user ticked "remember for this session" (WRITE only)."""
+        return self.request.effect == ToolEffect.WRITE and self._remember.get_value_as_bool()
+
+    def answer(self, decision: ApprovalDecision) -> None:
+        """Resolve this prompt's request. Later answers are ignored."""
+        if not self._future.done():
+            self._future.set_result(decision)
+
+    def _on_visibility_changed(self, visible: bool) -> None:
+        if not visible and not self._closing:
+            self.answer(ApprovalDecision.DENIED)
+
+    def destroy(self) -> None:
+        """Close the window without answering again."""
+        self._closing = True
+        self.window.visible = False
+        self.window.destroy()
+
+
+class KitApprovalGate(ApprovalGate):
+    """Asks the user in a prompt window; may remember WRITE approvals for the session."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._prompt: _Prompt | None = None
+        self._remember_writes = False
+        self._closed = False
+
+    @property
+    def remembers_writes(self) -> bool:
+        """True when the user opted in to approve WRITE calls for this session."""
+        return self._remember_writes
+
+    @property
+    def pending(self) -> ApprovalRequest | None:
+        """The request the open prompt is asking about, if any."""
+        return self._prompt.request if self._prompt else None
+
+    def forget_session_approvals(self) -> None:
+        """Ask again for every WRITE call from now on."""
+        self._remember_writes = False
+
+    def answer(self, decision: ApprovalDecision, *, remember: bool = False) -> None:
+        """Answer the open prompt, as its buttons do. No-op when nothing is pending.
+
+        ``remember`` applies to an approved WRITE request only.
+        """
+        prompt = self._prompt
+        if prompt is None:
+            return
+        if remember and decision == ApprovalDecision.APPROVED and prompt.request.effect == ToolEffect.WRITE:
+            self._remember_writes = True
+        prompt.answer(decision)
+
+    def close(self) -> None:
+        """Deny the open request and every later one. Used on shutdown."""
+        self._closed = True
+        self.answer(ApprovalDecision.DENIED)
+
+    async def request(self, request: ApprovalRequest) -> ApprovalDecision:
+        """See ``ApprovalGate.request``."""
+        async with self._lock:
+            if self._closed:
+                return ApprovalDecision.DENIED
+            if request.effect == ToolEffect.WRITE and self._remember_writes:
+                return ApprovalDecision.APPROVED
+            future: asyncio.Future[ApprovalDecision] = asyncio.get_running_loop().create_future()
+            prompt = _Prompt(request, future)
+            self._prompt = prompt
+            try:
+                decision = await future
+            finally:
+                self._prompt = None
+                prompt.destroy()
+            if decision == ApprovalDecision.APPROVED and prompt.remember:
+                self._remember_writes = True
+            return decision

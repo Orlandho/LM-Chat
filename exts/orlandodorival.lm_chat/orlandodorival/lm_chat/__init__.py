@@ -1,17 +1,10 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-# Copyright (c) 2026 Orlando Dorival
+"""LM-Chat: AI agent for NVIDIA Omniverse Kit.
 
+This package ``__init__`` holds metadata only and imports nothing, so the v2 layers
+import without Kit. Kit loads the extension from ``orlandodorival.lm_chat.kit.extension``
+(see ``config/extension.toml`` and ``docs/architecture/ADR-006-core-v2.md``).
 """
-LM-Chat™: Autonomous Spatial AI Assistant & Neural Copilot for NVIDIA Omniverse.
-"""
 
-__version__ = "1.2.0"
-
-try:
-    from extension import *
-except (ImportError, ModuleNotFoundError):
-    pass
-
-
-def some_public_function(x: int) -> int:
-    return x ** 4
+__version__ = "2.0.0"
