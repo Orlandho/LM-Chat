@@ -52,7 +52,7 @@ Paths below are relative to `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/
 | `CodeExecutor` (`tools/run_python.py`) | `KitPythonExecutor` | (c) |
 | `AgentLoop` (`agent/loop.py`) | `ToolCallingAgentLoop` | (c) |
 | `ApprovalGate` (`agent/approval.py`) | `KitApprovalGate` | (d) |
-| `SettingsStore`, `HistoryStore` (`kit/settings.py`, `kit/history_store.py`) | same files | (e) |
+| `SettingsStore`, `HistoryStore` (`app/settings.py`, `app/history.py`, Kit-free; #163) | same files | (e) |
 
 ## Order
 
@@ -389,8 +389,9 @@ While porting:
 ## (e) Migration, deletion and CI
 
 **Owns:**
-- `pkg/kit/settings.py`, `pkg/kit/history_store.py`
-- `tests/v2/kit/**`
+- `pkg/app/settings.py`, `pkg/app/history.py`, `pkg/app/_files.py` (the Kit-free `app`
+  layer, added in #163)
+- `tests/v2/app/**`
 - In phase 3:
   - `.github/workflows/**`, `requirements-test.txt`;
   - `pyproject.toml` (pytest section, after the repository hygiene branch lands);
@@ -401,6 +402,8 @@ While porting:
 **Phase 1:**
 - Port `SettingsStore` and `HistoryStore`. Both read the v1 files.
 - Writes are atomic: write a temporary file, then replace.
+- API keys: the first non-empty environment variable named in the profile
+  (`api_key_env`) wins; the key stored in the file is the fallback.
 
 **Phase 3:**
 - Delete v1.
@@ -426,8 +429,8 @@ While porting:
 
 | v1 module | Kept | Dropped | Goes to | Piece |
 |---|---|---|---|---|
-| `logic/chat_history.py` | JSON file per session; the `LM_CHAT_STORAGE_PATH` override; the `0o700` directory; `generate_title_from_prompt`; export and import as JSON; the v1 file reader | dict-based API; `print` error reporting | `pkg/kit/history_store.py` | (e) |
-| `logic/settings_manager.py` | provider list and defaults; custom models; MCP server entries; reading v1 `settings.json`; the effective API key rule (file value, else environment) | execution/turbo modes (replaced by approval); cluster and VRAM managers (out of scope for 2.0) | `pkg/kit/settings.py`; presets go to `pkg/providers/presets.py` (a) | (e), (a) |
+| `logic/chat_history.py` | JSON file per session; the `LM_CHAT_STORAGE_PATH` override; the `0o700` directory; `generate_title_from_prompt`; export and import as JSON; the v1 file reader | dict-based API; `print` error reporting | `pkg/app/history.py` | (e) |
+| `logic/settings_manager.py` | provider list and defaults; custom models; MCP server entries; reading v1 `settings.json`; an API key from the environment or the file (v2 order: environment variable first, then the file) | execution/turbo modes (replaced by approval); cluster and VRAM managers (out of scope for 2.0) | `pkg/app/settings.py`; presets go to `pkg/providers/presets.py` (a) | (e), (a) |
 | `logic/usd_inspector.py` | `find_prims_by_query` as `find_prims` | `_is_mock` fallbacks; `audit_missing_assets` and `get_layer_stack_status` (deferred, possible future READ tools) | `pkg/scene/usd_read.py` | (b) |
 | `logic/usd_context.py` | `get_stage_context_as_json` as `build_snapshot`; `get_prim_summary` as `describe_prim` | `_is_mock` fallbacks; JSON string output (now typed values) | `pkg/scene/usd_read.py` | (b) |
 | `mcp/omni_mcp_registry.py` | stdio subprocess launch and JSON-RPC framing ideas | global registry; the hard-coded protocol version `2024-11-05`; unmarked output | `pkg/tools/mcp.py` | (c) |
@@ -439,8 +442,9 @@ While porting:
 
 1. **API key storage.** v1 stores keys in plain text in `settings.json`, with an
    environment fallback.
-   - Default for 2.0: keep reading both. Prefer an environment variable name in new
-     profiles. Restrict the file permissions.
+   - Default for 2.0: keep reading both, environment variable first, then the file.
+     Prefer an environment variable name in new profiles. Restrict the file
+     permissions. Implemented this way in #163.
    - Decision for: Orlando.
 2. **MCP client.** A minimal in-house stdio client, or the official `mcp` Python SDK.
    - Default: the in-house client, unless the SDK installs cleanly into Kit's

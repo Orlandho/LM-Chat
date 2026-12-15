@@ -1,15 +1,16 @@
 cff-version: 1.2.0
-message: "Si utilizas este software, por favor cítalo utilizando estos metadatos."
+message: "If you use this software, please cite it using these metadata."
 authors:
   - family-names: "Dorival Castañeda"
     given-names: "Orlando Jesús"
     orcid: "https://orcid.org/0009-0007-4312-108X"
-title: "LM-Chat™: Autonomous Spatial AI Assistant & Copilot for NVIDIA Omniverse"
+title: "LM-Chat: language-model chat and tool calling for NVIDIA Omniverse Kit"
 abstract: >-
-  Suite empresarial de IA espacial agéntica para el ecosistema NVIDIA Omniverse.
-  Permite generar, manipular, simular y corregir geometría y cinemática 3D
-  en OpenUSD mediante modelos de lenguaje locales (LM Studio, Ollama, vLLM)
-  y en la nube (Gemini, Claude, OpenAI) con bucle ReAct y MCP.
+  An Omniverse Kit extension in which a language model reads the open OpenUSD
+  stage and, with the user's approval, edits it through typed tool calls. It
+  talks to OpenAI-compatible endpoints (such as LM Studio, Ollama, OpenAI and
+  Gemini) and to the Anthropic Messages API, and includes a client for MCP
+  servers over stdio.
 version: 1.2.0
 date-released: 2026-10-14
 url: "https://github.com/Orlandho/LM-Chat"
@@ -18,8 +19,8 @@ keywords:
   - "NVIDIA Omniverse"
   - "OpenUSD"
   - "LM-Chat"
-  - "Agentic AI"
-  - "Spatial AI"
+  - "Omniverse Kit"
+  - "Tool calling"
+  - "Model Context Protocol"
   - "Python"
-  - "ReAct Pattern"
 license: Apache-2.0

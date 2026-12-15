@@ -1,107 +1,247 @@
-# LM-Chat™: Autonomous Spatial AI Assistant & Neural Copilot for NVIDIA Omniverse
+# LM-Chat
 
-[![Kit SDK](https://img.shields.io/badge/Omniverse%20Kit-107%2B-76B900?logo=nvidia)](https://www.nvidia.com/en-us/omniverse/)
-[![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python)](https://www.python.org/)
-[![OpenUSD](https://img.shields.io/badge/OpenUSD-v23.11%2B-blue)](https://openusd.org/)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![CI](https://github.com/Orlandho/LM-Chat/actions/workflows/test.yml/badge.svg?branch=develop)](https://github.com/Orlandho/LM-Chat/actions/workflows/test.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-**LM-Chat™** is an enterprise-grade Autonomous Spatial AI suite and neural copilot integrated natively within the **NVIDIA Omniverse** ecosystem. It bridges conversational Large Language Models (LLMs) with 3D **OpenUSD** (Universal Scene Description), enabling developers, engineers, and digital twin creators to generate, simulate, and manipulate complex 3D worlds through natural language.
+LM-Chat is an NVIDIA Omniverse Kit extension (`orlandodorival.lm_chat`, Python) that adds a
+chat window to a Kit app. A language model reads the open OpenUSD stage and changes it
+through typed tool calls. You approve each change (or opt in to approve stage changes for
+the session), and each approved batch is one undo step.
 
-> **Status:** the code is being rewritten for 2.0.0 (see [`docs/architecture/ADR-006-core-v2.md`](docs/architecture/ADR-006-core-v2.md)). The v1 code, including the terminal CLI, has been removed. The sections below still describe the 1.x feature set and will be rewritten before the 2.0.0 release.
+> **Status: 2.0.0 is in development on `develop` and not released yet.** The window runs
+> the real agent loop against the provider in your settings. In Kit it is tested end to
+> end with a scripted provider; runs against a live model and an install from the release
+> ZIP are still pending. See [Status and known limits](#status-and-known-limits). The
+> latest published release, v1.2.0, is the old v1 code.
 
----
+**Reviewers:** start with [docs/REVIEWERS.md](docs/REVIEWERS.md), a 5-minute path through
+the code.
 
-## 🌟 Key Capabilities
+## Why it is built this way
 
-* **Interface:**
-  - **Native Omniverse GUI (`omni.ui`):** Modern dockable chat window with streaming Markdown output, dynamic status indicators, and one-click code execution.
-  - The terminal CLI of 1.x was removed; a v2 CLI is planned.
-* **Multi-Provider Inference Router:**
-  - **Local Privacy (Air-Gapped):** LM Studio (`:1234`), Ollama (`:11434`), vLLM (`:8000`) on NVIDIA RTX GPUs (RTX 40/50 Series) with auto-failover and cluster pooling.
-  - **Cloud / Hybrid:** Google Gemini (3.8 / 3.7 Flash / Pro), OpenAI (GPT-4o/o3), Anthropic Claude (3.7 / 3.5 Sonnet) via standard OpenAI-compatible API endpoints.
-* **OpenUSD Spatial Context Serializer:**
-  - Real-time serialization of stage hierarchy, prims, transforms, lights, materials, and physics metadata into structured JSON for LLM spatial awareness.
-* **Self-Healing ReAct Loop:**
-  - Automatic detection and interception of runtime Python / OpenUSD exceptions (`Sdf.PathError`, `Tf.DiagnosticMark`). The agent analyzes the traceback and self-corrects autonomously up to configurable retries.
-* **Model Context Protocol (MCP) Registry:**
-  - Standard JSON-RPC 2.0 tool execution allowing the AI to read design docs, specifications, and external data sources (Google Drive, local files, CAD specs).
+- **Ports and adapters.** The core talks to four ports (`ChatProvider`, `SceneGateway`,
+  `Tool`, `ApprovalGate`). Kit, HTTP and USD sit behind adapters, so every layer except
+  the Kit one is tested on plain Python. The Kit-free `app/` layer (settings, history,
+  `build_services`) wires the graph; `kit/` only adds the Kit pieces.
+- **Kit only in `kit/`, `pxr` only in `scene/`.** Tests check these import rules on
+  every module (`tests/v2/test_import_boundaries.py`, `tests/v2/test_import_isolation.py`).
+- **Failures raise.** No status dicts, no "simulated" success when Kit is missing. The
+  provider stream reports errors in-band, so a turn always ends with a terminal event.
+- **The loop enforces approval, not the prompt.** Every tool declares an effect (READ,
+  WRITE or EXTERNAL), and the agent loop asks the user before each WRITE or EXTERNAL call.
 
----
+The decision record is [ADR-006](docs/architecture/ADR-006-core-v2.md). The layers and
+one turn are drawn in [docs/architecture/overview.md](docs/architecture/overview.md).
 
-## 📐 Extension Metadata & Identification
+## What exists today
 
-* **Commercial Brand:** `LM-Chat™`
-* **NVIDIA Omniverse Extension ID:** `orlandodorival.lm_chat`
-* **Extension Title:** `LM-Chat: AI Agent & MCP Integration`
-* **Official Entry Module:** `orlandodorival/lm_chat/kit/extension.py`
-* **Package Directory:** `exts/orlandodorival.lm_chat/`
-* **Configuration Manifest:** `exts/orlandodorival.lm_chat/config/extension.toml`
-* **Visual Assets:** `data/icon.png`, `data/preview.png`
+Implemented on `develop` and covered by pytest or the Kit tests:
 
----
+- **Streaming chat** over two wire formats: OpenAI-compatible Chat Completions and the
+  Anthropic Messages API. Text and reasoning stream to the window; tool calls are shown
+  as they run. The model catalog comes from `GET /models`. Reasoning that a provider
+  needs back is replayed: Anthropic thinking blocks only after the last user message,
+  and Gemini 3 thought signatures (kept in `ToolCall.signature`) only to the Gemini host.
+- **Tool-calling agent loop** (`agent/tool_calling_loop.py`) with separate budgets for
+  tool rounds, repairs of invalid calls and calls per round. When the tool-round or
+  repair budget runs out, the loop makes one last request without tools, so the user
+  still gets an answer.
+- **Typed scene tools** (`tools/scene_tools.py`):
+  - READ: `scene_snapshot`, `describe_prim` (including the prim's world-space bounding
+    box, `PrimDetail.world_bbox`), `find_prims`;
+  - WRITE: `apply_scene_ops`, a batch of up to 64 ops (`create_prim`, `delete_prims`,
+    `set_transform`, `set_attribute`, `bind_material`, `group_prims`, `move_prim`)
+    applied all or nothing.
+- **Atomic undo in Kit** (`kit/scene_gateway.py`, `kit/undo.py`): each op runs as Kit
+  commands (two for `set_transform`, one for the others), all inside one undo group. A
+  failing op rolls back the ops before it.
+- **`run_python`** (EXTERNAL): runs Python in the Kit process after the user approves the
+  exact code. It is not a sandbox. See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md).
+- **MCP client** (`tools/mcp.py`): stdio MCP servers from the settings start with the
+  extension and stop when it is disabled or Kit exits. Their tools are EXTERNAL, and
+  their output reaches the model inside an untrusted-data envelope.
+- **Settings and history** (`app/settings.py`, `app/history.py`): JSON files written
+  atomically, owner-only. API keys come from an environment variable first, then the
+  file.
+- **omni.ui window and approval prompt** (`kit/window.py`, `kit/approval.py`): transcript,
+  status, prompt field, Send and Stop. WRITE and EXTERNAL calls open a prompt that shows
+  the tool, its effect and a preview.
 
-## 🚀 Installation & Usage in NVIDIA Omniverse
+Paths above are relative to `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/`.
 
-LM-Chat follows the official NVIDIA Omniverse Kit directory layout (`exts/` structure) and standard Community Registry guidelines.
+## Supported providers
 
-### Method 1: Git URL via Extension Search Paths (Recommended for Developers)
+Two adapters cover five presets (`providers/presets.py`):
 
-1. In Omniverse Kit, USD Composer, Isaac Sim, or Omniverse Code, open **Window > Extensions** (or press `Ctrl + E`).
-2. Click the gear icon (**Settings**) next to the search bar.
-3. In **Extension Search Paths**, click the **+** button to add a new path and paste:
-   ```text
-   git://github.com/Orlandho/LM-Chat.git?branch=main&dir=exts
-   ```
-   *Alternative HTTPS URL:*
-   ```text
-   https://github.com/Orlandho/LM-Chat.git?branch=main&dir=exts
-   ```
-4. Omniverse Kit will clone and index the extension automatically.
-5. In the **Community** tab of the Extension Manager, search for **LM-Chat** (ID: `orlandodorival.lm_chat`).
-6. Toggle the extension **ON** (enable **AUTOLOAD** if you want it to start with the application).
-7. The LM-Chat window docks automatically into your workspace.
+| Preset | Adapter | Default base URL |
+|---|---|---|
+| `lm_studio` | OpenAI-compatible | `http://localhost:1234/v1` |
+| `ollama` | OpenAI-compatible | `http://localhost:11434/v1` |
+| `openai` | OpenAI-compatible | `https://api.openai.com/v1` |
+| `gemini` | OpenAI-compatible (Gemini's compatibility endpoint) | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| `anthropic` | Anthropic Messages | `https://api.anthropic.com/v1` |
 
-### Method 2: NVIDIA Omniverse Community Registry
+Both adapters are tested against local HTTP test servers that follow each provider's
+documented wire format (`tests/v2/providers/`). No run against a live model is recorded in
+this repository yet. Other OpenAI-compatible servers use the same adapter but are untested.
 
-Because the repository is tagged with the GitHub topic `omniverse-kit-extension`, it is indexed in the Community Registry:
-1. Open **Window > Extensions** in NVIDIA Omniverse.
-2. Select the **Community** tab.
-3. Search for `LM-Chat` or `orlandodorival.lm_chat`.
-4. Click **Install** and toggle the extension **ON**.
+## Requirements
 
-### Method 3: Download Release ZIP Archive
+- An Omniverse Kit app.
+  - **Kit 107.3.7:** the Kit test suite passes (27 tests in one Kit process: smoke, scene
+    gateway, Python executor and the end-to-end acceptance test).
+  - **Kit 110:** the extension loads (maintainer check). The Kit test suite has not been
+    run on it yet.
+- Kit extensions it depends on (`config/extension.toml`): `omni.kit.pip_archive` (its
+  bundled `aiohttp` is the HTTP client), `omni.kit.uiapp`, `omni.kit.commands`,
+  `omni.kit.usd_undo` and `omni.usd`. Nothing is installed into Kit's Python.
+- For development: Python 3.11 and the packages in `requirements-test.txt`.
 
-1. Download the latest `orlandodorival.lm_chat-vX.Y.Z.zip` from [GitHub Releases](https://github.com/Orlandho/LM-Chat/releases).
-2. Extract the archive into your preferred local extensions directory (e.g., `C:\Users\<user>\Documents\Omniverse\exts\orlandodorival.lm_chat` or `~/omni_exts/orlandodorival.lm_chat`).
-3. In Omniverse **Window > Extensions > Settings**, add the parent directory containing `orlandodorival.lm_chat` to **Extension Search Paths**.
-4. Search for `LM-Chat` and toggle it **ON**.
+## Install as a Kit extension
 
-### Method 4: Local Git Clone
+Until 2.0.0 is released, install from source:
 
-1. Clone the repository locally:
+1. Clone the repository:
+
    ```bash
    git clone https://github.com/Orlandho/LM-Chat.git
    ```
-2. In Omniverse **Window > Extensions > Settings**, add the `exts` folder of the cloned repository (e.g. `<path-to-clone>/LM-Chat/exts`) to **Extension Search Paths**.
-3. Toggle `orlandodorival.lm_chat` **ON**.
 
----
+2. Add the clone's `exts` folder to Kit's extension search folders and enable the
+   extension. With command-line arguments, start your Kit app with:
 
-## 🧪 Testing & Verification
+   ```text
+   --ext-folder <path-to-clone>/exts --enable orlandodorival.lm_chat
+   ```
 
-CI (Python 3.11) runs `ruff check`, `ruff format --check`, `pyright` in strict mode and `pytest` with the real `usd-core`. To run the same locally:
+   You can also add the folder to the `/app/exts/folders` setting, then enable
+   `orlandodorival.lm_chat` in **Window > Extensions**. Both ways of adding a folder are
+   described in the Kit manual, [Extensions (Advanced)](https://docs.omniverse.nvidia.com/kit/docs/kit-manual/latest/guide/extensions_advanced.html).
+
+3. The **LM-Chat** window opens.
+
+From 2.0.0 on, each GitHub release will attach `orlandodorival.lm_chat-vX.Y.Z.zip`, whose
+top folder is `orlandodorival.lm_chat` (`.github/workflows/release.yml`). Extract it into a
+folder on the search path.
+
+## Configuration
+
+- At startup the extension reads `~/.omni_lm_chat/settings.json`
+  (`default_settings_path` in `app/settings.py`), the same file v1 used. A v2 file looks
+  like this (the module docstring of `app/settings.py` has the full schema):
+
+  ```json
+  {"schema_version": 2,
+   "active_profile": "LM Studio",
+   "profiles": [{"name": "LM Studio", "kind": "openai_compat",
+                 "base_url": "http://localhost:1234/v1", "default_model": ""}],
+   "mcp_servers": [{"name": "files", "command": "my-mcp-server", "args": [], "enabled": true}],
+   "budgets": {"max_tool_rounds": 8, "max_repairs": 2}}
+  ```
+
+  A v1 file is read too. A missing file gives built-in defaults with LM Studio active.
+  Invalid entries are skipped with a warning that names the entry, never a value.
+- API keys: each profile can name environment variables in `api_key_env`. The first
+  non-empty one wins; the key stored in the file (`api_key`) is the fallback. An empty
+  key sends no auth header.
+- With no `default_model`, the first model the provider lists is used
+  (`choose_model` in `app/compose.py`).
+- Settings and history files are written atomically with mode `0o600` in a `0o700`
+  directory (`app/_files.py`; best effort on Windows). Chat sessions go to
+  `~/.lm_chat/sessions`, or `$LM_CHAT_STORAGE_PATH` when set (`app/history.py`).
+- `repr` hides secrets: `ProviderConfig` leaves out `api_key` and `extra_headers`, and
+  `McpServerConfig` shows only how many `args` and `env` entries it has. Provider error
+  text is redacted (`providers/_http.py`).
+- The Kit setting `/exts/orlandodorival.lm_chat/connectOnStartup` (default `true`) builds
+  the agent at startup. The Kit tests turn it off.
+
+## Safety model in short
+
+- READ tools run without asking. WRITE tools (`apply_scene_ops`) ask; the prompt can
+  remember WRITE approvals for the session (off by default). EXTERNAL tools (`run_python`,
+  MCP) ask every time.
+- A denied call does not run, and the model is told so.
+- Each `apply_scene_ops` batch and each `run_python` run is one undo step. A failing batch
+  or run is rolled back (only Kit commands; if the rollback itself fails, the model is
+  told the stage may be partly changed).
+- `run_python` is trusted code with the full rights of the Kit process. Its lint is a
+  reading aid, not a security control.
+- MCP output and `run_python` output are wrapped as untrusted data. The envelope helps the
+  model; it is not a security boundary.
+- MCP server processes get only an allowlist of environment variables (such as `PATH`)
+  plus the `env` set for them, so provider API keys in Kit's environment do not reach
+  them.
+
+Details, budgets and what is not protected: [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md).
+
+## Tests
+
+**pytest and CI.** GitHub Actions (`.github/workflows/test.yml`) runs on every push and pull
+request to `develop` and `main`, on Python 3.11: `ruff check`, `ruff format --check`,
+`pyright` (strict) and `pytest`, with the real `usd-core` and `aiohttp`. There are no
+stand-ins for `omni` or `pxr`. `pytest` runs under a branch-coverage gate of 80% on the
+package without `kit/` (which only runs inside Kit), and each run uploads its JUnit and
+coverage reports as the artifact `test-reports-<commit SHA>`. To run the same locally, in
+a virtual environment:
+
 ```bash
 pip install -r requirements-test.txt
 ruff check && ruff format --check && pyright
-python -m pytest
+python -m pytest --cov
 ```
 
-The Kit tests (`orlandodorival.lm_chat.kit.tests`) need a Kit SDK and do not run in GitHub CI. Run them locally with `scripts/run_kit_tests.ps1`.
+What each layer is tested by, and what is still manual, is in
+[docs/QA_MATRIX.md](docs/QA_MATRIX.md).
 
----
+**Kit tests.** `orlandodorival.lm_chat.kit.tests` need a Kit SDK, which GitHub runners do
+not have. Run them locally in a windowless Kit process:
 
-## 📄 Documentation & Architecture
-* [Product Branding & Specification](docs/PRODUCT_BRANDING.md)
-* [System Architecture Diagram (SVG)](docs/diagrams/omni_agent_architecture.svg)
-* [Universal Multi-Agent Charter (AGENTS.md)](AGENTS.md)
-* [Changelog](docs/CHANGELOG.md)
+```powershell
+./scripts/run_kit_tests.ps1 -KitExe <kit-sdk>/kit.exe [-PortableRoot <scratch dir>] [-TestFilter <name>]
+```
+
+The script refuses a portable root inside `%LOCALAPPDATA%\ov`, so it never writes to Kit's
+shared extension cache.
+
+## Status and known limits
+
+Still to do before 2.0.0 (tracked in `docs/QA_MATRIX.md`):
+
+- **Runs against a live model** in Kit, and the demo recording. The end-to-end Kit test
+  (`kit/tests/test_acceptance.py`) uses a scripted provider with the real loop,
+  `KitSceneGateway` and approval gate; it opens no network connection.
+- **Install from the release ZIP** in a clean Kit app.
+
+If the provider cannot be reached at startup (for example, LM Studio is not running),
+the window opens and its status reads "Not connected: …" with the reason, or with a
+pointer to the Kit log for an unexpected error.
+
+Known limits of the 2.0.0 design:
+
+- No provider or model picker and no settings UI: edit the settings file, then re-enable
+  the extension. The model is the profile's default, or else the first one the provider
+  lists.
+- The window keeps the conversation in memory. `app/history.py` can save and load
+  sessions, but the window does not use it yet, so a conversation is not kept between
+  sessions.
+- `run_python` has no timeout: an endless loop blocks Kit's main thread. Direct USD API
+  edits in it bypass Kit's undo stack.
+- `tool_timeout_s` only interrupts tools that await (MCP). Scene tools and `run_python`
+  run synchronously on the main thread.
+- MCP uses the stdio transport only.
+- The Kit tests run locally only, not on GitHub.
+
+## Documentation
+
+- [docs/REVIEWERS.md](docs/REVIEWERS.md): a 5-minute path for reviewers.
+- [docs/architecture/overview.md](docs/architecture/overview.md): layers, data flow, one turn.
+- [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md): trust model.
+- [docs/QA_MATRIX.md](docs/QA_MATRIX.md): what is tested, where, and what is pending.
+- [docs/architecture/ADR-006-core-v2.md](docs/architecture/ADR-006-core-v2.md): the v2 decision.
+- [docs/architecture/03_ADR_LOG.md](docs/architecture/03_ADR_LOG.md): decision log.
+- [docs/CHANGELOG.md](docs/CHANGELOG.md): changes per version.
+- [AGENTS.md](AGENTS.md): contribution and release rules.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

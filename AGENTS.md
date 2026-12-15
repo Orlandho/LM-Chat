@@ -1,5 +1,5 @@
 # 🤖 Universal Charter for AI & Human Collaboration (AGENTS.md)
-**Project: LM-Chat™ — Autonomous Spatial AI Copilot for NVIDIA Omniverse**
+**Project: LM-Chat, an AI chat and tool-calling extension for NVIDIA Omniverse Kit**
 
 This document establishes the universal development laws, architectural invariants, code quality standards, and automated release protocols for **all contributors**—whether autonomous AI coding agents (Antigravity, Jules, Claude Code, Codex, Devin, Aider), AI-assisted IDEs (Cursor, GitHub Copilot), or human software engineers.
 
@@ -7,9 +7,9 @@ This document establishes the universal development laws, architectural invarian
 
 ## 🌟 1. Core Mission & Technical Identity
 
-- **Commercial Brand:** `LM-Chat™`
+- **Name:** `LM-Chat`
 - **NVIDIA Omniverse Extension ID:** `orlandodorival.lm_chat`
-- **Target Runtime:** NVIDIA Omniverse Kit SDK 105 / 106 / 107+ (USD Composer, Isaac Sim, Omniverse Code)
+- **Target Runtime:** NVIDIA Omniverse Kit SDK. The Kit test suite passes on Kit 107.3.7; the extension also loads in Kit 110. Earlier Kit versions are not tested.
 - **Primary Interface:** Native `omni.ui` dockable chat window (GUI).
 - **Secondary Interface:** None at the moment. The v1 terminal CLI was removed with the rest of v1; a v2 CLI is planned.
 - **Philosophy:** *"Mejor que sobre a que falte"* — We prioritize depth, maximum cognitive reasoning, and bulletproof engineering over hasty, incomplete shortcuts.
@@ -26,11 +26,11 @@ Any contribution, fork, or variant of this codebase MUST comply with the followi
 
 ### 2.2. Sacred 60 FPS Async Execution Loop
 - **Hard Rule:** Heavy computation, network I/O, or LLM token streaming must **NEVER** block the Omniverse main rendering thread.
-- **Implementation:** Utilize `asyncio.run_in_executor()` or native asynchronous streams (`async for`). Any dropped UI frame caused by synchronous blocking is treated as a critical architectural defect.
+- **Implementation:** The agent runs as tasks on Kit's asyncio loop. Network I/O is asynchronous: aiohttp requests and streamed responses read with `async for`, and MCP servers run as subprocesses over stdio. No thread pool or `run_in_executor` is used. Scene tools and `run_python` run synchronously on the main thread, so they must stay short; `run_python` has no timeout (see `docs/SECURITY_MODEL.md`).
 
-### 2.3. ReAct Self-Healing & Traceback Reflection
-- **Hard Rule:** When AI-generated Python or OpenUSD code fails during execution, the system must not crash or leave the user stranded.
-- **Implementation:** Intercept exceptions (`sys.exc_info()`, `Sdf.PathError`, `Tf.DiagnosticMark`), package the traceback into an internal reflection prompt, and re-query the model for autonomous self-correction (up to 3 retries).
+### 2.3. Tool Failures Go Back to the Model, Within Budgets
+- **Hard Rule:** When a tool call fails, the turn must not crash or leave the user stranded.
+- **Implementation:** `ToolCallingAgentLoop` (`agent/tool_calling_loop.py`) returns a failed call to the model as an error result: the `ToolError` text, a trimmed traceback for `run_python`, or a generic error for an unexpected exception (logged with its traceback). The model may then try again in its next round. Retries are bounded by `AgentBudgets` (`agent/loop.py`): `max_tool_rounds` (default 8) caps tool rounds, and `max_repairs` (default 2) caps rounds with an invalid call (unknown tool, arguments that are not a JSON object, or invalid arguments). When a budget runs out, the loop makes one final request without tools so the user still gets an answer. A failed scene batch or `run_python` run is rolled back as one undo group first.
 
 ### 2.4. Contract-First Modular Decomposition (Swarm & Jules Ready)
 - **Hard Rule:** All major features must define typed contracts (`Protocol`s and the types in `orlandodorival/lm_chat/domain/`) before writing concrete logic. See `docs/architecture/ADR-006-core-v2.md`.
@@ -115,7 +115,7 @@ For multi-agent swarms operating within this repository:
 
 ## 🌐 7. Universal Invariant: Zero Outdated Knowledge & Mandatory Pre-Flight Research
 
-To guarantee that `LM-Chat™` remains permanently at the cutting edge of Spatial and Generative AI, **all contributors (AI and human) are strictly bound to this invariant**:
+To guarantee that `LM-Chat` remains permanently at the cutting edge of Spatial and Generative AI, **all contributors (AI and human) are strictly bound to this invariant**:
 
 1. **Strict Prohibition of Static / Parametric Assumptions:**
    - Never assume that LLM model catalogs, API parameters, inference endpoints, library versions, or hardware microservices remain unchanged.
