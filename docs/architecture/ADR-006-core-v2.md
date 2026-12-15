@@ -39,8 +39,8 @@ functions:
 ### Structure
 
 The extension stays a single Kit extension with one Python package,
-`orlandodorival.lm_chat`. Its v2 code is split into six layers. Each layer may only
-import the layers listed for it:
+`orlandodorival.lm_chat`. Its v2 code is split into six layers (seven once pull request
+#163 adds `app`). Each layer may only import the layers listed for it:
 
 | Layer | Purpose | May import |
 |---|---|---|
@@ -49,7 +49,8 @@ import the layers listed for it:
 | `scene` | The `SceneGateway` port, plus pxr read and conversion helpers. | `domain` |
 | `tools` | The `Tool` port, typed scene tools, `run_python` and the MCP client. | `domain`, `scene` |
 | `agent` | The `AgentLoop` port and its implementation, the `ApprovalGate` port, UI events. | `domain`, `providers`, `scene`, `tools` |
-| `kit` | Composition root, the single `IExt`, the omni.ui window, Kit adapters, and the settings and history stores. | everything |
+| `app` (added in pull request #163) | Settings and history stores and the Kit-free composition of the agent graph (`build_services`). Never imports `omni`, `carb` or `pxr`. | `domain`, `providers`, `scene`, `tools`, `agent` |
+| `kit` | The single `IExt` and Kit-side wiring, the omni.ui window, Kit adapters. Before #163 it also held the settings and history stores. | everything |
 
 Two hard rules apply on top of the layering:
 

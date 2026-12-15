@@ -6,6 +6,82 @@ y este proyecto se adhiere a [Semantic Versioning (SemVer 2.0.0)](https://semver
 
 ---
 
+## [2.0.0] - unreleased
+
+A rewrite of the extension core. Design and rationale: `docs/architecture/ADR-006-core-v2.md`.
+The entries below 2.0.0 describe the v1 code, which this release removes.
+
+### Breaking changes
+
+- One Python package, `orlandodorival.lm_chat`, split into six layers (`domain`,
+  `providers`, `scene`, `tools`, `agent`, `kit`). Kit loads
+  `orlandodorival.lm_chat.kit.extension`, which defines a single `IExt`
+  (`LMChatExtension`). The `MyExtension` alias, which made Kit start the extension twice,
+  is gone. (#156, #161)
+- The v1 code is removed: `core/`, `logic/`, `ui/`, `mcp/`, the old `extension.py` and the
+  terminal CLI (`cli/`). (#162)
+- v1 execution modes (immediate and plan), turbo mode, cluster and VRAM management and the
+  AST allowlist "sandbox" are removed. Per-call user approval replaces the execution
+  modes. (#159, #161, #162)
+- Settings: v2 keeps the v1 file location, `~/.omni_lm_chat/settings.json`, and its store
+  is specified to read the v1 format and write a new v2 format (`kit/settings.py`). The
+  store is not implemented on `develop` yet; pull request #163 adds it.
+- Provider presets are LM Studio, Ollama, OpenAI, Gemini (OpenAI-compatible endpoint) and
+  Anthropic. The v1 vLLM preset is not carried over. (#157)
+- New Kit dependencies: `omni.kit.pip_archive` (bundled aiohttp), `omni.kit.commands` and
+  `omni.kit.usd_undo`. Kit 107.3.7 is tested; earlier Kit versions are no longer claimed.
+  (#161)
+
+### Added
+
+- Domain contracts: frozen messages, tool calls and scene ops, the `StreamEvent` union,
+  the `LMChatError` hierarchy, and Protocol ports for providers, scene, tools, approval
+  and the agent loop. Import boundaries are checked by tests. (#156)
+- Provider adapters on aiohttp: OpenAI-compatible Chat Completions and Anthropic Messages,
+  streaming text, reasoning and tool calls, with model listing. Failures become one
+  in-band `StreamError`, and secrets are redacted. (#157)
+- Scene gateways: `KitSceneGateway` (Kit commands for each op inside one undo group, with
+  rollback on failure) and `UsdSceneGateway` on usd-core for tests. (#160)
+- `ToolCallingAgentLoop` with separate budgets for tool rounds, repairs and calls per
+  round, and a final request without tools when the tool-round or repair budget runs
+  out. (#159)
+- Typed scene tools: `scene_snapshot`, `describe_prim`, `find_prims` (READ) and
+  `apply_scene_ops` (WRITE). (#159)
+- `run_python` (EXTERNAL), with a lint preview in the approval prompt, run by
+  `KitPythonExecutor` as one undo step. (#159)
+- In-house MCP stdio client that speaks the 2026-07-28 revision and falls back to the
+  `initialize` handshake of earlier revisions. MCP tools are EXTERNAL. (#159)
+- omni.ui chat window (streaming transcript, Send, Stop) and `KitApprovalGate` prompt for
+  WRITE and EXTERNAL calls. (#161)
+- Kit test harness, `scripts/run_kit_tests.ps1`, with smoke, scene gateway and Python
+  executor tests. (#161)
+- CI on GitHub Actions: ruff, ruff format, pyright (strict) and pytest on Python 3.11 with
+  the real usd-core. Release workflow gated on tag, version and CI. (#162)
+
+### Changed
+
+- Single license: Apache-2.0, with SPDX headers in the extension's source files. (#158)
+- Tests run without Kit mocks, and never write to the real home directory. (#162)
+
+### Security
+
+- Every tool declares an effect (READ, WRITE, EXTERNAL); the agent loop asks the user
+  before each WRITE and EXTERNAL call. (#159)
+- `run_python` is documented as trusted code that is always confirmed, not a sandbox.
+  (#159)
+- MCP and `run_python` output reach the model in an escaped untrusted-data envelope, and
+  the window marks them as untrusted. (#159, #161)
+- API keys, extra headers and MCP server environments are excluded from `repr`. (#156,
+  #159)
+
+### Not in this release yet
+
+Work in progress for 2.0.0, to be updated before the release:
+
+- Settings and history stores (`kit/settings.py`, `kit/history_store.py`), so that the
+  window connects to a real model in Kit and MCP servers start from settings.
+- End-to-end acceptance in Kit with a live model.
+
 ## [1.1.0] - 2026-10-14
 
 ### Añadido (Features)
