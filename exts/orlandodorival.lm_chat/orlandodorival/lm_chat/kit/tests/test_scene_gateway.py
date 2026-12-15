@@ -1,0 +1,214 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""Kit tests for ``KitSceneGateway`` and ``atomic_undo_group``.
+
+They run inside Kit through ``omni.kit.test`` (work piece (d)'s harness). They do not
+import ``pxr``: only ``scene/`` may, so the stage is driven through the gateway, Kit
+commands and methods of the stage object that ``omni.usd`` returns.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import replace
+from typing import cast
+from unittest import mock
+
+import omni.kit.commands
+import omni.kit.test
+import omni.kit.undo
+import omni.usd
+
+from orlandodorival.lm_chat.domain.errors import SceneApplyError
+from orlandodorival.lm_chat.domain.scene import (
+    ApplyResult,
+    BindMaterial,
+    CreatePrim,
+    DeletePrims,
+    GroupPrims,
+    MovePrim,
+    PrimDetail,
+    PrimQuery,
+    SceneOp,
+    SetAttribute,
+    SetTransform,
+    SnapshotLimits,
+)
+from orlandodorival.lm_chat.kit.scene_gateway import KitSceneGateway
+from orlandodorival.lm_chat.kit.undo import atomic_undo_group
+
+_ROOT = "/Test"
+_CUBE = f"{_ROOT}/Cube"
+_SPHERE = f"{_ROOT}/Sphere"
+_LOOKS = f"{_ROOT}/Looks"
+_RED = f"{_LOOKS}/Red"
+
+_SETUP: tuple[SceneOp, ...] = (
+    CreatePrim(_ROOT, "Xform"),
+    CreatePrim(_CUBE, "Cube"),
+    CreatePrim(_SPHERE, "Sphere"),
+    CreatePrim(_LOOKS, "Scope"),
+    CreatePrim(_RED, "Material"),
+)
+
+# One op per Kit command, each valid on the setup scene.
+_OPS_AND_COMMANDS: tuple[tuple[SceneOp, str], ...] = (
+    (CreatePrim(f"{_ROOT}/Cone", "Cone"), "CreatePrimWithDefaultXform"),
+    (DeletePrims((_SPHERE,)), "DeletePrims"),
+    (SetTransform(_CUBE, translate=(1.0, 2.0, 3.0)), "TransformPrimSRT"),
+    (SetAttribute(_CUBE, "size", 4.0), "ChangeProperty"),
+    (BindMaterial(_CUBE, _RED), "BindMaterial"),
+    (GroupPrims((_CUBE, _SPHERE)), "GroupPrims"),
+    (MovePrim(_SPHERE, f"{_ROOT}/Ball"), "MovePrim"),
+)
+
+
+def _undo_stack() -> Sequence[object]:
+    return cast("Sequence[object]", omni.kit.undo.get_undo_stack())
+
+
+def _redo_stack() -> Sequence[object]:
+    return cast("Sequence[object]", omni.kit.undo.get_redo_stack())
+
+
+def _entries_at_level(level: int) -> list[str]:
+    """Names of the undo stack entries at ``level`` (0 = undo steps, 1 = commands inside a group)."""
+    return [
+        str(getattr(entry, "name", "")) for entry in _undo_stack() if getattr(entry, "level", None) == level
+    ]
+
+
+class TestKitSceneGateway(omni.kit.test.AsyncTestCase):
+    """``KitSceneGateway`` on a new stage in the default ``UsdContext``."""
+
+    async def setUp(self) -> None:
+        """Open a new stage, build a small scene under ``/Test`` and clear the undo stack."""
+        await omni.usd.get_context().new_stage_async()
+        self._gateway = KitSceneGateway()
+        self._gateway.apply(_SETUP)
+        omni.kit.undo.clear_stack()
+
+    async def tearDown(self) -> None:
+        """Clear the undo stack and close the stage."""
+        omni.kit.undo.clear_stack()
+        await omni.usd.get_context().close_stage_async()
+
+    def _scene(self) -> tuple[PrimDetail, ...]:
+        """Everything the gateway can read under ``/Test``, to compare scene states.
+
+        Sorted by path, because undoing a namespace edit may change sibling order.
+        """
+        paths = sorted(self._gateway.find_prims(PrimQuery(root=_ROOT)))
+        details = (self._gateway.describe_prim(path) for path in paths)
+        return tuple(replace(detail, children=tuple(sorted(detail.children))) for detail in details)
+
+    async def test_each_op_runs_through_its_command(self) -> None:
+        """Every op is recorded as its Kit command, inside one undo group."""
+        before = self._scene()
+        for op, command in _OPS_AND_COMMANDS:
+            self._gateway.apply([op])
+            self.assertEqual(_entries_at_level(0), ["Group"], msg=repr(op))
+            self.assertIn(command, _entries_at_level(1), msg=repr(op))
+            self.assertTrue(omni.kit.undo.undo())
+            self.assertEqual(self._scene(), before, msg=f"undo of {op!r}")
+            omni.kit.undo.clear_stack()
+
+    async def test_ops_change_the_stage(self) -> None:
+        """The created paths and the values read back match the ops."""
+        result = self._gateway.apply(
+            [
+                SetTransform(_CUBE, translate=(1.0, 2.0, 3.0)),
+                SetAttribute(_CUBE, "size", 4.0),
+                BindMaterial(_CUBE, _RED),
+                CreatePrim(f"{_ROOT}/Cone", "Cone"),
+                MovePrim(_SPHERE, f"{_ROOT}/Ball"),
+                GroupPrims((_CUBE,)),
+            ]
+        )
+        group = f"{_ROOT}/Group"
+        created = (f"{_ROOT}/Cone", f"{_ROOT}/Ball", group)
+        self.assertEqual(result, ApplyResult(applied=6, created_paths=created))
+        cube = self._gateway.describe_prim(f"{group}/Cube")
+        values = {attribute.name: attribute.value_repr for attribute in cube.attributes}
+        self.assertEqual(values["xformOp:translate"], "[1, 2, 3]")
+        self.assertEqual(values["size"], "4")
+        self.assertEqual(cube.material_binding, _RED)
+        self.assertEqual(self._gateway.describe_prim(f"{_ROOT}/Ball").type_name, "Sphere")
+
+    async def test_one_undo_reverts_a_whole_batch(self) -> None:
+        """A successful batch is a single undo step."""
+        before = self._scene()
+        self._gateway.apply([op for op, _ in _OPS_AND_COMMANDS if not isinstance(op, MovePrim | GroupPrims)])
+        self.assertNotEqual(self._scene(), before)
+        self.assertTrue(omni.kit.undo.undo())
+        self.assertEqual(self._scene(), before)
+        self.assertEqual(len(_undo_stack()), 0)
+
+    async def test_failing_batch_leaves_stage_and_undo_stack_unchanged(self) -> None:
+        """A batch that fails at op k is rolled back and leaves no undo or redo entry."""
+        before = self._scene()
+        ops: list[SceneOp] = [
+            CreatePrim(f"{_ROOT}/Cone", "Cone"),
+            SetAttribute(_CUBE, "size", 9.0),
+            BindMaterial(_CUBE, _RED),
+            SetTransform(_SPHERE, scale=(2.0, 2.0, 2.0)),
+            DeletePrims((f"{_ROOT}/Missing",)),
+        ]
+        with self.assertRaises(SceneApplyError) as raised:
+            self._gateway.apply(ops)
+        self.assertEqual(raised.exception.failed_index, len(ops) - 1)
+        self.assertTrue(raised.exception.rolled_back)
+        self.assertEqual(self._scene(), before)
+        self.assertEqual(len(_undo_stack()), 0)
+        self.assertEqual(len(_redo_stack()), 0)
+
+    async def test_command_returning_false_raises(self) -> None:
+        """``(False, None)`` from ``omni.kit.commands.execute`` fails the batch and rolls back."""
+        before = self._scene()
+        real_execute = omni.kit.commands.execute
+
+        def execute(name: str, **kwargs: object) -> object:
+            if name == "BindMaterial":
+                return (False, None)
+            return real_execute(name, **kwargs)
+
+        with (
+            mock.patch.object(omni.kit.commands, "execute", side_effect=execute),
+            self.assertRaises(SceneApplyError) as raised,
+        ):
+            self._gateway.apply([CreatePrim(f"{_ROOT}/Cone", "Cone"), BindMaterial(_CUBE, _RED)])
+        self.assertEqual(raised.exception.failed_index, 1)
+        self.assertTrue(raised.exception.rolled_back)
+        self.assertEqual(self._scene(), before)
+        self.assertEqual(len(_undo_stack()), 0)
+
+    async def test_empty_batch_does_not_touch_the_undo_stack(self) -> None:
+        """``apply([])`` is a no-op."""
+        self.assertEqual(self._gateway.apply([]), ApplyResult(applied=0))
+        self.assertEqual(len(_undo_stack()), 0)
+
+    async def test_snapshot_includes_the_selection(self) -> None:
+        """The snapshot reports the ``omni.usd`` selection."""
+        omni.usd.get_context().get_selection().set_selected_prim_paths([_CUBE], False)
+        snapshot = self._gateway.snapshot(SnapshotLimits(root=_ROOT))
+        self.assertEqual(snapshot.selection, (_CUBE,))
+        self.assertEqual(snapshot.prims[0].path, _ROOT)
+
+    async def test_apply_refuses_to_nest_in_an_open_undo_group(self) -> None:
+        """Inside someone else's undo group a failure could not be rolled back alone."""
+        with omni.kit.undo.group(), self.assertRaises(RuntimeError):
+            self._gateway.apply([CreatePrim(f"{_ROOT}/Cone", "Cone")])
+
+    async def test_atomic_undo_group_undoes_its_body_on_error(self) -> None:
+        """Commands run inside a failing ``atomic_undo_group`` are undone and the error propagates."""
+        before = self._scene()
+        with self.assertRaises(KeyError), atomic_undo_group():
+            omni.kit.commands.execute(
+                "CreatePrimWithDefaultXform",
+                prim_type="Cone",
+                prim_path=f"{_ROOT}/Cone",
+                select_new_prim=False,
+            )
+            raise KeyError("boom")
+        self.assertEqual(self._scene(), before)
+        self.assertEqual(len(_undo_stack()), 0)
