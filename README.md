@@ -81,7 +81,7 @@ Because the repository is tagged with the GitHub topic `omniverse-kit-extension`
    ```bash
    git clone https://github.com/Orlandho/LM-Chat.git
    ```
-2. In Omniverse **Window > Extensions > Settings**, add the `exts` folder of the cloned repository (e.g. `C:/Users/Orlando/Desktop/LM-Chat/exts`) to **Extension Search Paths**.
+2. In Omniverse **Window > Extensions > Settings**, add the `exts` folder of the cloned repository (e.g. `<path-to-clone>/LM-Chat/exts`) to **Extension Search Paths**.
 3. Toggle `orlandodorival.lm_chat` **ON**.
 
 ---
