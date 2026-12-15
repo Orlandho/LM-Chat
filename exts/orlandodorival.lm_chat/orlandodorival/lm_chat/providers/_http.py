@@ -1,0 +1,426 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""Shared HTTP plumbing for the provider adapters (aiohttp).
+
+Owns the client session, the failure taxonomy of ADR-006 / work piece (a), and secret
+redaction. Adapters never see an aiohttp exception: they get ``HttpFailure``.
+Owner: work piece (a).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import AsyncIterator, Iterable, Mapping
+from contextlib import aclosing
+from http import HTTPStatus
+from typing import Any, Protocol, cast
+from urllib.parse import urlsplit
+
+import aiohttp
+
+from ..domain.errors import ProviderError, ProviderErrorKind
+from ..domain.events import Done, StreamError, StreamEvent
+from ..domain.values import JsonObject
+from ._sse import SseEvent, SseProtocolError, iter_sse
+from .base import ProviderConfig
+
+_LOG = logging.getLogger(__name__)
+
+_MAX_ERROR_TEXT = 300
+_MAX_ERROR_BODY = 64 * 1024
+_MAX_JSON_BODY = 8 * 1024 * 1024
+
+_STATUS_KINDS: dict[int, ProviderErrorKind] = {
+    HTTPStatus.UNAUTHORIZED: ProviderErrorKind.AUTH,
+    HTTPStatus.PAYMENT_REQUIRED: ProviderErrorKind.AUTH,
+    HTTPStatus.FORBIDDEN: ProviderErrorKind.AUTH,
+    HTTPStatus.NOT_FOUND: ProviderErrorKind.NOT_FOUND,
+    HTTPStatus.TOO_MANY_REQUESTS: ProviderErrorKind.RATE_LIMIT,
+    HTTPStatus.REQUEST_TIMEOUT: ProviderErrorKind.TIMEOUT,
+    HTTPStatus.GATEWAY_TIMEOUT: ProviderErrorKind.TIMEOUT,
+}
+_RETRYABLE = frozenset({ProviderErrorKind.RATE_LIMIT, ProviderErrorKind.SERVER, ProviderErrorKind.TIMEOUT})
+
+_CONTEXT_MARKERS = (
+    "context_length_exceeded",
+    "context length",
+    "context window",
+    "maximum context",
+    "prompt is too long",
+    "too many tokens",
+    "exceeds the context",
+    "input is too long",
+)
+
+
+class HttpFailure(Exception):
+    """A failed HTTP exchange, already normalized and free of secrets."""
+
+    def __init__(
+        self,
+        kind: ProviderErrorKind,
+        message: str,
+        *,
+        status: int | None = None,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+        self.status = status
+        self.retryable = retryable
+
+
+def protocol_failure(message: str) -> HttpFailure:
+    """Build the failure for malformed SSE or JSON."""
+    return HttpFailure(ProviderErrorKind.PROTOCOL, message)
+
+
+def to_stream_error(failure: HttpFailure) -> StreamError:
+    """Convert a failure into the terminal stream event."""
+    return StreamError(failure.kind, failure.message, status=failure.status, retryable=failure.retryable)
+
+
+def to_provider_error(failure: HttpFailure) -> ProviderError:
+    """Convert a failure into the exception raised by ``list_models``."""
+    return ProviderError(failure.kind, failure.message, status=failure.status, retryable=failure.retryable)
+
+
+def parse_event_json(data: str) -> JsonObject:
+    """Parse the ``data`` of one SSE event as a JSON object.
+
+    Raises:
+        HttpFailure: PROTOCOL failure when it is not a JSON object.
+    """
+    try:
+        parsed: object = json.loads(data)
+    except ValueError:
+        raise protocol_failure("stream event is not valid JSON") from None
+    if not isinstance(parsed, dict):
+        raise protocol_failure("stream event is not a JSON object")
+    return cast("JsonObject", parsed)
+
+
+def as_dict(value: object) -> JsonObject:
+    """Return ``value`` when it is a JSON object, else an empty dict."""
+    return cast("JsonObject", value) if isinstance(value, dict) else {}
+
+
+def as_list(value: object) -> list[object]:
+    """Return ``value`` when it is a JSON array, else an empty list."""
+    return cast("list[object]", value) if isinstance(value, list) else []
+
+
+def as_int(value: object) -> int | None:
+    """Return ``value`` when it is a real int (not a bool), else None."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def failure_from_error_payload(error: object, secrets: tuple[str, ...]) -> HttpFailure:
+    """Classify an error object sent inside a 200 stream (both wire formats).
+
+    Anthropic: https://platform.claude.com/docs/en/api/errors (``error.type`` values).
+    OpenAI-style servers send ``{"error": {"message", "type", "code"}}``.
+    """
+    obj = as_dict(error)
+    raw_type = obj.get("type")
+    raw_code = obj.get("code")
+    label = f"{raw_type or ''} {raw_code or ''}".lower()
+    message = obj.get("message")
+    text = redact(message if isinstance(message, str) else "", secrets)[:_MAX_ERROR_TEXT]
+    if looks_like_context_overflow(f"{label} {text}"):
+        kind, retryable = ProviderErrorKind.CONTEXT_LENGTH, False
+    elif "rate_limit" in label:
+        kind, retryable = ProviderErrorKind.RATE_LIMIT, True
+    elif any(w in label for w in ("authentication", "permission", "invalid_api_key", "billing")):
+        kind, retryable = ProviderErrorKind.AUTH, False
+    elif "not_found" in label:
+        kind, retryable = ProviderErrorKind.NOT_FOUND, False
+    elif "invalid_request" in label or "request_too_large" in label:
+        kind, retryable = ProviderErrorKind.BAD_REQUEST, False
+    elif "timeout" in label:
+        kind, retryable = ProviderErrorKind.TIMEOUT, True
+    elif any(w in label for w in ("overloaded", "api_error", "server_error")):
+        kind, retryable = ProviderErrorKind.SERVER, True
+    else:
+        kind, retryable = ProviderErrorKind.UNKNOWN, False
+    return HttpFailure(kind, text or "the server reported an error mid-stream", retryable=retryable)
+
+
+def redact(text: str, secrets: tuple[str, ...]) -> str:
+    """Replace every occurrence of a secret in ``text`` with a placeholder."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "[redacted]")
+    return text
+
+
+def secrets_of(config: ProviderConfig) -> tuple[str, ...]:
+    """Values that must never appear in messages, logs or events."""
+    values = [config.api_key, *(v for _, v in config.extra_headers)]
+    return tuple(v for v in values if v)
+
+
+def looks_like_context_overflow(text: str) -> bool:
+    """True when an error body says the prompt exceeded the context window."""
+    lowered = text.lower()
+    return any(marker in lowered for marker in _CONTEXT_MARKERS)
+
+
+def failure_from_status(status: int, body: str, secrets: tuple[str, ...]) -> HttpFailure:
+    """Classify a non-2xx response (table in the work breakdown, piece (a))."""
+    detail = redact(_error_text(body), secrets)
+    suffix = f": {detail}" if detail else ""
+    kind = _STATUS_KINDS.get(status)
+    if kind is None:
+        if status >= HTTPStatus.INTERNAL_SERVER_ERROR:  # includes Anthropic 529 (overloaded)
+            kind = ProviderErrorKind.SERVER
+        elif status >= HTTPStatus.BAD_REQUEST:
+            overflow = looks_like_context_overflow(body)
+            kind = ProviderErrorKind.CONTEXT_LENGTH if overflow else ProviderErrorKind.BAD_REQUEST
+        else:
+            kind = ProviderErrorKind.UNKNOWN
+    retryable = kind in _RETRYABLE
+    return HttpFailure(kind, f"HTTP {status}{suffix}", status=status, retryable=retryable)
+
+
+def failure_from_exception(exc: BaseException, config: ProviderConfig) -> HttpFailure:
+    """Classify a transport exception. ``CancelledError`` must not reach this."""
+    where = _endpoint(config)
+    if isinstance(exc, TimeoutError):  # asyncio.TimeoutError is TimeoutError on 3.11+
+        return HttpFailure(ProviderErrorKind.TIMEOUT, f"request to {where} timed out", retryable=True)
+    if isinstance(exc, aiohttp.ClientError):
+        return HttpFailure(
+            ProviderErrorKind.NETWORK,
+            f"cannot reach {where} ({type(exc).__name__})",
+            retryable=True,
+        )
+    return HttpFailure(ProviderErrorKind.UNKNOWN, f"unexpected {type(exc).__name__} talking to {where}")
+
+
+def _endpoint(config: ProviderConfig) -> str:
+    """Host and port only: never userinfo, path or query."""
+    parts = urlsplit(config.base_url)
+    host = parts.hostname or "?"
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    return f"{host}:{port}" if port else host
+
+
+def _error_text(body: str) -> str:
+    """Pick the human message out of an error body; fall back to a trimmed excerpt."""
+    body = body.strip()
+    if not body:
+        return ""
+    try:
+        parsed: object = json.loads(body)
+    except ValueError:
+        return body[:_MAX_ERROR_TEXT]
+    message = _message_in(parsed)
+    return (message if message else body)[:_MAX_ERROR_TEXT]
+
+
+def _message_in(parsed: object) -> str:
+    if not isinstance(parsed, dict):
+        return ""
+    obj = cast("JsonObject", parsed)
+    error = obj.get("error")
+    if isinstance(error, dict):
+        message = error.get("message")
+        if isinstance(message, str):
+            return message
+    elif isinstance(error, str):
+        return error
+    message = obj.get("message")
+    return message if isinstance(message, str) else ""
+
+
+class HttpClient:
+    """Lazily created aiohttp session bound to one ``ProviderConfig``."""
+
+    def __init__(self, config: ProviderConfig, default_headers: Mapping[str, str]) -> None:
+        self._config = config
+        self._secrets = secrets_of(config)
+        self._headers = {**default_headers, **dict(config.extra_headers)}
+        self._session: aiohttp.ClientSession | None = None
+        self._generation = 0
+        self._open: set[aiohttp.ClientResponse] = set()
+
+    @property
+    def generation(self) -> int:
+        """Incremented each time ``aclose`` closes a live session."""
+        return self._generation
+
+    @property
+    def secrets(self) -> tuple[str, ...]:
+        """Secret values to scrub from any text built from server output."""
+        return self._secrets
+
+    def url(self, path: str) -> str:
+        """Join ``path`` to the configured base URL."""
+        return f"{self._config.base_url.rstrip('/')}/{path.lstrip('/')}"
+
+    def _get_session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession()
+        return self._session
+
+    async def open_stream(self, path: str, body: Mapping[str, Any]) -> aiohttp.ClientResponse:
+        """POST ``body`` as JSON and return the open 2xx response.
+
+        The caller owns the response and must ``release()`` it. ``sock_read`` bounds
+        the wait for the first byte and the silence between chunks; a long answer is
+        not cut off while data keeps flowing.
+
+        Raises:
+            HttpFailure: transport failure or a non-2xx status.
+        """
+        timeout = aiohttp.ClientTimeout(
+            total=None,
+            connect=self._config.connect_timeout_s,
+            sock_read=self._config.request_timeout_s,
+        )
+        headers = {"Content-Type": "application/json", "Accept": "text/event-stream", **self._headers}
+        try:
+            response = await self._get_session().post(
+                self.url(path), data=json.dumps(body), headers=headers, timeout=timeout
+            )
+        except Exception as exc:
+            raise failure_from_exception(exc, self._config) from None
+        if response.status >= HTTPStatus.MULTIPLE_CHOICES:
+            try:
+                raise await self._status_failure(response)
+            finally:
+                response.release()
+        _LOG.debug("POST %s -> %d", path, response.status)
+        self._open.add(response)
+        return response
+
+    def forget(self, response: aiohttp.ClientResponse) -> None:
+        """Stop tracking a response the caller has finished with."""
+        self._open.discard(response)
+
+    async def get_json(self, path: str, params: Mapping[str, str] | None = None) -> JsonObject:
+        """GET ``path`` and return the JSON object body.
+
+        Raises:
+            HttpFailure: transport failure, non-2xx status, or a body that is not a JSON object.
+        """
+        timeout = aiohttp.ClientTimeout(
+            total=self._config.request_timeout_s, connect=self._config.connect_timeout_s
+        )
+        headers = {"Accept": "application/json", **self._headers}
+        try:
+            async with self._get_session().get(
+                self.url(path), headers=headers, params=params, timeout=timeout
+            ) as response:
+                if response.status >= HTTPStatus.MULTIPLE_CHOICES:
+                    raise await self._status_failure(response)
+                raw, truncated = await _read_capped(response, _MAX_JSON_BODY)
+        except HttpFailure:
+            raise
+        except Exception as exc:
+            raise failure_from_exception(exc, self._config) from None
+        if truncated:
+            raise protocol_failure("response body is too large")
+        try:
+            parsed: object = json.loads(raw)
+        except ValueError:
+            raise protocol_failure("response is not valid JSON") from None
+        if not isinstance(parsed, dict):
+            raise protocol_failure("response is not a JSON object")
+        return cast("JsonObject", parsed)
+
+    async def _status_failure(self, response: aiohttp.ClientResponse) -> HttpFailure:
+        try:
+            raw, _ = await _read_capped(response, _MAX_ERROR_BODY)
+            text = raw.decode("utf-8", errors="replace")
+        except (aiohttp.ClientError, TimeoutError):
+            text = ""
+        return failure_from_status(response.status, text, self._secrets)
+
+    async def aclose(self) -> None:
+        """Close the session. Idempotent."""
+        session, self._session = self._session, None
+        if session is not None:
+            self._generation += 1
+            # Closing the session alone does not end a read that is waiting for data.
+            for response in list(self._open):
+                response.close()
+            self._open.clear()
+            await session.close()
+
+
+class StreamParser(Protocol):
+    """Wire-format state machine that turns SSE events into stream events."""
+
+    def feed(self, event: SseEvent) -> Iterable[StreamEvent]:
+        """Consume one SSE event. Yield display deltas, then a terminal event when the stream is over.
+
+        Raises:
+            HttpFailure: the event is malformed.
+        """
+        ...
+
+    def end_of_stream(self) -> Iterable[StreamEvent]:
+        """Called when the bytes end without a terminal event; must yield exactly one."""
+        ...
+
+
+async def stream_events(
+    http: HttpClient, config: ProviderConfig, path: str, body: Mapping[str, Any], parser: StreamParser
+) -> AsyncIterator[StreamEvent]:
+    """Run one streaming request and yield events, ending with exactly one terminal event.
+
+    Never raises for transport or protocol failures (they become ``StreamError``);
+    ``CancelledError`` and early close release the connection and propagate.
+    """
+    response: aiohttp.ClientResponse | None = None
+    fully_read = False
+    generation = http.generation
+    try:
+        response = await http.open_stream(path, body)
+        async with aclosing(iter_sse(response.content.iter_any())) as events:
+            async for sse in events:
+                for event in parser.feed(sse):
+                    yield event
+                    if isinstance(event, Done | StreamError):
+                        return
+        fully_read = True
+        for event in parser.end_of_stream():
+            yield event
+    except Exception as exc:
+        if http.generation != generation:
+            yield StreamError(ProviderErrorKind.NETWORK, "the provider was closed during the request")
+        else:
+            yield to_stream_error(_failure_of(exc, config))
+    finally:
+        if response is not None:
+            http.forget(response)
+            if fully_read:
+                response.release()
+            else:
+                response.close()
+
+
+def _failure_of(exc: Exception, config: ProviderConfig) -> HttpFailure:
+    if isinstance(exc, HttpFailure):
+        return exc
+    if isinstance(exc, SseProtocolError):
+        return protocol_failure(str(exc))
+    return failure_from_exception(exc, config)
+
+
+async def _read_capped(response: aiohttp.ClientResponse, limit: int) -> tuple[bytes, bool]:
+    """Read the body up to ``limit`` bytes. Returns the bytes and whether more remained."""
+    parts: list[bytes] = []
+    size = 0
+    async for chunk in response.content.iter_any():
+        size += len(chunk)
+        parts.append(chunk)
+        if size > limit:
+            return b"".join(parts)[:limit], True
+    return b"".join(parts), False

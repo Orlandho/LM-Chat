@@ -1,0 +1,507 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""AnthropicProvider against a local server."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import socket
+
+import pytest
+
+from orlandodorival.lm_chat.domain import (
+    Done,
+    FinishReason,
+    Message,
+    ProviderError,
+    ProviderErrorKind,
+    ReasoningBlock,
+    ReasoningDelta,
+    StreamError,
+    TextDelta,
+    ToolCall,
+    ToolCallDelta,
+    ToolEffect,
+    ToolResult,
+    ToolSpec,
+    Usage,
+)
+from orlandodorival.lm_chat.domain.values import JsonObject
+from orlandodorival.lm_chat.providers import ChatRequest, ProviderConfig, ProviderKind
+from orlandodorival.lm_chat.providers.anthropic import (
+    ANTHROPIC_VERSION,
+    DEFAULT_MAX_TOKENS,
+    AnthropicProvider,
+)
+
+from .fake_server import SENTINEL_HEADER, SENTINEL_KEY, FakeServer, Script, collect, sse, terminal_of, track
+
+PATH = "/v1/messages"
+TOOL = ToolSpec("get_weather", "Weather.", '{"type": "object", "properties": {}}', ToolEffect.READ)
+
+
+def config_for(server: FakeServer, **overrides: object) -> ProviderConfig:
+    return ProviderConfig(
+        ProviderKind.ANTHROPIC,
+        server.base_url,
+        api_key=SENTINEL_KEY,
+        extra_headers=(("X-Org", SENTINEL_HEADER),),
+        **overrides,  # type: ignore[arg-type]
+    )
+
+
+def make(server: FakeServer, **overrides: object) -> AnthropicProvider:
+    return track(AnthropicProvider(config_for(server, **overrides)))
+
+
+def request(*messages: Message, **kwargs: object) -> ChatRequest:
+    return ChatRequest("claude", messages or (Message.user("hi"),), **kwargs)  # type: ignore[arg-type]
+
+
+def ev(payload: JsonObject) -> bytes:
+    return sse(payload, event=str(payload["type"]))
+
+
+START = ev(
+    {
+        "type": "message_start",
+        "message": {"id": "m", "content": [], "usage": {"input_tokens": 25, "output_tokens": 1}},
+    }
+)
+STOP = ev({"type": "message_stop"})
+
+
+def block_start(index: int, block: JsonObject) -> bytes:
+    return ev({"type": "content_block_start", "index": index, "content_block": block})
+
+
+def block_delta(index: int, delta: JsonObject) -> bytes:
+    return ev({"type": "content_block_delta", "index": index, "delta": delta})
+
+
+def block_stop(index: int) -> bytes:
+    return ev({"type": "content_block_stop", "index": index})
+
+
+def message_delta(stop_reason: str, output_tokens: int = 15) -> bytes:
+    return ev(
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": stop_reason},
+            "usage": {"output_tokens": output_tokens},
+        }
+    )
+
+
+async def test_text_stream_then_one_done(server: FakeServer) -> None:
+    server.script(
+        "POST",
+        PATH,
+        Script(
+            chunks=[
+                START,
+                block_start(0, {"type": "text", "text": ""}),
+                ev({"type": "ping"}),
+                block_delta(0, {"type": "text_delta", "text": "Hel"}),
+                block_delta(0, {"type": "text_delta", "text": "lo"}),
+                block_stop(0),
+                message_delta("end_turn"),
+                STOP,
+            ]
+        ),
+    )
+    events = await collect(make(server), request())
+    done = terminal_of(events)
+    assert isinstance(done, Done)
+    deltas = [e.text for e in events if isinstance(e, TextDelta)]
+    assert deltas == ["Hel", "lo"]
+    assert done.message.content == "Hello"
+    assert done.finish_reason is FinishReason.STOP
+    assert done.usage == Usage(25, 15)
+
+
+async def test_tool_call_arguments_arrive_through_input_json_delta(server: FakeServer) -> None:
+    server.script(
+        "POST",
+        PATH,
+        Script(
+            chunks=[
+                START,
+                block_start(0, {"type": "text", "text": ""}),
+                block_delta(0, {"type": "text_delta", "text": "Checking."}),
+                block_stop(0),
+                block_start(1, {"type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": {}}),
+                block_delta(1, {"type": "input_json_delta", "partial_json": ""}),
+                block_delta(1, {"type": "input_json_delta", "partial_json": '{"city": "Pa'}),
+                block_delta(1, {"type": "input_json_delta", "partial_json": 'ris"}'}),
+                block_stop(1),
+                block_start(2, {"type": "tool_use", "id": "toolu_2", "name": "noargs", "input": {}}),
+                block_delta(2, {"type": "input_json_delta", "partial_json": ""}),
+                block_stop(2),
+                message_delta("tool_use"),
+                STOP,
+            ]
+        ),
+    )
+    events = await collect(make(server), request(tools=(TOOL,)))
+    done = terminal_of(events)
+    assert isinstance(done, Done)
+    assert done.message.content == "Checking."
+    assert done.message.tool_calls == (
+        ToolCall("toolu_1", "get_weather", '{"city": "Paris"}'),
+        ToolCall("toolu_2", "noargs", "{}"),
+    )
+    assert done.finish_reason is FinishReason.TOOL_CALLS
+    deltas = [e for e in events if isinstance(e, ToolCallDelta)]
+    assert deltas[0] == ToolCallDelta(0, id="toolu_1", name="get_weather")
+    assert "".join(d.arguments_fragment for d in deltas if d.index == 0) == '{"city": "Paris"}'
+
+
+async def test_thinking_signature_round_trips_unchanged(server: FakeServer) -> None:
+    signature = "EqQBCgIYAhIM1gbcDa9GJwZA2b3hGgxBdjrk=="
+    server.script(
+        "POST",
+        PATH,
+        Script(
+            chunks=[
+                START,
+                block_start(0, {"type": "thinking", "thinking": "", "signature": ""}),
+                block_delta(0, {"type": "thinking_delta", "thinking": "Let me "}),
+                block_delta(0, {"type": "thinking_delta", "thinking": "think."}),
+                block_delta(0, {"type": "signature_delta", "signature": signature}),
+                block_stop(0),
+                block_start(1, {"type": "text", "text": ""}),
+                block_delta(1, {"type": "text_delta", "text": "Done."}),
+                block_stop(1),
+                message_delta("end_turn"),
+                STOP,
+            ]
+        ),
+    )
+    provider = make(server)
+    events = await collect(provider, request())
+    done = terminal_of(events)
+    assert isinstance(done, Done)
+    assert [e for e in events if isinstance(e, ReasoningDelta)] == [
+        ReasoningDelta("Let me ", 0),
+        ReasoningDelta("think.", 0),
+        ReasoningDelta("", 0, signature),
+    ]
+    assert done.message.reasoning == (ReasoningBlock("Let me think.", signature),)
+
+    server.script("POST", PATH, Script(chunks=[START, message_delta("end_turn"), STOP]))
+    await collect(provider, request(Message.user("q"), done.message, Message.user("next")))
+    sent = server.requests[-1].body
+    assert sent is not None
+    assert sent["messages"][1] == {  # type: ignore[index]
+        "role": "assistant",
+        "content": [
+            {"type": "thinking", "thinking": "Let me think.", "signature": signature},
+            {"type": "text", "text": "Done."},
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("wire", "expected"),
+    [
+        ("end_turn", FinishReason.STOP),
+        ("stop_sequence", FinishReason.STOP),
+        ("tool_use", FinishReason.TOOL_CALLS),
+        ("max_tokens", FinishReason.LENGTH),
+        ("refusal", FinishReason.REFUSAL),
+        ("pause_turn", FinishReason.OTHER),
+    ],
+)
+async def test_stop_reason_mapping(server: FakeServer, wire: str, expected: FinishReason) -> None:
+    server.script("POST", PATH, Script(chunks=[START, message_delta(wire), STOP]))
+    done = terminal_of(await collect(make(server), request()))
+    assert isinstance(done, Done)
+    assert done.finish_reason is expected
+
+
+async def test_unknown_blocks_and_events_are_ignored(server: FakeServer) -> None:
+    server.script(
+        "POST",
+        PATH,
+        Script(
+            chunks=[
+                START,
+                block_start(0, {"type": "redacted_thinking", "data": "xyz"}),
+                block_stop(0),
+                block_start(1, {"type": "server_tool_use", "id": "s", "name": "web_search", "input": {}}),
+                block_delta(1, {"type": "input_json_delta", "partial_json": "{}"}),
+                block_stop(1),
+                ev({"type": "future_event", "x": 1}),
+                block_start(2, {"type": "text", "text": "hi"}),
+                block_delta(2, {"type": "citations_delta", "citation": {}}),
+                message_delta("end_turn"),
+                STOP,
+            ]
+        ),
+    )
+    done = terminal_of(await collect(make(server), request()))
+    assert isinstance(done, Done)
+    assert done.message.content == "hi"
+    assert done.message.tool_calls == ()
+    assert done.message.reasoning == ()
+
+
+async def test_request_body_and_headers(server: FakeServer) -> None:
+    server.script("POST", PATH, Script(chunks=[START, message_delta("end_turn"), STOP]))
+    history = (
+        Message.system("be brief"),
+        Message.user("weather in two cities?"),
+        Message.assistant(
+            "Checking.",
+            tool_calls=(
+                ToolCall("t1", "get_weather", '{"city": "Paris"}'),
+                ToolCall("t2", "get_weather", "not json"),
+            ),
+            reasoning=(ReasoningBlock("signed", "sig-1"), ReasoningBlock("unsigned")),
+        ),
+        Message.tool(ToolResult("t1", "get_weather", "sunny")),
+        Message.tool(ToolResult("t2", "get_weather", "bad arguments", is_error=True)),
+        Message.assistant("Sunny in Paris."),
+        Message.user("thanks"),
+    )
+    await collect(make(server), ChatRequest("claude", history, tools=(TOOL,), temperature=0.3))
+    sent = server.requests[0]
+    assert sent.headers["x-api-key"] == SENTINEL_KEY
+    assert sent.headers["anthropic-version"] == ANTHROPIC_VERSION
+    assert sent.headers["X-Org"] == SENTINEL_HEADER
+    assert "Authorization" not in sent.headers
+    body = sent.body
+    assert body is not None
+    assert body["system"] == "be brief"
+    assert body["stream"] is True
+    assert body["temperature"] == 0.3
+    assert body["max_tokens"] == DEFAULT_MAX_TOKENS
+    assert body["tools"] == [
+        {"name": "get_weather", "description": "Weather.", "input_schema": TOOL.parameters()}
+    ]
+    assert "tool_choice" not in body
+    assert body["messages"] == [
+        {"role": "user", "content": "weather in two cities?"},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "signed", "signature": "sig-1"},
+                {"type": "text", "text": "Checking."},
+                {"type": "tool_use", "id": "t1", "name": "get_weather", "input": {"city": "Paris"}},
+                {"type": "tool_use", "id": "t2", "name": "get_weather", "input": {}},
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "sunny"},
+                {"type": "tool_result", "tool_use_id": "t2", "content": "bad arguments", "is_error": True},
+            ],
+        },
+        {"role": "assistant", "content": [{"type": "text", "text": "Sunny in Paris."}]},
+        {"role": "user", "content": "thanks"},
+    ]
+
+
+async def test_max_tokens_always_sent_and_temperature_omitted(server: FakeServer) -> None:
+    server.script("POST", PATH, Script(chunks=[START, message_delta("end_turn"), STOP]))
+    provider = make(server)
+    await collect(provider, request())
+    await collect(provider, request(max_output_tokens=77))
+    first, second = (r.body for r in server.requests)
+    assert first is not None
+    assert second is not None
+    assert first["max_tokens"] == DEFAULT_MAX_TOKENS
+    assert second["max_tokens"] == 77
+    assert "temperature" not in first
+    assert "system" not in first
+    assert "tools" not in first
+
+
+async def test_final_request_without_tools_keeps_a_valid_history(server: FakeServer) -> None:
+    server.script("POST", PATH, Script(chunks=[START, message_delta("end_turn"), STOP]))
+    history = (
+        Message.user("go"),
+        Message.assistant("", tool_calls=(ToolCall("t1", "get_weather", "{}"),)),
+        Message.tool(ToolResult("t1", "get_weather", "ok")),
+    )
+    await collect(make(server), ChatRequest("claude", history))
+    body = server.requests[0].body
+    assert body is not None
+    assert body["tool_choice"] == {"type": "none"}
+    assert [t["name"] for t in body["tools"]] == ["get_weather"]  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "kind", "retryable"),
+    [
+        (
+            401,
+            '{"type": "error", "error": {"type": "authentication_error", "message": "bad key"}}',
+            ProviderErrorKind.AUTH,
+            False,
+        ),
+        (403, "{}", ProviderErrorKind.AUTH, False),
+        (404, "{}", ProviderErrorKind.NOT_FOUND, False),
+        (
+            400,
+            '{"error": {"type": "invalid_request_error", "message": "nope"}}',
+            ProviderErrorKind.BAD_REQUEST,
+            False,
+        ),
+        (422, "{}", ProviderErrorKind.BAD_REQUEST, False),
+        (
+            400,
+            '{"error": {"type": "invalid_request_error", "message": "prompt is too long: 9 > 8"}}',
+            ProviderErrorKind.CONTEXT_LENGTH,
+            False,
+        ),
+        (429, "{}", ProviderErrorKind.RATE_LIMIT, True),
+        (500, "oops", ProviderErrorKind.SERVER, True),
+        (
+            529,
+            '{"error": {"type": "overloaded_error", "message": "Overloaded"}}',
+            ProviderErrorKind.SERVER,
+            True,
+        ),
+    ],
+)
+async def test_http_errors_become_one_stream_error(
+    server: FakeServer, status: int, body: str, kind: ProviderErrorKind, retryable: bool
+) -> None:
+    server.script("POST", PATH, Script(status=status, body=body))
+    events = await collect(make(server), request())
+    error = terminal_of(events)
+    assert isinstance(error, StreamError)
+    assert (error.kind, error.retryable, error.status) == (kind, retryable, status)
+    assert events == [error]
+
+
+async def test_connection_refused() -> None:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    provider = track(AnthropicProvider(ProviderConfig(ProviderKind.ANTHROPIC, f"http://127.0.0.1:{port}/v1")))
+    error = terminal_of(await collect(provider, request()))
+    assert isinstance(error, StreamError)
+    assert (error.kind, error.retryable) == (ProviderErrorKind.NETWORK, True)
+
+
+async def test_timeout(server: FakeServer) -> None:
+    server.script("POST", PATH, Script(chunks=[START], hold_open=False, delay_s=2.0))
+    error = terminal_of(await collect(make(server, request_timeout_s=0.2), request()))
+    assert isinstance(error, StreamError)
+    assert (error.kind, error.retryable) == (ProviderErrorKind.TIMEOUT, True)
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [b"data: {broken\n\n"],
+        [b'event: message_start\ndata: "str"\n\n'],
+        [START, block_delta(0, {"type": "text_delta", "text": "x"})],  # delta for a block never started
+        [START, block_start(0, {"type": "text", "text": "x"})],  # closes before message_stop
+    ],
+)
+async def test_malformed_streams(server: FakeServer, chunks: list[bytes | float]) -> None:
+    server.script("POST", PATH, Script(chunks=chunks))
+    error = terminal_of(await collect(make(server), request()))
+    assert isinstance(error, StreamError)
+    assert (error.kind, error.retryable) == (ProviderErrorKind.PROTOCOL, False)
+
+
+async def test_error_event_inside_a_stream(server: FakeServer) -> None:
+    payload: JsonObject = {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}
+    server.script(
+        "POST",
+        PATH,
+        Script(chunks=[START, block_start(0, {"type": "text", "text": "par"}), ev(payload)]),
+    )
+    events = await collect(make(server), request())
+    error = terminal_of(events)
+    assert isinstance(error, StreamError)
+    assert (error.kind, error.retryable) == (ProviderErrorKind.SERVER, True)
+    assert events[0] == TextDelta("par")
+
+
+async def test_closing_the_iterator_releases_the_connection(server: FakeServer) -> None:
+    server.script(
+        "POST",
+        PATH,
+        Script(chunks=[START, block_start(0, {"type": "text", "text": "a"})], hold_open=True),
+    )
+    stream = make(server).stream(request())
+    assert await anext(stream) == TextDelta("a")
+    await stream.aclose()  # type: ignore[attr-defined]
+    await asyncio.wait_for(server.disconnected.wait(), 5)
+
+
+async def test_provider_aclose_ends_an_open_stream_with_one_error(server: FakeServer) -> None:
+    server.script("POST", PATH, Script(chunks=[START], hold_open=True))
+    provider = make(server)
+
+    async def run() -> list[object]:
+        return [e async for e in provider.stream(request())]
+
+    task = asyncio.ensure_future(run())
+    await asyncio.wait_for(server.started.wait(), 5)
+    await asyncio.sleep(0.1)
+    await provider.aclose()
+    events = await asyncio.wait_for(task, 5)
+    assert len(events) == 1
+    assert isinstance(events[0], StreamError)
+    await asyncio.wait_for(server.disconnected.wait(), 5)
+
+
+async def test_list_models_paginates(server: FakeServer) -> None:
+    page1 = (
+        '{"data": [{"id": "claude-a", "display_name": "A", "max_input_tokens": 200000},'
+        ' {"id": "claude-b", "display_name": "B", "max_input_tokens": null}],'
+        ' "has_more": true, "last_id": "claude-b"}'
+    )
+    page2 = '{"data": [{"id": "claude-c"}], "has_more": false, "last_id": "claude-c"}'
+    server.script("GET", "/v1/models", Script(bodies=[page1, page2]))
+    models = await make(server).list_models()
+    assert [(m.id, m.display_name, m.context_length) for m in models] == [
+        ("claude-a", "A", 200000),
+        ("claude-b", "B", None),
+        ("claude-c", None, None),
+    ]
+    first, second = server.requests
+    assert first.headers["x-api-key"] == SENTINEL_KEY
+    assert first.headers["anthropic-version"] == ANTHROPIC_VERSION
+    assert first.query == {"limit": "1000"}
+    assert second.query == {"limit": "1000", "after_id": "claude-b"}
+
+
+async def test_list_models_stops_after_a_page_limit(server: FakeServer) -> None:
+    forever = '{"data": [{"id": "a"}], "has_more": true, "last_id": "a"}'
+    server.script("GET", "/v1/models", Script(bodies=[forever]))
+    models = await make(server).list_models()
+    assert 1 < len(server.requests) <= 20
+    assert len(models) == len(server.requests)
+
+
+async def test_list_models_failure_raises_provider_error(server: FakeServer) -> None:
+    server.script("GET", "/v1/models", Script(status=401, body='{"error": {"message": "no"}}'))
+    with pytest.raises(ProviderError) as info:
+        await make(server).list_models()
+    assert (info.value.kind, info.value.status, info.value.retryable) == (ProviderErrorKind.AUTH, 401, False)
+
+
+async def test_secrets_never_leak(server: FakeServer, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    message = f"key {SENTINEL_KEY} header {SENTINEL_HEADER}"
+    leak = f'{{"error": {{"type": "authentication_error", "message": "{message}"}}}}'
+    server.script("POST", PATH, Script(status=401, body=leak))
+    server.script("GET", "/v1/models", Script(status=401, body=leak))
+    provider = make(server)
+    config = config_for(server)
+    events = await collect(provider, request())
+    with pytest.raises(ProviderError) as info:
+        await provider.list_models()
+    for text in (repr(config), repr(provider), repr(events), repr(info.value), str(info.value), caplog.text):
+        assert SENTINEL_KEY not in text
+        assert SENTINEL_HEADER not in text
