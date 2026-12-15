@@ -42,6 +42,30 @@ async def test_crlf_split_between_chunks_is_one_terminator() -> None:
     assert [e.data for e in events] == ["a", "b"]
 
 
+async def test_lf_after_a_split_crlf_is_consumed_only_once() -> None:
+    # "data: a\r\n\n" cut as CR | LF | LF: the second LF is the blank line.
+    events = await parse(b"data: a\r", b"\n", b"\n", b"data: b\n\n")
+    assert [e.data for e in events] == ["a", "b"]
+
+
+async def test_empty_and_partial_utf8_chunks_keep_a_pending_cr() -> None:
+    events = await parse(b"data: \xc3", b"\xa9\r", b"", b"\n\r\n", b"data: b\r\n\r\n")
+    assert [e.data for e in events] == ["é", "b"]
+
+
+async def test_every_split_point_gives_the_same_events() -> None:
+    raw = "data: a\r\n\r\ndata: é\r\r: c\ndata: x\ndata: y\n\n".encode()
+    expected = await parse(raw)
+    assert [e.data for e in expected] == ["a", "é", "x\ny"]
+    for i in range(len(raw) + 1):
+        for j in range(i, len(raw) + 1):
+            assert await parse(raw[:i], raw[i:j], raw[j:]) == expected
+
+
+async def test_leading_byte_order_mark_is_skipped() -> None:
+    assert await parse(b"\xef\xbb", b"\xbfdata: x\n\n") == [SseEvent("", "x")]
+
+
 async def test_events_without_data_are_not_dispatched() -> None:
     assert await parse(b"event: ping\n\n") == []
 

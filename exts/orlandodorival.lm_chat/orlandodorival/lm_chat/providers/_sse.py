@@ -4,8 +4,10 @@
 
 Follows the WHATWG parsing rules:
 https://html.spec.whatwg.org/multipage/server-sent-events.html#parsing-an-event-stream
-Lines end with CRLF, LF or CR; ``:`` starts a comment; ``data`` lines of one event
-are joined with a newline; a blank line dispatches the event. Owner: work piece (a).
+Lines end with CRLF, LF or CR; a leading byte order mark is skipped; ``:`` starts a
+comment; ``data`` lines of one event are joined with a newline; a blank line dispatches
+the event. Chunk boundaries may fall anywhere, including inside a UTF-8 sequence or
+between the CR and LF of one line terminator. Owner: work piece (a).
 """
 
 from __future__ import annotations
@@ -14,8 +16,9 @@ import codecs
 from collections.abc import AsyncGenerator, AsyncIterable
 from dataclasses import dataclass
 
-# One event larger than this is treated as a protocol failure, not buffered forever.
-MAX_EVENT_BYTES = 16 * 1024 * 1024
+# One event (or one unfinished line) longer than this many characters is treated as a
+# protocol failure, not buffered forever.
+MAX_EVENT_CHARS = 16 * 1024 * 1024
 
 
 class SseProtocolError(Exception):
@@ -48,7 +51,7 @@ class _Assembler:
         if sep and value.startswith(" "):
             value = value[1:]
         self._size += len(line)
-        if self._size > MAX_EVENT_BYTES:
+        if self._size > MAX_EVENT_CHARS:
             raise SseProtocolError("event exceeds the size limit")
         if name == "event":
             self._event = value
@@ -70,25 +73,27 @@ async def iter_sse(chunks: AsyncIterable[bytes]) -> AsyncGenerator[SseEvent, Non
     """Parse ``chunks`` (raw response bytes) into events.
 
     Raises:
-        SseProtocolError: invalid UTF-8, or an event larger than ``MAX_EVENT_BYTES``.
+        SseProtocolError: invalid UTF-8, or an event longer than ``MAX_EVENT_CHARS``.
     """
-    decoder = codecs.getincrementaldecoder("utf-8")()
+    # "utf-8-sig" drops one leading U+FEFF, as the WHATWG algorithm requires.
+    decoder = codecs.getincrementaldecoder("utf-8-sig")()
     assembler = _Assembler()
     pending = ""  # text after the last line terminator
-    skip_lf = False  # previous chunk ended with CR; a leading LF belongs to it
+    skip_lf = False  # the text so far ended with CR; an LF right after it belongs to it
     async for chunk in chunks:
         try:
             text = decoder.decode(chunk)
         except UnicodeDecodeError as exc:
             raise SseProtocolError("stream is not valid UTF-8") from exc
-        if skip_lf and text.startswith("\n"):
-            text = text[1:]
-        if text:
+        if not text:
+            continue  # e.g. a chunk holding only part of a UTF-8 sequence
+        if skip_lf:
             skip_lf = False
+            if text.startswith("\n"):
+                text = text[1:]
         pending += text
-        lines, pending, skip_lf_now = _split_lines(pending)
-        skip_lf = skip_lf or skip_lf_now
-        if len(pending) > MAX_EVENT_BYTES:
+        lines, pending, skip_lf = _split_lines(pending)
+        if len(pending) > MAX_EVENT_CHARS:
             raise SseProtocolError("line exceeds the size limit")
         for line in lines:
             event = assembler.feed_line(line)
