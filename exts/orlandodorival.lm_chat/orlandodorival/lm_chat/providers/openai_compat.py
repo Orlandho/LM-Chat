@@ -6,17 +6,29 @@ Covers LM Studio and Ollama (``/v1``), OpenAI, and Gemini through its OpenAI
 compatibility endpoint. Owner: work piece (a), providers.
 
 Protocol references:
-    - Chat Completions streaming (chunk objects, ``data: [DONE]``):
-      https://platform.openai.com/docs/api-reference/chat-streaming
+    - Request fields (``max_completion_tokens``; ``max_tokens`` deprecated and not
+      compatible with o-series models; ``stream_options.include_usage``):
+      https://developers.openai.com/api/reference/resources/chat
+    - Chunk objects (``delta.tool_calls[].index/id/type/function``, ``finish_reason``
+      values, empty ``choices`` in the usage chunk):
+      https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events
     - Gemini (base URL ``https://generativelanguage.googleapis.com/v1beta/openai/``, bearer
-      key, ``/chat/completions`` and ``/models``): https://aistudio.google.com/docs/openai
-    - LM Studio (``/v1/chat/completions``, ``/v1/models``):
+      key, bare model names such as ``gemini-...`` in requests, ``stream_options`` example):
+      https://aistudio.google.com/docs/openai
+    - LM Studio (supported fields include ``max_tokens``; ``stream_options`` and
+      ``max_completion_tokens`` are not listed):
       https://lmstudio.ai/docs/developer/openai-compat/chat-completions
+    - Ollama (``max_tokens`` and ``stream_options.include_usage`` listed,
+      ``max_completion_tokens`` not): https://docs.ollama.com/api/openai-compatibility
 
 Deliberate choices:
-    - ``stream_options`` is not sent: not every compatible server accepts it, so usage is
-      read only when a server includes it in a chunk.
-    - ``max_tokens`` is the field name (the one every compatible server understands).
+    - Fields that only some servers document are sent per host (``_Dialect``): to
+      ``api.openai.com`` the output cap goes as ``max_completion_tokens`` and
+      ``stream_options.include_usage`` is set; Gemini gets ``stream_options`` too; every
+      other server (LM Studio, Ollama, unknown) gets ``max_tokens`` and no
+      ``stream_options``, so usage is read only when the server sends it unasked.
+    - Gemini's ``/models`` returns ids of the form ``models/<name>``; ``list_models``
+      strips that prefix so the id is the bare name its chat endpoint documents.
     - Reasoning from earlier turns is not sent back: this wire format has no standard
       field for it, and some servers reject unknown message fields.
     - Only the first choice (``choices[0]``) is read.
@@ -26,7 +38,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Iterable
+from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..domain.events import (
     Done,
@@ -49,6 +63,7 @@ from ._http import (
     failure_from_error_payload,
     parse_event_json,
     protocol_failure,
+    safe_url,
     stream_events,
     to_provider_error,
 )
@@ -66,14 +81,40 @@ _FINISH_REASONS = {
 # Optional catalog fields some servers add; none is part of the OpenAI schema.
 _CONTEXT_KEYS = ("context_length", "max_context_length", "context_window", "max_model_len")
 
+_OPENAI_HOST = "api.openai.com"
+_GEMINI_HOST = "generativelanguage.googleapis.com"
+_GEMINI_MODEL_PREFIX = "models/"
 
-def build_body(request: ChatRequest) -> dict[str, Any]:
+
+@dataclass(frozen=True, slots=True)
+class _Dialect:
+    """Request fields that depend on the server (see the module docstring)."""
+
+    max_tokens_field: str = "max_tokens"
+    include_usage: bool = False
+    strip_model_prefix: str = ""
+
+
+def dialect_for(base_url: str) -> _Dialect:
+    """Pick the dialect from the host of ``base_url``."""
+    host = (urlsplit(base_url).hostname or "").lower()
+    if host == _OPENAI_HOST:
+        return _Dialect(max_tokens_field="max_completion_tokens", include_usage=True)
+    if host == _GEMINI_HOST:
+        return _Dialect(include_usage=True, strip_model_prefix=_GEMINI_MODEL_PREFIX)
+    return _Dialect()
+
+
+def build_body(request: ChatRequest, dialect: _Dialect | None = None) -> dict[str, Any]:
     """Build the JSON body of a streaming ``/chat/completions`` request."""
+    dialect = dialect or _Dialect()
     body: dict[str, Any] = {
         "model": request.model,
         "messages": [_wire_message(m) for m in request.messages],
         "stream": True,
     }
+    if dialect.include_usage:
+        body["stream_options"] = {"include_usage": True}
     if request.tools:
         body["tools"] = [
             {
@@ -85,7 +126,7 @@ def build_body(request: ChatRequest) -> dict[str, Any]:
     if request.temperature is not None:
         body["temperature"] = request.temperature
     if request.max_output_tokens is not None:
-        body["max_tokens"] = request.max_output_tokens
+        body[dialect.max_tokens_field] = request.max_output_tokens
     return body
 
 
@@ -138,8 +179,9 @@ class _OpenAIParser(StreamParser):
         if data == "[DONE]":
             return [self._done()]
         chunk = parse_event_json(data)
-        if "error" in chunk:
-            raise failure_from_error_payload(chunk["error"], self._secrets)
+        error = chunk.get("error")
+        if error is not None:  # an explicit "error": null is not an error
+            raise failure_from_error_payload(error, self._secrets)
         self._read_usage(chunk)
         choices = as_list(chunk.get("choices"))
         if not choices:
@@ -236,17 +278,18 @@ class OpenAICompatProvider(ChatProvider):
 
     def __init__(self, config: ProviderConfig) -> None:
         self._config = config
+        self._dialect = dialect_for(config.base_url)
         headers: dict[str, str] = {}
         if config.api_key:
             headers["Authorization"] = f"Bearer {config.api_key}"
         self._http = HttpClient(config, headers)
 
     def __repr__(self) -> str:
-        return f"OpenAICompatProvider(base_url={self._config.base_url!r})"
+        return f"OpenAICompatProvider(base_url={safe_url(self._config.base_url)!r})"
 
     def stream(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
         """See ``ChatProvider.stream``."""
-        body: dict[str, Any] = build_body(request)
+        body: dict[str, Any] = build_body(request, self._dialect)
         parser = _OpenAIParser(self._http.secrets)
         return stream_events(self._http, self._config, "chat/completions", body, parser)
 
@@ -260,9 +303,12 @@ class OpenAICompatProvider(ChatProvider):
         except HttpFailure as failure:
             raise to_provider_error(failure) from None
         models: list[ModelInfo] = []
+        prefix = self._dialect.strip_model_prefix
         for raw in entries:
             entry = as_dict(raw)
             model_id = entry.get("id")
+            if isinstance(model_id, str) and prefix and model_id.startswith(prefix):
+                model_id = model_id[len(prefix) :]
             if isinstance(model_id, str) and model_id:
                 models.append(ModelInfo(model_id, _display_name(entry), _context_length(entry)))
         return tuple(models)

@@ -210,6 +210,20 @@ def _endpoint(config: ProviderConfig) -> str:
     return f"{host}:{port}" if port else host
 
 
+def safe_url(url: str) -> str:
+    """``url`` without userinfo, query or fragment, for ``repr`` and messages."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"  # IPv6 literal
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    netloc = f"{host}:{port}" if port else host
+    return f"{parts.scheme}://{netloc}{parts.path}"
+
+
 def _error_text(body: str) -> str:
     """Pick the human message out of an error body; fall back to a trimmed excerpt."""
     body = body.strip()

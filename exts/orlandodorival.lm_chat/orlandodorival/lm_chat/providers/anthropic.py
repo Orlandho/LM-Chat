@@ -5,25 +5,48 @@
 Owner: work piece (a), providers.
 
 Protocol references:
-    - Streaming events (``message_start``, ``content_block_*``, ``message_delta``,
-      ``message_stop``, ``ping``, ``error``; ``text_delta``, ``input_json_delta``,
-      ``thinking_delta``, ``signature_delta``; ``stop_reason`` values):
+    - ``anthropic-version`` values (``2026-10-21`` is the latest; on it ``temperature``,
+      ``top_p`` and ``top_k`` are removed and any of them is a 400 on every model):
+      https://platform.claude.com/docs/en/api/versioning
+    - Streaming events (``message_start``, ``content_block_*``, ``message_delta`` with
+      cumulative ``usage``, ``message_stop``, ``ping``, ``error``; ``text_delta``,
+      ``input_json_delta``, ``thinking_delta``, ``signature_delta``; ``redacted_thinking``
+      blocks arrive whole in ``content_block_start``; unknown event types must be ignored):
       https://platform.claude.com/docs/en/build-with-claude/streaming
-    - ``anthropic-version`` value and ``GET /v1/models`` shape (``data``, ``display_name``,
-      ``max_input_tokens``, ``has_more``, ``last_id``, ``after_id``):
-      https://platform.claude.com/docs/en/api/models/list
+    - ``stop_reason`` values: https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons
+    - ``GET /v1/models`` (``limit`` 1-1000, ``after_id``, ``has_more``, ``last_id``,
+      ``display_name``, ``max_input_tokens``): https://platform.claude.com/docs/en/api/models/list
     - Error types (``invalid_request_error``, ``authentication_error``, ``rate_limit_error``,
       ``overloaded_error`` ...): https://platform.claude.com/docs/en/api/errors
-    - Tool definitions (``input_schema``) and ``tool_choice``:
-      https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools
+    - Tool definitions (``input_schema``) and ``tool_choice`` (``none`` is accepted on every
+      model): https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools
+    - Thinking blocks: pass them back unchanged, empty text included; within a tool-use
+      turn they are required; ``redacted_thinking`` must be returned too:
+      https://platform.claude.com/docs/en/build-with-claude/thinking
+    - Prefix check (Claude Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.1/5.2, Mythos 5.1/5.2):
+      a change to ``system`` or ``tools`` invalidates every earlier thinking block; leaving
+      out all thinking blocks is allowed; to turn tools off for one request the docs say
+      to keep ``tools`` and send ``tool_choice: none``:
+      https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
+      https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/change-tools-or-instructions
 
 Deliberate choices:
-    - Extended thinking is never requested, but thinking blocks the model returns are
-      kept with their signature and sent back unchanged. ``redacted_thinking`` blocks
-      and server-tool blocks are not representable in the domain model and are dropped.
+    - ``ChatRequest.temperature`` is not sent: API version 2026-10-21 rejects it.
+    - No ``thinking`` parameter is sent. Models whose default is adaptive thinking (all
+      Claude 5 models) still think and return thinking blocks; with the default display
+      their text is empty and the ``signature`` carries the content. They are kept and
+      sent back unchanged. A ``redacted_thinking`` block is kept as a ``ReasoningBlock``
+      with empty text whose ``signature`` is ``"redacted_thinking:" + data``, an encoding
+      private to this adapter, and is sent back as the original block. Server-tool blocks
+      are not representable in the domain model and are dropped.
     - A request with an empty tool list whose history contains tool calls declares those
-      tools with an empty schema and ``tool_choice: none``. The agent makes such a request
-      for its final answer; this keeps the history valid for the API.
+      tools with an empty schema and ``tool_choice: none``: the agent makes such a request
+      for its final answer, and the API has rejected tool blocks in a request without
+      tools ("Requests which include tool_use or tool_result blocks must define tools",
+      https://github.com/anthropics/anthropic-sdk-python/issues/494; the current reference
+      neither states nor rules out this check). That ``tools`` array differs from the one
+      the earlier thinking blocks were produced with, so they would fail the prefix check;
+      in that request every thinking block is left out.
 """
 
 from __future__ import annotations
@@ -53,17 +76,20 @@ from ._http import (
     failure_from_error_payload,
     parse_event_json,
     protocol_failure,
+    safe_url,
     stream_events,
     to_provider_error,
 )
 from ._sse import SseEvent
 from .base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig
 
-# Value used in the API reference examples (https://platform.claude.com/docs/en/api/models/list).
+# Latest API version (https://platform.claude.com/docs/en/api/versioning).
 ANTHROPIC_VERSION = "2026-10-21"
 
 # ``max_tokens`` is required by the API; used when ``ChatRequest.max_output_tokens`` is None.
-DEFAULT_MAX_TOKENS = 8192
+# Thinking tokens count against it. Every model on the Claude API allows at least 64K
+# output tokens (https://platform.claude.com/docs/en/models/overview).
+DEFAULT_MAX_TOKENS = 32_000
 
 _MAX_MODEL_PAGES = 20
 _MODELS_PAGE_SIZE = 1000
@@ -73,8 +99,13 @@ _STOP_REASONS = {
     "stop_sequence": FinishReason.STOP,
     "tool_use": FinishReason.TOOL_CALLS,
     "max_tokens": FinishReason.LENGTH,
+    "model_context_window_exceeded": FinishReason.LENGTH,
     "refusal": FinishReason.REFUSAL,
 }
+
+# Marks a ReasoningBlock signature that holds a redacted_thinking block's ``data``.
+# Thinking signatures are base64, which has no ':', so the two cannot collide.
+_REDACTED_PREFIX = "redacted_thinking:"
 
 
 def _tool_result_block(result: ToolResult) -> dict[str, Any]:
@@ -84,15 +115,14 @@ def _tool_result_block(result: ToolResult) -> dict[str, Any]:
     return block
 
 
-def _wire_messages(messages: tuple[Message, ...]) -> tuple[str, list[dict[str, Any]], dict[str, None]]:
-    """Map messages to ``(system, wire messages, tool names used in the history)``.
+def _wire_messages(messages: tuple[Message, ...], *, keep_thinking: bool) -> tuple[str, list[dict[str, Any]]]:
+    """Map messages to ``(system, wire messages)``.
 
     Consecutive TOOL messages become one user turn of ``tool_result`` blocks.
     """
     system = ""
     wire: list[dict[str, Any]] = []
     results: list[dict[str, Any]] = []
-    used_tools: dict[str, None] = {}
     for message in messages:
         if message.tool_result is not None:
             results.append(_tool_result_block(message.tool_result))
@@ -104,22 +134,22 @@ def _wire_messages(messages: tuple[Message, ...]) -> tuple[str, list[dict[str, A
             system = message.content
         elif message.role == Role.USER:
             wire.append({"role": "user", "content": message.content})
-        else:
-            used_tools.update(dict.fromkeys(c.name for c in message.tool_calls))
-            if blocks := _assistant_blocks(message):
-                wire.append({"role": "assistant", "content": blocks})
+        elif blocks := _assistant_blocks(message, keep_thinking=keep_thinking):
+            wire.append({"role": "assistant", "content": blocks})
     if results:
         wire.append({"role": "user", "content": results})
-    return system, wire, used_tools
+    return system, wire
 
 
 def build_body(request: ChatRequest) -> dict[str, Any]:
     """Build the JSON body of a streaming ``/messages`` request."""
-    system, wire, used_tools = _wire_messages(request.messages)
+    used_tools = dict.fromkeys(c.name for m in request.messages for c in m.tool_calls)
+    stub_tools = not request.tools and bool(used_tools)
+    system, wire = _wire_messages(request.messages, keep_thinking=not stub_tools)
     body: dict[str, Any] = {
         "model": request.model,
         "max_tokens": request.max_output_tokens or DEFAULT_MAX_TOKENS,
-        "messages": list(wire),
+        "messages": wire,
         "stream": True,
     }
     if system:
@@ -129,22 +159,27 @@ def build_body(request: ChatRequest) -> dict[str, Any]:
             {"name": t.name, "description": t.description, "input_schema": t.parameters()}
             for t in request.tools
         ]
-    elif used_tools:
+    elif stub_tools:
         body["tools"] = [
             {"name": name, "description": name, "input_schema": {"type": "object"}} for name in used_tools
         ]
         body["tool_choice"] = {"type": "none"}
-    if request.temperature is not None:
-        body["temperature"] = request.temperature
     return body
 
 
-def _assistant_blocks(message: Message) -> list[dict[str, Any]]:
-    blocks: list[dict[str, Any]] = [
-        {"type": "thinking", "thinking": r.text, "signature": r.signature}
-        for r in message.reasoning
-        if r.signature  # unsigned reasoning would be rejected by the API
-    ]
+def _thinking_block(reasoning: ReasoningBlock) -> dict[str, Any] | None:
+    signature = reasoning.signature
+    if not signature:
+        return None  # unsigned reasoning would be rejected by the API
+    if signature.startswith(_REDACTED_PREFIX):
+        return {"type": "redacted_thinking", "data": signature[len(_REDACTED_PREFIX) :]}
+    return {"type": "thinking", "thinking": reasoning.text, "signature": signature}
+
+
+def _assistant_blocks(message: Message, *, keep_thinking: bool) -> list[dict[str, Any]]:
+    blocks: list[dict[str, Any]] = []
+    if keep_thinking:
+        blocks.extend(b for r in message.reasoning if (b := _thinking_block(r)) is not None)
     if message.content:
         blocks.append({"type": "text", "text": message.content})
     blocks.extend(
@@ -246,6 +281,21 @@ class _AnthropicParser(StreamParser):
             return [ToolCallDelta(block.ordinal, id=block.id or None, name=block.name or None)]
         elif kind == "thinking":
             block = _Block("thinking", self._take("thinking"))
+            text = _str(content.get("thinking"))
+            block.signature = _str(content.get("signature"))
+            self._blocks[index] = block
+            if text or block.signature:
+                block.parts.append(text)
+                return [ReasoningDelta(text, index=block.ordinal, signature=block.signature or None)]
+            return []
+        elif kind == "redacted_thinking":
+            block = _Block("thinking", self._take("thinking"))
+            data = _str(content.get("data"))
+            self._blocks[index] = block
+            if not data:
+                raise protocol_failure("redacted_thinking block has no data")
+            block.signature = _REDACTED_PREFIX + data
+            return [ReasoningDelta("", index=block.ordinal, signature=block.signature)]
         else:
             block = _Block("ignored")
         self._blocks[index] = block
@@ -317,7 +367,7 @@ class AnthropicProvider(ChatProvider):
         self._http = HttpClient(config, headers)
 
     def __repr__(self) -> str:
-        return f"AnthropicProvider(base_url={self._config.base_url!r})"
+        return f"AnthropicProvider(base_url={safe_url(self._config.base_url)!r})"
 
     def stream(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
         """See ``ChatProvider.stream``."""

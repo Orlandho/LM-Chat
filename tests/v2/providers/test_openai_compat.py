@@ -27,12 +27,13 @@ from orlandodorival.lm_chat.domain import (
     ToolSpec,
     Usage,
 )
-from orlandodorival.lm_chat.providers import ChatRequest, ProviderConfig, ProviderKind
-from orlandodorival.lm_chat.providers.openai_compat import OpenAICompatProvider
+from orlandodorival.lm_chat.providers import ChatRequest, ProviderConfig, ProviderKind, openai_compat
+from orlandodorival.lm_chat.providers.openai_compat import OpenAICompatProvider, build_body, dialect_for
 
 from .fake_server import SENTINEL_HEADER, SENTINEL_KEY, FakeServer, Script, collect, sse, terminal_of, track
 
 PATH = "/v1/chat/completions"
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 TOOL = ToolSpec("get_weather", "Weather.", '{"type": "object", "properties": {}}', ToolEffect.READ)
 
 
@@ -243,7 +244,76 @@ async def test_optional_fields_are_omitted_and_no_key_means_no_auth_header(serve
     sent = server.requests[0]
     assert "Authorization" not in sent.headers
     assert sent.body is not None
-    assert not {"temperature", "max_tokens", "tools"} & sent.body.keys()
+    optional = {"temperature", "max_tokens", "max_completion_tokens", "tools", "stream_options"}
+    assert not optional & sent.body.keys()
+
+
+USAGE_ON = {"include_usage": True}
+
+
+@pytest.mark.parametrize(
+    ("base_url", "fields"),
+    [
+        ("https://api.openai.com/v1", {"max_completion_tokens": 9, "stream_options": USAGE_ON}),
+        (GEMINI_URL, {"max_tokens": 9, "stream_options": USAGE_ON}),
+        ("http://localhost:1234/v1", {"max_tokens": 9}),  # LM Studio
+        ("http://localhost:11434/v1", {"max_tokens": 9}),  # Ollama
+        ("https://api.openai.com.example.net/v1", {"max_tokens": 9}),  # host must match exactly
+    ],
+)
+def test_fields_that_depend_on_the_server(base_url: str, fields: dict[str, object]) -> None:
+    body = build_body(request(max_output_tokens=9), dialect_for(base_url))
+    optional = {"max_tokens", "max_completion_tokens", "stream_options"}
+    assert {k: v for k, v in body.items() if k in optional} == fields
+
+
+async def test_explicit_null_error_field_is_not_an_error(server: FakeServer) -> None:
+    server.script(
+        "POST",
+        PATH,
+        Script(
+            chunks=[
+                sse({"error": None, "choices": [{"index": 0, "delta": {"content": "ok"}}]}),
+                chunk({}, "stop"),
+            ]
+        ),
+    )
+    done = terminal_of(await collect(make(server), request()))
+    assert isinstance(done, Done)
+    assert done.message.content == "ok"
+
+
+async def test_usage_chunk_with_empty_choices(server: FakeServer) -> None:
+    usage: dict[str, object] = {
+        "choices": [],
+        "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10},
+    }
+    server.script(
+        "POST", PATH, Script(chunks=[chunk({"content": "x"}), chunk({}, "stop"), sse(usage), sse("[DONE]")])
+    )
+    done = terminal_of(await collect(make(server), request()))
+    assert isinstance(done, Done)
+    assert done.usage == Usage(7, 3)
+
+
+async def test_gemini_model_ids_lose_the_models_prefix(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gemini = dialect_for(GEMINI_URL)
+
+    def fake_dialect_for(_url: str) -> object:
+        return gemini
+
+    monkeypatch.setattr(openai_compat, "dialect_for", fake_dialect_for)
+    body = '{"object": "list", "data": [{"id": "models/gemini-x", "owned_by": "google"}, {"id": "other"}]}'
+    server.script("GET", "/v1/models", Script(body=body))
+    models = await make(server).list_models()
+    assert [m.id for m in models] == ["gemini-x", "other"]
+
+
+def test_repr_hides_userinfo_and_query() -> None:
+    config = ProviderConfig(ProviderKind.OPENAI_COMPAT, "http://u:p@[::1]:1234/v1?api_key=k")
+    assert repr(OpenAICompatProvider(config)) == "OpenAICompatProvider(base_url='http://[::1]:1234/v1')"
 
 
 @pytest.mark.parametrize(

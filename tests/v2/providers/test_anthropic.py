@@ -210,6 +210,7 @@ async def test_thinking_signature_round_trips_unchanged(server: FakeServer) -> N
         ("stop_sequence", FinishReason.STOP),
         ("tool_use", FinishReason.TOOL_CALLS),
         ("max_tokens", FinishReason.LENGTH),
+        ("model_context_window_exceeded", FinishReason.LENGTH),
         ("refusal", FinishReason.REFUSAL),
         ("pause_turn", FinishReason.OTHER),
     ],
@@ -228,7 +229,7 @@ async def test_unknown_blocks_and_events_are_ignored(server: FakeServer) -> None
         Script(
             chunks=[
                 START,
-                block_start(0, {"type": "redacted_thinking", "data": "xyz"}),
+                block_start(0, {"type": "future_block", "data": "xyz"}),
                 block_stop(0),
                 block_start(1, {"type": "server_tool_use", "id": "s", "name": "web_search", "input": {}}),
                 block_delta(1, {"type": "input_json_delta", "partial_json": "{}"}),
@@ -276,7 +277,7 @@ async def test_request_body_and_headers(server: FakeServer) -> None:
     assert body is not None
     assert body["system"] == "be brief"
     assert body["stream"] is True
-    assert body["temperature"] == 0.3
+    assert "temperature" not in body  # rejected by API version 2026-10-21
     assert body["max_tokens"] == DEFAULT_MAX_TOKENS
     assert body["tools"] == [
         {"name": "get_weather", "description": "Weather.", "input_schema": TOOL.parameters()}
@@ -324,14 +325,81 @@ async def test_final_request_without_tools_keeps_a_valid_history(server: FakeSer
     server.script("POST", PATH, Script(chunks=[START, message_delta("end_turn"), STOP]))
     history = (
         Message.user("go"),
-        Message.assistant("", tool_calls=(ToolCall("t1", "get_weather", "{}"),)),
+        Message.assistant(
+            "",
+            tool_calls=(ToolCall("t1", "get_weather", "{}"),),
+            reasoning=(ReasoningBlock("", "sig-1"),),
+        ),
         Message.tool(ToolResult("t1", "get_weather", "ok")),
     )
     await collect(make(server), ChatRequest("claude", history))
     body = server.requests[0].body
     assert body is not None
     assert body["tool_choice"] == {"type": "none"}
-    assert [t["name"] for t in body["tools"]] == ["get_weather"]  # type: ignore[index]
+    assert body["tools"] == [
+        {"name": "get_weather", "description": "get_weather", "input_schema": {"type": "object"}}
+    ]
+    # The stub tool list differs from the one the thinking was produced with, so every
+    # thinking block is left out (allowed by the prefix check; a kept one would fail it).
+    assert body["messages"][1] == {  # type: ignore[index]
+        "role": "assistant",
+        "content": [{"type": "tool_use", "id": "t1", "name": "get_weather", "input": {}}],
+    }
+
+
+async def test_redacted_thinking_round_trips_unchanged(server: FakeServer) -> None:
+    server.script(
+        "POST",
+        PATH,
+        Script(
+            chunks=[
+                START,
+                block_start(0, {"type": "redacted_thinking", "data": "EmwKAhgBEgy3va=="}),
+                block_stop(0),
+                block_start(1, {"type": "thinking", "thinking": "", "signature": ""}),
+                block_delta(1, {"type": "thinking_delta", "thinking": ""}),
+                block_delta(1, {"type": "signature_delta", "signature": "sig-2"}),
+                block_stop(1),
+                block_start(2, {"type": "tool_use", "id": "t1", "name": "get_weather", "input": {}}),
+                block_stop(2),
+                message_delta("tool_use"),
+                STOP,
+            ]
+        ),
+    )
+    provider = make(server)
+    done = terminal_of(await collect(provider, request(tools=(TOOL,))))
+    assert isinstance(done, Done)
+    assert len(done.message.reasoning) == 2
+    assert done.message.reasoning[0].text == ""
+
+    server.script("POST", PATH, Script(chunks=[START, message_delta("end_turn"), STOP]))
+    history = (Message.user("q"), done.message, Message.tool(ToolResult("t1", "get_weather", "ok")))
+    await collect(provider, ChatRequest("claude", history, tools=(TOOL,)))
+    sent = server.requests[-1].body
+    assert sent is not None
+    assert sent["messages"][1]["content"][:2] == [  # type: ignore[index]
+        {"type": "redacted_thinking", "data": "EmwKAhgBEgy3va=="},
+        {"type": "thinking", "thinking": "", "signature": "sig-2"},
+    ]
+
+
+async def test_redacted_thinking_without_data_is_a_protocol_error(server: FakeServer) -> None:
+    server.script(
+        "POST",
+        PATH,
+        Script(
+            chunks=[START, block_start(0, {"type": "redacted_thinking"}), message_delta("end_turn"), STOP]
+        ),
+    )
+    done = terminal_of(await collect(make(server), request()))
+    assert isinstance(done, StreamError)
+    assert done.kind is ProviderErrorKind.PROTOCOL
+
+
+def test_repr_hides_userinfo_and_query() -> None:
+    config = ProviderConfig(ProviderKind.ANTHROPIC, "https://user:pw@api.example.com:8443/v1?key=k#f")
+    assert repr(AnthropicProvider(config)) == "AnthropicProvider(base_url='https://api.example.com:8443/v1')"
 
 
 @pytest.mark.parametrize(
