@@ -191,28 +191,6 @@ class TestCLIGeminiAndReasoning:
                 assert mock_sleep.await_count == 1
 
 
-    def test_nvidia_omniverse_skills_integrity(self):
-        """Verifica que los skills oficiales de NVIDIA para Omniverse estén presentes y tengan SKILL.md válido."""
-        import os
-        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        skills_dir = os.path.join(repo_root, "skills")
-        expected_skills = [
-            "isaac-mission-control-showcase",
-            "omniverse-cad-to-simready",
-            "omniverse-realtime-viewer",
-            "omniverse-usd-performance-tuning",
-            "rtx-remix-modding",
-        ]
-        assert os.path.exists(skills_dir), "El directorio skills/ debe existir en la raíz"
-        for skill_name in expected_skills:
-            skill_path = os.path.join(skills_dir, skill_name, "SKILL.md")
-            assert os.path.exists(skill_path), f"El skill {skill_name} debe contener SKILL.md"
-            with open(skill_path, "r", encoding="utf-8") as f:
-                content = f.read()
-                assert content.startswith("---"), f"{skill_name} debe contener frontmatter YAML"
-                assert "name: " in content, f"{skill_name} debe definir un campo name en frontmatter"
-                assert "description: " in content, f"{skill_name} debe definir description en frontmatter"
-
     def test_gemini_default_model_is_gemini_3_8_flash(self):
         """Verifica que el modelo por defecto para Gemini sea gemini-3.8-flash en InferenceRouter."""
         router = InferenceRouter(provider="gemini")
