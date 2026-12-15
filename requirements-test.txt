@@ -2,6 +2,7 @@
 # Python 3.11 is the interpreter embedded in Kit 107.
 pytest==9.2.0
 pytest-asyncio==1.5.0
+pytest-cov==7.1.0
 aiohttp==3.14.5
 usd-core==26.11
 ruff==0.17.7
