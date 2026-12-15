@@ -72,7 +72,15 @@ class AtomicUndoGroup(AbstractContextManager[None]):
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        omni.kit.undo.end_group()
+        # end_group() closes the group (decrements Kit's group count) before anything in
+        # it can raise, so no group stays open. If it raises while the body already
+        # failed, keep the body's exception and still try the rollback.
+        try:
+            omni.kit.undo.end_group()
+        except Exception:
+            if exc_type is None:
+                raise
+            _LOGGER.exception("closing a failed undo group raised")
         if exc_type is not None:
             self.rolled_back = self._roll_back()
 
@@ -81,12 +89,26 @@ class AtomicUndoGroup(AbstractContextManager[None]):
         if self._group_entry not in stack:
             _LOGGER.error("cannot roll back: the undo group is no longer on the undo stack")
             return False
+        # undo() pops the group entry and every entry after it. Kit's Undo command logs
+        # and skips an entry whose undo() raises, so count the entries it reports as
+        # undone: only then is the stage known to be back where it was.
+        expected = len(stack) - list(stack).index(self._group_entry)
+        reports: list[list[object]] = []
+
+        def collect(names: Sequence[object]) -> None:
+            reports.append(list(names))
+
+        omni.kit.undo.subscribe_on_change(collect)
         try:
             result = cast("object", omni.kit.undo.undo())
         except Exception:
             _LOGGER.exception("undo of a failed undo group raised")
             return False
-        undone = bool(result)
+        finally:
+            omni.kit.undo.unsubscribe_on_change(collect)
+        undone = bool(result) and bool(reports) and len(reports[-1]) == expected
+        if not undone:
+            _LOGGER.error("the rollback of a failed undo group did not undo every command")
         redo_stack = cast("MutableSequence[object]", omni.kit.undo.get_redo_stack())
         if redo_stack and redo_stack[-1] is self._group_entry:
             redo_stack.pop()
