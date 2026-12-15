@@ -26,11 +26,16 @@ class ToolCall:
 
     ``arguments_json`` is kept exactly as the model produced it and may be invalid
     JSON; that is what lets the agent ask the model to repair it.
+
+    ``signature`` is an opaque provider token that must go back with the call in later
+    requests (today: Gemini's ``thought_signature`` on its OpenAI-compatible endpoint).
+    Only the adapter that set it reads it; ``None`` when the provider sent none.
     """
 
     id: str
     name: str
     arguments_json: str
+    signature: str | None = None
 
     def parse_arguments(self) -> JsonObject:
         """Return the arguments as a dict.

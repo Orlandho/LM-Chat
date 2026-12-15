@@ -123,6 +123,47 @@ async def test_tool_calls_split_across_chunks(server: FakeServer) -> None:
     assert (first_delta.index, first_delta.id, first_delta.name) == (0, "call_a", "get_weather")
 
 
+async def test_gemini_thought_signature_is_kept_on_the_first_call(server: FakeServer) -> None:
+    """Gemini 3 puts ``extra_content.google.thought_signature`` on the first parallel call."""
+    first = {
+        "index": 0,
+        "id": "g1",
+        "type": "function",
+        "function": {"name": "get_weather", "arguments": "{}"},
+        "extra_content": {"google": {"thought_signature": "c2lnLWdlbWluaQ=="}},
+    }
+    second = {"index": 1, "id": "g2", "type": "function", "function": {"name": "find", "arguments": "{}"}}
+    server.script(
+        "POST",
+        PATH,
+        Script(chunks=[chunk({"tool_calls": [first, second]}), chunk({}, "tool_calls"), sse("[DONE]")]),
+    )
+    done = terminal_of(await collect(make(server), request(tools=(TOOL,))))
+    assert isinstance(done, Done)
+    assert done.message.tool_calls == (
+        ToolCall("g1", "get_weather", "{}", "c2lnLWdlbWluaQ=="),
+        ToolCall("g2", "find", "{}"),
+    )
+
+
+def test_thought_signature_is_sent_back_to_gemini_only() -> None:
+    calls = (ToolCall("g1", "get_weather", "{}", "c2ln"), ToolCall("g2", "find", "{}"))
+    history = (
+        Message.user("q"),
+        Message.assistant(tool_calls=calls),
+        Message.tool(ToolResult("g1", "get_weather", "ok")),
+        Message.tool(ToolResult("g2", "find", "ok")),
+    )
+    gemini = build_body(request(*history), dialect_for(GEMINI_URL))
+    wire_calls = gemini["messages"][1]["tool_calls"]
+    assert wire_calls[0]["extra_content"] == {"google": {"thought_signature": "c2ln"}}
+    assert "extra_content" not in wire_calls[1]
+    # Other servers never get the Gemini-only field (some reject unknown fields).
+    for url in ("https://api.openai.com/v1", "http://localhost:1234/v1"):
+        other = build_body(request(*history), dialect_for(url))
+        assert all("extra_content" not in c for c in other["messages"][1]["tool_calls"])
+
+
 async def test_tool_calls_without_index_and_with_stop_finish(server: FakeServer) -> None:
     def whole(call_id: str, name: str) -> dict[str, object]:
         return {"id": call_id, "function": {"name": name, "arguments": "{}"}}

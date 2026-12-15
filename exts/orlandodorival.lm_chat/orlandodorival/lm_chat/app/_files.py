@@ -26,17 +26,26 @@ FILE_MODE = 0o600
 
 
 def ensure_private_dir(directory: Path) -> None:
-    """Create ``directory`` (and parents) with mode ``0o700``.
+    """Create ``directory`` (and missing parents) with mode ``0o700``.
+
+    Only directories created here are chmod-ed: an existing directory, such as one the
+    user chose with ``LM_CHAT_STORAGE_PATH``, keeps its permissions.
 
     Raises:
         ConfigError: the directory cannot be created.
     """
+    missing: list[Path] = []
+    current = directory
+    while not current.exists() and current.parent != current:
+        missing.append(current)
+        current = current.parent
     try:
         directory.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
     except OSError as exc:
         raise ConfigError(f"cannot create {directory}: {exc.strerror or exc}") from exc
-    with contextlib.suppress(OSError):
-        directory.chmod(DIR_MODE)
+    for created in missing:  # mkdir's mode is reduced by the umask
+        with contextlib.suppress(OSError):
+            created.chmod(DIR_MODE)
 
 
 def write_json_atomic(path: Path, data: JsonObject) -> None:
@@ -89,6 +98,8 @@ def read_json_object(path: Path, *, max_bytes: int | None = None) -> JsonObject 
         raise ConfigError(f"{path} is not UTF-8 text") from exc
     except json.JSONDecodeError as exc:
         raise ConfigError(f"{path} is not valid JSON (line {exc.lineno}, column {exc.colno})") from None
+    except (ValueError, RecursionError):  # e.g. an integer over the digit limit, deep nesting
+        raise ConfigError(f"{path} is not JSON this app can read") from None
     if not isinstance(decoded, dict):
         raise ConfigError(f"{path} does not hold a JSON object")
     return cast("JsonObject", decoded)

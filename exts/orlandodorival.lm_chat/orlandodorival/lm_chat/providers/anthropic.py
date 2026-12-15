@@ -21,8 +21,9 @@ Protocol references:
     - Tool definitions (``input_schema``) and ``tool_choice`` (``none`` is accepted on every
       model): https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools
     - Thinking blocks: pass them back unchanged, empty text included; within a tool-use
-      turn they are required; ``redacted_thinking`` must be returned too:
-      https://platform.claude.com/docs/en/build-with-claude/thinking
+      turn they are required; outside tool use, prior turns' thinking may be left out,
+      but not a block between two that are kept; ``redacted_thinking`` must be returned
+      too: https://platform.claude.com/docs/en/build-with-claude/thinking
     - Prefix check (Claude Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.1/5.2, Mythos 5.1/5.2):
       a change to ``system`` or ``tools`` invalidates every earlier thinking block; leaving
       out all thinking blocks is allowed; to turn tools off for one request the docs say
@@ -32,6 +33,12 @@ Protocol references:
 
 Deliberate choices:
     - ``ChatRequest.temperature`` is not sent: API version 2026-10-21 rejects it.
+    - Thinking goes back only for the assistant messages after the last USER message.
+      The agent rebuilds ``system`` (with a fresh scene snapshot) on every user turn, and
+      on models with the prefix check that change invalidates every earlier thinking
+      block (a 400 error on some). The tool-use chain in progress was produced under the
+      current ``system`` and ``tools``, so its thinking stays valid; earlier turns are
+      left out, consistently, so the kept run of blocks is never broken.
     - No ``thinking`` parameter is sent. Models whose default is adaptive thinking (all
       Claude 5 models) still think and return thinking blocks; with the default display
       their text is empty and the ``signature`` carries the content. They are kept and
@@ -133,12 +140,15 @@ def _tool_result_block(result: ToolResult) -> dict[str, Any]:
 def _wire_messages(messages: tuple[Message, ...], *, keep_thinking: bool) -> tuple[str, list[dict[str, Any]]]:
     """Map messages to ``(system, wire messages)``.
 
-    Consecutive TOOL messages become one user turn of ``tool_result`` blocks.
+    Consecutive TOOL messages become one user turn of ``tool_result`` blocks. Thinking
+    is sent only for assistant messages after the last USER message (the tool-use chain
+    in progress, where the docs require it); earlier turns go without it.
     """
     system = ""
     wire: list[dict[str, Any]] = []
     results: list[dict[str, Any]] = []
-    for message in messages:
+    last_user = max((i for i, m in enumerate(messages) if m.role == Role.USER), default=-1)
+    for position, message in enumerate(messages):
         if message.tool_result is not None:
             results.append(_tool_result_block(message.tool_result))
             continue
@@ -149,7 +159,7 @@ def _wire_messages(messages: tuple[Message, ...], *, keep_thinking: bool) -> tup
             system = message.content
         elif message.role == Role.USER:
             wire.append({"role": "user", "content": message.content})
-        elif blocks := _assistant_blocks(message, keep_thinking=keep_thinking):
+        elif blocks := _assistant_blocks(message, keep_thinking=keep_thinking and position > last_user):
             wire.append({"role": "assistant", "content": blocks})
     if results:
         wire.append({"role": "user", "content": results})

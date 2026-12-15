@@ -90,7 +90,9 @@ _LOG = logging.getLogger(__name__)
 
 CONNECT_ON_STARTUP_SETTING = "/exts/orlandodorival.lm_chat/connectOnStartup"
 
-# How long application exit waits for the graceful release before killing MCP servers.
+# How long application exit waits for the graceful release before killing MCP servers,
+# and the one deadline shared by all kills: exit takes at most about 3 + 2 seconds,
+# however many servers run.
 EXIT_CLOSE_TIMEOUT_S = 3.0
 _KILL_TIMEOUT_S = 2.0
 
@@ -253,7 +255,7 @@ class LMChatExtension(omni.ext.IExt):
         closing = self._release_services()
         if not _drive_until_done(closing, EXIT_CLOSE_TIMEOUT_S):
             _LOG.warning("LM-Chat: services did not close within %.1fs at exit", EXIT_CLOSE_TIMEOUT_S)
-        killed = kill_all_now(_KILL_TIMEOUT_S)
+        killed = kill_all_now(_KILL_TIMEOUT_S)  # all kills start, then one bounded wait
         if killed:
             _LOG.warning("LM-Chat: killed %d MCP server process(es) at exit", killed)
 

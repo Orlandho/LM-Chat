@@ -190,8 +190,9 @@ async def test_thinking_signature_round_trips_unchanged(server: FakeServer) -> N
     ]
     assert done.message.reasoning == (ReasoningBlock("Let me think.", signature),)
 
+    # In the turn that produced it (after the last user message) the block goes back unchanged.
     server.script("POST", PATH, Script(chunks=[START, message_delta("end_turn"), STOP]))
-    await collect(provider, request(Message.user("q"), done.message, Message.user("next")))
+    await collect(provider, request(Message.user("q"), done.message))
     sent = server.requests[-1].body
     assert sent is not None
     assert sent["messages"][1] == {  # type: ignore[index]
@@ -200,6 +201,43 @@ async def test_thinking_signature_round_trips_unchanged(server: FakeServer) -> N
             {"type": "thinking", "thinking": "Let me think.", "signature": signature},
             {"type": "text", "text": "Done."},
         ],
+    }
+
+    # A later user turn: the agent rebuilt ``system``, so the earlier turn's thinking would
+    # fail the prefix check; it is left out (allowed: oldest blocks may be omitted).
+    server.script("POST", PATH, Script(chunks=[START, message_delta("end_turn"), STOP]))
+    await collect(provider, request(Message.user("q"), done.message, Message.user("next")))
+    sent = server.requests[-1].body
+    assert sent is not None
+    assert sent["messages"][1] == {  # type: ignore[index]
+        "role": "assistant",
+        "content": [{"type": "text", "text": "Done."}],
+    }
+
+
+async def test_thinking_is_kept_only_for_the_tool_chain_after_the_last_user_message(
+    server: FakeServer,
+) -> None:
+    old = Message.assistant("Old.", reasoning=(ReasoningBlock("old thought", "sig-old"),))
+    call = ToolCall("t1", "get_weather", "{}")
+    current = Message.assistant(tool_calls=(call,), reasoning=(ReasoningBlock("now", "sig-now"),))
+    history = (
+        Message.user("first"),
+        old,
+        Message.user("second"),
+        current,
+        Message.tool(ToolResult("t1", "get_weather", "ok")),
+    )
+    server.script("POST", PATH, Script(chunks=[START, message_delta("end_turn"), STOP]))
+    await collect(make(server), ChatRequest("claude", history, tools=(TOOL,)))
+    body = server.requests[-1].body
+    assert body is not None
+    wire = body["messages"]  # type: ignore[index]
+    assert wire[1]["content"] == [{"type": "text", "text": "Old."}]  # type: ignore[index]
+    assert wire[3]["content"][0] == {  # type: ignore[index]
+        "type": "thinking",
+        "thinking": "now",
+        "signature": "sig-now",
     }
 
 
@@ -283,26 +321,38 @@ async def test_request_body_and_headers(server: FakeServer) -> None:
         {"name": "get_weather", "description": "Weather.", "input_schema": TOOL.parameters()}
     ]
     assert "tool_choice" not in body
+    tool_blocks: list[object] = [
+        {"type": "text", "text": "Checking."},
+        {"type": "tool_use", "id": "t1", "name": "get_weather", "input": {"city": "Paris"}},
+        {"type": "tool_use", "id": "t2", "name": "get_weather", "input": {}},
+    ]
+    tool_turn: dict[str, object] = {"role": "assistant", "content": tool_blocks}
+    results = {
+        "role": "user",
+        "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "sunny"},
+            {"type": "tool_result", "tool_use_id": "t2", "content": "bad arguments", "is_error": True},
+        ],
+    }
+    # The thinking belongs to a turn before the last user message, so it is left out.
     assert body["messages"] == [
         {"role": "user", "content": "weather in two cities?"},
-        {
-            "role": "assistant",
-            "content": [
-                {"type": "thinking", "thinking": "signed", "signature": "sig-1"},
-                {"type": "text", "text": "Checking."},
-                {"type": "tool_use", "id": "t1", "name": "get_weather", "input": {"city": "Paris"}},
-                {"type": "tool_use", "id": "t2", "name": "get_weather", "input": {}},
-            ],
-        },
-        {
-            "role": "user",
-            "content": [
-                {"type": "tool_result", "tool_use_id": "t1", "content": "sunny"},
-                {"type": "tool_result", "tool_use_id": "t2", "content": "bad arguments", "is_error": True},
-            ],
-        },
+        tool_turn,
+        results,
         {"role": "assistant", "content": [{"type": "text", "text": "Sunny in Paris."}]},
         {"role": "user", "content": "thanks"},
+    ]
+
+    # Mid-chain (no later user message): the signed block goes back, the unsigned one never.
+    server.script("POST", PATH, Script(chunks=[START, message_delta("end_turn"), STOP]))
+    await collect(make(server), ChatRequest("claude", history[:5], tools=(TOOL,)))
+    body = server.requests[-1].body
+    assert body is not None
+    signed = {"type": "thinking", "thinking": "signed", "signature": "sig-1"}
+    assert body["messages"] == [
+        {"role": "user", "content": "weather in two cities?"},
+        {"role": "assistant", "content": [signed, *tool_blocks]},
+        results,
     ]
 
 

@@ -24,6 +24,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from collections.abc import Mapping
 from typing import cast
 
@@ -61,31 +62,104 @@ _CREATE_NO_WINDOW = 0x08000000  # Windows: no console window flashes inside Kit
 _OPEN: set[StdioConnection] = set()
 
 
+# Variables a server inherits from this process. Everything else, provider API keys
+# included, stays out of its environment; ``McpServerConfig.env`` adds the rest. The
+# list is the official MCP Python SDK's ``DEFAULT_INHERITED_ENV_VARS`` plus ``TMP``
+# (Windows) and ``LANG`` (POSIX):
+# https://github.com/modelcontextprotocol/python-sdk/blob/main/src/mcp/client/stdio.py
+INHERITED_ENV_VARS: tuple[str, ...] = (
+    (
+        "APPDATA",
+        "COMSPEC",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "LOCALAPPDATA",
+        "PATH",
+        "PATHEXT",
+        "PROCESSOR_ARCHITECTURE",
+        "PROGRAMDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMW6432",
+        "SYSTEMDRIVE",
+        "SYSTEMROOT",
+        "TEMP",
+        "TMP",
+        "USERNAME",
+        "USERPROFILE",
+        "WINDIR",
+    )
+    if sys.platform == "win32"
+    else ("HOME", "LANG", "LOGNAME", "PATH", "SHELL", "TERM", "USER")
+)
+
+
+def server_environment(
+    overrides: Mapping[str, str], environ: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """The environment of a server process: the allowlisted variables, then ``overrides``.
+
+    Values that start with ``()`` (exported shell functions) are not inherited, as in
+    the MCP SDK.
+    """
+    source = os.environ if environ is None else environ
+    env = {
+        key: value
+        for key in INHERITED_ENV_VARS
+        if (value := source.get(key)) is not None and not value.startswith("()")
+    }
+    env.update(overrides)
+    return env
+
+
 def kill_all_now(timeout_s: float = 2.0) -> int:
     """Force-terminate every open server process tree now, without the event loop.
 
     For application exit, when the loop can no longer run ``aclose``. Kills by each
-    connection's own PID and process handle. Returns how many connections were open.
+    connection's own PID and process handle, all at once, within one ``timeout_s``.
+    Returns how many connections were open.
     """
     connections = list(_OPEN)
-    for connection in connections:
-        connection.kill_now(timeout_s)
+    kill_connections_now(connections, timeout_s)
     return len(connections)
 
 
-def _taskkill_tree(pid: int, timeout_s: float) -> None:
-    """Windows: ``taskkill /PID <pid> /T /F`` (by PID, never by image name)."""
+def kill_connections_now(connections: list[StdioConnection], timeout_s: float) -> None:
+    """Kill ``connections`` with one shared deadline: start every kill, then wait.
+
+    Exit time stays about ``timeout_s`` however many servers run.
+    """
+    deadline = time.monotonic() + timeout_s
+    killers = [connection.start_kill() for connection in connections]
+    for killer in killers:  # taskkill /T needs the server alive to find its tree
+        _wait_process(killer, deadline)
+    for connection in connections:
+        connection.finish_kill(deadline)
+
+
+def _remaining(deadline: float) -> float:
+    return max(0.0, deadline - time.monotonic())
+
+
+def _wait_process(process: subprocess.Popen[bytes] | None, deadline: float) -> None:
+    if process is not None:
+        with contextlib.suppress(OSError, ChildProcessError, subprocess.TimeoutExpired):
+            process.wait(_remaining(deadline))
+
+
+def _start_taskkill(pid: int) -> subprocess.Popen[bytes] | None:
+    """Windows: start ``taskkill /PID <pid> /T /F`` (by PID, never by image name)."""
     taskkill = os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "taskkill.exe")
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        subprocess.run(  # noqa: S603 - fixed system executable and a numeric PID argument
+    try:
+        return subprocess.Popen(  # noqa: S603 - fixed system executable and a numeric PID argument
             [taskkill, "/PID", str(pid), "/T", "/F"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=timeout_s,
-            check=False,
             creationflags=_CREATE_NO_WINDOW,
         )
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def _encode(message: JsonObject) -> bytes:
@@ -146,7 +220,10 @@ class StdioConnection:
     async def start(
         cls, name: str, command: str, args: tuple[str, ...], env: Mapping[str, str]
     ) -> StdioConnection:
-        """Launch ``command`` with ``args`` and ``env`` added to this process's environment.
+        """Launch ``command`` with ``args``.
+
+        The server gets only ``INHERITED_ENV_VARS`` from this process, plus ``env``: API
+        keys and other secrets in this process's environment never reach it.
 
         Raises:
             McpError: the command was not found, or this event loop cannot run
@@ -154,7 +231,7 @@ class StdioConnection:
         """
         executable = shutil.which(command) or command
         try:
-            process = await _spawn(executable, args, {**os.environ, **env})
+            process = await _spawn(executable, args, server_environment(env))
         except NotImplementedError as exc:
             raise McpError(
                 "this asyncio event loop cannot start subprocesses (on Windows, Kit must use "
@@ -355,31 +432,43 @@ class StdioConnection:
         works through the process handle that asyncio's transport keeps open (so the
         PID cannot have been reused) and never by process name: ``taskkill /PID /T /F``
         then ``TerminateProcess`` on Windows, ``SIGKILL`` to the server's own process
-        group on POSIX. Waits at most ``timeout_s`` for the exit.
+        group on POSIX. Waits at most ``timeout_s`` in all.
+        """
+        kill_connections_now([self], timeout_s)
+
+    def start_kill(self) -> subprocess.Popen[bytes] | None:
+        """First half of ``kill_now``: mark closed and send the kill without waiting.
+
+        Returns the running ``taskkill`` process on Windows, else None.
         """
         _OPEN.discard(self)
         self._mark_closed(f"the connection to {self._name!r} was killed")
+        if not self._running_now():
+            return None
+        pid = self._process.pid
+        if sys.platform == "win32":
+            return _start_taskkill(pid)
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pid, signal.SIGKILL)  # our own child leads this group
+        return None
+
+    def finish_kill(self, deadline: float) -> None:
+        """Second half of ``kill_now``: kill the handle and wait until ``deadline``."""
         popen = self._popen()
-        if popen is None:
-            running = self._process.returncode is None
-        else:
-            with contextlib.suppress(OSError, ChildProcessError):
-                popen.poll()
-            running = popen.returncode is None
-        if running:
-            pid = self._process.pid
-            if sys.platform == "win32":
-                _taskkill_tree(pid, timeout_s)
-            else:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(pid, signal.SIGKILL)  # our own child leads this group
-            if popen is not None:
-                with contextlib.suppress(OSError):
-                    popen.kill()
-                with contextlib.suppress(OSError, ChildProcessError, subprocess.TimeoutExpired):
-                    popen.wait(timeout_s)
+        if popen is not None and self._running_now():
+            with contextlib.suppress(OSError):
+                popen.kill()
+            _wait_process(popen, deadline)
         for task in (self._reader, self._stderr_reader):
             task.cancel()
+
+    def _running_now(self) -> bool:
+        popen = self._popen()
+        if popen is None:
+            return self._process.returncode is None
+        with contextlib.suppress(OSError, ChildProcessError):
+            popen.poll()
+        return popen.returncode is None
 
     def _popen(self) -> subprocess.Popen[bytes] | None:
         """The ``Popen`` behind the asyncio process, from its transport's documented extra info."""

@@ -1,6 +1,6 @@
 [package]
 title = "LM-Chat: AI Agent & MCP Integration"
-description = "Autonomous Spatial AI Copilot for NVIDIA Omniverse with MCP, reasoning models, and cluster support."
+description = "Chat agent for Omniverse Kit: edits the open USD stage through approved, undoable tool calls, with local or cloud LLMs and MCP servers."
 version = "1.2.0"
 category = "AI"
 keywords = ["ai", "llm", "mcp", "chat", "usd", "omniverse", "agent"]

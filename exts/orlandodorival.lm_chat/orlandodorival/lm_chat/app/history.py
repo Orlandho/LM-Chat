@@ -9,7 +9,7 @@ directory is ``0o700`` and every file is written atomically with mode ``0o600``.
 v2 file::
 
     {"schema_version": 2, "id", "title", "created_at", "updated_at",   # Unix seconds
-     "messages": [{"role", "content", "tool_calls": [{"id", "name", "arguments_json"}],
+     "messages": [{"role", "content", "tool_calls": [{"id", "name", "arguments_json", "signature"}],
                    "tool_result": {"call_id", "tool_name", "content", "is_error", "trusted"},
                    "reasoning": [{"text", "signature"}],
                    "blocks": [{"kind", "index", "text"}]}]}
@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -117,7 +118,15 @@ class HistoryStore:
         return self._directory
 
     def _path(self, session_id: str) -> Path:
-        return self._directory / f"{safe_session_id(session_id)}.json"
+        """The file of ``session_id``.
+
+        Raises:
+            ValueError: the id has a character that is unsafe in a file name. Ids are
+                not sanitised here, so "a.b" and "ab" can never share one file.
+        """
+        if safe_session_id(session_id) != session_id:
+            raise ValueError("a session id may hold only letters, digits, '_' and '-'")
+        return self._directory / f"{session_id}.json"
 
     def list_sessions(self) -> tuple[SessionSummary, ...]:
         """Return stored sessions, newest first. Unreadable files are skipped with a warning."""
@@ -128,7 +137,7 @@ class HistoryStore:
             if path.name.startswith("."):
                 continue  # a temporary file of an interrupted write
             try:
-                session = self._read(path, path.stem)
+                session = self._read(path)
             except ConfigError as exc:
                 _LOG.warning("history: %s skipped: %s", path.name, exc)
                 continue
@@ -151,14 +160,14 @@ class HistoryStore:
             raise KeyError(session_id) from None
         if not path.is_file():
             raise KeyError(session_id)
-        return self._read(path, path.stem)
+        return self._read(path)
 
     def save(self, session: ChatSession) -> None:
         """Write one session atomically.
 
         Raises:
             ConfigError: the file could not be written; the previous file is unchanged.
-            ValueError: the session id has no safe character.
+            ValueError: the session id is not a safe file name (see ``safe_session_id``).
         """
         write_json_atomic(self._path(session.id), session_to_json(session))
 
@@ -198,6 +207,8 @@ class HistoryStore:
             decoded: object = json.loads(text)
         except json.JSONDecodeError as exc:
             raise ConfigError(f"not valid JSON (line {exc.lineno}, column {exc.colno})") from None
+        except (ValueError, RecursionError):  # e.g. an integer over the digit limit, deep nesting
+            raise ConfigError("not JSON this app can read") from None
         if not isinstance(decoded, dict):
             raise ConfigError("a session must be a JSON object")
         session = session_from_json(cast("JsonObject", decoded), new_session_id())
@@ -212,7 +223,8 @@ class HistoryStore:
         self.save(session)
         return session
 
-    def _read(self, path: Path, fallback_id: str) -> ChatSession:
+    def _read(self, path: Path) -> ChatSession:
+        """Read one session file. The file name is the id; an id inside the file is ignored."""
         data = read_json_object(path, max_bytes=MAX_IMPORT_BYTES)
         if data is None:
             raise ConfigError(f"{path.name} disappeared while it was read")
@@ -220,18 +232,23 @@ class HistoryStore:
             mtime = path.stat().st_mtime
         except OSError:
             mtime = time.time()
-        return session_from_json(data, fallback_id, mtime)
+        return replace(session_from_json(data, path.stem, mtime), id=path.stem)
 
 
 # --- serialization ------------------------------------------------------------------
 
 
+def _call_to_json(call: ToolCall) -> JsonObject:
+    data: JsonObject = {"id": call.id, "name": call.name, "arguments_json": call.arguments_json}
+    if call.signature is not None:
+        data["signature"] = call.signature
+    return data
+
+
 def _message_to_json(message: Message) -> JsonObject:
     data: JsonObject = {"role": message.role.value, "content": message.content}
     if message.tool_calls:
-        data["tool_calls"] = [
-            {"id": c.id, "name": c.name, "arguments_json": c.arguments_json} for c in message.tool_calls
-        ]
+        data["tool_calls"] = [_call_to_json(c) for c in message.tool_calls]
     if message.tool_result is not None:
         r = message.tool_result
         data["tool_result"] = {
@@ -265,14 +282,23 @@ def _text(value: JsonValue) -> str:
 
 
 def _time(value: JsonValue, fallback: float) -> float:
-    if isinstance(value, int | float) and not isinstance(value, bool):
-        return float(value)
-    if isinstance(value, str) and value:
-        try:
-            return datetime.fromisoformat(value).timestamp()
-        except ValueError:
+    """Unix seconds from a number or an ISO 8601 string (v1); ``fallback`` when absent.
+
+    Raises:
+        ConfigError: the value is out of range, not finite, or not a valid date.
+    """
+    try:
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            seconds = float(value)
+        elif isinstance(value, str) and value:
+            seconds = datetime.fromisoformat(value).timestamp()
+        else:
             return fallback
-    return fallback
+    except (ValueError, OverflowError, OSError):
+        raise ConfigError("a session time is not a valid date") from None
+    if not math.isfinite(seconds):
+        raise ConfigError("a session time is not a valid date")
+    return seconds
 
 
 def _objects(value: JsonValue) -> list[JsonObject]:
@@ -284,7 +310,12 @@ def _objects(value: JsonValue) -> list[JsonObject]:
 def _message_from_json(raw: JsonObject) -> Message:
     role = Role(_text(raw.get("role")))
     calls = tuple(
-        ToolCall(_text(c.get("id")), _text(c.get("name")), _text(c.get("arguments_json")) or "{}")
+        ToolCall(
+            _text(c.get("id")),
+            _text(c.get("name")),
+            _text(c.get("arguments_json")) or "{}",
+            sig if isinstance(sig := c.get("signature"), str) else None,
+        )
         for c in _objects(raw.get("tool_calls"))
     )
     result: ToolResult | None = None

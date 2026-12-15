@@ -44,10 +44,15 @@ _SCENE_OPS = (
     f'{{"op": "set_transform", "path": "{_BOX}", "translate": [1, 2, 3]}}'
     "]}"
 )
+# Two Kit commands (create, then move): the executor's undo group must make them one step.
 _PYTHON = (
     '{"code": "import omni.kit.commands\\n'
+    "from pxr import Gf, Sdf\\n"
     f"omni.kit.commands.execute('CreatePrimWithDefaultXform', prim_path='{_BALL}', prim_type='Sphere')\\n"
-    f"print('created', stage.GetPrimAtPath('{_BALL}').IsValid())\"}}"
+    f"omni.kit.commands.execute('TransformPrimSRT', path=Sdf.Path('{_BALL}'), "
+    "new_translation=Gf.Vec3d(4, 5, 6))\\n"
+    f"ball = stage.GetPrimAtPath('{_BALL}')\\n"
+    "print('created', ball.IsValid(), 'moved', tuple(ball.GetAttribute('xformOp:translate').Get()))\"}"
 )
 
 
@@ -209,7 +214,7 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         self.assertEqual(results[0].content, DENIED_TEXT)
 
     async def test_run_python_needs_approval_and_is_one_undo_step(self) -> None:
-        """run_python is EXTERNAL: it waits for approval, runs once, and undoes in one step."""
+        """run_python is EXTERNAL: it waits for approval, runs once, and one undo reverts both commands."""
         call = ToolCall("call-python", "run_python", _PYTHON)
         provider = ScriptedProvider([_tool_round(call), _text_round("Ran it.")])
         await self._connect(provider)
@@ -221,11 +226,14 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         self.assertEqual(len(results), 1)
         self.assertFalse(results[0].is_error, results[0].content)
         self.assertFalse(results[0].trusted)
-        self.assertIn("created True", results[0].content)
+        self.assertIn("created True moved (4.0, 5.0, 6.0)", results[0].content)
 
+        # Two commands ran, but they are one top-level undo entry.
         self.assertEqual(_undo_steps(), 1)
         omni.kit.undo.undo()
+        # No prim and no leftover "over" from the move: both commands were reverted.
         self.assertFalse(_prim_exists(_BALL))
+        self.assertEqual(_undo_steps(), 0)
 
     async def test_denied_run_python_runs_nothing(self) -> None:
         """A DENIED run_python call leaves the stage and the undo stack unchanged."""

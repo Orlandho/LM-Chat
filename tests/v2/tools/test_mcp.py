@@ -9,12 +9,20 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import cast
 
 import pytest
 
 from orlandodorival.lm_chat.domain import ToolEffect, ToolExecutionError
+from orlandodorival.lm_chat.tools._mcp_rpc import (
+    INHERITED_ENV_VARS,
+    StdioConnection,
+    kill_connections_now,
+    server_environment,
+)
 from orlandodorival.lm_chat.tools.base import Tool
 from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig, kill_all_now, mcp_tool_name
 
@@ -255,6 +263,81 @@ async def test_kill_all_now_covers_servers_outside_a_hub(tmp_path: Path) -> None
     assert not _pid_alive(pid)
     with pytest.raises(ToolExecutionError):
         await call
+    await started.hub.aclose()
+
+
+async def test_server_gets_only_allowlisted_variables_and_its_config_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real child process reports the names of its variables (names only, never values)."""
+    monkeypatch.setenv("LMCHAT_TEST_SECRET_KEY", "not-for-servers")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-for-servers")
+    started = await _start(_config("envcheck", "modern", tmp_path))
+    try:
+        names = set((tmp_path / "envcheck.pid.env").read_text(encoding="utf-8").split("\n"))
+    finally:
+        await started.hub.aclose()
+    assert "LMCHAT_TEST_SECRET_KEY" not in names
+    assert "ANTHROPIC_API_KEY" not in names
+    assert "FAKE_TOKEN" in names  # McpServerConfig.env
+    assert "PATH" in names
+    assert names <= {*INHERITED_ENV_VARS, "FAKE_TOKEN"}, sorted(names - {*INHERITED_ENV_VARS, "FAKE_TOKEN"})
+
+
+def test_server_environment_rules() -> None:
+    source = {"PATH": "/bin", "HOME": "/h", "TERM": "() { evil; }", "OPENAI_API_KEY": "k", "TMP": "/t"}
+    env = server_environment({"PATH": "/override", "SERVER_OPTION": "on"}, source)
+    assert env["PATH"] == "/override"  # the config wins
+    assert env["SERVER_OPTION"] == "on"
+    assert "OPENAI_API_KEY" not in env
+    assert "TERM" not in env  # an exported shell function is never inherited
+    assert set(env) <= {*INHERITED_ENV_VARS, "SERVER_OPTION"}
+
+
+def test_config_repr_hides_args_and_env() -> None:
+    config = McpServerConfig(
+        "db", "npx", ("server-postgres", "postgres://user:hunter2@host/db"), env=(("TOKEN", "abc"),)
+    )
+    text = repr(config)
+    assert "hunter2" not in text
+    assert "abc" not in text
+    assert "args=<2>" in text
+    assert "env=<1>" in text
+    assert "'npx'" in text
+
+
+class _FakeConnection:
+    def __init__(self, log: list[str], name: str) -> None:
+        self.log = log
+        self.name = name
+        self.deadline: float | None = None
+
+    def start_kill(self) -> None:
+        self.log.append(f"start {self.name}")
+
+    def finish_kill(self, deadline: float) -> None:
+        self.log.append(f"finish {self.name}")
+        self.deadline = deadline
+
+
+def test_kills_start_together_and_share_one_deadline() -> None:
+    log: list[str] = []
+    fakes = [_FakeConnection(log, name) for name in ("a", "b", "c")]
+    kill_connections_now(cast("list[StdioConnection]", fakes), 2.0)
+    assert log == ["start a", "start b", "start c", "finish a", "finish b", "finish c"]
+    deadlines = {fake.deadline for fake in fakes}
+    assert len(deadlines) == 1
+
+
+async def test_exit_kill_of_many_servers_takes_one_timeout(tmp_path: Path) -> None:
+    names = [f"many{i}" for i in range(4)]
+    started = await _start(*(_config(name, "modern", tmp_path) for name in names))
+    pids = [_pid(name, tmp_path) for name in names]
+    began = time.monotonic()
+    started.hub.kill_now(timeout_s=3.0)
+    elapsed = time.monotonic() - began
+    assert not any(_pid_alive(pid) for pid in pids)
+    assert elapsed < 3.0 + 1.0, elapsed  # serially it could take up to 4 x 3 s
     await started.hub.aclose()
 
 

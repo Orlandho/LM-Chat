@@ -45,12 +45,19 @@ import json
 import logging
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from ..domain.errors import ToolExecutionError
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject
-from ._mcp_rpc import McpConnectionClosed, McpError, McpRpcError, kill_all_now
+from ._mcp_rpc import (
+    McpConnectionClosed,
+    McpError,
+    McpRpcError,
+    StdioConnection,
+    kill_all_now,
+    kill_connections_now,
+)
 from ._mcp_session import McpSession, RemoteTool
 from .base import Tool
 
@@ -64,15 +71,25 @@ _PREVIEW_ARGS_MAX = 4000
 _MAX_RESTARTS = 3
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class McpServerConfig:
-    """A stdio MCP server launched as a subprocess. ``env`` is excluded from ``repr``."""
+    """A stdio MCP server launched as a subprocess.
+
+    ``repr`` shows only counts for ``args`` and ``env``: arguments often carry tokens
+    or connection strings (``--api-key=...``, ``postgres://user:pass@...``).
+    """
 
     name: str
     command: str
     args: tuple[str, ...] = ()
-    env: tuple[tuple[str, str], ...] = field(default=(), repr=False)
+    env: tuple[tuple[str, str], ...] = ()
     enabled: bool = True
+
+    def __repr__(self) -> str:
+        return (
+            f"McpServerConfig(name={self.name!r}, command={self.command!r}, args=<{len(self.args)}>, "
+            f"env=<{len(self.env)}>, enabled={self.enabled})"
+        )
 
 
 def mcp_tool_name(server: str, tool: str, taken: set[str]) -> str:
@@ -306,10 +323,13 @@ class McpHub:
         """
         self.closed = True
         servers, self._live = self._live, []
+        connections: list[StdioConnection] = []
         for server in servers:
             session, server.session = server.session, None
             if session is not None:
-                session.connection.kill_now(self.shutdown_grace_s if timeout_s is None else timeout_s)
+                connections.append(session.connection)
+        # One shared deadline: all kills start, then the wait is bounded once.
+        kill_connections_now(connections, self.shutdown_grace_s if timeout_s is None else timeout_s)
 
 
 __all__ = ["McpHub", "McpServerConfig", "kill_all_now", "mcp_tool_name"]

@@ -94,8 +94,74 @@ def test_session_ids_cannot_escape_the_directory(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="session id"):
         safe_session_id("../..")
     store = HistoryStore(tmp_path / "sessions")
-    store.save(ChatSession("../evil", "t", 0.0, 0.0, ()))
-    assert (tmp_path / "sessions" / "evil.json").is_file()
+    with pytest.raises(ValueError, match="session id"):
+        store.save(ChatSession("../evil", "t", 0.0, 0.0, ()))
+    assert not (tmp_path / "sessions").exists()
+
+
+def test_ids_that_sanitise_alike_never_share_a_file(tmp_path: Path) -> None:
+    store = HistoryStore(tmp_path)
+    store.save(ChatSession("ab", "first", 0.0, 0.0, ()))
+    with pytest.raises(ValueError, match="session id"):
+        store.save(ChatSession("a.b", "second", 0.0, 0.0, ()))
+    assert store.load("ab").title == "first"
+    with pytest.raises(KeyError):
+        store.load("a.b")
+
+
+def test_the_file_name_is_the_id(tmp_path: Path) -> None:
+    store = HistoryStore(tmp_path)
+    store.save(ChatSession("real", "t", 0.0, 0.0, ()))
+    data = json.loads((tmp_path / "real.json").read_text(encoding="utf-8"))
+    data["id"] = "other"
+    (tmp_path / "real.json").write_text(json.dumps(data), encoding="utf-8")
+    assert store.load("real").id == "real"
+    assert [s.id for s in store.list_sessions()] == ["real"]
+
+
+def test_tool_call_signature_round_trips(tmp_path: Path) -> None:
+    call = ToolCall("call_9", "describe_prim", '{"path": "/A"}', "Z2VtaW5pLXNpZw==")
+    session = ChatSession("sig", "t", 0.0, 0.0, (Message.user("q"), Message.assistant(tool_calls=(call,))))
+    store = HistoryStore(tmp_path)
+    store.save(session)
+    assert store.load("sig") == session
+    stored = json.loads((tmp_path / "sig.json").read_text(encoding="utf-8"))
+    assert stored["messages"][1]["tool_calls"][0]["signature"] == "Z2VtaW5pLXNpZw=="
+    # A call without a signature stores no key, and reads back as None.
+    store.save(SESSION)
+    plain = json.loads((tmp_path / "abc-123.json").read_text(encoding="utf-8"))
+    assert "signature" not in plain["messages"][1]["tool_calls"][0]
+    assert store.load("abc-123").messages[1].tool_calls[0].signature is None
+
+
+BAD_FILES = [
+    '{"id": "x", "messages": [], "n": ' + "1" * 5000 + "}",  # over the int digit limit (ValueError)
+    "[" * 100_000 + "]" * 100_000,  # deeper than the recursion limit (RecursionError)
+    '{"schema_version": 2, "created_at": 1e400}',  # an infinite time
+    '{"schema_version": 2, "created_at": "2026-13-45T99:00:00"}',  # not a date (ValueError)
+]
+
+
+@pytest.mark.parametrize("text", BAD_FILES)
+def test_one_bad_file_is_a_config_error_and_is_skipped(tmp_path: Path, text: str) -> None:
+    store = HistoryStore(tmp_path)
+    store.save(SESSION)
+    (tmp_path / "bad.json").write_text(text, encoding="utf-8")
+    with pytest.raises(ConfigError):
+        store.load("bad")
+    with pytest.raises(ConfigError):
+        store.import_json(text)
+    assert [s.id for s in store.list_sessions()] == ["abc-123"]
+
+
+def test_a_time_the_platform_cannot_convert_never_breaks_the_list(tmp_path: Path) -> None:
+    # A naive year-1 time goes through local time: OverflowError or OSError on some
+    # platforms, a plain number on others. Either way the list survives.
+    store = HistoryStore(tmp_path)
+    store.save(SESSION)
+    v1 = '{"session_id": "old", "created_at": "0001-01-01T00:00:00", "messages": []}'
+    (tmp_path / "old.json").write_text(v1, encoding="utf-8")
+    assert "abc-123" in [s.id for s in store.list_sessions()]
 
 
 def test_v1_session_file_is_read(tmp_path: Path) -> None:
