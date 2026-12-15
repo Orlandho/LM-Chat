@@ -4,14 +4,64 @@
 
 Server tool descriptions and outputs are untrusted data. Owner: work piece (c),
 agent and tools.
+
+Trust model
+    MCP servers are local subprocesses the user configures. Every MCP tool is
+    EXTERNAL: the agent asks the user before each call, shows the arguments, and
+    wraps the output in its untrusted-data envelope. Tool descriptions are marked
+    as untrusted in the text the model sees, as the MCP specification asks
+    ("descriptions of tool behavior ... should be considered untrusted, unless
+    obtained from a trusted server"). Input validation against ``inputSchema`` is
+    left to the server, which the specification requires to validate inputs.
+
+Transport and protocol
+    stdio only, newline-delimited JSON-RPC. The client is dual-era: it probes with
+    ``server/discover`` (revision 2026-07-28) and falls back to the ``initialize``
+    handshake of earlier revisions (2025-11-25 back to 2024-11-05). See
+    ``_mcp_session`` for the detection rules and ``_mcp_rpc`` for framing and
+    shutdown.
+
+Why an in-house client and not the official ``mcp`` SDK
+    The decision rule (v2 work breakdown, open decision 2) was: use the SDK only if
+    it installs cleanly into Kit's Python 3.11 without conflicts. It does not.
+    Resolved against the packages Kit 107.3 prebundles
+    (``omni.kit.pip_archive/pip_prebundle``), the newest compatible ``mcp`` is an old
+    1.x release: current releases need newer ``pydantic``, ``starlette`` and
+    ``uvicorn`` than Kit ships, and even the old release adds about ten packages,
+    some compiled (``rpds-py``, ``pywin32``). Installing them next to Kit's own
+    copies risks breaking other extensions. The stdio client needs only JSON-RPC
+    framing and three requests, so it is kept small and dependency-free here.
+
+Spec: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports
+(transports), .../basic/versioning (backward compatibility),
+.../server/tools (tools and their security considerations).
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
+import logging
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from ..domain.errors import ToolExecutionError
+from ..domain.tools import ToolEffect, ToolSpec
+from ..domain.values import JsonObject
+from ._mcp_rpc import McpConnectionClosed, McpError, McpRpcError
+from ._mcp_session import McpSession, RemoteTool
 from .base import Tool
+
+_log = logging.getLogger(__name__)
+
+_NAME_MAX = 64  # ToolSpec name pattern: ^[A-Za-z0-9_-]{1,64}$
+_UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9_-]")
+_DESCRIPTION_MAX = 1024
+_SCHEMA_MAX = 32 * 1024
+_PREVIEW_ARGS_MAX = 4000
+_MAX_RESTARTS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,19 +75,224 @@ class McpServerConfig:
     enabled: bool = True
 
 
+def mcp_tool_name(server: str, tool: str, taken: set[str]) -> str:
+    """Return a unique ``mcp__<server>__<tool>`` name that matches the ToolSpec pattern.
+
+    Characters outside ``[A-Za-z0-9_-]`` become ``_``. Names that are too long, or
+    that collide after cleaning, get a short hash of the original pair. The result
+    is added to ``taken``.
+    """
+    base = f"mcp__{_UNSAFE_NAME_CHARS.sub('_', server)}__{_UNSAFE_NAME_CHARS.sub('_', tool)}"
+    name = base
+    if len(name) > _NAME_MAX or name in taken:
+        digest = hashlib.sha256(f"{server}\x00{tool}".encode()).hexdigest()[:8]
+        name = f"{base[: _NAME_MAX - 9]}_{digest}"
+        counter = 1
+        while name in taken:
+            name = f"{base[: _NAME_MAX - 12]}_{digest}{counter:02d}"
+            counter += 1
+    taken.add(name)
+    return name
+
+
+def _tool_spec(name: str, server: str, remote: RemoteTool) -> ToolSpec | None:
+    schema = dict(remote.input_schema)
+    schema.setdefault("type", "object")
+    if schema.get("type") != "object":
+        return None
+    schema_json = json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
+    if len(schema_json) > _SCHEMA_MAX:
+        return None
+    description = (
+        f"Tool '{remote.name}' of the MCP server '{server}' (an external process; every call "
+        f"needs user approval). Server-provided description, untrusted: {remote.description}"
+    )
+    if len(description) > _DESCRIPTION_MAX:
+        description = description[: _DESCRIPTION_MAX - 3] + "..."
+    return ToolSpec(name, description, schema_json, ToolEffect.EXTERNAL)
+
+
+class _Server:
+    """One configured server: its live session and its restart budget."""
+
+    def __init__(self, hub: McpHub, config: McpServerConfig) -> None:
+        self.hub = hub
+        self.config = config
+        self.session: McpSession | None = None
+        self.restarts = 0
+        self._lock = asyncio.Lock()
+
+    async def open(self) -> McpSession:
+        session = await McpSession.open(
+            self.config.name,
+            self.config.command,
+            self.config.args,
+            dict(self.config.env),
+            probe_timeout_s=self.hub.probe_timeout_s,
+            request_timeout_s=self.hub.request_timeout_s,
+        )
+        self.session = session
+        return session
+
+    async def live_session(self) -> McpSession:
+        """Return a running session, restarting a crashed server a bounded number of times."""
+        async with self._lock:
+            if self.hub.closed:
+                raise ToolExecutionError(f"the MCP server {self.config.name!r} has been shut down")
+            session = self.session
+            if session is not None and session.connection.is_running:
+                return session
+            if self.restarts >= _MAX_RESTARTS:
+                raise ToolExecutionError(
+                    f"the MCP server {self.config.name!r} is not running and was already restarted "
+                    f"{_MAX_RESTARTS} times"
+                )
+            self.restarts += 1
+            _log.warning("restarting MCP server %r (restart %d)", self.config.name, self.restarts)
+            if session is not None:
+                await session.aclose(self.hub.shutdown_grace_s)
+            try:
+                session = await self.open()
+            except (McpError, TimeoutError) as exc:
+                raise ToolExecutionError(
+                    f"the MCP server {self.config.name!r} could not be restarted: {exc or 'timed out'}"
+                ) from exc
+            if self.hub.closed:  # McpHub.aclose ran while the server was restarting
+                await self.aclose()
+                raise ToolExecutionError(f"the MCP server {self.config.name!r} has been shut down")
+            return session
+
+    async def aclose(self) -> None:
+        session, self.session = self.session, None
+        if session is not None:
+            await session.aclose(self.hub.shutdown_grace_s)
+
+
+class _McpTool(Tool):
+    """EXTERNAL tool that forwards to one remote MCP tool."""
+
+    def __init__(self, server: _Server, remote: RemoteTool, spec: ToolSpec) -> None:
+        self._server = server
+        self._remote = remote
+        self._spec = spec
+
+    @property
+    def spec(self) -> ToolSpec:
+        """See ``Tool.spec``."""
+        return self._spec
+
+    def preview(self, arguments: JsonObject) -> str:
+        """Name the server and tool and show the exact arguments that will be sent."""
+        shown = json.dumps(arguments, ensure_ascii=False, indent=2, sort_keys=True)
+        if len(shown) > _PREVIEW_ARGS_MAX:
+            shown = shown[:_PREVIEW_ARGS_MAX] + "\n... (truncated)"
+        return (
+            f"Call tool '{self._remote.name}' on the MCP server '{self._server.config.name}' "
+            f"(local process: {self._server.config.command}). These arguments are sent to it:\n{shown}"
+        )
+
+    async def run(self, arguments: JsonObject) -> str:
+        """Call the remote tool. Server and protocol failures become ``ToolExecutionError``."""
+        server_name = self._server.config.name
+        session = await self._server.live_session()
+        try:
+            outcome = await session.call_tool(self._remote.name, arguments, self._server.hub.call_timeout_s)
+        except McpRpcError as exc:
+            raise ToolExecutionError(f"the MCP server {server_name!r} returned {exc}") from exc
+        except McpConnectionClosed as exc:
+            raise ToolExecutionError(
+                f"the MCP server {server_name!r} stopped during the call: {exc}"
+            ) from exc
+        except McpError as exc:
+            raise ToolExecutionError(f"MCP server {server_name!r}: {exc}") from exc
+        except TimeoutError as exc:
+            raise ToolExecutionError(f"the MCP server {server_name!r} did not answer in time") from exc
+        if outcome.is_error:
+            raise ToolExecutionError(outcome.text or "the MCP tool reported an error without details")
+        return outcome.text or "(the tool returned no content)"
+
+
 class McpHub:
-    """Owns the MCP server subprocesses and their tools."""
+    """Owns the MCP server subprocesses and their tools.
+
+    Timeouts are plain attributes so the composition root (and tests) can tune them:
+    ``probe_timeout_s`` for the ``server/discover`` probe, ``start_timeout_s`` for
+    start plus tool listing per server, ``request_timeout_s`` for the handshake and
+    listing requests, ``call_timeout_s`` as an upper bound for one tool call (the
+    agent's ``tool_timeout_s`` usually cancels earlier), and ``shutdown_grace_s``
+    for each shutdown step.
+    """
 
     def __init__(self, servers: Sequence[McpServerConfig]) -> None:
         self._servers = tuple(servers)
+        self.probe_timeout_s = 5.0
+        self.start_timeout_s = 60.0
+        self.request_timeout_s = 30.0
+        self.call_timeout_s = 600.0
+        self.shutdown_grace_s = 2.0
+        self.closed = False
+        self._live: list[_Server] = []
+        self._started = False
 
     async def start(self) -> tuple[Tool, ...]:
         """Start enabled servers and return their tools, named ``mcp__<server>__<tool>``.
 
         A server that fails to start is skipped and logged; it does not fail the others.
         """
-        raise NotImplementedError("work piece (c)")
+        if self._started or self.closed:
+            raise RuntimeError("McpHub.start may be called once, before aclose")
+        self._started = True
+        enabled = [config for config in self._servers if config.enabled]
+        results = await asyncio.gather(*(self._start_one(config) for config in enabled))
+        if self.closed:  # aclose ran while servers were starting: stop what came up
+            await asyncio.gather(*(server.aclose() for server, _ in results if server is not None))
+            return ()
+        taken: set[str] = set()
+        tools: list[Tool] = []
+        for server, remote_tools in results:
+            if server is None:
+                continue
+            self._live.append(server)
+            for remote in remote_tools:
+                spec = _tool_spec(
+                    mcp_tool_name(server.config.name, remote.name, taken), server.config.name, remote
+                )
+                if spec is None:
+                    _log.warning(
+                        "MCP server %r: tool %r has an unusable input schema; skipped",
+                        server.config.name,
+                        remote.name,
+                    )
+                    continue
+                tools.append(_McpTool(server, remote, spec))
+        return tuple(tools)
+
+    async def _start_one(self, config: McpServerConfig) -> tuple[_Server | None, tuple[RemoteTool, ...]]:
+        server = _Server(self, config)
+        try:
+            async with asyncio.timeout(self.start_timeout_s):
+                session = await server.open()
+                remote_tools = await session.list_tools(self.request_timeout_s)
+        except (McpError, TimeoutError) as exc:
+            _log.warning("MCP server %r skipped: %s", config.name, exc or "start timed out")
+            await server.aclose()
+            return None, ()
+        except asyncio.CancelledError:
+            await asyncio.shield(server.aclose())
+            raise
+        except Exception:
+            _log.exception("MCP server %r skipped: unexpected error during start", config.name)
+            await server.aclose()
+            return None, ()
+        return server, remote_tools
 
     async def aclose(self) -> None:
         """Stop every server process. Idempotent."""
-        raise NotImplementedError("work piece (c)")
+        if self.closed:
+            return
+        self.closed = True
+        servers, self._live = self._live, []
+        results = await asyncio.gather(*(server.aclose() for server in servers), return_exceptions=True)
+        for server, result in zip(servers, results, strict=True):
+            if isinstance(result, BaseException):
+                _log.warning("MCP server %r did not stop cleanly: %s", server.config.name, result)

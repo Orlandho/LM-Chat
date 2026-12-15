@@ -4,19 +4,32 @@
 
 This is trusted code with the full rights of the Kit process. It is not a sandbox.
 Its effect is EXTERNAL, so every call asks the user, and its output is untrusted.
-``lint`` is a usability check shown in the approval dialog, not a security control.
+``lint`` is a usability check shown in the approval dialog, not a security control:
+it looks for a fixed list of risky calls, and code can always reach the same
+capabilities another way (``getattr``, ``importlib``, the ``omni`` APIs). There is
+no import allowlist, because with ``omni`` and ``pxr`` reachable an allowlist would
+not be a boundary (see ADR-006, security model).
+
+Scene edits made through ``omni.kit.commands`` are one undo step. Edits made
+directly through the USD API (``prim.GetAttribute(...).Set(...)``) bypass Kit's
+undo stack: they can be neither undone nor rolled back. Prefer ``apply_scene_ops``.
 
 Owner: work piece (c), agent and tools.
 """
 
 from __future__ import annotations
 
+import ast
+import json
 from dataclasses import dataclass
 from typing import Protocol
 
-from ..domain.tools import ToolSpec
+from ..domain.errors import ToolArgumentError, ToolExecutionError
+from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject
 from .base import Tool
+
+MAX_CODE_CHARS = 100_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,9 +52,169 @@ class CodeExecutor(Protocol):
         ...
 
 
+# Calls and imports worth a second look before approving. Not exhaustive by design.
+_RISKY_CALLS: dict[str, str] = {
+    "eval": "evaluates dynamic code",
+    "exec": "executes dynamic code",
+    "compile": "compiles dynamic code",
+    "__import__": "imports a module dynamically",
+    "open": "opens a file",
+    "input": "waits for console input and blocks Kit",
+    "breakpoint": "starts a debugger and blocks Kit",
+    "exit": "exits the interpreter",
+    "quit": "exits the interpreter",
+    "os.system": "runs a shell command",
+    "os.popen": "runs a shell command",
+    "os.remove": "deletes a file",
+    "os.unlink": "deletes a file",
+    "os.rmdir": "deletes a directory",
+    "os.removedirs": "deletes directories",
+    "os.rename": "renames a file",
+    "os.replace": "replaces a file",
+    "os.kill": "signals a process",
+    "os.chmod": "changes file permissions",
+    "os.environ.update": "changes environment variables",
+    "os._exit": "kills the Kit process",
+    "sys.exit": "exits the interpreter",
+    "shutil.rmtree": "deletes a directory tree",
+    "shutil.move": "moves files",
+    "shutil.copy": "copies files",
+    "shutil.copytree": "copies a directory tree",
+    "time.sleep": "blocks Kit's main thread",
+}
+
+# Method names flagged on any receiver (``layer.Export(...)``, ``path.unlink()``).
+_RISKY_METHODS: dict[str, str] = {
+    "unlink": "deletes a file",
+    "rmdir": "deletes a directory",
+    "write_text": "writes a file",
+    "write_bytes": "writes a file",
+    "Export": "writes USD data to disk",
+    "Save": "saves a USD layer to disk",
+    "save_stage": "saves the stage to disk",
+    "save_as_stage": "saves the stage to disk",
+    "set_extension_enabled": "enables or disables a Kit extension",
+    "set_extension_enabled_immediate": "enables or disables a Kit extension",
+}
+
+_RISKY_MODULES: dict[str, str] = {
+    "subprocess": "runs other programs",
+    "shutil": "copies, moves or deletes files",
+    "socket": "opens network connections",
+    "ctypes": "calls native code",
+    "urllib": "accesses the network",
+    "http": "accesses the network",
+    "requests": "accesses the network",
+    "aiohttp": "accesses the network",
+    "pickle": "can execute code while loading data",
+    "marshal": "loads code objects",
+    "importlib": "imports modules dynamically",
+    "multiprocessing": "starts processes",
+    "threading": "starts threads that may touch the stage off the main thread",
+    "asyncio": "async code does not run here: the code runs synchronously",
+    "winreg": "changes the Windows registry",
+}
+
+
+def _dotted_name(node: ast.expr) -> str | None:
+    """Return ``a.b.c`` for a Name/Attribute chain, else the last attribute name."""
+    parts: list[str] = []
+    current: ast.expr = node
+    while isinstance(current, ast.Attribute):
+        parts.append(current.attr)
+        current = current.value
+    if isinstance(current, ast.Name):
+        parts.append(current.id)
+        return ".".join(reversed(parts))
+    return parts[0] if parts else None
+
+
+def _call_warning(name: str) -> str | None:
+    if name in _RISKY_CALLS:
+        return f"{name}() {_RISKY_CALLS[name]}"
+    method = name.rsplit(".", 1)[-1]
+    if "." in name and method in _RISKY_METHODS:
+        return f"{name}() {_RISKY_METHODS[method]}"
+    return None
+
+
 def lint(code: str) -> tuple[str, ...]:
-    """Return warnings about ``code`` (syntax errors, risky calls) for the dialog."""
-    raise NotImplementedError("work piece (c)")
+    """Return warnings about ``code`` (syntax errors, risky calls) for the dialog.
+
+    A usability aid, not a security control: an empty result does not mean the code
+    is safe. Each warning starts with ``line N:``.
+    """
+    try:
+        tree = ast.parse(code, "<run_python>", "exec")
+    except SyntaxError as exc:
+        return (f"line {exc.lineno or 0}: syntax error: {exc.msg}",)
+    warnings: list[str] = []
+    for node in ast.walk(tree):
+        line = getattr(node, "lineno", 0)
+        message: str | None = None
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            names = [alias.name for alias in node.names]
+            module = node.module if isinstance(node, ast.ImportFrom) and node.module else None
+            for name in [module] if module else names:
+                root = name.split(".")[0]
+                if root in _RISKY_MODULES:
+                    warnings.append(f"line {line}: imports {name}, which {_RISKY_MODULES[root]}")
+        elif isinstance(node, ast.Call):
+            name = _dotted_name(node.func)
+            message = _call_warning(name) if name else None
+        elif isinstance(node, ast.Await | ast.AsyncFunctionDef | ast.AsyncFor | ast.AsyncWith):
+            message = "async code does not run here: the code runs synchronously"
+        elif isinstance(node, ast.While) and _is_constant_true(node.test) and not _has_break(node):
+            message = "'while True' without 'break' blocks Kit's main thread forever"
+        elif isinstance(node, ast.Global | ast.Nonlocal):
+            message = "global state persists only for this run"
+        if message:
+            warnings.append(f"line {line}: {message}")
+    return tuple(dict.fromkeys(warnings))
+
+
+def _is_constant_true(node: ast.expr) -> bool:
+    return isinstance(node, ast.Constant) and bool(node.value) is True
+
+
+def _has_break(loop: ast.While) -> bool:
+    return any(isinstance(node, ast.Break | ast.Return | ast.Raise) for node in ast.walk(loop))
+
+
+_SCHEMA: JsonObject = {
+    "type": "object",
+    "properties": {
+        "code": {
+            "type": "string",
+            "description": "Python source. Globals: omni, stage (the open Usd.Stage or None). "
+            "print() output is returned.",
+        }
+    },
+    "required": ["code"],
+    "additionalProperties": False,
+}
+
+_SPEC = ToolSpec(
+    "run_python",
+    "Run Python inside the NVIDIA Omniverse Kit process, with the full rights of that process "
+    "(it is not sandboxed). The user reviews and approves the exact code before every run. "
+    "Globals: omni, stage. Output is what the code prints. Prefer apply_scene_ops for scene "
+    "edits; use this only for what the typed tools cannot do.",
+    json.dumps(_SCHEMA, separators=(",", ":")),
+    ToolEffect.EXTERNAL,
+)
+
+
+def _code_argument(arguments: JsonObject) -> str:
+    unknown = sorted(set(arguments) - {"code"})
+    if unknown:
+        raise ToolArgumentError(f"run_python: unknown field(s) {', '.join(unknown)}")
+    code = arguments.get("code")
+    if not isinstance(code, str) or not code.strip():
+        raise ToolArgumentError("run_python: 'code' must be a non-empty string")
+    if len(code) > MAX_CODE_CHARS:
+        raise ToolArgumentError(f"run_python: 'code' is longer than {MAX_CODE_CHARS} characters")
+    return code
 
 
 class RunPythonTool(Tool):
@@ -53,12 +226,30 @@ class RunPythonTool(Tool):
     @property
     def spec(self) -> ToolSpec:
         """See ``Tool.spec``."""
-        raise NotImplementedError("work piece (c)")
+        return _SPEC
 
     def preview(self, arguments: JsonObject) -> str:
         """See ``Tool.preview``. Returns the code and lint warnings."""
-        raise NotImplementedError("work piece (c)")
+        code = _code_argument(arguments)
+        warnings = lint(code)
+        parts = [
+            "Python code to run in the Kit process (full process rights, not sandboxed):",
+            code,
+        ]
+        if warnings:
+            parts.append("Lint warnings (a usability check, not a safety guarantee):")
+            parts.extend(f"- {w}" for w in warnings)
+        else:
+            parts.append("Lint: no warnings (this does not mean the code is safe).")
+        return "\n".join(parts)
 
     async def run(self, arguments: JsonObject) -> str:
-        """See ``Tool.run``."""
-        raise NotImplementedError("work piece (c)")
+        """See ``Tool.run``. A failing run raises ``ToolExecutionError`` with its stdout."""
+        code = _code_argument(arguments)
+        outcome = self._executor.execute(code)
+        if outcome.error is not None:
+            text = f"the code raised an error after {outcome.duration_s:.2f}s:\n{outcome.error}"
+            if outcome.stdout:
+                text += f"\nstdout before the error:\n{outcome.stdout}"
+            raise ToolExecutionError(text)
+        return outcome.stdout or f"(no output; finished in {outcome.duration_s:.2f}s)"
