@@ -51,3 +51,51 @@ class ToolSpec:
     def parameters(self) -> JsonObject:
         """Return the parameters schema as a new dict."""
         return parse_json_object(self.parameters_json)
+
+
+class ToolChoiceMode(StrEnum):
+    """How the model may use the offered tools in one request.
+
+    AUTO: it decides. NONE: it must not call tools. REQUIRED: it must call at least
+    one tool. TOOL: it must call the tool named in ``ToolChoice.tool_name``.
+    """
+
+    AUTO = "auto"
+    NONE = "none"
+    REQUIRED = "required"
+    TOOL = "tool"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolChoice:
+    """Tool-use constraint for one request. ``tool_name`` is set for TOOL mode only."""
+
+    mode: ToolChoiceMode = ToolChoiceMode.AUTO
+    tool_name: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.mode == ToolChoiceMode.TOOL:
+            if not self.tool_name or not _TOOL_NAME.match(self.tool_name):
+                raise ValueError(f"TOOL mode needs a valid tool name, got {self.tool_name!r}")
+        elif self.tool_name is not None:
+            raise ValueError("tool_name is only allowed in TOOL mode")
+
+    @classmethod
+    def auto(cls) -> ToolChoice:
+        """The model decides whether to call tools."""
+        return cls(ToolChoiceMode.AUTO)
+
+    @classmethod
+    def none(cls) -> ToolChoice:
+        """The model must not call tools."""
+        return cls(ToolChoiceMode.NONE)
+
+    @classmethod
+    def required(cls) -> ToolChoice:
+        """The model must call at least one tool."""
+        return cls(ToolChoiceMode.REQUIRED)
+
+    @classmethod
+    def tool(cls, name: str) -> ToolChoice:
+        """The model must call the tool ``name``."""
+        return cls(ToolChoiceMode.TOOL, name)

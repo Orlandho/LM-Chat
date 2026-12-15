@@ -22,6 +22,7 @@ import logging
 import os
 import shutil
 import signal
+import subprocess
 import sys
 from collections.abc import Mapping
 from typing import cast
@@ -55,6 +56,36 @@ class McpRpcError(McpError):
 
 
 _CREATE_NO_WINDOW = 0x08000000  # Windows: no console window flashes inside Kit
+
+# Connections whose process may still run, for ``kill_all_now`` at app exit.
+_OPEN: set[StdioConnection] = set()
+
+
+def kill_all_now(timeout_s: float = 2.0) -> int:
+    """Force-terminate every open server process tree now, without the event loop.
+
+    For application exit, when the loop can no longer run ``aclose``. Kills by each
+    connection's own PID and process handle. Returns how many connections were open.
+    """
+    connections = list(_OPEN)
+    for connection in connections:
+        connection.kill_now(timeout_s)
+    return len(connections)
+
+
+def _taskkill_tree(pid: int, timeout_s: float) -> None:
+    """Windows: ``taskkill /PID <pid> /T /F`` (by PID, never by image name)."""
+    taskkill = os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "taskkill.exe")
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(  # noqa: S603 - fixed system executable and a numeric PID argument
+            [taskkill, "/PID", str(pid), "/T", "/F"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout_s,
+            check=False,
+            creationflags=_CREATE_NO_WINDOW,
+        )
 
 
 def _encode(message: JsonObject) -> bytes:
@@ -109,6 +140,7 @@ class StdioConnection:
         self._closed_reason: str | None = None
         self._reader = asyncio.ensure_future(self._read_stdout())
         self._stderr_reader = asyncio.ensure_future(self._drain_stderr())
+        _OPEN.add(self)
 
     @classmethod
     async def start(
@@ -313,6 +345,50 @@ class StdioConnection:
         for task in (self._reader, self._stderr_reader):
             task.cancel()
         await asyncio.gather(self._reader, self._stderr_reader, return_exceptions=True)
+        if self._process.returncode is not None:
+            _OPEN.discard(self)
+
+    def kill_now(self, timeout_s: float = 2.0) -> None:
+        """Force-terminate the server's process tree synchronously. Idempotent.
+
+        For application exit, when the event loop can no longer run ``aclose``. It
+        works through the process handle that asyncio's transport keeps open (so the
+        PID cannot have been reused) and never by process name: ``taskkill /PID /T /F``
+        then ``TerminateProcess`` on Windows, ``SIGKILL`` to the server's own process
+        group on POSIX. Waits at most ``timeout_s`` for the exit.
+        """
+        _OPEN.discard(self)
+        self._mark_closed(f"the connection to {self._name!r} was killed")
+        popen = self._popen()
+        if popen is None:
+            running = self._process.returncode is None
+        else:
+            with contextlib.suppress(OSError, ChildProcessError):
+                popen.poll()
+            running = popen.returncode is None
+        if running:
+            pid = self._process.pid
+            if sys.platform == "win32":
+                _taskkill_tree(pid, timeout_s)
+            else:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(pid, signal.SIGKILL)  # our own child leads this group
+            if popen is not None:
+                with contextlib.suppress(OSError):
+                    popen.kill()
+                with contextlib.suppress(OSError, ChildProcessError, subprocess.TimeoutExpired):
+                    popen.wait(timeout_s)
+        for task in (self._reader, self._stderr_reader):
+            task.cancel()
+
+    def _popen(self) -> subprocess.Popen[bytes] | None:
+        """The ``Popen`` behind the asyncio process, from its transport's documented extra info."""
+        transport = getattr(self._process, "_transport", None)
+        get_extra_info = getattr(transport, "get_extra_info", None)
+        if get_extra_info is None:
+            return None
+        popen: object = get_extra_info("subprocess")
+        return cast("subprocess.Popen[bytes]", popen) if isinstance(popen, subprocess.Popen) else None
 
     async def _wait_exit(self, timeout_s: float) -> bool:
         if self._process.returncode is not None:

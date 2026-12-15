@@ -71,6 +71,34 @@ class ReasoningBlock:
     signature: str | None = None
 
 
+class BlockKind(StrEnum):
+    """Kind of one block of an assistant message, for ``Message.blocks``."""
+
+    TEXT = "text"
+    REASONING = "reasoning"
+    TOOL_CALL = "tool_call"
+
+
+@dataclass(frozen=True, slots=True)
+class ContentBlock:
+    """Position of one block in an assistant message, in the order the model produced it.
+
+    REASONING and TOOL_CALL blocks point into ``Message.reasoning`` and
+    ``Message.tool_calls`` by ``index``. A TEXT block holds its own ``text`` segment;
+    ``index`` is unused (0).
+    """
+
+    kind: BlockKind
+    index: int = 0
+    text: str = ""
+
+    def __post_init__(self) -> None:
+        if self.index < 0:
+            raise ValueError("block index must be >= 0")
+        if self.kind != BlockKind.TEXT and self.text:
+            raise ValueError("only TEXT blocks carry text")
+
+
 @dataclass(frozen=True, slots=True)
 class Message:
     """One conversation message.
@@ -78,7 +106,13 @@ class Message:
     Invariants:
         - TOOL messages carry ``tool_result`` and empty ``content``; no other role
           carries ``tool_result``.
-        - Only ASSISTANT messages carry ``tool_calls`` or ``reasoning``.
+        - Only ASSISTANT messages carry ``tool_calls``, ``reasoning`` or ``blocks``.
+        - ``blocks`` is empty, or lists every reasoning block and every tool call
+          exactly once, and its TEXT segments join to ``content``.
+
+    ``blocks`` keeps the model's block order (interleaved thinking: reasoning, text,
+    tool call, reasoning, ...), which the Anthropic API needs back unchanged. Empty
+    means the canonical order: reasoning, then ``content``, then tool calls.
     """
 
     role: Role
@@ -86,6 +120,7 @@ class Message:
     tool_calls: tuple[ToolCall, ...] = ()
     tool_result: ToolResult | None = None
     reasoning: tuple[ReasoningBlock, ...] = ()
+    blocks: tuple[ContentBlock, ...] = ()
 
     def __post_init__(self) -> None:
         if self.role == Role.TOOL:
@@ -93,8 +128,33 @@ class Message:
                 raise ValueError("TOOL messages need tool_result and empty content")
         elif self.tool_result is not None:
             raise ValueError("only TOOL messages carry tool_result")
-        if self.role != Role.ASSISTANT and (self.tool_calls or self.reasoning):
-            raise ValueError("only ASSISTANT messages carry tool_calls or reasoning")
+        if self.role != Role.ASSISTANT and (self.tool_calls or self.reasoning or self.blocks):
+            raise ValueError("only ASSISTANT messages carry tool_calls, reasoning or blocks")
+        if self.blocks:
+            self._check_blocks()
+
+    def _check_blocks(self) -> None:
+        reasoning = sorted(b.index for b in self.blocks if b.kind == BlockKind.REASONING)
+        calls = sorted(b.index for b in self.blocks if b.kind == BlockKind.TOOL_CALL)
+        if reasoning != list(range(len(self.reasoning))) or calls != list(range(len(self.tool_calls))):
+            raise ValueError("blocks must list every reasoning block and tool call exactly once")
+        if "".join(b.text for b in self.blocks if b.kind == BlockKind.TEXT) != self.content:
+            raise ValueError("the TEXT blocks must join to content")
+
+    def ordered_blocks(self) -> tuple[ContentBlock, ...]:
+        """Return ``blocks``, or the canonical order when it is empty.
+
+        The canonical order is every reasoning block, then one TEXT block (when
+        ``content`` is not empty), then every tool call.
+        """
+        if self.blocks:
+            return self.blocks
+        text = (ContentBlock(BlockKind.TEXT, text=self.content),) if self.content else ()
+        return (
+            *(ContentBlock(BlockKind.REASONING, i) for i in range(len(self.reasoning))),
+            *text,
+            *(ContentBlock(BlockKind.TOOL_CALL, i) for i in range(len(self.tool_calls))),
+        )
 
     @classmethod
     def system(cls, text: str) -> Message:
@@ -112,9 +172,10 @@ class Message:
         text: str = "",
         tool_calls: tuple[ToolCall, ...] = (),
         reasoning: tuple[ReasoningBlock, ...] = (),
+        blocks: tuple[ContentBlock, ...] = (),
     ) -> Message:
         """Build an assistant message."""
-        return cls(Role.ASSISTANT, text, tool_calls=tool_calls, reasoning=reasoning)
+        return cls(Role.ASSISTANT, text, tool_calls=tool_calls, reasoning=reasoning, blocks=blocks)
 
     @classmethod
     def tool(cls, result: ToolResult) -> Message:

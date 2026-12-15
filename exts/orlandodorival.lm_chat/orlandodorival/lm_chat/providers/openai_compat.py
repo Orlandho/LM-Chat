@@ -32,6 +32,10 @@ Deliberate choices:
     - Reasoning from earlier turns is not sent back: this wire format has no standard
       field for it, and some servers reject unknown message fields.
     - Only the first choice (``choices[0]``) is read.
+    - ``ChatRequest.tool_choice`` is sent only with a non-empty tool list, as "auto",
+      "none", "required" or ``{"type": "function", "function": {"name": ...}}``
+      (https://developers.openai.com/api/reference/resources/chat). Local servers may
+      ignore it.
 """
 
 from __future__ import annotations
@@ -52,6 +56,7 @@ from ..domain.events import (
     Usage,
 )
 from ..domain.messages import Message, ReasoningBlock, Role, ToolCall
+from ..domain.tools import ToolChoice, ToolChoiceMode
 from ..domain.values import JsonObject
 from ._http import (
     HttpClient,
@@ -123,11 +128,20 @@ def build_body(request: ChatRequest, dialect: _Dialect | None = None) -> dict[st
             }
             for t in request.tools
         ]
+        if request.tool_choice is not None:
+            body["tool_choice"] = _tool_choice(request.tool_choice)
     if request.temperature is not None:
         body["temperature"] = request.temperature
     if request.max_output_tokens is not None:
         body[dialect.max_tokens_field] = request.max_output_tokens
     return body
+
+
+def _tool_choice(choice: ToolChoice) -> str | dict[str, Any]:
+    """Map a ``ToolChoice`` to ``tool_choice``: "auto", "none", "required" or a named function."""
+    if choice.mode == ToolChoiceMode.TOOL:
+        return {"type": "function", "function": {"name": choice.tool_name}}
+    return choice.mode.value
 
 
 def _wire_message(message: Message) -> dict[str, Any]:

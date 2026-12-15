@@ -26,7 +26,7 @@ from .events import (
     ToolCallDelta,
     Usage,
 )
-from .messages import Message, ReasoningBlock, Role, ToolCall, ToolResult
+from .messages import BlockKind, ContentBlock, Message, ReasoningBlock, Role, ToolCall, ToolResult
 from .scene import (
     ApplyResult,
     AttributeInfo,
@@ -45,7 +45,7 @@ from .scene import (
     SetTransform,
     SnapshotLimits,
 )
-from .tools import ToolEffect, ToolSpec
+from .tools import ToolChoice, ToolChoiceMode, ToolEffect, ToolSpec
 from .values import JsonObject, JsonValue, Vec3, parse_json_object
 
 __all__ = [
@@ -53,7 +53,9 @@ __all__ = [
     "AttrValue",
     "AttributeInfo",
     "BindMaterial",
+    "BlockKind",
     "ConfigError",
+    "ContentBlock",
     "CreatePrim",
     "DeletePrims",
     "Done",
@@ -88,6 +90,8 @@ __all__ = [
     "ToolArgumentError",
     "ToolCall",
     "ToolCallDelta",
+    "ToolChoice",
+    "ToolChoiceMode",
     "ToolEffect",
     "ToolError",
     "ToolExecutionError",

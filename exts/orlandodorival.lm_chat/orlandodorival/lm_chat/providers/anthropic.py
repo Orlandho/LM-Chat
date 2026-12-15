@@ -47,12 +47,18 @@ Deliberate choices:
       neither states nor rules out this check). That ``tools`` array differs from the one
       the earlier thinking blocks were produced with, so they would fail the prefix check;
       in that request every thinking block is left out.
+    - Block order: when the model interleaves blocks (thinking after text or a tool
+      call), the parsed message records the order in ``Message.blocks`` and the next
+      request sends the blocks back in that order. Adjacent text blocks are merged.
+    - ``ChatRequest.tool_choice`` maps to ``auto`` / ``none`` / ``any`` / ``tool`` and is
+      sent only with a non-empty tool list.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator, Iterable
+from dataclasses import replace
 from typing import Any
 
 from ..domain.events import (
@@ -64,7 +70,16 @@ from ..domain.events import (
     ToolCallDelta,
     Usage,
 )
-from ..domain.messages import Message, ReasoningBlock, Role, ToolCall, ToolResult
+from ..domain.messages import (
+    BlockKind,
+    ContentBlock,
+    Message,
+    ReasoningBlock,
+    Role,
+    ToolCall,
+    ToolResult,
+)
+from ..domain.tools import ToolChoice, ToolChoiceMode
 from ..domain.values import JsonObject, parse_json_object
 from ._http import (
     HttpClient,
@@ -159,6 +174,8 @@ def build_body(request: ChatRequest) -> dict[str, Any]:
             {"name": t.name, "description": t.description, "input_schema": t.parameters()}
             for t in request.tools
         ]
+        if request.tool_choice is not None:
+            body["tool_choice"] = _tool_choice(request.tool_choice)
     elif stub_tools:
         body["tools"] = [
             {"name": name, "description": name, "input_schema": {"type": "object"}} for name in used_tools
@@ -176,15 +193,38 @@ def _thinking_block(reasoning: ReasoningBlock) -> dict[str, Any] | None:
     return {"type": "thinking", "thinking": reasoning.text, "signature": signature}
 
 
+def _tool_choice(choice: ToolChoice) -> dict[str, Any]:
+    """Map a ``ToolChoice`` to the API's ``tool_choice`` object.
+
+    ``any`` and ``tool`` are refused by some models and with manual extended thinking
+    (https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools); the
+    API's error then reaches the caller as a ``StreamError``.
+    """
+    if choice.mode == ToolChoiceMode.TOOL:
+        return {"type": "tool", "name": choice.tool_name}
+    if choice.mode == ToolChoiceMode.REQUIRED:
+        return {"type": "any"}
+    return {"type": choice.mode.value}  # "auto" or "none"
+
+
 def _assistant_blocks(message: Message, *, keep_thinking: bool) -> list[dict[str, Any]]:
+    """Wire blocks of an assistant message, in ``Message.ordered_blocks`` order.
+
+    Interleaved thinking must go back in the order the model produced it, so the
+    adapter follows ``Message.blocks`` when the parser recorded one.
+    """
     blocks: list[dict[str, Any]] = []
-    if keep_thinking:
-        blocks.extend(b for r in message.reasoning if (b := _thinking_block(r)) is not None)
-    if message.content:
-        blocks.append({"type": "text", "text": message.content})
-    blocks.extend(
-        {"type": "tool_use", "id": c.id, "name": c.name, "input": _tool_input(c)} for c in message.tool_calls
-    )
+    for item in message.ordered_blocks():
+        if item.kind == BlockKind.REASONING:
+            wire = _thinking_block(message.reasoning[item.index]) if keep_thinking else None
+            if wire is not None:
+                blocks.append(wire)
+        elif item.kind == BlockKind.TEXT:
+            if item.text:  # the API rejects empty text blocks
+                blocks.append({"type": "text", "text": item.text})
+        else:
+            call = message.tool_calls[item.index]
+            blocks.append({"type": "tool_use", "id": call.id, "name": call.name, "input": _tool_input(call)})
     return blocks
 
 
@@ -334,15 +374,27 @@ class _AnthropicParser(StreamParser):
         text: list[str] = []
         calls: list[ToolCall] = []
         reasoning: list[ReasoningBlock] = []
+        order: list[ContentBlock] = []
         for _, block in sorted(self._blocks.items()):
             joined = "".join(block.parts)
             if block.kind == "text":
                 text.append(joined)
+                if not joined:
+                    continue
+                if order and order[-1].kind == BlockKind.TEXT:  # adjacent text blocks merge
+                    order[-1] = ContentBlock(BlockKind.TEXT, text=order[-1].text + joined)
+                else:
+                    order.append(ContentBlock(BlockKind.TEXT, text=joined))
             elif block.kind == "tool":
+                order.append(ContentBlock(BlockKind.TOOL_CALL, len(calls)))
                 calls.append(ToolCall(block.id, block.name, joined or block.initial_input or "{}"))
             elif block.kind == "thinking":
+                order.append(ContentBlock(BlockKind.REASONING, len(reasoning)))
                 reasoning.append(ReasoningBlock(joined, block.signature or None))
         message = Message.assistant("".join(text), tool_calls=tuple(calls), reasoning=tuple(reasoning))
+        if tuple(order) != message.ordered_blocks():
+            # Interleaved blocks (thinking after text or a tool call): keep the order.
+            message = replace(message, blocks=tuple(order))
         finish = self._stop or (FinishReason.TOOL_CALLS if calls else FinishReason.STOP)
         usage = Usage(self._input_tokens, self._output_tokens)
         return Done(message, finish, usage)

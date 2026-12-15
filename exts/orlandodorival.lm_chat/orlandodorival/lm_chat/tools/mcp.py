@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 from ..domain.errors import ToolExecutionError
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject
-from ._mcp_rpc import McpConnectionClosed, McpError, McpRpcError
+from ._mcp_rpc import McpConnectionClosed, McpError, McpRpcError, kill_all_now
 from ._mcp_session import McpSession, RemoteTool
 from .base import Tool
 
@@ -296,3 +296,20 @@ class McpHub:
         for server, result in zip(servers, results, strict=True):
             if isinstance(result, BaseException):
                 _log.warning("MCP server %r did not stop cleanly: %s", server.config.name, result)
+
+    def kill_now(self, timeout_s: float | None = None) -> None:
+        """Force-terminate this hub's server processes synchronously. Idempotent.
+
+        For application exit, when the event loop can no longer run ``aclose``. Each
+        process tree is killed by its own PID and handle (``StdioConnection.kill_now``).
+        A server still starting is not in the hub yet; ``kill_all_now`` covers it.
+        """
+        self.closed = True
+        servers, self._live = self._live, []
+        for server in servers:
+            session, server.session = server.session, None
+            if session is not None:
+                session.connection.kill_now(self.shutdown_grace_s if timeout_s is None else timeout_s)
+
+
+__all__ = ["McpHub", "McpServerConfig", "kill_all_now", "mcp_tool_name"]

@@ -16,7 +16,7 @@ import pytest
 
 from orlandodorival.lm_chat.domain import ToolEffect, ToolExecutionError
 from orlandodorival.lm_chat.tools.base import Tool
-from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig, mcp_tool_name
+from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig, kill_all_now, mcp_tool_name
 
 SERVER = str(Path(__file__).with_name("mcp_fake_server.py"))
 
@@ -230,6 +230,38 @@ async def test_aclose_terminates_a_busy_server(tmp_path: Path) -> None:
     assert not _pid_alive(pid)
     with pytest.raises(ToolExecutionError):
         await call
+
+
+async def test_kill_now_leaves_no_child_process(tmp_path: Path) -> None:
+    """The app-exit path: synchronous, by PID and handle, idempotent."""
+    started = await _start(_config("k", "modern", tmp_path), _config("kl", "legacy", tmp_path))
+    pids = [_pid("k", tmp_path), _pid("kl", tmp_path)]
+    assert all(_pid_alive(pid) for pid in pids)
+    started.hub.kill_now(timeout_s=5.0)
+    started.hub.kill_now()  # idempotent
+    assert not any(_pid_alive(pid) for pid in pids)
+    assert kill_all_now() == 0
+    with pytest.raises(ToolExecutionError, match="shut down"):
+        await started.tools["mcp__k__echo"].run({})
+    await started.hub.aclose()  # still safe afterwards
+
+
+async def test_kill_all_now_covers_servers_outside_a_hub(tmp_path: Path) -> None:
+    started = await _start(_config("busy2", "modern", tmp_path))
+    pid = _pid("busy2", tmp_path)
+    call = asyncio.ensure_future(started.tools["mcp__busy2__slow"].run({}))
+    await asyncio.sleep(0.3)
+    assert kill_all_now(timeout_s=5.0) == 1
+    assert not _pid_alive(pid)
+    with pytest.raises(ToolExecutionError):
+        await call
+    await started.hub.aclose()
+
+
+async def test_aclose_unregisters_the_connection(tmp_path: Path) -> None:
+    started = await _start(_config("gone", "modern", tmp_path))
+    await started.hub.aclose()
+    assert kill_all_now() == 0
 
 
 async def test_cancelled_call_propagates(modern: Started) -> None:
