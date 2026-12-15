@@ -1,0 +1,335 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""JSON-RPC 2.0 over the MCP stdio transport: one subprocess, one connection.
+
+Framing (MCP stdio transport): one JSON-RPC message per line, UTF-8, no embedded
+newlines; ``stderr`` is free-form logging. Shutdown follows the transport's order:
+close the server's stdin, wait, then force-terminate the process. Forced termination
+always goes through this connection's own process handle (its PID), never a process
+name. On Windows it uses ``taskkill /PID <pid> /T /F`` so that a wrapper such as
+``npx.cmd`` does not leave its child server running; on POSIX the server runs in its
+own process group, which is signalled as a whole.
+
+Spec: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import shutil
+import signal
+import sys
+from collections.abc import Mapping
+from typing import cast
+
+from ..domain.errors import LMChatError
+from ..domain.values import JsonObject, JsonValue
+
+_log = logging.getLogger(__name__)
+
+# Lines can carry large tool results; asyncio's default limit is 64 KiB.
+_LINE_LIMIT = 16 * 1024 * 1024
+_STDERR_LOG_CHARS = 500
+
+
+class McpError(LMChatError):
+    """An MCP server could not be started or reached, or broke the protocol."""
+
+
+class McpConnectionClosed(McpError):
+    """The server process exited or closed its stdout."""
+
+
+class McpRpcError(McpError):
+    """The server answered a request with a JSON-RPC error object."""
+
+    def __init__(self, code: int, message: str, data: JsonValue = None) -> None:
+        super().__init__(f"JSON-RPC error {code}: {message}")
+        self.code = code
+        self.rpc_message = message
+        self.data = data
+
+
+_CREATE_NO_WINDOW = 0x08000000  # Windows: no console window flashes inside Kit
+
+
+async def _spawn(executable: str, args: tuple[str, ...], env: dict[str, str]) -> asyncio.subprocess.Process:
+    pipe = asyncio.subprocess.PIPE
+    if sys.platform == "win32":
+        return await asyncio.create_subprocess_exec(
+            executable,
+            *args,
+            stdin=pipe,
+            stdout=pipe,
+            stderr=pipe,
+            env=env,
+            limit=_LINE_LIMIT,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    # Own process group (session), so shutdown can signal the server's whole tree.
+    return await asyncio.create_subprocess_exec(
+        executable,
+        *args,
+        stdin=pipe,
+        stdout=pipe,
+        stderr=pipe,
+        env=env,
+        limit=_LINE_LIMIT,
+        start_new_session=True,
+    )
+
+
+class StdioConnection:
+    """A started MCP server subprocess with request/response correlation.
+
+    Responses are matched by ``id``. Server-to-client requests, which only legacy
+    servers send, get ``{}`` for ``ping`` and ``-32601`` for anything else.
+    Notifications from the server are ignored.
+    """
+
+    def __init__(self, name: str, process: asyncio.subprocess.Process) -> None:
+        self._name = name
+        self._process = process
+        self._next_id = 0
+        self._pending: dict[int, asyncio.Future[JsonObject]] = {}
+        self._closed_reason: str | None = None
+        self._reader = asyncio.ensure_future(self._read_stdout())
+        self._stderr_reader = asyncio.ensure_future(self._drain_stderr())
+
+    @classmethod
+    async def start(
+        cls, name: str, command: str, args: tuple[str, ...], env: Mapping[str, str]
+    ) -> StdioConnection:
+        """Launch ``command`` with ``args`` and ``env`` added to this process's environment.
+
+        Raises:
+            McpError: the command was not found, or this event loop cannot run
+                subprocesses (``SelectorEventLoop`` on Windows).
+        """
+        executable = shutil.which(command) or command
+        try:
+            process = await _spawn(executable, args, {**os.environ, **env})
+        except NotImplementedError as exc:
+            raise McpError(
+                "this asyncio event loop cannot start subprocesses (on Windows, Kit must use "
+                "the default Proactor loop, not SelectorEventLoop)"
+            ) from exc
+        except OSError as exc:
+            raise McpError(f"cannot start {command!r}: {exc.strerror or exc}") from exc
+        return cls(name, process)
+
+    @property
+    def pid(self) -> int:
+        """PID of the server process."""
+        return self._process.pid
+
+    @property
+    def is_running(self) -> bool:
+        """True until the server exits or the connection is closed."""
+        return self._closed_reason is None and self._process.returncode is None
+
+    async def request(self, method: str, params: JsonObject, timeout_s: float) -> JsonObject:
+        """Send a request and return its ``result`` object.
+
+        On timeout or cancellation, a ``notifications/cancelled`` is sent for it.
+
+        Raises:
+            McpRpcError: the server answered with an error object.
+            McpConnectionClosed: the server exited before answering.
+            TimeoutError: no answer within ``timeout_s``.
+        """
+        if not self.is_running:
+            raise McpConnectionClosed(self._closed_reason or "the server is not running")
+        self._next_id += 1
+        request_id = self._next_id
+        future: asyncio.Future[JsonObject] = asyncio.get_running_loop().create_future()
+        self._pending[request_id] = future
+        try:
+            await self._write({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+            async with asyncio.timeout(timeout_s):
+                return await future
+        except (TimeoutError, asyncio.CancelledError):
+            if self.is_running:
+                with contextlib.suppress(McpError, OSError):
+                    await self.notify(
+                        "notifications/cancelled",
+                        {"requestId": request_id, "reason": "cancelled by the client"},
+                    )
+            raise
+        finally:
+            self._pending.pop(request_id, None)
+
+    async def notify(self, method: str, params: JsonObject) -> None:
+        """Send a notification (no answer expected)."""
+        await self._write({"jsonrpc": "2.0", "method": method, "params": params})
+
+    async def _write(self, message: JsonObject) -> None:
+        stdin = self._process.stdin
+        if stdin is None or stdin.is_closing():
+            raise McpConnectionClosed(self._closed_reason or "the server stdin is closed")
+        # json.dumps escapes newlines inside strings, so one message is one line.
+        line = json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n"
+        try:
+            stdin.write(line.encode("utf-8"))
+            await stdin.drain()
+        except (ConnectionError, OSError) as exc:
+            raise McpConnectionClosed(f"cannot write to the server: {exc}") from exc
+
+    async def _read_stdout(self) -> None:
+        stdout = self._process.stdout
+        if stdout is None:
+            return
+        try:
+            while True:
+                try:
+                    line = await stdout.readline()
+                except ValueError:  # one line over _LINE_LIMIT; the stream position is lost
+                    _log.warning("MCP server %r sent a message over the size limit", self._name)
+                    break
+                if not line:
+                    break
+                await self._dispatch_line(line)
+        except (ConnectionError, OSError) as exc:
+            _log.debug("MCP server %r stdout closed: %s", self._name, exc)
+        finally:
+            returncode = self._process.returncode
+            if returncode is None:
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(1.0):
+                        returncode = await self._process.wait()
+            reason = f"the MCP server {self._name!r} exited" + (
+                f" with code {returncode}" if returncode is not None else ""
+            )
+            self._mark_closed(reason)
+
+    async def _dispatch_line(self, line: bytes) -> None:
+        text = line.decode("utf-8", errors="replace").strip()
+        if not text:
+            return
+        try:
+            decoded: object = json.loads(text)
+        except json.JSONDecodeError:
+            _log.warning("MCP server %r wrote a non-JSON line to stdout; ignored", self._name)
+            return
+        messages = cast("list[object]", decoded) if isinstance(decoded, list) else [decoded]
+        for message in messages:
+            if isinstance(message, dict):
+                await self._dispatch(cast("JsonObject", message))
+
+    async def _dispatch(self, message: JsonObject) -> None:
+        message_id = message.get("id")
+        method = message.get("method")
+        if isinstance(method, str):
+            if message_id is not None:  # a server-to-client request (legacy servers only)
+                await self._answer_server_request(message_id, method)
+            return
+        if not isinstance(message_id, int) or isinstance(message_id, bool):
+            return
+        future = self._pending.get(message_id)
+        if future is None or future.done():
+            return  # late answer to a cancelled or timed-out request
+        error = message.get("error")
+        if isinstance(error, dict):
+            code = error.get("code")
+            text = error.get("message")
+            future.set_exception(
+                McpRpcError(
+                    code if isinstance(code, int) else 0,
+                    text if isinstance(text, str) else "",
+                    error.get("data"),
+                )
+            )
+            return
+        result = message.get("result")
+        if isinstance(result, dict):
+            future.set_result(result)
+        else:
+            future.set_exception(McpError("the server sent a response without a result object"))
+
+    async def _answer_server_request(self, message_id: JsonValue, method: str) -> None:
+        reply: JsonObject = {"jsonrpc": "2.0", "id": message_id}
+        if method == "ping":
+            reply["result"] = {}
+        else:
+            reply["error"] = {"code": -32601, "message": f"method not supported by this client: {method}"}
+        with contextlib.suppress(McpError):
+            await self._write(reply)
+
+    async def _drain_stderr(self) -> None:
+        stderr = self._process.stderr
+        if stderr is None:
+            return
+        with contextlib.suppress(ConnectionError, OSError, ValueError):
+            while line := await stderr.readline():
+                text = line.decode("utf-8", errors="replace").rstrip()
+                _log.debug("MCP server %r stderr: %s", self._name, text[:_STDERR_LOG_CHARS])
+
+    def _mark_closed(self, reason: str) -> None:
+        if self._closed_reason is None:
+            self._closed_reason = reason
+        for future in self._pending.values():
+            if not future.done():
+                future.set_exception(McpConnectionClosed(self._closed_reason))
+
+    async def aclose(self, grace_s: float = 2.0) -> None:
+        """Stop the server: close stdin, wait ``grace_s``, then terminate the process tree.
+
+        Idempotent. Never raises for an already-exited process.
+        """
+        self._mark_closed(f"the connection to {self._name!r} was closed")
+        stdin = self._process.stdin
+        if stdin is not None and not stdin.is_closing():
+            with contextlib.suppress(ConnectionError, OSError):
+                stdin.close()
+        if not await self._wait_exit(grace_s):
+            await self._terminate_tree(force=False)
+            if not await self._wait_exit(grace_s):
+                await self._terminate_tree(force=True)
+                await self._wait_exit(grace_s)
+        for task in (self._reader, self._stderr_reader):
+            task.cancel()
+        await asyncio.gather(self._reader, self._stderr_reader, return_exceptions=True)
+
+    async def _wait_exit(self, timeout_s: float) -> bool:
+        if self._process.returncode is not None:
+            return True
+        try:
+            async with asyncio.timeout(timeout_s):
+                await self._process.wait()
+        except TimeoutError:
+            return False
+        return True
+
+    async def _terminate_tree(self, *, force: bool) -> None:
+        pid = self._process.pid
+        if self._process.returncode is not None:
+            return
+        if sys.platform == "win32":
+            # Windows has no graceful signal for a windowless child, so both steps force.
+            # By PID, with /T for the server's own children. Never by image name.
+            taskkill = os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "taskkill.exe")
+            with contextlib.suppress(OSError, NotImplementedError):
+                killer = await asyncio.create_subprocess_exec(
+                    taskkill,
+                    "/PID",
+                    str(pid),
+                    "/T",
+                    "/F",
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                await killer.wait()
+            if self._process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    self._process.kill()
+            return
+        sig = signal.SIGKILL if force else signal.SIGTERM
+        try:
+            os.killpg(pid, sig)  # the group led by our own child (start_new_session=True)
+        except (ProcessLookupError, PermissionError):
+            with contextlib.suppress(ProcessLookupError):
+                self._process.send_signal(sig)
