@@ -141,4 +141,4 @@ python cli/lmchat_cli.py --provider gemini --model gemini-3.8-flash --prompt "Co
 
 - **Unit Test Coverage:** 100% passing across 37+ tests (`tests/test_hello_world.py`, `tests/test_inference_router.py`, `tests/test_mcp_client.py`, `tests/test_spatial_usd_context.py`, `tests/test_chat_window.py`).
 - **NVIDIA Omniverse Compatibility:** Kit SDK 105, 106, 107 (Verified on Omniverse Kit 107.0.0-rc.37+release.189569.cfaee9bf.tc.windows-x86_64.release).
-- **Physical Verification:** Verified locally with dynamic PhysX simulation (`scripts/demo_industrial_cell.py`, `stages/gemini_industrial_cell.usda`).
+- **Physical Verification:** Verified locally with dynamic PhysX simulation (`scripts/demo_industrial_cell.py`, `examples/stages/gemini_industrial_cell.usda`).
