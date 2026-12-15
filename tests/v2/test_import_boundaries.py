@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""Static import rules of ADR-006, checked on the source of every v2 module."""
+
+from __future__ import annotations
+
+import sys
+
+import pytest
+
+from .package_scan import LAYERS, PACKAGE, ModuleInfo, scan
+
+MODULES = scan()
+IDS = [m.name for m in MODULES]
+
+# Internal layers each layer may import (besides itself).
+ALLOWED_LAYERS: dict[str, frozenset[str]] = {
+    "domain": frozenset(),
+    "providers": frozenset({"domain"}),
+    "scene": frozenset({"domain"}),
+    "tools": frozenset({"domain", "scene"}),
+    "agent": frozenset({"domain", "providers", "scene", "tools"}),
+    "kit": frozenset(LAYERS),
+}
+
+
+def test_every_layer_has_modules() -> None:
+    assert {m.layer for m in MODULES} == set(LAYERS)
+
+
+@pytest.mark.parametrize("module", MODULES, ids=IDS)
+def test_only_kit_imports_omni_or_carb(module: ModuleInfo) -> None:
+    if module.layer != "kit":
+        assert not module.imports_top_level("omni", "carb"), sorted(module.imports)
+
+
+@pytest.mark.parametrize("module", MODULES, ids=IDS)
+def test_only_scene_imports_pxr(module: ModuleInfo) -> None:
+    if module.layer != "scene":
+        assert not module.imports_top_level("pxr"), sorted(module.imports)
+
+
+@pytest.mark.parametrize("module", MODULES, ids=IDS)
+def test_layer_dependencies(module: ModuleInfo) -> None:
+    allowed = ALLOWED_LAYERS[module.layer] | {module.layer}
+    assert module.internal_layers() <= allowed, sorted(module.internal_layers() - allowed)
+
+
+@pytest.mark.parametrize("module", [m for m in MODULES if m.layer == "domain"], ids=lambda m: m.name)
+def test_domain_uses_only_the_standard_library(module: ModuleInfo) -> None:
+    external = {
+        name
+        for name in module.imports
+        if not name.startswith(PACKAGE) and name.split(".")[0] not in sys.stdlib_module_names
+    }
+    assert not external, sorted(external)
+
+
+def test_package_inits_of_kit_and_scene_stay_light() -> None:
+    by_name = {m.name: m for m in MODULES}
+    assert not by_name[f"{PACKAGE}.kit"].imports
+    scene_init = by_name[f"{PACKAGE}.scene"]
+    for name in scene_init.imports:
+        target = by_name.get(name)
+        assert target is None or not target.imports_top_level("pxr"), name
