@@ -1,5 +1,5 @@
-# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival. All rights reserved.
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Orlando Dorival
 
 """
 Pruebas unitarias automatizadas para la interfaz IChatView y el modelo ChatModel (ui/chat_window.py y ui/models.py).

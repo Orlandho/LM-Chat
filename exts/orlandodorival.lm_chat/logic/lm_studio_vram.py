@@ -1,5 +1,5 @@
-# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival. All rights reserved.
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Orlando Dorival
 
 """
 Módulo de Gestión de VRAM y Ciclo de Vida de Modelos para LM Studio 0.4.x+.

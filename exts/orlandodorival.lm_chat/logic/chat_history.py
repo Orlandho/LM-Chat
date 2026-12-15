@@ -1,5 +1,5 @@
-# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival. All rights reserved.
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Orlando Dorival
 
 """
 Gestor de Historial de Chats Local para LM-Chat™ (NVIDIA Omniverse Agentic Suite).
