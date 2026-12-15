@@ -72,9 +72,16 @@ out of scope for 2.0 (ADR-006, rejected alternative 6).
 - The tool description the model sees says the server-provided text is untrusted. It is
   capped at 1,024 characters. A tool whose input schema is not an object or is over
   32 KiB is skipped.
-- On shutdown each server's stdin is closed first. A server that does not exit is
-  terminated through its own process handle (PID, with its child processes), never by
-  process name.
+- A server process gets only an allowlist of variables from Kit's environment
+  (`INHERITED_ENV_VARS` in `_mcp_rpc.py`: the MCP Python SDK's default list, such as
+  `PATH`, `SYSTEMROOT`, `USERPROFILE` and `TEMP` on Windows or `HOME`, `PATH` and
+  `USER` on POSIX), plus the `env` configured for it. Provider API keys and other
+  variables in Kit's environment do not reach it.
+- Servers start with the extension and stop with it. When the extension is disabled,
+  each server's stdin is closed first, and a server that does not exit is terminated.
+  When Kit exits, any server still running is killed. Either way the process is ended
+  through its own process handle (PID, with its child processes: `taskkill /PID /T /F`
+  on Windows, its process group on POSIX), never by process name.
 
 ## The untrusted-data envelope
 
@@ -135,23 +142,30 @@ Other limits:
 
 ## Secrets
 
-- `ProviderConfig.api_key`, `ProviderConfig.extra_headers` and `McpServerConfig.env` are
-  excluded from `repr` (`providers/base.py`, `tools/mcp.py`).
+- `repr` hides secrets:
+  - `ProviderConfig` (`providers/base.py`) leaves out `api_key` and `extra_headers`, and
+    shows the base URL without user info, query or fragment;
+  - `McpServerConfig` (`tools/mcp.py`) shows only how many `args` and `env` entries it
+    has, because arguments often carry tokens or connection strings;
+  - `ProviderProfile` (`app/settings.py`) shows no key.
 - Provider error text is redacted before it reaches events or exceptions
   (`redact` in `providers/_http.py`).
-- How API keys are stored and read is part of the settings store, which is in progress
-  for 2.0.0 (`kit/settings.py` raises `NotImplementedError` on `develop`). In pull
-  request #163 (open), a key comes from the first non-empty environment variable named
-  in the profile's `api_key_env`, then from the settings file, and the file is written
-  atomically with owner-only permissions (`0o600`; best effort on Windows).
+- API keys (`app/settings.py`, `ProviderProfile.resolved_config`): the first non-empty
+  environment variable named in the profile's `api_key_env` wins, then the key stored in
+  the settings file. Saving writes only the stored key, never one read from the
+  environment. Keys are never logged.
+- The settings file and chat session files are written atomically, with mode `0o600` in
+  a `0o700` directory (`app/_files.py`). On Windows these modes are best effort; the
+  files live in the user's profile.
+- Keys stored in the settings file are plain text. Prefer `api_key_env`.
 
 ## What is not protected
 
 - **Approved code and approved MCP calls.** Once the user approves, `run_python` and MCP
   servers can do anything their process can.
-- **MCP server environment.** A server process gets Kit's full environment plus its
-  configured `env` (`_mcp_rpc.py`). Any secret in Kit's environment variables is visible
-  to every configured MCP server.
+- **What MCP servers are given.** A secret placed in a server's own `env` or `args` in
+  the settings file reaches that server, and the allowlisted variables (such as `PATH`
+  and the user profile paths) reach every server.
 - **Remembered WRITE approvals.** After the user opts in, `apply_scene_ops` runs without
   asking for the rest of the session. The changes stay undoable.
 - **Prompt injection.** Scene text (prim names, attribute values) and tool output can

@@ -33,7 +33,9 @@ short path through it. Package paths are relative to
 | `run_python` is documented as trusted code, not a sandbox | `tools/run_python.py`, `kit/python_executor.py` |
 | Provider streams never raise; failures become one `StreamError` | `providers/_http.py`, `providers/openai_compat.py`, `providers/anthropic.py` |
 | MCP client without the SDK, and why | module docstring of `tools/mcp.py` |
-| One `IExt`, composition root, shutdown order | `kit/extension.py` |
+| Kit-free composition: settings in, a running loop out; secrets from the environment first | `app/compose.py`, `app/settings.py` |
+| One `IExt`, start-up in a task, shutdown and exit order, MCP servers killed by PID and handle | `kit/extension.py`, `tools/_mcp_rpc.py` |
+| End-to-end test in Kit: scripted provider, real loop, scene gateway and approval | `kit/tests/test_acceptance.py` |
 
 ## 3. Run the tests (1 minute to start)
 
@@ -43,20 +45,24 @@ short path through it. Package paths are relative to
   ```bash
   pip install -r requirements-test.txt
   ruff check && ruff format --check && pyright
-  python -m pytest
+  python -m pytest --cov
   ```
 
   The same checks run in GitHub Actions on every pull request
-  (`.github/workflows/test.yml`).
+  (`.github/workflows/test.yml`), with an 80% branch-coverage gate on the package
+  without `kit/`. Each run keeps its JUnit and coverage reports as the artifact
+  `test-reports-<commit SHA>`.
 - Kit tests, locally with a Kit SDK (GitHub runners have none):
 
   ```powershell
   ./scripts/run_kit_tests.ps1 -KitExe <kit-sdk>/kit.exe
   ```
 
-  On Kit 107.3.7 they cover the extension start and shutdown, the window and approval
-  prompt with a fake agent graph, the Kit scene gateway with undo and rollback, and the
-  Python executor.
+  On Kit 107.3.7 the 27 tests pass in one Kit process. They cover the extension start
+  and shutdown, the window and approval prompt, the Kit scene gateway with undo and
+  rollback, the Python executor, and an end-to-end turn with a scripted provider.
+
+[QA_MATRIX.md](QA_MATRIX.md) maps each area to its tests and lists what is still manual.
 
 ## Intentionally out of scope for 2.0
 
@@ -74,7 +80,9 @@ short path through it. Package paths are relative to
 - Not part of the extension: `scripts/demo_industrial_cell.py` and `examples/stages/`
   are a standalone scene script and its sample stage. The extension does not use them.
 
-## Not done yet (in progress for 2.0.0)
+## Not done yet for 2.0.0
 
-- Settings and history stores, so the window connects to a real model in Kit.
-- End-to-end acceptance in Kit with a live model, and the demo above.
+- Runs against a live model in Kit, and the demo above.
+- Install from the release ZIP in a clean Kit app.
+- The window does not save conversations yet; `app/history.py` is ready but not used by
+  it.

@@ -13,19 +13,21 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 
 ### Breaking changes
 
-- One Python package, `orlandodorival.lm_chat`, split into six layers (`domain`,
-  `providers`, `scene`, `tools`, `agent`, `kit`). Kit loads
+- One Python package, `orlandodorival.lm_chat`, split into seven layers (`domain`,
+  `providers`, `scene`, `tools`, `agent`, `app`, `kit`). Kit loads
   `orlandodorival.lm_chat.kit.extension`, which defines a single `IExt`
   (`LMChatExtension`). The `MyExtension` alias, which made Kit start the extension twice,
-  is gone. (#156, #161)
+  is gone. (#156, #161, #163)
 - The v1 code is removed: `core/`, `logic/`, `ui/`, `mcp/`, the old `extension.py` and the
   terminal CLI (`cli/`). (#162)
 - v1 execution modes (immediate and plan), turbo mode, cluster and VRAM management and the
   AST allowlist "sandbox" are removed. Per-call user approval replaces the execution
   modes. (#159, #161, #162)
-- Settings: v2 keeps the v1 file location, `~/.omni_lm_chat/settings.json`, and its store
-  is specified to read the v1 format and write a new v2 format (`kit/settings.py`). The
-  store is not implemented on `develop` yet; pull request #163 adds it.
+- Settings: v2 keeps the v1 file location, `~/.omni_lm_chat/settings.json`. The store
+  (`app/settings.py`) reads v1 and v2 files and writes the v2 format (`schema_version`
+  2). From v1 it drops the "Local Cluster" provider and v1's placeholder model names.
+  API keys come from the environment variables named in a profile's `api_key_env` first,
+  then from the file. (#163)
 - Provider presets are LM Studio, Ollama, OpenAI, Gemini (OpenAI-compatible endpoint) and
   Anthropic. The v1 vLLM preset is not carried over. (#157)
 - New Kit dependencies: `omni.kit.pip_archive` (bundled aiohttp), `omni.kit.commands` and
@@ -57,6 +59,21 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   executor tests. (#161)
 - CI on GitHub Actions: ruff, ruff format, pyright (strict) and pytest on Python 3.11 with
   the real usd-core. Release workflow gated on tag, version and CI. (#162)
+- Kit-free `app` layer: settings store, chat history store (one JSON file per session,
+  v1 files read too), atomic owner-only file writes, and `build_services`, which builds
+  the agent graph from the settings. (#163)
+- The Kit window runs the real `ToolCallingAgentLoop` with the provider, MCP servers and
+  budgets from the settings. MCP servers start with the extension, close when it is
+  disabled, and are killed by PID and process handle when Kit exits. (#163)
+- `PrimDetail.world_bbox` (world-space bounds in `describe_prim`) and
+  `ChatRequest.tool_choice`. (#163)
+- Reasoning replay: Anthropic thinking blocks are sent back only after the last user
+  message; Gemini 3 thought signatures round-trip through `ToolCall.signature`, to the
+  Gemini host only. (#163)
+- Kit end-to-end acceptance test (`kit/tests/test_acceptance.py`): scripted provider,
+  real loop, `KitSceneGateway`, `KitPythonExecutor` and approval gate. (#163)
+- CI: 80% branch-coverage gate on the package without `kit/`, JUnit and coverage reports
+  kept per commit SHA, and `docs/QA_MATRIX.md`. (#165)
 
 ### Changed
 
@@ -71,16 +88,19 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   (#159)
 - MCP and `run_python` output reach the model in an escaped untrusted-data envelope, and
   the window marks them as untrusted. (#159, #161)
-- API keys, extra headers and MCP server environments are excluded from `repr`. (#156,
-  #159)
+- `repr` hides secrets: `ProviderConfig` shows no API key or extra headers and redacts
+  the base URL; `McpServerConfig` shows only how many `args` and `env` entries it has.
+  (#156, #159, #163)
+- MCP server processes inherit only an allowlist of environment variables plus their
+  configured `env`, so provider API keys in Kit's environment do not reach them. (#163)
+- Settings and session files are written atomically with mode `0o600`. (#163)
 
 ### Not in this release yet
 
-Work in progress for 2.0.0, to be updated before the release:
+To be done, and this section updated, before the release:
 
-- Settings and history stores (`kit/settings.py`, `kit/history_store.py`), so that the
-  window connects to a real model in Kit and MCP servers start from settings.
-- End-to-end acceptance in Kit with a live model.
+- Runs against a live model in Kit.
+- Install from the release ZIP in a clean Kit app.
 
 ## [1.1.0] - 2026-10-14
 

@@ -52,7 +52,7 @@ Paths below are relative to `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/
 | `CodeExecutor` (`tools/run_python.py`) | `KitPythonExecutor` | (c) |
 | `AgentLoop` (`agent/loop.py`) | `ToolCallingAgentLoop` | (c) |
 | `ApprovalGate` (`agent/approval.py`) | `KitApprovalGate` | (d) |
-| `SettingsStore`, `HistoryStore` (`app/settings.py`, `app/history.py`, Kit-free; pull request #163) | same files | (e) |
+| `SettingsStore`, `HistoryStore` (`app/settings.py`, `app/history.py`, Kit-free; #163) | same files | (e) |
 
 ## Order
 
@@ -390,7 +390,7 @@ While porting:
 
 **Owns:**
 - `pkg/app/settings.py`, `pkg/app/history.py`, `pkg/app/_files.py` (the Kit-free `app`
-  layer, added in pull request #163)
+  layer, added in #163)
 - `tests/v2/app/**`
 - In phase 3:
   - `.github/workflows/**`, `requirements-test.txt`;
@@ -444,7 +444,7 @@ While porting:
    environment fallback.
    - Default for 2.0: keep reading both, environment variable first, then the file.
      Prefer an environment variable name in new profiles. Restrict the file
-     permissions. Implemented this way in pull request #163.
+     permissions. Implemented this way in #163.
    - Decision for: Orlando.
 2. **MCP client.** A minimal in-house stdio client, or the official `mcp` Python SDK.
    - Default: the in-house client, unless the SDK installs cleanly into Kit's

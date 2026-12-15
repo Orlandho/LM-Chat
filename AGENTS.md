@@ -26,11 +26,11 @@ Any contribution, fork, or variant of this codebase MUST comply with the followi
 
 ### 2.2. Sacred 60 FPS Async Execution Loop
 - **Hard Rule:** Heavy computation, network I/O, or LLM token streaming must **NEVER** block the Omniverse main rendering thread.
-- **Implementation:** Utilize `asyncio.run_in_executor()` or native asynchronous streams (`async for`). Any dropped UI frame caused by synchronous blocking is treated as a critical architectural defect.
+- **Implementation:** The agent runs as tasks on Kit's asyncio loop. Network I/O is asynchronous: aiohttp requests and streamed responses read with `async for`, and MCP servers run as subprocesses over stdio. No thread pool or `run_in_executor` is used. Scene tools and `run_python` run synchronously on the main thread, so they must stay short; `run_python` has no timeout (see `docs/SECURITY_MODEL.md`).
 
-### 2.3. ReAct Self-Healing & Traceback Reflection
-- **Hard Rule:** When AI-generated Python or OpenUSD code fails during execution, the system must not crash or leave the user stranded.
-- **Implementation:** Intercept exceptions (`sys.exc_info()`, `Sdf.PathError`, `Tf.DiagnosticMark`), package the traceback into an internal reflection prompt, and re-query the model for autonomous self-correction (up to 3 retries).
+### 2.3. Tool Failures Go Back to the Model, Within Budgets
+- **Hard Rule:** When a tool call fails, the turn must not crash or leave the user stranded.
+- **Implementation:** `ToolCallingAgentLoop` (`agent/tool_calling_loop.py`) returns a failed call to the model as an error result: the `ToolError` text, a trimmed traceback for `run_python`, or a generic error for an unexpected exception (logged with its traceback). The model may then try again in its next round. Retries are bounded by `AgentBudgets` (`agent/loop.py`): `max_tool_rounds` (default 8) caps tool rounds, and `max_repairs` (default 2) caps rounds with an invalid call (unknown tool, arguments that are not a JSON object, or invalid arguments). When a budget runs out, the loop makes one final request without tools so the user still gets an answer. A failed scene batch or `run_python` run is rolled back as one undo group first.
 
 ### 2.4. Contract-First Modular Decomposition (Swarm & Jules Ready)
 - **Hard Rule:** All major features must define typed contracts (`Protocol`s and the types in `orlandodorival/lm_chat/domain/`) before writing concrete logic. See `docs/architecture/ADR-006-core-v2.md`.

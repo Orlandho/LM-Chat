@@ -1,7 +1,7 @@
 # QA matrix (v2)
 
 What is tested, where it runs and how far it is done. Checked against `develop` at
-97362c1 (2026-12-15). Paths are relative to the repository root.
+81d02f2 (2026-12-15). Paths are relative to the repository root.
 
 Where it runs:
 
@@ -13,20 +13,25 @@ Where it runs:
 | Area | Runs in | Tests | Status |
 |---|---|---|---|
 | Domain contracts and import boundaries | CI | `tests/v2/test_contracts.py`, `test_import_boundaries.py`, `test_import_isolation.py` | Done |
-| Providers: OpenAI-compatible and Anthropic wire formats | CI | `tests/v2/providers/` (against a local fake HTTP server, not the real APIs) | Done |
+| Providers: OpenAI-compatible and Anthropic wire formats | CI | `tests/v2/providers/` (against a local fake HTTP server, not the real APIs), including `tool_choice`, Anthropic thinking replay after the last user message and Gemini thought signatures | Done |
 | Agent loop and budgets (rounds, repairs, timeouts, cancel) | CI | `tests/v2/agent/test_tool_calling_loop.py` | Done |
 | Tools and approval | CI + Kit | CI: `tests/v2/tools/test_scene_tools.py`, `test_run_python.py` (fake scene and executor), approval gate in `tests/v2/agent/`. Kit: approval prompt in `kit/tests/test_smoke.py` | Done |
 | Scene gateway with usd-core | CI | `tests/v2/scene/` (real `usd-core`) | Done |
 | Scene gateway in Kit | Kit | `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/tests/test_scene_gateway.py` (10 tests) | Done, passes locally; not in CI |
 | Python executor in Kit | Kit | `.../kit/tests/test_python_executor.py` (5 tests) | Done, passes locally; not in CI |
-| MCP client | CI | `tests/v2/tools/test_mcp.py` (stdio fake server; no real MCP server, not run inside Kit) | Done |
-| Storage (chat history, settings) | none | none | Gap: `kit/history_store.py` and `kit/settings.py` are stubs on `develop`; no tests |
-| UI smoke (window, approval prompt, stop, shutdown) | Kit | `.../kit/tests/test_smoke.py` (8 tests) | Done, passes locally; not in CI |
-| End-to-end acceptance with a scripted provider | Kit | `.../kit/tests/test_smoke.py` runs a scripted provider through the window, but with a relay loop and recording tools, not the real `ToolCallingAgentLoop` and scene tools | Partial; no end-to-end test with the real loop yet |
+| MCP client | CI | `tests/v2/tools/test_mcp.py` (stdio fake server: handshake, tools, child environment allowlist, shutdown and kill by PID; no real MCP server, not run inside Kit) | Done |
+| Storage (settings, chat history, atomic files) | CI | `tests/v2/app/test_settings.py` (v1 and v2 files, API key from the environment first), `test_history.py`, `test_files.py` | Done. The window does not save conversations yet |
+| Composition (`build_services`) | CI | `tests/v2/app/test_compose.py` (scripted provider, fake scene) | Done |
+| UI smoke (window, approval prompt, stop, shutdown) | Kit | `.../kit/tests/test_smoke.py` (8 tests; real loop, scripted provider, recording tools) | Done, passes locally; not in CI |
+| End-to-end acceptance with a scripted provider | Kit | `.../kit/tests/test_acceptance.py` (4 tests): `DefaultServiceFactory` builds the real graph (`ToolCallingAgentLoop`, `KitSceneGateway`, `KitPythonExecutor`, `KitApprovalGate`) with a scripted provider; approved and denied `apply_scene_ops` and `run_python`, each approved call one undo step | Done, passes locally; not in CI |
 | Live model runs (real providers, real scenes) | Manual | none | Pending (LMCHAT-24 / LMCHAT-27) |
 | Release ZIP install in a clean Kit | Manual | none | Pending (LMCHAT-24 / LMCHAT-27) |
 
-Local Kit run on 2026-12-14: 23 tests plus the startup check, all passed.
+Kit suite on Kit 107.3.7: 27 tests (smoke 8, scene gateway 10, Python executor 5,
+acceptance 4), all passed in one Kit process (maintainer run, 2026-12-15). Kit 110: the
+extension loads; the suite has not been run on it.
+
+CI at 81d02f2: 635 pytest tests passed; branch coverage of the core 92.2%.
 
 ## Coverage and reports
 
