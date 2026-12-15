@@ -1,19 +1,21 @@
 # LM-Chat™: Autonomous Spatial AI Assistant & Neural Copilot for NVIDIA Omniverse
 
 [![Kit SDK](https://img.shields.io/badge/Omniverse%20Kit-107%2B-76B900?logo=nvidia)](https://www.nvidia.com/en-us/omniverse/)
-[![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776AB?logo=python)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python)](https://www.python.org/)
 [![OpenUSD](https://img.shields.io/badge/OpenUSD-v23.11%2B-blue)](https://openusd.org/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
 **LM-Chat™** is an enterprise-grade Autonomous Spatial AI suite and neural copilot integrated natively within the **NVIDIA Omniverse** ecosystem. It bridges conversational Large Language Models (LLMs) with 3D **OpenUSD** (Universal Scene Description), enabling developers, engineers, and digital twin creators to generate, simulate, and manipulate complex 3D worlds through natural language.
 
+> **Status:** the code is being rewritten for 2.0.0 (see [`docs/architecture/ADR-006-core-v2.md`](docs/architecture/ADR-006-core-v2.md)). The v1 code, including the terminal CLI, has been removed. The sections below still describe the 1.x feature set and will be rewritten before the 2.0.0 release.
+
 ---
 
 ## 🌟 Key Capabilities
 
-* **Dual Interface Modality:**
+* **Interface:**
   - **Native Omniverse GUI (`omni.ui`):** Modern dockable chat window with streaming Markdown output, dynamic status indicators, and one-click code execution.
-  - **Enterprise CLI (`cli/lmchat_cli.py`):** Interactive REPL and headless pipeline execution for automation, CI/CD, and power users.
+  - The terminal CLI of 1.x was removed; a v2 CLI is planned.
 * **Multi-Provider Inference Router:**
   - **Local Privacy (Air-Gapped):** LM Studio (`:1234`), Ollama (`:11434`), vLLM (`:8000`) on NVIDIA RTX GPUs (RTX 40/50 Series) with auto-failover and cluster pooling.
   - **Cloud / Hybrid:** Google Gemini (3.8 / 3.7 Flash / Pro), OpenAI (GPT-4o/o3), Anthropic Claude (3.7 / 3.5 Sonnet) via standard OpenAI-compatible API endpoints.
@@ -31,10 +33,9 @@
 * **Commercial Brand:** `LM-Chat™`
 * **NVIDIA Omniverse Extension ID:** `orlandodorival.lm_chat`
 * **Extension Title:** `LM-Chat: AI Agent & MCP Integration`
-* **Official Entry Module:** `extension.py` (`LMChatExtension`)
+* **Official Entry Module:** `orlandodorival/lm_chat/kit/extension.py`
 * **Package Directory:** `exts/orlandodorival.lm_chat/`
 * **Configuration Manifest:** `exts/orlandodorival.lm_chat/config/extension.toml`
-* **CLI Entrypoint:** `cli/lmchat_cli.py` (or `cli/omni_harness.py`)
 * **Visual Assets:** `data/icon.png`, `data/preview.png`
 
 ---
@@ -86,28 +87,16 @@ Because the repository is tagged with the GitHub topic `omniverse-kit-extension`
 
 ---
 
-## 💻 Running via Enterprise CLI
-
-To test models, evaluate reasoning streams, or run automated batch prompts directly in your terminal without launching the 3D GUI:
-```bash
-# Interactive REPL with local LM Studio
-python cli/lmchat_cli.py --provider lm_studio
-
-# Headless prompt with Google Gemini Cloud
-python cli/lmchat_cli.py --provider gemini --model gemini-3.8-flash --prompt "Genera una celda robótica con cintas transportadoras en OpenUSD"
-
-# Query local conversation history
-python cli/lmchat_cli.py --history
-```
-
----
-
 ## 🧪 Testing & Verification
 
-Execute the complete 219+ automated unit and integration test suite with headless Omniverse mocks:
+CI (Python 3.11) runs `ruff check`, `ruff format --check`, `pyright` in strict mode and `pytest` with the real `usd-core`. To run the same locally:
 ```bash
-python -m pytest tests/ -v
+pip install -r requirements-test.txt
+ruff check && ruff format --check && pyright
+python -m pytest
 ```
+
+The Kit tests (`orlandodorival.lm_chat.kit.tests`) need a Kit SDK and do not run in GitHub CI. Run them locally with `scripts/run_kit_tests.ps1`.
 
 ---
 

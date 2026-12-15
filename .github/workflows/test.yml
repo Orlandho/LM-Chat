@@ -1,45 +1,53 @@
-name: LM-Chat Test Suite - Omniverse Mocks & Unit Tests
+name: CI
+
+# What runs here: ruff (lint and format), pyright in strict mode, and the pytest suite on
+# plain Python 3.11 (the version Kit 107 embeds), with aiohttp and the real usd-core.
+#
+# What does NOT run here: the Kit tests (orlandodorival.lm_chat.kit.tests). They need a
+# Kit SDK and a GPU-capable desktop, which GitHub runners do not have. Run them locally
+# with scripts/run_kit_tests.ps1 before a release.
 
 on:
   push:
-    branches: [ "main" ]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - '.gitignore'
-      - 'LICENSE'
-      - '.github/workflows/release.yml'
+    branches: [develop, main]
   pull_request:
-    branches: [ "main" ]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - '.gitignore'
-      - 'LICENSE'
-      - '.github/workflows/release.yml'
+    branches: [develop, main]
+  workflow_call:
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
+    name: Lint, type-check and test (Python 3.11)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-        
-      - name: Set up Python 3.11 with Pip Cache
-        uses: actions/setup-python@v5
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.11 with pip cache
+        uses: actions/setup-python@v7
         with:
-          python-version: '3.11'
-          cache: 'pip'
-          cache-dependency-path: 'requirements-test.txt'
-          
-      - name: Install Cached Dependencies
-        run: |
-          pip install -r requirements-test.txt
-          
-      - name: Execute Test Suite with Omniverse Mocks
-        run: |
-          pytest tests/ -v --tb=short
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+
+      - name: Install pinned dependencies
+        run: python -m pip install -r requirements-test.txt
+
+      - name: Lint (ruff check)
+        run: ruff check
+
+      - name: Check formatting (ruff format --check)
+        run: ruff format --check
+
+      - name: Type-check (pyright, strict)
+        run: pyright
+
+      - name: Run the tests (pytest)
+        run: python -m pytest

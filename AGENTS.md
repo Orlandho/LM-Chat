@@ -11,7 +11,7 @@ This document establishes the universal development laws, architectural invarian
 - **NVIDIA Omniverse Extension ID:** `orlandodorival.lm_chat`
 - **Target Runtime:** NVIDIA Omniverse Kit SDK 105 / 106 / 107+ (USD Composer, Isaac Sim, Omniverse Code)
 - **Primary Interface:** Native `omni.ui` dockable chat window (GUI).
-- **Secondary Interface:** Headless/REPL Terminal CLI (`cli/lmchat_cli.py`).
+- **Secondary Interface:** None at the moment. The v1 terminal CLI was removed with the rest of v1; a v2 CLI is planned.
 - **Philosophy:** *"Mejor que sobre a que falte"* — We prioritize depth, maximum cognitive reasoning, and bulletproof engineering over hasty, incomplete shortcuts.
 
 ---
@@ -33,14 +33,14 @@ Any contribution, fork, or variant of this codebase MUST comply with the followi
 - **Implementation:** Intercept exceptions (`sys.exc_info()`, `Sdf.PathError`, `Tf.DiagnosticMark`), package the traceback into an internal reflection prompt, and re-query the model for autonomous self-correction (up to 3 retries).
 
 ### 2.4. Contract-First Modular Decomposition (Swarm & Jules Ready)
-- **Hard Rule:** All major features must define typed interface contracts in `core/interfaces.py` before writing concrete logic.
+- **Hard Rule:** All major features must define typed contracts (`Protocol`s and the types in `orlandodorival/lm_chat/domain/`) before writing concrete logic. See `docs/architecture/ADR-006-core-v2.md`.
 - **Purpose:** Enables concurrent, parallel development by autonomous swarms (e.g. multiple concurrent Jules instances) on separate branches with zero merge conflicts.
 
 ---
 
 ## 📦 3. Versioning, SemVer 2.0.0 & Release Pipeline
 
-We enforce an automated, deterministic, and free release lifecycle powered by **Semantic Versioning (SemVer 2.0.0)** and **Commitizen**:
+Releases follow **Semantic Versioning (SemVer 2.0.0)**. Commit messages follow Conventional Commits (checked by the optional pre-commit hook). Versions are bumped only by `scripts/release.py`; CI never bumps or pushes anything:
 
 ### 3.1. Conventional Commits Format
 Every git commit message MUST strictly adhere to the Conventional Commits specification:
@@ -69,15 +69,24 @@ The software version MUST remain 100% identical across all target files:
 
 > ⚠️ **Sanity Check Rule:** Never edit version numbers manually in only one file. Always run `python scripts/release.py [patch|minor|major] --dry-run` to verify synchronization across all files before cutting a release.
 
-### 3.3. Automated Packaging for NVIDIA Omniverse
-In `.github/workflows/release.yml`, releases automatically build a zip archive where the top-level directory is strictly named `orlandodorival.lm_chat/`. Never use dynamic repository names or versions in the root folder, as NVIDIA Omniverse Kit requires exact directory matching for its Extension Manager.
+### 3.3. How to cut a release
+1. Run the Kit tests locally (`scripts/run_kit_tests.ps1`); they cannot run on GitHub runners.
+2. On a release branch from `develop`: `python scripts/release.py <patch|minor|major> --no-tag`. It syncs the version in every file above, adds a section to `docs/CHANGELOG.md` (edit it into real release notes) and makes one commit. Example: `major` takes `1.2.0` to `2.0.0`.
+3. PR the release branch to `main`, with CI green, and merge it.
+4. Tag the merge commit on `main` and push the tag: `git tag -a v2.0.0 <sha> -m "Release v2.0.0" && git push origin v2.0.0`.
+5. `.github/workflows/release.yml` then runs on the tag. It refuses a tag whose commit is not reachable from `main`, or that does not match the version in `extension.toml`. It requires the full CI workflow to pass, builds `orlandodorival.lm_chat-vX.Y.Z.zip`, and publishes the GitHub release with that version's `docs/CHANGELOG.md` section as notes.
+
+### 3.4. Packaging for NVIDIA Omniverse
+The release zip has the top-level directory `orlandodorival.lm_chat/`, always. Never put the repository name or the version in the root folder, as Kit requires an exact directory match for its Extension Manager.
 
 ---
 
 ## 🧪 4. Testing, Mocks & CI/CD Invariants
 
-- **100% Passing Tests Required:** No Pull Request shall be merged if any test fails in the suite (`python -m pytest tests/ -v`).
-- **Engine-Independent Mocks:** All tests must run cleanly in headless environments (e.g., Ubuntu CI runners, local consoles without GPUs) by relying on the mock architecture in `tests/conftest.py`.
+- **CI Must Be Green:** No Pull Request shall be merged unless `.github/workflows/test.yml` passes: `ruff check`, `ruff format --check`, `pyright` (strict) and `pytest`, on Python 3.11. Reproduce it locally with `pip install -r requirements-test.txt`, then `ruff check`, `ruff format --check`, `pyright` and `python -m pytest`.
+- **No Fake Omniverse:** `pytest` runs on plain Python with the real `usd-core` and no stand-ins for `omni` or `pxr`. Code that needs Kit is tested by the Kit tests in `orlandodorival.lm_chat.kit.tests`, run locally with `scripts/run_kit_tests.ps1` (GitHub runners have no Kit SDK).
+- **Tests Never Touch the Real Home:** an autouse fixture in `tests/conftest.py` points `HOME`, `USERPROFILE` and `Path.home()` at a temporary directory.
+- **Production Code Is Mock-Free:** no `unittest.mock` and no "am I under test" branches outside the test modules (`kit/tests/`).
 - **Pre-Commit Verification:** Run `uvx --from commitizen cz check --message "<your message>"` or use `pre-commit` to prevent committing invalid git messages.
 
 ---

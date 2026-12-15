@@ -1,93 +1,107 @@
-name: LM-Chat Automated Release & SemVer Pipeline
+name: Release
+
+# Publishes a GitHub release when a version tag (vX.Y.Z) is pushed. Nothing is bumped or
+# pushed from CI: the version is bumped beforehand, on a branch, with scripts/release.py
+# (see "Versioning and releases" in AGENTS.md).
+#
+# Gates, in order:
+#   1. the tag points at a commit that is reachable from main;
+#   2. the tag matches the version in extension.toml;
+#   3. the full CI workflow (.github/workflows/test.yml) passes on that commit.
+# The Kit tests cannot run on GitHub runners: run scripts/run_kit_tests.ps1 locally first.
 
 on:
   push:
-    branches:
-      - main
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - '.gitignore'
-      - '.github/workflows/test.yml'
-      - '.github/workflows/jules-ci.yml'
-
-concurrency:
-  group: release-pipeline
-  cancel-in-progress: false
+    tags: ["v*"]
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
-    name: Automated SemVer Bump & Package Extension
-    if: "!startsWith(github.event.head_commit.message, 'bump:')"
+  verify-tag:
+    name: Tag is on main and matches the version
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
+      - name: Check out the full history
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Set up Python 3.11 with Pip Cache
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: 'pip'
-
-      - name: Install Commitizen
-        run: |
-          pip install commitizen
-
-      - name: Run Commitizen Version Bump
-        id: cz
-        run: |
-          git config --local user.email "action@github.com"
-          git config --local user.name "GitHub Action"
-          
-          # Attempt bump based on conventional commits
-          cz bump --yes --changelog || echo "NO_BUMP=true" >> $GITHUB_ENV
-          
-          CURRENT_VERSION=$(cz version -p)
-          echo "VERSION=$CURRENT_VERSION" >> $GITHUB_OUTPUT
-          echo "TAG=v$CURRENT_VERSION" >> $GITHUB_OUTPUT
-
-      - name: Push Version Bump & Tag
-        if: env.NO_BUMP != 'true'
-        run: |
-          # Push tag independently to remote (tags do not violate refs/heads/main branch protection)
-          git push origin ${{ steps.cz.outputs.TAG }} || true
-          # Attempt to push commit to main, gracefully handling branch protection policies
-          git push origin main || echo "Branch protection rule active on main: direct push bypassed, release & tag proceed."
-
-      - name: Package Omniverse Extension Archive
-        if: env.NO_BUMP != 'true'
-        run: |
-          # Package according to strict Omniverse Kit standards (folder name: orlandodorival.lm_chat)
-          mkdir -p package_staging/orlandodorival.lm_chat
-          cp -r exts/orlandodorival.lm_chat/* package_staging/orlandodorival.lm_chat/
-          cp README.md LICENSE package_staging/orlandodorival.lm_chat/
-          mkdir -p package_staging/orlandodorival.lm_chat/docs
-          cp docs/CHANGELOG.md package_staging/orlandodorival.lm_chat/docs/
-          # Ensure compiled cache directories are not included in release archive
-          find package_staging -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
-          cd package_staging
-          zip -r ../orlandodorival.lm_chat-${{ steps.cz.outputs.TAG }}.zip orlandodorival.lm_chat
-          cd ..
-          rm -rf package_staging
-
-      - name: Create GitHub Release
-        if: env.NO_BUMP != 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.cz.outputs.TAG }}
-          name: LM-Chat ${{ steps.cz.outputs.TAG }}
-          body_path: docs/CHANGELOG.md
-          draft: false
-          prerelease: false
-          files: |
-            orlandodorival.lm_chat-${{ steps.cz.outputs.TAG }}.zip
+      - name: Tag commit must be reachable from main
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          git fetch --no-tags origin main
+          COMMIT=$(git rev-parse "refs/tags/${TAG}^{commit}")
+          if ! git merge-base --is-ancestor "$COMMIT" FETCH_HEAD; then
+            echo "::error::Tag $TAG points at $COMMIT, which is not on main. Merge the release PR first, then tag the merge commit."
+            exit 1
+          fi
+
+      - name: Tag must be vX.Y.Z and match extension.toml
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag $TAG is not of the form vX.Y.Z."
+            exit 1
+          fi
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("exts/orlandodorival.lm_chat/config/extension.toml", "rb"))["package"]["version"])')
+          if [ "v$VERSION" != "$TAG" ]; then
+            echo "::error::Tag $TAG does not match extension.toml version $VERSION."
+            exit 1
+          fi
+
+  test:
+    name: CI
+    needs: verify-tag
+    uses: ./.github/workflows/test.yml
+
+  release:
+    name: Package and publish
+    needs: [verify-tag, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v7
+
+      - name: Extract this version's changelog section
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          awk -v header="## [${VERSION}]" 'index($0, header) == 1 {found = 1; next} /^## \[/ {found = 0} found' docs/CHANGELOG.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::docs/CHANGELOG.md has no section for $VERSION."
+            exit 1
+          fi
+
+      - name: Build the extension archive
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # Kit needs the top-level folder to be exactly orlandodorival.lm_chat.
+          mkdir -p package_staging/orlandodorival.lm_chat/docs
+          cp -r exts/orlandodorival.lm_chat/. package_staging/orlandodorival.lm_chat/
+          cp README.md LICENSE package_staging/orlandodorival.lm_chat/
+          cp docs/CHANGELOG.md package_staging/orlandodorival.lm_chat/docs/
+          find package_staging -type d -name "__pycache__" -prune -exec rm -rf {} +
+          (cd package_staging && zip -qr "../orlandodorival.lm_chat-${TAG}.zip" orlandodorival.lm_chat)
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" "orlandodorival.lm_chat-${TAG}.zip" \
+            --verify-tag \
+            --title "LM-Chat ${TAG}" \
+            --notes-file release-notes.md

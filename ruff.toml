@@ -1,14 +1,10 @@
-# Ruff configuration for the v2 core only (see docs/architecture/ADR-006-core-v2.md).
-# Legacy v1 modules are not linted until they are deleted.
+# Ruff configuration (see docs/architecture/ADR-006-core-v2.md).
+# Linted: the extension package and the tests. scripts/ (release tooling) is not.
 target-version = "py311"
 line-length = 110
 include = [
-    "exts/orlandodorival.lm_chat/orlandodorival/lm_chat/**/*.py",
-    "tests/v2/**/*.py",
-]
-extend-exclude = [
-    # Legacy package facade (v1); replaced at cutover.
-    "exts/orlandodorival.lm_chat/orlandodorival/lm_chat/__init__.py",
+    "exts/orlandodorival.lm_chat/**/*.py",
+    "tests/**/*.py",
 ]
 
 [lint]
@@ -35,7 +31,7 @@ ignore = [
 convention = "google"
 
 [lint.per-file-ignores]
-"tests/v2/**/*.py" = [
+"tests/**/*.py" = [
     "D",       # test names document themselves
     "S101",    # assert is the test idiom
     "S603",    # subprocess with a fixed argv

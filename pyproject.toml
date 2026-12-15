@@ -3,7 +3,7 @@ name = "omni-lm-chat"
 version = "1.2.0"
 description = "LM-Chat™: Autonomous Spatial AI Assistant & Neural Copilot for NVIDIA Omniverse"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 authors = [
     { name = "Orlando Dorival" }
@@ -12,24 +12,14 @@ keywords = [
     "ai", "llm", "mcp", "chat", "usd", "omniverse", "agent"
 ]
 
-[tool.commitizen]
-name = "cz_conventional_commits"
-tag_format = "v$version"
-version_scheme = "semver"
-version_provider = "pep621"
-update_changelog_on_bump = true
-changelog_file = "docs/CHANGELOG.md"
-version_files = [
-    "exts/orlandodorival.lm_chat/config/extension.toml:^version = \"(?P<current>.*)\"",
-    "exts/orlandodorival.lm_chat/__init__.py:^__version__ = \"(?P<current>.*)\"",
-    "exts/orlandodorival.lm_chat/orlandodorival/lm_chat/__init__.py:^__version__ = \"(?P<current>.*)\"",
-    "CITATION.cff:^version: (?P<current>.*)"
-]
+# Versions are bumped only with scripts/release.py. The pre-commit commitizen hook just
+# checks that commit messages follow Conventional Commits; it does not bump anything.
 
 [tool.pytest.ini_options]
 minversion = "7.0"
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 python_files = ["test_*.py"]
 pythonpath = ["exts/orlandodorival.lm_chat", "."]
 addopts = "-ra --basetemp=.pytest_temp"
