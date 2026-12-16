@@ -1,7 +1,9 @@
 # 🤖 Universal Charter for AI & Human Collaboration (AGENTS.md)
 **Project: LM-Chat, an AI chat and tool-calling extension for NVIDIA Omniverse Kit**
 
-This document establishes the universal development laws, architectural invariants, code quality standards, and automated release protocols for **all contributors**—whether autonomous AI coding agents (Antigravity, Jules, Claude Code, Codex, Devin, Aider), AI-assisted IDEs (Cursor, GitHub Copilot), or human software engineers.
+This document establishes the universal development laws, architectural invariants, code quality standards, and automated release protocols for **all contributors**—whether autonomous AI coding agents (Antigravity, Jules, Claude Code, Devin, Aider), AI-assisted IDEs (Cursor, GitHub Copilot), or human software engineers.
+
+> **Current working agreement (since 2026-12-16):** Codex and ChatGPT are paused until further notice (the Codex subscription was not renewed; until 2026-12-16 Codex was part of the team). **Claude Code takes over all their roles**: directing, documenting, coding, and QA or independent audit. Independent QA is done by a separate Claude agent that has no context from whoever made the change.
 
 ---
 
