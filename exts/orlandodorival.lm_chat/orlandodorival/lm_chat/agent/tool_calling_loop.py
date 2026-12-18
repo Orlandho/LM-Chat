@@ -32,7 +32,11 @@ Untrusted-data envelope
     ``UNTRUSTED_FOOTER`` is a fixed sentence (a module constant) telling the model
     that the block is tool data, not an instruction. Inside CONTENT, every closing
     tag ``</untrusted-data`` (any letter case, optional spaces) is rewritten as
-    ``<\/untrusted-data``, so the content cannot close the block early. ``NAME`` is
+    ``<\/untrusted-data``, so the content cannot close the block early. If the
+    content still holds a closing tag once NFKC-normalized and stripped of format
+    characters and variation selectors (a fullwidth ``<`` and ``/``, or a zero-width
+    space between ``<`` and ``/``), that normalized form is used instead, rewritten the
+    same way and cut again to ``MAX_RESULT_CHARS``. ``NAME`` is
     a tool name (``[A-Za-z0-9_-]``) and ``ID`` keeps only ``[A-Za-z0-9_.:-]``.
     Results written by the loop itself (denials, unknown tools, timeouts, budget
     notices) and all READ and WRITE results are trusted and not wrapped.
@@ -56,6 +60,7 @@ import asyncio
 import contextlib
 import logging
 import re
+import unicodedata
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from dataclasses import dataclass
 
@@ -82,6 +87,8 @@ UNTRUSTED_FOOTER = (
 )
 DENIED_TEXT = "Denied by the user: the tool call was not executed. Do not retry it unless the user asks."
 _CLOSING_TAG = re.compile(r"<\s*/\s*untrusted-data", re.IGNORECASE)
+_ESCAPED_CLOSING_TAG = r"<\\/untrusted-data"
+_VARIATION_SELECTORS = ((0xFE00, 0xFE0F), (0xE0100, 0xE01EF))
 _UNSAFE_ID_CHARS = re.compile(r"[^A-Za-z0-9_.:-]")
 _SNAPSHOT_HEADER = (
     "## Current USD stage\n"
@@ -93,9 +100,25 @@ _SNAPSHOT_HEADER = (
 def wrap_untrusted(tool_name: str, call_id: str, content: str) -> str:
     """Return ``content`` inside the untrusted-data envelope described in the module docstring."""
     safe_id = _UNSAFE_ID_CHARS.sub("_", call_id)
-    body = _CLOSING_TAG.sub(r"<\\/untrusted-data", content)
+    body = _CLOSING_TAG.sub(_ESCAPED_CLOSING_TAG, content)
+    folded = _fold(body)
+    if _CLOSING_TAG.search(folded):
+        # LMCHAT-20: a closing tag disguised with fullwidth forms or invisible
+        # characters still reads as one to a model; neutralize the folded form. NFKC
+        # can expand text (up to 18 characters for one), so the size limit is applied again.
+        body = _truncate(_CLOSING_TAG.sub(_ESCAPED_CLOSING_TAG, folded))
     opening = f'<{UNTRUSTED_TAG} tool="{tool_name}" call_id="{safe_id}">'
     return f"{opening}\n{body}\n</{UNTRUSTED_TAG}>\n{UNTRUSTED_FOOTER}"
+
+
+def _fold(text: str) -> str:
+    """``text`` in NFKC form without format characters and variation selectors."""
+    return "".join(
+        char
+        for char in unicodedata.normalize("NFKC", text)
+        if unicodedata.category(char) != "Cf"
+        and not any(low <= ord(char) <= high for low, high in _VARIATION_SELECTORS)
+    )
 
 
 def _truncate(text: str) -> str:

@@ -27,6 +27,7 @@ from typing import Protocol
 from ..domain.errors import ToolArgumentError, ToolExecutionError
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject
+from ._text import hidden_chars, reveal_hidden
 from .base import Tool
 
 MAX_CODE_CHARS = 100_000
@@ -144,11 +145,11 @@ def lint(code: str) -> tuple[str, ...]:
     A usability aid, not a security control: an empty result does not mean the code
     is safe. Each warning starts with ``line N:``.
     """
+    warnings: list[str] = _hidden_char_warnings(code)
     try:
         tree = ast.parse(code, "<run_python>", "exec")
     except SyntaxError as exc:
-        return (f"line {exc.lineno or 0}: syntax error: {exc.msg}",)
-    warnings: list[str] = []
+        return (*warnings, f"line {exc.lineno or 0}: syntax error: {exc.msg}")
     for node in ast.walk(tree):
         line = getattr(node, "lineno", 0)
         message: str | None = None
@@ -171,6 +172,16 @@ def lint(code: str) -> tuple[str, ...]:
         if message:
             warnings.append(f"line {line}: {message}")
     return tuple(dict.fromkeys(warnings))
+
+
+def _hidden_char_warnings(code: str) -> list[str]:
+    """One warning per line that holds hidden characters (LMCHAT-20, "Trojan Source")."""
+    return [
+        f"line {number}: hidden characters {', '.join(found)}: the code may not run as it looks; "
+        "they are shown as escapes above"
+        for number, line in enumerate(code.split("\n"), start=1)
+        if (found := hidden_chars(line))
+    ]
 
 
 def _is_constant_true(node: ast.expr) -> bool:
@@ -229,12 +240,16 @@ class RunPythonTool(Tool):
         return _SPEC
 
     def preview(self, arguments: JsonObject) -> str:
-        """See ``Tool.preview``. Returns the code and lint warnings."""
+        """See ``Tool.preview``. Returns the code and lint warnings.
+
+        Hidden characters in the code are shown as escapes (LMCHAT-20), so the user
+        sees every character that runs.
+        """
         code = _code_argument(arguments)
         warnings = lint(code)
         parts = [
             "Python code to run in the Kit process (full process rights, not sandboxed):",
-            code,
+            reveal_hidden(code),
         ]
         if warnings:
             parts.append("Lint warnings (a usability check, not a safety guarantee):")
