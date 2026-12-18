@@ -21,6 +21,15 @@ the provider unchanged.
 v1 files (``session_id``, ISO times, messages with ``role``/``content``/``metadata``)
 are read too: user and assistant text is kept, other roles are dropped (v1 kept no
 tool-call ids, so its tool messages cannot be paired again).
+
+A file whose content is not a valid session raises ``CorruptFileError``. ``quarantine``
+moves such a file into the ``quarantine`` subdirectory, where it is kept, untouched,
+for the user to inspect; ``scan`` and ``list_sessions`` never look there. A file that
+cannot be read for another reason (an I/O error, larger than ``MAX_IMPORT_BYTES``)
+raises a plain ``ConfigError`` and stays where it is.
+
+Only messages are stored: the provider settings, and with them API keys and request
+headers, never reach a session file.
 """
 
 from __future__ import annotations
@@ -40,7 +49,26 @@ from typing import cast
 from ..domain.errors import ConfigError
 from ..domain.messages import BlockKind, ContentBlock, Message, ReasoningBlock, Role, ToolCall, ToolResult
 from ..domain.values import JsonObject, JsonValue
-from ._files import ensure_private_dir, read_json_object, write_json_atomic
+from ._files import CorruptFileError, ensure_private_dir, read_json_object, write_json_atomic
+
+__all__ = [
+    "DEFAULT_TITLE",
+    "MAX_IMPORT_BYTES",
+    "QUARANTINE_DIR",
+    "SCHEMA_VERSION",
+    "STORAGE_PATH_VARIABLE",
+    "ChatSession",
+    "CorruptFileError",
+    "HistoryStore",
+    "SessionScan",
+    "SessionSummary",
+    "default_history_dir",
+    "generate_title",
+    "new_session_id",
+    "safe_session_id",
+    "session_from_json",
+    "session_to_json",
+]
 
 _LOG = logging.getLogger(__name__)
 
@@ -48,6 +76,7 @@ SCHEMA_VERSION = 2
 DEFAULT_TITLE = "New chat"
 MAX_IMPORT_BYTES = 10_000_000  # as v1: a bound on memory for one session file
 STORAGE_PATH_VARIABLE = "LM_CHAT_STORAGE_PATH"
+QUARANTINE_DIR = "quarantine"
 _UNSAFE_ID_CHARS = re.compile(r"[^A-Za-z0-9_-]")
 
 
@@ -96,6 +125,20 @@ class SessionSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class SessionScan:
+    """Result of ``HistoryStore.scan``.
+
+    ``sessions``: the readable sessions, newest first. ``corrupt``: names of files whose
+    content is not a valid session (``CorruptFileError``; candidates for ``quarantine``).
+    ``unreadable``: names of files that could not be read for another reason.
+    """
+
+    sessions: tuple[SessionSummary, ...]
+    corrupt: tuple[str, ...] = ()
+    unreadable: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class ChatSession:
     """A stored conversation, including tool calls, tool results and reasoning."""
 
@@ -128,31 +171,92 @@ class HistoryStore:
             raise ValueError("a session id may hold only letters, digits, '_' and '-'")
         return self._directory / f"{session_id}.json"
 
+    @property
+    def quarantine_directory(self) -> Path:
+        """Where ``quarantine`` moves corrupt session files."""
+        return self._directory / QUARANTINE_DIR
+
     def list_sessions(self) -> tuple[SessionSummary, ...]:
         """Return stored sessions, newest first. Unreadable files are skipped with a warning."""
-        if not self._directory.is_dir():
-            return ()
+        return self.scan().sessions
+
+    def scan(self) -> SessionScan:
+        """Read every session file; see ``SessionScan``. Nothing is moved or changed.
+
+        Files whose name is not a session id (``safe_session_id``), and temporary files
+        of an interrupted write, are not session files and are ignored.
+
+        Raises:
+            ConfigError: the directory exists but cannot be listed.
+        """
+        try:
+            if not self._directory.is_dir():
+                return SessionScan(())
+            paths = sorted(p for p in self._directory.glob("*.json") if p.is_file())
+        except OSError as exc:
+            raise ConfigError(f"cannot list {self._directory}: {exc.strerror or exc}") from exc
         summaries: list[SessionSummary] = []
-        for path in self._directory.glob("*.json"):
-            if path.name.startswith("."):
-                continue  # a temporary file of an interrupted write
+        corrupt: list[str] = []
+        unreadable: list[str] = []
+        for path in paths:
+            if _UNSAFE_ID_CHARS.search(path.stem) or not path.stem:
+                continue  # ".x.json.123.tmp" of an interrupted write, or not ours
             try:
                 session = self._read(path)
+            except CorruptFileError as exc:
+                _LOG.warning("history: %s is not a valid session: %s", path.name, exc)
+                corrupt.append(path.name)
+                continue
             except ConfigError as exc:
                 _LOG.warning("history: %s skipped: %s", path.name, exc)
+                unreadable.append(path.name)
                 continue
             summaries.append(
                 SessionSummary(session.id, session.title, session.updated_at, len(session.messages))
             )
         summaries.sort(key=lambda s: s.updated_at, reverse=True)
-        return tuple(summaries)
+        return SessionScan(tuple(summaries), tuple(corrupt), tuple(unreadable))
+
+    def quarantine(self, file_name: str) -> Path:
+        """Move the session file ``file_name`` into ``quarantine_directory``; return its new path.
+
+        The file keeps its content and gets a unique name, ``<id>.<UTC time>[.<n>].json``,
+        so a later file with the same name never overwrites it.
+
+        Raises:
+            KeyError: there is no such file (already moved or deleted).
+            ValueError: ``file_name`` is not the name of a session file.
+            ConfigError: the file exists but could not be moved.
+        """
+        stem, dot, suffix = file_name.rpartition(".")
+        if not (dot and stem and suffix == "json") or _UNSAFE_ID_CHARS.search(stem):
+            raise ValueError(f"not a session file name: {file_name!r}")
+        source = self._directory / file_name
+        if not source.is_file():
+            raise KeyError(file_name)
+        target_dir = self.quarantine_directory
+        ensure_private_dir(target_dir)
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        target = target_dir / f"{stem}.{stamp}.json"
+        number = 1
+        while target.exists():
+            target = target_dir / f"{stem}.{stamp}.{number}.json"
+            number += 1
+        try:
+            os.replace(source, target)
+        except FileNotFoundError:
+            raise KeyError(file_name) from None
+        except OSError as exc:
+            raise ConfigError(f"cannot move {source} to {target_dir}: {exc.strerror or exc}") from exc
+        return target
 
     def load(self, session_id: str) -> ChatSession:
         """Load one session.
 
         Raises:
             KeyError: no session with ``session_id``.
-            ConfigError: the file exists but cannot be parsed.
+            CorruptFileError: the file's content is not a valid session.
+            ConfigError: the file exists but cannot be read.
         """
         try:
             path = self._path(session_id)
@@ -224,7 +328,12 @@ class HistoryStore:
         return session
 
     def _read(self, path: Path) -> ChatSession:
-        """Read one session file. The file name is the id; an id inside the file is ignored."""
+        """Read one session file. The file name is the id; an id inside the file is ignored.
+
+        Raises:
+            CorruptFileError: the content is not a valid session.
+            ConfigError: the file cannot be read, or is gone.
+        """
         data = read_json_object(path, max_bytes=MAX_IMPORT_BYTES)
         if data is None:
             raise ConfigError(f"{path.name} disappeared while it was read")
@@ -232,7 +341,11 @@ class HistoryStore:
             mtime = path.stat().st_mtime
         except OSError:
             mtime = time.time()
-        return replace(session_from_json(data, path.stem, mtime), id=path.stem)
+        try:
+            session = session_from_json(data, path.stem, mtime)
+        except ConfigError as exc:
+            raise CorruptFileError(f"{path.name}: {exc}") from None
+        return replace(session, id=path.stem)
 
 
 # --- serialization ------------------------------------------------------------------

@@ -10,8 +10,13 @@ from pathlib import Path
 
 import pytest
 
-from orlandodorival.lm_chat.app._files import ensure_private_dir, read_json_object
-from orlandodorival.lm_chat.domain import ConfigError
+from orlandodorival.lm_chat.app._files import (
+    CorruptFileError,
+    ensure_private_dir,
+    read_json_object,
+    write_json_atomic,
+)
+from orlandodorival.lm_chat.domain import ConfigError, JsonObject
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
 
@@ -52,8 +57,39 @@ def test_existing_directory_is_not_chmodded(tmp_path: Path, monkeypatch: pytest.
         ("[]", "does not hold a JSON object"),
     ],
 )
-def test_unreadable_json_is_a_config_error(tmp_path: Path, text: str, message: str) -> None:
+def test_unreadable_json_is_a_corrupt_file_error(tmp_path: Path, text: str, message: str) -> None:
     path = tmp_path / "f.json"
     path.write_text(text, encoding="utf-8")
-    with pytest.raises(ConfigError, match=message):
+    with pytest.raises(CorruptFileError, match=message):
         read_json_object(path)
+
+
+def test_bad_bytes_are_corrupt_but_size_and_io_errors_are_not(tmp_path: Path) -> None:
+    path = tmp_path / "f.json"
+    path.write_bytes(b"\xff\xfe{")
+    with pytest.raises(CorruptFileError, match="not UTF-8"):
+        read_json_object(path)
+    path.write_text("{}" + " " * 20, encoding="utf-8")
+    with pytest.raises(ConfigError, match="larger than") as too_large:
+        read_json_object(path, max_bytes=10)
+    assert not isinstance(too_large.value, CorruptFileError)
+    with pytest.raises(ConfigError, match="cannot read") as io_error:
+        read_json_object(tmp_path)  # a directory: reading it fails with an OSError
+    assert not isinstance(io_error.value, CorruptFileError)
+    assert read_json_object(tmp_path / "missing.json") is None
+
+
+def test_lone_surrogates_are_written_as_escapes_and_read_back_exactly(tmp_path: Path) -> None:
+    path = tmp_path / "f.json"
+    data: JsonObject = {"text": "half a pair: \ud83d, and é"}
+    write_json_atomic(path, data)
+    raw = path.read_bytes()
+    raw.decode("utf-8")  # still valid UTF-8, so the next read does not see a corrupt file
+    assert b"\\ud83d" in raw
+    assert read_json_object(path) == data
+
+
+def test_text_without_surrogates_stays_readable(tmp_path: Path) -> None:
+    path = tmp_path / "f.json"
+    write_json_atomic(path, {"text": "café"})
+    assert "café" in path.read_text(encoding="utf-8")

@@ -16,7 +16,7 @@ listed for it.
 | `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests). | `domain` |
 | `tools/` | `Tool` port; scene tools, `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
 | `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; UI events. | `domain`, `providers`, `scene`, `tools` |
-| `app/` | `SettingsStore` and `AppSettings`, `HistoryStore`, atomic owner-only JSON files, and `build_services`, the Kit-free composition of the agent graph. | `domain`, `providers`, `scene`, `tools`, `agent` |
+| `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), atomic owner-only JSON files, and `build_services`, the Kit-free composition of the agent graph. | `domain`, `providers`, `scene`, `tools`, `agent` |
 | `kit/` | The single `IExt`, the omni.ui window, `KitApprovalGate`, `KitSceneGateway`, `KitPythonExecutor`, `atomic_undo_group`, and the Kit side of start-up and shutdown. | everything |
 
 Two more rules: only `kit/` imports `omni` or `carb`, and only `scene/` imports `pxr`.
@@ -139,7 +139,7 @@ sequenceDiagram
     Agent->>Provider: next round, with the tool results
     Provider-->>Agent: Done, final answer
     Agent-->>Window: TurnFinished(COMPLETED, new messages)
-    Window->>Window: append the new messages to the history
+    Window->>Window: append the new messages to the history and save the chat
 ```
 
 The same turn with a READ tool skips `preview` and the gate. With `run_python`, the tool

@@ -1,0 +1,240 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""The saved chats of one window, over a ``HistoryStore``. Kit-free.
+
+``SessionManager`` holds the current session and an index of the saved ones, so a host
+(the Kit window, a future CLI) can list past chats, open one, start a new one, delete
+one, and save the current chat after every turn.
+
+Rules:
+    - Every method is synchronous. Session files are small JSON files and the host
+      runs on one thread with no thread pool (AGENTS.md 2.2): ``record`` writes one file
+      after a turn; ``refresh`` and ``restore_latest`` read every session file once, at
+      startup or when the user asks; ``summaries`` reads nothing.
+    - Writes are atomic (``HistoryStore.save``): a crash leaves the old file or the new
+      one, never half of it.
+    - A new session gets its file with its first ``record``, so an empty chat leaves no
+      file.
+    - A bad file never stops the host. A corrupt file is moved to the quarantine folder
+      (``HistoryStore.quarantine``) and reported in a notice; a file that cannot be read
+      for another reason is skipped and reported, and left where it is.
+    - An operation the user asked for that fails (a save, opening or deleting a chat)
+      raises ``ConfigError`` with a message the host shows as is. The current session
+      is unchanged then.
+    - Only messages are saved. Provider settings, and with them API keys and request
+      headers, are never part of a session.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import replace
+from pathlib import Path
+
+from ..domain.errors import ConfigError
+from ..domain.messages import Message, Role
+from .history import (
+    DEFAULT_TITLE,
+    ChatSession,
+    CorruptFileError,
+    HistoryStore,
+    SessionSummary,
+    generate_title,
+    new_session_id,
+)
+
+__all__ = ["Clock", "SessionManager", "describe_session", "filter_sessions"]
+
+_LOG = logging.getLogger(__name__)
+
+Clock = Callable[[], float]
+
+
+def filter_sessions(summaries: Iterable[SessionSummary], query: str) -> tuple[SessionSummary, ...]:
+    """The summaries whose title contains ``query``, ignoring case; all of them for a blank query."""
+    needle = query.strip().casefold()
+    return tuple(s for s in summaries if needle in s.title.casefold())
+
+
+def describe_session(summary: SessionSummary) -> str:
+    """One list line: title, local time of the last change, number of messages."""
+    try:
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(summary.updated_at))
+    except (OverflowError, OSError, ValueError):  # a time the platform cannot convert
+        when = "unknown date"
+    count = summary.message_count
+    return f"{summary.title} ({when}, {count} message{'' if count == 1 else 's'})"
+
+
+def _unreadable(count: int) -> str:
+    """'1 chat history file could not be read and was' (plural for more than one)."""
+    if count == 1:
+        return "1 chat history file could not be read and was"
+    return f"{count} chat history files could not be read and were"
+
+
+def _summary(session: ChatSession) -> SessionSummary:
+    return SessionSummary(session.id, session.title, session.updated_at, len(session.messages))
+
+
+def _title(messages: Sequence[Message]) -> str:
+    for message in messages:
+        if message.role == Role.USER and message.content.strip():
+            return generate_title(message.content)
+    return DEFAULT_TITLE
+
+
+class SessionManager:
+    """The current session and the index of saved sessions (see the module docstring)."""
+
+    def __init__(self, store: HistoryStore, *, clock: Clock = time.time) -> None:
+        self._store = store
+        self._clock = clock
+        self._index: dict[str, SessionSummary] = {}
+        self._current = self._fresh()
+
+    @property
+    def store(self) -> HistoryStore:
+        """Where sessions are saved."""
+        return self._store
+
+    @property
+    def current(self) -> ChatSession:
+        """The session the host shows, as last recorded or opened."""
+        return self._current
+
+    def summaries(self, query: str = "") -> tuple[SessionSummary, ...]:
+        """Saved sessions, newest first, from the index (no disk access); see ``filter_sessions``."""
+        ordered = sorted(self._index.values(), key=lambda s: (s.updated_at, s.id), reverse=True)
+        return filter_sessions(ordered, query)
+
+    def refresh(self) -> str | None:
+        """Re-read the saved sessions into the index. Returns a notice for the user, or None.
+
+        Corrupt files are moved to the quarantine folder; other unreadable files are
+        skipped. Both are named in the notice.
+
+        Raises:
+            ConfigError: the history directory exists but cannot be listed; the index
+                is unchanged.
+        """
+        scan = self._store.scan()
+        moved: list[Path] = []
+        skipped = list(scan.unreadable)
+        for name in scan.corrupt:
+            try:
+                moved.append(self._store.quarantine(name))
+            except KeyError:
+                continue  # deleted since the scan
+            except ConfigError as exc:
+                _LOG.warning("history: %s could not be quarantined: %s", name, exc)
+                skipped.append(name)
+        self._index = {s.id: s for s in scan.sessions}
+        notes: list[str] = []
+        if moved:
+            where = self._store.quarantine_directory
+            notes.append(f"{_unreadable(len(moved))} moved to {where}.")
+        if skipped:
+            notes.append(f"{_unreadable(len(skipped))} skipped: {', '.join(sorted(skipped))}.")
+        return " ".join(notes) or None
+
+    def restore_latest(self) -> str | None:
+        """At startup: refresh, then make the newest saved session current (none: a new one).
+
+        Returns a notice for the user, or None. Never raises for a bad file or directory.
+        """
+        try:
+            notice = self.refresh()
+        except ConfigError as exc:
+            _LOG.warning("history: cannot read the saved chats: %s", exc)
+            self._current = self._fresh()
+            return f"Chat history could not be read ({exc}). Starting a new chat."
+        notes = [notice] if notice else []
+        for summary in self.summaries():
+            try:
+                self.open(summary.id)
+            except ConfigError as exc:  # changed or removed since the scan
+                notes.append(str(exc))
+                continue
+            break
+        else:
+            self._current = self._fresh()
+        return " ".join(notes) or None
+
+    def open(self, session_id: str) -> ChatSession:
+        """Make the saved session ``session_id`` current and return it.
+
+        Raises:
+            ConfigError: it cannot be opened; the message says why. A corrupt file is
+                moved to the quarantine folder first.
+        """
+        if session_id == self._current.id:
+            return self._current
+        try:
+            session = self._store.load(session_id)
+        except KeyError:
+            self._index.pop(session_id, None)
+            raise ConfigError("That chat no longer exists.") from None
+        except CorruptFileError as exc:
+            self._index.pop(session_id, None)
+            _LOG.warning("history: %s is not a valid session: %s", session_id, exc)
+            raise ConfigError(self._quarantine_note(f"{session_id}.json")) from None
+        except ConfigError as exc:
+            raise ConfigError(f"That chat could not be opened: {exc}") from None
+        self._current = session
+        self._index[session.id] = _summary(session)
+        return session
+
+    def start_new(self) -> ChatSession:
+        """Make a new, empty session current. Nothing is written until it is recorded."""
+        self._current = self._fresh()
+        return self._current
+
+    def delete(self, session_id: str) -> bool:
+        """Delete the saved session ``session_id``. True when it was the current one.
+
+        Deleting the current session makes a new, empty one current.
+
+        Raises:
+            ConfigError: the file could not be deleted.
+        """
+        self._store.delete(session_id)
+        self._index.pop(session_id, None)
+        if session_id != self._current.id:
+            return False
+        self._current = self._fresh()
+        return True
+
+    def record(self, messages: Sequence[Message]) -> None:
+        """Set the messages of the current session and save it.
+
+        A new session is titled after its first user message.
+
+        Raises:
+            ConfigError: the file could not be written. The current session keeps the
+                messages, so the next ``record`` writes them all.
+        """
+        session = self._current
+        now = self._clock()
+        title = session.title if session.title != DEFAULT_TITLE else _title(messages)
+        created = session.created_at if session.messages else now
+        self._current = replace(
+            session, title=title, created_at=created, updated_at=now, messages=tuple(messages)
+        )
+        self._store.save(self._current)
+        self._index[self._current.id] = _summary(self._current)
+
+    def _fresh(self) -> ChatSession:
+        now = self._clock()
+        return ChatSession(new_session_id(), DEFAULT_TITLE, now, now, ())
+
+    def _quarantine_note(self, file_name: str) -> str:
+        try:
+            moved = self._store.quarantine(file_name)
+        except KeyError:
+            return "That chat no longer exists."
+        except (ConfigError, ValueError) as exc:
+            return f"That chat could not be read: {exc}"
+        return f"That chat could not be read and was moved to {moved}."

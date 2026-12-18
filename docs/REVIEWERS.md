@@ -84,5 +84,3 @@ short path through it. Package paths are relative to
 
 - Runs against a live model in Kit, and the demo above.
 - Install from the release ZIP in a clean Kit app.
-- The window does not save conversations yet; `app/history.py` is ready but not used by
-  it.
