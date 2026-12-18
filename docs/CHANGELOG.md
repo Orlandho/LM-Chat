@@ -28,8 +28,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   2). From v1 it drops the "Local Cluster" provider and v1's placeholder model names.
   API keys come from the environment variables named in a profile's `api_key_env` first,
   then from the file. (#163)
-- Provider presets are LM Studio, Ollama, OpenAI, Gemini (OpenAI-compatible endpoint) and
-  Anthropic. The v1 vLLM preset is not carried over. (#157)
+- Provider presets are LM Studio, Ollama, OpenAI, Gemini (native Gemini API), Gemini
+  through its OpenAI-compatible endpoint (`gemini_openai`) and Anthropic. The v1 vLLM
+  preset is not carried over. (#157, LMCHAT-39)
 - New Kit dependencies: `omni.kit.pip_archive` (bundled aiohttp), `omni.kit.commands` and
   `omni.kit.usd_undo`. Kit 107.3.7 is tested; earlier Kit versions are no longer claimed.
   (#161)
@@ -42,6 +43,13 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Provider adapters on aiohttp: OpenAI-compatible Chat Completions and Anthropic Messages,
   streaming text, reasoning and tool calls, with model listing. Failures become one
   in-band `StreamError`, and secrets are redacted. (#157)
+- Native Gemini adapter (`providers/gemini.py`, preset `gemini`) on
+  `streamGenerateContent` with aiohttp and no Google SDK: streaming text and thoughts,
+  single and parallel function calls, function responses, tool schemas converted to the
+  subset Gemini accepts, thought signatures sent back in the part they came with, finish
+  reasons and blocked prompts mapped to clear errors, and paged model listing. The key
+  (`GEMINI_API_KEY`, else `GOOGLE_API_KEY`) goes only in the `x-goog-api-key` header.
+  `scripts/smoke_gemini.py` runs a live check. (LMCHAT-39)
 - Scene gateways: `KitSceneGateway` (Kit commands for each op inside one undo group, with
   rollback on failure) and `UsdSceneGateway` on usd-core for tests. (#160)
 - `ToolCallingAgentLoop` with separate budgets for tool rounds, repairs and calls per
