@@ -94,6 +94,18 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - MCP server processes inherit only an allowlist of environment variables plus their
   configured `env`, so provider API keys in Kit's environment do not reach them. (#163)
 - Settings and session files are written atomically with mode `0o600`. (#163)
+- Adversarial tests (`tests/v2/security`): a scripted model that obeys text injected
+  through MCP output, scene text and tool results cannot run a WRITE or EXTERNAL call
+  without approval, a denial leaves the stage unchanged, text that imitates tool calls or
+  chat roles never becomes one, and looping models are stopped by the tool-round and
+  repair budgets. (LMCHAT-20)
+- The untrusted-data envelope also escapes closing tags disguised with fullwidth forms or
+  invisible characters. (LMCHAT-20)
+- Approval prompts for `run_python` and MCP calls show hidden characters (bidirectional
+  overrides, zero-width, tag and control characters) as escapes, and `run_python`'s lint
+  names the lines that hold them. (LMCHAT-20)
+- Provider error text is redacted before it is cut to its length limit, so a key at the
+  cut is no longer partly shown. (LMCHAT-20)
 
 ### Not in this release yet
 
