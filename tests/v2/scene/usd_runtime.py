@@ -26,7 +26,17 @@ if TYPE_CHECKING:
 
 _PACKAGE = "orlandodorival.lm_chat.scene"
 _SCENE_MODULES = (f"{_PACKAGE}.usd_values", f"{_PACKAGE}.usd_read", f"{_PACKAGE}.usd_gateway")
-_PXR_MODULES = ("pxr.Gf", "pxr.Kind", "pxr.Sdf", "pxr.Tf", "pxr.Usd", "pxr.UsdGeom", "pxr.UsdShade", "pxr.Vt")
+_PXR_MODULES = (
+    "pxr.Ar",
+    "pxr.Gf",
+    "pxr.Kind",
+    "pxr.Sdf",
+    "pxr.Tf",
+    "pxr.Usd",
+    "pxr.UsdGeom",
+    "pxr.UsdShade",
+    "pxr.Vt",
+)
 
 
 @dataclass(frozen=True)

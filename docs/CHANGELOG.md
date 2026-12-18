@@ -74,6 +74,10 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   real loop, `KitSceneGateway`, `KitPythonExecutor` and approval gate. (#163)
 - CI: 80% branch-coverage gate on the package without `kit/`, JUnit and coverage reports
   kept per commit SHA, and `docs/QA_MATRIX.md`. (#165)
+- READ tools `audit_missing_assets` (sublayers, references, payloads and asset attributes
+  that do not resolve, with the authoring layer and prim, capped) and `get_layer_stack`
+  (layers in strength order with anonymous, dirty, muted and missing flags and the edit
+  target), on both scene gateways. (LMCHAT-17)
 
 ### Changed
 

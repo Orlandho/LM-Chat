@@ -3,27 +3,36 @@
 """Read helpers over a ``pxr.Usd.Stage``, shared by the Kit and usd-core gateways.
 
 Besides the typed reads, this module holds the checks both gateways run around each
-``SceneOp``: ``validate_op`` before it is applied and ``verify_op`` after. Every
+``SceneOp``: ``validate_op`` before it is applied and ``verify_op`` after. Every prim
 traversal uses ``Usd.PrimDefaultPredicate`` (active, loaded, defined, non-abstract
-prims), the same set ``Usd.Stage.Traverse`` visits.
+prims), the same set ``Usd.Stage.Traverse`` visits. ``audit_missing_assets`` and
+``layer_stack`` read layers instead of the composed prims.
 
 Pure pxr: no omni imports. Owner: work piece (b), scene.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import logging
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from typing import Any, cast
 
-from pxr import Sdf, Usd, UsdGeom, UsdShade
+from pxr import Ar, Sdf, Usd, UsdGeom, UsdShade
 
 from ..domain.errors import PrimNotFoundError
 from ..domain.scene import (
+    AssetAuditLimits,
+    AssetRefKind,
     AttributeInfo,
     BindMaterial,
     CreatePrim,
     DeletePrims,
     GroupPrims,
+    LayerInfo,
+    LayerStackReport,
+    MissingAsset,
+    MissingAssetsReport,
     MovePrim,
     PrimDetail,
     PrimQuery,
@@ -37,9 +46,14 @@ from ..domain.scene import (
 from ..domain.values import Vec3
 from .usd_values import coerce_attribute_value, from_vec3
 
+_LOGGER = logging.getLogger(__name__)
+
 TRANSLATE_ATTRIBUTE = "xformOp:translate"
 VALUE_REPR_LIMIT = 120
+MAX_LAYER_STACK = 256
 _SEQUENCE_ITEMS_SHOWN = 8
+# Sdf variable expressions (`"./${NAME}.usd"`) are evaluated by the stage, not here.
+_EXPRESSION_DELIMITER = "`"
 
 
 def build_snapshot(stage: Usd.Stage, limits: SnapshotLimits, selection: Sequence[str] = ()) -> SceneSnapshot:
@@ -164,6 +178,81 @@ def compute_world_bbox(stage: Usd.Stage, path: str) -> tuple[Vec3, Vec3] | None:
     if low is None or high is None:
         return None
     return (low, high)
+
+
+def audit_missing_assets(stage: Usd.Stage, limits: AssetAuditLimits) -> MissingAssetsReport:
+    """Find authored asset paths that do not resolve, in every layer the stage uses.
+
+    The layers are ``stage.GetLayerStack()`` (strongest first) and then the rest of
+    ``stage.GetUsedLayers()`` by identifier, so muted layers and the layers of payloads
+    that are not loaded are not scanned. In each layer it checks the unmuted sublayer
+    paths, then every spec (``Sdf.Layer.Traverse``, so unselected variants too):
+    references and payloads with an asset path, and ``asset``/``asset[]`` attribute
+    values, default and time samples. Paths with an Sdf variable expression (in
+    backquotes) are skipped.
+
+    A path resolves when ``Ar`` resolves it anchored to its layer
+    (``Sdf.Layer.ComputeAbsolutePath``) inside the stage's resolver context; an
+    anonymous layer identifier resolves when that layer is open; a UDIM path resolves
+    when one tile does (``UsdShade.UdimUtils.ResolveUdimPath``). Each distinct path is
+    resolved once. Nothing is opened or changed. The scan stops once more than
+    ``limits.max_missing`` entries are found.
+    """
+    audit = _AssetAudit(stage, limits.max_missing)
+    with Ar.ResolverContextBinder(stage.GetPathResolverContext()):
+        for layer in _layers_in_use(stage):
+            if not audit.scan(layer):
+                break
+    return MissingAssetsReport(
+        missing=tuple(audit.missing),
+        truncated=audit.truncated,
+        layers_scanned=audit.layers_scanned,
+        paths_checked=audit.paths_checked,
+    )
+
+
+def layer_stack(stage: Usd.Stage, max_layers: int = MAX_LAYER_STACK) -> LayerStackReport:
+    """Return the session and root layer trees in strength order, at most ``max_layers``.
+
+    Each sublayer path is looked up with ``Sdf.Layer.FindRelativeToLayer``, which opens
+    nothing: an unmuted path with no open layer is ``missing``. Muted (and missing)
+    layers are listed without their sublayers, and a sublayer cycle is listed once
+    without recursing.
+    """
+    edit_layer = stage.GetEditTarget().GetLayer()
+    session = stage.GetSessionLayer()
+    roots = [_StackEntry(session, str(session.identifier), 0, True)] if session else []
+    roots.append(_StackEntry(stage.GetRootLayer(), str(stage.GetRootLayer().identifier), 0, False))
+    pending = list(reversed(roots))
+    listed: list[LayerInfo] = []
+    while pending:
+        if len(listed) >= max_layers:
+            break
+        entry = pending.pop()
+        layer = entry.layer
+        muted = bool(stage.IsLayerMuted(entry.identifier))
+        listed.append(
+            LayerInfo(
+                identifier=entry.identifier,
+                depth=entry.depth,
+                session=entry.session,
+                anonymous=bool(layer and layer.anonymous),
+                dirty=bool(layer and layer.dirty),
+                muted=muted,
+                missing=layer is None and not muted,
+                edit_target=layer is not None and layer == edit_layer,
+            )
+        )
+        if layer is None or muted or entry.identifier in entry.ancestors:
+            continue
+        ancestors = entry.ancestors | {entry.identifier}
+        children = [_sublayer_entry(layer, path, entry, ancestors) for path in layer.subLayerPaths]
+        pending.extend(reversed(children))
+    return LayerStackReport(
+        layers=tuple(listed),
+        edit_target=str(edit_layer.identifier),
+        truncated=bool(pending),
+    )
 
 
 def format_value(value: object, limit: int = VALUE_REPR_LIMIT) -> str:
@@ -401,3 +490,147 @@ def _format_scalar(value: object) -> str | None:
     else:
         text = None
     return text
+
+
+# --------------------------------------------------------------------------- layers and assets
+
+_ASSET_VALUE_TYPES = (Sdf.ValueTypeNames.Asset, Sdf.ValueTypeNames.AssetArray)
+
+
+@dataclass(frozen=True, slots=True)
+class _StackEntry:
+    """A layer ``layer_stack`` has still to list. ``layer`` is None when it is not open."""
+
+    layer: Sdf.Layer | None
+    identifier: str
+    depth: int
+    session: bool
+    ancestors: frozenset[str] = frozenset()
+
+
+def _sublayer_entry(
+    layer: Sdf.Layer, path: str, parent: _StackEntry, ancestors: frozenset[str]
+) -> _StackEntry:
+    sublayer = Sdf.Layer.FindRelativeToLayer(layer, path)
+    identifier = str(sublayer.identifier) if sublayer else str(layer.ComputeAbsolutePath(path))
+    return _StackEntry(
+        sublayer if sublayer else None, identifier, parent.depth + 1, parent.session, ancestors
+    )
+
+
+class _AssetAudit:
+    """Unresolved asset paths of one stage, collected layer by layer up to a limit."""
+
+    def __init__(self, stage: Usd.Stage, max_missing: int) -> None:
+        self._stage = stage
+        self._max_missing = max_missing
+        self._resolved: dict[str, bool] = {}
+        self._seen: set[MissingAsset] = set()
+        self.missing: list[MissingAsset] = []
+        self.truncated = False
+        self.layers_scanned = 0
+        self.paths_checked = 0
+
+    def scan(self, layer: Sdf.Layer) -> bool:
+        """Check every asset path authored in ``layer``. False once past the limit: stop."""
+        self.layers_scanned += 1
+        distinct: set[str] = set()
+        for kind, asset_path, spec_path in _authored_asset_paths(self._stage, layer):
+            if asset_path not in distinct:
+                distinct.add(asset_path)
+                self.paths_checked += 1
+            if self._resolves(layer, asset_path):
+                continue
+            entry = MissingAsset(kind, asset_path, str(layer.identifier), spec_path)
+            if entry in self._seen:
+                continue
+            if len(self.missing) >= self._max_missing:
+                self.truncated = True
+                return False
+            self._seen.add(entry)
+            self.missing.append(entry)
+        return True
+
+    def _resolves(self, layer: Sdf.Layer, asset_path: str) -> bool:
+        identifier = str(layer.ComputeAbsolutePath(asset_path))
+        known = self._resolved.get(identifier)
+        if known is None:
+            known = _resolves(layer, asset_path, identifier)
+            self._resolved[identifier] = known
+        return known
+
+
+def _layers_in_use(stage: Usd.Stage) -> list[Sdf.Layer]:
+    """The stage's layer stack, strongest first, then its other used layers by identifier."""
+    stack = list(stage.GetLayerStack(includeSessionLayers=True))
+    in_stack = {str(layer.identifier) for layer in stack}
+    others = [layer for layer in stage.GetUsedLayers() if str(layer.identifier) not in in_stack]
+    return stack + sorted(others, key=_layer_identifier)
+
+
+def _layer_identifier(layer: Sdf.Layer) -> str:
+    return str(layer.identifier)
+
+
+def _authored_asset_paths(stage: Usd.Stage, layer: Sdf.Layer) -> Iterator[tuple[AssetRefKind, str, str]]:
+    """Yield ``(kind, asset path, spec path)`` for every asset path ``layer`` authors.
+
+    Skips muted sublayers, empty paths and paths with an Sdf variable expression.
+    """
+    for kind, asset_path, spec_path in _all_asset_paths(stage, layer):
+        if asset_path and not asset_path.startswith(_EXPRESSION_DELIMITER):
+            yield kind, asset_path, spec_path
+
+
+def _all_asset_paths(stage: Usd.Stage, layer: Sdf.Layer) -> Iterator[tuple[AssetRefKind, str, str]]:
+    for path in layer.subLayerPaths:
+        if not stage.IsLayerMuted(str(layer.ComputeAbsolutePath(path))):
+            yield AssetRefKind.SUBLAYER, str(path), ""
+    spec_paths: list[Sdf.Path] = []
+    layer.Traverse(Sdf.Path.absoluteRootPath, spec_paths.append)
+    for spec_path in reversed(spec_paths):  # Traverse visits children first; list parents first
+        for kind, asset_path in _spec_asset_paths(layer, spec_path):
+            yield kind, asset_path, str(spec_path)
+
+
+def _spec_asset_paths(layer: Sdf.Layer, path: Sdf.Path) -> Iterator[tuple[AssetRefKind, str]]:
+    """Asset paths of one spec: an asset-valued attribute, or a prim's references and payloads."""
+    if path.IsPrimPropertyPath():
+        attribute = layer.GetAttributeAtPath(path)
+        if not attribute or attribute.typeName not in _ASSET_VALUE_TYPES:
+            return
+        samples = (layer.QueryTimeSample(path, time) for time in layer.ListTimeSamplesForPath(path))
+        for value in (attribute.default, *samples):
+            yield from ((AssetRefKind.ATTRIBUTE, asset_path) for asset_path in _asset_path_values(value))
+    elif path.IsPrimPath() or path.IsPrimVariantSelectionPath():
+        prim = layer.GetPrimAtPath(path)
+        if not prim:
+            return
+        if prim.hasReferences:
+            for reference in prim.referenceList.GetAddedOrExplicitItems():
+                yield AssetRefKind.REFERENCE, str(reference.assetPath)
+        if prim.hasPayloads:
+            for payload in prim.payloadList.GetAddedOrExplicitItems():
+                yield AssetRefKind.PAYLOAD, str(payload.assetPath)
+
+
+def _asset_path_values(value: object) -> tuple[str, ...]:
+    if isinstance(value, Sdf.AssetPath):
+        return (str(value.path),)
+    if isinstance(value, Sdf.AssetPathArray):
+        return tuple(str(item.path) for item in cast("Any", value))
+    return ()
+
+
+def _resolves(layer: Sdf.Layer, asset_path: str, identifier: str) -> bool:
+    """Whether the stage can find ``asset_path`` (``identifier`` is it anchored to ``layer``)."""
+    try:
+        if Sdf.Layer.IsAnonymousLayerIdentifier(identifier):
+            return bool(Sdf.Layer.Find(identifier))
+        if UsdShade.UdimUtils.IsUdimIdentifier(asset_path):
+            return bool(UsdShade.UdimUtils.ResolveUdimPath(asset_path, layer))
+        return bool(str(Ar.GetResolver().Resolve(identifier)))
+    except Exception:
+        # A resolver that raises for one path must not end the audit; report the path.
+        _LOGGER.debug("could not resolve %r", identifier, exc_info=True)
+        return False

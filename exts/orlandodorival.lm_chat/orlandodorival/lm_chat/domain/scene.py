@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import TypeAlias
 
 from .values import Vec3
@@ -209,3 +210,99 @@ class PrimQuery:
             _check_prim_path(self.root)
         if self.limit < 1:
             raise ValueError("limit must be >= 1")
+
+
+class AssetRefKind(StrEnum):
+    """Where an asset path is authored.
+
+    SUBLAYER: an entry of a layer's ``subLayerPaths``.
+    REFERENCE: a reference on a prim spec (internal references have no asset path).
+    PAYLOAD: a payload on a prim spec.
+    ATTRIBUTE: the value of an ``asset`` or ``asset[]`` attribute, such as a texture file.
+    """
+
+    SUBLAYER = "sublayer"
+    REFERENCE = "reference"
+    PAYLOAD = "payload"
+    ATTRIBUTE = "attribute"
+
+
+@dataclass(frozen=True, slots=True)
+class MissingAsset:
+    """An authored asset path that does not resolve.
+
+    ``asset_path`` is the path as authored. ``layer`` is the identifier of the layer
+    that authors it. ``spec_path`` is where in that layer: the prim spec path for a
+    reference or payload (with any variant selection, e.g. ``/World/Car{lod=high}Body``),
+    the attribute path for an attribute (``/World/Looks/Mat/Tex.inputs:file``), and
+    empty for a sublayer. Every field except ``kind`` is text read from scene files.
+    """
+
+    kind: AssetRefKind
+    asset_path: str
+    layer: str
+    spec_path: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class AssetAuditLimits:
+    """Bounds for ``SceneGateway.audit_missing_assets``."""
+
+    max_missing: int = 100
+
+    def __post_init__(self) -> None:
+        if self.max_missing < 1:
+            raise ValueError("max_missing must be >= 1")
+
+
+@dataclass(frozen=True, slots=True)
+class MissingAssetsReport:
+    """Result of ``SceneGateway.audit_missing_assets``.
+
+    ``missing`` is in scan order: the stage's layer stack (strongest first), then the
+    other layers the stage uses. ``truncated`` is True when ``AssetAuditLimits`` cut the
+    scan, so more paths may be missing. ``layers_scanned`` and ``paths_checked``
+    (distinct asset paths per layer) count what was scanned before any cut.
+    """
+
+    missing: tuple[MissingAsset, ...]
+    truncated: bool
+    layers_scanned: int
+    paths_checked: int
+
+
+@dataclass(frozen=True, slots=True)
+class LayerInfo:
+    """One layer of a stage's layer stack.
+
+    ``depth`` is 0 for the session and root layers and grows by one per sublayer level.
+    ``session`` marks the session layer and its sublayers. ``dirty`` means unsaved
+    changes. ``muted`` layers are listed but not used by the stage. ``missing`` means
+    the sublayer path is authored but no layer could be opened for it. A muted or
+    missing layer that is not open reports ``anonymous`` and ``dirty`` as False, and
+    its own sublayers are not listed. ``identifier`` is text read from scene files.
+    """
+
+    identifier: str
+    depth: int
+    session: bool = False
+    anonymous: bool = False
+    dirty: bool = False
+    muted: bool = False
+    missing: bool = False
+    edit_target: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class LayerStackReport:
+    """Result of ``SceneGateway.layer_stack``.
+
+    ``layers`` are in strength order, strongest first: the session layer and its
+    sublayers, then the root layer and its sublayers, each sublayer tree depth-first.
+    ``edit_target`` is the identifier of the layer that receives edits. ``truncated``
+    is True when the stack had more layers than were listed.
+    """
+
+    layers: tuple[LayerInfo, ...]
+    edit_target: str
+    truncated: bool = False

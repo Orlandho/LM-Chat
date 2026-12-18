@@ -8,9 +8,15 @@ from collections.abc import Sequence
 
 from orlandodorival.lm_chat.domain import (
     ApplyResult,
+    AssetAuditLimits,
+    AssetRefKind,
     AttributeInfo,
     CreatePrim,
     GroupPrims,
+    LayerInfo,
+    LayerStackReport,
+    MissingAsset,
+    MissingAssetsReport,
     MovePrim,
     PrimDetail,
     PrimNotFoundError,
@@ -36,6 +42,30 @@ SNAPSHOT = SceneSnapshot(
     selection=("/World/Cube",),
 )
 
+MISSING_ASSETS = MissingAssetsReport(
+    missing=(
+        MissingAsset(AssetRefKind.SUBLAYER, "./gone.usda", "C:/proj/scene.usda"),
+        MissingAsset(AssetRefKind.REFERENCE, "./car.usd", "C:/proj/scene.usda", "/World/Car"),
+        MissingAsset(
+            AssetRefKind.ATTRIBUTE, "./tex/albedo.png", "C:/proj/looks.usda", "/Looks/Mat/Tex.inputs:file"
+        ),
+    ),
+    truncated=False,
+    layers_scanned=3,
+    paths_checked=9,
+)
+
+LAYER_STACK = LayerStackReport(
+    layers=(
+        LayerInfo("anon:0001:scene-session.usda", 0, session=True, anonymous=True),
+        LayerInfo("C:/proj/scene.usda", 0, dirty=True, edit_target=True),
+        LayerInfo("C:/proj/looks.usda", 1),
+        LayerInfo("C:/proj/lights.usda", 1, muted=True),
+        LayerInfo("C:/proj/gone.usda", 1, missing=True),
+    ),
+    edit_target="C:/proj/scene.usda",
+)
+
 
 class FakeScene(SceneGateway):
     """Records calls; ``fail_with`` makes the next call raise."""
@@ -44,6 +74,8 @@ class FakeScene(SceneGateway):
         self.applied: list[tuple[SceneOp, ...]] = []
         self.snapshot_limits: list[SnapshotLimits] = []
         self.queries: list[PrimQuery] = []
+        self.audit_limits: list[AssetAuditLimits] = []
+        self.missing_assets = MISSING_ASSETS
         self.fail_with: SceneError | None = None
 
     def _maybe_fail(self) -> None:
@@ -73,6 +105,15 @@ class FakeScene(SceneGateway):
         self._maybe_fail()
         self.queries.append(query)
         return ("/World/Cube",)
+
+    def audit_missing_assets(self, limits: AssetAuditLimits) -> MissingAssetsReport:
+        self._maybe_fail()
+        self.audit_limits.append(limits)
+        return self.missing_assets
+
+    def layer_stack(self) -> LayerStackReport:
+        self._maybe_fail()
+        return LAYER_STACK
 
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
         self._maybe_fail()

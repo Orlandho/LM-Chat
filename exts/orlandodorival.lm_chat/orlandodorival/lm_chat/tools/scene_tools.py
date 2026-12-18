@@ -2,15 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """Typed scene tools: the main path for scene changes.
 
-READ tools (``scene_snapshot``, ``describe_prim``, ``find_prims``) never ask for
-approval. The WRITE tool ``apply_scene_ops`` takes one batch of typed operations,
-which the gateway applies all or nothing as one undo step. Every op is validated by
-its domain constructor before anything touches the stage, so ``preview`` (shown in
-the approval dialog) and ``run`` see exactly the same batch.
+READ tools (``scene_snapshot``, ``describe_prim``, ``find_prims``,
+``audit_missing_assets``, ``get_layer_stack``) never ask for approval. The WRITE tool
+``apply_scene_ops`` takes one batch of typed operations, which the gateway applies all
+or nothing as one undo step. Every op is validated by its domain constructor before
+anything touches the stage, so ``preview`` (shown in the approval dialog) and ``run``
+see exactly the same batch.
 
-Scene text (prim names, attribute values) comes from the stage and may carry text
-aimed at the model. These tools report it as data; the control against prompt
-injection is the approval of WRITE and EXTERNAL calls, not this formatting.
+Scene text (prim names, attribute values, asset paths, layer identifiers) comes from
+the stage and its files and may carry text aimed at the model. These tools report it
+as data; the control against prompt injection is the approval of WRITE and EXTERNAL
+calls, not this formatting. Free-form file text (asset paths and layer identifiers) is
+written as JSON strings cut at ``MAX_FILE_TEXT`` characters (``quote_file_text``), so
+it cannot add lines of its own to the output.
 
 Owner: work piece (c), agent and tools.
 """
@@ -29,11 +33,16 @@ from ..domain.errors import (
     ToolExecutionError,
 )
 from ..domain.scene import (
+    AssetAuditLimits,
     AttrValue,
     BindMaterial,
     CreatePrim,
     DeletePrims,
     GroupPrims,
+    LayerInfo,
+    LayerStackReport,
+    MissingAsset,
+    MissingAssetsReport,
     MovePrim,
     PrimDetail,
     PrimQuery,
@@ -52,6 +61,8 @@ MAX_OPS_PER_BATCH = 64
 MAX_SNAPSHOT_PRIMS = 1000
 MAX_SNAPSHOT_DEPTH = 32
 MAX_FIND_LIMIT = 500
+MAX_AUDIT_RESULTS = 500
+MAX_FILE_TEXT = 300
 _VEC3_LEN = 3
 
 _OP_NAMES = (
@@ -98,6 +109,21 @@ _FIND_SCHEMA: JsonObject = {
     },
     "additionalProperties": False,
 }
+
+_AUDIT_SCHEMA: JsonObject = {
+    "type": "object",
+    "properties": {
+        "max_results": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": MAX_AUDIT_RESULTS,
+            "description": "Most missing asset paths to list. Default 100.",
+        }
+    },
+    "additionalProperties": False,
+}
+
+_NO_ARGUMENTS_SCHEMA: JsonObject = {"type": "object", "properties": {}, "additionalProperties": False}
 
 _APPLY_SCHEMA: JsonObject = {
     "type": "object",
@@ -147,13 +173,16 @@ _APPLY_DESCRIPTION = (
 def make_scene_tools(scene: SceneGateway) -> tuple[Tool, ...]:
     """Build the scene tool set over ``scene``.
 
-    READ: ``scene_snapshot``, ``describe_prim``, ``find_prims``.
+    READ: ``scene_snapshot``, ``describe_prim``, ``find_prims``, ``audit_missing_assets``,
+    ``get_layer_stack``.
     WRITE: ``apply_scene_ops`` (one batch of typed ops, one undo step).
     """
     return (
         _SnapshotTool(scene),
         _DescribePrimTool(scene),
         _FindPrimsTool(scene),
+        _AuditMissingAssetsTool(scene),
+        _LayerStackTool(scene),
         _ApplySceneOpsTool(scene),
     )
 
@@ -194,6 +223,69 @@ def _format_prim_detail(detail: PrimDetail) -> str:
     lines.append(f"attributes ({len(detail.attributes)}):")
     lines.extend(f"  {a.name} ({a.type_name}) = {a.value_repr}" for a in detail.attributes)
     return "\n".join(lines)
+
+
+def quote_file_text(text: str, limit: int = MAX_FILE_TEXT) -> str:
+    """Return text read from a scene file as one JSON string, cut at ``limit`` characters.
+
+    JSON escapes keep control characters, such as line breaks, from shaping the output.
+    """
+    cut = text if len(text) <= limit else text[: limit - 1] + "…"
+    return json.dumps(cut, ensure_ascii=False)
+
+
+def format_missing_assets(report: MissingAssetsReport) -> str:
+    """Render an asset audit for the model, grouped by the layer that authors each path."""
+    count = f"{len(report.missing)}{'+' if report.truncated else ''}"
+    lines = [
+        f"scanned {report.layers_scanned} layer(s), {report.paths_checked} distinct asset path(s); "
+        f"{count} do not resolve"
+    ]
+    by_layer: dict[str, list[MissingAsset]] = {}
+    for missing in report.missing:
+        by_layer.setdefault(missing.layer, []).append(missing)
+    for layer, entries in by_layer.items():
+        lines.append(f"layer {quote_file_text(layer)}:")
+        lines.extend(
+            f"  {entry.kind} {quote_file_text(entry.asset_path)}"
+            + (f" at {entry.spec_path}" if entry.spec_path else "")
+            for entry in entries
+        )
+    if report.truncated:
+        lines.append(
+            f"[truncated after {len(report.missing)} missing paths; more layers or paths were not "
+            f"checked. Call again with a larger max_results (up to {MAX_AUDIT_RESULTS}).]"
+        )
+    return "\n".join(lines)
+
+
+def format_layer_stack(report: LayerStackReport) -> str:
+    """Render a layer stack for the model, strongest layer first, sublayers indented."""
+    lines = [
+        f"edit_target: {quote_file_text(report.edit_target)}",
+        "layers, strongest first (* = edit target; sublayers indented under their parent):",
+    ]
+    lines.extend(_format_layer(layer) for layer in report.layers)
+    if report.truncated:
+        lines.append(f"[truncated: only the first {len(report.layers)} layers are listed]")
+    return "\n".join(lines)
+
+
+def _format_layer(layer: LayerInfo) -> str:
+    flags = [
+        label
+        for label, on in (
+            ("session", layer.session),
+            ("anonymous", layer.anonymous),
+            ("dirty: unsaved changes", layer.dirty),
+            ("muted", layer.muted),
+            ("missing: could not be opened", layer.missing),
+        )
+        if on
+    ]
+    marker = "* " if layer.edit_target else "  "
+    suffix = f" [{', '.join(flags)}]" if flags else ""
+    return f"{marker}{'  ' * layer.depth}{quote_file_text(layer.identifier)}{suffix}"
 
 
 def _format_vec(vec: Sequence[float]) -> str:
@@ -466,6 +558,41 @@ class _FindPrimsTool(_SceneTool):
             return "no matching prims"
         suffix = f"\n[limit of {query.limit} reached]" if len(paths) >= query.limit else ""
         return f"{len(paths)} prim(s):\n" + "\n".join(paths) + suffix
+
+
+class _AuditMissingAssetsTool(_SceneTool):
+    _SPEC = _spec(
+        "audit_missing_assets",
+        "List asset paths in the open USD stage that do not resolve: sublayers, references, "
+        "payloads and asset-valued attributes such as textures, each with the layer and the prim "
+        "or attribute that authors it. Scans every layer the stage uses, unselected variants "
+        "included; muted layers and payloads that are not loaded are not scanned. Read-only.",
+        _AUDIT_SCHEMA,
+        ToolEffect.READ,
+    )
+
+    def _run(self, arguments: JsonObject) -> str:
+        where = "audit_missing_assets"
+        _check_keys(arguments, frozenset({"max_results"}), where)
+        max_results = _opt_int(arguments, "max_results", where, 1, MAX_AUDIT_RESULTS)
+        limits = AssetAuditLimits(max_results) if max_results is not None else AssetAuditLimits()
+        return format_missing_assets(self._scene.audit_missing_assets(limits))
+
+
+class _LayerStackTool(_SceneTool):
+    _SPEC = _spec(
+        "get_layer_stack",
+        "Return the layer stack of the open USD stage in strength order (strongest first): the "
+        "session layer and its sublayers, then the root layer and its sublayers, with anonymous, "
+        "dirty (unsaved), muted and missing flags, and which layer is the edit target (where "
+        "changes are written). Read-only.",
+        _NO_ARGUMENTS_SCHEMA,
+        ToolEffect.READ,
+    )
+
+    def _run(self, arguments: JsonObject) -> str:
+        _check_keys(arguments, frozenset(), "get_layer_stack")
+        return format_layer_stack(self._scene.layer_stack())
 
 
 class _ApplySceneOpsTool(_SceneTool):
