@@ -158,11 +158,16 @@ terminal event.
 
 ### Providers
 
-There are two wire adapters:
+There are three wire adapters:
 
 - **OpenAI-compatible Chat Completions.** This covers LM Studio, Ollama, OpenAI, and
-  Gemini through its OpenAI-compatible endpoint.
+  Gemini through its OpenAI-compatible endpoint (preset `gemini_openai`).
 - **Anthropic Messages.**
+- **Gemini API** (`models/{model}:streamGenerateContent?alt=sse`, preset `gemini`). It
+  converts tool schemas to the OpenAPI subset Gemini accepts (falling back to
+  `parametersJsonSchema` when a schema cannot be expressed), and keeps each thought
+  signature in the part it came with. The key goes only in the `x-goog-api-key` header.
+  No Google SDK.
 
 The model catalog comes from `GET /models`. The adapters use aiohttp, which Kit
 already bundles (`exts/omni.kit.pip_archive/pip_prebundle/aiohttp`, 3.12.14 in Kit
@@ -247,6 +252,13 @@ The cutover is done by the Kit/UI work and the migration work together:
 - Gemini OpenAI compatibility (base URL
   `https://generativelanguage.googleapis.com/v1beta/openai/`, streaming, tools):
   https://aistudio.google.com/docs/openai
+- Gemini API, native adapter:
+  - `streamGenerateContent` request and response (contents, systemInstruction, tools,
+    toolConfig, finishReason, promptFeedback, usageMetadata):
+    https://aistudio.google.com/api-reference/generate-content/stream-generate-content
+  - model list: https://aistudio.google.com/api-reference/models/list-models
+  - thought signatures in function calling:
+    https://aistudio.google.com/docs/thought-signatures
 - Anthropic streaming events:
   - event types: `message_start`, `content_block_*`, `message_delta`, `message_stop`,
     `ping`, `error`;
