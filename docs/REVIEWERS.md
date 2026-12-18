@@ -75,8 +75,9 @@ short path through it. Package paths are relative to
 - **Several Kit extensions** (core, UI, MCP). One package with tested layers instead.
 - **Settings UI, provider or model picker, session browser.** Not in 2.0.
 - **Kit tests in GitHub CI.** Runners have no Kit SDK.
-- **v1 features** not carried over: the terminal CLI, execution and turbo modes, cluster
-  and VRAM management, the AST allowlist "sandbox".
+- **v1 features** not carried over: the v1 terminal CLI (v2 has its own, `cli/`, on the
+  same agent loop), execution and turbo modes, cluster and VRAM management, the AST
+  allowlist "sandbox".
 - Not part of the extension: `scripts/demo_industrial_cell.py` and `examples/stages/`
   are a standalone scene script and its sample stage. The extension does not use them.
 

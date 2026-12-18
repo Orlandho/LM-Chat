@@ -1,0 +1,129 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""``CodeExecutor`` for the CLI: approved code runs in this process, against the open stage.
+
+Off by default: the CLI offers ``run_python`` only with ``--enable-run-python``. Like
+Kit's executor, it is not a sandbox. The code runs with every right of the user who
+started the CLI (files, network, subprocesses); every call is EXTERNAL, so the user
+approves the exact code first, and without a terminal the call is denied.
+
+Behavior:
+- Globals: ``stage``, the open ``pxr.Usd.Stage``. The code imports pxr modules itself.
+- The code runs synchronously on the calling thread; ``print`` output is captured.
+- If the code raises (``sys.exit()``, ``exit()`` and ``quit()`` included), the root
+  layer is put back as it was before the run, so a failed run leaves no edits. A run
+  that succeeds is reverted with the rest of its turn by the session's undo.
+- There is no timeout. While the code runs on the main thread, Ctrl-C raises
+  ``KeyboardInterrupt`` inside it (the event loop, which normally handles Ctrl-C, is
+  blocked until the code returns); the run then fails and is rolled back.
+"""
+
+from __future__ import annotations
+
+import builtins
+import contextlib
+import io
+import signal
+import threading
+import time
+import traceback
+from collections.abc import Generator
+from types import TracebackType
+from typing import NoReturn, Protocol
+
+from ..domain.errors import SceneError
+from ..tools.run_python import CodeExecutor, ExecutionOutcome, PythonHost
+
+_FILENAME = "<run_python>"
+
+CLI_PYTHON_HOST = PythonHost(
+    description="Run Python in the LM-Chat command-line process, with the full rights of that process "
+    "and of the user who started it (it is not sandboxed). The user reviews and approves the exact "
+    "code before every run. Global: stage, the open pxr Usd.Stage (usd-core); import pxr modules "
+    "yourself. Output is what the code prints. If the code raises, its stage changes are rolled "
+    "back. Prefer apply_scene_ops for scene edits; use this only for what the typed tools cannot do.",
+    code_help="Python source. Global: stage (the open pxr Usd.Stage). print() output is returned.",
+    preview_title="Python code to run in the LM-Chat CLI process (your user's full rights, not sandboxed):",
+)
+
+
+class PythonStage(Protocol):
+    """What the executor needs from the stage: the pxr stage and a way to roll back."""
+
+    @property
+    def usd_stage(self) -> object:
+        """The ``pxr.Usd.Stage`` the code sees as ``stage``."""
+        ...
+
+    def checkpoint(self) -> str:
+        """A copy of the stage's edits."""
+        ...
+
+    def restore(self, checkpoint: str) -> None:
+        """Put the stage back to ``checkpoint``. Raises SceneError."""
+        ...
+
+
+def _contained_exit(status: object = None, /) -> NoReturn:
+    """``exit``/``quit`` without closing ``sys.stdin`` (the builtins from ``site`` close it)."""
+    raise SystemExit(status)
+
+
+@contextlib.contextmanager
+def _ctrl_c_interrupts() -> Generator[None]:
+    """While the block runs on the main thread, SIGINT raises ``KeyboardInterrupt`` in it."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous if previous is not None else signal.default_int_handler)
+
+
+def _format_error(exc: BaseException) -> str:
+    """Format ``exc`` with the traceback trimmed to frames of the user's code."""
+    tb: TracebackType | None = exc.__traceback__
+    while tb is not None and tb.tb_frame.f_code.co_filename != _FILENAME:
+        tb = tb.tb_next
+    return "".join(traceback.format_exception(type(exc), exc, tb or exc.__traceback__)).rstrip()
+
+
+class StagePythonExecutor(CodeExecutor):
+    """Runs approved code in this process with ``stage`` bound to the open usd-core stage."""
+
+    def __init__(self, stage: PythonStage) -> None:
+        self._stage = stage
+
+    def execute(self, code: str) -> ExecutionOutcome:
+        """See ``CodeExecutor.execute``. A failed run is rolled back."""
+        start = time.perf_counter()
+        try:
+            compiled = compile(code, _FILENAME, "exec")
+        except SyntaxError as exc:
+            error = "".join(traceback.format_exception_only(type(exc), exc)).rstrip()
+            return ExecutionOutcome("", error, time.perf_counter() - start)
+        before = self._stage.checkpoint()
+        namespace: dict[str, object] = {
+            "__name__": "__lm_chat_run_python__",
+            "__builtins__": builtins,
+            "stage": self._stage.usd_stage,
+            "exit": _contained_exit,
+            "quit": _contained_exit,
+        }
+        buffer = io.StringIO()
+        error: str | None = None
+        try:
+            with _ctrl_c_interrupts(), contextlib.redirect_stdout(buffer):
+                exec(compiled, namespace)  # noqa: S102 - user-approved code; see the module docstring
+        except (Exception, SystemExit, KeyboardInterrupt) as exc:
+            error = f"{_format_error(exc)}\n{self._roll_back(before)}"
+        return ExecutionOutcome(buffer.getvalue(), error, time.perf_counter() - start)
+
+    def _roll_back(self, before: str) -> str:
+        try:
+            self._stage.restore(before)
+        except SceneError as exc:
+            return f"The rollback FAILED ({exc}); the stage may be partly changed."
+        return "The stage was rolled back to how it was before the run."
