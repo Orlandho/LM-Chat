@@ -1,0 +1,385 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""``cli.session``: the headless API on real usd-core, the real agent loop and a scripted provider.
+
+Covers the acceptance rules of the CLI without a terminal: an approved WRITE changes
+the stage, one undo reverts the whole turn, a denied WRITE is a no-op, the file is
+written only by ``save``/``export``, and ``run_python`` exists only when enabled.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import signal
+import threading
+from collections.abc import AsyncIterator, Sequence
+from pathlib import Path
+
+import pytest
+
+from orlandodorival.lm_chat.agent import (
+    AgentEvent,
+    ApprovalDecision,
+    ToolCallFinished,
+    TurnEndReason,
+    TurnFinished,
+)
+from orlandodorival.lm_chat.cli.python_executor import CLI_PYTHON_HOST, StagePythonExecutor
+from orlandodorival.lm_chat.cli.session import (
+    EditableStage,
+    StageSession,
+    answer_text,
+    headless_system_prompt,
+    open_session,
+    open_stage,
+)
+from orlandodorival.lm_chat.domain import LMChatError, Message, Role, SceneError, StreamEvent, TextDelta
+from orlandodorival.lm_chat.scene.gateway import SceneGateway
+
+from ..agent.fakes import FakeGate, FakeProvider, error_round, text_round, tool_round
+from .helpers import (
+    CRATE,
+    CREATE_CRATE,
+    CREATE_LID,
+    LID,
+    ClosingProvider,
+    apply_call,
+    copy_example,
+    factory_for,
+    has_prim,
+    offered_tools,
+    scripted_settings,
+)
+
+SCENE_TOOLS = ["scene_snapshot", "describe_prim", "find_prims", "apply_scene_ops"]
+
+
+async def _session(
+    tmp_path: Path,
+    provider: FakeProvider,
+    decision: ApprovalDecision = ApprovalDecision.APPROVED,
+    *,
+    enable_python: bool = False,
+) -> StageSession:
+    stage = open_stage(copy_example(tmp_path))
+    return await open_session(
+        stage,
+        scripted_settings(),
+        approval=FakeGate(decision),
+        enable_python=enable_python,
+        provider_factory=factory_for(provider),
+        environ={},
+    )
+
+
+async def test_approved_write_changes_the_stage_and_one_undo_reverts_the_whole_turn(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        tool_round(apply_call("c1", CREATE_CRATE)),
+        tool_round(apply_call("c2", CREATE_LID)),
+        text_round("Added a crate and a lid."),
+    )
+    async with await _session(tmp_path, provider) as session:
+        events: list[AgentEvent] = []
+        finished = await session.ask("Add a crate and a lid", events.append)
+
+        assert finished.reason is TurnEndReason.COMPLETED
+        assert answer_text(finished) == "Added a crate and a lid."
+        assert has_prim(session.stage, CRATE)
+        assert has_prim(session.stage, LID)
+        assert [e.result.is_error for e in events if isinstance(e, ToolCallFinished)] == [False, False]
+        assert session.changed
+        assert session.history[0] == Message.user("Add a crate and a lid")
+
+        assert session.undo() is True
+
+        assert not has_prim(session.stage, CRATE)
+        assert not has_prim(session.stage, LID)
+        assert session.history == ()
+        assert not session.changed
+        assert session.undo() is False
+
+
+async def test_undo_reverts_one_turn_at_a_time(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        tool_round(apply_call("c1", CREATE_CRATE)),
+        text_round("crate"),
+        tool_round(apply_call("c2", CREATE_LID)),
+        text_round("lid"),
+    )
+    async with await _session(tmp_path, provider) as session:
+        await session.ask("crate")
+        await session.ask("lid")
+        assert len(session.history) == 8
+
+        session.undo()
+        assert has_prim(session.stage, CRATE)
+        assert not has_prim(session.stage, LID)
+        assert len(session.history) == 4
+        assert session.can_undo
+
+        session.undo()
+        assert not has_prim(session.stage, CRATE)
+        assert not session.can_undo
+
+
+async def test_denied_write_is_a_no_op(tmp_path: Path) -> None:
+    provider = FakeProvider(tool_round(apply_call("c1", CREATE_CRATE)), text_round("Not done."))
+    async with await _session(tmp_path, provider, ApprovalDecision.DENIED) as session:
+        events: list[AgentEvent] = []
+        await session.ask("Add a crate", events.append)
+
+        results = [e.result for e in events if isinstance(e, ToolCallFinished)]
+        assert len(results) == 1
+        assert results[0].is_error
+        assert "Denied" in results[0].content
+        assert not has_prim(session.stage, CRATE)
+        assert not session.changed
+
+
+async def test_the_file_is_written_only_by_save_or_export(tmp_path: Path) -> None:
+    provider = FakeProvider(tool_round(apply_call("c1", CREATE_CRATE)), text_round("ok"))
+    session = await _session(tmp_path, provider)
+    file = session.stage.path
+    original = file.read_text(encoding="utf-8")
+    await session.ask("Add a crate")
+    assert file.read_text(encoding="utf-8") == original
+
+    out = session.export(tmp_path / "copy.usda")
+    assert file.read_text(encoding="utf-8") == original
+    assert has_prim(open_stage(out), CRATE)
+    assert session.changed  # exporting elsewhere does not save the opened file
+
+    assert session.save() == file
+    assert not session.changed
+    assert has_prim(open_stage(file), CRATE)
+    await session.aclose()
+
+
+async def test_a_cancelled_turn_keeps_the_history_and_can_be_undone(tmp_path: Path) -> None:
+    started = asyncio.Event()
+
+    async def hang() -> AsyncIterator[StreamEvent]:
+        started.set()
+        await asyncio.Event().wait()
+        yield TextDelta("never")
+
+    provider = FakeProvider(tool_round(apply_call("c1", CREATE_CRATE)), hang)
+    async with await _session(tmp_path, provider) as session:
+        task = asyncio.create_task(session.ask("Add a crate"))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert session.history == ()
+        assert has_prim(session.stage, CRATE)
+        assert session.undo() is True
+        assert not has_prim(session.stage, CRATE)
+
+
+async def test_provider_error_ends_the_turn_with_an_error(tmp_path: Path) -> None:
+    async with await _session(tmp_path, FakeProvider(error_round("boom"))) as session:
+        finished = await session.ask("hi")
+        assert finished.reason is TurnEndReason.PROVIDER_ERROR
+        assert finished.error is not None
+        assert "boom" in finished.error.message
+
+
+async def test_ask_raises_when_the_loop_ends_without_turn_finished(tmp_path: Path) -> None:
+    class SilentLoop:
+        async def run_turn(
+            self, history: Sequence[Message], user_message: Message
+        ) -> AsyncIterator[AgentEvent]:
+            del history, user_message
+            for event in ():
+                yield event
+
+    session = StageSession(SilentLoop(), open_stage(copy_example(tmp_path)))
+    with pytest.raises(LMChatError, match="without TurnFinished"):
+        await session.ask("hi")
+
+
+async def test_open_session_offers_the_scene_tools_but_no_run_python_by_default(tmp_path: Path) -> None:
+    provider = ClosingProvider(text_round("hi"))
+    session = await _session(tmp_path, provider)
+    await session.ask("hello")
+
+    assert offered_tools(provider) == SCENE_TOOLS
+    assert list(session.tool_names) == SCENE_TOOLS
+    assert session.model == "m-1"
+    assert session.description == "Scripted: m-1"
+    system = provider.requests[0].messages[0]
+    assert system.role is Role.SYSTEM
+    assert "Running Python code is not available here." in system.content
+
+    await session.aclose()
+    await session.aclose()
+    assert provider.closed == 1
+
+
+async def test_enable_python_offers_run_python_described_for_the_cli(tmp_path: Path) -> None:
+    provider = FakeProvider(text_round("hi"))
+    async with await _session(tmp_path, provider, enable_python=True) as session:
+        await session.ask("hello")
+
+    specs = {spec.name: spec for spec in provider.requests[0].tools}
+    assert list(specs) == [*SCENE_TOOLS, "run_python"]
+    assert specs["run_python"].description == CLI_PYTHON_HOST.description
+    assert "omni" not in specs["run_python"].parameters_json
+    assert "run_python runs Python in this process" in provider.requests[0].messages[0].content
+
+
+async def test_run_python_runs_against_the_open_stage_and_undo_reverts_it(tmp_path: Path) -> None:
+    code = "from pxr import UsdGeom\nUsdGeom.Cube.Define(stage, '/World/Crate')\nprint('made it')"
+    provider = FakeProvider(
+        tool_round(("p1", "run_python", json.dumps({"code": code}))),
+        text_round("done"),
+    )
+    async with await _session(tmp_path, provider, enable_python=True) as session:
+        events: list[AgentEvent] = []
+        await session.ask("make a crate with python", events.append)
+
+        result = next(e.result for e in events if isinstance(e, ToolCallFinished))
+        assert not result.is_error
+        assert "made it" in result.content
+        assert not result.trusted
+        assert has_prim(session.stage, CRATE)
+
+        session.undo()
+        assert not has_prim(session.stage, CRATE)
+
+
+def test_python_executor_rolls_back_a_failed_run(tmp_path: Path) -> None:
+    stage = open_stage(copy_example(tmp_path))
+    executor = StagePythonExecutor(stage)
+    before = stage.checkpoint()
+
+    outcome = executor.execute(
+        "from pxr import UsdGeom\n"
+        "UsdGeom.Cube.Define(stage, '/World/Crate')\n"
+        "print('half')\n"
+        "raise ValueError('nope')"
+    )
+
+    assert outcome.stdout == "half\n"
+    assert outcome.error is not None
+    assert "ValueError: nope" in outcome.error
+    assert "rolled back" in outcome.error
+    assert '<run_python>", line 4' in outcome.error
+    assert stage.checkpoint() == before
+
+
+def test_python_executor_contains_exit_and_reports_syntax_errors(tmp_path: Path) -> None:
+    executor = StagePythonExecutor(open_stage(copy_example(tmp_path)))
+
+    exited = executor.execute("print('bye')\nexit(3)")
+    assert exited.stdout == "bye\n"
+    assert exited.error is not None
+    assert "SystemExit: 3" in exited.error
+
+    broken = executor.execute("def (:")
+    assert broken.error is not None
+    assert "SyntaxError" in broken.error
+    assert executor.execute("print(stage.GetPrimAtPath('/World').IsValid())").stdout == "True\n"
+
+
+def test_ctrl_c_interrupts_running_code_and_rolls_it_back(tmp_path: Path) -> None:
+    stage = open_stage(copy_example(tmp_path))
+    before = stage.checkpoint()
+    handler_before = signal.getsignal(signal.SIGINT)
+    code = (
+        "import signal\n"
+        "from pxr import UsdGeom\n"
+        "UsdGeom.Cube.Define(stage, '/World/Crate')\n"
+        "signal.raise_signal(signal.SIGINT)\n"
+        "print('not reached')"
+    )
+
+    outcome = StagePythonExecutor(stage).execute(code)
+
+    assert outcome.error is not None
+    assert "KeyboardInterrupt" in outcome.error
+    assert "rolled back" in outcome.error
+    assert outcome.stdout == ""
+    assert stage.checkpoint() == before
+    assert signal.getsignal(signal.SIGINT) is handler_before
+
+
+def test_off_the_main_thread_the_sigint_handler_is_left_alone(tmp_path: Path) -> None:
+    executor = StagePythonExecutor(open_stage(copy_example(tmp_path)))
+    results: list[str] = []
+    worker = threading.Thread(target=lambda: results.append(executor.execute("print(1 + 1)").stdout))
+    worker.start()
+    worker.join(30)
+    assert results == ["2\n"]
+
+
+def test_python_executor_reports_a_failed_rollback() -> None:
+    class BrokenStage:
+        usd_stage: object = None
+
+        def checkpoint(self) -> str:
+            return "before"
+
+        def restore(self, checkpoint: str) -> None:
+            raise SceneError(f"cannot restore {checkpoint}")
+
+    outcome = StagePythonExecutor(BrokenStage()).execute("raise RuntimeError('x')")
+    assert outcome.error is not None
+    assert "rollback FAILED (cannot restore before)" in outcome.error
+
+
+class _UnrestorableStage:
+    """A real stage whose ``restore`` fails."""
+
+    def __init__(self, stage: EditableStage) -> None:
+        self._stage = stage
+
+    @property
+    def path(self) -> Path:
+        return self._stage.path
+
+    @property
+    def gateway(self) -> SceneGateway:
+        return self._stage.gateway
+
+    @property
+    def usd_stage(self) -> object:
+        return self._stage.usd_stage
+
+    def checkpoint(self) -> str:
+        return self._stage.checkpoint()
+
+    def restore(self, checkpoint: str) -> None:
+        raise SceneError(f"cannot restore {len(checkpoint)} characters")
+
+    def save(self) -> Path:
+        return self._stage.save()
+
+    def export(self, path: str | os.PathLike[str]) -> Path:
+        return self._stage.export(path)
+
+
+async def test_undo_keeps_the_step_when_restore_fails(tmp_path: Path) -> None:
+    stage = _UnrestorableStage(open_stage(copy_example(tmp_path)))
+    provider = FakeProvider(tool_round(apply_call("c1", CREATE_CRATE)), text_round("ok"))
+    session = await open_session(
+        stage, scripted_settings(), approval=FakeGate(), provider_factory=factory_for(provider), environ={}
+    )
+    await session.ask("hi")
+
+    with pytest.raises(SceneError, match="cannot restore"):
+        session.undo()
+    assert session.can_undo
+    assert len(session.history) == 4
+    assert has_prim(stage, CRATE)
+    await session.aclose()
+
+
+def test_headless_prompt_and_answer_text() -> None:
+    assert "apply_scene_ops" in headless_system_prompt(python=False)
+    assert answer_text(TurnFinished(TurnEndReason.COMPLETED, ())) == ""
+    messages = (Message.assistant("first"), Message.user("q"), Message.assistant("last"))
+    assert answer_text(TurnFinished(TurnEndReason.COMPLETED, messages)) == "last"

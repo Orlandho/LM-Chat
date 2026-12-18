@@ -1,0 +1,268 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""Entry point of the CLI: ``main(argv) -> exit code``.
+
+Order: parse the options, resolve the settings, open the stage (usd-core is imported
+only then), build the agent with ``cli.session.open_session`` (the same
+``app.compose.build_services`` as Kit, with the usd-core scene gateway, the terminal
+approval gate and no Kit executor), run the scripted prompts or the REPL, save if
+asked, and close the MCP hub and the provider in every case.
+
+Ctrl-C: while the session runs, SIGINT cancels the running turn (or the prompt). A
+second Ctrl-C before that turn has unwound, or one during start-up, cancels the whole
+session; the resources are still closed. Exit codes: ``console.EXIT_*``.
+
+Output: the conversation goes to stdout (text, or JSON lines with ``--json``); the
+banner, approval prompts and errors go to stderr. No API key is ever printed: the
+banner shows where a key comes from (``env:NAME``, ``file`` or ``none``), never its value.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import io
+import logging
+import os
+import signal
+import sys
+import threading
+from collections.abc import Mapping, Sequence
+from types import FrameType
+from typing import Any, TextIO
+
+from ..app.compose import ProviderFactory
+from ..app.settings import AppSettings
+from ..domain.errors import ConfigError, LMChatError, SceneUnavailableError
+from ..providers.presets import create_provider
+from .console import EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE, Console
+from .options import PROG, CliOptions, parse_args, resolve_settings
+from .output import EventSink, JsonOutput, TextOutput
+from .session import EditableStage, StageSession, open_session, open_stage
+from .terminal import ApprovalPolicy, LineReader, TerminalApprovalGate
+
+_PACKAGE_LOGGER = "orlandodorival.lm_chat"
+_LOG_FORMAT = f"{PROG}: %(levelname)s: %(message)s"
+
+
+def _tolerant(stream: TextIO) -> TextIO:
+    """``stream``, set to replace characters the console encoding cannot show."""
+    result: TextIO = stream
+    if isinstance(stream, io.TextIOWrapper):
+        with contextlib.suppress(ValueError, OSError):
+            stream.reconfigure(errors="replace")
+    return result
+
+
+def _is_terminal(stream: TextIO) -> bool:
+    try:
+        return stream.isatty()
+    except (OSError, ValueError):
+        return False
+
+
+def _exit_status(stop: SystemExit) -> int:
+    code = stop.code
+    if code is None:
+        return EXIT_OK
+    return code if isinstance(code, int) else EXIT_USAGE
+
+
+def _error(err: TextIO, message: str) -> None:
+    err.write(f"{PROG}: error: {message}\n")
+    err.flush()
+
+
+def _approvals_text(gate: TerminalApprovalGate) -> str:
+    if gate.policy is ApprovalPolicy.APPROVE_WRITES:
+        return "approved (--approve-writes)"
+    if gate.policy is ApprovalPolicy.DENY_ALL:
+        return "denied (--deny-all)"
+    return "ask y/N" if gate.interactive else "denied (stdin is not a terminal)"
+
+
+class _Runner:
+    """Owns the event-loop part of a run and routes Ctrl-C to the console."""
+
+    def __init__(
+        self,
+        options: CliOptions,
+        settings: AppSettings,
+        stage: EditableStage,
+        streams: tuple[TextIO, TextIO, TextIO],
+        *,
+        environ: Mapping[str, str],
+        provider_factory: ProviderFactory,
+    ) -> None:
+        self._options = options
+        self._settings = settings
+        self._stage = stage
+        self._in, self._out, self._err = streams
+        self._environ = environ
+        self._provider_factory = provider_factory
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._main: asyncio.Task[Any] | None = None
+        self._console: Console | None = None
+
+    def on_sigint(self, _signum: int, _frame: FrameType | None) -> None:
+        """SIGINT handler: hand Ctrl-C to the event loop, or stop when no loop runs."""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            raise KeyboardInterrupt
+        loop.call_soon_threadsafe(self.interrupt)
+
+    def interrupt(self) -> None:
+        """Ctrl-C on the loop's thread: cancel the turn or prompt, else the whole run."""
+        console = self._console
+        if console is not None and console.interrupt():
+            return
+        if self._main is not None:
+            self._main.cancel()
+
+    async def run(self) -> int:
+        """Build the agent, run the session, save, and close everything."""
+        self._loop = asyncio.get_running_loop()
+        self._main = asyncio.current_task()
+        try:
+            return await self._run()
+        finally:
+            self._loop = None
+
+    async def _run(self) -> int:
+        options = self._options
+        reader = LineReader(self._in)
+        sink: EventSink = JsonOutput(self._out) if options.json else TextOutput(self._out, self._err)
+        gate = TerminalApprovalGate(
+            reader,
+            self._err,
+            interactive=_is_terminal(self._in),
+            policy=options.approval,
+            on_decision=sink.approval,
+        )
+        try:
+            session = await open_session(
+                self._stage,
+                self._settings,
+                approval=gate,
+                enable_python=options.enable_python,
+                provider_factory=self._provider_factory,
+                environ=self._environ,
+            )
+        except LMChatError as error:
+            sink.notice("error", f"{PROG}: error: could not start the agent: {error}")
+            return EXIT_ERROR
+        console = Console(
+            session, reader, sink, self._err, save_in_place=options.save, save_as=options.save_as
+        )
+        self._console = console
+        try:
+            self._banner(session, gate, sink)
+            if options.prompts:
+                code = await console.run_prompts(options.prompts)
+            else:
+                code = await console.repl()
+            return console.finish() if code == EXIT_OK else code
+        finally:
+            self._console = None
+            await session.aclose()
+
+    def _banner(self, session: StageSession, gate: TerminalApprovalGate, sink: EventSink) -> None:
+        profile = self._settings.profile()
+        python = "on (asks every call)" if self._options.enable_python else "off (--enable-run-python)"
+        settings_path = self._options.settings_path
+        settings = str(settings_path) if settings_path.is_file() else f"built-in (no {settings_path})"
+        lines = [
+            f"LM-Chat CLI | {session.description} | key: {profile.key_source(self._environ)}",
+            f"stage: {self._stage.path} (in memory; written only when you save)",
+            f"settings: {settings}",
+            f"stage changes: {_approvals_text(gate)} | run_python: {python}",
+            f"tools: {', '.join(session.tool_names)}",
+        ]
+        if not self._options.prompts:
+            lines.append("Type a request, /help for commands, /quit to exit.")
+        self._err.write("\n".join(lines) + "\n")
+        self._err.flush()
+        if isinstance(sink, JsonOutput):
+            sink.emit(
+                {
+                    "type": "session",
+                    "stage": str(self._stage.path),
+                    "agent": session.description,
+                    "model": session.model,
+                    "tools": list(session.tool_names),
+                    "approvals": gate.policy.value,
+                    "interactive": gate.interactive,
+                }
+            )
+
+
+def _prepare(options: CliOptions, err: TextIO) -> tuple[AppSettings, EditableStage] | int:
+    """Settings and the open stage, or the exit code of the problem (already reported)."""
+    try:
+        settings = resolve_settings(options)
+    except ConfigError as error:
+        _error(err, str(error))
+        return EXIT_USAGE
+    if options.save_as is not None and not options.save_as.expanduser().resolve().parent.is_dir():
+        _error(err, f"--save-as: the folder of {options.save_as} does not exist")
+        return EXIT_USAGE
+    try:
+        stage = open_stage(options.stage)
+    except ModuleNotFoundError as error:
+        if error.name is None or error.name.split(".")[0] != "pxr":
+            raise
+        _error(err, "usd-core is not installed; install it with: python -m pip install usd-core")
+        return EXIT_ERROR
+    except SceneUnavailableError as error:
+        _error(err, f"--stage: {error}")
+        return EXIT_USAGE
+    return settings, stage
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    stdin: TextIO | None = None,
+    stdout: TextIO | None = None,
+    stderr: TextIO | None = None,
+    environ: Mapping[str, str] | None = None,
+    provider_factory: ProviderFactory = create_provider,
+) -> int:
+    """Run the CLI and return its exit code (see ``cli.options.EPILOG``).
+
+    The keyword arguments are test seams: streams, environment (API keys) and the
+    provider factory. By default they are the process's own and the HTTP adapters.
+    """
+    out = stdout if stdout is not None else _tolerant(sys.stdout)
+    err = stderr if stderr is not None else _tolerant(sys.stderr)
+    inp = stdin if stdin is not None else sys.stdin
+    try:
+        options = parse_args(argv, out=out, err=err)
+    except SystemExit as stop:
+        return _exit_status(stop)
+    prepared = _prepare(options, err)
+    if isinstance(prepared, int):
+        return prepared
+    settings, stage = prepared
+    env = os.environ if environ is None else environ
+    runner = _Runner(
+        options, settings, stage, (inp, out, err), environ=env, provider_factory=provider_factory
+    )
+
+    handler = logging.StreamHandler(err)
+    handler.setFormatter(logging.Formatter(_LOG_FORMAT))
+    handler.setLevel(logging.WARNING)
+    package_logger = logging.getLogger(_PACKAGE_LOGGER)
+    package_logger.addHandler(handler)
+    on_main_thread = threading.current_thread() is threading.main_thread()
+    previous = signal.signal(signal.SIGINT, runner.on_sigint) if on_main_thread else None
+    try:
+        return asyncio.run(runner.run())
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        err.write(f"\n{PROG}: interrupted\n")
+        err.flush()
+        return EXIT_INTERRUPTED
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGINT, previous)
+        package_logger.removeHandler(handler)

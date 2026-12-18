@@ -3,6 +3,8 @@
 """``run_python``: user-approved Python executed in the Kit process.
 
 This is trusted code with the full rights of the Kit process. It is not a sandbox.
+Another host (the CLI) can run it elsewhere: it passes its own ``CodeExecutor`` and a
+``PythonHost`` that tells the model and the user where the code runs.
 Its effect is EXTERNAL, so every call asks the user, and its output is untrusted.
 ``lint`` is a usability check shown in the approval dialog, not a security control:
 it looks for a fixed list of risky calls, and code can always reach the same
@@ -181,28 +183,41 @@ def _has_break(loop: ast.While) -> bool:
     return any(isinstance(node, ast.Break | ast.Return | ast.Raise) for node in ast.walk(loop))
 
 
-_SCHEMA: JsonObject = {
-    "type": "object",
-    "properties": {
-        "code": {
-            "type": "string",
-            "description": "Python source. Globals: omni, stage (the open Usd.Stage or None). "
-            "print() output is returned.",
-        }
-    },
-    "required": ["code"],
-    "additionalProperties": False,
-}
+@dataclass(frozen=True, slots=True)
+class PythonHost:
+    """How ``run_python`` describes the process its code runs in.
 
-_SPEC = ToolSpec(
-    "run_python",
-    "Run Python inside the NVIDIA Omniverse Kit process, with the full rights of that process "
+    ``description`` is the tool description the model reads, ``code_help`` describes
+    the ``code`` field (the globals), and ``preview_title`` is the first line of the
+    approval preview. Each host states honestly that the code is not sandboxed.
+    """
+
+    description: str
+    code_help: str
+    preview_title: str
+
+
+KIT_HOST = PythonHost(
+    description="Run Python inside the NVIDIA Omniverse Kit process, with the full rights of that process "
     "(it is not sandboxed). The user reviews and approves the exact code before every run. "
     "Globals: omni, stage. Output is what the code prints. Prefer apply_scene_ops for scene "
     "edits; use this only for what the typed tools cannot do.",
-    json.dumps(_SCHEMA, separators=(",", ":")),
-    ToolEffect.EXTERNAL,
+    code_help="Python source. Globals: omni, stage (the open Usd.Stage or None). print() output is returned.",
+    preview_title="Python code to run in the Kit process (full process rights, not sandboxed):",
 )
+
+
+def run_python_spec(host: PythonHost = KIT_HOST) -> ToolSpec:
+    """The ``run_python`` spec, described for ``host``."""
+    schema: JsonObject = {
+        "type": "object",
+        "properties": {"code": {"type": "string", "description": host.code_help}},
+        "required": ["code"],
+        "additionalProperties": False,
+    }
+    return ToolSpec(
+        "run_python", host.description, json.dumps(schema, separators=(",", ":")), ToolEffect.EXTERNAL
+    )
 
 
 def _code_argument(arguments: JsonObject) -> str:
@@ -218,24 +233,26 @@ def _code_argument(arguments: JsonObject) -> str:
 
 
 class RunPythonTool(Tool):
-    """EXTERNAL tool ``run_python`` with a single ``code`` string argument."""
+    """EXTERNAL tool ``run_python`` with a single ``code`` string argument.
 
-    def __init__(self, executor: CodeExecutor) -> None:
+    ``host`` describes where ``executor`` runs the code (default: the Kit process).
+    """
+
+    def __init__(self, executor: CodeExecutor, host: PythonHost = KIT_HOST) -> None:
         self._executor = executor
+        self._host = host
+        self._spec = run_python_spec(host)
 
     @property
     def spec(self) -> ToolSpec:
         """See ``Tool.spec``."""
-        return _SPEC
+        return self._spec
 
     def preview(self, arguments: JsonObject) -> str:
         """See ``Tool.preview``. Returns the code and lint warnings."""
         code = _code_argument(arguments)
         warnings = lint(code)
-        parts = [
-            "Python code to run in the Kit process (full process rights, not sandboxed):",
-            code,
-        ]
+        parts = [self._host.preview_title, code]
         if warnings:
             parts.append("Lint warnings (a usability check, not a safety guarantee):")
             parts.extend(f"- {w}" for w in warnings)

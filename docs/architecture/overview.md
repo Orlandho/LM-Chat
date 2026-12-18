@@ -6,20 +6,22 @@ turn. The decision behind it is [ADR-006](ADR-006-core-v2.md). Paths are relativ
 
 ## Layers
 
-One Kit extension, one Python package, seven layers. A layer may import only the layers
+One Kit extension, one Python package, eight layers. A layer may import only the layers
 listed for it.
 
 | Layer | Holds | May import |
 |---|---|---|
 | `domain/` | Frozen values (`Message`, `ToolCall`, `ToolResult`, `SceneOp`s), the `StreamEvent` union, the `LMChatError` hierarchy. Standard library only. | nothing |
 | `providers/` | `ChatProvider` port; `OpenAICompatProvider`, `AnthropicProvider` (aiohttp). | `domain` |
-| `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests). | `domain` |
+| `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests and the CLI); `UsdFileStage` (a stage opened from a file, with checkpoints and saving). | `domain` |
 | `tools/` | `Tool` port; scene tools, `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
 | `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; UI events. | `domain`, `providers`, `scene`, `tools` |
 | `app/` | `SettingsStore` and `AppSettings`, `HistoryStore`, atomic owner-only JSON files, and `build_services`, the Kit-free composition of the agent graph. | `domain`, `providers`, `scene`, `tools`, `agent` |
-| `kit/` | The single `IExt`, the omni.ui window, `KitApprovalGate`, `KitSceneGateway`, `KitPythonExecutor`, `atomic_undo_group`, and the Kit side of start-up and shutdown. | everything |
+| `cli/` | The command-line host: the headless `StageSession` API (`open_stage`, `open_session`), the terminal approval gate, the REPL and `--json` output, and `run_python` in the CLI process (off by default). | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
+| `kit/` | The single `IExt`, the omni.ui window, `KitApprovalGate`, `KitSceneGateway`, `KitPythonExecutor`, `atomic_undo_group`, and the Kit side of start-up and shutdown. | everything except `cli` |
 
 Two more rules: only `kit/` imports `omni` or `carb`, and only `scene/` imports `pxr`.
+The Kit window and the CLI are two hosts of the same `build_services` graph.
 `tests/v2/test_import_boundaries.py` checks the table and both rules on the source of
 every module. `tests/v2/test_import_isolation.py` imports the non-Kit layers in a clean
 interpreter without Kit.
@@ -204,6 +206,7 @@ at startup. The Kit tests turn it off and call `LMChatExtension.connect` themsel
 | Agent loop with scripted fake providers | `tests/v2/agent/` | pytest, CI |
 | Scene tools, `run_python` lint, MCP against a fake stdio server | `tests/v2/tools/` | pytest, CI |
 | Settings, history, atomic files, `build_services` with a scripted provider | `tests/v2/app/` | pytest, CI |
+| CLI end to end: usd-core stage file, real loop, terminal approvals, undo, saving, `--json`, and `python -m` against a local HTTP server | `tests/v2/cli/` | pytest, CI |
 | Extension, window and approval prompt (real loop; scripted provider and recording tools) | `kit/tests/test_smoke.py` | Kit, local |
 | End to end: scripted provider, real loop, `KitSceneGateway`, approval | `kit/tests/test_acceptance.py` | Kit, local |
 | `KitSceneGateway` commands, undo and rollback | `kit/tests/test_scene_gateway.py` | Kit, local |
