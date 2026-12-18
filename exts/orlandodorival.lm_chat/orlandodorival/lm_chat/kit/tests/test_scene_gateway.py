@@ -9,9 +9,11 @@ commands and methods of the stage object that ``omni.usd`` returns.
 
 from __future__ import annotations
 
+import tempfile
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import cast
+from pathlib import Path
+from typing import Any, cast
 from unittest import mock
 
 import omni.kit.commands
@@ -22,10 +24,13 @@ import omni.usd
 from orlandodorival.lm_chat.domain.errors import SceneApplyError
 from orlandodorival.lm_chat.domain.scene import (
     ApplyResult,
+    AssetAuditLimits,
+    AssetRefKind,
     BindMaterial,
     CreatePrim,
     DeletePrims,
     GroupPrims,
+    MissingAsset,
     MovePrim,
     PrimDetail,
     PrimQuery,
@@ -243,3 +248,68 @@ class TestKitSceneGateway(omni.kit.test.AsyncTestCase):
             raise KeyError("boom")
         self.assertEqual(self._scene(), before)
         self.assertEqual(len(_undo_stack()), 0)
+
+
+_LAYER_TEXT = '#usda 1.0\n(\n    defaultPrim = "Asset"\n)\n\ndef Xform "Asset"\n{\n}\n'
+
+
+class TestKitSceneGatewayLayers(omni.kit.test.AsyncTestCase):
+    """``audit_missing_assets`` and ``layer_stack`` on a Kit stage, with Kit's asset resolver."""
+
+    async def setUp(self) -> None:
+        """Open a new stage with two prims and make a folder with one layer file."""
+        await omni.usd.get_context().new_stage_async()
+        self._gateway = KitSceneGateway()
+        self._gateway.apply(
+            (CreatePrim(_ROOT, "Xform"), CreatePrim(_CUBE, "Cube"), CreatePrim(_SPHERE, "Sphere"))
+        )
+        omni.kit.undo.clear_stack()
+        self._folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        folder = Path(self._folder.name)
+        (folder / "exists.usda").write_text(_LAYER_TEXT, encoding="utf-8")
+        self._exists = (folder / "exists.usda").as_posix()
+        self._missing = (folder / "missing.usda").as_posix()
+        self._stage = cast("Any", omni.usd.get_context().get_stage())  # a pxr Usd.Stage
+        self._root = str(self._stage.GetRootLayer().identifier)
+
+    async def tearDown(self) -> None:
+        """Close the stage, then delete the folder."""
+        omni.kit.undo.clear_stack()
+        await omni.usd.get_context().close_stage_async()
+        self._folder.cleanup()
+
+    async def test_audit_reports_what_kit_cannot_resolve(self) -> None:
+        """A missing sublayer and reference are reported with their spec; an existing file is not."""
+        self._stage.GetPrimAtPath(_CUBE).GetReferences().AddReference(self._exists)
+        self._stage.GetPrimAtPath(_SPHERE).GetReferences().AddReference(self._missing)
+        self._stage.GetRootLayer().subLayerPaths.append(self._missing)
+
+        report = self._gateway.audit_missing_assets(AssetAuditLimits())
+
+        self.assertIn(
+            MissingAsset(AssetRefKind.REFERENCE, self._missing, self._root, _SPHERE), report.missing
+        )
+        self.assertIn(MissingAsset(AssetRefKind.SUBLAYER, self._missing, self._root), report.missing)
+        self.assertNotIn(self._exists, [entry.asset_path for entry in report.missing])
+        self.assertFalse(report.truncated)
+
+    async def test_layer_stack_flags_and_edit_target(self) -> None:
+        """Session first, then the root (the edit target) with a muted and a missing sublayer."""
+        root_layer = self._stage.GetRootLayer()
+        root_layer.subLayerPaths.append(self._exists)
+        root_layer.subLayerPaths.append(self._missing)
+        self._stage.MuteLayer(self._exists)
+
+        report = self._gateway.layer_stack()
+
+        self.assertEqual(report.edit_target, self._root)
+        self.assertTrue(report.layers[0].session)
+        main = [layer for layer in report.layers if not layer.session]
+        root = main[0]
+        self.assertEqual(root.identifier, self._root)
+        self.assertEqual((root.depth, root.anonymous, root.edit_target), (0, True, True))
+        # Kit's resolver may spell file identifiers its own way, so match the sublayers by flags.
+        self.assertEqual(
+            [(layer.depth, layer.muted, layer.missing) for layer in main[1:]],
+            [(1, True, False), (1, False, True)],
+        )

@@ -21,7 +21,7 @@ Every tool declares one effect in its `ToolSpec` (`domain/tools.py`, `ToolEffect
 
 | Effect | Meaning | Tools | Approval |
 |---|---|---|---|
-| `READ` | Reads the stage or app state. | `scene_snapshot`, `describe_prim`, `find_prims` | Never asked. |
+| `READ` | Reads the stage or app state. | `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack` | Never asked. |
 | `WRITE` | Changes the open stage through `SceneGateway.apply`, as one undo step. | `apply_scene_ops` | Asked before each call. The prompt offers "Approve stage changes for the rest of this session", off by default. |
 | `EXTERNAL` | May act beyond the stage: files, network, processes, Kit settings. | `run_python`, every MCP tool (`mcp__<server>__<tool>`) | Asked before every call. Never remembered. |
 
@@ -168,10 +168,12 @@ Other limits:
   and the user profile paths) reach every server.
 - **Remembered WRITE approvals.** After the user opts in, `apply_scene_ops` runs without
   asking for the rest of the session. The changes stay undoable.
-- **Prompt injection.** Scene text (prim names, attribute values) and tool output can
-  steer the model. READ results, including scene text, are not wrapped in the envelope.
-  The control is approval of WRITE and EXTERNAL calls, so users must read what they
-  approve.
+- **Prompt injection.** Scene text (prim names, attribute values, asset paths, layer
+  identifiers) and tool output can steer the model. READ results, including scene text,
+  are not wrapped in the envelope. `audit_missing_assets` and `get_layer_stack` write
+  asset paths and layer identifiers as JSON strings cut at 300 characters, so that text
+  cannot add lines of its own, but it still reaches the model. The control is approval
+  of WRITE and EXTERNAL calls, so users must read what they approve.
 - **Data sent to the provider.** Each turn sends a scene snapshot (up to 200 prims, depth
   6 by default), the conversation and tool results to the configured endpoint. With a
   cloud provider, that data leaves the machine.

@@ -65,10 +65,13 @@ from omni.kit.usd_undo import UsdLayerUndo
 from ..domain.errors import SceneApplyError, SceneError, SceneUnavailableError
 from ..domain.scene import (
     ApplyResult,
+    AssetAuditLimits,
     BindMaterial,
     CreatePrim,
     DeletePrims,
     GroupPrims,
+    LayerStackReport,
+    MissingAssetsReport,
     MovePrim,
     PrimDetail,
     PrimQuery,
@@ -170,6 +173,14 @@ class KitSceneGateway(SceneGateway):
     def find_prims(self, query: PrimQuery) -> tuple[str, ...]:
         """See ``SceneGateway.find_prims``."""
         return usd_read.find_prims(self._stage(), query)
+
+    def audit_missing_assets(self, limits: AssetAuditLimits) -> MissingAssetsReport:
+        """See ``SceneGateway.audit_missing_assets``. Paths resolve with Kit's resolver."""
+        return usd_read.audit_missing_assets(self._stage(), limits)
+
+    def layer_stack(self) -> LayerStackReport:
+        """See ``SceneGateway.layer_stack``."""
+        return usd_read.layer_stack(self._stage())
 
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
         """See ``SceneGateway.apply``.

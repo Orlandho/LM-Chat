@@ -52,7 +52,7 @@ flowchart TD
     end
 
     subgraph TOOLS["tools/"]
-        ReadTools["READ: scene_snapshot, describe_prim, find_prims"]
+        ReadTools["READ: scene_snapshot, describe_prim, find_prims,<br/>audit_missing_assets, get_layer_stack"]
         ApplyOps["WRITE: apply_scene_ops"]
         RunPython["EXTERNAL: run_python"]
         McpTools["EXTERNAL: mcp__server__tool"]

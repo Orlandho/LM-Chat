@@ -9,6 +9,9 @@ from typing import Protocol
 
 from ..domain.scene import (
     ApplyResult,
+    AssetAuditLimits,
+    LayerStackReport,
+    MissingAssetsReport,
     PrimDetail,
     PrimQuery,
     SceneOp,
@@ -42,6 +45,25 @@ class SceneGateway(Protocol):
 
     def find_prims(self, query: PrimQuery) -> tuple[str, ...]:
         """Return paths matching ``query`` in depth-first order, at most ``query.limit``."""
+        ...
+
+    def audit_missing_assets(self, limits: AssetAuditLimits) -> MissingAssetsReport:
+        """Return the authored asset paths that do not resolve, with where each is authored.
+
+        Scans every layer the stage uses (not muted layers, and not the layers of
+        payloads that are not loaded) for sublayers, references, payloads and
+        ``asset``/``asset[]`` attribute values (default and time samples), including
+        specs inside unselected variants. Each path is resolved the way the stage
+        resolves it: anchored to its layer, in the stage's resolver context. Opens no
+        layer and changes nothing. At most ``limits.max_missing`` entries.
+        """
+        ...
+
+    def layer_stack(self) -> LayerStackReport:
+        """Return the stage's layer stack in strength order, with flags and the edit target.
+
+        Lists muted and missing sublayers too. Opens no layer and changes nothing.
+        """
         ...
 
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:

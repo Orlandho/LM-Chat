@@ -25,10 +25,13 @@ from pxr import Gf, Kind, Sdf, Usd, UsdGeom, UsdShade
 from ..domain.errors import SceneApplyError, SceneError
 from ..domain.scene import (
     ApplyResult,
+    AssetAuditLimits,
     BindMaterial,
     CreatePrim,
     DeletePrims,
     GroupPrims,
+    LayerStackReport,
+    MissingAssetsReport,
     MovePrim,
     PrimDetail,
     PrimQuery,
@@ -41,11 +44,13 @@ from ..domain.scene import (
 from ..domain.values import Vec3
 from .gateway import SceneGateway
 from .usd_read import (
+    audit_missing_assets,
     build_snapshot,
     describe_prim,
     existing_prims,
     find_prims,
     group_parent_path,
+    layer_stack,
     validate_op,
     verify_op,
 )
@@ -82,6 +87,14 @@ class UsdSceneGateway(SceneGateway):
     def find_prims(self, query: PrimQuery) -> tuple[str, ...]:
         """See ``SceneGateway.find_prims``."""
         return find_prims(self._stage, query)
+
+    def audit_missing_assets(self, limits: AssetAuditLimits) -> MissingAssetsReport:
+        """See ``SceneGateway.audit_missing_assets``."""
+        return audit_missing_assets(self._stage, limits)
+
+    def layer_stack(self) -> LayerStackReport:
+        """See ``SceneGateway.layer_stack``."""
+        return layer_stack(self._stage)
 
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
         """See ``SceneGateway.apply``.
