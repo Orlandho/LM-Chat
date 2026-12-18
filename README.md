@@ -148,7 +148,10 @@ folder on the search path.
   (`choose_model` in `app/compose.py`).
 - Settings and history files are written atomically with mode `0o600` in a `0o700`
   directory (`app/_files.py`; best effort on Windows). Chat sessions go to
-  `~/.lm_chat/sessions`, or `$LM_CHAT_STORAGE_PATH` when set (`app/history.py`).
+  `~/.lm_chat/sessions`, or `$LM_CHAT_STORAGE_PATH` when set (`app/history.py`). They
+  hold messages only, never API keys or headers. A session file that is not valid JSON
+  is moved to `quarantine/` in that folder, and the window says so. Set
+  `/exts/orlandodorival.lm_chat/saveHistory` to false to keep chats in memory only.
 - `repr` hides secrets: `ProviderConfig` leaves out `api_key` and `extra_headers`, and
   `McpServerConfig` shows only how many `args` and `env` entries it has. Provider error
   text is redacted (`providers/_http.py`).
@@ -221,9 +224,8 @@ Known limits of the 2.0.0 design:
 - No provider or model picker and no settings UI: edit the settings file, then re-enable
   the extension. The model is the profile's default, or else the first one the provider
   lists.
-- The window keeps the conversation in memory. `app/history.py` can save and load
-  sessions, but the window does not use it yet, so a conversation is not kept between
-  sessions.
+- Saved chats can be filtered by title only; there is no search in message text. A turn
+  that is stopped or fails is not saved.
 - `run_python` has no timeout: an endless loop blocks Kit's main thread. Direct USD API
   edits in it bypass Kit's undo stack.
 - `tool_timeout_s` only interrupts tools that await (MCP). Scene tools and `run_python`

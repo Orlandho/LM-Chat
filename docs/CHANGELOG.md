@@ -74,6 +74,21 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   real loop, `KitSceneGateway`, `KitPythonExecutor` and approval gate. (#163)
 - CI: 80% branch-coverage gate on the package without `kit/`, JUnit and coverage reports
   kept per commit SHA, and `docs/QA_MATRIX.md`. (#165)
+- Saved chats in the Kit window (LMCHAT-22): each finished turn is saved, the newest chat
+  comes back when the extension starts again, and a "Saved chats" list opens, filters (by
+  title), refreshes and deletes chats (two clicks: Delete, then Confirm); New chat starts
+  an empty one. Kit setting `/exts/orlandodorival.lm_chat/saveHistory` (default true).
+  Headless logic in `app/sessions.py` (`SessionManager`).
+
+### Fixed
+
+- A chat history file that is not valid JSON, or not a session, is moved to
+  `<history folder>/quarantine/` with a notice in the window, instead of being skipped
+  or stopping the window. A file that cannot be read (I/O error, too large) is left in
+  place and named in the notice. (LMCHAT-22)
+- Saving text with a lone surrogate (half of a UTF-16 pair, which models and MCP servers
+  can send) no longer fails with `UnicodeEncodeError`; it is written as a `\u` escape
+  and read back unchanged. (LMCHAT-22)
 
 ### Changed
 

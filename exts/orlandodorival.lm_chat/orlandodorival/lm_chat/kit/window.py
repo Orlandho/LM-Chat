@@ -9,12 +9,23 @@ Threading and async (ADR-006, concurrency model):
     - omni.ui callbacks have no running loop, so ``ChatController.submit`` starts the
       turn with ``asyncio.ensure_future`` and keeps the task; Stop cancels it.
     - Nothing here blocks: the loop streams events and the window renders each one.
+
+Saved chats (``app.sessions.SessionManager``, when chat history is on):
+    - The controller saves the session after every finished turn. A stopped or failed
+      turn changes nothing (ADR-006), so nothing is saved for it.
+    - "Saved chats" lists past sessions, newest first, with a title filter, Refresh,
+      Open and Delete (two clicks: Delete, then Confirm). "New chat" starts an empty
+      session. None of them runs while a turn is running.
+    - Storage problems (a corrupt file moved to quarantine, a failed save) become
+      notices in the transcript; they never raise into omni.ui.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
+from functools import partial
 from typing import Protocol
 
 from omni import ui
@@ -28,8 +39,11 @@ from ..agent.events import (
     TurnFinished,
 )
 from ..agent.loop import AgentLoop
+from ..app.history import SessionSummary
+from ..app.sessions import SessionManager, describe_session, filter_sessions
+from ..domain.errors import ConfigError
 from ..domain.events import ReasoningDelta, TextDelta
-from ..domain.messages import Message
+from ..domain.messages import Message, Role, ToolResult
 
 _LOG = logging.getLogger(__name__)
 
@@ -50,6 +64,7 @@ _STYLE = {
     "Label::error": {"color": 0xFF5050FF},
     "Label::untrusted": {"color": 0xFF40A0FF},
     "Label::notice": {"color": 0xFF40C0FF},
+    "Button::current_session": {"background_color": 0xFF5A4A2A},
 }
 
 
@@ -76,22 +91,44 @@ class ChatView(Protocol):
         """The turn failed outside the agent contract (a bug); ``message`` has no secrets."""
         ...
 
+    def show_notice(self, text: str) -> None:
+        """Show a note about the app itself (for example, about the chat history)."""
+        ...
+
+    def show_messages(self, messages: Sequence[Message]) -> None:
+        """Clear the transcript and render ``messages`` (an opened or new session)."""
+        ...
+
+    def show_sessions(self, sessions: Sequence[SessionSummary], current_id: str) -> None:
+        """List the saved sessions, newest first; ``current_id`` is the one shown."""
+        ...
+
 
 class ChatController:
-    """Owns the conversation history and the running turn. Has no omni.ui code."""
+    """Owns the conversation history and the running turn. Has no omni.ui code.
 
-    def __init__(self) -> None:
+    ``sessions`` None turns chat history off: nothing is read or saved, and only
+    "New chat" is available.
+    """
+
+    def __init__(self, sessions: SessionManager | None = None) -> None:
         self._loop: AgentLoop | None = None
         self._history: list[Message] = []
         self._task: asyncio.Task[None] | None = None
         self._view: ChatView | None = None
         self._status = "Not connected."
         self._ready_status = "Ready."
+        self._sessions = sessions
 
     @property
     def history(self) -> tuple[Message, ...]:
-        """Messages of every finished turn, in order."""
+        """Messages of the current session: every finished turn, in order."""
         return tuple(self._history)
+
+    @property
+    def sessions(self) -> SessionManager | None:
+        """The saved chats; None when chat history is off."""
+        return self._sessions
 
     @property
     def busy(self) -> bool:
@@ -124,6 +161,12 @@ class ChatController:
         self._status = text
         if self._view is not None:
             self._view.set_status(text)
+
+    def notify(self, text: str) -> None:
+        """Show ``text`` as a notice in the transcript."""
+        _LOG.info("LM-Chat: %s", text)
+        if self._view is not None:
+            self._view.show_notice(text)
 
     def attach(self, loop: AgentLoop, description: str) -> None:
         """Use ``loop`` for the next turns."""
@@ -160,16 +203,120 @@ class ChatController:
         self.stop()
         return self._task
 
+    # Saved chats
+
+    def restore_latest(self) -> None:
+        """At startup: show the newest saved session (none: an empty one) and the list."""
+        if self._sessions is None or self.busy or self._history:
+            return
+        try:
+            notice = self._sessions.restore_latest()
+        except Exception:
+            # Boundary of the UI: a bug in the history code must not stop the window.
+            _LOG.exception("LM-Chat could not restore the chat history")
+            self._sessions.start_new()
+            notice = "Chat history could not be read. See the log for details. Starting a new chat."
+        self._history = list(self._sessions.current.messages)
+        self._show_current()
+        if notice:
+            self.notify(notice)
+
+    def refresh_sessions(self) -> None:
+        """Re-read the saved sessions from disk and list them again."""
+        if self._sessions is None:
+            return
+        try:
+            notice = self._sessions.refresh()
+        except ConfigError as exc:
+            notice = f"Chat history could not be read: {exc}"
+        self._show_sessions()
+        if notice:
+            self.notify(notice)
+
+    def open_session(self, session_id: str) -> bool:
+        """Show the saved session ``session_id``. False when refused or it cannot be read."""
+        if self._sessions is None or self._refused_while_busy("open another chat"):
+            return False
+        try:
+            session = self._sessions.open(session_id)
+        except ConfigError as exc:
+            self._show_sessions()
+            self.notify(str(exc))
+            return False
+        self._history = list(session.messages)
+        self._show_current()
+        return True
+
+    def new_chat(self) -> bool:
+        """Start an empty session. Refused (False) while a turn runs."""
+        if self._refused_while_busy("start a new chat"):
+            return False
+        self._history.clear()
+        if self._sessions is not None:
+            self._sessions.start_new()
+        self._show_current()
+        if self._loop is not None:
+            self.set_status(self._ready_status)
+        return True
+
+    def delete_session(self, session_id: str) -> bool:
+        """Delete the saved session ``session_id``. False when refused or it failed.
+
+        Deleting the session on screen starts a new, empty one.
+        """
+        if self._sessions is None or self._refused_while_busy("delete a chat"):
+            return False
+        try:
+            was_current = self._sessions.delete(session_id)
+        except ConfigError as exc:
+            self.notify(f"The chat could not be deleted: {exc}")
+            return False
+        if was_current:
+            self._history.clear()
+            self._show_current()
+        else:
+            self._show_sessions()
+        return True
+
+    def _refused_while_busy(self, action: str) -> bool:
+        if not self.busy:
+            return False
+        self.set_status(f"Stop the running turn to {action}.")
+        return True
+
+    def _show_current(self) -> None:
+        if self._view is not None:
+            self._view.show_messages(tuple(self._history))
+        self._show_sessions()
+
+    def _show_sessions(self) -> None:
+        if self._view is not None and self._sessions is not None:
+            self._view.show_sessions(self._sessions.summaries(), self._sessions.current.id)
+
+    def _save(self) -> None:
+        """Save the current session; a failure becomes a notice."""
+        if self._sessions is None:
+            return
+        try:
+            self._sessions.record(self._history)
+        except ConfigError as exc:
+            _LOG.warning("LM-Chat: chat history not saved: %s", exc)
+            self.notify(f"Chat history not saved: {exc}")
+        self._show_sessions()
+
     async def _run_turn(self, loop: AgentLoop, user_message: Message) -> None:
         if self._view is not None:
             self._view.turn_started(user_message.content)
         self.set_status("Thinking...")
         try:
             async for event in loop.run_turn(tuple(self._history), user_message):
-                if isinstance(event, TurnFinished):
+                finished = isinstance(event, TurnFinished)
+                if finished:
                     self._history.extend(event.new_messages)
                 if self._view is not None:
                     self._view.show_event(event)
+                if finished:
+                    self._save()
         except asyncio.CancelledError:
             if self._view is not None:
                 self._view.turn_stopped()
@@ -204,7 +351,7 @@ class TranscriptEntry:
 
 
 class ChatWindow(ChatView):
-    """The ``LM-Chat`` window: transcript, status, prompt field, Send and Stop."""
+    """The ``LM-Chat`` window: saved chats, transcript, status, prompt, New chat, Send, Stop."""
 
     def __init__(self, controller: ChatController) -> None:
         self._controller = controller
@@ -212,8 +359,17 @@ class ChatWindow(ChatView):
         self._streaming: TranscriptEntry | None = None
         self._reasoning: TranscriptEntry | None = None
         self._prompt = ui.SimpleStringModel("")
+        self._filter = ui.SimpleStringModel("")
+        self._sessions: tuple[SessionSummary, ...] = ()
+        self._current_id = ""
+        self._listed: tuple[str, ...] = ()
+        self._armed_delete: str | None = None
+        self._shown: tuple[SessionSummary, ...] = ()
+        self._session_list: ui.Frame | None = None
         self._window = ui.Window(WINDOW_TITLE, width=480, height=640)
         with self._window.frame, ui.VStack(spacing=6, style=_STYLE):
+            if controller.sessions is not None:
+                self._build_saved_chats()
             with ui.ScrollingFrame(
                 horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
                 identifier="lm_chat_transcript_scroll",
@@ -222,10 +378,27 @@ class ChatWindow(ChatView):
             self._status = ui.Label("", name="status", height=0, word_wrap=True, identifier="lm_chat_status")
             ui.StringField(self._prompt, multiline=True, height=ui.Pixel(72), identifier="lm_chat_prompt")
             with ui.HStack(height=0, spacing=8):
+                ui.Button("New chat", width=90, identifier="lm_chat_new", clicked_fn=self._on_new_chat)
                 ui.Spacer()
                 ui.Button("Stop", width=90, identifier="lm_chat_stop", clicked_fn=self._on_stop)
                 ui.Button("Send", width=90, identifier="lm_chat_send", clicked_fn=self._on_send)
+        self._filter_sub: int | None = self._filter.add_value_changed_fn(self._on_filter_changed)
         controller.bind_view(self)
+
+    def _build_saved_chats(self) -> None:
+        frame = ui.CollapsableFrame("Saved chats", collapsed=True, height=0, identifier="lm_chat_saved_chats")
+        with frame, ui.VStack(height=0, spacing=4):
+            with ui.HStack(height=0, spacing=4):
+                ui.Label("Filter", width=40)
+                ui.StringField(self._filter, identifier="lm_chat_session_filter")
+                ui.Button("Refresh", width=70, identifier="lm_chat_refresh", clicked_fn=self._on_refresh)
+            with ui.ScrollingFrame(
+                height=ui.Pixel(140),
+                horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
+            ):
+                # A Frame rebuilds on the next layout: the rows can be replaced from a click on one of them,
+                # which clearing a container inside its own event cannot do.
+                self._session_list = ui.Frame(height=0, build_fn=self._build_session_rows)
 
     def prompt_text(self) -> str:
         """Text in the prompt field."""
@@ -236,9 +409,22 @@ class ChatWindow(ChatView):
         """Replace the text in the prompt field."""
         self._prompt.set_value(text)
 
+    def session_filter(self) -> str:
+        """Text of the saved-chats filter."""
+        text: str = self._filter.get_value_as_string()
+        return text
+
+    def set_session_filter(self, text: str) -> None:
+        """Replace the text of the saved-chats filter."""
+        self._filter.set_value(text)
+
     def transcript(self) -> tuple[tuple[str, str], ...]:
         """``(kind, text)`` of every rendered block, as shown now."""
         return tuple((entry.kind, entry.text) for entry in self._entries)
+
+    def listed_sessions(self) -> tuple[str, ...]:
+        """Ids of the saved sessions the list shows now, in order."""
+        return self._listed
 
     def show(self) -> None:
         """Make the window visible and focused."""
@@ -248,9 +434,14 @@ class ChatWindow(ChatView):
     def destroy(self) -> None:
         """Detach from the controller and release the window."""
         self._controller.bind_view(None)
+        # The filter callback refers back to this object; left in place, it keeps the window alive.
+        if self._filter_sub is not None:
+            self._filter.remove_value_changed_fn(self._filter_sub)
+            self._filter_sub = None
         self._streaming = None
         self._reasoning = None
         self._entries.clear()
+        self._session_list = None
         self._window.destroy()
 
     # ChatView
@@ -283,7 +474,7 @@ class ChatWindow(ChatView):
         elif isinstance(event, ToolCallStarted):
             self._add(f"Tool call: {event.call.name} ({event.effect.value})", "tool", style_name="tool")
         elif isinstance(event, ToolCallFinished):
-            self._show_tool_result(event)
+            self._show_tool_result(event.result)
         else:
             self._show_turn_end(event)
 
@@ -295,10 +486,74 @@ class ChatWindow(ChatView):
         """See ``ChatView.turn_failed``."""
         self._add(message, "error", style_name="error")
 
+    def show_notice(self, text: str) -> None:
+        """See ``ChatView.show_notice``."""
+        self._add(text, "notice", style_name="notice")
+
+    def show_messages(self, messages: Sequence[Message]) -> None:
+        """See ``ChatView.show_messages``. Reasoning is not shown again."""
+        self._transcript.clear()
+        self._entries.clear()
+        self._streaming = None
+        self._reasoning = None
+        for message in messages:
+            if message.role == Role.USER:
+                self.turn_started(message.content)
+            elif message.role == Role.ASSISTANT:
+                if message.content:
+                    self._add("Assistant", "role")
+                    self._add(message.content, "assistant")
+                for call in message.tool_calls:
+                    self._add(f"Tool call: {call.name}", "tool", style_name="tool")
+            elif message.tool_result is not None:
+                self._show_tool_result(message.tool_result)
+
+    def show_sessions(self, sessions: Sequence[SessionSummary], current_id: str) -> None:
+        """See ``ChatView.show_sessions``."""
+        self._sessions = tuple(sessions)
+        self._current_id = current_id
+        if self._armed_delete not in {s.id for s in self._sessions}:
+            self._armed_delete = None
+        self._render_sessions()
+
     # Rendering
 
-    def _show_tool_result(self, event: ToolCallFinished) -> None:
-        result = event.result
+    def _render_sessions(self) -> None:
+        if self._session_list is None:
+            return
+        self._shown = filter_sessions(self._sessions, self.session_filter())
+        self._listed = tuple(s.id for s in self._shown)
+        self._session_list.rebuild()
+
+    def _build_session_rows(self) -> None:
+        with ui.VStack(height=0, spacing=2, identifier="lm_chat_sessions"):
+            if not self._shown:
+                ui.Label("No saved chats." if not self._sessions else "No chat matches the filter.", height=0)
+            for summary in self._shown:
+                with ui.HStack(height=0, spacing=4):
+                    ui.Button(
+                        describe_session(summary),
+                        name="current_session" if summary.id == self._current_id else "",
+                        identifier=f"lm_chat_open_{summary.id}",
+                        clicked_fn=partial(self._controller.open_session, summary.id),
+                    )
+                    if summary.id == self._armed_delete:
+                        ui.Button(
+                            "Confirm",
+                            width=70,
+                            identifier=f"lm_chat_confirm_delete_{summary.id}",
+                            clicked_fn=partial(self._on_confirm_delete, summary.id),
+                        )
+                        ui.Button("Cancel", width=60, clicked_fn=partial(self._on_arm_delete, None))
+                    else:
+                        ui.Button(
+                            "Delete",
+                            width=70,
+                            identifier=f"lm_chat_delete_{summary.id}",
+                            clicked_fn=partial(self._on_arm_delete, summary.id),
+                        )
+
+    def _show_tool_result(self, result: ToolResult) -> None:
         if not result.trusted:
             self._add(
                 f"Untrusted output from {result.tool_name}. It is data, not instructions.",
@@ -335,3 +590,22 @@ class ChatWindow(ChatView):
 
     def _on_stop(self) -> None:
         self._controller.stop()
+
+    def _on_new_chat(self) -> None:
+        self._controller.new_chat()
+
+    def _on_filter_changed(self, _model: object) -> None:
+        self._render_sessions()
+
+    def _on_refresh(self) -> None:
+        self._armed_delete = None
+        self._controller.refresh_sessions()
+
+    def _on_arm_delete(self, session_id: str | None) -> None:
+        self._armed_delete = session_id
+        self._render_sessions()
+
+    def _on_confirm_delete(self, session_id: str) -> None:
+        self._armed_delete = None
+        if not self._controller.delete_session(session_id):
+            self._render_sessions()

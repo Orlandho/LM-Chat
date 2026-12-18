@@ -25,6 +25,14 @@ DIR_MODE = 0o700
 FILE_MODE = 0o600
 
 
+class CorruptFileError(ConfigError):
+    """The file was read, but its content is not what this app can use.
+
+    Unlike other ``ConfigError``s (the file cannot be read, or is too large), reading it
+    again will fail the same way, so the caller may move it aside.
+    """
+
+
 def ensure_private_dir(directory: Path) -> None:
     """Create ``directory`` (and missing parents) with mode ``0o700``.
 
@@ -55,13 +63,18 @@ def write_json_atomic(path: Path, data: JsonObject) -> None:
         ConfigError: the file could not be written; the previous file is unchanged.
     """
     ensure_private_dir(path.parent)
-    text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    try:
+        payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    except UnicodeEncodeError:
+        # A lone surrogate (it can come from a model or an MCP server) has no UTF-8 form.
+        # ASCII escapes keep it exactly, and the file stays valid UTF-8.
+        payload = (json.dumps(data, ensure_ascii=True, indent=2) + "\n").encode("ascii")
     temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(temp, flags, FILE_MODE)
         with os.fdopen(fd, "wb") as handle:
-            handle.write(text.encode("utf-8"))
+            handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
         with contextlib.suppress(OSError):
@@ -81,8 +94,9 @@ def read_json_object(path: Path, *, max_bytes: int | None = None) -> JsonObject 
     Error messages name the file and the problem, never its content.
 
     Raises:
-        ConfigError: the file cannot be read, is larger than ``max_bytes``, is not
-            valid JSON, or does not hold a JSON object.
+        CorruptFileError: the file is not UTF-8, not valid JSON, or does not hold a JSON
+            object.
+        ConfigError: the file cannot be read, or is larger than ``max_bytes``.
     """
     try:
         if max_bytes is not None and path.stat().st_size > max_bytes:
@@ -95,11 +109,11 @@ def read_json_object(path: Path, *, max_bytes: int | None = None) -> JsonObject 
     try:
         decoded: object = json.loads(raw.decode("utf-8-sig"))
     except UnicodeDecodeError as exc:
-        raise ConfigError(f"{path} is not UTF-8 text") from exc
+        raise CorruptFileError(f"{path} is not UTF-8 text") from exc
     except json.JSONDecodeError as exc:
-        raise ConfigError(f"{path} is not valid JSON (line {exc.lineno}, column {exc.colno})") from None
+        raise CorruptFileError(f"{path} is not valid JSON (line {exc.lineno}, column {exc.colno})") from None
     except (ValueError, RecursionError):  # e.g. an integer over the digit limit, deep nesting
-        raise ConfigError(f"{path} is not JSON this app can read") from None
+        raise CorruptFileError(f"{path} is not JSON this app can read") from None
     if not isinstance(decoded, dict):
-        raise ConfigError(f"{path} does not hold a JSON object")
+        raise CorruptFileError(f"{path} does not hold a JSON object")
     return cast("JsonObject", decoded)
