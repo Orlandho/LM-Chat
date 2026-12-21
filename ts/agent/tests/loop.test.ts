@@ -243,6 +243,7 @@ describe('runAgent', () => {
       model: 'broken',
       // eslint-disable-next-line require-yield -- the point is a stream that throws first
       stream: async function* () {
+        await Promise.resolve();
         throw new Error('boom sk-abcdefghijklmnop');
       },
     };
@@ -307,6 +308,7 @@ describe('runAgent', () => {
       stream: async function* (): AsyncGenerator<StreamEvent> {
         yield { type: 'text_delta', text: 'Hel' };
         controller.abort();
+        await Promise.resolve();
         yield { type: 'error', error: { kind: 'aborted', message: 'The request was aborted.' } };
       },
     };
