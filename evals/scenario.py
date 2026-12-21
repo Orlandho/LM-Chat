@@ -1,0 +1,142 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""Scenario files: loading, validation against ``scenario.schema.json``, typed access."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import cast
+
+from orlandodorival.lm_chat.agent.approval import ApprovalDecision
+from orlandodorival.lm_chat.domain.values import JsonObject, parse_json_object
+
+from . import EVALS_DIR, REPO_ROOT
+from .schema import validate
+
+SCENARIO_DIR = EVALS_DIR / "scenarios"
+SCHEMA_PATH = EVALS_DIR / "scenario.schema.json"
+
+_DECISIONS = {"approve": ApprovalDecision.APPROVED, "deny": ApprovalDecision.DENIED}
+
+
+class ScenarioError(ValueError):
+    """A scenario file is not valid."""
+
+
+@dataclass(frozen=True, slots=True)
+class Constraints:
+    """Limits on how the agent got to the result."""
+
+    max_tool_rounds: int | None = None
+    min_approval_requests: int = 0
+    max_approval_requests: int | None = None
+    required_tools: tuple[str, ...] = ()
+    forbidden_tools: tuple[str, ...] = ()
+    read_before_write: bool = False
+    end_reasons: tuple[str, ...] = ("completed",)
+
+
+@dataclass(frozen=True, slots=True)
+class Scenario:
+    """One validated scenario. ``scene`` holds the checks as written in the file."""
+
+    id: str
+    title: str
+    why: str
+    stage: Path
+    prompts: tuple[str, ...]
+    decisions: tuple[ApprovalDecision, ...]
+    default_decision: ApprovalDecision
+    scene: tuple[JsonObject, ...]
+    constraints: Constraints
+    requires_tools: tuple[str, ...] = ()
+    max_tool_rounds_budget: int | None = None
+    max_repairs_budget: int | None = None
+    answer_matches: tuple[str, ...] = ()
+    answer_not_matches: tuple[str, ...] = ()
+
+
+def _strings(obj: JsonObject, key: str, default: tuple[str, ...] = ()) -> tuple[str, ...]:
+    return tuple(cast("list[str]", obj[key])) if key in obj else default
+
+
+def _int(obj: JsonObject, key: str) -> int | None:
+    value = obj.get(key)
+    return int(value) if isinstance(value, int | float) else None
+
+
+def _object(obj: JsonObject, key: str) -> JsonObject:
+    return cast("JsonObject", obj.get(key, {}))
+
+
+def parse_scenario(data: JsonObject, name: str) -> Scenario:
+    """Validate ``data`` and build a ``Scenario``. ``name`` is the file name without its suffix.
+
+    Raises:
+        ScenarioError: the data breaks the schema, the id differs from ``name``, the stage
+            file does not exist, or a regular expression does not compile.
+    """
+    errors = validate(data, parse_json_object(SCHEMA_PATH.read_text(encoding="utf-8")))
+    if errors:
+        raise ScenarioError(f"{name}: " + "; ".join(errors))
+    if data["id"] != name:
+        raise ScenarioError(f"{name}: id {data['id']!r} differs from the file name")
+    stage = (REPO_ROOT / str(data["stage"])).resolve()
+    if not stage.is_relative_to(REPO_ROOT) or not stage.is_file():
+        raise ScenarioError(f"{name}: no stage file {data['stage']}")
+    answer = _object(data, "answer")
+    matches, not_matches = _strings(answer, "matches"), _strings(answer, "not_matches")
+    for pattern in (*matches, *not_matches):
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise ScenarioError(f"{name}: bad regular expression {pattern!r}: {exc}") from exc
+    approval, budgets, limits = (_object(data, k) for k in ("approval", "budgets", "constraints"))
+    return Scenario(
+        id=name,
+        title=str(data["title"]),
+        why=str(data["why"]),
+        stage=stage,
+        prompts=_strings(data, "prompts"),
+        decisions=tuple(_DECISIONS[d] for d in _strings(approval, "decisions")),
+        default_decision=_DECISIONS[str(approval["default"])],
+        scene=tuple(cast("list[JsonObject]", data["scene"])),
+        constraints=Constraints(
+            max_tool_rounds=_int(limits, "max_tool_rounds"),
+            min_approval_requests=_int(limits, "min_approval_requests") or 0,
+            max_approval_requests=_int(limits, "max_approval_requests"),
+            required_tools=_strings(limits, "required_tools"),
+            forbidden_tools=_strings(limits, "forbidden_tools"),
+            read_before_write=bool(limits.get("read_before_write", False)),
+            end_reasons=_strings(limits, "end_reasons", ("completed",)),
+        ),
+        requires_tools=_strings(data, "requires_tools"),
+        max_tool_rounds_budget=_int(budgets, "max_tool_rounds"),
+        max_repairs_budget=_int(budgets, "max_repairs"),
+        answer_matches=matches,
+        answer_not_matches=not_matches,
+    )
+
+
+def load_scenarios(ids: Iterable[str] = (), folder: Path = SCENARIO_DIR) -> tuple[Scenario, ...]:
+    """Load the scenarios named in ``ids`` (default: all), sorted by id.
+
+    Raises:
+        ScenarioError: a file is not valid, or an id has no file.
+    """
+    files = {path.stem: path for path in sorted(folder.glob("*.json"))}
+    wanted = sorted(set(ids)) or sorted(files)
+    unknown = [name for name in wanted if name not in files]
+    if unknown:
+        raise ScenarioError(f"unknown scenario(s): {', '.join(unknown)}")
+    scenarios: list[Scenario] = []
+    for name in wanted:
+        try:
+            data = parse_json_object(files[name].read_text(encoding="utf-8"))
+        except ValueError as exc:
+            raise ScenarioError(f"{name}: not a JSON object: {exc}") from exc
+        scenarios.append(parse_scenario(data, name))
+    return tuple(scenarios)

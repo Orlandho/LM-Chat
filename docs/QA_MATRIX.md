@@ -25,6 +25,7 @@ Where it runs:
 | CLI (no Omniverse) | CI | `tests/v2/cli/` (real `usd-core` and loop, scripted provider): stage file isolation and saving, approval policies (y/N, no terminal = denied, `--approve-writes`, `--deny-all`), one undo per turn, Ctrl-C, `--json`, `run_python` only when enabled, and `python -m` against a local HTTP server | Done. No live-model run yet (see the row below) |
 | UI smoke (window, approval prompt, stop, shutdown) | Kit | `.../kit/tests/test_smoke.py` (8 tests; real loop, scripted provider, recording tools) | Done, passes locally; not in CI |
 | End-to-end acceptance with a scripted provider | Kit | `.../kit/tests/test_acceptance.py` (4 tests): `DefaultServiceFactory` builds the real graph (`ToolCallingAgentLoop`, `KitSceneGateway`, `KitPythonExecutor`, `KitApprovalGate`) with a scripted provider; approved and denied `apply_scene_ops` and `run_python`, each approved call one undo step | Done, passes locally; not in CI |
+| Evaluation harness (`evals/`) | CI | `tests/v2/evals/` (scripted models, real `usd-core` and loop, record and replay over local HTTP, credential scan of cassettes), then a replay of the committed cassettes | Harness done. No cassettes or results yet: they need a live provider (LMCHAT-41) |
 | Live model runs (real providers, real scenes) | Manual | none | Pending (LMCHAT-24 / LMCHAT-27) |
 | Release ZIP install in a clean Kit | Manual | none | Pending (LMCHAT-24 / LMCHAT-27) |
 
@@ -36,7 +37,7 @@ CI at 81d02f2: 635 pytest tests passed; branch coverage of the core 92.2%.
 
 ## Coverage and reports
 
-- CI measures branch coverage of the whole package except `kit/` and test modules, and fails
+- CI measures branch coverage of `evals/` and the whole package except `kit/` and test modules, and fails
   under 80% (`[tool.coverage.*]` in `pyproject.toml`). `kit/` only runs inside Kit, so it is
   covered by the Kit rows above and not by this number.
 - Each CI run uploads the artifact `test-reports-<commit SHA>` with `junit.xml` and

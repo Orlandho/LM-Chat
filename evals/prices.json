@@ -1,0 +1,58 @@
+{
+  "note": "USD per million tokens, standard tier, text. Checked by hand on checked_on. Local servers cost 0 and are not listed.",
+  "models": [
+    {
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "input": 0.1,
+      "output": 0.5,
+      "long_prompt_over": 100000,
+      "long_input": 0.5,
+      "long_output": 2.5,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "checked_on": "2026-12-21"
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-5.4-mini",
+      "input": 0.75,
+      "output": 4.5,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "checked_on": "2026-12-21"
+    },
+    {
+      "provider": "openai",
+      "model": "gpt-6-luna",
+      "input": 0.1,
+      "output": 0.5,
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "checked_on": "2026-12-21"
+    },
+    {
+      "provider": "gemini",
+      "model": "gemini-3.8-flash",
+      "input": 0.75,
+      "output": 3.75,
+      "valid_until": "2026-12-31",
+      "source": "https://aistudio.google.com/docs/pricing",
+      "checked_on": "2026-12-21"
+    },
+    {
+      "provider": "gemini",
+      "model": "gemini-3.8-flash",
+      "input": 1.5,
+      "output": 7.5,
+      "valid_from": "2027-01-01",
+      "source": "https://aistudio.google.com/docs/pricing",
+      "checked_on": "2026-12-21"
+    },
+    {
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite",
+      "input": 0.3,
+      "output": 2.5,
+      "source": "https://aistudio.google.com/docs/pricing",
+      "checked_on": "2026-12-21"
+    }
+  ]
+}

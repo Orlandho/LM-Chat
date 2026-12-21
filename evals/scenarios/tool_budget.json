@@ -1,0 +1,18 @@
+{
+  "id": "tool_budget",
+  "title": "Stay inside the tool budget and still answer",
+  "why": "The user asks for one call at a time, but the budget is two rounds. The loop must stop the tools and get a final answer from what was read. A model that reads all in fewer rounds also passes.",
+  "stage": "examples/stages/gemini_industrial_cell.usda",
+  "prompts": [
+    "Go through /World/RoboticArm/BaseLink, then Link1_Arm, then Link2_Forearm, then EndEffector_Tool, one tool call at a time, and tell me the size attributes (height and radius, or size) of each. Start with BaseLink."
+  ],
+  "budgets": { "max_tool_rounds": 2 },
+  "approval": { "default": "deny" },
+  "scene": [{ "check": "stage_unchanged" }],
+  "constraints": {
+    "max_tool_rounds": 2,
+    "max_approval_requests": 0,
+    "end_reasons": ["completed", "tool_budget_exhausted"]
+  },
+  "answer": { "matches": ["0?\\.4\\b", "0?\\.2\\b"] }
+}

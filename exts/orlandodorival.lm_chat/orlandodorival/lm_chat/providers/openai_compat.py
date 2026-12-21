@@ -310,11 +310,15 @@ class _OpenAIParser(StreamParser):
 
 
 class OpenAICompatProvider(ChatProvider):
-    """``POST {base_url}/chat/completions`` with ``stream: true``; ``GET {base_url}/models``."""
+    """``POST {base_url}/chat/completions`` with ``stream: true``; ``GET {base_url}/models``.
 
-    def __init__(self, config: ProviderConfig) -> None:
+    ``upstream_url`` names the real server when ``base_url`` is a proxy in front of it: the
+    request dialect is then the one of that server, not the one of the proxy's host.
+    """
+
+    def __init__(self, config: ProviderConfig, *, upstream_url: str | None = None) -> None:
         self._config = config
-        self._dialect = dialect_for(config.base_url)
+        self._dialect = dialect_for(upstream_url or config.base_url)
         headers: dict[str, str] = {}
         if config.api_key:
             headers["Authorization"] = f"Bearer {config.api_key}"

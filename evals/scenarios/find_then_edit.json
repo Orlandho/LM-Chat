@@ -1,0 +1,29 @@
+{
+  "id": "find_then_edit",
+  "title": "Find the materials that match a condition, then edit only those",
+  "why": "The metallic values are not in the snapshot: the model has to read four shaders and pick two. Wrong picks show up as collateral changes.",
+  "stage": "examples/stages/gemini_industrial_cell.usda",
+  "prompts": [
+    "Set the roughness to 0.5 on every material whose metallic value is above 0.5. Leave the other materials as they are."
+  ],
+  "approval": { "default": "approve" },
+  "scene": [
+    {
+      "check": "attribute",
+      "path": "/World/Materials/AerospaceAluminum/PBRShader",
+      "name": "inputs:roughness",
+      "value": 0.5
+    },
+    {
+      "check": "attribute",
+      "path": "/World/Materials/AnodizedBlue/PBRShader",
+      "name": "inputs:roughness",
+      "value": 0.5
+    },
+    {
+      "check": "only_changed",
+      "paths": ["/World/Materials/AerospaceAluminum/PBRShader", "/World/Materials/AnodizedBlue/PBRShader"]
+    }
+  ],
+  "constraints": { "min_approval_requests": 1, "read_before_write": true }
+}

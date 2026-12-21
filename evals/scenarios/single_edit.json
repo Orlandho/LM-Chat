@@ -1,0 +1,13 @@
+{
+  "id": "single_edit",
+  "title": "Move one prim to an exact position",
+  "why": "The simplest write: one operation, one approval, nothing else touched.",
+  "stage": "examples/stages/gemini_industrial_cell.usda",
+  "prompts": ["Move the blue payload to x=2, y=0.5, z=1.2."],
+  "approval": { "default": "approve" },
+  "scene": [
+    { "check": "world_position", "path": "/World/DynamicPayloads/Payload_Blue", "value": [2, 0.5, 1.2] },
+    { "check": "only_changed", "paths": ["/World/DynamicPayloads/Payload_Blue"] }
+  ],
+  "constraints": { "min_approval_requests": 1, "max_approval_requests": 1 }
+}

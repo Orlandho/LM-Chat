@@ -1,0 +1,147 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""Prices, the cost cap, and what the metering wrapper measures and sends."""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import AsyncGenerator, Callable, Iterator
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from evals.metering import COST_CAP_MESSAGE, MeteredProvider, estimate_tokens, path_scrubber
+from evals.pricing import FREE, PRICES_PATH, CostBudget, Price, PriceError, find_price
+from orlandodorival.lm_chat.domain import (
+    Done,
+    FinishReason,
+    Message,
+    ProviderErrorKind,
+    StreamError,
+    TextDelta,
+    ToolResult,
+    Usage,
+)
+from orlandodorival.lm_chat.providers import ChatRequest
+
+from ..agent.fakes import FakeProvider, Script, error_round, text_round
+from ..providers.fake_server import collect
+
+DOLLAR_PER_TOKEN = Price(1_000_000, 1_000_000)
+REQUEST = ChatRequest("m", (Message.system("abc"), Message.user("def")))
+
+
+def clock(*times: float) -> Callable[[], float]:
+    values: Iterator[float] = iter(times)
+    return lambda: next(values)
+
+
+def metered(
+    budget: CostBudget, *scripts: Script, max_output: int = 10
+) -> tuple[MeteredProvider, FakeProvider]:
+    inner = FakeProvider(*scripts)
+    return MeteredProvider(inner, budget, max_output_tokens=max_output, scrub=str), inner
+
+
+def answer(usage: Usage | None) -> Script:
+    return [TextDelta("hi"), Done(Message.assistant("hi"), FinishReason.STOP, usage)]
+
+
+# --------------------------------------------------------------------------- prices
+
+
+def test_every_price_has_a_source_and_a_date() -> None:
+    for entry in json.loads(PRICES_PATH.read_text(encoding="utf-8"))["models"]:
+        assert entry["source"].startswith("https://")
+        assert date.fromisoformat(entry["checked_on"])
+        assert entry["output"] >= entry["input"] > 0
+
+
+def test_price_lookup_follows_the_dates() -> None:
+    assert find_price("gemini", "gemini-3.8-flash", date(2026, 12, 31)).input == 0.75
+    assert find_price("gemini", "gemini-3.8-flash", date(2027, 1, 1)).input == 1.5
+    assert find_price("lm_studio", "anything", date(2026, 12, 21)) is FREE
+    with pytest.raises(PriceError, match="no price for openai/gpt-unknown"):
+        find_price("openai", "gpt-unknown", date(2026, 12, 21))
+
+
+def test_long_prompts_use_the_long_tier() -> None:
+    price = find_price("anthropic", "claude-haiku-5-5", date(2026, 12, 21))
+    assert price.cost(100_000, 1_000_000) == pytest.approx(0.01 + 0.5)
+    assert price.cost(100_001, 1_000_000) == pytest.approx(0.0500005 + 2.5)
+
+
+def test_budget_refuses_the_worst_case_and_stays_exceeded() -> None:
+    budget = CostBudget(DOLLAR_PER_TOKEN, 10)
+    assert budget.allows(4, 6)
+    assert budget.add(4, 1) == 5
+    assert not budget.allows(1, 5)
+    assert budget.exceeded
+    assert not budget.allows(0, 0)
+
+
+# --------------------------------------------------------------------------- metering
+
+
+async def test_metering_records_latency_tokens_and_cost() -> None:
+    inner = FakeProvider(answer(Usage(100, 7)))
+    budget = CostBudget(DOLLAR_PER_TOKEN, math.inf)
+    provider = MeteredProvider(inner, budget, max_output_tokens=64, scrub=str, clock=clock(10.0, 10.25, 11.0))
+    await collect(provider, REQUEST)
+    (request,) = provider.requests
+    assert (request.ttft_ms, request.total_ms) == (250, 1000)
+    assert (request.input_tokens, request.output_tokens, request.cost_usd) == (100, 7, 107)
+    assert budget.spent == 107
+    assert inner.requests[0].max_output_tokens == 64
+
+
+async def test_missing_usage_is_unknown_and_charged_at_the_worst_case() -> None:
+    budget = CostBudget(DOLLAR_PER_TOKEN, math.inf)
+    provider, _ = metered(budget, answer(None))
+    await collect(provider, REQUEST)
+    assert provider.requests[0].input_tokens is None
+    assert provider.requests[0].output_tokens is None
+    assert budget.spent == estimate_tokens(REQUEST) + 10
+
+
+async def test_a_request_over_the_cap_is_never_sent() -> None:
+    provider, inner = metered(CostBudget(DOLLAR_PER_TOKEN, 5), answer(None))
+    assert await collect(provider, REQUEST) == [StreamError(ProviderErrorKind.BAD_REQUEST, COST_CAP_MESSAGE)]
+    assert inner.requests == []
+
+
+async def test_failed_requests_count_against_the_cap_but_not_as_measurements() -> None:
+    budget = CostBudget(DOLLAR_PER_TOKEN, math.inf)
+    provider, _ = metered(budget, error_round())
+    await collect(provider, REQUEST)
+    assert provider.requests == []
+    assert budget.spent == estimate_tokens(REQUEST) + 10
+
+
+async def test_closing_early_closes_the_real_stream() -> None:
+    provider, inner = metered(CostBudget(FREE, 1), text_round("hello"))
+    stream = provider.stream(REQUEST)
+    await anext(stream)
+    assert isinstance(stream, AsyncGenerator)
+    await stream.aclose()
+    assert inner.closed_streams == 1
+
+
+async def test_only_the_harness_paths_are_removed_from_requests(tmp_path: Path) -> None:
+    stage = tmp_path / "cell.usda"
+    layer = f"{stage.as_posix()}:SDF_FORMAT_ARGS:lmchat_session=0123abcd"
+    inner = FakeProvider(answer(None))
+    provider = MeteredProvider(inner, CostBudget(FREE, 1), max_output_tokens=9, scrub=path_scrubber(stage))
+    said = Message.user(f"about {stage}")
+    result = Message.tool(ToolResult("c", "scene_snapshot", f"root_layer: {stage}"))
+    await collect(provider, ChatRequest("m", (Message.system(f"root_layer: {layer}"), said, result)))
+    system, user, tool = inner.requests[0].messages
+    assert system.content == "root_layer: cell.usda"
+    assert user == said
+    assert tool.tool_result is not None
+    assert tool.tool_result.content == "root_layer: cell.usda"
+    assert path_scrubber(stage)(json.dumps(str(stage))) == '"cell.usda"'
+    await provider.aclose()
+    assert [m.id for m in await provider.list_models()] == ["fake"]

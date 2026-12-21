@@ -83,6 +83,12 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   (`open_stage`, `open_session`, `StageSession`). New `scene/usd_file.py`
   (`UsdFileStage`); `run_python` takes a `PythonHost` that describes where it runs;
   `build_services` takes host `extra_tools`. (LMCHAT-37)
+- Evaluation harness, `python -m evals`: eleven scenarios on USD stages, scored on the
+  final stage without an LLM judge; an independent check that no write skipped approval;
+  tool-call validity, latency, tokens and cost; a cost cap per run; live runs recorded as
+  cassettes that CI replays without network or keys. No live results yet. The
+  OpenAI-compatible adapter takes `upstream_url`, so that a proxy in front of the server
+  does not change the request dialect. (LMCHAT-41)
 
 ### Changed
 

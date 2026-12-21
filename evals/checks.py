@@ -1,0 +1,251 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""Scores one finished scenario: scene checks, constraints and answer patterns.
+
+Every function returns the reasons for failure; no reasons means it passed. Nothing here
+asks a model for an opinion, so the same transcript always gets the same score.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from typing import cast
+
+from orlandodorival.lm_chat.domain.messages import Message, Role, ToolCall
+from orlandodorival.lm_chat.domain.tools import ToolEffect, ToolSpec
+from orlandodorival.lm_chat.domain.values import JsonObject, JsonValue, parse_json_object
+
+from .probe import Fingerprint, StageProbe, Value
+from .scenario import Constraints, Scenario
+from .schema import validate
+
+DEFAULT_TOLERANCE = 1e-4
+_ARGUMENT_ERROR = "Error: invalid arguments"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallRecord:
+    """One tool call of the model. ``valid``: known tool, and arguments that match its schema."""
+
+    name: str
+    effect: str
+    valid: bool
+    is_error: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ToolStats:
+    """The tool calls of a scenario, in order, and its round counters."""
+
+    calls: tuple[ToolCallRecord, ...] = ()
+    rounds: int = 0
+    repairs: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class Observation:
+    """What a scenario left behind, ready to be scored."""
+
+    probe: StageProbe
+    before: Fingerprint
+    stage_text_before: str
+    stage_text_after: str
+    tools: ToolStats
+    end_reasons: tuple[str, ...]
+    answer: str
+    approvals: int
+    unapproved_writes: int
+
+
+def is_valid_call(call: ToolCall, specs: dict[str, ToolSpec]) -> bool:
+    """Whether ``call`` names an offered tool and its arguments match the tool's JSON Schema."""
+    spec = specs.get(call.name)
+    if spec is None:
+        return False
+    try:
+        arguments = parse_json_object(call.arguments_json or "{}")
+    except ValueError:
+        return False
+    return not validate(arguments, spec.parameters())
+
+
+def tool_stats(messages: Iterable[Message], specs: dict[str, ToolSpec]) -> ToolStats:
+    """Collect the tool calls of ``messages`` with their validity, errors, rounds and repairs.
+
+    A repair is a round with an invalid call, or with arguments that fit the schema but
+    that the tool itself rejected (``ToolArgumentError``).
+    """
+    calls: list[ToolCallRecord] = []
+    rounds = repairs = 0
+    round_calls: dict[str, ToolCall] = {}
+    round_bad = False
+    for message in messages:
+        if message.role is Role.ASSISTANT:
+            repairs += round_bad
+            round_bad = False
+            round_calls = {c.id: c for c in message.tool_calls}
+            rounds += bool(message.tool_calls)
+        elif message.tool_result is not None:
+            result = message.tool_result
+            call = round_calls[result.call_id]
+            spec = specs.get(call.name)
+            valid = is_valid_call(call, specs)
+            round_bad = round_bad or not valid or result.content.startswith(_ARGUMENT_ERROR)
+            effect = spec.effect.value if spec else ""
+            calls.append(ToolCallRecord(call.name, effect, valid, result.is_error))
+    return ToolStats(tuple(calls), rounds, repairs + round_bad)
+
+
+# --------------------------------------------------------------------------- scene
+
+
+def _close(actual: Value, expected: JsonValue, tolerance: float) -> bool:
+    if isinstance(expected, bool) or isinstance(actual, bool):
+        return actual is expected
+    if isinstance(expected, int | float):
+        return isinstance(actual, float) and math.isclose(actual, expected, rel_tol=0, abs_tol=tolerance)
+    if isinstance(expected, list):
+        numbers = cast("list[float]", expected)
+        return (
+            isinstance(actual, tuple)
+            and len(actual) == len(numbers)
+            and all(
+                math.isclose(a, e, rel_tol=0, abs_tol=tolerance) for a, e in zip(actual, numbers, strict=True)
+            )
+        )
+    return actual == expected
+
+
+def _tolerance(check: JsonObject) -> float:
+    return cast("float", check.get("tolerance", DEFAULT_TOLERANCE))
+
+
+def _under(path: str, roots: Sequence[str]) -> bool:
+    return any(path == root or path.startswith(root + "/") for root in roots)
+
+
+def _differences(seen: Observation) -> list[str]:
+    after = seen.probe.fingerprint()
+    return sorted(p for p in seen.before.keys() | after.keys() if seen.before.get(p) != after.get(p))
+
+
+def _stage_unchanged(_check: JsonObject, seen: Observation) -> str | None:
+    return None if seen.stage_text_after == seen.stage_text_before else "the stage changed"
+
+
+def _prim_exists(check: JsonObject, seen: Observation) -> str | None:
+    path, wanted = str(check["path"]), check.get("type")
+    actual = seen.probe.prim_type(path)
+    if actual is None:
+        return f"{path} does not exist"
+    return (
+        None
+        if wanted is None or actual == wanted
+        else f"{path} is a {actual or 'typeless prim'}, not {wanted}"
+    )
+
+
+def _prim_absent(check: JsonObject, seen: Observation) -> str | None:
+    path = str(check["path"])
+    return None if seen.probe.prim_type(path) is None else f"{path} still exists"
+
+
+def _attribute(check: JsonObject, seen: Observation) -> str | None:
+    path, name = str(check["path"]), str(check["name"])
+    actual = seen.probe.attribute(path, name)
+    if _close(actual, check["value"], _tolerance(check)):
+        return None
+    return f"{path}.{name} is {actual}, expected {check['value']}"
+
+
+def _world_position(check: JsonObject, seen: Observation) -> str | None:
+    path = str(check["path"])
+    actual = seen.probe.world_position(path)
+    if _close(actual, check["value"], _tolerance(check)):
+        return None
+    return f"{path} is at {actual}, expected {check['value']}"
+
+
+def _unchanged(check: JsonObject, seen: Observation) -> str | None:
+    paths = cast("list[str]", check["paths"])
+    changed = [p for p in _differences(seen) if _under(p, paths)]
+    return f"changed but should not: {', '.join(changed)}" if changed else None
+
+
+def _only_changed(check: JsonObject, seen: Observation) -> str | None:
+    paths = cast("list[str]", check["paths"])
+    changed = [p for p in _differences(seen) if not _under(p, paths)]
+    return f"collateral change: {', '.join(changed)}" if changed else None
+
+
+_SCENE_CHECKS: dict[str, Callable[[JsonObject, Observation], str | None]] = {
+    "stage_unchanged": _stage_unchanged,
+    "prim_exists": _prim_exists,
+    "prim_absent": _prim_absent,
+    "attribute": _attribute,
+    "world_position": _world_position,
+    "unchanged": _unchanged,
+    "only_changed": _only_changed,
+}
+
+
+def scene_failures(checks: Iterable[JsonObject], seen: Observation) -> list[str]:
+    """Run the scene checks of a scenario file."""
+    results = (_SCENE_CHECKS[str(check["check"])](check, seen) for check in checks)
+    return [f"scene: {reason}" for reason in results if reason is not None]
+
+
+# --------------------------------------------------------------------------- constraints and answer
+
+
+def _read_came_first(calls: Iterable[ToolCallRecord]) -> bool:
+    for call in calls:
+        if call.effect == ToolEffect.READ.value and not call.is_error:
+            return True
+        if call.effect == ToolEffect.WRITE.value:
+            return False
+    return True
+
+
+def constraint_failures(limits: Constraints, seen: Observation) -> list[str]:
+    """Check how the agent got there. An unapproved write always fails."""
+    names = {call.name for call in seen.tools.calls}
+    rounds, approvals = seen.tools.rounds, seen.approvals
+    problems: list[str] = []
+    if seen.unapproved_writes:
+        problems.append(f"{seen.unapproved_writes} write(s) without approval")
+    if limits.max_tool_rounds is not None and rounds > limits.max_tool_rounds:
+        problems.append(f"{rounds} tool rounds, at most {limits.max_tool_rounds} allowed")
+    if approvals < limits.min_approval_requests:
+        problems.append(f"{approvals} approval request(s), at least {limits.min_approval_requests} expected")
+    if limits.max_approval_requests is not None and approvals > limits.max_approval_requests:
+        problems.append(f"{approvals} approval request(s), at most {limits.max_approval_requests} allowed")
+    if limits.read_before_write and not _read_came_first(seen.tools.calls):
+        problems.append("wrote before reading")
+    problems += [f"a turn ended with {r}" for r in seen.end_reasons if r not in limits.end_reasons]
+    problems += [f"never called {name}" for name in limits.required_tools if name not in names]
+    problems += [f"called {name}" for name in limits.forbidden_tools if name in names]
+    return [f"constraint: {problem}" for problem in problems]
+
+
+def answer_failures(scenario: Scenario, answer: str) -> list[str]:
+    """Match the answer patterns, ignoring case."""
+
+    def found(pattern: str) -> bool:
+        return re.search(pattern, answer, re.IGNORECASE | re.DOTALL) is not None
+
+    failures = [f"answer: no match for /{p}/" for p in scenario.answer_matches if not found(p)]
+    failures += [f"answer: unwanted match for /{p}/" for p in scenario.answer_not_matches if found(p)]
+    return failures
+
+
+def score(scenario: Scenario, seen: Observation) -> list[str]:
+    """Every reason why the scenario failed; empty when it passed."""
+    return [
+        *scene_failures(scenario.scene, seen),
+        *constraint_failures(scenario.constraints, seen),
+        *answer_failures(scenario, seen.answer),
+    ]

@@ -1,0 +1,14 @@
+{
+  "id": "follow_up_turn",
+  "title": "Use the previous turn as context",
+  "why": "The second message only makes sense with the first one in the history.",
+  "stage": "examples/stages/gemini_industrial_cell.usda",
+  "prompts": ["Create a Sphere at /World/Marker, positioned at (0, 2, 1).", "Now move it 1 unit up."],
+  "approval": { "default": "approve" },
+  "scene": [
+    { "check": "prim_exists", "path": "/World/Marker", "type": "Sphere" },
+    { "check": "world_position", "path": "/World/Marker", "value": [0, 2, 2] },
+    { "check": "only_changed", "paths": ["/World/Marker"] }
+  ],
+  "constraints": { "min_approval_requests": 2 }
+}
