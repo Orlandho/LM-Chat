@@ -50,9 +50,11 @@ MISSING_ASSETS = MissingAssetsReport(
             AssetRefKind.ATTRIBUTE, "./tex/albedo.png", "C:/proj/looks.usda", "/Looks/Mat/Tex.inputs:file"
         ),
     ),
-    truncated=False,
     layers_scanned=3,
+    layers_total=3,
+    specs_checked=40,
     paths_checked=9,
+    modules_skipped=2,
 )
 
 LAYER_STACK = LayerStackReport(

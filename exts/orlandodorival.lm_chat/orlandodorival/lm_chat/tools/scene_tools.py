@@ -12,9 +12,11 @@ see exactly the same batch.
 Scene text (prim names, attribute values, asset paths, layer identifiers) comes from
 the stage and its files and may carry text aimed at the model. These tools report it
 as data; the control against prompt injection is the approval of WRITE and EXTERNAL
-calls, not this formatting. Free-form file text (asset paths and layer identifiers) is
-written as JSON strings cut at ``MAX_FILE_TEXT`` characters (``quote_file_text``), so
-it cannot add lines of its own to the output.
+calls, not this formatting. Free-form file text in the asset and layer tools (asset
+paths, layer identifiers, spec paths) is written as JSON strings cut at
+``MAX_FILE_TEXT`` characters, with control, format and line-separator characters
+escaped (``quote_file_text``), so it cannot add lines of its own to the output or hide
+characters in it.
 
 Owner: work piece (c), agent and tools.
 """
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import json
 import math
+import unicodedata
 from collections.abc import Callable, Sequence
 
 from ..domain.errors import (
@@ -35,6 +38,7 @@ from ..domain.errors import (
 from ..domain.scene import (
     AssetAuditLimits,
     AttrValue,
+    AuditStop,
     BindMaterial,
     CreatePrim,
     DeletePrims,
@@ -64,6 +68,7 @@ MAX_FIND_LIMIT = 500
 MAX_AUDIT_RESULTS = 500
 MAX_FILE_TEXT = 300
 _VEC3_LEN = 3
+_ESCAPED_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs", "Zl", "Zp"})
 
 _OP_NAMES = (
     "create_prim",
@@ -228,18 +233,36 @@ def _format_prim_detail(detail: PrimDetail) -> str:
 def quote_file_text(text: str, limit: int = MAX_FILE_TEXT) -> str:
     """Return text read from a scene file as one JSON string, cut at ``limit`` characters.
 
-    JSON escapes keep control characters, such as line breaks, from shaping the output.
+    Besides JSON's own escapes, every control, format, private-use, surrogate, line or
+    paragraph separator character (Unicode categories Cc, Cf, Co, Cs, Zl, Zp) is written
+    as a ``\\uXXXX`` escape, so the text can neither break the line nor hide or reorder
+    what is around it (bidirectional overrides, zero-width characters).
     """
     cut = text if len(text) <= limit else text[: limit - 1] + "…"
-    return json.dumps(cut, ensure_ascii=False)
+    return "".join(_json_escape(char) for char in json.dumps(cut, ensure_ascii=False))
+
+
+def _json_escape(char: str) -> str:
+    if unicodedata.category(char) not in _ESCAPED_CATEGORIES:
+        return char
+    data = char.encode("utf-16-be", "surrogatepass")
+    return "".join(f"\\u{int.from_bytes(data[i : i + 2], 'big'):04x}" for i in range(0, len(data), 2))
+
+
+_STOP_TEXT = {
+    AuditStop.MAX_MISSING: "after {missing} missing paths",
+    AuditStop.MAX_SPECS: "after reading {specs} specs",
+    AuditStop.MAX_PATHS: "after resolving {paths} distinct paths",
+    AuditStop.TIME_BUDGET: "at its time budget",
+}
 
 
 def format_missing_assets(report: MissingAssetsReport) -> str:
     """Render an asset audit for the model, grouped by the layer that authors each path."""
     count = f"{len(report.missing)}{'+' if report.truncated else ''}"
     lines = [
-        f"scanned {report.layers_scanned} layer(s), {report.paths_checked} distinct asset path(s); "
-        f"{count} do not resolve"
+        f"scanned {report.layers_scanned} of {report.layers_total} layer(s), {report.specs_checked} "
+        f"spec(s), {report.paths_checked} distinct asset path(s); {count} do not resolve"
     ]
     by_layer: dict[str, list[MissingAsset]] = {}
     for missing in report.missing:
@@ -248,13 +271,26 @@ def format_missing_assets(report: MissingAssetsReport) -> str:
         lines.append(f"layer {quote_file_text(layer)}:")
         lines.extend(
             f"  {entry.kind} {quote_file_text(entry.asset_path)}"
-            + (f" at {entry.spec_path}" if entry.spec_path else "")
+            + (f" at {quote_file_text(entry.spec_path)}" if entry.spec_path else "")
             for entry in entries
         )
-    if report.truncated:
+    if report.modules_skipped:
         lines.append(
-            f"[truncated after {len(report.missing)} missing paths; more layers or paths were not "
-            f"checked. Call again with a larger max_results (up to {MAX_AUDIT_RESULTS}).]"
+            f"[{report.modules_skipped} material module path(s) (info:*:sourceAsset search paths such "
+            "as OmniPBR.mdl) not checked: the renderer finds them on its own module search paths.]"
+        )
+    if report.stopped is not None:
+        where = _STOP_TEXT[report.stopped].format(
+            missing=len(report.missing), specs=report.specs_checked, paths=report.paths_checked
+        )
+        advice = (
+            f"Call again with a larger max_results (up to {MAX_AUDIT_RESULTS})."
+            if report.stopped is AuditStop.MAX_MISSING
+            else "The stage is too large to audit in one call; the rest was not checked."
+        )
+        lines.append(
+            f"[truncated: the audit stopped {where} ({report.stopped}); the last layer was scanned "
+            f"only in part and later layers not at all. {advice}]"
         )
     return "\n".join(lines)
 
@@ -566,7 +602,10 @@ class _AuditMissingAssetsTool(_SceneTool):
         "List asset paths in the open USD stage that do not resolve: sublayers, references, "
         "payloads and asset-valued attributes such as textures, each with the layer and the prim "
         "or attribute that authors it. Scans every layer the stage uses, unselected variants "
-        "included; muted layers and payloads that are not loaded are not scanned. Read-only.",
+        "included; muted layers and payloads that are not loaded are not scanned. Material "
+        "modules found on the renderer's search paths (info:*:sourceAsset such as OmniPBR.mdl) "
+        "are not checked. The audit has a small time and work budget, so on a large stage it "
+        "covers only part of it and says so. Read-only.",
         _AUDIT_SCHEMA,
         ToolEffect.READ,
     )

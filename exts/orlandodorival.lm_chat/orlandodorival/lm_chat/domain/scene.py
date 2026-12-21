@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TypeAlias
@@ -244,15 +245,42 @@ class MissingAsset:
     spec_path: str = ""
 
 
+class AuditStop(StrEnum):
+    """Which ``AssetAuditLimits`` bound stopped an asset audit before it scanned everything.
+
+    MAX_MISSING: ``max_missing`` paths were listed and one more was found.
+    MAX_SPECS: ``max_specs`` prim and property specs were read.
+    MAX_PATHS: ``max_paths`` distinct paths were resolved.
+    TIME_BUDGET: the audit ran for ``time_budget_s`` seconds.
+    """
+
+    MAX_MISSING = "max_missing"
+    MAX_SPECS = "max_specs"
+    MAX_PATHS = "max_paths"
+    TIME_BUDGET = "time_budget"
+
+
 @dataclass(frozen=True, slots=True)
 class AssetAuditLimits:
-    """Bounds for ``SceneGateway.audit_missing_assets``."""
+    """Bounds for ``SceneGateway.audit_missing_assets``.
+
+    ``max_missing`` bounds the output. ``max_specs``, ``max_paths`` and
+    ``time_budget_s`` bound the work, which runs on Kit's main thread: specs read,
+    distinct paths resolved and wall-clock seconds. The first bound reached stops the
+    audit (``MissingAssetsReport.stopped``).
+    """
 
     max_missing: int = 100
+    max_specs: int = 200_000
+    max_paths: int = 5_000
+    time_budget_s: float = 0.25
 
     def __post_init__(self) -> None:
-        if self.max_missing < 1:
-            raise ValueError("max_missing must be >= 1")
+        for name in ("max_missing", "max_specs", "max_paths"):
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name} must be >= 1")
+        if not 0 < self.time_budget_s < math.inf:
+            raise ValueError("time_budget_s must be a positive finite number")
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,15 +288,27 @@ class MissingAssetsReport:
     """Result of ``SceneGateway.audit_missing_assets``.
 
     ``missing`` is in scan order: the stage's layer stack (strongest first), then the
-    other layers the stage uses. ``truncated`` is True when ``AssetAuditLimits`` cut the
-    scan, so more paths may be missing. ``layers_scanned`` and ``paths_checked``
-    (distinct asset paths per layer) count what was scanned before any cut.
+    other layers the stage uses. ``layers_scanned`` of ``layers_total`` layers were
+    scanned (the last one partly when the audit stopped early). ``specs_checked``
+    counts prim and property specs read and ``paths_checked`` the distinct paths
+    resolved. ``modules_skipped`` counts distinct material modules that were not
+    checked: ``info:*:sourceAsset`` search paths such as ``OmniPBR.mdl``, which the
+    renderer finds on its own module search paths, not through ``Ar``. ``stopped`` names
+    the bound that cut the audit, or is None when everything was scanned.
     """
 
     missing: tuple[MissingAsset, ...]
-    truncated: bool
     layers_scanned: int
+    layers_total: int
+    specs_checked: int
     paths_checked: int
+    modules_skipped: int = 0
+    stopped: AuditStop | None = None
+
+    @property
+    def truncated(self) -> bool:
+        """True when a bound stopped the audit, so more paths may be missing."""
+        return self.stopped is not None
 
 
 @dataclass(frozen=True, slots=True)
