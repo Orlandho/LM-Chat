@@ -38,7 +38,7 @@ Deliberate choices:
       signature (400). Sources: Gemini 3 supports thought signatures in chat
       completions (https://ai.google.dev/gemini-api/docs/openai); required for Gemini 3
       function calling, first call only
-      (https://ai.google.dev/gemini-api/docs/thought-signatures); the
+      (https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures); the
       ``extra_content.google.thought_signature`` field
       (https://docs.cloud.google.com/vertex-ai/generative-ai/docs/migrate/openai/overview).
     - Only the first choice (``choices[0]``) is read.

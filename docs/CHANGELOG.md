@@ -31,6 +31,11 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Provider presets are LM Studio, Ollama, OpenAI, Gemini (native Gemini API), Gemini
   through its OpenAI-compatible endpoint (`gemini_openai`) and Anthropic. The v1 vLLM
   preset is not carried over. (#157, LMCHAT-39)
+- Existing settings files are not changed: their Gemini profile keeps using the
+  OpenAI-compatible endpoint. To use the native adapter, add a profile by hand with
+  `"kind": "gemini"`,
+  `"base_url": "https://generativelanguage.googleapis.com/v1beta"` and
+  `"api_key_env": ["GEMINI_API_KEY", "GOOGLE_API_KEY"]`. (LMCHAT-39)
 - New Kit dependencies: `omni.kit.pip_archive` (bundled aiohttp), `omni.kit.commands` and
   `omni.kit.usd_undo`. Kit 107.3.7 is tested; earlier Kit versions are no longer claimed.
   (#161)

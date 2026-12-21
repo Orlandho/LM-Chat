@@ -258,7 +258,7 @@ The cutover is done by the Kit/UI work and the migration work together:
     https://aistudio.google.com/api-reference/generate-content/stream-generate-content
   - model list: https://aistudio.google.com/api-reference/models/list-models
   - thought signatures in function calling:
-    https://aistudio.google.com/docs/thought-signatures
+    https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures
 - Anthropic streaming events:
   - event types: `message_start`, `content_block_*`, `message_delta`, `message_stop`,
     `ping`, `error`;

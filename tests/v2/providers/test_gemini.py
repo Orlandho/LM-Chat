@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import socket
 from typing import Any
 
@@ -223,8 +224,10 @@ async def test_single_function_call(server: FakeServer) -> None:
     done = terminal_of(events)
     assert isinstance(done, Done)
     arguments = '{"city": "Paris"}'
-    assert events[0] == ToolCallDelta(0, id="gemini_call_0", name="get_weather", arguments_fragment=arguments)
-    assert done.message.tool_calls == (ToolCall("gemini_call_0", "get_weather", arguments, "sigA"),)
+    (call,) = done.message.tool_calls
+    assert call.id.startswith("gemini_call_")
+    assert events[0] == ToolCallDelta(0, id=call.id, name="get_weather", arguments_fragment=arguments)
+    assert call == ToolCall(call.id, "get_weather", arguments, "sigA")
     assert done.message.content == ""
     assert done.finish_reason is FinishReason.TOOL_CALLS
 
@@ -249,7 +252,17 @@ async def test_parallel_function_calls_only_the_first_is_signed(server: FakeServ
 
 async def test_function_call_without_args(server: FakeServer) -> None:
     done = await done_of(server, chunk({"functionCall": {"name": "scene_snapshot"}}, finish="STOP"))
-    assert done.message.tool_calls == (ToolCall("gemini_call_0", "scene_snapshot", "{}"),)
+    (call,) = done.message.tool_calls
+    assert (call.name, call.arguments_json) == ("scene_snapshot", "{}")
+
+
+async def test_generated_call_ids_are_unique_across_responses(server: FakeServer) -> None:
+    parts = (call_part("get_weather", {"city": "Oslo"}), call_part("get_weather", {"city": "Rome"}))
+    first = await done_of(server, chunk(*parts, finish="STOP"))
+    second = await done_of(server, chunk(*parts, finish="STOP"))
+    ids = [c.id for done in (first, second) for c in done.message.tool_calls]
+    assert len(set(ids)) == 4
+    assert all(re.fullmatch(r"[A-Za-z0-9_-]{1,40}", i) for i in ids)  # valid for other providers too
 
 
 async def test_function_response_round_trip(server: FakeServer) -> None:
@@ -551,6 +564,33 @@ def test_inexpressible_schemas_fall_back_to_json_schema(prop: JsonValue) -> None
     assert function_declaration(spec) == {"name": "t", "description": "T.", "parametersJsonSchema": schema}
 
 
+BASE: JsonObject = {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}
+OWN: JsonObject = {"properties": {"name": {"type": "string"}}, "required": ["name"]}
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "object", "$defs": {"Base": BASE}, "allOf": [{"$ref": "#/$defs/Base"}], **OWN},
+        {"type": "object", "$defs": {"Base": BASE}, "$ref": "#/$defs/Base", **OWN},
+        {
+            "type": "object",
+            "properties": {
+                "target": {"type": "object", **OWN, "anyOf": [BASE, {"type": "object", **OWN}]},
+            },
+        },
+        {"type": "object", "properties": {"v": {"type": "string", "oneOf": [{"type": "string"}]}}},
+        {"type": "object", "properties": {"v": {"anyOf": [BASE], "oneOf": [BASE]}}},
+        {"type": "object", "properties": {"v": {"anyOf": [{"type": "string"}], "enum": ["a"]}}},
+        {"type": "object", "required": ["undeclared"]},
+    ],
+    ids=["allOf+properties", "ref+properties", "anyOf+properties", "type", "two", "enum", "required"],
+)
+def test_keywords_beside_a_combinator_are_never_dropped(schema: JsonObject) -> None:
+    spec = ToolSpec("t", "T.", json.dumps(schema), ToolEffect.READ)
+    assert function_declaration(spec) == {"name": "t", "description": "T.", "parametersJsonSchema": schema}
+
+
 @pytest.mark.parametrize(
     "schema",
     [
@@ -582,6 +622,9 @@ def test_top_level_map_falls_back() -> None:
         ("RECITATION", FinishReason.REFUSAL),
         ("PROHIBITED_CONTENT", FinishReason.REFUSAL),
         ("SPII", FinishReason.REFUSAL),
+        ("ESCALATION", FinishReason.REFUSAL),
+        ("PUP_LIMITED_DISABLED", FinishReason.REFUSAL),
+        ("CONTINUATION", FinishReason.LENGTH),
         ("LANGUAGE", FinishReason.OTHER),
         ("OTHER", FinishReason.OTHER),
         ("A_REASON_ADDED_LATER", FinishReason.OTHER),
@@ -649,14 +692,45 @@ async def test_safety_stop_mid_answer_keeps_the_text(server: FakeServer) -> None
     assert (done.message.content, done.finish_reason) == ("Here is", FinishReason.REFUSAL)
 
 
+async def test_finish_message_is_logged_without_secrets(
+    server: FakeServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    candidate: JsonObject = {
+        "content": {"parts": [{"text": "partial"}]},
+        "finishReason": "ESCALATION",
+        "finishMessage": f"rule 7 {SENTINEL_KEY}",
+    }
+    with caplog.at_level(logging.WARNING):
+        done = await done_of(server, gsse({"candidates": [candidate]}))
+    assert done.finish_reason is FinishReason.REFUSAL
+    assert "Gemini stopped the response (ESCALATION): rule 7 [redacted]" in caplog.text
+    assert SENTINEL_KEY not in caplog.text
+
+
 def gemini_error(code: int, status: str, message: str) -> str:
     return json.dumps({"error": {"code": code, "message": message, "status": status}})
+
+
+# Message confirmed for 400 (https://firebase.google.com/docs/ai-logic/error-codes) and seen
+# live with 401.
+INVALID_KEY = "API key not valid. Please pass a valid API key."
+# UNCONFIRMED in the API reference: wording quoted on Google's developer forum
+# (https://discuss.ai.google.dev/t/70784); the JSON envelope is the standard one.
+TOO_LONG = "The input token count (35868) exceeds the maximum number of tokens allowed (32768)."
+# UNCONFIRMED shape: only the reason API_KEY_INVALID, with a message we do not know.
+KEY_REASON_ONLY = json.dumps(
+    {"error": {"code": 400, "message": "Bad key", "details": [{"reason": "API_KEY_INVALID"}]}}
+)
 
 
 @pytest.mark.parametrize(
     ("status", "body", "kind", "retryable"),
     [
         (400, gemini_error(400, "INVALID_ARGUMENT", "bad schema"), ProviderErrorKind.BAD_REQUEST, False),
+        (400, gemini_error(400, "INVALID_ARGUMENT", INVALID_KEY), ProviderErrorKind.AUTH, False),
+        (401, gemini_error(401, "UNAUTHENTICATED", INVALID_KEY), ProviderErrorKind.AUTH, False),
+        (400, KEY_REASON_ONLY, ProviderErrorKind.AUTH, False),
+        (400, gemini_error(400, "INVALID_ARGUMENT", TOO_LONG), ProviderErrorKind.CONTEXT_LENGTH, False),
         (403, gemini_error(403, "PERMISSION_DENIED", "API key not valid"), ProviderErrorKind.AUTH, False),
         (404, gemini_error(404, "NOT_FOUND", "models/x is not found"), ProviderErrorKind.NOT_FOUND, False),
         (429, gemini_error(429, "RESOURCE_EXHAUSTED", "quota"), ProviderErrorKind.RATE_LIMIT, True),
@@ -699,6 +773,8 @@ async def test_rate_limit_is_retryable_and_a_retry_succeeds(server: FakeServer) 
             429,
         ),
         ({"code": 500, "message": "oops", "status": "INTERNAL"}, ProviderErrorKind.SERVER, True, 500),
+        ({"message": INVALID_KEY}, ProviderErrorKind.AUTH, False, None),
+        ({"message": TOO_LONG}, ProviderErrorKind.CONTEXT_LENGTH, False, None),
         ({"message": "odd"}, ProviderErrorKind.UNKNOWN, False, None),
     ],
 )

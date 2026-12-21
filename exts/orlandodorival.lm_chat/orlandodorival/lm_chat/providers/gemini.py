@@ -21,13 +21,14 @@ Protocol references (Gemini API docs, ``https://aistudio.google.com``):
     - ``GET v1beta/models`` (``pageSize`` up to 1000, ``pageToken``, ``nextPageToken``;
       ``Model.name`` is ``models/{id}``, ``displayName``, ``inputTokenLimit``,
       ``supportedGenerationMethods``): /api-reference/models/list-models
-    - Thought signatures: /docs/thought-signatures and /docs/thinking#signatures. On
+    - Thought signatures in ``generateContent``:
+      https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures. On
       Gemini 3 and later the first ``functionCall`` part of each step carries one (only
       the first of parallel calls); it must go back in the exact part it came in, or
-      the request fails with a 400 ("Function call ... is missing a
-      thought_signature"). This is checked for every step since the last user message
-      with text. A response without calls may carry one on its last part; returning it
-      is recommended, not enforced. Signed parts must not be merged with other parts.
+      the request fails with a 400. This is checked for every step since the last user
+      message that is not a ``functionResponse``. A response without calls may carry one
+      on its last part; returning it is recommended, not enforced. Signed parts must not
+      be merged with other parts.
     - Gemini 3.6 and later ignore ``temperature`` and plan to reject it:
       /docs/whats-new-gemini-3.6#api-changes-and-parameter-updates
 
@@ -44,7 +45,9 @@ Deliberate choices:
       same place. Any other reasoning (thought summaries, other providers' thinking)
       is not sent.
     - ``functionCall.id`` is kept when the API sends one. Otherwise the call gets an id
-      starting with ``_GENERATED_ID`` (the domain needs one), which is never sent back.
+      starting with ``_GENERATED_ID`` (the domain needs one), which is never sent back
+      to Gemini. It is unique across responses, because it is saved in the history and
+      goes to another provider if the conversation continues there.
     - Tool results go back as ``functionResponse`` with ``response: {"output": ...}``,
       or ``{"error": ...}`` when the tool failed. Consecutive user-role turns (tool
       results, then user text) are merged into one ``user`` content.
@@ -59,20 +62,23 @@ Deliberate choices:
       the port defines; leave it unset for Gemini 3.6 and later.
     - The stream ends with ``Done`` once it closes after a ``finishReason``, so a usage
       chunk after the finish is still counted. ``STOP`` is ``TOOL_CALLS`` when the
-      response has calls; ``MAX_TOKENS`` is ``LENGTH``; safety and policy reasons are
-      ``REFUSAL``. Reasons that mean the response is unusable (a malformed or
-      unexpected call, a missing thought signature) end it with a ``StreamError``, as
-      does a blocked prompt.
+      response has calls; ``MAX_TOKENS`` and ``CONTINUATION`` are ``LENGTH``; safety and
+      policy reasons are ``REFUSAL``. ``Done`` has no field for ``finishMessage``, so it
+      is logged (redacted) when the reason is not ``STOP``. Reasons that mean the
+      response is unusable (a malformed or unexpected call, a missing thought signature)
+      end it with a ``StreamError``, as does a blocked prompt.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import AsyncIterator, Iterable
 from dataclasses import replace
 from http import HTTPStatus
 from typing import Any, cast
 from urllib.parse import quote
+from uuid import uuid4
 
 from ..domain.errors import ProviderErrorKind
 from ..domain.events import (
@@ -114,6 +120,8 @@ from ._http import (
 from ._sse import SseEvent
 from .base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig
 
+_LOG = logging.getLogger(__name__)
+
 _MAX_MODEL_PAGES = 20
 _MODELS_PAGE_SIZE = 1000
 _MAX_FINISH_MESSAGE = 300
@@ -136,6 +144,9 @@ _FINISH_REASONS = {
     "IMAGE_SAFETY": FinishReason.REFUSAL,
     "IMAGE_PROHIBITED_CONTENT": FinishReason.REFUSAL,
     "IMAGE_RECITATION": FinishReason.REFUSAL,
+    "ESCALATION": FinishReason.REFUSAL,
+    "PUP_LIMITED_DISABLED": FinishReason.REFUSAL,  # account limited by the use policy
+    "CONTINUATION": FinishReason.LENGTH,  # per-request token limit; not continued here
 }
 
 # Finish reasons after which the response cannot be used as an answer.
@@ -172,6 +183,27 @@ _COPIED = {
 # Keywords that carry structure the subset cannot express. Keywords that only narrow
 # what is valid (``not``, ``if``, ``uniqueItems``, ``multipleOf`` ...) are dropped.
 _STRUCTURAL = ("patternProperties", "prefixItems", "dependentSchemas", "unevaluatedProperties")
+# Keywords allowed next to ``$ref``, ``allOf``, ``anyOf`` or ``oneOf``. They only annotate
+# or hold definitions. Anything else there would be lost by inlining, so the schema goes
+# unchanged instead.
+_COMBINATOR_SIBLINGS = frozenset(
+    {
+        "$anchor",
+        "$comment",
+        "$defs",
+        "$id",
+        "$schema",
+        "default",
+        "definitions",
+        "deprecated",
+        "description",
+        "examples",
+        "readOnly",
+        "title",
+        "writeOnly",
+    }
+)
+_COMBINATORS = ("$ref", "allOf", "anyOf", "oneOf")
 _MAX_SCHEMA_DEPTH = 32
 
 
@@ -190,7 +222,8 @@ def to_gemini_schema(schema: JsonObject) -> JsonObject | None:
     description. Returns None when the schema needs something the subset cannot
     express: an untyped node, an empty ``object``, a map (``additionalProperties`` with
     a schema), tuple items, a non-local or recursive ``$ref``, ``allOf`` with more than
-    one schema.
+    one schema, or a ``$ref`` / ``allOf`` / ``anyOf`` / ``oneOf`` next to anything but
+    annotations (sibling ``properties``, ``required``, a second combinator ...).
     """
     try:
         return _convert(schema, schema, 0)
@@ -205,19 +238,9 @@ def _convert(node: object, root: JsonObject, depth: int, *, branch: bool = False
     obj = cast("JsonObject", node)
     if any(key in obj for key in _STRUCTURAL):
         raise _Unsupported
-    ref = obj.get("$ref")
-    if ref is not None:
-        return _annotated(_convert(_resolve(ref, root), root, depth + 1), obj)
-    all_of = obj.get("allOf")
-    if all_of is not None:
-        parts = as_list(all_of)
-        if len(parts) != 1:
-            raise _Unsupported
-        return _annotated(_convert(parts[0], root, depth + 1), obj)
-    branches = obj.get("anyOf", obj.get("oneOf"))
-    if branches is not None:
-        converted = [_convert(b, root, depth + 1, branch=True) for b in as_list(branches)]
-        return _annotated(_union(converted), obj)
+    combinator = next((key for key in _COMBINATORS if key in obj), None)
+    if combinator is not None:
+        return _annotated(_combined(obj, combinator, root, depth), obj)
     raw = obj.get("type")
     if isinstance(raw, list):
         names = [t for t in as_list(raw) if isinstance(t, str)]
@@ -236,6 +259,21 @@ def _convert(node: object, root: JsonObject, depth: int, *, branch: bool = False
             return {"type": "NULL"}
         raise _Unsupported
     return _annotated(_typed(obj, raw, root, depth), obj)
+
+
+def _combined(obj: JsonObject, combinator: str, root: JsonObject, depth: int) -> JsonObject:
+    """Inline the ``combinator`` of ``obj``, which must have only annotations beside it."""
+    if any(key != combinator and key not in _COMBINATOR_SIBLINGS for key in obj):
+        raise _Unsupported
+    value = obj[combinator]
+    if combinator == "$ref":
+        return _convert(_resolve(value, root), root, depth + 1)
+    parts = as_list(value)
+    if combinator == "allOf":
+        if len(parts) != 1:
+            raise _Unsupported
+        return _convert(parts[0], root, depth + 1)
+    return _union([_convert(part, root, depth + 1, branch=True) for part in parts])
 
 
 def _union(branches: list[JsonObject]) -> JsonObject:
@@ -349,6 +387,8 @@ def _resolve(ref: object, root: JsonObject) -> object:
 
 def _takes_no_arguments(schema: JsonObject) -> bool:
     if schema.get("type", "object") != "object" or as_dict(schema.get("properties")):
+        return False
+    if schema.get("required"):  # arguments required without a declared property
         return False
     extra = schema.get("additionalProperties")
     if isinstance(extra, dict) and extra:
@@ -504,6 +544,7 @@ class _GeminiParser(StreamParser):
 
     def __init__(self, secrets: tuple[str, ...]) -> None:
         self._secrets = secrets
+        self._id_prefix = f"{_GENERATED_ID}{uuid4().hex[:12]}_"  # unique per response
         self._order: list[ContentBlock] = []
         self._content: list[str] = []
         self._open_text: list[str] = []  # text not yet closed into a TEXT block
@@ -534,9 +575,12 @@ class _GeminiParser(StreamParser):
         reason = candidate.get("finishReason")
         if isinstance(reason, str) and reason:
             self._finish = reason
+            detail = candidate.get("finishMessage")
             kind = _ERROR_FINISH.get(reason)
             if kind is not None:
-                raise HttpFailure(kind, self._finish_text(reason, candidate.get("finishMessage")))
+                raise HttpFailure(kind, self._finish_text(reason, detail))
+            if reason != "STOP" and detail:
+                _LOG.warning("%s", self._finish_text(reason, detail))
         return events
 
     def end_of_stream(self) -> Iterable[StreamEvent]:
@@ -618,7 +662,7 @@ class _GeminiParser(StreamParser):
         self._close_thought()
         ordinal = len(self._calls)
         raw_id = call.get("id")
-        call_id = raw_id if isinstance(raw_id, str) and raw_id else f"{_GENERATED_ID}{ordinal}"
+        call_id = raw_id if isinstance(raw_id, str) and raw_id else f"{self._id_prefix}{ordinal}"
         arguments = json.dumps(args or {})
         self._order.append(ContentBlock(BlockKind.TOOL_CALL, ordinal))
         self._calls.append(ToolCall(call_id, name, arguments, signature))
