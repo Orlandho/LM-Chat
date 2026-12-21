@@ -152,7 +152,13 @@ class _Runner:
             sink.notice("error", f"{PROG}: error: could not start the agent: {error}")
             return EXIT_ERROR
         console = Console(
-            session, reader, sink, self._err, save_in_place=options.save, save_as=options.save_as
+            session,
+            reader,
+            sink,
+            self._err,
+            save_in_place=options.save,
+            save_as=options.save_as,
+            overwrite=options.overwrite,
         )
         self._console = console
         try:
@@ -196,6 +202,20 @@ class _Runner:
             )
 
 
+def _save_as_problem(options: CliOptions) -> str | None:
+    """Why ``--save-as`` cannot work, found before any turn runs; None when it can."""
+    if options.save_as is None:
+        return None
+    target = options.save_as.expanduser().resolve()
+    if not target.parent.is_dir():
+        return f"the folder of {options.save_as} does not exist"
+    if target == options.stage.expanduser().resolve():
+        return "this is the stage file; use --save to write the changes back to it"
+    if target.exists() and not options.overwrite:
+        return f"{target} already exists; add --overwrite to replace it"
+    return None
+
+
 def _prepare(options: CliOptions, err: TextIO) -> tuple[AppSettings, EditableStage] | int:
     """Settings and the open stage, or the exit code of the problem (already reported)."""
     try:
@@ -203,8 +223,9 @@ def _prepare(options: CliOptions, err: TextIO) -> tuple[AppSettings, EditableSta
     except ConfigError as error:
         _error(err, str(error))
         return EXIT_USAGE
-    if options.save_as is not None and not options.save_as.expanduser().resolve().parent.is_dir():
-        _error(err, f"--save-as: the folder of {options.save_as} does not exist")
+    problem = _save_as_problem(options)
+    if problem is not None:
+        _error(err, f"--save-as: {problem}")
         return EXIT_USAGE
     try:
         stage = open_stage(options.stage)

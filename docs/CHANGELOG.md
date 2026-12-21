@@ -77,12 +77,15 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Command-line host, `python -m orlandodorival.lm_chat.cli --stage <file.usda>`: the same
   agent loop on a USD file with usd-core, without Omniverse. y/N approval prompts in the
   terminal (denied when stdin is not a terminal; `--approve-writes` covers WRITE only),
-  `/undo` of a whole turn, saving only on `--save`, `--save-as` or `/save`, scripted runs
+  `/undo` of a whole turn, saving only on `--save`, `--save-as` or `/save` (existing files
+  need `--overwrite`; a stage file that changed on disk is not replaced), scripted runs
   with `--prompt`, `--json` event output, and `run_python` in the CLI process only with
   `--enable-run-python`. Scripts can use the headless API in `cli/session.py`
   (`open_stage`, `open_session`, `StageSession`). New `scene/usd_file.py`
   (`UsdFileStage`); `run_python` takes a `PythonHost` that describes where it runs;
-  `build_services` takes host `extra_tools`. (LMCHAT-37)
+  `build_services` takes host `extra_tools`. New `ApprovalDecision.AUTO_DENIED`, for a call
+  the host refused without asking: the model is no longer told that the user denied it.
+  (LMCHAT-37)
 
 ### Changed
 

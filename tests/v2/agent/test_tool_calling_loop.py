@@ -22,7 +22,12 @@ from orlandodorival.lm_chat.agent import (
     TurnEndReason,
     TurnFinished,
 )
-from orlandodorival.lm_chat.agent.tool_calling_loop import DENIED_TEXT, UNTRUSTED_FOOTER, wrap_untrusted
+from orlandodorival.lm_chat.agent.tool_calling_loop import (
+    AUTO_DENIED_TEXT,
+    DENIED_TEXT,
+    UNTRUSTED_FOOTER,
+    wrap_untrusted,
+)
 from orlandodorival.lm_chat.domain import (
     Done,
     FinishReason,
@@ -268,6 +273,16 @@ async def test_denied_call_is_not_executed() -> None:
     assert not any(isinstance(e, ToolCallStarted) for e in events)
     (result,) = _tool_results(events)
     assert result == ToolResult("c1", "write", DENIED_TEXT, is_error=True)
+
+
+async def test_automatic_denial_is_not_attributed_to_the_user() -> None:
+    write = FakeTool("write", ToolEffect.WRITE)
+    provider = FakeProvider(tool_round(("c1", "write", "{}")), text_round("ok"))
+    events = await _collect(_loop(provider, [write], FakeGate(ApprovalDecision.AUTO_DENIED)))
+    assert write.calls == []
+    (result,) = _tool_results(events)
+    assert result == ToolResult("c1", "write", AUTO_DENIED_TEXT, is_error=True)
+    assert "by the user" not in result.content
 
 
 async def test_failing_gate_counts_as_denied(caplog: pytest.LogCaptureFixture) -> None:

@@ -161,7 +161,7 @@ async def test_python_m_without_a_terminal_denies_the_write(tmp_path: Path, crat
 
     assert code == 0, err
     assert "denied: stdin is not a terminal" in err
-    assert "Denied by the user" in out
+    assert "Denied automatically" in out
     assert stage.read_text(encoding="utf-8") == original
 
 

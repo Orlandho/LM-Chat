@@ -138,8 +138,8 @@ class TerminalApprovalGate(ApprovalGate):
         - The prompt shows the tool name, its effect and the ``Tool.preview`` summary.
         - ``ApprovalPolicy.APPROVE_WRITES``, or the answer "a", approves WRITE calls for
           the rest of the session. EXTERNAL calls are never approved without asking.
-        - When stdin is not a terminal there is nobody to ask: those calls are DENIED.
-        - ``ApprovalPolicy.DENY_ALL`` denies every call without asking.
+        - When stdin is not a terminal there is nobody to ask: those calls are AUTO_DENIED.
+        - ``ApprovalPolicy.DENY_ALL`` answers AUTO_DENIED to every call, without asking.
         - Any answer other than y/yes (or a/all for WRITE), and the end of the input,
           count as DENIED.
     """
@@ -184,7 +184,7 @@ class TerminalApprovalGate(ApprovalGate):
         self._show(request)
         if self._policy is ApprovalPolicy.DENY_ALL:
             self._say("  [denied: --deny-all]\n")
-            return ApprovalDecision.DENIED, "policy"
+            return ApprovalDecision.AUTO_DENIED, "policy"
         if write and self._approve_writes:
             source = "policy" if self._policy is ApprovalPolicy.APPROVE_WRITES else "session"
             self._say("  [approved: stage changes are approved for this session]\n")
@@ -194,7 +194,7 @@ class TerminalApprovalGate(ApprovalGate):
                 "pass --approve-writes to allow stage changes" if write else "EXTERNAL calls need a terminal"
             )
             self._say(f"  [denied: stdin is not a terminal; {hint}]\n")
-            return ApprovalDecision.DENIED, "no_terminal"
+            return ApprovalDecision.AUTO_DENIED, "no_terminal"
         choices = "[y]es / [N]o / [a]ll stage changes this session" if write else "[y]es / [N]o"
         self._say(f"Approve? {choices}: ")
         answer = (await self._reader.readline() or "").strip().lower()

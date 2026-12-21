@@ -55,14 +55,15 @@ class CodeExecutor(Protocol):
 
 
 # Calls and imports worth a second look before approving. Not exhaustive by design.
+# ``{process}`` is the name of the process the code runs in (``PythonHost.process``).
 _RISKY_CALLS: dict[str, str] = {
     "eval": "evaluates dynamic code",
     "exec": "executes dynamic code",
     "compile": "compiles dynamic code",
     "__import__": "imports a module dynamically",
     "open": "opens a file",
-    "input": "waits for console input and blocks Kit",
-    "breakpoint": "starts a debugger and blocks Kit",
+    "input": "waits for console input and blocks {process}",
+    "breakpoint": "starts a debugger and blocks {process}",
     "exit": "exits the interpreter",
     "quit": "exits the interpreter",
     "os.system": "runs a shell command",
@@ -76,13 +77,13 @@ _RISKY_CALLS: dict[str, str] = {
     "os.kill": "signals a process",
     "os.chmod": "changes file permissions",
     "os.environ.update": "changes environment variables",
-    "os._exit": "kills the Kit process",
+    "os._exit": "kills the {process} process",
     "sys.exit": "exits the interpreter",
     "shutil.rmtree": "deletes a directory tree",
     "shutil.move": "moves files",
     "shutil.copy": "copies files",
     "shutil.copytree": "copies a directory tree",
-    "time.sleep": "blocks Kit's main thread",
+    "time.sleep": "blocks {process}'s main thread",
 }
 
 # Method names flagged on any receiver (``layer.Export(...)``, ``path.unlink()``).
@@ -140,11 +141,12 @@ def _call_warning(name: str) -> str | None:
     return None
 
 
-def lint(code: str) -> tuple[str, ...]:
+def lint(code: str, process: str = "Kit") -> tuple[str, ...]:
     """Return warnings about ``code`` (syntax errors, risky calls) for the dialog.
 
     A usability aid, not a security control: an empty result does not mean the code
-    is safe. Each warning starts with ``line N:``.
+    is safe. Each warning starts with ``line N:``. ``process`` names the process the
+    code runs in.
     """
     try:
         tree = ast.parse(code, "<run_python>", "exec")
@@ -167,11 +169,11 @@ def lint(code: str) -> tuple[str, ...]:
         elif isinstance(node, ast.Await | ast.AsyncFunctionDef | ast.AsyncFor | ast.AsyncWith):
             message = "async code does not run here: the code runs synchronously"
         elif isinstance(node, ast.While) and _is_constant_true(node.test) and not _has_break(node):
-            message = "'while True' without 'break' blocks Kit's main thread forever"
+            message = "'while True' without 'break' blocks {process}'s main thread forever"
         elif isinstance(node, ast.Global | ast.Nonlocal):
             message = "global state persists only for this run"
         if message:
-            warnings.append(f"line {line}: {message}")
+            warnings.append(f"line {line}: {message.replace('{process}', process)}")
     return tuple(dict.fromkeys(warnings))
 
 
@@ -190,11 +192,13 @@ class PythonHost:
     ``description`` is the tool description the model reads, ``code_help`` describes
     the ``code`` field (the globals), and ``preview_title`` is the first line of the
     approval preview. Each host states honestly that the code is not sandboxed.
+    ``process`` is the short name of the process, for the lint warnings.
     """
 
     description: str
     code_help: str
     preview_title: str
+    process: str = "Kit"
 
 
 KIT_HOST = PythonHost(
@@ -251,7 +255,7 @@ class RunPythonTool(Tool):
     def preview(self, arguments: JsonObject) -> str:
         """See ``Tool.preview``. Returns the code and lint warnings."""
         code = _code_argument(arguments)
-        warnings = lint(code)
+        warnings = lint(code, self._host.process)
         parts = [self._host.preview_title, code]
         if warnings:
             parts.append("Lint warnings (a usability check, not a safety guarantee):")

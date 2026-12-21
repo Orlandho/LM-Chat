@@ -11,6 +11,10 @@ are reported and dropped.
 The end of a session saves nothing when a turn failed in a scripted run, when Ctrl-C
 ended the session, or when a cancelled turn left changes that were not undone: nobody
 asked for a half-finished turn on disk. An explicit ``/save`` always saves.
+
+An existing file other than the stage file is replaced only with ``--overwrite`` (the
+option, or ``/save --overwrite FILE``), or when this session wrote it and nothing else
+has changed it since.
 """
 
 from __future__ import annotations
@@ -37,7 +41,8 @@ EXIT_INTERRUPTED = 130
 HELP_TEXT = """\
 Commands:
   /undo         revert the last turn: the stage and the conversation (repeatable)
-  /save [FILE]  write the stage to FILE, else to the --save-as file, else back to the stage file
+  /save [FILE]  write the stage to FILE, else to the --save-as file, else back to the stage file;
+                /save --overwrite FILE replaces an existing file
   /help         show this help
   /quit         end the session (also Ctrl-D, or Ctrl-Z then Enter on Windows)
 Ctrl-C cancels a running turn; at the prompt it ends the session without saving."""
@@ -63,6 +68,21 @@ class _Mark(Enum):
     NEUTRAL = "neutral"
 
 
+OVERWRITE_FLAG = "--overwrite"
+_QUOTES = "\"'"
+
+
+def _file_stamp(path: Path) -> tuple[int, int]:
+    status = path.stat()
+    return status.st_mtime_ns, status.st_size
+
+
+def _unquoted(text: str) -> str:
+    """``text`` without the pair of quotes a shell would remove."""
+    quoted = len(text) > 1 and text[0] == text[-1] and text[0] in _QUOTES
+    return text[1:-1] if quoted else text
+
+
 class Console:
     """Runs a ``StageSession`` from a terminal or a script."""
 
@@ -75,6 +95,7 @@ class Console:
         *,
         save_in_place: bool = False,
         save_as: Path | None = None,
+        overwrite: bool = False,
     ) -> None:
         self._session = session
         self._reader = reader
@@ -82,6 +103,9 @@ class Console:
         self._prompt_stream = prompt_stream
         self._save_in_place = save_in_place
         self._save_as = save_as
+        self._overwrite = overwrite
+        self._written: dict[Path, tuple[int, int]] = {}  # files this session exported, with their stamps
+        self._exported: tuple[str, Path] | None = None  # the checkpoint last exported, and where
         self._current: asyncio.Future[Any] | None = None
         self._cancel_sent: asyncio.Future[Any] | None = None
         self._marks: list[_Mark] = []  # one per turn that was not undone
@@ -182,7 +206,7 @@ class Console:
         if command == "/undo":
             self.undo()
         elif command == "/save":
-            self.save(Path(argument.strip()) if argument.strip() else None)
+            self._save_command(argument.strip())
         elif command == "/help":
             self._sink.notice("info", HELP_TEXT)
         else:
@@ -206,21 +230,43 @@ class Console:
 
     # ------------------------------------------------------------------ saving
 
-    def save(self, target: Path | None = None) -> bool:
+    def _save_command(self, argument: str) -> None:
+        first, _, rest = argument.partition(" ")
+        overwrite = first == OVERWRITE_FLAG
+        name = _unquoted(rest.strip() if overwrite else argument)
+        self.save(Path(name) if name else None, overwrite=overwrite)
+
+    def save(self, target: Path | None = None, *, overwrite: bool = False) -> bool:
         """``/save``: write to ``target``, else to the --save-as file, else back to the stage file.
 
-        False when something was not saved: the write failed, or layers other than the
-        root have edits (only the root layer is written).
+        False when something was not saved: the target exists and may not be replaced, the
+        write failed, or layers other than the root have edits (only the root is written).
         """
         destination = target if target is not None else self._save_as
         try:
-            path = self._session.save() if destination is None else self._session.export(destination)
-        except SceneError as error:
+            if destination is None:
+                path = self._session.save()
+            else:
+                self._check_overwrite(destination, overwrite=overwrite or self._overwrite)
+                path = self._session.export(destination)
+                self._written[path] = _file_stamp(path)
+                self._exported = (self._session.stage.checkpoint(), path)
+        except (SceneError, OSError) as error:
             self._sink.notice("error", f"lmchat: error: {error}")
             return False
         self._marks = [_Mark.ACCEPTED for _ in self._marks]
         self._sink.notice("saved", f"Saved the stage to {path}", path=str(path))
         return not self._report_sublayers()
+
+    def _check_overwrite(self, target: Path, *, overwrite: bool) -> None:
+        """Raise SceneError when ``target`` holds something that may not be replaced."""
+        file = target.expanduser().resolve()
+        if overwrite or not file.is_file() or file.samefile(self._session.stage.path):
+            return  # the stage itself refuses a stage file that changed on disk
+        if self._written.get(file) != _file_stamp(file):
+            raise SceneError(
+                f"{file} already exists; replace it with {OVERWRITE_FLAG}, or choose another name"
+            )
 
     def finish(self, code: int = EXIT_OK) -> int:
         """Save as the options say, at the end of a session that ended with ``code``.
@@ -234,8 +280,9 @@ class Console:
             reason = "the last turn was cancelled and not undone"
             if wants_save and code == EXIT_OK:
                 code = EXIT_INTERRUPTED
+        exported = self._exported_file()
         if code != EXIT_OK:
-            if self._session.changed or self._save_as is not None:
+            if exported is None and (self._session.changed or self._save_as is not None):
                 self._not_saved(f"The changes were not saved: {reason}.")
             return code
         if self._save_as is not None:
@@ -246,9 +293,15 @@ class Console:
                 self._sink.notice("info", f"No unsaved changes; {path} was not written.", path=path)
                 return EXIT_OK
             return EXIT_OK if self.save() else EXIT_ERROR
-        if self._session.changed:
+        if self._session.changed and exported is None:
             self._not_saved("The changes were not saved (use /save, --save or --save-as to keep them).")
         return EXIT_OK
+
+    def _exported_file(self) -> Path | None:
+        """The other file that already holds the stage as it is now, if any."""
+        if self._exported is None or self._exported[0] != self._session.stage.checkpoint():
+            return None
+        return self._exported[1]
 
     def _has_partial_turn(self) -> bool:
         """True when a cancelled turn left changes and no later turn or save accepted them."""

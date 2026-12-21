@@ -43,9 +43,11 @@ CLI_PYTHON_HOST = PythonHost(
     "and of the user who started it (it is not sandboxed). The user reviews and approves the exact "
     "code before every run. Global: stage, the open pxr Usd.Stage (usd-core); import pxr modules "
     "yourself. Output is what the code prints. If the code raises, its stage changes are rolled "
-    "back. Prefer apply_scene_ops for scene edits; use this only for what the typed tools cannot do.",
+    "back. Only edits to the root layer can be saved. Prefer apply_scene_ops for scene edits; use "
+    "this only for what the typed tools cannot do.",
     code_help="Python source. Global: stage (the open pxr Usd.Stage). print() output is returned.",
     preview_title="Python code to run in the LM-Chat CLI process (your user's full rights, not sandboxed):",
+    process="LM-Chat",
 )
 
 

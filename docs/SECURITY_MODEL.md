@@ -30,8 +30,8 @@ Who enforces it:
 - **The agent loop** (`agent/tool_calling_loop.py`, `ToolCallingAgentLoop._prepare`).
   READ calls run directly. For WRITE and EXTERNAL calls it calls `Tool.preview`, then
   `ApprovalGate.request`, and runs the tool only on `APPROVED`. A denial, or a gate that
-  raises, becomes an error result telling the model the user said no. The call does not
-  run.
+  raises, becomes an error result telling the model the user said no (or, for
+  `AUTO_DENIED`, that the host refused without asking). The call does not run.
 - **The approval contract.** `ApprovalRequest` refuses a READ effect (`agent/approval.py`).
 - **The gate** (`kit/approval.py`, `KitApprovalGate`). It shows the tool name, the
   effect, the preview and, on demand, the raw arguments. Only WRITE prompts offer

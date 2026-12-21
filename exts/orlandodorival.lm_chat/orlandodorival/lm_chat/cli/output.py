@@ -209,7 +209,7 @@ class JsonOutput(EventSink):
                 "call_id": request.call_id,
                 "tool": request.tool_name,
                 "effect": request.effect.value,
-                "decision": decision.value,
+                "decision": "approved" if decision is ApprovalDecision.APPROVED else "denied",
                 "source": source,
             }
         )

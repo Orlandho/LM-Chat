@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+from orlandodorival.lm_chat.cli.python_executor import CLI_PYTHON_HOST
 from orlandodorival.lm_chat.domain import JsonObject, ToolArgumentError, ToolEffect, ToolExecutionError
 from orlandodorival.lm_chat.tools.run_python import CodeExecutor, ExecutionOutcome, RunPythonTool, lint
 
@@ -55,6 +56,18 @@ def test_lint_flags_risky_code(code: str, fragment: str) -> None:
 def test_lint_is_quiet_on_plain_scene_code() -> None:
     code = "prim = stage.GetPrimAtPath('/World')\nprint(prim.GetName())\nwhile True:\n    break"
     assert lint(code) == ()
+
+
+def test_warnings_name_the_process_the_code_runs_in() -> None:
+    code = "import time\ntime.sleep(1)\ninput()\nwhile True:\n    pass"
+    assert any("Kit's main thread" in w for w in lint(code))
+
+    preview = RunPythonTool(FakeExecutor(ExecutionOutcome("", None, 0.0)), CLI_PYTHON_HOST).preview(
+        {"code": code}
+    )
+    assert "time.sleep() blocks LM-Chat's main thread" in preview
+    assert "Kit" not in preview
+    assert "{process}" not in preview
 
 
 def test_preview_shows_code_and_warnings() -> None:

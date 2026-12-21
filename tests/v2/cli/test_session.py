@@ -276,6 +276,20 @@ def test_python_executor_rolls_back_a_failed_run(tmp_path: Path) -> None:
     assert stage.checkpoint() == before
 
 
+def test_code_that_raises_cancelled_error_is_rolled_back(tmp_path: Path) -> None:
+    stage = open_stage(copy_example(tmp_path))
+    before = stage.checkpoint()
+
+    outcome = StagePythonExecutor(stage).execute(
+        "import asyncio\nstage.DefinePrim('/World/Crate', 'Cube')\nraise asyncio.CancelledError"
+    )
+
+    assert outcome.error is not None
+    assert "CancelledError" in outcome.error
+    assert "rolled back" in outcome.error
+    assert stage.checkpoint() == before
+
+
 def test_python_executor_contains_exit_and_reports_syntax_errors(tmp_path: Path) -> None:
     executor = StagePythonExecutor(open_stage(copy_example(tmp_path)))
 

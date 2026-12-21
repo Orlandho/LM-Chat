@@ -83,8 +83,8 @@ async def test_all_is_not_an_answer_for_external_calls() -> None:
 
 async def test_without_a_terminal_every_call_is_denied() -> None:
     gate, out, seen = _gate("y\ny\n", interactive=False)
-    assert await gate.request(WRITE) is ApprovalDecision.DENIED
-    assert await gate.request(EXTERNAL) is ApprovalDecision.DENIED
+    assert await gate.request(WRITE) is ApprovalDecision.AUTO_DENIED
+    assert await gate.request(EXTERNAL) is ApprovalDecision.AUTO_DENIED
     assert [s[2] for s in seen] == ["no_terminal", "no_terminal"]
     assert "pass --approve-writes" in out.getvalue()
     assert "Approve?" not in out.getvalue()
@@ -102,13 +102,13 @@ async def test_approve_writes_without_a_terminal_denies_external_calls() -> None
     assert gate.policy is ApprovalPolicy.APPROVE_WRITES
     assert not gate.interactive
     assert await gate.request(WRITE) is ApprovalDecision.APPROVED
-    assert await gate.request(EXTERNAL) is ApprovalDecision.DENIED
+    assert await gate.request(EXTERNAL) is ApprovalDecision.AUTO_DENIED
 
 
 async def test_deny_all_never_asks() -> None:
     gate, out, seen = _gate("y\n", policy=ApprovalPolicy.DENY_ALL)
-    assert await gate.request(WRITE) is ApprovalDecision.DENIED
-    assert await gate.request(EXTERNAL) is ApprovalDecision.DENIED
+    assert await gate.request(WRITE) is ApprovalDecision.AUTO_DENIED
+    assert await gate.request(EXTERNAL) is ApprovalDecision.AUTO_DENIED
     assert [s[2] for s in seen] == ["policy", "policy"]
     assert "--deny-all" in out.getvalue()
 
