@@ -22,7 +22,8 @@ ALLOWED_LAYERS: dict[str, frozenset[str]] = {
     "agent": frozenset({"domain", "providers", "scene", "tools"}),
     "app": frozenset({"domain", "providers", "scene", "tools", "agent"}),
     "cli": frozenset({"domain", "providers", "scene", "tools", "agent", "app"}),
-    "kit": frozenset(LAYERS) - {"cli"},
+    "mcp_server": frozenset({"domain", "scene", "tools", "agent"}),
+    "kit": frozenset(LAYERS) - {"cli", "mcp_server"},
 }
 
 
@@ -40,6 +41,13 @@ def test_only_kit_imports_omni_or_carb(module: ModuleInfo) -> None:
 def test_only_scene_imports_pxr(module: ModuleInfo) -> None:
     if module.layer != "scene":
         assert not module.imports_top_level("pxr"), sorted(module.imports)
+
+
+@pytest.mark.parametrize("module", MODULES, ids=IDS)
+def test_only_mcp_server_imports_the_mcp_sdk(module: ModuleInfo) -> None:
+    # The SDK is an optional extra: Kit does not have it, and tools/mcp.py is our own client.
+    if module.layer != "mcp_server":
+        assert not module.imports_top_level("mcp", "mcp_types"), sorted(module.imports)
 
 
 @pytest.mark.parametrize("module", MODULES, ids=IDS)
@@ -63,6 +71,7 @@ def test_package_inits_of_kit_and_scene_stay_light() -> None:
     assert not by_name[f"{PACKAGE}.kit"].imports
     assert not by_name[f"{PACKAGE}.app"].imports
     assert not by_name[f"{PACKAGE}.cli"].imports
+    assert not by_name[f"{PACKAGE}.mcp_server"].imports
     scene_init = by_name[f"{PACKAGE}.scene"]
     for name in scene_init.imports:
         target = by_name.get(name)
