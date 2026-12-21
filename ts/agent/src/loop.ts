@@ -202,6 +202,8 @@ const ABORTED = Symbol('aborted');
 export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentEvent> {
   const budgets: AgentBudgets = { ...DEFAULT_BUDGETS, ...options.budgets };
   const signal = options.signal ?? new AbortController().signal;
+  // A function, because the signal can change across awaits and yields.
+  const isAborted = (): boolean => signal.aborted;
   const tools = options.executor?.tools ?? [];
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const history: Message[] = [...(options.history ?? []), { role: 'user', content: options.prompt }];
@@ -225,7 +227,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
   });
 
   for (;;) {
-    if (signal.aborted) {
+    if (isAborted()) {
       yield end('aborted');
       return;
     }
@@ -273,7 +275,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
       terminal = { error: { kind: 'protocol', message: 'The provider stream ended without a result.' } };
     }
     if ('error' in terminal) {
-      yield signal.aborted || terminal.error.kind === 'aborted'
+      yield isAborted() || terminal.error.kind === 'aborted'
         ? end('aborted')
         : end('provider_error', { error: terminal.error });
       return;
@@ -303,7 +305,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
     const truncatedOutput = terminal.reason === 'max_tokens';
     let invalidRound = false;
     for (const [position, call] of message.toolCalls.entries()) {
-      if (signal.aborted) {
+      if (isAborted()) {
         yield end('aborted');
         return;
       }
@@ -323,7 +325,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
               outcome: 'invalid',
             } satisfies Rejected)
           : await prepare(call, byName, options.approver, signal);
-        if (signal.aborted) {
+        if (isAborted()) {
           yield end('aborted');
           return;
         }

@@ -21,6 +21,7 @@ import { randomUUID } from 'node:crypto';
 import {
   FinishReason,
   FunctionCallingConfigMode,
+  FunctionResponse,
   GoogleGenAI,
   type Content,
   type GenerateContentParameters,
@@ -99,13 +100,11 @@ export function buildGeminiRequest(model: string, request: ChatRequest, signal?:
 }
 
 function functionResponsePart(result: ToolResultMessage): Part {
-  return {
-    functionResponse: {
-      ...(result.callId.startsWith(SYNTHETIC_ID_PREFIX) ? {} : { id: result.callId }),
-      name: result.name,
-      response: result.isError ? { error: result.content } : { output: result.content },
-    },
-  };
+  const functionResponse = new FunctionResponse();
+  if (!result.callId.startsWith(SYNTHETIC_ID_PREFIX)) functionResponse.id = result.callId;
+  functionResponse.name = result.name;
+  functionResponse.response = result.isError ? { error: result.content } : { output: result.content };
+  return { functionResponse };
 }
 
 export function toGeminiContents(messages: readonly Message[]): Content[] {

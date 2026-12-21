@@ -129,7 +129,7 @@ export function renderToolResult(result: CallToolResult): string {
         break;
       case 'image':
       case 'audio':
-        parts.push(`[${String(item['type'])} content (${String(item['mimeType'])}) not shown]`);
+        parts.push(`[${item['type']} content (${String(item['mimeType'])}) not shown]`);
         break;
       case 'resource': {
         const resource = (item['resource'] ?? {}) as Record<string, unknown>;
