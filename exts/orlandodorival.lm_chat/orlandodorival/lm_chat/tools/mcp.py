@@ -202,8 +202,8 @@ class _McpTool(Tool):
     def preview(self, arguments: JsonObject) -> str:
         """Name the server and tool and show the exact arguments that will be sent.
 
-        Hidden characters are shown as escapes (LMCHAT-20): text hidden in invisible
-        characters would otherwise reach the server without the user seeing it.
+        Hidden characters (the table in ``tools/_text.py``) are shown as escapes
+        (LMCHAT-20): text hidden in them would otherwise reach the server unseen.
         """
         shown = reveal_hidden(json.dumps(arguments, ensure_ascii=False, indent=2, sort_keys=True))
         if len(shown) > _PREVIEW_ARGS_MAX:
