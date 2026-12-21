@@ -186,7 +186,9 @@ def looks_like_invalid_key(text: str) -> bool:
 
 def failure_from_status(status: int, body: str, secrets: tuple[str, ...]) -> HttpFailure:
     """Classify a non-2xx response (table in the work breakdown, piece (a))."""
-    detail = redact(_error_text(body), secrets)
+    # LMCHAT-20: redact first, then cut. Cutting first left the start of a secret that
+    # straddled the cut, where ``redact`` could no longer find it.
+    detail = redact(_error_text(body), secrets)[:_MAX_ERROR_TEXT]
     suffix = f": {detail}" if detail else ""
     kind = ProviderErrorKind.AUTH if looks_like_invalid_key(body) else _STATUS_KINDS.get(status)
     if kind is None:
@@ -241,16 +243,19 @@ def safe_url(url: str) -> str:
 
 
 def _error_text(body: str) -> str:
-    """Pick the human message out of an error body; fall back to a trimmed excerpt."""
+    """Pick the human message out of an error body; fall back to the whole body.
+
+    Not cut here: the caller redacts secrets before it cuts the text.
+    """
     body = body.strip()
     if not body:
         return ""
     try:
         parsed: object = json.loads(body)
     except ValueError:
-        return body[:_MAX_ERROR_TEXT]
+        return body
     message = _message_in(parsed)
-    return (message if message else body)[:_MAX_ERROR_TEXT]
+    return message if message else body
 
 
 def _message_in(parsed: object) -> str:

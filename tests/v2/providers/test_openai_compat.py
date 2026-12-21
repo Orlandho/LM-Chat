@@ -556,3 +556,20 @@ async def test_secrets_never_leak(server: FakeServer, caplog: pytest.LogCaptureF
     assert isinstance(error, StreamError)
     assert "[redacted]" in error.message
     await provider.aclose()
+
+
+@pytest.mark.parametrize("body", ["plain", "json"])
+async def test_a_secret_cut_by_the_error_text_limit_does_not_leak_its_start(
+    server: FakeServer, body: str
+) -> None:
+    # The key starts 5 characters before the 300-character limit of the error text.
+    message = "~" * 295 + SENTINEL_KEY
+    text = message if body == "plain" else f'{{"error": {{"message": "{message}"}}}}'
+    server.script("POST", PATH, Script(status=401, body=text))
+    provider = make(server)
+    events = await collect(provider, request())
+    error = terminal_of(events)
+    assert isinstance(error, StreamError)
+    assert SENTINEL_KEY[:5] not in error.message
+    assert error.message.startswith("HTTP 401: " + "~" * 295 + "[reda")
+    await provider.aclose()
