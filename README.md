@@ -306,8 +306,12 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
 **Results.**
 
 - Every successful result has text and structured content, `{"notice": string, "data": object | null}`,
-  described by the tool's `outputSchema`. `data` is null when it would be over 200,000
-  characters; the text is cut at 60,000.
+  described by the tool's `outputSchema`. `data` is null when it would be over 40,000
+  characters, and the text is cut at 40,000, to stay under
+  [Claude Code's default](https://code.claude.com/docs/en/mcp) of 50,000. Ask for less with
+  `max_prims`, `max_depth` or `limit`.
+- The text is the agent's readable form, not a copy of the JSON as the specification
+  recommends, because it carries the untrusted-data envelope.
 - Text read from the file is untrusted. READ results are wrapped in the
   `<untrusted-data>` envelope, and `notice` repeats the warning for clients that show the
   model only the structured part.
@@ -321,8 +325,8 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
 - Changes stay in memory. Each `apply_scene_ops` call is all or nothing and is one
   `undo_last` step (the last 50 are kept).
 - Only `save_stage` writes a file, and only to `--save-to`, replacing it if it exists. The
-  server refuses a `--save-to` that is the `--stage` file or any other layer the stage
-  uses, also through a link.
+  server refuses a `--save-to` that is the `--stage` file or any other file the stage
+  names, even one that is missing or not in use (an unselected variant, a value clip).
 - As with the CLI, only the root layer is saved, and a relative reference breaks if
   `--save-to` is in another folder.
 

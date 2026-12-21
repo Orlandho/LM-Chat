@@ -17,14 +17,16 @@ Results
     Text plus structured content ``{"notice", "data"}``. Anything read from the stage is
     untrusted: the text is wrapped in the agent's untrusted-data envelope
     (``wrap_untrusted``), and ``notice`` says the same for clients that show the model
-    only the structured part. A failed call is a result with ``is_error``, so the model
-    can react to it. Only an unknown tool name is a protocol error, as the MCP
+    only the structured part. The text is the agent's readable form, not a copy of the
+    JSON (which the specification recommends), so that it can carry the envelope.
+    A failed call is a result with ``is_error``, so the model can react to it.
+    Only an unknown tool name is a protocol error, as the MCP
     specification asks.
 
 Undo and saving
     Each call that changes the stage is one undo step. Changes live in memory;
     ``save_stage`` writes them to ``save_to``, which is never the input file or
-    another layer the stage uses.
+    another file the stage uses.
 
 A call runs start to finish without awaiting anything, so concurrent requests cannot
 interleave on the stage.
@@ -54,7 +56,7 @@ from mcp.types import Tool as McpTool
 
 import orlandodorival.lm_chat as package
 
-from ..agent.tool_calling_loop import MAX_RESULT_CHARS, wrap_untrusted
+from ..agent.tool_calling_loop import wrap_untrusted
 from ..domain.errors import ConfigError, SceneError, ToolArgumentError, ToolError
 from ..domain.tools import ToolEffect
 from ..domain.values import JsonObject
@@ -69,7 +71,9 @@ SERVER_NAME = "lm-chat"
 UNDO_TOOL = "undo_last"
 SAVE_TOOL = "save_stage"
 MAX_UNDO_STEPS = 50
-MAX_STRUCTURED_CHARS = 200_000
+# Claude Code moves a result over 50,000 characters to a file (code.claude.com/docs/en/mcp).
+MAX_TEXT_CHARS = 40_000
+MAX_STRUCTURED_CHARS = 40_000
 USD_SUFFIXES = (".usda", ".usdc", ".usd")
 
 UNTRUSTED_NOTICE = (
@@ -119,16 +123,21 @@ def check_save_target(stage: ServedStage, save_to: Path) -> Path:
     """Return ``save_to`` as an absolute path, if the stage may be written there.
 
     Raises:
-        ConfigError: it is the input file or another layer the stage uses (also through
-            a link), it does not have a USD extension, or its folder does not exist.
+        ConfigError: it is the input file or another file the stage names (also through
+            a link, and also if that file is missing), those files cannot be listed, it
+            does not have a USD extension, or its folder does not exist.
     """
-    from ..scene.usd_layers import layer_files  # noqa: PLC0415 - pxr loads only with a stage
+    from ..scene.usd_layers import stage_files  # noqa: PLC0415 - pxr loads only with a stage
 
     target = save_to.expanduser().resolve()
     if _same_file(target, stage.path):
         raise ConfigError(f"--save-to must not be the --stage file: {target}")
-    if any(_same_file(target, layer) for layer in layer_files(stage.usd_stage)):
-        raise ConfigError(f"--save-to must not be a layer the stage uses: {target}")
+    try:
+        files = stage_files(stage.usd_stage)
+    except SceneError as error:
+        raise ConfigError(f"cannot check --save-to against the stage's files: {error}") from error
+    if any(_same_file(target, file) for file in files):
+        raise ConfigError(f"--save-to must not be a file the stage uses: {target}")
     if target.suffix.lower() not in USD_SUFFIXES:
         raise ConfigError(f"--save-to must end in {', '.join(USD_SUFFIXES)}: {target}")
     if not target.parent.is_dir():
@@ -315,6 +324,6 @@ def _error(text: str) -> CallToolResult:
 
 
 def _cut(text: str) -> str:
-    if len(text) <= MAX_RESULT_CHARS:
+    if len(text) <= MAX_TEXT_CHARS:
         return text
-    return text[:MAX_RESULT_CHARS] + f"\n[... {len(text) - MAX_RESULT_CHARS} more characters truncated]"
+    return text[:MAX_TEXT_CHARS] + f"\n[... {len(text) - MAX_TEXT_CHARS} more characters truncated]"
