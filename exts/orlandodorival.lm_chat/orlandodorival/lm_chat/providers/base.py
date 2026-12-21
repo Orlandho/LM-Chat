@@ -20,6 +20,7 @@ class ProviderKind(StrEnum):
 
     OPENAI_COMPAT = "openai_compat"
     ANTHROPIC = "anthropic"
+    GEMINI = "gemini"
 
 
 def redact_url(url: str) -> str:

@@ -13,7 +13,7 @@ Where it runs:
 | Area | Runs in | Tests | Status |
 |---|---|---|---|
 | Domain contracts and import boundaries | CI | `tests/v2/test_contracts.py`, `test_import_boundaries.py`, `test_import_isolation.py` | Done |
-| Providers: OpenAI-compatible and Anthropic wire formats | CI | `tests/v2/providers/` (against a local fake HTTP server, not the real APIs), including `tool_choice`, Anthropic thinking replay after the last user message and Gemini thought signatures | Done |
+| Providers: OpenAI-compatible, Anthropic and native Gemini wire formats | CI | `tests/v2/providers/` (against a local fake HTTP server, not the real APIs), including `tool_choice`, Anthropic thinking replay after the last user message and Gemini thought signatures. `test_gemini.py`: text streaming, single and parallel function calls, function-response round trip, schema conversion, thought-signature round trip, safety block, 429, mid-stream cancel, malformed chunks | Done |
 | Agent loop and budgets (rounds, repairs, timeouts, cancel) | CI | `tests/v2/agent/test_tool_calling_loop.py` | Done |
 | Tools and approval | CI + Kit | CI: `tests/v2/tools/test_scene_tools.py`, `test_run_python.py` (fake scene and executor), approval gate in `tests/v2/agent/`. Kit: approval prompt in `kit/tests/test_smoke.py` | Done |
 | Scene gateway with usd-core | CI | `tests/v2/scene/` (real `usd-core`) | Done |

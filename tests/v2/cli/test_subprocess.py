@@ -40,20 +40,31 @@ def _text_stream(text: str) -> list[bytes]:
     return [_chunk({"role": "assistant", "content": text}), _chunk({}, "stop"), b"data: [DONE]\n\n"]
 
 
+def _gemini_stream(part: dict[str, object]) -> list[bytes]:
+    candidate = {"index": 0, "content": {"role": "model", "parts": [part]}, "finishReason": "STOP"}
+    return [f"data: {json.dumps({'candidates': [candidate]})}\r\n\r\n".encode()]
+
+
 class ChatServer:
-    """Answers POST /v1/chat/completions with the next scripted stream and records the bodies."""
+    """Answers each chat request with the next scripted stream; records paths and bodies.
+
+    It has the routes of the OpenAI-compatible and the Gemini streaming APIs.
+    """
 
     def __init__(self, *streams: list[bytes]) -> None:
         self.streams = list(streams)
+        self.paths: list[str] = []
         self.bodies: list[dict[str, object]] = []
         self._server = TestServer(self._app(), host="127.0.0.1")
 
     def _app(self) -> web.Application:
         app = web.Application()
         app.router.add_post("/v1/chat/completions", self._chat)
+        app.router.add_post("/v1/models/{call}", self._chat)
         return app
 
     async def _chat(self, request: web.Request) -> web.StreamResponse:
+        self.paths.append(request.path)
         self.bodies.append(await request.json())
         if not self.streams:
             return web.Response(
@@ -141,6 +152,35 @@ async def test_python_m_runs_a_full_turn_and_saves_a_copy(tmp_path: Path, crate_
     tools = [tool["function"]["name"] for tool in first["tools"]]  # type: ignore[index, union-attr]
     assert "apply_scene_ops" in tools
     assert "run_python" not in tools
+
+
+async def test_python_m_runs_a_full_turn_with_the_native_gemini_adapter(tmp_path: Path) -> None:
+    ops = {"ops": [{"op": "create_prim", "path": "/World/Crate", "prim_type": "Cube"}]}
+    call: dict[str, object] = {
+        "functionCall": {"name": "apply_scene_ops", "args": ops},
+        "thoughtSignature": "c2lnbmF0dXJl",
+    }
+    server = ChatServer(_gemini_stream(call), _gemini_stream({"text": "Added /World/Crate."}))
+    await server.start()
+    settings = tmp_path / "settings.json"
+    profile = {"name": "Gemini", "kind": "gemini", "base_url": server.base_url}
+    settings.write_text(json.dumps({"schema_version": 2, "active_profile": "Gemini", "profiles": [profile]}))
+    out_file = tmp_path / "out.usda"
+    try:
+        code, out, err = await _run_cli(
+            "--stage", str(copy_example(tmp_path)), "--settings", str(settings), "--provider", "gemini",
+            "--model", "gemini-x", "--prompt", "Add a crate", "--approve-writes", "--save-as", str(out_file),
+        )  # fmt: skip
+    finally:
+        await server.stop()
+
+    assert code == 0, err
+    assert "Added /World/Crate." in out
+    assert 'def Cube "Crate"' in out_file.read_text(encoding="utf-8")
+    assert server.paths == ["/v1/models/gemini-x:streamGenerateContent"] * 2
+    second = json.dumps(server.bodies[1])
+    assert "functionResponse" in second
+    assert "c2lnbmF0dXJl" in second  # the thought signature goes back with its call
 
 
 async def test_python_m_without_a_terminal_denies_the_write(tmp_path: Path, crate_server: ChatServer) -> None:
