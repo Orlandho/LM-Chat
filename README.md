@@ -69,6 +69,10 @@ Implemented on `develop` and covered by pytest or the Kit tests:
 
 Paths above are relative to `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/`.
 
+**TypeScript agent.** [ts/agent](ts/agent/README.md) is a separate command-line agent with
+the same loop design: native streaming and tool calls for OpenAI, Anthropic and Gemini, and
+tools from any stdio MCP server. It has its own tests and CI job.
+
 ## Supported providers
 
 Two adapters cover five presets (`providers/presets.py`):
