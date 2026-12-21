@@ -14,6 +14,7 @@ from orlandodorival.lm_chat.app.settings import default_settings_path
 from orlandodorival.lm_chat.cli.options import CliOptions, parse_args, profile_key, resolve_settings
 from orlandodorival.lm_chat.cli.terminal import ApprovalPolicy
 from orlandodorival.lm_chat.domain import ConfigError
+from orlandodorival.lm_chat.providers.presets import PRESETS
 
 from .helpers import write_settings
 
@@ -73,6 +74,18 @@ def test_provider_from_the_file_or_the_builtins(tmp_path: Path) -> None:
     gemini = resolve_settings(_parse("--settings", str(file), "--provider", "google"))
     assert gemini.profile().name == "Gemini"
     assert [p.name for p in gemini.profiles] == ["Scripted", "Gemini"]
+
+
+@pytest.mark.parametrize(
+    ("name", "preset"), [("gemini", "gemini"), ("google", "gemini"), ("gemini_openai", "gemini_openai")]
+)
+def test_gemini_names_select_the_native_or_the_compatible_preset(
+    tmp_path: Path, name: str, preset: str
+) -> None:
+    settings = resolve_settings(_parse("--settings", str(tmp_path / "none.json"), "--provider", name))
+    config = settings.profile().config
+    assert (config.kind, config.base_url) == (PRESETS[preset].kind, PRESETS[preset].base_url)
+    assert settings.profile().api_key_env == ("GEMINI_API_KEY", "GOOGLE_API_KEY")
 
 
 def test_unknown_provider_lists_the_choices(tmp_path: Path) -> None:

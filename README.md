@@ -37,11 +37,12 @@ one turn are drawn in [docs/architecture/overview.md](docs/architecture/overview
 
 Implemented on `develop` and covered by pytest or the Kit tests:
 
-- **Streaming chat** over two wire formats: OpenAI-compatible Chat Completions and the
-  Anthropic Messages API. Text and reasoning stream to the window; tool calls are shown
-  as they run. The model catalog comes from `GET /models`. Reasoning that a provider
-  needs back is replayed: Anthropic thinking blocks only after the last user message,
-  and Gemini 3 thought signatures (kept in `ToolCall.signature`) only to the Gemini host.
+- **Streaming chat** over three wire formats: OpenAI-compatible Chat Completions, the
+  Anthropic Messages API and the Gemini API (`generateContent`, native). Text and
+  reasoning stream to the window; tool calls are shown as they run. The model catalog
+  comes from `GET /models`. Reasoning that a provider needs back is replayed: Anthropic
+  thinking blocks only after the last user message, and Gemini thought signatures (kept
+  in `ToolCall.signature`, and in the exact part they came in on the native adapter).
 - **Tool-calling agent loop** (`agent/tool_calling_loop.py`) with separate budgets for
   tool rounds, repairs of invalid calls and calls per round. When the tool-round or
   repair budget runs out, the loop makes one last request without tools, so the user
@@ -74,19 +75,25 @@ Paths above are relative to `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/
 
 ## Supported providers
 
-Two adapters cover five presets (`providers/presets.py`):
+Three adapters cover six presets (`providers/presets.py`):
 
 | Preset | Adapter | Default base URL |
 |---|---|---|
 | `lm_studio` | OpenAI-compatible | `http://localhost:1234/v1` |
 | `ollama` | OpenAI-compatible | `http://localhost:11434/v1` |
 | `openai` | OpenAI-compatible | `https://api.openai.com/v1` |
-| `gemini` | OpenAI-compatible (Gemini's compatibility endpoint) | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| `gemini` | Gemini API, native (`providers/gemini.py`) | `https://generativelanguage.googleapis.com/v1beta` |
+| `gemini_openai` | OpenAI-compatible (Gemini's compatibility endpoint) | `https://generativelanguage.googleapis.com/v1beta/openai` |
 | `anthropic` | Anthropic Messages | `https://api.anthropic.com/v1` |
 
-Both adapters are tested against local HTTP test servers that follow each provider's
+The Gemini key comes from `GEMINI_API_KEY`, else `GOOGLE_API_KEY`, and is sent only in
+the `x-goog-api-key` header. The native adapter uses plain aiohttp, not the Google SDK.
+
+All adapters are tested against local HTTP test servers that follow each provider's
 documented wire format (`tests/v2/providers/`). No run against a live model is recorded in
-this repository yet. Other OpenAI-compatible servers use the same adapter but are untested.
+this repository yet; `scripts/smoke_gemini.py` runs a three-call live check of the Gemini
+adapter when a key is set. Other OpenAI-compatible servers use the same adapter but are
+untested.
 
 ## Requirements
 
@@ -183,11 +190,12 @@ python -m orlandodorival.lm_chat.cli --stage scene.usda --provider gemini --mode
 
 | Option | Effect |
 |---|---|
-| `--provider NAME`, `--model ID` | Profile (`lm_studio`, `ollama`, `openai`, `anthropic`, `gemini`, `nvidia`, or one from the settings file) and model. Keys come from the environment, as in [Configuration](#configuration). |
+| `--provider NAME`, `--model ID` | Profile (`lm_studio`, `ollama`, `openai`, `anthropic`, `gemini`, `gemini_openai`, `nvidia`, or one from the settings file) and model. Keys come from the environment, as in [Configuration](#configuration). |
 | `--settings FILE`, `--no-mcp` | Settings file (default: the one Kit uses); do not start its MCP servers. |
 | `--prompt TEXT` | Run this turn and exit instead of the REPL. Repeat it for more turns. |
 | `--approve-writes`, `--deny-all` | Approve stage changes without asking, or deny every change. |
 | `--save`, `--save-as FILE` | At the end, write the changes back to the stage file, or to another file. |
+| `--overwrite` | Let `--save-as` and `/save FILE` replace an existing file. |
 | `--enable-run-python` | Offer `run_python`, run in the CLI process. Off by default. |
 | `--json` | One JSON object per event on stdout (format in `cli/output.py`). |
 
@@ -195,13 +203,20 @@ python -m orlandodorival.lm_chat.cli --stage scene.usda --provider gemini --mode
 EXTERNAL call (`run_python`, MCP) shows the tool, its effect and a preview, then asks
 `y/N` (`a` approves stage changes for the rest of the session). When stdin is not a
 terminal there is nobody to ask, so those calls are denied. `--approve-writes` covers WRITE
-calls only: EXTERNAL calls are never approved without a `y` typed in a terminal.
+calls only: EXTERNAL calls are never approved without a `y` typed in a terminal. Control,
+bidirectional and invisible characters in a preview are shown as escapes (`\u202E`).
 
 **Saving and undo.** The stage is opened in memory, and the file is written only when you
 ask: `--save`, `--save-as`, or `/save [FILE]` in the REPL. The REPL also has `/undo`, which
 reverts the last turn as a whole (every batch it applied, and its messages), and `/help`.
-Ctrl-C cancels the running turn; at the prompt it ends the session. Exit codes: 0 ok,
-1 runtime error, 2 usage error, 130 interrupted.
+Ctrl-C cancels the running turn; at the prompt it ends the session without saving. Exit
+codes: 0 ok, 1 runtime error, 2 usage error, 130 interrupted.
+
+A save never replaces work by surprise: `--save` refuses if the stage file changed on disk
+since it was opened, other existing files need `--overwrite` (in the REPL,
+`/save --overwrite FILE`), and a file the stage uses as a sublayer or reference is always
+refused. Nothing is saved at the end if a `--prompt` turn failed, if Ctrl-C ended the
+session, or if a cancelled turn left changes that you did not undo.
 
 Example (REPL, scripted provider; the model's text will differ):
 
@@ -227,13 +242,15 @@ build on it.
 
 **Limits.**
 
-- Only the stage's root layer is edited and saved. Referenced files and sublayers are read,
-  never written.
+- Only the stage's root layer is saved. `apply_scene_ops` edits only that layer.
+  `run_python` can also change sublayers and referenced layers in memory: `/undo` reverts
+  that, and a save warns that those edits were not written (`--save` then exits with 1).
 - `--save-as` and `/save FILE` copy asset paths as written. A relative reference breaks if
   the new file is in another folder.
 - `run_python` runs in the CLI process with your user's full rights. It is not a sandbox
-  and has no timeout (Ctrl-C stops it). It sees `stage` (a `pxr.Usd.Stage`), not `omni`.
-  A failed or stopped run rolls the stage back.
+  and has no timeout (Ctrl-C stops the code and cancels the turn). It sees `stage` (a
+  `pxr.Usd.Stage`), not `omni`. A failed or stopped run rolls the stage back. Files the code
+  wrote are not rolled back, nor reverted by `/undo`.
 - The conversation and the undo steps live only as long as the process.
 
 ## Safety model in short

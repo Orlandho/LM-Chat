@@ -53,18 +53,25 @@ run_python:
   Every call still asks, and is denied when stdin is not a terminal.
 
 providers (--provider):
-  lm_studio (http://localhost:1234/v1), ollama, openai, anthropic, gemini, nvidia, or a
-  profile of the settings file. Keys come from the environment (OPENAI_API_KEY,
+  lm_studio (http://localhost:1234/v1), ollama, openai, anthropic, gemini (native API),
+  gemini_openai, nvidia, or a profile of the settings file (which wins when it has the
+  same name). Keys come from the environment (OPENAI_API_KEY,
   ANTHROPIC_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY, NVIDIA_API_KEY) or the file.
   Keys are never printed.
 
 saving:
   The stage file is never written unless you ask: --save writes the changes back to it
   at the end, --save-as FILE writes another file, and /save does it during a session.
+  An existing FILE is replaced only with --overwrite (/save --overwrite FILE). --save
+  refuses if the stage file changed on disk meanwhile. Only the root layer is written;
+  run_python edits in other layers are reported as not saved (exit code 1).
+  Nothing is saved at the end if a --prompt turn failed, if Ctrl-C ended the session,
+  or if a cancelled turn left changes that were not undone.
 
 REPL commands:
-  /undo, /save [FILE], /help, /quit. Ctrl-C cancels the running turn; at the prompt it
-  ends the session.
+  /undo, /save [FILE], /help, /quit. Ctrl-C cancels the running turn (code that
+  run_python is running is stopped and rolled back first); at the prompt it ends the
+  session without saving. /undo does not revert files that run_python wrote.
 
 exit codes:
   0 ok, 1 runtime error (provider, network, save), 2 usage error (bad option, settings
@@ -85,6 +92,7 @@ _ALIASES = {
     "googlegemini": "gemini",
     "googlegeminiapi": "gemini",
     "geminiapi": "gemini",
+    "geminiopenai": "geminiopenaicompatible",
     "openaiapi": "openai",
     "nvidiaspark": "nvidia",
     "nemotron": "nvidia",
@@ -107,6 +115,7 @@ class CliOptions:
     enable_python: bool = False
     save: bool = False
     save_as: Path | None = None
+    overwrite: bool = False
     json: bool = False
 
     @property
@@ -202,6 +211,9 @@ def build_parser(out: TextIO, err: TextIO) -> argparse.ArgumentParser:
         "--save", action="store_true", help="write the changes back to the stage file at the end"
     )
     save.add_argument("--save-as", type=Path, metavar="FILE", help="write the stage to FILE at the end")
+    parser.add_argument(
+        "--overwrite", action="store_true", help="let --save-as and /save FILE replace an existing file"
+    )
     parser.add_argument("--json", action="store_true", help="print one JSON object per event on stdout")
     return parser
 
@@ -235,6 +247,7 @@ def parse_args(argv: Sequence[str] | None, *, out: TextIO, err: TextIO) -> CliOp
         enable_python=namespace.enable_run_python,
         save=namespace.save,
         save_as=namespace.save_as,
+        overwrite=namespace.overwrite,
         json=namespace.json,
     )
 

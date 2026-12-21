@@ -7,6 +7,7 @@ The file on disk changes only through ``save``; two opens of one file do not sha
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from orlandodorival.lm_chat.domain import (
     SceneApplyError,
     SceneError,
     SceneUnavailableError,
+    SnapshotLimits,
 )
 
 from .helpers import CRATE, EXAMPLE_STAGE, LID, copy_example, has_prim, layered_stage, pxr, usd_stage
@@ -105,6 +107,62 @@ def test_export_onto_a_folder_raises_scene_error(tmp_path: Path) -> None:
     (tmp_path / "taken.usda").mkdir()
     with pytest.raises(SceneError, match="could not write"):
         stage.export(tmp_path / "taken.usda")
+
+
+def test_the_snapshot_names_the_file_without_the_private_argument(tmp_path: Path) -> None:
+    file = copy_example(tmp_path)
+    stage = open_stage(file)
+    assert "lmchat_session=" in usd_stage(stage).GetRootLayer().identifier
+    assert stage.gateway.snapshot(SnapshotLimits()).root_layer == file.resolve().as_posix()
+
+
+def test_a_failed_restore_names_the_file_without_the_private_argument(tmp_path: Path) -> None:
+    stage = open_stage(copy_example(tmp_path))
+    identifier = usd_stage(stage).GetRootLayer().identifier
+    broken = json.dumps({"edit_target": None, "layers": {identifier: "#usda 1.0\ndef {"}})
+    with pytest.raises(SceneError, match="could not restore the stage") as caught:
+        stage.restore(broken)
+    assert "SDF_FORMAT_ARGS" not in str(caught.value)
+
+
+def test_save_refuses_a_file_that_changed_on_disk(tmp_path: Path) -> None:
+    file = copy_example(tmp_path)
+    stage = open_stage(file)
+    stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
+    file.write_text("#usda 1.0\n# someone else's version\n", encoding="utf-8")
+
+    with pytest.raises(SceneError, match="changed on disk"):
+        stage.save()
+    with pytest.raises(SceneError, match="changed on disk"):
+        stage.export(file)
+
+    assert "someone else's version" in file.read_text(encoding="utf-8")
+    assert has_prim(open_stage(stage.export(tmp_path / "mine.usda")), CRATE)
+
+
+@pytest.mark.parametrize("name", ["base.usda", "part.usda"])
+def test_export_refuses_a_file_the_stage_is_made_of(tmp_path: Path, name: str) -> None:
+    stage = open_stage(layered_stage(tmp_path))
+    text = (tmp_path / name).read_text(encoding="utf-8")
+
+    with pytest.raises(SceneError, match="uses that file"):
+        stage.export(tmp_path / name)
+
+    assert (tmp_path / name).read_text(encoding="utf-8") == text
+
+
+def test_a_read_only_file_is_not_replaced(tmp_path: Path) -> None:
+    file = copy_example(tmp_path)
+    text = file.read_text(encoding="utf-8")
+    stage = open_stage(file)
+    stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
+    file.chmod(0o444)
+    try:
+        with pytest.raises(SceneError, match="read-only"):
+            stage.save()
+    finally:
+        file.chmod(0o644)
+    assert file.read_text(encoding="utf-8") == text
 
 
 def _crate(folder: Path, name: str) -> Path:

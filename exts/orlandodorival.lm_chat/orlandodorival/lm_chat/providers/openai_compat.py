@@ -38,7 +38,7 @@ Deliberate choices:
       signature (400). Sources: Gemini 3 supports thought signatures in chat
       completions (https://ai.google.dev/gemini-api/docs/openai); required for Gemini 3
       function calling, first call only
-      (https://ai.google.dev/gemini-api/docs/thought-signatures); the
+      (https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures); the
       ``extra_content.google.thought_signature`` field
       (https://docs.cloud.google.com/vertex-ai/generative-ai/docs/migrate/openai/overview).
     - Only the first choice (``choices[0]``) is read.
@@ -55,6 +55,7 @@ from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from ..domain.events import (
     Done,
@@ -199,6 +200,7 @@ class _OpenAIParser(StreamParser):
 
     def __init__(self, secrets: tuple[str, ...]) -> None:
         self._secrets = secrets
+        self._id_prefix = f"call_{uuid4().hex[:12]}_"  # for calls without an id; unique per response
         self._text: list[str] = []
         self._reasoning: list[str] = []
         self._calls: dict[int, _CallAcc] = {}
@@ -302,11 +304,12 @@ class _OpenAIParser(StreamParser):
             finish = FinishReason.TOOL_CALLS  # some servers report "stop" alongside tool calls
         return Done(message, finish, self._usage)
 
-    @staticmethod
-    def _complete(slot: int, acc: _CallAcc) -> ToolCall:
+    def _complete(self, slot: int, acc: _CallAcc) -> ToolCall:
         if not acc.name:
             raise protocol_failure("a tool call has no name")
-        return ToolCall(acc.id or f"call_{slot}", acc.name, "".join(acc.args) or "{}", acc.signature)
+        return ToolCall(
+            acc.id or f"{self._id_prefix}{slot}", acc.name, "".join(acc.args) or "{}", acc.signature
+        )
 
 
 class OpenAICompatProvider(ChatProvider):

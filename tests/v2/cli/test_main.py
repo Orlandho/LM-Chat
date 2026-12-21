@@ -9,22 +9,26 @@ changes are undone as one turn; the stage file changes only on ``--save``,
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import signal
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
 
 from orlandodorival.lm_chat.cli import main as cli_main
-from orlandodorival.lm_chat.cli.console import EXIT_ERROR, EXIT_OK, EXIT_USAGE
+from orlandodorival.lm_chat.cli.console import EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE
 from orlandodorival.lm_chat.cli.main import main
-from orlandodorival.lm_chat.domain import ConfigError, JsonObject
-from orlandodorival.lm_chat.providers import ChatProvider, ProviderConfig
+from orlandodorival.lm_chat.domain import ConfigError, JsonObject, StreamEvent, TextDelta
+from orlandodorival.lm_chat.providers import ChatProvider, ModelInfo, ProviderConfig
 
 from ..agent.fakes import FakeProvider, error_round, text_round, tool_round
 from .helpers import (
     CRATE,
     CREATE_CRATE,
+    CREATE_LID,
     EDIT_SUBLAYER,
     apply_call,
     copy_example,
@@ -33,6 +37,8 @@ from .helpers import (
     offered_tools,
     write_settings,
 )
+
+CRATE_DEF = 'def Cube "Crate"'
 
 
 class Terminal(io.StringIO):
@@ -87,7 +93,7 @@ def test_without_a_terminal_a_write_is_denied_and_the_file_is_untouched(tmp_path
     assert run.untouched
     assert "I could not add it." in run.out.getvalue()
     assert "-> apply_scene_ops" not in run.out.getvalue()  # a denied call never starts
-    assert "<- apply_scene_ops error: Denied by the user" in run.out.getvalue()
+    assert "<- apply_scene_ops error: Denied automatically" in run.out.getvalue()
     assert "[approval] apply_scene_ops (WRITE)" in run.err.getvalue()
     assert "denied: stdin is not a terminal" in run.err.getvalue()
     assert "stage changes: denied (stdin is not a terminal)" in run.err.getvalue()
@@ -203,7 +209,7 @@ def test_run_python_without_a_terminal_is_denied_even_with_approve_writes(tmp_pa
     ]
     result = next(line for line in run.json_lines() if line["type"] == "tool_call_finished")
     assert result["is_error"] is True
-    assert str(result["content"]).startswith("Denied by the user")
+    assert str(result["content"]).startswith("Denied automatically")
 
 
 def test_json_output_is_one_object_per_line(tmp_path: Path) -> None:
@@ -307,6 +313,228 @@ def test_repl_save_failure_is_reported(tmp_path: Path) -> None:
     assert run() == EXIT_OK
 
     assert "does not exist" in run.err.getvalue()
+
+
+def test_no_text_shows_the_private_layer_argument(tmp_path: Path) -> None:
+    raises_identifier = "raise ValueError(stage.GetRootLayer().identifier)"
+    provider = FakeProvider(
+        tool_round(
+            ("s1", "scene_snapshot", "{}"),
+            ("p1", "run_python", json.dumps({"code": raises_identifier})),
+            apply_call("c1", {"op": "delete_prims", "paths": ["/World/Nope"]}),
+            apply_call("c2", CREATE_CRATE),
+        ),
+        text_round("done"),
+    )
+    script = (
+        f"go\ny\ny\ny\n/save\n/save {tmp_path / 'copy.usda'}\n/undo\n/save {tmp_path / 'no' / 'x.usda'}\n"
+    )
+    run = Run(tmp_path, provider, stdin=Terminal(script))
+
+    assert run("--enable-run-python", "--json") == EXIT_OK
+
+    results = {
+        str(line["call_id"]): line for line in run.json_lines() if line["type"] == "tool_call_finished"
+    }
+    assert f"root_layer: {run.stage.resolve().as_posix()}\n" in str(results["s1"]["content"])
+    assert f"ValueError: {run.stage.resolve().as_posix()}\n" in str(results["p1"]["content"])
+    to_the_model = "\n".join(m.content for request in provider.requests for m in request.messages)
+    for text in (run.out.getvalue(), run.err.getvalue(), to_the_model):
+        assert "lmchat_session" not in text
+        assert "SDF_FORMAT_ARGS" not in text
+
+
+@pytest.mark.parametrize("quote", ["", '"', "'"])
+def test_save_to_another_file_counts_as_saved(tmp_path: Path, quote: str) -> None:
+    out = tmp_path / "my copy.usda"
+    run = Run(tmp_path, _crate_turn(), stdin=Terminal(f"Add a crate\ny\n/save {quote}{out}{quote}\n/quit\n"))
+
+    assert run() == EXIT_OK
+
+    assert run.untouched
+    assert CRATE_DEF in out.read_text(encoding="utf-8")
+    assert "not saved" not in run.err.getvalue()
+
+
+def test_changes_after_a_save_to_another_file_are_reported(tmp_path: Path) -> None:
+    out = tmp_path / "copy.usda"
+    provider = FakeProvider(
+        tool_round(apply_call("c1", CREATE_CRATE)),
+        text_round("one"),
+        tool_round(apply_call("c2", CREATE_LID)),
+        text_round("two"),
+    )
+    run = Run(tmp_path, provider, stdin=Terminal(f"crate\na\n/save {out}\nlid\n/quit\n"))
+
+    assert run() == EXIT_OK
+
+    assert "The changes were not saved" in run.err.getvalue()
+
+
+def test_save_to_the_stage_path_is_a_save(tmp_path: Path) -> None:
+    stage = tmp_path / "cell.usda"
+    run = Run(tmp_path, _crate_turn(), stdin=Terminal(f"Add a crate\ny\n/save {stage}\n/quit\n"))
+
+    assert run() == EXIT_OK
+
+    assert CRATE_DEF in run.stage.read_text(encoding="utf-8")
+    assert "not saved" not in run.err.getvalue()
+
+
+def test_save_as_does_not_replace_an_existing_file_without_overwrite(tmp_path: Path) -> None:
+    out = tmp_path / "out.usda"
+    out.write_text("mine", encoding="utf-8")
+    provider = _crate_turn()
+    run = Run(tmp_path, provider)
+    args = ("--prompt", "Add a crate", "--approve-writes", "--save-as", str(out))
+
+    assert run(*args) == EXIT_USAGE
+    assert "already exists; add --overwrite" in run.err.getvalue()
+    assert provider.requests == []  # refused before any turn ran
+    assert out.read_text(encoding="utf-8") == "mine"
+
+    assert run(*args, "--overwrite") == EXIT_OK
+    assert CRATE_DEF in out.read_text(encoding="utf-8")
+
+
+def test_save_as_refuses_a_file_created_during_the_run(tmp_path: Path) -> None:
+    out = tmp_path / "out.usda"
+    run = Run(tmp_path, FakeProvider())
+
+    async def answer() -> AsyncIterator[StreamEvent]:
+        out.write_text("theirs", encoding="utf-8")
+        for event in text_round("done"):
+            yield event
+
+    run.provider = FakeProvider(tool_round(apply_call("c1", CREATE_CRATE)), answer)
+
+    assert run("--prompt", "go", "--approve-writes", "--save-as", str(out)) == EXIT_ERROR
+
+    assert "already exists" in run.err.getvalue()
+    assert out.read_text(encoding="utf-8") == "theirs"
+
+
+def test_save_as_the_stage_file_is_a_usage_error(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider())
+
+    assert run("--save-as", str(run.stage), "--overwrite") == EXIT_USAGE
+
+    assert "use --save" in run.err.getvalue()
+
+
+def test_save_command_replaces_other_files_only_when_told(tmp_path: Path) -> None:
+    out = tmp_path / "out.usda"
+    out.write_text("mine", encoding="utf-8")
+    run = Run(tmp_path, _crate_turn(), stdin=Terminal(f"Add a crate\ny\n/save {out}\n/quit\n"))
+    assert run() == EXIT_OK
+    assert "already exists; replace it with --overwrite" in run.err.getvalue()
+    assert out.read_text(encoding="utf-8") == "mine"
+
+    again = Run(
+        tmp_path,
+        _crate_turn(),
+        stdin=Terminal(f"Add a crate\ny\n/save --overwrite {out}\n/undo\n/save {out}\n/quit\n"),
+    )
+    assert again() == EXIT_OK
+    assert again.err.getvalue().count("Saved the stage to") == 2  # a file of this session needs no flag
+    assert CRATE_DEF not in out.read_text(encoding="utf-8")
+
+
+def test_save_refuses_a_stage_file_changed_by_someone_else(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider())
+
+    async def answer() -> AsyncIterator[StreamEvent]:
+        run.stage.write_text("#usda 1.0\n# theirs\n", encoding="utf-8")
+        for event in text_round("done"):
+            yield event
+
+    run.provider = FakeProvider(tool_round(apply_call("c1", CREATE_CRATE)), answer)
+
+    assert run("--prompt", "go", "--approve-writes", "--save") == EXIT_ERROR
+
+    assert "changed on disk" in run.err.getvalue()
+    assert "# theirs" in run.stage.read_text(encoding="utf-8")
+
+
+async def _ctrl_c_then_hang() -> AsyncIterator[StreamEvent]:
+    """A provider round during which the user presses Ctrl-C (a real SIGINT)."""
+    yield TextDelta("thinking")
+    signal.raise_signal(signal.SIGINT)
+    await asyncio.Event().wait()
+
+
+class _CtrlCAtThePrompt(Terminal):
+    """Input whose end is a Ctrl-C at the prompt instead of an end of input."""
+
+    def readline(self, size: int | None = -1) -> str:
+        line = super().readline(-1 if size is None else size)
+        if not line:
+            handler = signal.getsignal(signal.SIGINT)
+            assert callable(handler)
+            handler(signal.SIGINT, None)  # this is the reader thread, where raise_signal would not do
+        return line
+
+
+def test_sigint_cancels_the_turn_and_saves_nothing(tmp_path: Path) -> None:
+    before = signal.getsignal(signal.SIGINT)
+    provider = FakeProvider(tool_round(apply_call("c1", CREATE_CRATE)), _ctrl_c_then_hang)
+    run = Run(tmp_path, provider)
+
+    assert run("--prompt", "go", "--prompt", "never", "--approve-writes", "--save") == EXIT_INTERRUPTED
+
+    assert "turn cancelled" in run.err.getvalue()
+    assert "The changes were not saved" in run.err.getvalue()
+    assert run.untouched
+    assert len(provider.requests) == 2  # the second prompt never ran
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_sigint_twice_in_the_repl_with_save_does_not_write_half_a_turn(tmp_path: Path) -> None:
+    provider = FakeProvider(tool_round(apply_call("c1", CREATE_CRATE)), _ctrl_c_then_hang)
+    run = Run(tmp_path, provider, stdin=_CtrlCAtThePrompt("Add a crate\na\n"))
+
+    assert run("--save") == EXIT_INTERRUPTED
+
+    assert "turn cancelled" in run.err.getvalue()
+    assert "The changes were not saved" in run.err.getvalue()
+    assert run.untouched
+
+
+def test_sigint_during_run_python_rolls_back_and_cancels_the_turn(tmp_path: Path) -> None:
+    code = "import signal\nstage.DefinePrim('/World/Crate', 'Cube')\nsignal.raise_signal(signal.SIGINT)\n"
+
+    async def wait_for_the_network() -> AsyncIterator[StreamEvent]:
+        await asyncio.sleep(5)  # a real provider waits here, where the cancellation arrives
+        yield TextDelta("not reached")
+
+    provider = FakeProvider(
+        tool_round(("p1", "run_python", json.dumps({"code": code}))), wait_for_the_network
+    )
+    run = Run(tmp_path, provider, stdin=Terminal("go\ny\n/quit\n"))
+
+    assert run("--enable-run-python", "--save") == EXIT_OK
+
+    assert "turn cancelled" in run.err.getvalue()
+    assert "not reached" not in run.out.getvalue()
+    assert "not saved" not in run.err.getvalue()  # the code was rolled back: nothing to save
+    assert run.untouched
+
+
+def test_sigint_before_the_session_starts_stops_the_run(tmp_path: Path) -> None:
+    class SlowStart(FakeProvider):
+        async def list_models(self) -> tuple[ModelInfo, ...]:
+            signal.raise_signal(signal.SIGINT)
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    before = signal.getsignal(signal.SIGINT)
+    run = Run(tmp_path, SlowStart())
+    write_settings(run.settings, model="")
+
+    assert run("--prompt", "hi") == EXIT_INTERRUPTED
+
+    assert "lmchat: interrupted" in run.err.getvalue()
+    assert signal.getsignal(signal.SIGINT) is before
 
 
 @pytest.mark.parametrize(

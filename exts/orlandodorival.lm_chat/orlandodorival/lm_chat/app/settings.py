@@ -151,7 +151,8 @@ class AppSettings:
 
 def default_settings() -> AppSettings:
     """Settings used when no file exists: local servers first, cloud APIs keyed by env vars."""
-    compat, anthropic = ProviderKind.OPENAI_COMPAT, ProviderKind.ANTHROPIC
+    compat, anthropic, gemini = ProviderKind.OPENAI_COMPAT, ProviderKind.ANTHROPIC, ProviderKind.GEMINI
+    gemini_keys = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
     profiles = (
         ProviderProfile("LM Studio", ProviderConfig(compat, "http://localhost:1234/v1")),
         ProviderProfile("Ollama", ProviderConfig(compat, "http://localhost:11434/v1")),
@@ -165,8 +166,13 @@ def default_settings() -> AppSettings:
         ),
         ProviderProfile(
             "Gemini",
+            ProviderConfig(gemini, "https://generativelanguage.googleapis.com/v1beta"),
+            api_key_env=gemini_keys,
+        ),
+        ProviderProfile(
+            "Gemini (OpenAI-compatible)",
             ProviderConfig(compat, "https://generativelanguage.googleapis.com/v1beta/openai"),
-            api_key_env=("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+            api_key_env=gemini_keys,
         ),
         ProviderProfile("NVIDIA", ProviderConfig(compat, NVIDIA_BASE_URL), api_key_env=("NVIDIA_API_KEY",)),
     )

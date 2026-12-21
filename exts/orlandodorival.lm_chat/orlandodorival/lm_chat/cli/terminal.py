@@ -13,21 +13,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import threading
-import unicodedata
 from collections.abc import Callable
 from enum import StrEnum
 from typing import TextIO
 
 from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest
 from ..domain.tools import ToolEffect
+from ..tools._text import reveal_hidden
 
-# Local on purpose: LMCHAT-20 adds ``tools/_text.py`` with the same rule; swap it in once merged.
-_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs", "Zl", "Zp"})
-_BLANK_CHARS = frozenset("\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0")
-_VARIATION_SELECTORS = ((0xFE00, 0xFE0F), (0xE0100, 0xE01EF))
-_EMOJI_JOINERS = frozenset("\u200d\ufe0e\ufe0f")
-_BMP_MAX = 0xFFFF
+_EMOJI_JOINERS = re.compile("([\u200d\ufe0e\ufe0f])")
 _SHORT_LIMIT = 160
 
 _EFFECT_NOTES: dict[ToolEffect, str] = {
@@ -36,35 +32,19 @@ _EFFECT_NOTES: dict[ToolEffect, str] = {
 }
 
 
-def _is_hidden(char: str) -> bool:
-    """True when ``char`` shows as nothing, or changes how the text around it is drawn."""
-    if char in "\t\n":
-        return False
-    code = ord(char)
-    return (
-        unicodedata.category(char) in _HIDDEN_CATEGORIES
-        or char in _BLANK_CHARS
-        or any(low <= code <= high for low, high in _VARIATION_SELECTORS)
-    )
-
-
-def _escape(char: str) -> str:
-    code = ord(char)
-    return f"\\u{code:04x}" if code <= _BMP_MAX else f"\\U{code:08x}"
-
-
 def clean(text: str, *, emoji: bool = False) -> str:
     """``text`` safe to print, with nothing dropped.
 
-    CRLF and a lone carriage return become line breaks; every other control, bidirectional
-    or invisible character becomes an escape with its code point; tabs are kept. ``emoji``
-    lets the joiners and variation selectors of emoji through, for the assistant's prose.
+    CRLF and a lone carriage return become line breaks; every other hidden character (the
+    table in ``tools/_text.py``) becomes an escape; tabs are kept. ``emoji`` lets the
+    joiners and variation selectors of emoji through, for the assistant's prose. Escapes
+    are plain ASCII, so cleaning a text again changes nothing.
     """
     lines = text.replace("\r\n", "\n").replace("\r", "\n")
-    return "".join(
-        _escape(char) if _is_hidden(char) and not (emoji and char in _EMOJI_JOINERS) else char
-        for char in lines
-    )
+    if not emoji:
+        return reveal_hidden(lines)
+    parts = _EMOJI_JOINERS.split(lines)  # the joiners are the odd items
+    return "".join(part if index % 2 else reveal_hidden(part) for index, part in enumerate(parts))
 
 
 def short(text: str, limit: int = _SHORT_LIMIT) -> str:
@@ -138,8 +118,8 @@ class TerminalApprovalGate(ApprovalGate):
         - The prompt shows the tool name, its effect and the ``Tool.preview`` summary.
         - ``ApprovalPolicy.APPROVE_WRITES``, or the answer "a", approves WRITE calls for
           the rest of the session. EXTERNAL calls are never approved without asking.
-        - When stdin is not a terminal there is nobody to ask: those calls are DENIED.
-        - ``ApprovalPolicy.DENY_ALL`` denies every call without asking.
+        - When stdin is not a terminal there is nobody to ask: those calls are AUTO_DENIED.
+        - ``ApprovalPolicy.DENY_ALL`` answers AUTO_DENIED to every call, without asking.
         - Any answer other than y/yes (or a/all for WRITE), and the end of the input,
           count as DENIED.
     """
@@ -184,7 +164,7 @@ class TerminalApprovalGate(ApprovalGate):
         self._show(request)
         if self._policy is ApprovalPolicy.DENY_ALL:
             self._say("  [denied: --deny-all]\n")
-            return ApprovalDecision.DENIED, "policy"
+            return ApprovalDecision.AUTO_DENIED, "policy"
         if write and self._approve_writes:
             source = "policy" if self._policy is ApprovalPolicy.APPROVE_WRITES else "session"
             self._say("  [approved: stage changes are approved for this session]\n")
@@ -194,7 +174,7 @@ class TerminalApprovalGate(ApprovalGate):
                 "pass --approve-writes to allow stage changes" if write else "EXTERNAL calls need a terminal"
             )
             self._say(f"  [denied: stdin is not a terminal; {hint}]\n")
-            return ApprovalDecision.DENIED, "no_terminal"
+            return ApprovalDecision.AUTO_DENIED, "no_terminal"
         choices = "[y]es / [N]o / [a]ll stage changes this session" if write else "[y]es / [N]o"
         self._say(f"Approve? {choices}: ")
         answer = (await self._reader.readline() or "").strip().lower()

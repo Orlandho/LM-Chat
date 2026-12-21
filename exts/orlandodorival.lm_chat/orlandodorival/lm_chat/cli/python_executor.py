@@ -34,7 +34,9 @@ from types import FrameType, TracebackType
 from typing import NoReturn, Protocol
 
 from ..domain.errors import SceneError
+from ..scene.session_argument import without_session_argument
 from ..tools.run_python import CodeExecutor, ExecutionOutcome, PythonHost
+from .terminal import clean
 
 _FILENAME = "<run_python>"
 
@@ -43,9 +45,12 @@ CLI_PYTHON_HOST = PythonHost(
     "and of the user who started it (it is not sandboxed). The user reviews and approves the exact "
     "code before every run. Global: stage, the open pxr Usd.Stage (usd-core); import pxr modules "
     "yourself. Output is what the code prints. If the code raises, its stage changes are rolled "
-    "back. Prefer apply_scene_ops for scene edits; use this only for what the typed tools cannot do.",
+    "back. Only edits to the root layer can be saved. Prefer apply_scene_ops for scene edits; use "
+    "this only for what the typed tools cannot do.",
     code_help="Python source. Global: stage (the open pxr Usd.Stage). print() output is returned.",
     preview_title="Python code to run in the LM-Chat CLI process (your user's full rights, not sandboxed):",
+    process="LM-Chat",
+    show_code=clean,  # a terminal can show a lone carriage return as the line break it is
 )
 
 
@@ -99,7 +104,8 @@ def _format_error(exc: BaseException) -> str:
     tb: TracebackType | None = exc.__traceback__
     while tb is not None and tb.tb_frame.f_code.co_filename != _FILENAME:
         tb = tb.tb_next
-    return "".join(traceback.format_exception(type(exc), exc, tb or exc.__traceback__)).rstrip()
+    text = "".join(traceback.format_exception(type(exc), exc, tb or exc.__traceback__)).rstrip()
+    return without_session_argument(text)
 
 
 class StagePythonExecutor(CodeExecutor):

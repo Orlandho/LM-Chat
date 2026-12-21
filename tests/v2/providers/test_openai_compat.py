@@ -185,6 +185,17 @@ async def test_tool_calls_without_index_and_with_stop_finish(server: FakeServer)
     assert done.finish_reason is FinishReason.TOOL_CALLS
 
 
+async def test_generated_call_ids_are_unique_across_responses(server: FakeServer) -> None:
+    calls = [{"index": i, "function": {"name": "a", "arguments": "{}"}} for i in range(2)]
+    ids: list[str] = []
+    for _ in range(2):
+        server.script("POST", PATH, Script(chunks=[chunk({"tool_calls": calls}, "stop"), sse("[DONE]")]))
+        done = terminal_of(await collect(make(server), request()))
+        assert isinstance(done, Done)
+        ids.extend(c.id for c in done.message.tool_calls)
+    assert len(set(ids)) == 4
+
+
 @pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
 async def test_reasoning_deltas(server: FakeServer, field: str) -> None:
     server.script(
@@ -544,4 +555,21 @@ async def test_secrets_never_leak(server: FakeServer, caplog: pytest.LogCaptureF
     error = events[0]
     assert isinstance(error, StreamError)
     assert "[redacted]" in error.message
+    await provider.aclose()
+
+
+@pytest.mark.parametrize("body", ["plain", "json"])
+async def test_a_secret_cut_by_the_error_text_limit_does_not_leak_its_start(
+    server: FakeServer, body: str
+) -> None:
+    # The key starts 5 characters before the 300-character limit of the error text.
+    message = "~" * 295 + SENTINEL_KEY
+    text = message if body == "plain" else f'{{"error": {{"message": "{message}"}}}}'
+    server.script("POST", PATH, Script(status=401, body=text))
+    provider = make(server)
+    events = await collect(provider, request())
+    error = terminal_of(events)
+    assert isinstance(error, StreamError)
+    assert SENTINEL_KEY[:5] not in error.message
+    assert error.message.startswith("HTTP 401: " + "~" * 295 + "[reda")
     await provider.aclose()

@@ -23,15 +23,20 @@ from __future__ import annotations
 
 import ast
 import json
+import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
 from ..domain.errors import ToolArgumentError, ToolExecutionError
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject
+from ._text import hidden_chars, reveal_hidden
 from .base import Tool
 
 MAX_CODE_CHARS = 100_000
+# One source line with its line break, as Python's tokenizer splits lines.
+_PYTHON_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,14 +60,15 @@ class CodeExecutor(Protocol):
 
 
 # Calls and imports worth a second look before approving. Not exhaustive by design.
+# ``{process}`` is the name of the process the code runs in (``PythonHost.process``).
 _RISKY_CALLS: dict[str, str] = {
     "eval": "evaluates dynamic code",
     "exec": "executes dynamic code",
     "compile": "compiles dynamic code",
     "__import__": "imports a module dynamically",
     "open": "opens a file",
-    "input": "waits for console input and blocks Kit",
-    "breakpoint": "starts a debugger and blocks Kit",
+    "input": "waits for console input and blocks {process}",
+    "breakpoint": "starts a debugger and blocks {process}",
     "exit": "exits the interpreter",
     "quit": "exits the interpreter",
     "os.system": "runs a shell command",
@@ -76,13 +82,13 @@ _RISKY_CALLS: dict[str, str] = {
     "os.kill": "signals a process",
     "os.chmod": "changes file permissions",
     "os.environ.update": "changes environment variables",
-    "os._exit": "kills the Kit process",
+    "os._exit": "kills the {process} process",
     "sys.exit": "exits the interpreter",
     "shutil.rmtree": "deletes a directory tree",
     "shutil.move": "moves files",
     "shutil.copy": "copies files",
     "shutil.copytree": "copies a directory tree",
-    "time.sleep": "blocks Kit's main thread",
+    "time.sleep": "blocks {process}'s main thread",
 }
 
 # Method names flagged on any receiver (``layer.Export(...)``, ``path.unlink()``).
@@ -140,17 +146,19 @@ def _call_warning(name: str) -> str | None:
     return None
 
 
-def lint(code: str) -> tuple[str, ...]:
+def lint(code: str, process: str = "Kit") -> tuple[str, ...]:
     """Return warnings about ``code`` (syntax errors, risky calls) for the dialog.
 
     A usability aid, not a security control: an empty result does not mean the code
-    is safe. Each warning starts with ``line N:``.
+    is safe. Each warning starts with ``line N:``, with lines counted as Python counts
+    them (a lone carriage return ends a line). ``process`` names the process the code
+    runs in.
     """
+    warnings: list[str] = _hidden_char_warnings(code)
     try:
         tree = ast.parse(code, "<run_python>", "exec")
     except SyntaxError as exc:
-        return (f"line {exc.lineno or 0}: syntax error: {exc.msg}",)
-    warnings: list[str] = []
+        return (*warnings, f"line {exc.lineno or 0}: syntax error: {exc.msg}")
     for node in ast.walk(tree):
         line = getattr(node, "lineno", 0)
         message: str | None = None
@@ -167,12 +175,27 @@ def lint(code: str) -> tuple[str, ...]:
         elif isinstance(node, ast.Await | ast.AsyncFunctionDef | ast.AsyncFor | ast.AsyncWith):
             message = "async code does not run here: the code runs synchronously"
         elif isinstance(node, ast.While) and _is_constant_true(node.test) and not _has_break(node):
-            message = "'while True' without 'break' blocks Kit's main thread forever"
+            message = "'while True' without 'break' blocks {process}'s main thread forever"
         elif isinstance(node, ast.Global | ast.Nonlocal):
             message = "global state persists only for this run"
         if message:
-            warnings.append(f"line {line}: {message}")
+            warnings.append(f"line {line}: {message.replace('{process}', process)}")
     return tuple(dict.fromkeys(warnings))
+
+
+def _hidden_char_warnings(code: str) -> list[str]:
+    """One warning per line that holds hidden characters (LMCHAT-20, "Trojan Source").
+
+    Lines are counted as Python counts them, so the numbers match the other warnings:
+    a line ends at a line feed, a carriage return and line feed, or a lone carriage
+    return. A lone carriage return is itself hidden and is reported on the line it ends.
+    """
+    return [
+        f"line {number}: hidden characters {', '.join(found)}: the code may not run as it looks; "
+        "they are shown as escapes above"
+        for number, line in enumerate(_PYTHON_LINE.findall(code), start=1)
+        if (found := hidden_chars(line))
+    ]
 
 
 def _is_constant_true(node: ast.expr) -> bool:
@@ -190,11 +213,15 @@ class PythonHost:
     ``description`` is the tool description the model reads, ``code_help`` describes
     the ``code`` field (the globals), and ``preview_title`` is the first line of the
     approval preview. Each host states honestly that the code is not sandboxed.
+    ``process`` is the short name of the process, for the lint warnings. ``show_code``
+    makes the code safe to show in the preview: it must leave no hidden character raw.
     """
 
     description: str
     code_help: str
     preview_title: str
+    process: str = "Kit"
+    show_code: Callable[[str], str] = reveal_hidden
 
 
 KIT_HOST = PythonHost(
@@ -249,10 +276,14 @@ class RunPythonTool(Tool):
         return self._spec
 
     def preview(self, arguments: JsonObject) -> str:
-        """See ``Tool.preview``. Returns the code and lint warnings."""
+        """See ``Tool.preview``. Returns the code and lint warnings.
+
+        Hidden characters (the table in ``tools/_text.py``) are shown as escapes
+        (LMCHAT-20), so none of them runs unseen; the code that runs is unchanged.
+        """
         code = _code_argument(arguments)
-        warnings = lint(code)
-        parts = [self._host.preview_title, code]
+        warnings = lint(code, self._host.process)
+        parts = [self._host.preview_title, self._host.show_code(code)]
         if warnings:
             parts.append("Lint warnings (a usability check, not a safety guarantee):")
             parts.extend(f"- {w}" for w in warnings)

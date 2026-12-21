@@ -45,10 +45,10 @@ from pxr import Sdf, Usd
 
 from ..domain.errors import SceneError, SceneUnavailableError
 from .gateway import SceneGateway
+from .session_argument import SESSION_ARGUMENT, without_session_argument
 from .usd_gateway import UsdSceneGateway
 
 _LOGGER = logging.getLogger(__name__)
-SESSION_ARGUMENT = "lmchat_session"
 _CRATE_MAGIC = b"PXR-USDC"
 
 _Stamp = tuple[int, int]
@@ -134,7 +134,8 @@ class UsdFileStage:
                 self._restore_layer(identifier, text)
             for layer in self._other_layers():
                 if layer.identifier not in texts and layer.dirty and not layer.Reload(force=True):
-                    raise SceneError(f"could not restore the stage: {layer.identifier} cannot be read again")
+                    name = self._layer_name(layer)
+                    raise SceneError(f"could not restore the stage: {name} cannot be read again")
             target = self._find_layer(state["edit_target"] or self._layer.identifier)
             self._stage.SetEditTarget(Usd.EditTarget(target))
         except SceneError:
@@ -147,12 +148,13 @@ class UsdFileStage:
         if layer.ExportToString() == text:
             return
         if not layer.ImportFromString(text) or layer.ExportToString() != text:
-            raise SceneError(f"could not restore the stage: layer {identifier}")
+            raise SceneError(f"could not restore the stage: layer {without_session_argument(identifier)}")
 
     def _find_layer(self, identifier: str) -> Sdf.Layer:
         layer = self._held.get(identifier) or Sdf.Layer.FindOrOpen(identifier)
         if not layer:
-            raise SceneError(f"could not restore the stage: layer {identifier} is gone")
+            name = without_session_argument(identifier)
+            raise SceneError(f"could not restore the stage: layer {name} is gone")
         return layer
 
     # ------------------------------------------------------------------ changes
@@ -314,5 +316,5 @@ def _same_file(first: Path, second: Path) -> bool:
 
 
 def _first_line(error: Exception) -> str:
-    text = str(error).strip()
+    text = without_session_argument(str(error)).strip()
     return text.splitlines()[0] if text else type(error).__name__
