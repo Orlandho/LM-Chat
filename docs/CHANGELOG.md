@@ -98,14 +98,14 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   through MCP output, scene text and tool results cannot run a WRITE or EXTERNAL call
   without approval, a denial leaves the stage unchanged, text that imitates tool calls or
   chat roles never becomes one, and looping models are stopped by the tool-round and
-  repair budgets. (LMCHAT-20)
+  repair budgets. (#167)
 - The untrusted-data envelope also escapes closing tags disguised with fullwidth forms or
-  invisible characters. (LMCHAT-20)
+  invisible characters. (#167)
 - Approval prompts for `run_python` and MCP calls show hidden characters (bidirectional
-  overrides, zero-width, tag and control characters) as escapes, and `run_python`'s lint
-  names the lines that hold them. (LMCHAT-20)
+  overrides, zero-width, tag, filler and control characters, and a lone carriage return)
+  as escapes, and `run_python`'s lint names the lines that hold them. (#167)
 - Provider error text is redacted before it is cut to its length limit, so a key at the
-  cut is no longer partly shown. (LMCHAT-20)
+  cut is no longer partly shown. (#167)
 
 ### Not in this release yet
 
