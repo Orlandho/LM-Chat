@@ -26,6 +26,7 @@ from orlandodorival.lm_chat.domain.scene import (
     ApplyResult,
     AssetAuditLimits,
     AssetRefKind,
+    AuditStop,
     BindMaterial,
     CreatePrim,
     DeletePrims,
@@ -250,7 +251,21 @@ class TestKitSceneGateway(omni.kit.test.AsyncTestCase):
         self.assertEqual(len(_undo_stack()), 0)
 
 
-_LAYER_TEXT = '#usda 1.0\n(\n    defaultPrim = "Asset"\n)\n\ndef Xform "Asset"\n{\n}\n'
+_LAYER_TEXT = """#usda 1.0
+(
+    defaultPrim = "Asset"
+)
+
+def Xform "Asset"
+{
+    def Shader "Shader"
+    {
+        uniform asset info:mdl:sourceAsset = @OmniPBR.mdl@
+    }
+}
+"""
+# The real clock must not stop these audits on a loaded machine.
+_LIMITS = AssetAuditLimits(time_budget_s=3600.0)
 
 
 class TestKitSceneGatewayLayers(omni.kit.test.AsyncTestCase):
@@ -284,7 +299,7 @@ class TestKitSceneGatewayLayers(omni.kit.test.AsyncTestCase):
         self._stage.GetPrimAtPath(_SPHERE).GetReferences().AddReference(self._missing)
         self._stage.GetRootLayer().subLayerPaths.append(self._missing)
 
-        report = self._gateway.audit_missing_assets(AssetAuditLimits())
+        report = self._gateway.audit_missing_assets(_LIMITS)
 
         self.assertIn(
             MissingAsset(AssetRefKind.REFERENCE, self._missing, self._root, _SPHERE), report.missing
@@ -292,6 +307,15 @@ class TestKitSceneGatewayLayers(omni.kit.test.AsyncTestCase):
         self.assertIn(MissingAsset(AssetRefKind.SUBLAYER, self._missing, self._root), report.missing)
         self.assertNotIn(self._exists, [entry.asset_path for entry in report.missing])
         self.assertFalse(report.truncated)
+        # Kit's own material module is counted, not reported as a missing file.
+        self.assertNotIn("OmniPBR.mdl", [entry.asset_path for entry in report.missing])
+        self.assertEqual(report.modules_skipped, 1)
+
+    async def test_audit_stops_at_a_work_bound(self) -> None:
+        """The audit stops inside a layer once it has read ``max_specs`` specs."""
+        report = self._gateway.audit_missing_assets(replace(_LIMITS, max_specs=1))
+        self.assertIs(report.stopped, AuditStop.MAX_SPECS)
+        self.assertEqual(report.specs_checked, 1)
 
     async def test_layer_stack_flags_and_edit_target(self) -> None:
         """Session first, then the root (the edit target) with a muted and a missing sublayer."""

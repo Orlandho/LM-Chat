@@ -212,10 +212,9 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
 - **Prompt injection.** Scene text (prim names, attribute values, asset paths, layer
   identifiers) and tool output can steer the model. READ results, including scene text,
   are not wrapped in the envelope. `audit_missing_assets` and `get_layer_stack` write
-  asset paths, layer identifiers and spec paths as JSON strings cut at 300 characters,
-  with control, format (such as bidirectional overrides), private-use and line or
-  paragraph separator characters escaped as `\uXXXX`. That text cannot add lines of its
-  own or hide characters, but it still reaches the model. The control is approval of
+  asset paths, layer identifiers and spec paths quoted, cut at 300 characters, with
+  line breaks and the hidden characters of `tools/_text.py` escaped. That text cannot
+  add lines of its own, but it still reaches the model. The control is approval of
   WRITE and EXTERNAL calls, so users must read what they approve.
 - **Data sent to the provider.** Each turn sends a scene snapshot (up to 200 prims, depth
   6 by default), the conversation and tool results to the configured endpoint. With a

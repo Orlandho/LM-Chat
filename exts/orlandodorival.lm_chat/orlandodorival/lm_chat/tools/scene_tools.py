@@ -13,10 +13,9 @@ Scene text (prim names, attribute values, asset paths, layer identifiers) comes 
 the stage and its files and may carry text aimed at the model. These tools report it
 as data; the control against prompt injection is the approval of WRITE and EXTERNAL
 calls, not this formatting. Free-form file text in the asset and layer tools (asset
-paths, layer identifiers, spec paths) is written as JSON strings cut at
-``MAX_FILE_TEXT`` characters, with control, format and line-separator characters
-escaped (``quote_file_text``), so it cannot add lines of its own to the output or hide
-characters in it.
+paths, layer identifiers, spec paths) is quoted, cut at ``MAX_FILE_TEXT`` characters
+and has its line breaks and hidden characters (``_text.HIDDEN_RANGES``) escaped
+(``quote_file_text``), so it cannot add lines to the output.
 
 Owner: work piece (c), agent and tools.
 """
@@ -25,7 +24,6 @@ from __future__ import annotations
 
 import json
 import math
-import unicodedata
 from collections.abc import Callable, Sequence
 
 from ..domain.errors import (
@@ -59,6 +57,7 @@ from ..domain.scene import (
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject, JsonValue, Vec3
 from ..scene.gateway import SceneGateway
+from ._text import reveal_hidden
 from .base import Tool
 
 MAX_OPS_PER_BATCH = 64
@@ -68,8 +67,6 @@ MAX_FIND_LIMIT = 500
 MAX_AUDIT_RESULTS = 500
 MAX_FILE_TEXT = 300
 _VEC3_LEN = 3
-_ESCAPED_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs", "Zl", "Zp"})
-
 _OP_NAMES = (
     "create_prim",
     "delete_prims",
@@ -231,22 +228,14 @@ def _format_prim_detail(detail: PrimDetail) -> str:
 
 
 def quote_file_text(text: str, limit: int = MAX_FILE_TEXT) -> str:
-    """Return text read from a scene file as one JSON string, cut at ``limit`` characters.
+    """Return text read from a scene file as one quoted line, cut at ``limit`` characters.
 
-    Besides JSON's own escapes, every control, format, private-use, surrogate, line or
-    paragraph separator character (Unicode categories Cc, Cf, Co, Cs, Zl, Zp) is written
-    as a ``\\uXXXX`` escape, so the text can neither break the line nor hide or reorder
-    what is around it (bidirectional overrides, zero-width characters).
+    JSON escapes quotes, backslashes and line breaks; ``reveal_hidden`` escapes the
+    other hidden characters (line separators, bidirectional overrides, zero-width
+    characters). The cut comes first, so an escape is never split.
     """
     cut = text if len(text) <= limit else text[: limit - 1] + "…"
-    return "".join(_json_escape(char) for char in json.dumps(cut, ensure_ascii=False))
-
-
-def _json_escape(char: str) -> str:
-    if unicodedata.category(char) not in _ESCAPED_CATEGORIES:
-        return char
-    data = char.encode("utf-16-be", "surrogatepass")
-    return "".join(f"\\u{int.from_bytes(data[i : i + 2], 'big'):04x}" for i in range(0, len(data), 2))
+    return reveal_hidden(json.dumps(cut, ensure_ascii=False))
 
 
 _STOP_TEXT = {
