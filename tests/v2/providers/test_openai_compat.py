@@ -185,6 +185,17 @@ async def test_tool_calls_without_index_and_with_stop_finish(server: FakeServer)
     assert done.finish_reason is FinishReason.TOOL_CALLS
 
 
+async def test_generated_call_ids_are_unique_across_responses(server: FakeServer) -> None:
+    calls = [{"index": i, "function": {"name": "a", "arguments": "{}"}} for i in range(2)]
+    ids: list[str] = []
+    for _ in range(2):
+        server.script("POST", PATH, Script(chunks=[chunk({"tool_calls": calls}, "stop"), sse("[DONE]")]))
+        done = terminal_of(await collect(make(server), request()))
+        assert isinstance(done, Done)
+        ids.extend(c.id for c in done.message.tool_calls)
+    assert len(set(ids)) == 4
+
+
 @pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
 async def test_reasoning_deltas(server: FakeServer, field: str) -> None:
     server.script(
