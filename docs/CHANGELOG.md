@@ -13,8 +13,8 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 
 ### Breaking changes
 
-- One Python package, `orlandodorival.lm_chat`, split into eight layers (`domain`,
-  `providers`, `scene`, `tools`, `agent`, `app`, `cli`, `kit`). Kit loads
+- One Python package, `orlandodorival.lm_chat`, split into nine layers (`domain`,
+  `providers`, `scene`, `tools`, `agent`, `app`, `cli`, `mcp_server`, `kit`). Kit loads
   `orlandodorival.lm_chat.kit.extension`, which defines a single `IExt`
   (`LMChatExtension`). The `MyExtension` alias, which made Kit start the extension twice,
   is gone. (#156, #161, #163)
@@ -86,6 +86,11 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   `build_services` takes host `extra_tools`. New `ApprovalDecision.AUTO_DENIED`, for a call
   the host refused without asking: the model is no longer told that the user denied it.
   (LMCHAT-37)
+- MCP server, `python -m orlandodorival.lm_chat.mcp_server --stage <file.usda>`: the scene
+  tools on a USD file for any MCP client, over stdio, on the official MCP Python SDK
+  (optional extra `mcp-server`). Read-only by default; `--allow-writes` adds
+  `apply_scene_ops` and `undo_last`, and `--save-to` adds `save_stage`, which never writes
+  a file the stage uses. Results carry text and structured content. (LMCHAT-40)
 
 ### Changed
 
