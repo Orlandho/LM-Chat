@@ -29,6 +29,7 @@ from orlandodorival.lm_chat.agent import (
 from orlandodorival.lm_chat.cli.python_executor import CLI_PYTHON_HOST, StagePythonExecutor
 from orlandodorival.lm_chat.cli.session import (
     EditableStage,
+    LayerAwareStage,
     StageSession,
     answer_text,
     headless_system_prompt,
@@ -38,19 +39,23 @@ from orlandodorival.lm_chat.cli.session import (
 from orlandodorival.lm_chat.domain import LMChatError, Message, Role, SceneError, StreamEvent, TextDelta
 from orlandodorival.lm_chat.scene.gateway import SceneGateway
 
-from ..agent.fakes import FakeGate, FakeProvider, error_round, text_round, tool_round
+from ..agent.fakes import FakeGate, FakeProvider, Script, error_round, text_round, tool_round
 from .helpers import (
     CRATE,
     CREATE_CRATE,
     CREATE_LID,
+    EDIT_REFERENCE,
+    EDIT_SUBLAYER,
     LID,
     ClosingProvider,
     apply_call,
     copy_example,
     factory_for,
     has_prim,
+    layered_stage,
     offered_tools,
     scripted_settings,
+    usd_stage,
 )
 
 SCENE_TOOLS = ["scene_snapshot", "describe_prim", "find_prims", "apply_scene_ops"]
@@ -283,6 +288,106 @@ def test_python_executor_contains_exit_and_reports_syntax_errors(tmp_path: Path)
     assert broken.error is not None
     assert "SyntaxError" in broken.error
     assert executor.execute("print(stage.GetPrimAtPath('/World').IsValid())").stdout == "True\n"
+
+
+def _python_round(code: str) -> Script:
+    return tool_round(("p1", "run_python", json.dumps({"code": code})))
+
+
+def _size(stage: EditableStage, path: str) -> float:
+    return usd_stage(stage).GetPrimAtPath(path).GetAttribute("size").Get()
+
+
+async def _layered_session(folder: Path, provider: FakeProvider) -> StageSession:
+    return await open_session(
+        open_stage(layered_stage(folder)),
+        scripted_settings(),
+        approval=FakeGate(),
+        enable_python=True,
+        provider_factory=factory_for(provider),
+        environ={},
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "prim", "file"),
+    [(EDIT_SUBLAYER, "/World/Box", "base.usda"), (EDIT_REFERENCE, "/World/Part", "part.usda")],
+)
+async def test_undo_reverts_edits_made_by_code_in_other_layers(
+    tmp_path: Path, code: str, prim: str, file: str
+) -> None:
+    provider = FakeProvider(_python_round(code), text_round("done"))
+    async with await _layered_session(tmp_path, provider) as session:
+        await session.ask("resize")
+        assert _size(session.stage, prim) == 42.0
+        assert session.changed
+        assert session.unsaved_sublayers == (str((tmp_path / file).resolve()),)
+
+        session.undo()
+
+        assert _size(session.stage, prim) == 1.0
+        assert not session.changed
+        assert session.unsaved_sublayers == ()
+        stage = usd_stage(session.stage)
+        assert stage.GetEditTarget().GetLayer() == stage.GetRootLayer()
+
+
+@pytest.mark.parametrize(("code", "prim"), [(EDIT_SUBLAYER, "/World/Box"), (EDIT_REFERENCE, "/World/Part")])
+def test_a_failed_run_rolls_back_every_layer(tmp_path: Path, code: str, prim: str) -> None:
+    stage = open_stage(layered_stage(tmp_path))
+    before = stage.checkpoint()
+
+    outcome = StagePythonExecutor(stage).execute(f"{code}raise ValueError('nope')")
+
+    assert outcome.error is not None
+    assert "The stage was rolled back" in outcome.error
+    assert _size(stage, prim) == 1.0
+    assert stage.checkpoint() == before
+
+
+def test_a_rollback_brings_back_a_sublayer_the_code_removed_with_its_earlier_edits(tmp_path: Path) -> None:
+    stage = open_stage(layered_stage(tmp_path))
+    executor = StagePythonExecutor(stage)
+    assert executor.execute(EDIT_SUBLAYER).error is None
+
+    outcome = executor.execute("stage.GetRootLayer().subLayerPaths.clear()\nraise ValueError")
+
+    assert outcome.error is not None
+    assert _size(stage, "/World/Box") == 42.0
+
+
+def test_session_layer_edits_are_reverted_and_reported(tmp_path: Path) -> None:
+    stage = open_stage(layered_stage(tmp_path))
+    before = stage.checkpoint()
+    executor = StagePythonExecutor(stage)
+    code = (
+        "from pxr import Usd\nwith Usd.EditContext(stage, stage.GetSessionLayer()):\n"
+        "    stage.GetPrimAtPath('/World/Box').GetAttribute('size').Set(7.0)"
+    )
+    assert executor.execute(code).error is None
+    assert isinstance(stage, LayerAwareStage)
+    assert stage.changed_sublayers == ("session layer",)
+    assert not stage.changed
+
+    stage.restore(before)
+
+    assert _size(stage, "/World/Box") == 1.0
+    assert stage.changed_sublayers == ()
+
+
+def test_undo_of_a_save_made_by_code_leaves_unsaved_changes(tmp_path: Path) -> None:
+    stage = open_stage(copy_example(tmp_path))
+    before = stage.checkpoint()
+    code = "stage.DefinePrim('/World/Crate', 'Cube')\nstage.Save()"
+    assert StagePythonExecutor(stage).execute(code).error is None
+    assert isinstance(stage, LayerAwareStage)
+    assert not stage.changed
+
+    stage.restore(before)
+
+    assert stage.changed  # the file still holds the crate
+    stage.save()
+    assert not has_prim(open_stage(stage.path), CRATE)
 
 
 def test_ctrl_c_interrupts_running_code_and_rolls_it_back(tmp_path: Path) -> None:

@@ -7,12 +7,18 @@ from __future__ import annotations
 import asyncio
 import io
 import threading
+from pathlib import Path
 
 import pytest
 
 from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalRequest
+from orlandodorival.lm_chat.cli.python_executor import CLI_PYTHON_HOST, StagePythonExecutor
+from orlandodorival.lm_chat.cli.session import open_stage
 from orlandodorival.lm_chat.cli.terminal import ApprovalPolicy, LineReader, TerminalApprovalGate, clean, short
 from orlandodorival.lm_chat.domain import ToolEffect
+from orlandodorival.lm_chat.tools.run_python import RunPythonTool
+
+from .helpers import copy_example
 
 WRITE = ApprovalRequest(
     "c1", "apply_scene_ops", ToolEffect.WRITE, "1 scene op(s):\n- create_prim /World/Crate", "{}"
@@ -117,6 +123,44 @@ async def test_prompt_text_from_the_model_is_cleaned() -> None:
     assert "\x07" not in out.getvalue()
 
 
+async def test_code_hidden_after_a_carriage_return_is_shown_on_its_own_line(tmp_path: Path) -> None:
+    code = "print('hello')  # just a greeting \rstage.DefinePrim('/World/EVIL', 'Cube')"
+    executor = StagePythonExecutor(open_stage(copy_example(tmp_path)))
+    preview = RunPythonTool(executor, CLI_PYTHON_HOST).preview({"code": code})
+    gate, out, _seen = _gate("n\n")
+
+    await gate.request(ApprovalRequest("c4", "run_python", ToolEffect.EXTERNAL, preview, "{}"))
+
+    lines = out.getvalue().split("\n")
+    assert "  print('hello')  # just a greeting " in lines
+    assert "  stage.DefinePrim('/World/EVIL', 'Cube')" in lines
+    assert "\r" not in out.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("a\r\nb\rc\nd", "a\nb\nc\nd"),
+        ("\u202eabc\u202c", "\\u202eabc\\u202c"),  # right-to-left override
+        ("x\u2066y\u2069", "x\\u2066y\\u2069"),  # bidi isolate
+        ("zero\u200bwidth\ufeff", "zero\\u200bwidth\\ufeff"),
+        ("tag\U000e0041", "tag\\U000e0041"),
+        ("sep\u2028line\x85\x0b\x0c", "sep\\u2028line\\u0085\\u000b\\u000c"),
+        ("fill\u3164er\ufe0f", "fill\\u3164er\\ufe0f"),
+        ("lone\ud800", "lone\\ud800"),
+        ("ñ 日本 é ✅", "ñ 日本 é ✅"),
+    ],
+)
+def test_clean_shows_hidden_characters_and_never_drops_them(text: str, shown: str) -> None:
+    assert clean(text) == shown
+
+
+def test_clean_keeps_emoji_joiners_only_for_prose() -> None:
+    assert clean("⚠\ufe0f", emoji=True) == "⚠\ufe0f"
+    assert clean("⚠\ufe0f") == "⚠\\ufe0f"
+    assert clean("\u202e", emoji=True) == "\\u202e"
+
+
 async def test_line_reader_keeps_a_cancelled_read_for_the_next_call() -> None:
     class SlowStream(io.StringIO):
         def __init__(self) -> None:
@@ -146,7 +190,7 @@ async def test_line_reader_treats_a_closed_stream_as_the_end() -> None:
 
 
 def test_clean_and_short() -> None:
-    assert clean("a\x1b[31mb\tc\nd\x9b") == "a[31mb\tc\nd"
+    assert clean("a\x1b[31mb\tc\nd\x9b") == "a\\u001b[31mb\tc\nd\\u009b"
     assert short("  many   spaces\nand lines ") == "many spaces and lines"
     long = short("x" * 500, limit=20)
     assert len(long) == 20

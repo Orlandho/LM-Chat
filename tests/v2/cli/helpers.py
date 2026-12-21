@@ -8,9 +8,12 @@ scripted (``tests/v2/agent/fakes.FakeProvider``), so no test opens a network con
 
 from __future__ import annotations
 
+import importlib
 import json
 import shutil
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 
 from orlandodorival.lm_chat.app.compose import ProviderFactory
 from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
@@ -29,11 +32,53 @@ CREATE_CRATE: JsonObject = {"op": "create_prim", "path": CRATE, "prim_type": "Cu
 CREATE_LID: JsonObject = {"op": "create_prim", "path": LID, "prim_type": "Cube"}
 
 
+def pxr(module: str) -> ModuleType:
+    """``pxr.<module>``; pxr has no type stubs, so its members are ``Any`` to the type checker."""
+    return importlib.import_module(f"pxr.{module}")
+
+
+def usd_stage(stage: EditableStage) -> Any:  # noqa: ANN401 - a pxr Usd.Stage; pxr has no stubs
+    """The ``pxr.Usd.Stage`` behind ``stage``."""
+    return stage.usd_stage
+
+
 def copy_example(folder: Path, name: str = "cell.usda") -> Path:
     """A private copy of the sample stage, so a test may write to it."""
     target = folder / name
     shutil.copyfile(EXAMPLE_STAGE, target)
     return target
+
+
+def layered_stage(folder: Path) -> Path:
+    """``root.usda`` over ``base.usda`` (a sublayer) that references ``part.usda``; sizes are 1."""
+    (folder / "part.usda").write_text(
+        '#usda 1.0\n(\n    defaultPrim = "Part"\n)\ndef Cube "Part"\n{\n    double size = 1\n}\n',
+        encoding="utf-8",
+    )
+    (folder / "base.usda").write_text(
+        '#usda 1.0\ndef Xform "World"\n{\n    def Cube "Box"\n    {\n        double size = 1\n    }\n'
+        '    def "Part" (\n        references = @./part.usda@\n    )\n    {\n    }\n}\n',
+        encoding="utf-8",
+    )
+    root = folder / "root.usda"
+    root.write_text(
+        '#usda 1.0\n(\n    subLayers = [@./base.usda@]\n)\nover "World"\n{\n}\n', encoding="utf-8"
+    )
+    return root
+
+
+EDIT_SUBLAYER = """\
+from pxr import Usd
+stage.SetEditTarget(Usd.EditTarget(stage.GetLayerStack()[-1]))
+stage.GetPrimAtPath('/World/Box').GetAttribute('size').Set(42.0)
+"""
+"""``run_python`` code that sets the box size in ``base.usda`` and leaves it as the edit target."""
+
+EDIT_REFERENCE = """\
+layer = next(l for l in stage.GetUsedLayers() if l.identifier.endswith('part.usda'))
+layer.GetAttributeAtPath('/Part.size').default = 42.0
+"""
+"""``run_python`` code that sets the part size in the referenced ``part.usda``."""
 
 
 def apply_call(call_id: str, *ops: JsonObject) -> tuple[str, str, str]:

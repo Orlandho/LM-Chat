@@ -22,7 +22,17 @@ from orlandodorival.lm_chat.domain import ConfigError, JsonObject
 from orlandodorival.lm_chat.providers import ChatProvider, ProviderConfig
 
 from ..agent.fakes import FakeProvider, error_round, text_round, tool_round
-from .helpers import CRATE, CREATE_CRATE, apply_call, copy_example, factory_for, offered_tools, write_settings
+from .helpers import (
+    CRATE,
+    CREATE_CRATE,
+    EDIT_SUBLAYER,
+    apply_call,
+    copy_example,
+    factory_for,
+    layered_stage,
+    offered_tools,
+    write_settings,
+)
 
 
 class Terminal(io.StringIO):
@@ -154,6 +164,23 @@ def test_run_python_is_offered_only_when_enabled(tmp_path: Path) -> None:
     run("--prompt", "hi", "--enable-run-python")
     assert offered_tools(enabled)[-1] == "run_python"
     assert "run_python: on (asks every call)" in run.err.getvalue()
+
+
+def test_save_reports_edits_in_other_layers_as_not_saved(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        tool_round(("p1", "run_python", json.dumps({"code": EDIT_SUBLAYER}))), text_round("ok")
+    )
+    run = Run(tmp_path, provider, stdin=Terminal("y\n"))
+    run.stage = layered_stage(tmp_path)
+    base = tmp_path / "base.usda"
+    before = base.read_bytes()
+
+    assert run("--prompt", "resize", "--enable-run-python", "--save") == EXIT_ERROR
+
+    assert base.read_bytes() == before
+    assert "Not saved: edits made by run_python in other layers" in run.err.getvalue()
+    assert str(base.resolve()) in run.err.getvalue()
+    assert "No unsaved changes" not in run.err.getvalue()
 
 
 def test_run_python_without_a_terminal_is_denied_even_with_approve_writes(tmp_path: Path) -> None:

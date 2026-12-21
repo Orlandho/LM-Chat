@@ -87,12 +87,16 @@ class TextOutput(EventSink):
         self._out = out
         self._err = err
         self._mid_line = False
+        self._after_cr = False
 
     def handle(self, event: AgentEvent) -> None:
         """See ``EventSink.handle``."""
         match event:
             case TextDelta(text=text):
-                self._write(clean(text))
+                # A CRLF split between two deltas is one line break.
+                part = text[1:] if self._after_cr and text.startswith("\n") else text
+                self._after_cr = text.endswith("\r")
+                self._write(clean(part, emoji=True))
             case ToolCallStarted(call=call, effect=effect):
                 self._line(f"-> {clean(call.name)} [{effect.value}] {short(call.arguments_json)}")
             case ToolCallFinished(result=result):

@@ -10,12 +10,14 @@ approves the exact code first, and without a terminal the call is denied.
 Behavior:
 - Globals: ``stage``, the open ``pxr.Usd.Stage``. The code imports pxr modules itself.
 - The code runs synchronously on the calling thread; ``print`` output is captured.
-- If the code raises (``sys.exit()``, ``exit()`` and ``quit()`` included), the root
-  layer is put back as it was before the run, so a failed run leaves no edits. A run
-  that succeeds is reverted with the rest of its turn by the session's undo.
+- If the code raises anything (``sys.exit()``, ``exit()`` and ``quit()`` included), the
+  stage's layers and edit target are put back as they were before the run, so a failed
+  run leaves no edits in memory. Files the code wrote stay written. A run that succeeds
+  is reverted with the rest of its turn by the session's undo.
 - There is no timeout. While the code runs on the main thread, Ctrl-C raises
   ``KeyboardInterrupt`` inside it (the event loop, which normally handles Ctrl-C, is
-  blocked until the code returns); the run then fails and is rolled back.
+  blocked until the code returns); the run then fails and is rolled back. Ctrl-C is
+  then handed to the handler that was installed before, so the CLI cancels the turn.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ import threading
 import time
 import traceback
 from collections.abc import Generator
-from types import TracebackType
+from types import FrameType, TracebackType
 from typing import NoReturn, Protocol
 
 from ..domain.errors import SceneError
@@ -75,11 +77,21 @@ def _ctrl_c_interrupts() -> Generator[None]:
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    interrupted = False
+
+    def interrupt(signum: int, frame: FrameType | None) -> None:
+        nonlocal interrupted
+        interrupted = True
+        signal.default_int_handler(signum, frame)
+
+    previous = signal.signal(signal.SIGINT, interrupt)
     try:
         yield
     finally:
         signal.signal(signal.SIGINT, previous if previous is not None else signal.default_int_handler)
+        # The default handler would raise here; the KeyboardInterrupt in the code is enough then.
+        if interrupted and callable(previous) and previous is not signal.default_int_handler:
+            previous(signal.SIGINT, None)
 
 
 def _format_error(exc: BaseException) -> str:
@@ -117,7 +129,7 @@ class StagePythonExecutor(CodeExecutor):
         try:
             with _ctrl_c_interrupts(), contextlib.redirect_stdout(buffer):
                 exec(compiled, namespace)  # noqa: S102 - user-approved code; see the module docstring
-        except (Exception, SystemExit, KeyboardInterrupt) as exc:
+        except BaseException as exc:  # also SystemExit, KeyboardInterrupt and asyncio.CancelledError
             error = f"{_format_error(exc)}\n{self._roll_back(before)}"
         return ExecutionOutcome(buffer.getvalue(), error, time.perf_counter() - start)
 
@@ -126,4 +138,4 @@ class StagePythonExecutor(CodeExecutor):
             self._stage.restore(before)
         except SceneError as exc:
             return f"The rollback FAILED ({exc}); the stage may be partly changed."
-        return "The stage was rolled back to how it was before the run."
+        return "The stage was rolled back to how it was before the run (files the code wrote are not)."

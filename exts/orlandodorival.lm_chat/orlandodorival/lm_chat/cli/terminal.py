@@ -2,17 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """Terminal pieces of the CLI: text cleaning, a line reader and the approval gate.
 
-Text that comes from the model, the stage or a tool is printed through ``clean``, which
-drops terminal control characters, so it cannot move the cursor, recolor the screen or
-fake an approval prompt.
+Text that comes from the model, the stage or a tool is printed through ``clean``: line
+breaks look like line breaks (Python also ends a line at a lone carriage return), and
+control, bidirectional and invisible characters are written as escapes. So the text
+cannot move the cursor, recolor the screen or fake an approval prompt, and the user
+approves exactly the code that runs. Nothing is dropped.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import re
 import threading
+import unicodedata
 from collections.abc import Callable
 from enum import StrEnum
 from typing import TextIO
@@ -20,7 +22,12 @@ from typing import TextIO
 from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest
 from ..domain.tools import ToolEffect
 
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# Local on purpose: LMCHAT-20 adds ``tools/_text.py`` with the same rule; swap it in once merged.
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs", "Zl", "Zp"})
+_BLANK_CHARS = frozenset("\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0")
+_VARIATION_SELECTORS = ((0xFE00, 0xFE0F), (0xE0100, 0xE01EF))
+_EMOJI_JOINERS = frozenset("\u200d\ufe0e\ufe0f")
+_BMP_MAX = 0xFFFF
 _SHORT_LIMIT = 160
 
 _EFFECT_NOTES: dict[ToolEffect, str] = {
@@ -29,9 +36,35 @@ _EFFECT_NOTES: dict[ToolEffect, str] = {
 }
 
 
-def clean(text: str) -> str:
-    """``text`` without terminal control characters; newlines and tabs are kept."""
-    return _CONTROL.sub("", text)
+def _is_hidden(char: str) -> bool:
+    """True when ``char`` shows as nothing, or changes how the text around it is drawn."""
+    if char in "\t\n":
+        return False
+    code = ord(char)
+    return (
+        unicodedata.category(char) in _HIDDEN_CATEGORIES
+        or char in _BLANK_CHARS
+        or any(low <= code <= high for low, high in _VARIATION_SELECTORS)
+    )
+
+
+def _escape(char: str) -> str:
+    code = ord(char)
+    return f"\\u{code:04x}" if code <= _BMP_MAX else f"\\U{code:08x}"
+
+
+def clean(text: str, *, emoji: bool = False) -> str:
+    """``text`` safe to print, with nothing dropped.
+
+    CRLF and a lone carriage return become line breaks; every other control, bidirectional
+    or invisible character becomes an escape with its code point; tabs are kept. ``emoji``
+    lets the joiners and variation selectors of emoji through, for the assistant's prose.
+    """
+    lines = text.replace("\r\n", "\n").replace("\r", "\n")
+    return "".join(
+        _escape(char) if _is_hidden(char) and not (emoji and char in _EMOJI_JOINERS) else char
+        for char in lines
+    )
 
 
 def short(text: str, limit: int = _SHORT_LIMIT) -> str:
@@ -176,7 +209,7 @@ class TerminalApprovalGate(ApprovalGate):
     def _show(self, request: ApprovalRequest) -> None:
         effect = request.effect
         lines = [f"\n[approval] {clean(request.tool_name)} ({effect.value.upper()}): {_EFFECT_NOTES[effect]}"]
-        lines.extend(f"  {line}" for line in clean(request.summary).splitlines())
+        lines.extend(f"  {line}" for line in clean(request.summary).split("\n"))
         self._say("\n".join(lines) + "\n")
 
     def _say(self, text: str) -> None:

@@ -12,9 +12,15 @@ from pathlib import Path
 import pytest
 
 from orlandodorival.lm_chat.cli.session import open_stage
-from orlandodorival.lm_chat.domain import CreatePrim, SceneError, SceneUnavailableError
+from orlandodorival.lm_chat.domain import (
+    CreatePrim,
+    DeletePrims,
+    SceneApplyError,
+    SceneError,
+    SceneUnavailableError,
+)
 
-from .helpers import CRATE, LID, copy_example, has_prim
+from .helpers import CRATE, EXAMPLE_STAGE, LID, copy_example, has_prim, layered_stage, pxr, usd_stage
 
 
 def test_missing_file_is_unavailable(tmp_path: Path) -> None:
@@ -99,6 +105,90 @@ def test_export_onto_a_folder_raises_scene_error(tmp_path: Path) -> None:
     (tmp_path / "taken.usda").mkdir()
     with pytest.raises(SceneError, match="could not write"):
         stage.export(tmp_path / "taken.usda")
+
+
+def _crate(folder: Path, name: str) -> Path:
+    """The sample stage as a crate file."""
+    file = folder / name
+    layer = pxr("Sdf").Layer.FindOrOpen(str(EXAMPLE_STAGE))
+    assert layer.Export(str(file), args={"format": "usdc"} if file.suffix == ".usd" else {})
+    assert file.read_bytes().startswith(b"PXR-USDC")
+    return file
+
+
+@pytest.mark.parametrize("name", ["stage.usdc", "stage.usd"])
+def test_a_crate_stage_can_be_saved_after_a_restore_and_stays_crate(tmp_path: Path, name: str) -> None:
+    file = _crate(tmp_path, name)
+    stage = open_stage(file)
+    stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
+    before = stage.checkpoint()
+    stage.gateway.apply((CreatePrim(LID, "Cube"),))
+    stage.restore(before)
+
+    assert stage.save() == file.resolve()
+
+    assert file.read_bytes().startswith(b"PXR-USDC")
+    saved = open_stage(file)
+    assert has_prim(saved, CRATE)
+    assert not has_prim(saved, LID)
+    # The stage goes on working on the new file: read, change, save again.
+    stage.gateway.apply((CreatePrim(LID, "Cube"),))
+    stage.save()
+    assert has_prim(open_stage(file), LID)
+    assert [p.name for p in tmp_path.iterdir() if p.is_file()] == [name]  # no temporary file left
+
+
+@pytest.mark.parametrize("name", ["stage.usdc", "stage.usd"])
+def test_a_crate_stage_can_be_saved_after_a_failed_batch(tmp_path: Path, name: str) -> None:
+    file = _crate(tmp_path, name)
+    stage = open_stage(file)
+    with pytest.raises(SceneApplyError):
+        stage.gateway.apply((CreatePrim(LID, "Cube"), DeletePrims(("/World/Nope",))))
+    stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
+
+    stage.save()
+
+    assert file.read_bytes().startswith(b"PXR-USDC")
+    assert has_prim(open_stage(file), CRATE)
+
+
+def test_a_text_usd_file_stays_text(tmp_path: Path) -> None:
+    file = copy_example(tmp_path, "stage.usd")
+    stage = open_stage(file)
+    stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
+    stage.save()
+    assert file.read_bytes().startswith(b"#usda")
+    assert has_prim(open_stage(file), CRATE)
+
+
+def test_crate_values_read_after_a_save_come_from_the_new_file(tmp_path: Path) -> None:
+    file = tmp_path / "samples.usdc"
+    made = pxr("Usd").Stage.CreateNew(str(file))
+    points = pxr("UsdGeom").Mesh.Define(made, "/Mesh").GetPointsAttr()
+    for time in range(3):
+        points.Set([(float(i + time), 0.0, 0.0) for i in range(20_000)], time)
+    made.Save()
+    del points, made
+    stage = open_stage(file)
+    stage.gateway.apply((CreatePrim("/Crate", "Cube"),))
+
+    stage.save()
+    stage.gateway.apply((CreatePrim("/Lid", "Cube"),))
+    stage.save()
+
+    attribute = usd_stage(stage).GetPrimAtPath("/Mesh").GetAttribute("points")
+    assert [attribute.Get(time)[19_999][0] for time in range(3)] == [19_999.0, 20_000.0, 20_001.0]
+
+
+def test_a_save_that_changes_nothing_keeps_the_file_as_it_is(tmp_path: Path) -> None:
+    file = layered_stage(tmp_path)
+    text = file.read_text(encoding="utf-8")
+    stage = open_stage(file)
+    before = stage.checkpoint()
+    stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
+    stage.restore(before)
+    stage.save()
+    assert file.read_text(encoding="utf-8") == text
 
 
 def test_relative_references_resolve_against_the_real_file(tmp_path: Path) -> None:

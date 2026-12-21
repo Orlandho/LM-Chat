@@ -161,7 +161,7 @@ class _Runner:
                 code = await console.run_prompts(options.prompts)
             else:
                 code = await console.repl()
-            return console.finish() if code == EXIT_OK else code
+            return console.finish(code)
         finally:
             self._console = None
             await session.aclose()

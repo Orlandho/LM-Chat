@@ -19,12 +19,15 @@ Turns follow the ``AgentLoop`` contract: only ``TurnFinished.new_messages`` chan
 history, and a cancelled turn leaves the history as it was. Scene changes a cancelled
 turn already made stay on the stage until ``undo``.
 
-Undo: before each turn the session copies the root layer and notes the history length.
-``undo`` puts the last copy back and drops that turn's messages, so one undo reverts
-the whole turn, however many batches it applied. Steps form a stack, one per turn.
+Undo: before each turn the session takes a checkpoint of the stage (every layer it can
+change, and the edit target) and notes the history length. ``undo`` puts the last one
+back and drops that turn's messages, so one undo reverts the whole turn, however many
+batches it applied. Steps form a stack, one per turn. Files that code wrote to disk
+itself (``run_python``) are not reverted.
 
 Saving: nothing is written unless the caller asks. ``save`` writes back to the file
-the stage was opened from; ``export`` writes another file.
+the stage was opened from; ``export`` writes another file. Both write the root layer
+only: ``unsaved_sublayers`` names the other layers with edits.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Se
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from ..agent.approval import ApprovalGate
 from ..agent.events import AgentEvent, TurnFinished
@@ -85,6 +88,25 @@ class EditableStage(Protocol):
 
     def export(self, path: str | os.PathLike[str]) -> Path:
         """Write the stage to ``path`` and return the absolute path. Raises SceneError."""
+        ...
+
+
+@runtime_checkable
+class LayerAwareStage(Protocol):
+    """Optional part of a stage: tells root layer edits from edits in other layers.
+
+    ``open_stage`` returns a stage that has it. A plain ``EditableStage`` (a wrapper, a
+    fake) works without it; its changes are then found by comparing checkpoints.
+    """
+
+    @property
+    def changed(self) -> bool:
+        """True when the root layer differs from its file."""
+        ...
+
+    @property
+    def changed_sublayers(self) -> tuple[str, ...]:
+        """The other layers with unsaved edits, for display."""
         ...
 
 
@@ -201,8 +223,23 @@ class StageSession:
 
     @property
     def changed(self) -> bool:
-        """True when the stage differs from its file (as opened, or as last saved)."""
+        """True when the stage differs from its files (as opened, or as last saved)."""
+        if isinstance(self._stage, LayerAwareStage):
+            return self._stage.changed or bool(self._stage.changed_sublayers)
         return self._stage.checkpoint() != self._saved
+
+    @property
+    def unsaved_sublayers(self) -> tuple[str, ...]:
+        """Layers other than the root with edits, which ``save`` and ``export`` do not write.
+
+        Only ``run_python`` can make them: ``apply_scene_ops`` edits the root layer.
+        """
+        return self._stage.changed_sublayers if isinstance(self._stage, LayerAwareStage) else ()
+
+    @property
+    def last_turn_changed_stage(self) -> bool:
+        """True when the last turn that was not undone, finished or not, changed the stage."""
+        return bool(self._undo) and self._stage.checkpoint() != self._undo[-1].checkpoint
 
     async def run_turn(self, text: str) -> AsyncIterator[AgentEvent]:
         """Run one turn for ``text`` and stream its events.
