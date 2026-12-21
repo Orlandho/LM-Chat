@@ -51,7 +51,15 @@ _CONTEXT_MARKERS = (
     "too many tokens",
     "exceeds the context",
     "input is too long",
+    # Gemini: "The input token count (N) exceeds the maximum number of tokens allowed (M)."
+    # Not in the API reference; wording from errors quoted on Google's developer forum:
+    # https://discuss.ai.google.dev/t/70784
+    "exceeds the maximum number of tokens allowed",
 )
+
+# Gemini answers an invalid key with 400 (https://firebase.google.com/docs/ai-logic/error-codes)
+# or 401 (seen live), so the status alone is not enough.
+_INVALID_KEY_MARKERS = ("api key not valid", "api_key_invalid")
 
 
 class HttpFailure(Exception):
@@ -129,7 +137,9 @@ def failure_from_error_payload(error: object, secrets: tuple[str, ...]) -> HttpF
     label = f"{raw_type or ''} {raw_code or ''}".lower()
     message = obj.get("message")
     text = redact(message if isinstance(message, str) else "", secrets)[:_MAX_ERROR_TEXT]
-    if looks_like_context_overflow(f"{label} {text}"):
+    if looks_like_invalid_key(f"{label} {text}"):
+        kind, retryable = ProviderErrorKind.AUTH, False
+    elif looks_like_context_overflow(f"{label} {text}"):
         kind, retryable = ProviderErrorKind.CONTEXT_LENGTH, False
     elif "rate_limit" in label:
         kind, retryable = ProviderErrorKind.RATE_LIMIT, True
@@ -168,11 +178,19 @@ def looks_like_context_overflow(text: str) -> bool:
     return any(marker in lowered for marker in _CONTEXT_MARKERS)
 
 
+def looks_like_invalid_key(text: str) -> bool:
+    """True when an error body says the API key itself was rejected."""
+    lowered = text.lower()
+    return any(marker in lowered for marker in _INVALID_KEY_MARKERS)
+
+
 def failure_from_status(status: int, body: str, secrets: tuple[str, ...]) -> HttpFailure:
     """Classify a non-2xx response (table in the work breakdown, piece (a))."""
-    detail = redact(_error_text(body), secrets)
+    # LMCHAT-20: redact first, then cut. Cutting first left the start of a secret that
+    # straddled the cut, where ``redact`` could no longer find it.
+    detail = redact(_error_text(body), secrets)[:_MAX_ERROR_TEXT]
     suffix = f": {detail}" if detail else ""
-    kind = _STATUS_KINDS.get(status)
+    kind = ProviderErrorKind.AUTH if looks_like_invalid_key(body) else _STATUS_KINDS.get(status)
     if kind is None:
         if status >= HTTPStatus.INTERNAL_SERVER_ERROR:  # includes Anthropic 529 (overloaded)
             kind = ProviderErrorKind.SERVER
@@ -225,16 +243,19 @@ def safe_url(url: str) -> str:
 
 
 def _error_text(body: str) -> str:
-    """Pick the human message out of an error body; fall back to a trimmed excerpt."""
+    """Pick the human message out of an error body; fall back to the whole body.
+
+    Not cut here: the caller redacts secrets before it cuts the text.
+    """
     body = body.strip()
     if not body:
         return ""
     try:
         parsed: object = json.loads(body)
     except ValueError:
-        return body[:_MAX_ERROR_TEXT]
+        return body
     message = _message_in(parsed)
-    return (message if message else body)[:_MAX_ERROR_TEXT]
+    return message if message else body
 
 
 def _message_in(parsed: object) -> str:
