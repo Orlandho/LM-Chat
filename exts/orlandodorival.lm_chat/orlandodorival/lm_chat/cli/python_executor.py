@@ -36,6 +36,7 @@ from typing import NoReturn, Protocol
 from ..domain.errors import SceneError
 from ..scene.session_argument import without_session_argument
 from ..tools.run_python import CodeExecutor, ExecutionOutcome, PythonHost
+from .terminal import clean
 
 _FILENAME = "<run_python>"
 
@@ -49,6 +50,7 @@ CLI_PYTHON_HOST = PythonHost(
     code_help="Python source. Global: stage (the open pxr Usd.Stage). print() output is returned.",
     preview_title="Python code to run in the LM-Chat CLI process (your user's full rights, not sandboxed):",
     process="LM-Chat",
+    show_code=clean,  # a terminal can show a lone carriage return as the line break it is
 )
 
 

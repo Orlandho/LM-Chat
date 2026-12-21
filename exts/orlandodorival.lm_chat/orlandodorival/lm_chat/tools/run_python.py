@@ -23,15 +23,20 @@ from __future__ import annotations
 
 import ast
 import json
+import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
 from ..domain.errors import ToolArgumentError, ToolExecutionError
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject
+from ._text import hidden_chars, reveal_hidden
 from .base import Tool
 
 MAX_CODE_CHARS = 100_000
+# One source line with its line break, as Python's tokenizer splits lines.
+_PYTHON_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,14 +150,15 @@ def lint(code: str, process: str = "Kit") -> tuple[str, ...]:
     """Return warnings about ``code`` (syntax errors, risky calls) for the dialog.
 
     A usability aid, not a security control: an empty result does not mean the code
-    is safe. Each warning starts with ``line N:``. ``process`` names the process the
-    code runs in.
+    is safe. Each warning starts with ``line N:``, with lines counted as Python counts
+    them (a lone carriage return ends a line). ``process`` names the process the code
+    runs in.
     """
+    warnings: list[str] = _hidden_char_warnings(code)
     try:
         tree = ast.parse(code, "<run_python>", "exec")
     except SyntaxError as exc:
-        return (f"line {exc.lineno or 0}: syntax error: {exc.msg}",)
-    warnings: list[str] = []
+        return (*warnings, f"line {exc.lineno or 0}: syntax error: {exc.msg}")
     for node in ast.walk(tree):
         line = getattr(node, "lineno", 0)
         message: str | None = None
@@ -177,6 +183,21 @@ def lint(code: str, process: str = "Kit") -> tuple[str, ...]:
     return tuple(dict.fromkeys(warnings))
 
 
+def _hidden_char_warnings(code: str) -> list[str]:
+    """One warning per line that holds hidden characters (LMCHAT-20, "Trojan Source").
+
+    Lines are counted as Python counts them, so the numbers match the other warnings:
+    a line ends at a line feed, a carriage return and line feed, or a lone carriage
+    return. A lone carriage return is itself hidden and is reported on the line it ends.
+    """
+    return [
+        f"line {number}: hidden characters {', '.join(found)}: the code may not run as it looks; "
+        "they are shown as escapes above"
+        for number, line in enumerate(_PYTHON_LINE.findall(code), start=1)
+        if (found := hidden_chars(line))
+    ]
+
+
 def _is_constant_true(node: ast.expr) -> bool:
     return isinstance(node, ast.Constant) and bool(node.value) is True
 
@@ -192,13 +213,15 @@ class PythonHost:
     ``description`` is the tool description the model reads, ``code_help`` describes
     the ``code`` field (the globals), and ``preview_title`` is the first line of the
     approval preview. Each host states honestly that the code is not sandboxed.
-    ``process`` is the short name of the process, for the lint warnings.
+    ``process`` is the short name of the process, for the lint warnings. ``show_code``
+    makes the code safe to show in the preview: it must leave no hidden character raw.
     """
 
     description: str
     code_help: str
     preview_title: str
     process: str = "Kit"
+    show_code: Callable[[str], str] = reveal_hidden
 
 
 KIT_HOST = PythonHost(
@@ -253,10 +276,14 @@ class RunPythonTool(Tool):
         return self._spec
 
     def preview(self, arguments: JsonObject) -> str:
-        """See ``Tool.preview``. Returns the code and lint warnings."""
+        """See ``Tool.preview``. Returns the code and lint warnings.
+
+        Hidden characters (the table in ``tools/_text.py``) are shown as escapes
+        (LMCHAT-20), so none of them runs unseen; the code that runs is unchanged.
+        """
         code = _code_argument(arguments)
         warnings = lint(code, self._host.process)
-        parts = [self._host.preview_title, code]
+        parts = [self._host.preview_title, self._host.show_code(code)]
         if warnings:
             parts.append("Lint warnings (a usability check, not a safety guarantee):")
             parts.extend(f"- {w}" for w in warnings)

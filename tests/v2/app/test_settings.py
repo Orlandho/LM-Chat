@@ -85,7 +85,11 @@ def test_missing_file_gives_defaults(tmp_path: Path) -> None:
     settings = SettingsStore(tmp_path / "none.json").load()
     assert settings == default_settings()
     assert settings.profile().name == "LM Studio"
-    assert {p.config.kind for p in settings.profiles} == {ProviderKind.OPENAI_COMPAT, ProviderKind.ANTHROPIC}
+    assert {p.config.kind for p in settings.profiles} == {
+        ProviderKind.OPENAI_COMPAT,
+        ProviderKind.ANTHROPIC,
+        ProviderKind.GEMINI,
+    }
 
 
 def test_v1_file_is_read(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -145,6 +149,12 @@ def test_v2_round_trip(tmp_path: Path) -> None:
     assert store.load() == _sample()
 
 
+def test_default_settings_round_trip_every_provider_kind(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path / "settings.json")
+    store.save(default_settings())
+    assert store.load() == default_settings()
+
+
 def test_env_var_wins_over_the_file_key(monkeypatch: pytest.MonkeyPatch) -> None:
     profile = _sample().profile("Cloud")
     monkeypatch.delenv("LMCHAT_TEST_KEY", raising=False)
@@ -156,8 +166,20 @@ def test_env_var_wins_over_the_file_key(monkeypatch: pytest.MonkeyPatch) -> None
     assert profile.resolved_config({"LMCHAT_TEST_KEY": "  "}).api_key == PLACEHOLDER  # blank is unset
 
 
-def test_gemini_falls_back_to_google_api_key() -> None:
-    gemini = default_settings().profile("Gemini")
+@pytest.mark.parametrize(
+    ("name", "kind", "base_url"),
+    [
+        ("Gemini", ProviderKind.GEMINI, "https://generativelanguage.googleapis.com/v1beta"),
+        (
+            "Gemini (OpenAI-compatible)",
+            ProviderKind.OPENAI_COMPAT,
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+        ),
+    ],
+)
+def test_gemini_profiles_fall_back_to_google_api_key(name: str, kind: ProviderKind, base_url: str) -> None:
+    gemini = default_settings().profile(name)
+    assert (gemini.config.kind, gemini.config.base_url) == (kind, base_url)
     config = gemini.resolved_config({"GOOGLE_API_KEY": ENV_PLACEHOLDER})
     assert config.api_key == ENV_PLACEHOLDER
     assert gemini.resolved_config({}).api_key == ""

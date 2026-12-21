@@ -53,8 +53,9 @@ run_python:
   Every call still asks, and is denied when stdin is not a terminal.
 
 providers (--provider):
-  lm_studio (http://localhost:1234/v1), ollama, openai, anthropic, gemini, nvidia, or a
-  profile of the settings file. Keys come from the environment (OPENAI_API_KEY,
+  lm_studio (http://localhost:1234/v1), ollama, openai, anthropic, gemini (native API),
+  gemini_openai, nvidia, or a profile of the settings file (which wins when it has the
+  same name). Keys come from the environment (OPENAI_API_KEY,
   ANTHROPIC_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY, NVIDIA_API_KEY) or the file.
   Keys are never printed.
 
@@ -91,6 +92,7 @@ _ALIASES = {
     "googlegemini": "gemini",
     "googlegeminiapi": "gemini",
     "geminiapi": "gemini",
+    "geminiopenai": "geminiopenaicompatible",
     "openaiapi": "openai",
     "nvidiaspark": "nvidia",
     "nemotron": "nvidia",

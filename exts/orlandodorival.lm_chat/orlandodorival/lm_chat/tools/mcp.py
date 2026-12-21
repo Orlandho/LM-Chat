@@ -59,6 +59,7 @@ from ._mcp_rpc import (
     kill_connections_now,
 )
 from ._mcp_session import McpSession, RemoteTool
+from ._text import reveal_hidden
 from .base import Tool
 
 _log = logging.getLogger(__name__)
@@ -199,8 +200,12 @@ class _McpTool(Tool):
         return self._spec
 
     def preview(self, arguments: JsonObject) -> str:
-        """Name the server and tool and show the exact arguments that will be sent."""
-        shown = json.dumps(arguments, ensure_ascii=False, indent=2, sort_keys=True)
+        """Name the server and tool and show the exact arguments that will be sent.
+
+        Hidden characters (the table in ``tools/_text.py``) are shown as escapes
+        (LMCHAT-20): text hidden in them would otherwise reach the server unseen.
+        """
+        shown = reveal_hidden(json.dumps(arguments, ensure_ascii=False, indent=2, sort_keys=True))
         if len(shown) > _PREVIEW_ARGS_MAX:
             shown = shown[:_PREVIEW_ARGS_MAX] + "\n... (truncated)"
         return (

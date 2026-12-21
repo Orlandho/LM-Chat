@@ -16,6 +16,7 @@ from orlandodorival.lm_chat.cli.python_executor import CLI_PYTHON_HOST, StagePyt
 from orlandodorival.lm_chat.cli.session import open_stage
 from orlandodorival.lm_chat.cli.terminal import ApprovalPolicy, LineReader, TerminalApprovalGate, clean, short
 from orlandodorival.lm_chat.domain import ToolEffect
+from orlandodorival.lm_chat.tools._text import HIDDEN_RANGES, reveal_hidden
 from orlandodorival.lm_chat.tools.run_python import RunPythonTool
 
 from .helpers import copy_example
@@ -135,6 +136,27 @@ async def test_code_hidden_after_a_carriage_return_is_shown_on_its_own_line(tmp_
     assert "  print('hello')  # just a greeting " in lines
     assert "  stage.DefinePrim('/World/EVIL', 'Cube')" in lines
     assert "\r" not in out.getvalue()
+    assert "line 1: hidden characters \\u000d" in out.getvalue()  # the lint warning still names it
+
+
+async def test_hidden_characters_are_escaped_once_from_the_code_to_the_terminal(tmp_path: Path) -> None:
+    code = "x = '\u202e'  # literal \\u202e\r\nprint(x)"
+    executor = StagePythonExecutor(open_stage(copy_example(tmp_path)))
+    preview = RunPythonTool(executor, CLI_PYTHON_HOST).preview({"code": code})
+    gate, out, _seen = _gate("n\n")
+
+    await gate.request(ApprovalRequest("c5", "run_python", ToolEffect.EXTERNAL, preview, "{}"))
+
+    assert "  x = '\\u202e'  # literal \\u202e\n  print(x)\n" in out.getvalue()
+    assert "\\\\u" not in out.getvalue()
+
+
+def test_clean_uses_the_table_of_the_approval_previews() -> None:
+    hidden = "".join(chr(code) for first, last in HIDDEN_RANGES for code in range(first, last + 1))
+    assert clean(hidden) == reveal_hidden(hidden)
+    assert clean(clean(hidden)) == clean(hidden)
+    joiners = {"\u200d", "\ufe0e", "\ufe0f"}
+    assert {char for char in clean(hidden, emoji=True) if not char.isascii()} == joiners
 
 
 @pytest.mark.parametrize(
