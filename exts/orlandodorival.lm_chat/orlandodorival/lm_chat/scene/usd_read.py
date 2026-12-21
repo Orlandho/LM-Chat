@@ -33,6 +33,7 @@ from ..domain.scene import (
     SetAttribute,
     SetTransform,
     SnapshotLimits,
+    has_control_characters,
 )
 from ..domain.values import Vec3
 from .session_argument import without_session_argument
@@ -319,6 +320,8 @@ def _transform_specs_in_layer(layer: Sdf.Layer, prim_path: Sdf.Path) -> tuple[st
 
 
 def _prim_or_raise(stage: Usd.Stage, path: str) -> Usd.Prim:
+    if has_control_characters(path):  # USD would ignore the text after a newline
+        raise PrimNotFoundError(path)
     prim = stage.GetPseudoRoot() if path == "/" else stage.GetPrimAtPath(path)
     if not prim:
         raise PrimNotFoundError(path)
