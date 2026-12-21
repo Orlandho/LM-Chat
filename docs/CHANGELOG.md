@@ -28,8 +28,14 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   2). From v1 it drops the "Local Cluster" provider and v1's placeholder model names.
   API keys come from the environment variables named in a profile's `api_key_env` first,
   then from the file. (#163)
-- Provider presets are LM Studio, Ollama, OpenAI, Gemini (OpenAI-compatible endpoint) and
-  Anthropic. The v1 vLLM preset is not carried over. (#157)
+- Provider presets are LM Studio, Ollama, OpenAI, Gemini (native Gemini API), Gemini
+  through its OpenAI-compatible endpoint (`gemini_openai`) and Anthropic. The v1 vLLM
+  preset is not carried over. (#157, LMCHAT-39)
+- Existing settings files are not changed: their Gemini profile keeps using the
+  OpenAI-compatible endpoint. To use the native adapter, add a profile by hand with
+  `"kind": "gemini"`,
+  `"base_url": "https://generativelanguage.googleapis.com/v1beta"` and
+  `"api_key_env": ["GEMINI_API_KEY", "GOOGLE_API_KEY"]`. (LMCHAT-39)
 - New Kit dependencies: `omni.kit.pip_archive` (bundled aiohttp), `omni.kit.commands` and
   `omni.kit.usd_undo`. Kit 107.3.7 is tested; earlier Kit versions are no longer claimed.
   (#161)
@@ -42,6 +48,13 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Provider adapters on aiohttp: OpenAI-compatible Chat Completions and Anthropic Messages,
   streaming text, reasoning and tool calls, with model listing. Failures become one
   in-band `StreamError`, and secrets are redacted. (#157)
+- Native Gemini adapter (`providers/gemini.py`, preset `gemini`) on
+  `streamGenerateContent` with aiohttp and no Google SDK: streaming text and thoughts,
+  single and parallel function calls, function responses, tool schemas converted to the
+  subset Gemini accepts, thought signatures sent back in the part they came with, finish
+  reasons and blocked prompts mapped to clear errors, and paged model listing. The key
+  (`GEMINI_API_KEY`, else `GOOGLE_API_KEY`) goes only in the `x-goog-api-key` header.
+  `scripts/smoke_gemini.py` runs a live check. (LMCHAT-39)
 - Scene gateways: `KitSceneGateway` (Kit commands for each op inside one undo group, with
   rollback on failure) and `UsdSceneGateway` on usd-core for tests. (#160)
 - `ToolCallingAgentLoop` with separate budgets for tool rounds, repairs and calls per
@@ -109,6 +122,18 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - MCP server processes inherit only an allowlist of environment variables plus their
   configured `env`, so provider API keys in Kit's environment do not reach them. (#163)
 - Settings and session files are written atomically with mode `0o600`. (#163)
+- Adversarial tests (`tests/v2/security`): a scripted model that obeys text injected
+  through MCP output, scene text and tool results cannot run a WRITE or EXTERNAL call
+  without approval, a denial leaves the stage unchanged, text that imitates tool calls or
+  chat roles never becomes one, and looping models are stopped by the tool-round and
+  repair budgets. (#167)
+- The untrusted-data envelope also escapes closing tags disguised with fullwidth forms or
+  invisible characters. (#167)
+- Approval prompts for `run_python` and MCP calls show hidden characters (bidirectional
+  overrides, zero-width, tag, filler and control characters, and a lone carriage return)
+  as escapes, and `run_python`'s lint names the lines that hold them. (#167)
+- Provider error text is redacted before it is cut to its length limit, so a key at the
+  cut is no longer partly shown. (#167)
 
 ### Not in this release yet
 

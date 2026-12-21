@@ -37,11 +37,12 @@ one turn are drawn in [docs/architecture/overview.md](docs/architecture/overview
 
 Implemented on `develop` and covered by pytest or the Kit tests:
 
-- **Streaming chat** over two wire formats: OpenAI-compatible Chat Completions and the
-  Anthropic Messages API. Text and reasoning stream to the window; tool calls are shown
-  as they run. The model catalog comes from `GET /models`. Reasoning that a provider
-  needs back is replayed: Anthropic thinking blocks only after the last user message,
-  and Gemini 3 thought signatures (kept in `ToolCall.signature`) only to the Gemini host.
+- **Streaming chat** over three wire formats: OpenAI-compatible Chat Completions, the
+  Anthropic Messages API and the Gemini API (`generateContent`, native). Text and
+  reasoning stream to the window; tool calls are shown as they run. The model catalog
+  comes from `GET /models`. Reasoning that a provider needs back is replayed: Anthropic
+  thinking blocks only after the last user message, and Gemini thought signatures (kept
+  in `ToolCall.signature`, and in the exact part they came in on the native adapter).
 - **Tool-calling agent loop** (`agent/tool_calling_loop.py`) with separate budgets for
   tool rounds, repairs of invalid calls and calls per round. When the tool-round or
   repair budget runs out, the loop makes one last request without tools, so the user
@@ -71,19 +72,25 @@ Paths above are relative to `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/
 
 ## Supported providers
 
-Two adapters cover five presets (`providers/presets.py`):
+Three adapters cover six presets (`providers/presets.py`):
 
 | Preset | Adapter | Default base URL |
 |---|---|---|
 | `lm_studio` | OpenAI-compatible | `http://localhost:1234/v1` |
 | `ollama` | OpenAI-compatible | `http://localhost:11434/v1` |
 | `openai` | OpenAI-compatible | `https://api.openai.com/v1` |
-| `gemini` | OpenAI-compatible (Gemini's compatibility endpoint) | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| `gemini` | Gemini API, native (`providers/gemini.py`) | `https://generativelanguage.googleapis.com/v1beta` |
+| `gemini_openai` | OpenAI-compatible (Gemini's compatibility endpoint) | `https://generativelanguage.googleapis.com/v1beta/openai` |
 | `anthropic` | Anthropic Messages | `https://api.anthropic.com/v1` |
 
-Both adapters are tested against local HTTP test servers that follow each provider's
+The Gemini key comes from `GEMINI_API_KEY`, else `GOOGLE_API_KEY`, and is sent only in
+the `x-goog-api-key` header. The native adapter uses plain aiohttp, not the Google SDK.
+
+All adapters are tested against local HTTP test servers that follow each provider's
 documented wire format (`tests/v2/providers/`). No run against a live model is recorded in
-this repository yet. Other OpenAI-compatible servers use the same adapter but are untested.
+this repository yet; `scripts/smoke_gemini.py` runs a three-call live check of the Gemini
+adapter when a key is set. Other OpenAI-compatible servers use the same adapter but are
+untested.
 
 ## Requirements
 

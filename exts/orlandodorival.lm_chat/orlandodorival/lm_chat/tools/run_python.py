@@ -21,15 +21,19 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from dataclasses import dataclass
 from typing import Protocol
 
 from ..domain.errors import ToolArgumentError, ToolExecutionError
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject
+from ._text import hidden_chars, reveal_hidden
 from .base import Tool
 
 MAX_CODE_CHARS = 100_000
+# One source line with its line break, as Python's tokenizer splits lines.
+_PYTHON_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,13 +146,14 @@ def lint(code: str) -> tuple[str, ...]:
     """Return warnings about ``code`` (syntax errors, risky calls) for the dialog.
 
     A usability aid, not a security control: an empty result does not mean the code
-    is safe. Each warning starts with ``line N:``.
+    is safe. Each warning starts with ``line N:``, with lines counted as Python counts
+    them (a lone carriage return ends a line).
     """
+    warnings: list[str] = _hidden_char_warnings(code)
     try:
         tree = ast.parse(code, "<run_python>", "exec")
     except SyntaxError as exc:
-        return (f"line {exc.lineno or 0}: syntax error: {exc.msg}",)
-    warnings: list[str] = []
+        return (*warnings, f"line {exc.lineno or 0}: syntax error: {exc.msg}")
     for node in ast.walk(tree):
         line = getattr(node, "lineno", 0)
         message: str | None = None
@@ -171,6 +176,21 @@ def lint(code: str) -> tuple[str, ...]:
         if message:
             warnings.append(f"line {line}: {message}")
     return tuple(dict.fromkeys(warnings))
+
+
+def _hidden_char_warnings(code: str) -> list[str]:
+    """One warning per line that holds hidden characters (LMCHAT-20, "Trojan Source").
+
+    Lines are counted as Python counts them, so the numbers match the other warnings:
+    a line ends at a line feed, a carriage return and line feed, or a lone carriage
+    return. A lone carriage return is itself hidden and is reported on the line it ends.
+    """
+    return [
+        f"line {number}: hidden characters {', '.join(found)}: the code may not run as it looks; "
+        "they are shown as escapes above"
+        for number, line in enumerate(_PYTHON_LINE.findall(code), start=1)
+        if (found := hidden_chars(line))
+    ]
 
 
 def _is_constant_true(node: ast.expr) -> bool:
@@ -229,12 +249,16 @@ class RunPythonTool(Tool):
         return _SPEC
 
     def preview(self, arguments: JsonObject) -> str:
-        """See ``Tool.preview``. Returns the code and lint warnings."""
+        """See ``Tool.preview``. Returns the code and lint warnings.
+
+        Hidden characters (the table in ``tools/_text.py``) are shown as escapes
+        (LMCHAT-20), so none of them runs unseen; the code that runs is unchanged.
+        """
         code = _code_argument(arguments)
         warnings = lint(code)
         parts = [
             "Python code to run in the Kit process (full process rights, not sandboxed):",
-            code,
+            reveal_hidden(code),
         ]
         if warnings:
             parts.append("Lint warnings (a usability check, not a safety guarantee):")
