@@ -55,6 +55,7 @@ from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from ..domain.events import (
     Done,
@@ -199,6 +200,7 @@ class _OpenAIParser(StreamParser):
 
     def __init__(self, secrets: tuple[str, ...]) -> None:
         self._secrets = secrets
+        self._id_prefix = f"call_{uuid4().hex[:12]}_"  # for calls without an id; unique per response
         self._text: list[str] = []
         self._reasoning: list[str] = []
         self._calls: dict[int, _CallAcc] = {}
@@ -302,11 +304,12 @@ class _OpenAIParser(StreamParser):
             finish = FinishReason.TOOL_CALLS  # some servers report "stop" alongside tool calls
         return Done(message, finish, self._usage)
 
-    @staticmethod
-    def _complete(slot: int, acc: _CallAcc) -> ToolCall:
+    def _complete(self, slot: int, acc: _CallAcc) -> ToolCall:
         if not acc.name:
             raise protocol_failure("a tool call has no name")
-        return ToolCall(acc.id or f"call_{slot}", acc.name, "".join(acc.args) or "{}", acc.signature)
+        return ToolCall(
+            acc.id or f"{self._id_prefix}{slot}", acc.name, "".join(acc.args) or "{}", acc.signature
+        )
 
 
 class OpenAICompatProvider(ChatProvider):
