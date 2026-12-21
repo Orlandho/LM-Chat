@@ -1,0 +1,190 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+// SPDX-License-Identifier: Apache-2.0
+import { describe, expect, it } from 'vitest';
+import { HELP, VERSION, type Toolbox } from '../src/cli.ts';
+import { createProvider } from '../src/providers/index.ts';
+import type { ChatProvider } from '../src/types.ts';
+import { NOTE_TOOL, ScriptedProvider, WEATHER_TOOL, textResponse, toolResponse } from './helpers/collect.ts';
+import { FakeFetch, sse } from './helpers/fake-fetch.ts';
+import { runCli } from './helpers/io.ts';
+
+const ENV = { GEMINI_API_KEY: 'AIza-test-key-not-real-000000000' };
+
+function scripted(provider: ChatProvider) {
+  return () => provider;
+}
+
+function fakeToolbox(skipped: Toolbox['skipped'] = []): Toolbox & { closed: boolean; calls: string[] } {
+  const box = {
+    tools: [WEATHER_TOOL, NOTE_TOOL],
+    skipped,
+    closed: false,
+    calls: [] as string[],
+    call(name: string) {
+      box.calls.push(name);
+      return Promise.resolve({ text: `ran ${name}`, isError: false });
+    },
+    close() {
+      box.closed = true;
+      return Promise.resolve();
+    },
+  };
+  return box;
+}
+
+describe('lmchat-agent CLI', () => {
+  it('prints help and version', async () => {
+    expect(await runCli(['--help'])).toMatchObject({ code: 0, stdout: HELP });
+    expect(await runCli(['-v'])).toMatchObject({ code: 0, stdout: `${VERSION}\n` });
+  });
+
+  it('rejects bad usage with exit code 2', async () => {
+    const cases: [string[], string][] = [
+      [['--bogus'], "Unknown option '--bogus'"],
+      [['hello'], '--provider is required'],
+      [['-p', 'llama', 'hi'], "unknown provider 'llama'"],
+      [['-p', 'gemini', '--max-tool-rounds', '1.5', 'hi'], '--max-tool-rounds must be a whole number'],
+      [['-p', 'gemini', '--mcp', '   ', 'hi'], '--mcp needs a command'],
+      [['-p', 'gemini', '--mcp', 'node "x', 'hi'], 'unterminated quote'],
+      [['-p', 'gemini'], 'no prompt given'],
+    ];
+    for (const [argv, message] of cases) {
+      const result = await runCli(argv, { env: ENV });
+      expect(result.code, argv.join(' ')).toBe(2);
+      expect(result.stderr).toContain(message);
+    }
+  });
+
+  it('names the variables to set when the key is missing, and never reads a key flag', async () => {
+    const result = await runCli(['-p', 'gemini', 'hi'], { env: { GEMINI_API_KEY: '  ' } });
+    expect(result.code).toBe(2);
+    expect(result.stderr).toBe(
+      'error: no API key for gemini. Set GEMINI_API_KEY or GOOGLE_API_KEY in the environment (keys are never read from flags or files).\n',
+    );
+    expect((await runCli(['-p', 'openai', '--api-key', 'x', 'hi'])).code).toBe(2);
+  });
+
+  it('streams text to stdout and the summary to stderr, reading the prompt from stdin', async () => {
+    const fetch = new FakeFetch([sse('gemini/text.sse')]);
+    const result = await runCli(['--provider', 'gemini', '--model', 'gemini-test'], {
+      env: ENV,
+      stdin: 'Say hello\n',
+      createProvider: (name, options) => createProvider(name, { ...options, fetch: fetch.fetch }),
+    });
+    expect(result).toEqual({
+      code: 0,
+      stdout: 'Hello from Gemini.\n',
+      stderr: '[completed · 1 round(s) · 18 in / 5 out tokens]\n',
+    });
+    expect(fetch.requests[0]?.url).toContain('/models/gemini-test:streamGenerateContent');
+    expect(fetch.requests[0]?.body['contents']).toEqual([{ role: 'user', parts: [{ text: 'Say hello' }] }]);
+  });
+
+  it('writes one JSON line per event with --json', async () => {
+    const provider = new ScriptedProvider([toolResponse([{ name: WEATHER_TOOL.name, args: '{"city":"Oslo"}', id: 'c9' }]), textResponse('Clear.')]);
+    const toolbox = fakeToolbox();
+    const result = await runCli(['-p', 'gemini', '--json', '--mcp', 'srv', 'Weather?'], {
+      env: ENV,
+      createProvider: scripted(provider),
+      connectMcp: () => Promise.resolve(toolbox),
+    });
+    expect(result.code).toBe(0);
+    const events = result.stdout.trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(events.map((event) => event['type'])).toEqual([
+      'round_start',
+      'tool_call_start',
+      'tool_call_delta',
+      'usage',
+      'tool_call',
+      'tool_result',
+      'round_start',
+      'text_delta',
+      'usage',
+      'turn_end',
+    ]);
+    expect(events.at(-1)).toMatchObject({ reason: 'completed', rounds: 2, text: 'Clear.' });
+    expect(events.at(-1)).not.toHaveProperty('messages');
+    expect(result.stderr).toBe('');
+    expect(toolbox.closed).toBe(true);
+  });
+
+  it('denies tools that need approval when nobody can be asked', async () => {
+    const provider = new ScriptedProvider([toolResponse([{ name: NOTE_TOOL.name, args: '{"text":"x"}' }]), textResponse('Not saved.')]);
+    const toolbox = fakeToolbox();
+    const result = await runCli(['-p', 'gemini', '--mcp', 'srv', 'Save x'], {
+      env: ENV,
+      createProvider: scripted(provider),
+      connectMcp: () => Promise.resolve(toolbox),
+    });
+    expect(result.code).toBe(0);
+    expect(toolbox.calls).toEqual([]);
+    expect(result.stderr).toContain('[tool] mcp__lmchat-test__write_note {"text":"x"}');
+    expect(result.stderr).toContain('→ denied (Denied by the user: the tool call was not executed.');
+    expect(result.stdout).toBe('Not saved.\n');
+  });
+
+  it('runs them with --approve-all or after a yes on the terminal', async () => {
+    for (const options of [{ argv: ['--approve-all'], ask: null }, { argv: [], ask: () => Promise.resolve('y') }]) {
+      const toolbox = fakeToolbox();
+      const provider = new ScriptedProvider([toolResponse([{ name: NOTE_TOOL.name, args: '{"text":"x"}' }]), textResponse('Saved.')]);
+      const result = await runCli(['-p', 'gemini', '--mcp', 'srv', ...options.argv, 'Save x'], {
+        env: ENV,
+        ask: options.ask,
+        createProvider: scripted(provider),
+        connectMcp: () => Promise.resolve(toolbox),
+      });
+      expect(result.code).toBe(0);
+      expect(toolbox.calls).toEqual([NOTE_TOOL.name]);
+      expect(result.stderr).toMatch(/→ ok \(\d+ chars, \d+ ms\)/);
+    }
+  });
+
+  it('warns about skipped tools and reports MCP start failures', async () => {
+    const toolbox = fakeToolbox([{ server: 'srv', tool: 'odd', reason: 'its input schema is not an object' }]);
+    const warned = await runCli(['-p', 'gemini', '--mcp', 'srv', 'hi'], {
+      env: ENV,
+      createProvider: scripted(new ScriptedProvider([textResponse('hi')])),
+      connectMcp: () => Promise.resolve(toolbox),
+    });
+    expect(warned.stderr).toContain("warning: skipped tool 'odd' of 'srv': its input schema is not an object");
+
+    const failed = await runCli(['-p', 'gemini', '--mcp', 'missing-server', 'hi'], {
+      env: ENV,
+      connectMcp: () => Promise.reject(new Error('spawn missing-server ENOENT')),
+    });
+    expect(failed).toMatchObject({ code: 2, stderr: 'error: could not start the MCP server: spawn missing-server ENOENT\n' });
+  });
+
+  it('exits 1 on a provider error and shows it on stderr', async () => {
+    const provider = new ScriptedProvider([[{ type: 'error', error: { kind: 'auth', message: 'API key not valid.', status: 401 } }]]);
+    const result = await runCli(['-p', 'gemini', 'hi'], { env: ENV, createProvider: scripted(provider) });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toBe('error: auth 401: API key not valid.\n[provider_error · 1 round(s) · 0 in / 0 out tokens]\n');
+  });
+
+  it('exits 130 when aborted and announces the final answer without tools', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const aborted = await runCli(['-p', 'gemini', 'hi'], {
+      env: ENV,
+      signal: controller.signal,
+      createProvider: scripted(new ScriptedProvider([])),
+    });
+    expect(aborted.code).toBe(130);
+
+    const provider = new ScriptedProvider([toolResponse([{ name: WEATHER_TOOL.name, args: '{"city":"Oslo"}' }]), textResponse('Done.')]);
+    const budget = await runCli(['-p', 'gemini', '--max-tool-rounds', '1', '--mcp', 'srv', 'hi'], {
+      env: ENV,
+      createProvider: scripted(provider),
+      connectMcp: () => Promise.resolve(fakeToolbox()),
+    });
+    expect(budget.stderr).toContain('[tool budget reached: asking for a final answer without tools]');
+    expect(budget.stderr).toContain('[tool_budget_exhausted · 2 round(s)');
+  });
+
+  it('escapes terminal control characters in model text', async () => {
+    const provider = new ScriptedProvider([textResponse('ok\u001b[2J\u001b]0;pwned\u0007')]);
+    const result = await runCli(['-p', 'gemini', 'hi'], { env: ENV, createProvider: scripted(provider) });
+    expect(result.stdout).toBe('ok\\u001b[2J\\u001b]0;pwned\\u0007\n');
+  });
+});
