@@ -35,6 +35,7 @@ from ..app.compose import ProviderFactory
 from ..app.settings import AppSettings
 from ..domain.errors import ConfigError, LMChatError, SceneUnavailableError
 from ..providers.presets import create_provider
+from ..scene.session_argument import without_session_argument
 from .console import EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE, Console
 from .options import PROG, CliOptions, parse_args, resolve_settings
 from .output import EventSink, JsonOutput, TextOutput
@@ -79,6 +80,14 @@ def _approvals_text(gate: TerminalApprovalGate) -> str:
     if gate.policy is ApprovalPolicy.DENY_ALL:
         return "denied (--deny-all)"
     return "ask y/N" if gate.interactive else "denied (stdin is not a terminal)"
+
+
+class _LogFormatter(logging.Formatter):
+    """Log lines and their tracebacks, with plain layer paths."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        """See ``logging.Formatter.format``."""
+        return without_session_argument(super().format(record))
 
 
 class _Runner:
@@ -271,7 +280,7 @@ def main(
     )
 
     handler = logging.StreamHandler(err)
-    handler.setFormatter(logging.Formatter(_LOG_FORMAT))
+    handler.setFormatter(_LogFormatter(_LOG_FORMAT))
     handler.setLevel(logging.WARNING)
     package_logger = logging.getLogger(_PACKAGE_LOGGER)
     package_logger.addHandler(handler)

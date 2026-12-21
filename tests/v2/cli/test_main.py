@@ -315,6 +315,35 @@ def test_repl_save_failure_is_reported(tmp_path: Path) -> None:
     assert "does not exist" in run.err.getvalue()
 
 
+def test_no_text_shows_the_private_layer_argument(tmp_path: Path) -> None:
+    raises_identifier = "raise ValueError(stage.GetRootLayer().identifier)"
+    provider = FakeProvider(
+        tool_round(
+            ("s1", "scene_snapshot", "{}"),
+            ("p1", "run_python", json.dumps({"code": raises_identifier})),
+            apply_call("c1", {"op": "delete_prims", "paths": ["/World/Nope"]}),
+            apply_call("c2", CREATE_CRATE),
+        ),
+        text_round("done"),
+    )
+    script = (
+        f"go\ny\ny\ny\n/save\n/save {tmp_path / 'copy.usda'}\n/undo\n/save {tmp_path / 'no' / 'x.usda'}\n"
+    )
+    run = Run(tmp_path, provider, stdin=Terminal(script))
+
+    assert run("--enable-run-python", "--json") == EXIT_OK
+
+    results = {
+        str(line["call_id"]): line for line in run.json_lines() if line["type"] == "tool_call_finished"
+    }
+    assert f"root_layer: {run.stage.resolve().as_posix()}\n" in str(results["s1"]["content"])
+    assert f"ValueError: {run.stage.resolve().as_posix()}\n" in str(results["p1"]["content"])
+    to_the_model = "\n".join(m.content for request in provider.requests for m in request.messages)
+    for text in (run.out.getvalue(), run.err.getvalue(), to_the_model):
+        assert "lmchat_session" not in text
+        assert "SDF_FORMAT_ARGS" not in text
+
+
 @pytest.mark.parametrize("quote", ["", '"', "'"])
 def test_save_to_another_file_counts_as_saved(tmp_path: Path, quote: str) -> None:
     out = tmp_path / "my copy.usda"

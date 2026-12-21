@@ -35,6 +35,7 @@ from ..domain.scene import (
     SnapshotLimits,
 )
 from ..domain.values import Vec3
+from .session_argument import without_session_argument
 from .usd_values import coerce_attribute_value, from_vec3
 
 TRANSLATE_ATTRIBUTE = "xformOp:translate"
@@ -78,7 +79,7 @@ def build_snapshot(stage: Usd.Stage, limits: SnapshotLimits, selection: Sequence
             pending.extend((child, depth + 1) for child in reversed(children))
     default_prim = stage.GetDefaultPrim()
     return SceneSnapshot(
-        root_layer=str(stage.GetRootLayer().identifier),
+        root_layer=without_session_argument(str(stage.GetRootLayer().identifier)),
         up_axis=str(UsdGeom.GetStageUpAxis(stage)),
         meters_per_unit=float(UsdGeom.GetStageMetersPerUnit(stage)),
         default_prim=str(default_prim.GetPath()) if default_prim else None,

@@ -7,6 +7,7 @@ The file on disk changes only through ``save``; two opens of one file do not sha
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from orlandodorival.lm_chat.domain import (
     SceneApplyError,
     SceneError,
     SceneUnavailableError,
+    SnapshotLimits,
 )
 
 from .helpers import CRATE, EXAMPLE_STAGE, LID, copy_example, has_prim, layered_stage, pxr, usd_stage
@@ -105,6 +107,22 @@ def test_export_onto_a_folder_raises_scene_error(tmp_path: Path) -> None:
     (tmp_path / "taken.usda").mkdir()
     with pytest.raises(SceneError, match="could not write"):
         stage.export(tmp_path / "taken.usda")
+
+
+def test_the_snapshot_names_the_file_without_the_private_argument(tmp_path: Path) -> None:
+    file = copy_example(tmp_path)
+    stage = open_stage(file)
+    assert "lmchat_session=" in usd_stage(stage).GetRootLayer().identifier
+    assert stage.gateway.snapshot(SnapshotLimits()).root_layer == file.resolve().as_posix()
+
+
+def test_a_failed_restore_names_the_file_without_the_private_argument(tmp_path: Path) -> None:
+    stage = open_stage(copy_example(tmp_path))
+    identifier = usd_stage(stage).GetRootLayer().identifier
+    broken = json.dumps({"edit_target": None, "layers": {identifier: "#usda 1.0\ndef {"}})
+    with pytest.raises(SceneError, match="could not restore the stage") as caught:
+        stage.restore(broken)
+    assert "SDF_FORMAT_ARGS" not in str(caught.value)
 
 
 def test_save_refuses_a_file_that_changed_on_disk(tmp_path: Path) -> None:

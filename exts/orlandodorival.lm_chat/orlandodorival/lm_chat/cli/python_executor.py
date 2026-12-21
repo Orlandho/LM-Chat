@@ -34,6 +34,7 @@ from types import FrameType, TracebackType
 from typing import NoReturn, Protocol
 
 from ..domain.errors import SceneError
+from ..scene.session_argument import without_session_argument
 from ..tools.run_python import CodeExecutor, ExecutionOutcome, PythonHost
 
 _FILENAME = "<run_python>"
@@ -101,7 +102,8 @@ def _format_error(exc: BaseException) -> str:
     tb: TracebackType | None = exc.__traceback__
     while tb is not None and tb.tb_frame.f_code.co_filename != _FILENAME:
         tb = tb.tb_next
-    return "".join(traceback.format_exception(type(exc), exc, tb or exc.__traceback__)).rstrip()
+    text = "".join(traceback.format_exception(type(exc), exc, tb or exc.__traceback__)).rstrip()
+    return without_session_argument(text)
 
 
 class StagePythonExecutor(CodeExecutor):
