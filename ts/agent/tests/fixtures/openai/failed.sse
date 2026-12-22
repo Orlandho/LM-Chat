@@ -1,0 +1,9 @@
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_fail_1","object":"response","created_at":1797552000,"status":"in_progress","model":"gpt-6-luna","output":[],"usage":null}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"Partial","logprobs":[]}
+
+event: response.failed
+data: {"type":"response.failed","sequence_number":2,"response":{"id":"resp_fail_1","object":"response","created_at":1797552000,"status":"failed","model":"gpt-6-luna","output":[],"usage":null,"error":{"code":"server_error","message":"The server had an error while processing your request."}}}
+

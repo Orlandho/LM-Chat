@@ -1,0 +1,4 @@
+data: {"candidates": [{"content": {"parts": [{"text": "Partial"}],"role": "model"},"index": 0}],"modelVersion": "gemini-3.5-flash-lite","responseId": "resp-gem-err-1"}
+
+data: {"error": {"code": 503,"message": "The model is overloaded. Please try again later.","status": "UNAVAILABLE"}}
+

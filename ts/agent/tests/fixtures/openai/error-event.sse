@@ -1,0 +1,6 @@
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_err_1","object":"response","created_at":1797552000,"status":"in_progress","model":"gpt-6-luna","output":[],"usage":null}}
+
+event: error
+data: {"type":"error","sequence_number":1,"code":"rate_limit_exceeded","message":"Rate limit reached for gpt-6-luna. Please try again in 20ms.","param":null}
+
