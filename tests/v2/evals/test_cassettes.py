@@ -207,6 +207,43 @@ async def test_provider_errors_are_not_recorded_and_a_bad_key_stops_the_run(
     assert find_cassettes(tmp_path) == []
 
 
+@pytest.mark.parametrize(
+    ("delta", "reason"),
+    [
+        (
+            {"stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber"}},
+            "refusal: the model declined this request (cyber)",
+        ),
+        (
+            {"stop_reason": "max_tokens"},
+            "output_limit: the response reached the output token limit (max_tokens) before any answer; "
+            "thinking counts too",
+        ),
+    ],
+)
+async def test_a_refusal_fails_the_scenario_and_the_run_stays_complete(
+    tmp_path: Path, upstream: FakeServer, delta: JsonObject, reason: str
+) -> None:
+    start: JsonObject = {"type": "message_start", "message": {"usage": {"input_tokens": 9}}}
+    stop: JsonObject = {"type": "message_delta", "delta": delta, "usage": {"output_tokens": 2}}
+    chunks = [sse(start), sse(stop), sse({"type": "message_stop"})]
+    upstream.script("POST", "/v1/messages", Script(chunks=chunks))
+    config = ProviderConfig(ProviderKind.ANTHROPIC, upstream.base_url, SENTINEL_KEY)
+    results = await run_live(
+        Target("anthropic", "claude-haiku-5-5", config),
+        load_scenarios(["single_edit", "ambiguous_request"]),
+        repeat=1,
+        budget=CostBudget(FREE, 1),
+        today=TODAY,
+        cassettes=tmp_path,
+    )
+    assert [(r.status, r.reasons) for r in results] == [(Status.FAIL, [reason])] * 2
+    assert [(m.input_tokens, m.output_tokens) for m in results[0].requests] == [(9, 2)]
+    for cassette in find_cassettes(tmp_path):
+        again = await replay(cassette)
+        assert (again.status, again.reasons, again.notes) == (Status.FAIL, [reason], [])
+
+
 async def test_the_cost_cap_aborts_the_run(tmp_path: Path) -> None:
     budget = CostBudget(Price(1_000_000, 0), 1)
     results, server = await record(tmp_path, budget=budget, repeat=3)

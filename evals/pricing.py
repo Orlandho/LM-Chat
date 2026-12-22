@@ -24,7 +24,11 @@ class PriceError(LookupError):
 
 @dataclass(frozen=True, slots=True)
 class Price:
-    """USD per million tokens. The long tier applies when a prompt exceeds ``long_prompt_over`` tokens."""
+    """USD per million tokens. The long tier applies when a prompt exceeds ``long_prompt_over`` tokens.
+
+    Without a cache price, a cache read costs the input rate and a cache write twice that,
+    the highest rate any listed provider charges for one.
+    """
 
     input: float
     output: float
@@ -33,16 +37,33 @@ class Price:
     long_output: float = 0.0
     source: str = ""
     checked_on: str = ""
+    cache_read: float | None = None
+    cache_write: float | None = None
+    long_cache_read: float | None = None
+    long_cache_write: float | None = None
 
-    def cost(self, input_tokens: int, output_tokens: int) -> float:
-        """Cost in USD of one request."""
-        rate_in, rate_out = self.input, self.output
+    def cost(
+        self, input_tokens: int, output_tokens: int, cache_read_tokens: int = 0, cache_write_tokens: int = 0
+    ) -> float:
+        """Cost in USD of one request. The cache counts are parts of ``input_tokens``."""
+        rate_in, rate_out, read, write = self.input, self.output, self.cache_read, self.cache_write
         if self.long_prompt_over is not None and input_tokens > self.long_prompt_over:
             rate_in, rate_out = self.long_input, self.long_output
-        return (input_tokens * rate_in + output_tokens * rate_out) / _MILLION
+            read, write = self.long_cache_read, self.long_cache_write
+        dollars = (
+            (input_tokens - cache_read_tokens - cache_write_tokens) * rate_in
+            + cache_read_tokens * (rate_in if read is None else read)
+            + cache_write_tokens * (2 * rate_in if write is None else write)
+            + output_tokens * rate_out
+        )
+        return dollars / _MILLION
 
 
 FREE = Price(0.0, 0.0, source="local server")
+
+
+def _rate(entry: JsonObject, name: str) -> float | None:
+    return float(cast("float", entry[name])) if name in entry else None
 
 
 def find_price(provider: str, model: str, on: date, path: Path = PRICES_PATH) -> Price:
@@ -68,6 +89,10 @@ def find_price(provider: str, model: str, on: date, path: Path = PRICES_PATH) ->
                 long_output=float(cast("float", entry.get("long_output", 0.0))),
                 source=str(entry["source"]),
                 checked_on=str(entry["checked_on"]),
+                cache_read=_rate(entry, "cache_read"),
+                cache_write=_rate(entry, "cache_write"),
+                long_cache_read=_rate(entry, "long_cache_read"),
+                long_cache_write=_rate(entry, "long_cache_write"),
             )
     raise PriceError(f"no price for {provider}/{model} on {day}; add it to {path.name} with its source")
 
@@ -87,8 +112,10 @@ class CostBudget:
             self.exceeded = True
         return not self.exceeded
 
-    def add(self, input_tokens: int, output_tokens: int) -> float:
+    def add(
+        self, input_tokens: int, output_tokens: int, cache_read_tokens: int = 0, cache_write_tokens: int = 0
+    ) -> float:
         """Record a finished request and return its cost."""
-        cost = self.price.cost(input_tokens, output_tokens)
+        cost = self.price.cost(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
         self.spent += cost
         return cost

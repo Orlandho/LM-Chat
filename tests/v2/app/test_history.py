@@ -195,16 +195,16 @@ def test_an_unknown_schema_version_is_refused(tmp_path: Path, version: object) -
 def test_scan_tries_a_locked_file_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store = HistoryStore(tmp_path)
     store.save(SESSION)
-    read = history.read_json_object
+    read = history.read_json_with_digest
     calls: list[Path] = []
 
-    def locked_once(path: Path, *, wait_for_lock: bool = False) -> JsonObject | None:
+    def locked_once(path: Path, *, wait_for_lock: bool = False) -> tuple[JsonObject, str] | None:
         calls.append(path)
         if len(calls) == 1:
             raise ConfigError("cannot read it: in use")
         return read(path, wait_for_lock=wait_for_lock)
 
-    monkeypatch.setattr(history, "read_json_object", locked_once)
+    monkeypatch.setattr(history, "read_json_with_digest", locked_once)
     scan = store.scan()
     assert [s.id for s in scan.sessions] == ["abc-123"]
     assert scan.unreadable == ()

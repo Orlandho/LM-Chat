@@ -668,7 +668,7 @@ async def test_blocked_prompt_is_a_clear_error(server: FakeServer) -> None:
     events = await collect(make(server), request())
     error = terminal_of(events)
     assert isinstance(error, StreamError)
-    assert (error.kind, error.retryable) == (ProviderErrorKind.BAD_REQUEST, False)
+    assert (error.kind, error.retryable) == (ProviderErrorKind.REFUSAL, False)
     assert error.message == "Gemini blocked the prompt (SAFETY)"
     assert events == [error]
 

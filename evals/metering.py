@@ -19,7 +19,7 @@ from http import HTTPStatus
 from pathlib import Path
 
 from orlandodorival.lm_chat.domain.errors import ProviderErrorKind
-from orlandodorival.lm_chat.domain.events import Done, StreamError, StreamEvent
+from orlandodorival.lm_chat.domain.events import Done, StreamError, StreamEvent, Usage
 from orlandodorival.lm_chat.domain.messages import Message, Role
 from orlandodorival.lm_chat.domain.tools import ToolSpec
 from orlandodorival.lm_chat.providers.base import ChatProvider, ChatRequest, ModelInfo
@@ -29,14 +29,22 @@ from .pricing import CostBudget
 
 COST_CAP_MESSAGE = "evaluation cost cap reached; the request was not sent"
 EMPTY_ANSWER_MESSAGE = "the stream ended with no text, tool call or usage"
-# Low on purpose (real text is nearer 4), so that the estimate behind the cap is high.
-_CHARS_PER_TOKEN = 3
+# Errors that are the model's own result: the scenario fails, and the run stays complete.
+MODEL_FAILURES = frozenset({ProviderErrorKind.REFUSAL, ProviderErrorKind.OUTPUT_LIMIT})
+# One token per UTF-8 byte is far above real text, also for JSON, digits and signatures. The
+# current Claude tokenizer gives about 2.5 characters per token on average
+# (https://platform.claude.com/docs/en/models/overview), so chars / 3 was too low.
+# On top come the tokens around each message and tool, and the prompt that the server adds:
+# 286 tokens for tools on Claude (https://platform.claude.com/docs/en/about-claude/pricing)
+# and an unpublished number for thinking.
+_TOKENS_PER_ITEM = 20
+_TOKENS_PER_REQUEST = 1000
 _SESSION_ARGUMENT = re.compile(r":SDF_FORMAT_ARGS:lmchat_session=[0-9a-f]+")
 
 
 @dataclass(frozen=True, slots=True)
 class RequestMetrics:
-    """One completed request. Token counts are None when the server reported none."""
+    """One completed request, a refused one included. Token counts are None when none were reported."""
 
     ttft_ms: float | None
     total_ms: float
@@ -54,14 +62,22 @@ def path_scrubber(stage: Path) -> Callable[[str], str]:
 
 
 def estimate_tokens(request: ChatRequest) -> int:
-    """A deliberately high estimate of the prompt tokens of ``request``."""
-    chars = sum(len(t.name) + len(t.description) + len(t.parameters_json) for t in request.tools)
+    """A deliberately high estimate of the prompt tokens of ``request``.
+
+    Thinking that goes back is billed at its full length, also when its text is empty; its
+    signature holds the content, so the length of the signature stands for it.
+    """
+    texts = [text for t in request.tools for text in (t.name, t.description, t.parameters_json)]
+    items = len(request.tools)
     for message in request.messages:
-        result = message.tool_result.content if message.tool_result else ""
-        calls = json.dumps([[c.name, c.arguments_json, c.signature] for c in message.tool_calls])
-        reasoning = sum(len(b.text) + len(b.signature or "") for b in message.reasoning)
-        chars += len(message.content) + len(result) + len(calls) + reasoning
-    return chars // _CHARS_PER_TOKEN + 1
+        items += 1 + len(message.tool_calls)
+        texts.append(message.content)
+        if message.tool_result:
+            texts += (message.tool_result.call_id, message.tool_result.content)
+        texts += [json.dumps([c.id, c.name, c.arguments_json, c.signature]) for c in message.tool_calls]
+        texts += [part for b in message.reasoning for part in (b.text, b.signature or "")]
+    size = sum(len(text.encode("utf-8", "surrogatepass")) for text in texts)
+    return size + items * _TOKENS_PER_ITEM + _TOKENS_PER_REQUEST
 
 
 def _never_generated(error: StreamError) -> bool:
@@ -124,10 +140,12 @@ class MeteredProvider(ChatProvider):
                 now = self._clock()
                 if isinstance(event, Done) and _is_empty(event):
                     event = StreamError(ProviderErrorKind.PROTOCOL, EMPTY_ANSWER_MESSAGE)  # noqa: PLW2901
-                if isinstance(event, Done):
+                if isinstance(event, Done) or (
+                    isinstance(event, StreamError) and event.kind in MODEL_FAILURES
+                ):
                     settled = True
                     ttft_ms = None if first is None else (first - start) * 1000
-                    self._settle(event, estimate, ttft_ms, (now - start) * 1000)
+                    self._settle(event.usage, estimate, ttft_ms, (now - start) * 1000)
                 elif isinstance(event, StreamError):
                     if first is None and _never_generated(event):
                         worst_output = 0
@@ -140,13 +158,15 @@ class MeteredProvider(ChatProvider):
             if isinstance(events, AsyncGenerator):
                 await events.aclose()
 
-    def _settle(self, done: Done, estimate: int, ttft_ms: float | None, total_ms: float) -> None:
-        tokens_in = done.usage.input_tokens if done.usage else None
-        tokens_out = done.usage.output_tokens if done.usage else None
+    def _settle(self, usage: Usage | None, estimate: int, ttft_ms: float | None, total_ms: float) -> None:
+        usage = usage or Usage()
+        tokens_in, tokens_out = usage.input_tokens, usage.output_tokens
         # Without a usage report, charge the worst case: the cap must not leak.
         cost = self._budget.add(
             estimate if tokens_in is None else tokens_in,
             self._max_output if tokens_out is None else tokens_out,
+            0 if tokens_in is None else usage.cache_read_tokens,
+            0 if tokens_in is None else usage.cache_write_tokens,
         )
         self.requests.append(RequestMetrics(ttft_ms, total_ms, tokens_in, tokens_out, cost))
 
