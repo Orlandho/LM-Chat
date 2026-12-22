@@ -43,6 +43,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from collections import deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -123,6 +124,11 @@ class ServedStage(Protocol):
         """The ``pxr.Usd.Stage``, to look up the files it uses."""
         ...
 
+    @property
+    def opened_at(self) -> int:
+        """``time.time_ns()`` just before the stage read its files."""
+        ...
+
     def checkpoint(self) -> str:
         """A copy of the stage's edits, for ``restore``."""
         ...
@@ -179,7 +185,7 @@ class StageServer:
                 raise ConfigError("--save-to needs --allow-writes: a read-only stage has nothing to save")
             from ..scene.usd_layers import StageFiles  # noqa: PLC0415 - pxr loads only with a stage
 
-            self._files = StageFiles(stage.usd_stage)
+            self._files = StageFiles(stage.usd_stage, stage.opened_at)
             save_to = check_save_target(stage, self._files, save_to)
         self._stage = stage
         self._allow_writes = allow_writes
@@ -263,6 +269,7 @@ class StageServer:
             if name in self._tools or name in (UNDO_TOOL, SAVE_TOOL):
                 return _error(WRITES_OFF if not self._allow_writes else SAVING_OFF)
             raise MCPError(INVALID_PARAMS, f"Unknown tool: {quote_line(name, MAX_SHOWN_NAME)}")
+        started = time.time_ns()
         try:
             if name in self._tools:
                 return await self._run_scene_tool(self._tools[name], arguments, str(ctx.request_id))
@@ -277,6 +284,10 @@ class StageServer:
         except Exception:
             _LOG.exception("tool %s failed unexpectedly", name)
             return _error(f"{name} failed with an unexpected error; see the server log.")
+        finally:
+            # A change can open a file that was missing before, and reading opens value clips.
+            if self._files is not None:
+                self._files.note_open_layers(started)
 
     async def _run_scene_tool(self, tool: Tool, arguments: JsonObject, call_id: str) -> CallToolResult:
         name = tool.spec.name
@@ -292,27 +303,17 @@ class StageServer:
             if self._stage.checkpoint() != before:
                 self._undo.append(before)
             raise
-        finally:
-            self._note_open_layers()
         self._undo.append(before)
         return _result(_cut(text), self._gateway.take(), "The change is in memory only.")
 
     def _undo_last(self) -> CallToolResult:
         if not self._undo:
             return _result("Nothing to undo.", {"undone": False, "remaining_steps": 0}, "")
-        try:
-            self._stage.restore(self._undo[-1])
-        finally:
-            self._note_open_layers()
+        self._stage.restore(self._undo[-1])
         self._undo.pop()
         remaining = len(self._undo)
         text = f"Reverted the last change. {remaining} more can be undone."
         return _result(text, {"undone": True, "remaining_steps": remaining}, "")
-
-    def _note_open_layers(self) -> None:
-        # A change can make the stage open a file that was missing before.
-        if self._files is not None:
-            self._files.note_open_layers()
 
     async def _save(self) -> CallToolResult:
         if self._save_to is None or self._files is None:

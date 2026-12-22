@@ -167,9 +167,10 @@ its approval gate are not involved, so the trust model is different:
   cannot be opened (locked, damaged, no permission), and an open layer that was missing
   while the list was made. In those cases each save makes the list again first, with the
   changes still in memory. A new list only adds to the earlier one, and it is accepted only
-  if the file of every layer the stage has opened still has the size and modification time
-  it had then: otherwise the stage could have a name in memory that no file has any more, and
-  saving stays off until a restart. **Nothing else updates the list:** the files that an
+  if the file of every layer the stage has open still has the size and modification time it
+  had when it was opened, and was not saved during that: otherwise the stage could have a
+  name in memory that no file has any more, and saving stays off while that layer is open.
+  **Nothing else updates the list:** the files that an
   edit, or a later change of a layer on disk, names are not noticed unless the stage opens
   them. The same goes for a name with variables (`` @`"./${N}.usda"`@ ``) that stands for
   several files, because its layer is reached with several values of `N`: USD reports one of

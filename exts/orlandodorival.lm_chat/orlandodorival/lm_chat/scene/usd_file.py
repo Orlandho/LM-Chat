@@ -38,6 +38,7 @@ import json
 import logging
 import os
 import shutil
+import time
 import uuid
 from pathlib import Path
 from typing import cast
@@ -60,11 +61,14 @@ _Stamp = tuple[int, int]
 class UsdFileStage:
     """One stage opened from a file, with its gateway, checkpoints and saving."""
 
-    def __init__(self, stage: Usd.Stage, layer: Sdf.Layer, path: Path, stamp: _Stamp | None) -> None:
+    def __init__(
+        self, stage: Usd.Stage, layer: Sdf.Layer, path: Path, stamp: _Stamp | None, opened_at: int
+    ) -> None:
         self._stage = stage
         self._layer = layer
         self._path = path
         self._stamp = stamp
+        self._opened_at = opened_at
         self._gateway = UsdSceneGateway(stage)
         # Text of each local layer as on disk (the session layer: as opened), by identifier.
         self._saved: dict[str, str] = {}
@@ -82,7 +86,7 @@ class UsdFileStage:
         file = Path(path).expanduser().resolve()
         if not file.is_file():
             raise SceneUnavailableError(f"no such file: {file}")
-        stamp = _stamp(file)
+        stamp, opened_at = _stamp(file), time.time_ns()
         try:
             layer = Sdf.Layer.FindOrOpen(str(file), {SESSION_ARGUMENT: uuid.uuid4().hex})
             stage = Usd.Stage.Open(layer) if layer else None
@@ -91,7 +95,7 @@ class UsdFileStage:
             raise SceneUnavailableError(f"usd-core cannot open {file}: {_first_line(error)}") from error
         if not stage:
             raise SceneUnavailableError(f"usd-core cannot open {file}")
-        return cls(stage, layer, file, stamp)
+        return cls(stage, layer, file, stamp, opened_at)
 
     @property
     def path(self) -> Path:
@@ -107,6 +111,11 @@ class UsdFileStage:
     def usd_stage(self) -> object:
         """The ``pxr.Usd.Stage`` itself, for code that runs against it (``run_python``)."""
         return self._stage
+
+    @property
+    def opened_at(self) -> int:
+        """``time.time_ns()`` just before the stage read its files."""
+        return self._opened_at
 
     # ------------------------------------------------------------------ undo
 

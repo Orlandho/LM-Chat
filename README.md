@@ -356,7 +356,7 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
   minutes) or lacks a layer that has appeared since. The other tools work, the changes stay
   in memory, and each `save_stage` makes the list again: solve the cause and save again.
 - That recovery needs the layers the stage has open to be on disk as they were when it
-  opened them. If another program has saved one, saving stays off until a restart.
+  opened them. If another program has saved one since, saving stays off until a restart.
 - Other changes on disk are not noticed: restart the server if a file that the stage names
   changes, or one that was missing appears. **A restart loses the unsaved changes**, so save
   first, and restart with the saved file as `--stage` and another `--save-to`. With the old

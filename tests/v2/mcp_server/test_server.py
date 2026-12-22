@@ -22,7 +22,14 @@ from mcp import Client, MCPError
 from mcp.types import CallToolResult, TextContent
 
 from orlandodorival.lm_chat.agent.tool_calling_loop import UNTRUSTED_FOOTER
-from orlandodorival.lm_chat.domain import ApplyResult, ConfigError, SceneApplyError, SceneOp, ToolEffect
+from orlandodorival.lm_chat.domain import (
+    ApplyResult,
+    ConfigError,
+    SceneApplyError,
+    SceneError,
+    SceneOp,
+    ToolEffect,
+)
 from orlandodorival.lm_chat.mcp_server import server as server_module
 from orlandodorival.lm_chat.mcp_server.recording import RecordingGateway
 from orlandodorival.lm_chat.mcp_server.server import UNTRUSTED_NOTICE, StageServer
@@ -585,10 +592,56 @@ async def test_a_layer_rewritten_after_a_call_opened_it_keeps_saving_off(
         before = contents(tmp_path)
         for _ in range(2):
             saved = await client.call_tool("save_stage")
-            assert "part.usda has changed on disk since the stage opened it" in text_of(saved)
+            assert "part.usda may have changed on disk since the stage read it" in text_of(saved)
             assert "the changes are still in memory" in text_of(saved)
     server.close()
     assert contents(tmp_path) == before
+
+
+async def test_a_value_clip_that_a_read_tool_opened_counts_as_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first list fails; ``describe_prim`` opens ``clip.usda``, and another program saves it again."""
+    clip, locked = tmp_path / "clip.usda", tmp_path / "locked.usda"
+    clip.write_text(
+        '#usda 1.0\ndef "P" { asset cache.timeSamples = { 1: @./deep.usda@ }\n}\n', encoding="utf-8"
+    )
+    (tmp_path / "deep.usda").write_text("#usda 1.0\n", encoding="utf-8")
+    locked.write_text("not usd", encoding="utf-8")
+    scene = tmp_path / "scene.usda"
+    scene.write_text(
+        """#usda 1.0
+def "A" (
+    clips = {
+        dictionary default = {
+            asset[] assetPaths = [@./clip.usda@]
+            string primPath = "/P"
+            double2[] active = [(1, 0)]
+            double2[] times = [(1, 1)]
+        }
+    }
+)
+{
+    asset cache
+}
+def "B" (
+    active = false
+    references = @./locked.usda@
+) {}
+""",
+        encoding="utf-8",
+    )
+    listed = stage_files_of(monkeypatch)
+    server = StageServer(UsdFileStage.open(scene), allow_writes=True, save_to=tmp_path / "deep.usda")
+    assert isinstance(listed[0].listing.result(timeout=240), SceneError)
+    async with Client(server.server) as client:
+        assert not (await client.call_tool("describe_prim", {"path": "/A"})).is_error
+        clip.write_text('#usda 1.0\ndef "P" {}\n', encoding="utf-8")
+        locked.write_text("#usda 1.0\n", encoding="utf-8")
+        saved = await client.call_tool("save_stage")
+    server.close()
+    assert "clip.usda may have changed on disk since the stage read it" in text_of(saved)
+    assert (tmp_path / "deep.usda").read_text(encoding="utf-8") == "#usda 1.0\n"
 
 
 async def test_a_list_that_cannot_start_does_not_stop_later_saves(
@@ -619,8 +672,8 @@ def stage_files_of(monkeypatch: pytest.MonkeyPatch) -> list[usd_layers.StageFile
     made = list[usd_layers.StageFiles]()
 
     class Recorded(usd_layers.StageFiles):
-        def __init__(self, stage: object) -> None:
-            super().__init__(stage)
+        def __init__(self, stage: object, opened_at: int) -> None:
+            super().__init__(stage, opened_at)
             made.append(self)
 
     monkeypatch.setattr(usd_layers, "StageFiles", Recorded)

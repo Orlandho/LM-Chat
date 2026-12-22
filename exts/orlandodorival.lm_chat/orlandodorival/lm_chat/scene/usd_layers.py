@@ -37,8 +37,12 @@ class StageFiles:
     appears, the files it then names are not known.
     """
 
-    def __init__(self, stage: object) -> None:
+    def __init__(self, stage: object, opened_at: int) -> None:
         """Remember ``stage``; ``start`` begins the listing.
+
+        Args:
+            stage: the ``pxr.Usd.Stage``.
+            opened_at: ``time.time_ns()`` just before it was opened.
 
         Raises:
             TypeError: ``stage`` is not a ``pxr.Usd.Stage``.
@@ -49,11 +53,11 @@ class StageFiles:
         self.listing: Future[StageListing | SceneError] = Future()
         """Done when the listing ends: with the list, or the error that says why there is none."""
         self._known: StageListing | None = None  # the last list that could be made
-        self._opened: dict[str, _Version | None] = {}  # each layer ever open, as it was on disk then
+        self._opened: dict[str, _Version | None] = {}  # see ``note_open_layers``
         self._lock = threading.Lock()  # so that ``stop`` cannot miss a process that is starting
         self._process: subprocess.Popen[bytes] | None = None
         self._stopped = False
-        self.note_open_layers()
+        self.note_open_layers(opened_at)
 
     def start(self) -> None:
         """Begin listing in the background. ``stop`` must be called before the program ends.
@@ -72,20 +76,27 @@ class StageFiles:
     @property
     def outdated(self) -> bool:
         """Whether listing again could help: there is no list, or it lacks an open layer's files."""
-        if not self.listing.done():
-            return False
-        listed = self.listing.result()
-        return isinstance(listed, SceneError) or self._missing_layer(listed) is not None
+        return self.listing.done() and (self._known is None or self._missing_layer(self._known) is not None)
 
-    def note_open_layers(self) -> None:
-        """Remember how the files of newly opened layers are on disk. Call it after each change.
+    def note_open_layers(self, since: int) -> None:
+        """Remember how the files of newly opened layers are on disk.
 
         A list made later names what those files hold by then, which is what the stage has
-        in memory only if nobody has changed them.
+        in memory only if nobody has changed them. Call it after anything that can open a
+        layer, which includes reading value clips.
+
+        Args:
+            since: ``time.time_ns()`` before the new layers were opened. A file saved after
+                that may not be what the stage read, so it is remembered as unknown.
         """
+        opened: dict[str, _Version | None] = {}
         for path in self._open_layers().values():
-            if path not in self._opened:
-                self._opened[path] = _version(path)
+            if path in self._opened:
+                opened[path] = self._opened[path]
+            else:
+                version = _version(path)
+                opened[path] = version if version is not None and version.modified < since else None
+        self._opened = opened  # replaced, not changed: ``_run`` can be reading it
 
     def stop(self) -> None:
         """End the process that lists the files, if it runs: it would outlive this one."""
@@ -99,6 +110,8 @@ class StageFiles:
             with self._lock:
                 if self._stopped:
                     raise SceneError("the server is stopping")
+                if again:
+                    self._check_unchanged()
                 self._process = _start_process(root)
             output, _ = self._process.communicate()
             listed = _read_listing(root, self._process.returncode, output)
@@ -113,16 +126,19 @@ class StageFiles:
             listing.set_result(reason)
 
     def _check_unchanged(self) -> None:
-        """Refuse a new list if a layer on disk may not be the one that the stage has read.
+        """Refuse a new list if an open layer's file may not be the one that the stage read.
 
         The stage still has what the old file named, and nothing on disk says it any more.
         """
-        for path, version in list(self._opened.items()):
-            if version is None or _version(path) != version:
+        for path, version in self._opened.items():
+            now = _version(path)
+            if now is None:
+                raise SceneError(f"cannot check whether {path}, which the stage uses, is still the same file")
+            if now != version:
                 raise SceneError(
-                    f"{path} has changed on disk since the stage opened it, so the files that the stage "
-                    "has from it cannot be listed. Only a restart of the server reads it again, and a "
-                    "restart loses the unsaved changes"
+                    f"by its date or size, {path} may have changed on disk since the stage read it, so the "
+                    "files that the stage has from it cannot be listed. Only a restart of the server reads "
+                    "it again, and a restart loses the unsaved changes"
                 )
 
     def opened(self, target: Path) -> bool:
@@ -146,19 +162,21 @@ class StageFiles:
                 "the check of which files the stage uses is still running (many files, or a network "
                 "share that does not answer, make it slow). Try again in a moment"
             )
-        listed = self.listing.result()
-        if isinstance(listed, SceneError):
-            raise SceneError(f"{listed}. Each save checks again") from listed
+        latest = self.listing.result()
+        failure = latest if isinstance(latest, SceneError) else None
+        listed = self._known  # an earlier list is still good if no open layer is missing from it
+        if listed is None:
+            raise SceneError(f"{failure}. Each save checks again") from failure
         open_layers = self._open_layers()
         key = path_key(str(target))
         if key in listed.keys or key in open_layers:
             return True
         missing = self._missing_layer(listed)
         if missing is not None:
-            raise SceneError(
-                f"cannot list the files the stage depends on: {missing} was missing when they were "
-                "listed. Each save checks again"
+            reason = failure or (
+                f"cannot list the files the stage depends on: {missing} was missing when they were listed"
             )
+            raise SceneError(f"{reason}. Each save checks again") from failure
         identity = _identity(str(target))
         if identity is not None and identity in listed.ids:
             return True
