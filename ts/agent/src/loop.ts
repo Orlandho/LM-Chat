@@ -22,14 +22,14 @@
  *   core, the caller's history is left untouched.
  */
 import { redact } from './providers/errors.ts';
+import { parseArguments } from './replay.ts';
 import { sliceText } from './terminal.ts';
-import { DEFAULT_MAX_OUTPUT_TOKENS } from './types.ts';
 import type {
-  AssistantMessage,
   ChatProvider,
   Message,
   ProviderErrorInfo,
   StopReason,
+  StreamEvent,
   ToolCall,
   ToolResultMessage,
   ToolSpec,
@@ -70,6 +70,8 @@ export const ALREADY_DENIED_TEXT =
 const CUT_OFF_TEXT = 'Error: the arguments were cut off by the output token limit. Send a shorter call.';
 const CUT_OFF_LATER_TEXT =
   'Error: not executed. A later call in this answer was cut off by the output token limit. Send this call again.';
+/** Characters of broken arguments that the model gets to see again. */
+const EXCERPT_CHARS = 80;
 /** What JSON parsers report, and Gemini's finish reason for arguments it could not parse. */
 const BAD_JSON_ERROR =
   /unexpected end of (JSON )?input|unexpected (token|non-whitespace)|unterminated string|JSON at position|not valid JSON|MALFORMED_FUNCTION_CALL/i;
@@ -183,6 +185,8 @@ export type AgentEvent =
       /** Messages to append to the caller's history (empty when aborted). */
       readonly messages: readonly Message[];
       readonly stopReason?: StopReason;
+      /** The provider's explanation of `stopReason`, for display (a refusal's, for example). */
+      readonly stopDetail?: string;
       readonly error?: ProviderErrorInfo;
     };
 
@@ -195,6 +199,7 @@ export interface RunAgentOptions {
   readonly system?: string;
   readonly budgets?: Partial<AgentBudgets>;
   readonly signal?: AbortSignal;
+  /** Per request; the default depends on the provider. */
   readonly maxOutputTokens?: number;
 }
 
@@ -211,28 +216,16 @@ interface Rejected {
 
 function addUsage(total: Usage, usage: Usage): Usage {
   const cached = (total.cachedInputTokens ?? 0) + (usage.cachedInputTokens ?? 0);
+  const written = (total.cacheWriteInputTokens ?? 0) + (usage.cacheWriteInputTokens ?? 0);
   const reasoning = (total.reasoningTokens ?? 0) + (usage.reasoningTokens ?? 0);
   return {
     inputTokens: total.inputTokens + usage.inputTokens,
     outputTokens: total.outputTokens + usage.outputTokens,
     ...(cached > 0 ? { cachedInputTokens: cached } : {}),
+    ...(written > 0 ? { cacheWriteInputTokens: written } : {}),
     ...(reasoning > 0 ? { reasoningTokens: reasoning } : {}),
+    ...(total.partial === true || usage.partial === true ? { partial: true } : {}),
   };
-}
-
-/** Parses tool arguments. Returns the object, or the reason it is not one. */
-export function parseArguments(json: string): Record<string, unknown> | string {
-  if (json.trim() === '') return {};
-  let value: unknown;
-  try {
-    value = JSON.parse(json);
-  } catch {
-    return 'the arguments are not valid JSON';
-  }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return 'the arguments must be a JSON object';
-  }
-  return value as Record<string, unknown>;
 }
 
 /** One text for equal parsed values, whatever the order of their object keys. */
@@ -260,6 +253,17 @@ function explainBadJson(error: ProviderErrorInfo, inCall: boolean, reachedLimit:
   return { ...error, kind: 'protocol', message: `${cause} The provider reported: ${error.message}` };
 }
 
+/**
+ * Adds what the model sent to an error about broken arguments: requests carry the call with
+ * empty arguments (`replay.ts`), so the model cannot see it anywhere else.
+ */
+function withSent(text: string, json: string): string {
+  if (typeof parseArguments(json) !== 'string') return text;
+  // JSON.stringify also escapes half a surrogate pair; "<" is escaped so it cannot imitate a tag.
+  const end = JSON.stringify(json.slice(-EXCERPT_CHARS)).replaceAll('<', '\\u003c');
+  return `${text} What you sent ended with ${end}. This history shows the call with empty arguments.`;
+}
+
 const ABORTED = Symbol('aborted');
 
 /** Runs one user turn and yields its events. The last event is always `turn_end`. */
@@ -273,7 +277,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const history: Message[] = [...(options.history ?? []), { role: 'user', content: options.prompt }];
   const turn: Message[] = [history[history.length - 1] as Message];
-  const outputLimit = options.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
+  const outputLimit = options.maxOutputTokens ?? options.provider.defaultMaxOutputTokens;
   // Calls the user denied, for this turn only. Approvals are never remembered.
   const denied = new Set<string>();
   let usage: Usage = { inputTokens: 0, outputTokens: 0 };
@@ -284,7 +288,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
 
   const end = (
     reason: TurnEndReason,
-    extra: { stopReason?: StopReason; error?: ProviderErrorInfo } = {},
+    extra: { stopReason?: StopReason; stopDetail?: string; error?: ProviderErrorInfo } = {},
   ): AgentEvent => ({
     type: 'turn_end',
     reason,
@@ -304,7 +308,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
     const ids = new Map<number, string>();
     const openCalls = new Set<number>();
     let roundOutputTokens = 0;
-    let terminal: { reason: StopReason; message: AssistantMessage } | { error: ProviderErrorInfo } | undefined;
+    let terminal: Omit<Extract<StreamEvent, { type: 'stop' }>, 'type'> | { error: ProviderErrorInfo } | undefined;
     try {
       const stream = options.provider.stream(
         {
@@ -334,7 +338,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
           roundOutputTokens += event.usage.outputTokens;
           yield { type: 'usage', round, usage: event.usage };
         } else if (event.type === 'stop') {
-          terminal = { reason: event.reason, message: event.message };
+          terminal = event;
           break;
         } else {
           terminal = { error: event.error };
@@ -364,6 +368,10 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
     }
 
     let message = terminal.message;
+    const stopped = {
+      stopReason: terminal.reason,
+      ...(terminal.detail === undefined ? {} : { stopDetail: terminal.detail }),
+    };
     // Calls run only after a normal tool stop. A cut-off response still gets a tool round,
     // which answers its calls with an error. After any other stop (refusal, safety filter,
     // pause) or on the final request, never run or store them (nor their native items).
@@ -374,17 +382,17 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
     if (finalSynthesis) {
       history.push(message);
       turn.push(message);
-      yield end(exhausted ?? 'completed', { stopReason: terminal.reason });
+      yield end(exhausted ?? 'completed', stopped);
       return;
     }
     history.push(message);
     turn.push(message);
     if (terminal.reason === 'refusal') {
-      yield end('refusal', { stopReason: terminal.reason });
+      yield end('refusal', stopped);
       return;
     }
     if (message.toolCalls.length === 0) {
-      yield end('completed', { stopReason: terminal.reason });
+      yield end('completed', stopped);
       return;
     }
 
@@ -409,7 +417,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
         // Only the last call of an answer can be cut off.
         const isLast = position === message.toolCalls.length - 1;
         const prepared = truncatedOutput
-          ? ({ text: isLast ? CUT_OFF_TEXT : CUT_OFF_LATER_TEXT, outcome: 'invalid' } satisfies Rejected)
+          ? ({ text: withSent(isLast ? CUT_OFF_TEXT : CUT_OFF_LATER_TEXT, call.argumentsJson), outcome: 'invalid' } satisfies Rejected)
           : await prepare(call, byName, options.approver, signal, denied, reachedLimit && isLast);
         if (isAborted()) {
           yield end('aborted');
@@ -465,8 +473,8 @@ async function prepare(
   const args = parseArguments(call.argumentsJson);
   if (typeof args === 'string') {
     // Some servers report a normal stop for a response that the limit cut off.
-    if (cutOff) return { text: CUT_OFF_TEXT, outcome: 'invalid' };
-    return { text: `Error: ${args}. Send the arguments as one JSON object.`, outcome: 'invalid' };
+    const text = cutOff ? CUT_OFF_TEXT : `Error: ${args}. Send the arguments as one JSON object.`;
+    return { text: withSent(text, call.argumentsJson), outcome: 'invalid' };
   }
   if (tool.readOnly) return { call, tool, args };
   let approved: boolean | string;

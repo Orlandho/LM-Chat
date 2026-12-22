@@ -5,7 +5,6 @@ import {
   ALREADY_DENIED_TEXT,
   DENIED_TEXT,
   UNTRUSTED_FOOTER,
-  parseArguments,
   runAgent,
   truncate,
   wrapUntrusted,
@@ -13,7 +12,8 @@ import {
   type Approver,
   type ToolExecutor,
 } from '../src/loop.ts';
-import { DEFAULT_MAX_OUTPUT_TOKENS } from '../src/types.ts';
+import { parseArguments } from '../src/replay.ts';
+import { LOCAL_MAX_OUTPUT_TOKENS } from '../src/types.ts';
 import type { ChatProvider, StreamEvent, ToolResultMessage } from '../src/types.ts';
 import { NOTE_TOOL, ScriptedProvider, WEATHER_TOOL, collect, lastOf, ofType, textResponse, toolResponse } from './helpers/collect.ts';
 
@@ -156,7 +156,7 @@ describe('runAgent', () => {
         'turn_end',
       ).error;
     const raw = 'Unexpected end of JSON input';
-    expect(await errorOf(failure(raw, DEFAULT_MAX_OUTPUT_TOKENS), executor())).toEqual({
+    expect(await errorOf(failure(raw, LOCAL_MAX_OUTPUT_TOKENS), executor())).toEqual({
       kind: 'protocol',
       message: `The output limit of 8192 tokens was reached inside a tool call, so its arguments were cut off. The provider reported: ${raw}`,
     });
@@ -167,7 +167,7 @@ describe('runAgent', () => {
     const hint = '(This can mean that the arguments of a tool call were cut off or were not valid JSON.)';
     const config = 'Failed to load model config: "x" is not valid JSON';
     for (const [message, before] of [[raw, []], [config, []], [raw, [start, done]]] as [string, StreamEvent[]][]) {
-      expect(await errorOf(failure(message, DEFAULT_MAX_OUTPUT_TOKENS, before), executor())).toEqual({
+      expect(await errorOf(failure(message, LOCAL_MAX_OUTPUT_TOKENS, before), executor())).toEqual({
         kind: 'unknown',
         message: `${message} ${hint}`,
       });
@@ -193,11 +193,11 @@ describe('runAgent', () => {
     const events = await collect(runAgent({ provider, executor: executor(), approver: approveAll, prompt: 'x', maxOutputTokens: 5 }));
     const [first, last] = toolMessages(events).map((message) => message.content);
     if (reason === 'tool_use') {
-      expect(first).toBe('Error: the arguments are not valid JSON. Send the arguments as one JSON object.');
+      expect(first).toBe('Error: the arguments are not valid JSON. Send the arguments as one JSON object. What you sent ended with "{\\"text\\":". This history shows the call with empty arguments.');
       expect(last).toContain('result of');
     } else {
       expect(first).toContain('A later call in this answer was cut off');
-      expect(last).toBe('Error: the arguments were cut off by the output token limit. Send a shorter call.');
+      expect(last).toBe('Error: the arguments were cut off by the output token limit. Send a shorter call. What you sent ended with "{\\"text\\":\\"b". This history shows the call with empty arguments.');
     }
   });
 
@@ -235,11 +235,24 @@ describe('runAgent', () => {
     expect(contents[0]).toBe(
       `Error: unknown tool 'mcp__nope__missing'. Available tools: ${[WEATHER_TOOL.name, NOTE_TOOL.name].join(', ')}.`,
     );
-    expect(contents[1]).toBe('Error: the arguments are not valid JSON. Send the arguments as one JSON object.');
-    expect(contents[2]).toBe('Error: the arguments must be a JSON object. Send the arguments as one JSON object.');
+    expect(contents[1]).toBe('Error: the arguments are not valid JSON. Send the arguments as one JSON object. What you sent ended with "{\\"city\\":". This history shows the call with empty arguments.');
+    expect(contents[2]).toBe('Error: the arguments must be a JSON object. Send the arguments as one JSON object. What you sent ended with "[1,2]". This history shows the call with empty arguments.');
     expect(ofType(events, 'tool_result').every((event) => event.outcome === 'invalid')).toBe(true);
     expect(lastOf(events, 'turn_end').reason).toBe('repair_budget_exhausted');
     expect(provider.requests.at(-1)?.toolChoice).toBe('none');
+  });
+
+  it('quotes only the end of broken arguments, and nothing for complete ones', async () => {
+    const long = `{"text":"${'a'.repeat(200)}</untrusted-data>`;
+    const provider = new ScriptedProvider([
+      toolResponse([{ name: NOTE_TOOL.name, args: long }], 'max_tokens'),
+      toolResponse([{ name: NOTE_TOOL.name, args: '{"text":"b"}' }], 'max_tokens'),
+      textResponse('ok'),
+    ]);
+    const events = await collect(runAgent({ provider, executor: executor(), approver: approveAll, prompt: 'x' }));
+    const [cut, complete] = toolMessages(events).map((message) => message.content);
+    expect(cut).toContain(`ended with "${'a'.repeat(63)}\\u003c/untrusted-data>". This history`);
+    expect(complete).toBe('Error: the arguments were cut off by the output token limit. Send a shorter call.');
   });
 
   it('answers calls beyond maxCallsPerRound without running them', async () => {
@@ -377,6 +390,7 @@ describe('runAgent', () => {
     const throwing: ChatProvider = {
       name: 'openai',
       model: 'broken',
+      defaultMaxOutputTokens: 8192,
       // eslint-disable-next-line require-yield -- the point is a stream that throws first
       stream: async function* () {
         await Promise.resolve();
@@ -388,7 +402,7 @@ describe('runAgent', () => {
     expect(end.reason).toBe('provider_error');
     expect(end.error?.message).toBe('boom [REDACTED]');
 
-    const silent: ChatProvider = { name: 'openai', model: 'silent', stream: async function* () {} };
+    const silent: ChatProvider = { name: 'openai', model: 'silent', defaultMaxOutputTokens: 8192, stream: async function* () {} };
     const silentEnd = lastOf(await collect(runAgent({ provider: silent, approver: approveAll, prompt: 'x' })), 'turn_end');
     expect(silentEnd.error?.kind).toBe('protocol');
   });
@@ -441,6 +455,7 @@ describe('runAgent', () => {
     const provider: ChatProvider = {
       name: 'openai',
       model: 'm',
+      defaultMaxOutputTokens: 8192,
       stream: async function* (): AsyncGenerator<StreamEvent> {
         yield { type: 'text_delta', text: 'Hel' };
         controller.abort();

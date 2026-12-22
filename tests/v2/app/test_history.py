@@ -5,8 +5,10 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -208,6 +210,32 @@ def test_scan_tries_a_locked_file_again(tmp_path: Path, monkeypatch: pytest.Monk
     scan = store.scan()
     assert [s.id for s in scan.sessions] == ["abc-123"]
     assert scan.unreadable == ()
+
+
+def test_a_failed_action_shows_the_name_and_logs_the_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    folder = tmp_path / "sessions"
+    store = HistoryStore(folder)
+    store.save(SESSION)
+    cases: list[tuple[object, str, Callable[[], object], str]] = [
+        (Path, "read_bytes", lambda: store.load("abc-123"), "read abc-123.json"),
+        (Path, "glob", store.scan, "list sessions"),
+        (os, "replace", lambda: store.quarantine("abc-123.json"), "move abc-123.json"),
+        (Path, "unlink", lambda: store.delete("abc-123"), "delete abc-123.json"),
+    ]
+
+    def denied(*_args: object, **_options: object) -> None:
+        raise PermissionError(13, "Access is denied", str(folder / "abc-123.json"))
+
+    for owner, method, action, text in cases:
+        caplog.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(owner, method, denied)
+            with pytest.raises(ConfigError) as error:
+                action()
+        assert str(error.value) == f"cannot {text}: Access is denied"
+        assert str(folder) in caplog.text
 
 
 def test_a_session_over_the_import_limit_can_be_loaded(

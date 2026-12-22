@@ -61,7 +61,7 @@ def ensure_private_dir(directory: Path) -> None:
     try:
         directory.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
     except OSError as exc:
-        raise _write_error("create", directory, exc) from exc
+        raise file_error("create", directory, exc) from exc
     for created in missing:  # mkdir's mode is reduced by the umask
         with contextlib.suppress(OSError):
             created.chmod(DIR_MODE)
@@ -71,8 +71,8 @@ def _digest(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
-def _write_error(action: str, path: Path, exc: OSError) -> ConfigError:
-    """The error of a failed write. Hosts show it, so only the log gets the full path."""
+def file_error(action: str, path: Path, exc: OSError) -> ConfigError:
+    """The error of a failed ``action`` on ``path``. Hosts show it, so only the log gets the full path."""
     reason = exc.strerror or str(exc)
     _LOG.warning("cannot %s %s: %s", action, path, reason)
     return ConfigError(f"cannot {action} {path.name}: {reason}")
@@ -120,7 +120,7 @@ def write_json_atomic(path: Path, data: JsonObject) -> str:
         with _temp_file(path, payload) as temp:
             retry_while_locked(lambda: os.replace(temp, path))
     except OSError as exc:
-        raise _write_error("write", path, exc) from exc
+        raise file_error("write", path, exc) from exc
     with contextlib.suppress(OSError):
         path.chmod(FILE_MODE)
     return _digest(payload)
@@ -169,7 +169,7 @@ def replace_json_if_unchanged(path: Path, data: JsonObject, expected: str | None
                 _LOG.warning("%s could not be checked or replaced: %s", path.name, exc.strerror or exc)
                 return NotReplaced.UNAVAILABLE
     except OSError as exc:
-        raise _write_error("write", path, exc) from exc
+        raise file_error("write", path, exc) from exc
 
 
 def remove_stale_temp_files(directory: Path) -> int:
@@ -215,7 +215,7 @@ def read_json_with_digest(path: Path, *, wait_for_lock: bool = False) -> tuple[J
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise ConfigError(f"cannot read {path}: {exc.strerror or exc}") from exc
+        raise file_error("read", path, exc) from exc
     try:
         decoded: object = json.loads(raw.decode("utf-8-sig"))
     except UnicodeDecodeError as exc:
