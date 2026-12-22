@@ -37,7 +37,7 @@ body:
     id: version
     attributes:
       label: LM Chat version
-      description: In Omniverse, it is in Window > Extensions. In a clone, use the output of `git rev-parse --short HEAD`. Of a release ZIP, it is in the name of the file.
+      description: In Omniverse, it is in Window > Extensions. In a clone, use the output of `git rev-parse --short HEAD`. For a release ZIP, it is in the file name.
       placeholder: 2.0.0, or a commit
     validations:
       required: true

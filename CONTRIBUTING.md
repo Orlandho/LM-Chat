@@ -83,8 +83,8 @@ pyright
 python -m pytest
 ```
 
-`ruff format` fixes the format. The tests take a minute or two. On Linux, run them as a normal user with a
-UTF-8 locale: as root or without one, up to three tests of the environment fail.
+`ruff format` fixes the format. The tests take a minute or two. On Linux, run them as a normal user and with a
+UTF-8 locale. As root, or without a UTF-8 locale, up to three tests fail because of the environment.
 
 **TypeScript,** with Node 26.13 or later, from `ts/agent`:
 
@@ -95,8 +95,8 @@ npm run test:e2e
 ```
 
 The last command builds the agent and tests it against the Python MCP server, with the `.venv` of the set-up
-active. Check that its tests passed: if it finds no Python with those packages, it skips them all and ends
-without an error.
+active. Check that its tests passed: if it finds no Python with `mcp` and `usd-core`, it skips them all and
+ends without an error.
 
 **Code in `kit/`,** on a Windows desktop with a Kit SDK. The suite has passed on Kit 107.3.7. CI cannot run
 it. Use the path of your own SDK:
@@ -136,8 +136,8 @@ Outside the package:
 
 ## Rules that a change keeps
 
-These matter most. The full rules are in sections 2, 4 and 5 of [AGENTS.md](AGENTS.md); the rest of that file
-is for the maintainer's AI agents.
+These matter most. The full rules are in sections 2, 4 and 5 of [AGENTS.md](AGENTS.md). Unless you are an AI
+agent, those three sections are the only ones that apply to you.
 
 - **The user approves.** In the window and in the command line, the agent loop asks before a call that changes
   the scene or acts outside it. Do not add a way around it.

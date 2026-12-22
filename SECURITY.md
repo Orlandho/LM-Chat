@@ -42,8 +42,8 @@ These are known limits, not vulnerabilities:
 
 - code that you approve in `run_python` has all the rights of its process, and it is not a sandbox. It can read
   your API keys, and what it prints goes into the chat;
-- text in a scene can steer the model. Reading the scene never asks. A change asks each time, unless you chose
-  to approve changes in advance;
+- text in a scene can steer the model. LM Chat does not ask before it reads the scene. It asks before each
+  change, unless you chose to approve changes in advance;
 - when LM Chat is the MCP server, asking you before a call is the job of the MCP client;
 - the TypeScript agent runs a tool without asking if its MCP server says that the tool only reads;
 - a key in the settings file is plain text, and a key inside a base URL can show up in an error. Use an
