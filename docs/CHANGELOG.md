@@ -178,6 +178,12 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Approval prompts for `run_python` and MCP calls show hidden characters (bidirectional
   overrides, zero-width, tag, filler and control characters, and a lone carriage return)
   as escapes, and `run_python`'s lint names the lines that hold them. (#167)
+- An MCP server can no longer fake its own approval prompt through a tool name: the name is
+  quoted on one line, escaped and cut to 120 characters. MCP arguments are never cut in the
+  prompt; a call that takes more than 20,000 characters to show is refused. (LMCHAT-47)
+- `apply_scene_ops` previews and lint warnings show hidden characters as escapes, one op per
+  line. The lint lists risky calls first and at most 20 lines with hidden characters.
+  (LMCHAT-47)
 - Provider error text is redacted before it is cut to its length limit, so a key at the
   cut is no longer partly shown. (#167)
 

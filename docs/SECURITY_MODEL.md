@@ -58,8 +58,13 @@ Who enforces it:
     line break it is instead, and the `lint` warning still names it.
   - Not in the table, so shown as they are: lookalike letters (a Cyrillic `a`) and
     spaces other than U+0020.
+  - The same escapes are used in the `lint` warnings, the ops listed for
+    `apply_scene_ops` (where tabs and line breaks inside a path, name or value are
+    escaped too, so each op stays on its line) and MCP calls (below). The raw arguments
+    that Kit's prompt shows on demand are the exception: they are not escaped.
 - `lint` flags a fixed list of risky calls, modules and patterns (`os.system`,
-  `subprocess`, `shutil.rmtree`, `while True` without `break`, and others). It is a
+  `subprocess`, `shutil.rmtree`, `while True` without `break`, and others). These come
+  first; then the first 20 lines with hidden characters and how many more there are. It is a
   reading aid, not a security control: code can reach the same capabilities another way
   (`getattr`, `importlib`, the `omni` APIs). There is no import allowlist.
 - The code runs inside `atomic_undo_group`: the Kit commands it executes are one undo
@@ -82,6 +87,15 @@ out of scope for 2.0 (ADR-006, rejected alternative 6).
 - Every MCP tool is EXTERNAL. Its preview names the server, the local command and the
   exact arguments that will be sent, with hidden characters shown as escapes (as for
   `run_python`).
+  - The arguments are never cut. A call whose arguments take more than 20,000 characters
+    as shown, with indentation and escapes (`MAX_PREVIEW_ARGS_CHARS`), is refused without
+    asking, and the model is told to send a shorter one. Like a denial, the refusal is not
+    a repair, because the call is valid; `max_tool_rounds` still bounds the retries.
+  - The tool's name is the only text in the preview that the server chooses. It is shown
+    in double quotes on one line, with quotes, backslashes, line breaks and hidden
+    characters escaped, and cut to 120 characters, stating the cut. So a name cannot pass
+    for the arguments or push them out of view. The server's description and schema are
+    not in the preview.
 - The tool description the model sees says the server-provided text is untrusted. It is
   capped at 1,024 characters. A tool whose input schema is not an object or is over
   32 KiB is skipped.
