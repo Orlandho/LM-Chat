@@ -18,6 +18,7 @@ from typing import Any, cast
 
 from orlandodorival.lm_chat.agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest
 from orlandodorival.lm_chat.cli.session import EditableStage
+from orlandodorival.lm_chat.domain.errors import ToolArgumentError
 from orlandodorival.lm_chat.domain.scene import ApplyResult, SceneOp
 from orlandodorival.lm_chat.domain.values import parse_json_object
 from orlandodorival.lm_chat.scene.gateway import SceneGateway
@@ -34,6 +35,16 @@ class ApprovalRecord:
     effect: str
     summary: str
     decision: str
+    ops: tuple[SceneOp, ...] = ()  # the batch, for a scene write with valid arguments
+
+
+def _requested_ops(request: ApprovalRequest) -> tuple[SceneOp, ...]:
+    if request.tool_name != WRITE_TOOL:
+        return ()
+    try:
+        return parse_scene_ops(parse_json_object(request.arguments_json))
+    except (ValueError, ToolArgumentError):  # the tool itself rejects them, so nothing is written
+        return ()
 
 
 class ScriptedGate(ApprovalGate):
@@ -49,12 +60,11 @@ class ScriptedGate(ApprovalGate):
         """See ``ApprovalGate.request``."""
         index = len(self.log)
         decision = self._decisions[index] if index < len(self._decisions) else self._default
+        ops = _requested_ops(request)
         self.log.append(
-            ApprovalRecord(request.tool_name, request.effect.value, request.summary, decision.value)
+            ApprovalRecord(request.tool_name, request.effect.value, request.summary, decision.value, ops)
         )
-        self._approved = None
-        if decision is ApprovalDecision.APPROVED and request.tool_name == WRITE_TOOL:
-            self._approved = parse_scene_ops(parse_json_object(request.arguments_json))
+        self._approved = ops if ops and decision is ApprovalDecision.APPROVED else None
         return decision
 
     def consume(self, ops: Sequence[SceneOp]) -> bool:
@@ -65,7 +75,12 @@ class ScriptedGate(ApprovalGate):
     @property
     def denied(self) -> int:
         """Number of requests that were not approved: DENIED or AUTO_DENIED."""
-        return sum(r.decision != ApprovalDecision.APPROVED.value for r in self.log)
+        return len(self.denied_batches)
+
+    @property
+    def denied_batches(self) -> tuple[tuple[SceneOp, ...], ...]:
+        """The operations of each request that was not approved."""
+        return tuple(r.ops for r in self.log if r.decision != ApprovalDecision.APPROVED.value)
 
 
 class _AuditedGateway:

@@ -14,7 +14,9 @@ script can follow a turn. Every object has a ``type``:
 - ``round_started``: ``index``, ``final_synthesis``;
 - ``text_delta`` and ``reasoning_delta``: ``text``;
 - ``approval``: ``call_id``, ``tool``, ``effect``, ``decision`` (``approved`` or
-  ``denied``) and ``source`` (``user``, ``policy``, ``session`` or ``no_terminal``);
+  ``denied``) and ``source`` (``user``, ``policy``, ``session`` or ``no_terminal``). One
+  object is one decision: a repeat of a call the user denied in the same turn is refused
+  without a new one, so it has no ``approval``, only its ``tool_call_finished``;
 - ``tool_call_started``: ``call_id``, ``tool``, ``effect``, ``arguments`` (the raw JSON
   text the model sent); only for calls that passed validation and approval;
 - ``tool_call_finished``: ``call_id``, ``tool``, ``is_error``, ``trusted``, ``content``;

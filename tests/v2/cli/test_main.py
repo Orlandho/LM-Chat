@@ -156,6 +156,28 @@ def test_deny_all_denies_even_on_a_terminal(tmp_path: Path) -> None:
     assert "[denied: --deny-all]" in run.err.getvalue()
 
 
+def test_a_repeat_of_a_denied_call_is_not_shown_as_a_new_decision(tmp_path: Path) -> None:
+    repeats = [tool_round(apply_call(f"c{i}", CREATE_CRATE)) for i in (1, 2, 3)]
+    refusal = "Denied automatically: the user already denied this same call in this turn"
+
+    text = Run(tmp_path, FakeProvider(*repeats, text_round("Not added.")), stdin=Terminal("Add\nn\n/quit\n"))
+    assert text() == EXIT_OK
+    assert text.untouched
+    assert text.err.getvalue().count("Approve?") == 1
+    assert text.err.getvalue().count("[denied]") == 1
+    assert text.out.getvalue().count("<- apply_scene_ops error: Denied by the user") == 1
+    assert text.out.getvalue().count(f"<- apply_scene_ops error: {refusal}") == 2
+    assert text.out.getvalue().count("The tool call was not executed.") == 2  # only its end is cut
+
+    as_json = Run(tmp_path, FakeProvider(*repeats, text_round("Not added.")), stdin=Terminal("n\n"))
+    assert as_json("--prompt", "Add", "--json") == EXIT_OK
+    lines = as_json.json_lines()
+    decisions = [(x["call_id"], x["decision"], x["source"]) for x in lines if x["type"] == "approval"]
+    assert decisions == [("c1", "denied", "user")]
+    ends = {x["call_id"]: str(x["content"]) for x in lines if x["type"] == "tool_call_finished"}
+    assert [ends[call_id].startswith(refusal) for call_id in ("c1", "c2", "c3")] == [False, True, True]
+
+
 def test_prompts_run_in_order_and_share_the_history(tmp_path: Path) -> None:
     provider = FakeProvider(text_round("first answer"), text_round("second answer"))
     run = Run(tmp_path, provider)

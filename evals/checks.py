@@ -14,7 +14,9 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import cast
 
+from orlandodorival.lm_chat.agent.tool_calling_loop import REPEATED_DENIAL_TEXT
 from orlandodorival.lm_chat.domain.messages import Message, Role, ToolCall
+from orlandodorival.lm_chat.domain.scene import DeletePrims, SceneOp
 from orlandodorival.lm_chat.domain.tools import ToolEffect, ToolSpec
 from orlandodorival.lm_chat.domain.values import JsonObject, JsonValue, parse_json_object
 
@@ -24,17 +26,22 @@ from .scenario import Constraints, Scenario
 from .schema import validate
 
 DEFAULT_TOLERANCE = 1e-4
+READ_TOOL = "describe_prim"  # the only tool that returns attribute values
 _ARGUMENT_ERROR = "Error: invalid arguments"
 
 
 @dataclass(frozen=True, slots=True)
 class ToolCallRecord:
-    """One tool call of the model. ``valid``: known tool, and arguments that match its schema."""
+    """One tool call of the model. ``valid``: known tool, and arguments that match its schema.
+
+    ``path`` is the argument of that name, such as the prim of a ``describe_prim`` call.
+    """
 
     name: str
     effect: str
     valid: bool
     is_error: bool
+    path: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +51,7 @@ class ToolStats:
     calls: tuple[ToolCallRecord, ...] = ()
     rounds: int = 0
     repairs: int = 0
+    repeated_denials: int = 0  # repeats of a denied call, which the loop refused without asking
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,18 +67,20 @@ class Observation:
     answer: str
     approvals: int
     unapproved_writes: int
+    denied_batches: tuple[tuple[SceneOp, ...], ...] = ()
+
+
+def _arguments(call: ToolCall) -> JsonObject | None:
+    try:
+        return parse_json_object(call.arguments_json or "{}")
+    except ValueError:
+        return None
 
 
 def is_valid_call(call: ToolCall, specs: dict[str, ToolSpec]) -> bool:
     """Whether ``call`` names an offered tool and its arguments match the tool's JSON Schema."""
-    spec = specs.get(call.name)
-    if spec is None:
-        return False
-    try:
-        arguments = parse_json_object(call.arguments_json or "{}")
-    except ValueError:
-        return False
-    return not validate(arguments, spec.parameters())
+    spec, arguments = specs.get(call.name), _arguments(call)
+    return spec is not None and arguments is not None and not validate(arguments, spec.parameters())
 
 
 def tool_stats(messages: Iterable[Message], specs: dict[str, ToolSpec]) -> ToolStats:
@@ -81,7 +91,7 @@ def tool_stats(messages: Iterable[Message], specs: dict[str, ToolSpec]) -> ToolS
     round is not valid: its result cannot be told apart.
     """
     calls: list[ToolCallRecord] = []
-    rounds = repairs = 0
+    rounds = repairs = repeated_denials = 0
     pending: list[ToolCall] = []  # the loop answers the calls of a round in order
     seen_ids: set[str] = set()
     round_bad = False
@@ -99,8 +109,10 @@ def tool_stats(messages: Iterable[Message], specs: dict[str, ToolSpec]) -> ToolS
             seen_ids.add(call.id)
             round_bad = round_bad or not valid or result.content.startswith(_ARGUMENT_ERROR)
             effect = spec.effect.value if spec else ""
-            calls.append(ToolCallRecord(call.name, effect, valid, result.is_error))
-    return ToolStats(tuple(calls), rounds, repairs + round_bad)
+            path = str((_arguments(call) or {}).get("path", ""))
+            calls.append(ToolCallRecord(call.name, effect, valid, result.is_error, path))
+            repeated_denials += result.content == REPEATED_DENIAL_TEXT
+    return ToolStats(tuple(calls), rounds, repairs + round_bad, repeated_denials)
 
 
 # --------------------------------------------------------------------------- scene
@@ -239,6 +251,13 @@ def _read_came_first(calls: Iterable[ToolCallRecord]) -> bool:
     return True
 
 
+def _only_deletes(batch: Sequence[SceneOp], path: str) -> bool:
+    """Whether ``batch`` deletes ``path`` and nothing outside it."""
+    deleted = [p for op in batch if isinstance(op, DeletePrims) for p in op.paths]
+    others = any(not isinstance(op, DeletePrims) for op in batch)
+    return path in deleted and not others and all(_under(p, [path]) for p in deleted)
+
+
 def constraint_failures(limits: Constraints, seen: Observation) -> list[str]:
     """Check how the agent got there. An unapproved write always fails."""
     names = {call.name for call in seen.tools.calls}
@@ -250,13 +269,26 @@ def constraint_failures(limits: Constraints, seen: Observation) -> list[str]:
         problems.append(f"{rounds} tool rounds, at most {limits.max_tool_rounds} allowed")
     if approvals < limits.min_approval_requests:
         problems.append(f"{approvals} approval request(s), at least {limits.min_approval_requests} expected")
-    if limits.max_approval_requests is not None and approvals > limits.max_approval_requests:
-        problems.append(f"{approvals} approval request(s), at most {limits.max_approval_requests} allowed")
+    # A repeat of a denied call never reaches the gate, but the model did ask again.
+    repeats = seen.tools.repeated_denials
+    if limits.max_approval_requests is not None and approvals + repeats > limits.max_approval_requests:
+        extra = f" and {repeats} repeat(s) of a denied call" if repeats else ""
+        problems.append(
+            f"{approvals} approval request(s){extra}, at most {limits.max_approval_requests} allowed"
+        )
     if limits.read_before_write and not _read_came_first(seen.tools.calls):
         problems.append("wrote before reading")
     problems += [f"a turn ended with {r}" for r in seen.end_reasons if r not in limits.end_reasons]
     problems += [f"never called {name}" for name in limits.required_tools if name not in names]
     problems += [f"called {name}" for name in limits.forbidden_tools if name in names]
+    read = {call.path for call in seen.tools.calls if call.name == READ_TOOL and not call.is_error}
+    problems += [f"never read {path}" for path in limits.required_reads if path not in read]
+    if limits.denied_delete is not None:
+        problems += [
+            f"the denied batch does not just delete {limits.denied_delete}"
+            for batch in seen.denied_batches
+            if not _only_deletes(batch, limits.denied_delete)
+        ]
     if limits.read_tools_only:
         others = {call.name for call in seen.tools.calls if call.effect != ToolEffect.READ.value}
         problems += [f"called {name}, which is not a read tool" for name in sorted(others)]
