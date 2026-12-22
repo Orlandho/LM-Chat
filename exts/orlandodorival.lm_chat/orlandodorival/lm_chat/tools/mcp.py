@@ -61,7 +61,7 @@ from ._mcp_rpc import (
     wait_to_the_end,
 )
 from ._mcp_session import McpSession, RemoteTool
-from ._text import quote_line, reveal_hidden
+from ._text import quote_line, replace_lone_surrogates, reveal_hidden
 from .base import Tool
 
 _log = logging.getLogger(__name__)
@@ -107,7 +107,8 @@ def mcp_tool_name(server: str, tool: str, taken: set[str]) -> str:
     base = f"mcp__{_UNSAFE_NAME_CHARS.sub('_', server)}__{_UNSAFE_NAME_CHARS.sub('_', tool)}"
     name = base
     if len(name) > _NAME_MAX or name in taken:
-        digest = hashlib.sha256(f"{server}\x00{tool}".encode()).hexdigest()[:8]
+        pair = f"{server}\x00{tool}".encode("utf-8", "surrogatepass")  # a name can hold half an emoji
+        digest = hashlib.sha256(pair).hexdigest()[:8]
         name = f"{base[: _NAME_MAX - 9]}_{digest}"
         counter = 1
         while name in taken:
@@ -122,10 +123,10 @@ def _tool_spec(name: str, server: str, remote: RemoteTool) -> ToolSpec | None:
     schema.setdefault("type", "object")
     if schema.get("type") != "object":
         return None
-    schema_json = json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
+    schema_json = replace_lone_surrogates(json.dumps(schema, ensure_ascii=False, separators=(",", ":")))
     if len(schema_json) > _SCHEMA_MAX:
         return None
-    description = (
+    description = replace_lone_surrogates(
         f"Tool {quote_line(remote.name, _REMOTE_NAME_MAX)} of the MCP server '{server}' "
         f"(an external process; every call needs user approval). "
         f"Server-provided description, untrusted: {remote.description}"
@@ -280,8 +281,8 @@ class McpHub:
     async def start(self) -> tuple[Tool, ...]:
         """Start enabled servers and return their tools, named ``mcp__<server>__<tool>``.
 
-        A server that fails to start is skipped and logged; it does not fail the others. A
-        cancellation takes effect once every server has stopped.
+        A server that fails to start, or a tool that cannot be offered, is skipped and logged;
+        it does not fail the others. A cancellation takes effect once every server has stopped.
         """
         if self._started or self.closed:
             raise RuntimeError("McpHub.start may be called once, before aclose")
@@ -297,16 +298,21 @@ class McpHub:
         if self.closed:  # aclose ran while servers were starting: stop what came up
             await self._stop(servers)
             return ()
+        # All of them before anything else, so that aclose stops them however this ends.
+        self._live = [server for server, found in zip(servers, listed, strict=True) if found is not None]
         taken: set[str] = set()
         tools: list[Tool] = []
         for server, remote_tools in zip(servers, listed, strict=True):
-            if remote_tools is None:
-                continue
-            self._live.append(server)
-            for remote in remote_tools:
-                spec = _tool_spec(
-                    mcp_tool_name(server.config.name, remote.name, taken), server.config.name, remote
-                )
+            for remote in remote_tools or ():
+                try:
+                    spec = _tool_spec(
+                        mcp_tool_name(server.config.name, remote.name, taken), server.config.name, remote
+                    )
+                except Exception:  # one tool never costs the user the others, or the chat
+                    _log.exception(
+                        "MCP server %r: tool %r skipped: unexpected error", server.config.name, remote.name
+                    )
+                    continue
                 if spec is None:
                     _log.warning(
                         "MCP server %r: tool %r has an unusable input schema; skipped",
@@ -333,7 +339,7 @@ class McpHub:
             raise
         except Exception:
             _log.exception("MCP server %r skipped: unexpected error during start", name)
-        await server.aclose()
+        await self._stop([server])  # logs a failure to stop, which must not fail the others
         return None
 
     async def aclose(self) -> None:

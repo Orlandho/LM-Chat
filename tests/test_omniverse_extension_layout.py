@@ -105,6 +105,36 @@ def test_release_bump_arithmetic(current: str, bump: str, expected: str) -> None
     assert calculate_bump(current, bump) == expected
 
 
+@pytest.mark.parametrize("create_tag", [True, False])
+def test_release_prints_the_steps_of_agents_md(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], create_tag: bool
+) -> None:
+    from scripts import release  # noqa: PLC0415
+
+    commands: list[list[str]] = []
+
+    def record(command: list[str], **_options: object) -> None:
+        commands.append(command)
+
+    monkeypatch.setattr(release.subprocess, "run", record)
+    release.run_git_operations("9.8.7", create_tag=create_tag)
+
+    assert [command[1] for command in commands] == ["add", "commit", "tag"][: 3 if create_tag else 2]
+    printed = capsys.readouterr().out
+    assert "push origin main" not in printed  # main only changes through a pull request
+    steps = ["PR de esta rama a develop", "QA final", "PR de develop a main", "git tag -a v9.8.7 <sha>"]
+    steps += ["git push origin v9.8.7", "Fusiona main en develop"]
+    positions = [printed.find(step) for step in steps]
+    assert -1 not in positions
+    assert positions == sorted(positions)
+    # The tag of the script is on the bump commit, not on the commit main will have.
+    assert ("git tag -d v9.8.7" in printed) == create_tag
+
+
+def test_v1_documents_are_gone() -> None:
+    assert not (REPO_ROOT / "docs" / "LM_Chat_Product_Specification.docx").exists()
+
+
 def test_citation_metadata() -> None:
     text = (REPO_ROOT / "CITATION.cff").read_text(encoding="utf-8")
     assert "Orlando Jesús" in text
