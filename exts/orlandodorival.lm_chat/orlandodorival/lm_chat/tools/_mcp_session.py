@@ -25,9 +25,12 @@ Detection follows the stdio backward-compatibility rules: probe with
    settles it wins: a late answer to the probe counts as in 1 to 3. The probe is not
    cancelled, because a server must not answer a cancelled request. The official Python
    SDK does not cancel it either, and handles the same race (``mcp/client/_probe.py``).
-5. Nothing settles it within the start timeout: the server is reported as failed.
+5. Nothing settles it within the start timeout: the server is reported as failed. The
+   limit covers every step, step 6 included.
 6. The server exits during negotiation: some legacy servers treat a request before
-   ``initialize`` as fatal. Start it once more and run ``initialize`` directly.
+   ``initialize`` as fatal. Start it once more and run ``initialize`` directly. If
+   ``initialize`` had been sent too (step 4), a modern server may have exited on that:
+   repeat the detection once before that, now that a slow first start is over.
 
 The era is cached for the life of the process. Results without ``resultType`` are
 treated as ``"complete"``; ``"input_required"`` (multi round-trip requests, such as
@@ -63,6 +66,11 @@ CLIENT_INFO: JsonObject = {"name": "lm-chat", "version": "2.0.0"}
 _MAX_TOOL_PAGES = 50
 # How long the probe's answer may follow a refused initialize. The server is up by then.
 _REFUSED_GRACE_S = 5.0
+_FAILED_GRACE_S = 0.5  # for each step of stopping a server that did not start
+
+
+class _ExitedAfterBoth(McpConnectionClosed):
+    """The server exited with the probe and ``initialize`` both sent and nothing settled."""
 
 
 class Era(StrEnum):
@@ -125,30 +133,37 @@ class McpSession:
             env: variables to add to its environment.
             probe_timeout_s: how long to wait for the probe alone before also trying
                 ``initialize``. A slow server is not given up at this point.
-            start_timeout_s: how long a started process may take to settle a version.
+            start_timeout_s: how long it may take to settle a version, in all: starting the
+                process again (step 6) does not start the limit again.
 
         Raises:
             McpError: the server cannot be started, did not settle a version in time, or
                 no common version exists.
         """
-        connection = await StdioConnection.start(name, command, args, env)
+        connection: StdioConnection | None = None
+        probes_left = 2
         try:
-            try:
-                era, version = await _negotiate(name, connection, probe_timeout_s, start_timeout_s)
-            except McpConnectionClosed:
-                # Some legacy servers exit on a request that arrives before initialize
-                # (the spec allows any error, or none). Start the server once more and
-                # go straight to the legacy handshake.
-                _log.debug("MCP server %r exited during negotiation; restarting it for initialize", name)
-                await connection.aclose(grace_s=0.5)
-                connection = await StdioConnection.start(name, command, args, env)
-                try:
-                    async with asyncio.timeout(start_timeout_s):
-                        era, version = Era.LEGACY, await _initialize(name, connection)
-                except TimeoutError:
-                    raise _start_timeout(name, start_timeout_s, answered=False) from None
-        except BaseException:
-            await connection.aclose(grace_s=0.5)
+            async with asyncio.timeout(start_timeout_s):
+                while True:
+                    connection = await StdioConnection.start(name, command, args, env)
+                    try:
+                        if probes_left:
+                            era, version = await _negotiate(name, connection, probe_timeout_s)
+                        else:
+                            era, version = Era.LEGACY, await _initialize(name, connection)
+                        break
+                    except McpConnectionClosed as exc:  # step 6
+                        if not probes_left:
+                            raise
+                        probes_left = probes_left - 1 if isinstance(exc, _ExitedAfterBoth) else 0
+                        _log.debug("MCP server %r exited during negotiation; starting it again", name)
+                        await connection.aclose(_FAILED_GRACE_S)
+        except BaseException as exc:
+            if connection is not None:
+                await connection.aclose(_FAILED_GRACE_S)
+            if isinstance(exc, TimeoutError):
+                answered = connection is not None and connection.answered
+                raise _start_timeout(name, start_timeout_s, answered=answered) from None
             raise
         _log.info("MCP server %r speaks %s protocol %s", name, era.value, version)
         return cls(name, connection, era, version)
@@ -219,35 +234,37 @@ def _modern_meta(version: str) -> JsonObject:
     }
 
 
-async def _negotiate(
-    name: str, connection: StdioConnection, probe_timeout_s: float, start_timeout_s: float
-) -> tuple[Era, str]:
-    """Steps 1 to 5 of the module docstring."""
+async def _negotiate(name: str, connection: StdioConnection, probe_timeout_s: float) -> tuple[Era, str]:
+    """Steps 1 to 4 of the module docstring. The caller sets the time limit.
+
+    Raises:
+        _ExitedAfterBoth: the server exited with the probe and ``initialize`` both sent.
+    """
     params: JsonObject = {"_meta": _modern_meta(MODERN_VERSIONS[0])}
     probe = asyncio.ensure_future(
         connection.request("server/discover", params, timeout_s=None, tell_server=False)
     )
     started: list[asyncio.Future[Any]] = [probe]
     try:
-        async with asyncio.timeout(start_timeout_s):
-            await asyncio.wait({probe}, timeout=probe_timeout_s)
-            if probe.done():
-                version = _modern_version(name, probe)
-                if version is not None:
-                    return Era.MODERN, version
-                return Era.LEGACY, await _initialize(name, connection)
-            _log.info(
-                "MCP server %r has not answered in %g s: it is still starting, or ignores "
-                "server/discover; also trying initialize",
-                name,
-                probe_timeout_s,
-            )
-            handshake = asyncio.ensure_future(_initialize(name, connection))
-            started.append(handshake)
-            await asyncio.wait({probe, handshake}, return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait({probe}, timeout=probe_timeout_s)
+        if probe.done():
+            version = _modern_version(name, probe)
+            if version is not None:
+                return Era.MODERN, version
+            return Era.LEGACY, await _initialize(name, connection)
+        _log.info(
+            "MCP server %r has not answered in %g s: it is still starting, or ignores "
+            "server/discover; also trying initialize",
+            name,
+            probe_timeout_s,
+        )
+        handshake = asyncio.ensure_future(_initialize(name, connection))
+        started.append(handshake)
+        await asyncio.wait({probe, handshake}, return_when=asyncio.FIRST_COMPLETED)
+        try:
             return await _settle(name, probe, handshake)
-    except TimeoutError:
-        raise _start_timeout(name, start_timeout_s, answered=probe.done()) from None
+        except McpConnectionClosed as exc:
+            raise _ExitedAfterBoth(str(exc)) from exc
     finally:
         for task in started:
             task.cancel()
@@ -263,9 +280,12 @@ async def _settle(
         return (Era.MODERN, version) if version is not None else (Era.LEGACY, await handshake)
     try:
         return Era.LEGACY, handshake.result()
-    except McpRpcError:
-        # It runs, and refuses initialize. A server that handles requests at the same time
-        # can still be about to answer the probe.
+    except McpConnectionClosed:
+        raise
+    except McpError:
+        # It runs, and refuses initialize or answers it with a version that is not legacy
+        # (2026-07-28). A server that handles requests at the same time can still be about
+        # to answer the probe.
         await asyncio.wait({probe}, timeout=_REFUSED_GRACE_S)
         version = _modern_version(name, probe) if probe.done() else None
         if version is None:

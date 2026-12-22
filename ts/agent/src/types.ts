@@ -152,6 +152,11 @@ export interface ChatRequest {
   readonly tools: readonly ToolSpec[];
   /** `none` keeps the tool definitions but forbids calls (used for the final answer). */
   readonly toolChoice: 'auto' | 'none';
+  /**
+   * A short text of the application's own, for this request only. Providers send it with
+   * the application's authority where the API allows it, and never inside a tool result.
+   */
+  readonly notice?: string;
   readonly maxOutputTokens?: number;
 }
 

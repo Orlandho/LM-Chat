@@ -19,6 +19,8 @@
  * - Thinking blocks are returned unchanged within a tool-use turn; to turn tools off
  *   for one request keep `tools` and send `tool_choice: none`:
  *   https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/change-tools-or-instructions
+ * - System messages after tool results, and the models that accept them:
+ *   https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages
  *
  * No `thinking`, `temperature` or `top_p` is sent: Claude 5 models think adaptively by
  * default, and API version 2026-10-21 (sent by this SDK) rejects sampling parameters.
@@ -88,16 +90,41 @@ export function buildAnthropicRequest(
   request: ChatRequest,
   defaultLimit = CLOUD_MAX_OUTPUT_TOKENS,
 ): MessageCreateParamsStreaming {
+  const messages = toAnthropicMessages(request.messages);
+  if (request.notice !== undefined) addNotice(messages, request.notice, model);
   return {
     model,
     max_tokens: request.maxOutputTokens ?? defaultLimit,
-    messages: toAnthropicMessages(request.messages),
+    messages,
     ...(request.system === undefined ? {} : { system: request.system }),
     ...(request.tools.length === 0
       ? {}
       : { tools: request.tools.map(toAnthropicTool), tool_choice: { type: request.toolChoice } }),
     stream: true,
   };
+}
+
+/**
+ * The models documented to accept `role: "system"` inside `messages`. Any other model,
+ * including those of other servers, could answer with a 400. It matches by prefix, so it also
+ * takes later names of the same families (`claude-opus-5-7`, for example): that they accept
+ * it too is an assumption.
+ */
+const TAKES_SYSTEM_MESSAGES = /^claude-(opus-4-8|(fable|mythos|opus)-5|(sonnet|haiku)-5-[56])(-|$)/;
+
+/**
+ * Adds the notice after everything already sent: `system`, `tools` and the earlier messages
+ * have to stay the same for signed thinking to be valid. For a model without system messages
+ * the docs advise a text block in the user message, where it goes after the tool results.
+ */
+function addNotice(messages: MessageParam[], notice: string, model: string): void {
+  const last = messages.at(-1);
+  if (last?.role === 'user' && !TAKES_SYSTEM_MESSAGES.test(model)) {
+    const content: ContentBlockParam[] = typeof last.content === 'string' ? [{ type: 'text', text: last.content }] : last.content;
+    messages[messages.length - 1] = { role: 'user', content: [...content, { type: 'text', text: notice }] };
+  } else {
+    messages.push({ role: last?.role === 'user' ? 'system' : 'user', content: notice });
+  }
 }
 
 export function toAnthropicMessages(messages: readonly Message[]): MessageParam[] {
@@ -192,6 +219,8 @@ function stopDetail(reason: string | null, details: RefusalStopDetails | null, s
 }
 
 interface TokenCounts {
+  /** True after `message_start`, which has the first counts. */
+  started: boolean;
   uncached: number;
   cacheRead: number;
   cacheWrite: number;
@@ -226,15 +255,35 @@ type BlockState =
   | { kind: 'redacted'; data: string }
   | { kind: 'other' };
 
-/** Turns the SDK's raw event stream into unified events; `secret` is removed from display text. */
+/**
+ * Turns the SDK's raw event stream into unified events; `secret` is removed from display text.
+ * A stream that fails or is cut off after `message_start` was billed, so the counts received
+ * until then are reported as partial before the error.
+ */
 export async function* translateAnthropicStream(
   events: AsyncIterable<RawMessageStreamEvent>,
   signal?: AbortSignal,
   secret?: string,
 ): AsyncGenerator<StreamEvent> {
+  const counts: TokenCounts = { started: false, uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, thinking: 0 };
+  try {
+    if (yield* translateEvents(events, counts, secret)) return;
+  } catch (error) {
+    if (counts.started) yield { type: 'usage', usage: toUsage(counts, false) };
+    throw error;
+  }
+  if (counts.started) yield { type: 'usage', usage: toUsage(counts, false) };
+  yield endedEarly(signal, 'The stream ended before message_stop.');
+}
+
+/** Returns true once it has yielded a terminal event, and false when the stream was cut off. */
+async function* translateEvents(
+  events: AsyncIterable<RawMessageStreamEvent>,
+  counts: TokenCounts,
+  secret: string | undefined,
+): AsyncGenerator<StreamEvent, boolean> {
   const blocks = new Map<number, BlockState>();
   let toolCount = 0;
-  const counts: TokenCounts = { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, thinking: 0 };
   // The output count in message_start is only a first one; message_delta has the final one.
   let finalCount = false;
   let stopReason: string | null = null;
@@ -242,6 +291,7 @@ export async function* translateAnthropicStream(
   for await (const event of events) {
     switch (event.type) {
       case 'message_start':
+        counts.started = true;
         readCounts(counts, event.message.usage);
         break;
       case 'content_block_start': {
@@ -309,7 +359,7 @@ export async function* translateAnthropicStream(
         const error = unusable(stopReason, toolCalls.length > 0);
         if (error !== undefined) {
           yield { type: 'error', error };
-          return;
+          return true;
         }
         const detail = stopDetail(stopReason, stopDetails, secret);
         yield {
@@ -321,11 +371,11 @@ export async function* translateAnthropicStream(
               : { role: 'assistant', content: text, toolCalls, native: { provider: 'anthropic', items: native } },
           ...(detail === undefined ? {} : { detail }),
         };
-        return;
+        return true;
       }
     }
   }
-  yield endedEarly(signal, 'The stream ended before message_stop.');
+  return false;
 }
 
 function assemble(blocks: Map<number, BlockState>): {
