@@ -2,7 +2,7 @@ name: Release
 
 # Publishes a GitHub release when a version tag (vX.Y.Z) is pushed. Nothing is bumped or
 # pushed from CI: the version is bumped beforehand, on a branch, with scripts/release.py
-# (see "Versioning and releases" in AGENTS.md).
+# (see "How to cut a release" in AGENTS.md).
 #
 # Gates, in order:
 #   1. the tag points at a commit that is reachable from main;
