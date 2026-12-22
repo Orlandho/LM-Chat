@@ -173,7 +173,6 @@ class StageServer:
 
             self._files = StageFiles(stage.usd_stage)
             save_to = check_save_target(stage, self._files, save_to)
-            self._files.start()
         self._stage = stage
         self._allow_writes = allow_writes
         self._save_to = save_to
@@ -193,6 +192,13 @@ class StageServer:
             on_list_tools=self._on_list_tools,
             on_call_tool=self._on_call_tool,
         )
+        if self._files is not None:
+            self._files.start()  # last: from here on, ``close`` must be called
+
+    def close(self) -> None:
+        """End the background process that lists the stage's files, if it still runs."""
+        if self._files is not None:
+            self._files.stop()
 
     @property
     def tool_names(self) -> tuple[str, ...]:
