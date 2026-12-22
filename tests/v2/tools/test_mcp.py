@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import os
+import signal
 import subprocess
 import sys
 from collections.abc import AsyncIterator, Callable
@@ -444,6 +445,51 @@ async def test_a_taskkill_that_hangs_does_not_block_the_close(
     assert await killer.wait() != 0
     assert not connection.is_running
     kill_all_now()
+
+
+_END_THE_LOOP = """
+import asyncio, sys
+from pathlib import Path
+extension, server, folder = sys.argv[1:]
+sys.path.insert(0, extension)
+from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig
+
+async def start_and_leave(passes):
+    pid_file = str(Path(folder) / f"{passes}.pid")
+    hub = McpHub([McpServerConfig("s", sys.executable, ("-I", server, "modern+stubborn", pid_file))])
+    start = asyncio.create_task(hub.start())
+    for _ in range(passes):
+        await asyncio.sleep(0)
+
+for passes in range(1, 9):
+    asyncio.run(start_and_leave(passes))
+    print(passes, flush=True)
+"""
+
+
+def test_the_loop_can_end_while_a_server_process_is_being_created(tmp_path: Path) -> None:
+    # In another process, because a hang here would block the whole test run.
+    extension = str(Path(_mcp_rpc.__file__).parents[3])
+    log = tmp_path / "log.txt"
+    with log.open("wb") as output:
+        child = subprocess.Popen(
+            [sys.executable, "-c", _END_THE_LOOP, extension, SERVER, str(tmp_path)],
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            code = child.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            code = None
+            child.kill()
+            child.wait()
+    written = [path.read_text(encoding="utf-8") for path in tmp_path.glob("*.pid")]
+    alive = [int(pid) for pid in written if pid and _pid_alive(int(pid))]  # empty: killed while writing
+    for pid in alive:
+        os.kill(pid, signal.SIGTERM)
+    assert code == 0, log.read_text(encoding="utf-8", errors="replace")
+    assert not alive
 
 
 async def test_aclose_during_a_restart_leaves_no_child_process(tmp_path: Path) -> None:

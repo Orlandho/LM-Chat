@@ -179,7 +179,8 @@ async def wait_to_the_end(work: asyncio.Future[Any]) -> asyncio.CancelledError |
 
     For work that must not be left half done. Returns the last cancellation, which the
     caller must raise when it has finished. ``work`` itself is cancelled only by the end of
-    the event loop (``asyncio.run`` cancels every task).
+    the event loop (``asyncio.run`` cancels every task once). Then it gets a second cancel
+    from here: after the first one, asyncio can wait forever for a process being created.
     """
     cancelled: asyncio.CancelledError | None = None
     while not work.done():
@@ -187,6 +188,9 @@ async def wait_to_the_end(work: asyncio.Future[Any]) -> asyncio.CancelledError |
             await asyncio.wait({work})
         except asyncio.CancelledError as exc:
             cancelled = exc
+            if isinstance(work, asyncio.Task) and work.cancelling():
+                # On the next pass: until ``work`` has run, two cancels count as one.
+                asyncio.get_running_loop().call_soon(work.cancel)
     return cancelled
 
 
