@@ -151,7 +151,7 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   material bindings, shader connections, inherits, and internal references and payloads, in
   every variant. A move that cannot keep the position (an animated transform, a parent with
   a zero scale, content inside an instance), or that puts a prim under one that references
-  it, fails and changes nothing. Other layers are not
+  it, or under an inactive prim, fails and changes nothing. Other layers are not
   edited; the result names those that still point to the old path, and the prims that
   reference a moved prim and may have moved with it. (LMCHAT-17)
 - CLI and MCP server: `set_transform` works on prims whose ops are not double3 translate and
@@ -213,7 +213,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   no longer loses its tools: its late answer to the version probe is used. A server that
   answers nothing within 60 s is skipped with a message that says so. The 60 s are for the
   whole start, listing its tools included. (LMCHAT-45)
-- Cancelling the connection while MCP servers start leaves none of them running. (LMCHAT-45)
+- Cancelling while MCP servers start or stop leaves none of them running: the cancellation
+  takes effect once all have stopped. On Windows, a `taskkill` that hangs no longer blocks
+  the close. (LMCHAT-45)
 - Anthropic: tool calls run only when the response stopped to use tools. A refusal, output
   that never matched a schema, an output limit reached before any text or call, and a full
   context window now end the turn with an error that says so, instead of a blank answer.
