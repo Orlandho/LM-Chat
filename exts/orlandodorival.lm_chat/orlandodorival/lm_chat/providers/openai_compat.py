@@ -54,6 +54,17 @@ Deliberate choices:
       "none", "required" or ``{"type": "function", "function": {"name": ...}}``
       (https://developers.openai.com/api/reference/resources/chat). Local servers may
       ignore it.
+    - ``ChatRequest.closing_note`` goes at the end of the first ``system`` message, which is
+      created if there is none. A message of its own is not safe: the chat templates of some
+      local models (Mistral Small 3.2, Ministral 3, Mistral Nemo) want strict user/assistant
+      turns, tool messages aside, and refuse a ``user`` message after the tool results; others
+      refuse a second ``system`` message. Nemo's template leaves out the system prompt while a
+      tool loop runs, so that model does not see the note; it still gets no tools.
+    - A turn that failed stays in the history without an answer, so the next ``user`` message
+      follows another one, or tool results. The same templates refuse that in every later
+      request of the chat. The request then has ``_NO_ANSWER`` as the answer of the failed
+      turn; the stored chat does not change. An answer with no text and no calls is sent as
+      ``_NO_ANSWER`` too, because Ministral 3's template refuses an empty one.
 """
 
 from __future__ import annotations
@@ -114,6 +125,8 @@ _FINISH_REASONS = {
 # Optional catalog fields some servers add; none is part of the OpenAI schema.
 _CONTEXT_KEYS = ("context_length", "max_context_length", "context_window", "max_model_len")
 
+_NO_ANSWER = "(This turn ended without an answer.)"
+
 _OPENAI_HOST = "api.openai.com"
 _GEMINI_HOST = "generativelanguage.googleapis.com"
 _GEMINI_MODEL_PREFIX = "models/"
@@ -156,7 +169,10 @@ def build_body(request: ChatRequest, dialect: _Dialect | None = None) -> dict[st
     dialect = dialect or _Dialect()
     body: dict[str, Any] = {
         "model": request.model,
-        "messages": [_wire_message(m, dialect.send_thought_signatures) for m in request.messages],
+        "messages": [
+            _wire_message(m, dialect.send_thought_signatures)
+            for m in _answered(_with_note(request.messages, request.closing_note))
+        ],
         "stream": True,
     }
     if dialect.include_usage:
@@ -176,6 +192,27 @@ def build_body(request: ChatRequest, dialect: _Dialect | None = None) -> dict[st
     if request.max_output_tokens is not None:
         body[dialect.max_tokens_field] = request.max_output_tokens
     return body
+
+
+def _with_note(messages: tuple[Message, ...], note: str) -> tuple[Message, ...]:
+    """``messages`` with ``note`` at the end of the system message, the only first one there can be."""
+    if not note:
+        return messages
+    if messages[0].role != Role.SYSTEM:
+        return (Message.system(note), *messages)
+    system = "\n\n".join(text for text in (messages[0].content, note) if text)
+    return (Message.system(system), *messages[1:])
+
+
+def _answered(messages: Iterable[Message]) -> Iterable[Message]:
+    """``messages`` with ``_NO_ANSWER`` for each earlier turn whose answer is missing or empty."""
+    previous: Role | None = None
+    for message in messages:
+        if message.role == Role.USER and previous in (Role.USER, Role.TOOL):
+            yield Message.assistant(_NO_ANSWER)
+        empty = message.role == Role.ASSISTANT and not message.tool_calls and not message.content.strip()
+        yield Message.assistant(_NO_ANSWER) if empty else message
+        previous = message.role
 
 
 def _tool_choice(choice: ToolChoice) -> str | dict[str, Any]:

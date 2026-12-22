@@ -97,6 +97,11 @@ class ChatRequest:
     ``closed_tools``: with an empty ``tools``, the tools that the earlier requests of this
     turn offered and that the model can no longer call. An adapter whose API needs the same
     tool list in every request of a turn declares them as not callable; the others ignore it.
+
+    ``closing_note`` is a text of the app itself about this request, which must end with tool
+    results. Each adapter puts it where its API takes the app's words (after the results for
+    Anthropic, at the end of the system prompt for the others), never inside a tool result,
+    which a model must not take instructions from.
     """
 
     model: str
@@ -106,6 +111,7 @@ class ChatRequest:
     max_output_tokens: int | None = None
     tool_choice: ToolChoice | None = None
     closed_tools: tuple[ToolSpec, ...] = ()
+    closing_note: str = ""
 
     def __post_init__(self) -> None:
         if not self.model:
@@ -116,6 +122,8 @@ class ChatRequest:
             raise ValueError("a SYSTEM message may only be the first message")
         if self.tools and self.closed_tools:
             raise ValueError("closed_tools needs an empty tools")
+        if self.closing_note and self.messages[-1].role != Role.TOOL:
+            raise ValueError("closing_note needs a tool result as the last message")
         choice = self.tool_choice
         if choice is not None and choice.mode in (ToolChoiceMode.REQUIRED, ToolChoiceMode.TOOL):
             if not self.tools:

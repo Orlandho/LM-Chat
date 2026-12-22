@@ -125,6 +125,13 @@ def test_chat_request_has_open_or_closed_tools_not_both() -> None:
         ChatRequest("m", (Message.user("u"),), tools=(spec,), closed_tools=(spec,))
 
 
+def test_a_closing_note_only_follows_a_tool_result() -> None:
+    call = Message.assistant(tool_calls=(ToolCall("c1", "ok", "{}"),))
+    ChatRequest("m", (Message.user("u"), call, Message.tool(ToolResult("c1", "ok", "x"))), closing_note="n")
+    with pytest.raises(ValueError, match="closing_note"):
+        ChatRequest("m", (Message.user("u"),), closing_note="n")
+
+
 def test_done_carries_the_complete_assistant_message() -> None:
     call = ToolCall("c1", "find_prims", "{}")
     done = Done(Message.assistant("", tool_calls=(call,)), FinishReason.TOOL_CALLS)
