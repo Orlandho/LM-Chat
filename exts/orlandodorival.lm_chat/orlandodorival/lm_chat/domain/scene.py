@@ -4,8 +4,10 @@
 
 from __future__ import annotations
 
+import math
 import unicodedata
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import TypeAlias
 
 from .values import Vec3
@@ -221,3 +223,202 @@ class PrimQuery:
             _check_prim_path(self.root)
         if self.limit < 1:
             raise ValueError("limit must be >= 1")
+
+
+class AssetRefKind(StrEnum):
+    """Where an asset path is authored.
+
+    SUBLAYER: an entry of a layer's ``subLayerPaths``.
+    REFERENCE: a reference on a prim spec (internal references have no asset path).
+    PAYLOAD: a payload on a prim spec.
+    ATTRIBUTE: the value of an ``asset`` or ``asset[]`` attribute, such as a texture file.
+    """
+
+    SUBLAYER = "sublayer"
+    REFERENCE = "reference"
+    PAYLOAD = "payload"
+    ATTRIBUTE = "attribute"
+
+
+@dataclass(frozen=True, slots=True)
+class MissingAsset:
+    """An authored asset path that does not resolve.
+
+    ``asset_path`` is the path as authored. ``layer`` is the identifier of the layer
+    that authors it. ``spec_path`` is where in that layer: the prim spec path for a
+    reference or payload (with any variant selection, e.g. ``/World/Car{lod=high}Body``),
+    the attribute path for an attribute (``/World/Looks/Mat/Tex.inputs:file``), and
+    empty for a sublayer. Every field except ``kind`` is text read from scene files.
+    """
+
+    kind: AssetRefKind
+    asset_path: str
+    layer: str
+    spec_path: str = ""
+
+
+class UncheckedReason(StrEnum):
+    """Why an asset audit did not look an asset path up.
+
+    NETWORK: the lookup could contact another machine (a UNC path, any ``scheme://``
+    path, or a path relative to a layer or searched in a folder on one). The audit never
+    does that, so it cannot tell whether the file exists.
+    EXPRESSION: an Sdf variable expression that could not be evaluated: it is invalid, or
+    a referenced layer authors it and its value depends on variables of that layer.
+    """
+
+    NETWORK = "network"
+    EXPRESSION = "expression"
+
+
+@dataclass(frozen=True, slots=True)
+class UncheckedAsset:
+    """An authored asset path an audit did not look up. The fields are as in ``MissingAsset``."""
+
+    reason: UncheckedReason
+    kind: AssetRefKind
+    asset_path: str
+    layer: str
+    spec_path: str = ""
+
+
+class AuditStop(StrEnum):
+    """Which ``AssetAuditLimits`` bound stopped an asset audit before it scanned everything.
+
+    MAX_MISSING: ``max_missing`` paths were listed and one more was found.
+    MAX_SPECS: ``max_specs`` prim and property specs were read.
+    MAX_PATHS: ``max_paths`` distinct paths were resolved.
+    TIME_BUDGET: the audit ran for ``time_budget_s`` seconds.
+    """
+
+    MAX_MISSING = "max_missing"
+    MAX_SPECS = "max_specs"
+    MAX_PATHS = "max_paths"
+    TIME_BUDGET = "time_budget"
+
+
+@dataclass(frozen=True, slots=True)
+class AssetAuditLimits:
+    """Bounds for ``SceneGateway.audit_missing_assets``.
+
+    ``max_missing`` bounds the output. ``max_specs``, ``max_paths`` and
+    ``time_budget_s`` bound the work, which runs on Kit's main thread: specs read,
+    distinct paths resolved and wall-clock seconds. The first bound reached stops the
+    audit (``MissingAssetsReport.stopped``).
+    """
+
+    max_missing: int = 100
+    max_specs: int = 200_000
+    max_paths: int = 5_000
+    time_budget_s: float = 0.25
+
+    def __post_init__(self) -> None:
+        for name in ("max_missing", "max_specs", "max_paths"):
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name} must be >= 1")
+        if not 0 < self.time_budget_s < math.inf:
+            raise ValueError("time_budget_s must be a positive finite number")
+
+
+@dataclass(frozen=True, slots=True)
+class MissingAssetsReport:
+    """Result of ``SceneGateway.audit_missing_assets``.
+
+    ``missing`` is in scan order: the stage's layer stack (strongest first), then the
+    other layers the stage uses. ``layers_scanned`` of ``layers_total`` layers were
+    scanned (the last one partly when the audit stopped early). ``specs_checked``
+    counts prim and property specs read and ``paths_checked`` the distinct paths
+    resolved. ``modules_skipped`` counts distinct material modules that were not
+    checked: ``info:*:sourceAsset`` search paths such as ``OmniPBR.mdl``, which the
+    renderer finds on its own module search paths, not through ``Ar``.
+
+    ``network_unchecked`` and ``expressions_unchecked`` count the paths that were not
+    looked up for each ``UncheckedReason``, once per layer that authors them.
+    ``unchecked_examples`` holds the first few of each. ``stopped`` names the bound that
+    cut the audit, or is None when no bound did.
+
+    Files that exist but were not scanned, because the audit opens nothing:
+    ``layers_muted`` counts the layers muted on the stage, and ``layers_not_open`` the
+    distinct files that a sublayer, reference or payload names and the stage has not
+    opened (in an unselected variant, an unloaded payload, or below an inactive prim).
+    ``prims_with_clips`` counts the prim specs with value clips, whose files are never
+    checked.
+
+    An empty ``missing`` means that nothing is missing only when ``complete`` is True,
+    and even then it says nothing about asset paths in metadata (such as ``customData``
+    and ``assetInfo``), which an audit never checks or counts.
+    """
+
+    missing: tuple[MissingAsset, ...]
+    layers_scanned: int
+    layers_total: int
+    specs_checked: int
+    paths_checked: int
+    modules_skipped: int = 0
+    stopped: AuditStop | None = None
+    network_unchecked: int = 0
+    expressions_unchecked: int = 0
+    unchecked_examples: tuple[UncheckedAsset, ...] = ()
+    layers_muted: int = 0
+    layers_not_open: int = 0
+    prims_with_clips: int = 0
+
+    @property
+    def truncated(self) -> bool:
+        """True when a bound stopped the audit, so more paths may be missing."""
+        return self.stopped is not None
+
+    @property
+    def unchecked(self) -> int:
+        """How many paths were read but not looked up, material modules included."""
+        return self.network_unchecked + self.expressions_unchecked + self.modules_skipped
+
+    @property
+    def complete(self) -> bool:
+        """True when the audit left out nothing that it knows of.
+
+        No bound stopped it, every path it read was looked up or matched with an open
+        layer, no layer is muted, the stage has open every file its sublayers, references
+        and payloads name, and no prim has value clips. Asset paths in metadata are never
+        checked and do not make this False.
+        """
+        left_out = self.unchecked + self.layers_muted + self.layers_not_open + self.prims_with_clips
+        return not self.truncated and not left_out
+
+
+@dataclass(frozen=True, slots=True)
+class LayerInfo:
+    """One layer of a stage's layer stack.
+
+    ``depth`` is 0 for the session and root layers and grows by one per sublayer level.
+    ``session`` marks the session layer and its sublayers. ``dirty`` means unsaved
+    changes. ``muted`` layers are listed but not used by the stage. ``missing`` means
+    the sublayer path is authored but no layer could be opened for it. A muted or
+    missing layer that is not open reports ``anonymous`` and ``dirty`` as False, and
+    its own sublayers are not listed. ``identifier`` is text read from scene files.
+    """
+
+    identifier: str
+    depth: int
+    session: bool = False
+    anonymous: bool = False
+    dirty: bool = False
+    muted: bool = False
+    missing: bool = False
+    edit_target: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class LayerStackReport:
+    """Result of ``SceneGateway.layer_stack``.
+
+    ``layers`` are in strength order, strongest first: the session layer and its
+    sublayers, then the root layer and its sublayers, each sublayer tree depth-first.
+    ``edit_target`` is the identifier of the layer that receives edits, or None when that
+    layer is no longer open. ``truncated`` is True when the stack had more layers than
+    were listed.
+    """
+
+    layers: tuple[LayerInfo, ...]
+    edit_target: str | None
+    truncated: bool = False

@@ -165,7 +165,8 @@ messages, logs or `repr`.
 ## (b) Scene
 
 **Owns:**
-- `pkg/scene/usd_read.py`, `pkg/scene/usd_values.py`, `pkg/scene/usd_gateway.py`
+- `pkg/scene/usd_read.py`, `pkg/scene/usd_network.py`, `pkg/scene/usd_values.py`,
+  `pkg/scene/usd_gateway.py`
 - `pkg/kit/scene_gateway.py`, `pkg/kit/undo.py`
 - `tests/v2/scene/**`, `pkg/kit/tests/test_scene_gateway.py`
 
@@ -431,7 +432,7 @@ While porting:
 |---|---|---|---|---|
 | `logic/chat_history.py` | JSON file per session; the `LM_CHAT_STORAGE_PATH` override; the `0o700` directory; `generate_title_from_prompt`; export and import as JSON; the v1 file reader | dict-based API; `print` error reporting | `pkg/app/history.py` | (e) |
 | `logic/settings_manager.py` | provider list and defaults; custom models; MCP server entries; reading v1 `settings.json`; an API key from the environment or the file (v2 order: environment variable first, then the file) | execution/turbo modes (replaced by approval); cluster and VRAM managers (out of scope for 2.0) | `pkg/app/settings.py`; presets go to `pkg/providers/presets.py` (a) | (e), (a) |
-| `logic/usd_inspector.py` | `find_prims_by_query` as `find_prims` | `_is_mock` fallbacks; `audit_missing_assets` and `get_layer_stack_status` (deferred, possible future READ tools) | `pkg/scene/usd_read.py` | (b) |
+| `logic/usd_inspector.py` | `find_prims_by_query` as `find_prims` | `_is_mock` fallbacks; `audit_missing_assets` and `get_layer_stack_status` (deferred; redesigned in LMCHAT-17 as the READ tools `audit_missing_assets` and `get_layer_stack`) | `pkg/scene/usd_read.py` | (b) |
 | `logic/usd_context.py` | `get_stage_context_as_json` as `build_snapshot`; `get_prim_summary` as `describe_prim` | `_is_mock` fallbacks; JSON string output (now typed values) | `pkg/scene/usd_read.py` | (b) |
 | `mcp/omni_mcp_registry.py` | stdio subprocess launch and JSON-RPC framing ideas | global registry; the hard-coded protocol version `2024-11-05`; unmarked output | `pkg/tools/mcp.py` | (c) |
 | `logic/usd_controller.py` (fix branch) | command wrappers and undo grouping | `exec` sandbox, AST transformer, cooperative budgets, mock proxies | `pkg/kit/scene_gateway.py`, `pkg/kit/undo.py` | (b) |

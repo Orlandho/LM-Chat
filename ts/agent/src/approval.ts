@@ -54,12 +54,13 @@ export function createApprovalPolicy(options: ApprovalPolicyOptions): Approver {
 interface TerminalInput extends NodeJS.ReadableStream {
   readonly isTTY?: boolean;
   readonly readableEnded?: boolean;
+  readonly destroyed?: boolean;
 }
 
 /**
  * Returns an `Ask` bound to the terminal, or `undefined` when `input` is not a TTY.
- * End of input answers "" (a denial). Readline takes Ctrl+C while it is reading, so the
- * process gets no SIGINT; `onInterrupt` is called instead.
+ * An input that ends, fails or is destroyed answers "" (a denial). Readline takes Ctrl+C
+ * while it is reading, so the process gets no SIGINT; `onInterrupt` is called instead.
  */
 export function terminalAsk(
   input: TerminalInput,
@@ -68,11 +69,18 @@ export function terminalAsk(
 ): Ask | undefined {
   if (input.isTTY !== true) return undefined;
   return async (question, signal) => {
-    if (input.readableEnded === true) return '';
+    if (input.readableEnded === true || input.destroyed === true) return '';
     // Only the last line is the readline prompt, which is redrawn while typing.
     const split = question.lastIndexOf('\n') + 1;
     output.write(question.slice(0, split));
     const rl = createInterface({ input, output, terminal: true });
+    // Readline closes when the input ends, but does not notice that it was destroyed.
+    const closeInterface = (): void => {
+      rl.close();
+    };
+    input.once('close', closeInterface);
+    // Readline re-emits an input error on itself, where it would be uncaught.
+    rl.on('error', closeInterface);
     const closed = new Promise<string>((resolve) => {
       rl.once('close', () => {
         resolve('');
@@ -85,6 +93,7 @@ export function terminalAsk(
     try {
       return await Promise.race([rl.question(question.slice(split), { signal }), closed]);
     } finally {
+      input.removeListener('close', closeInterface);
       rl.close();
     }
   };

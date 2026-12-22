@@ -49,7 +49,11 @@ Implemented on `develop` and covered by pytest or the Kit tests:
   still gets an answer.
 - **Typed scene tools** (`tools/scene_tools.py`):
   - READ: `scene_snapshot`, `describe_prim` (including the prim's world-space bounding
-    box, `PrimDetail.world_bbox`), `find_prims`;
+    box, `PrimDetail.world_bbox`), `find_prims`, `audit_missing_assets` (sublayers,
+    references, payloads and asset attributes such as textures that do not resolve, with
+    the layer and prim that author each; network paths are counted, never contacted) and
+    `get_layer_stack` (layers in strength order, with anonymous, dirty, muted and missing
+    flags and the edit target);
   - WRITE: `apply_scene_ops`, a batch of up to 64 ops (`create_prim`, `delete_prims`,
     `set_transform`, `set_attribute`, `bind_material`, `group_prims`, `move_prim`)
     applied all or nothing.
@@ -222,7 +226,9 @@ bidirectional and invisible characters in a preview are shown as escapes (`\u202
 ask: `--save`, `--save-as`, or `/save [FILE]` in the REPL. The REPL also has `/undo`, which
 reverts the last turn as a whole (every batch it applied, and its messages), and `/help`.
 Ctrl-C cancels the running turn; at the prompt it ends the session without saving. Exit
-codes: 0 ok, 1 runtime error, 2 usage error, 130 interrupted.
+codes: 0 ok, 1 runtime error, 2 usage error, 3 incomplete (a `--prompt` turn was stopped by
+the tool round or repair budget, or the model gave no answer), 130 interrupted. A run that
+ends with 3 still saves the changes you approved when `--save` or `--save-as` is given.
 
 A save never replaces work by surprise: `--save` refuses if the stage file changed on disk
 since it was opened, other existing files need `--overwrite` (in the REPL,
@@ -312,7 +318,7 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
 
 | Tool | Listed | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
 |---|---|---|---|---|---|
-| `scene_snapshot`, `describe_prim`, `find_prims` | always | true | not set | not set | false |
+| `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack` | always | true | not set | not set | false |
 | `apply_scene_ops` | with `--allow-writes` | false | true | false | false |
 | `undo_last` | with `--allow-writes` | false | true | false | false |
 | `save_stage` | with `--allow-writes` and `--save-to` | false | true | false | false |
@@ -343,6 +349,9 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
 - Only `save_stage` writes a file, and only to `--save-to`, replacing it if it exists. The
   server refuses a `--save-to` that is the `--stage` file or any other file the stage
   names, even one that is missing or not in use (an unselected variant, a value clip).
+- The server lists those files once, in the background, so a slow network share does not
+  delay start-up. Until the list is ready `save_stage` answers "still listing", and if it
+  cannot be made (a damaged layer, over 5 minutes) saving stays off; the other tools work.
 - As with the CLI, only the root layer is saved, and a relative reference breaks if
   `--save-to` is in another folder.
 

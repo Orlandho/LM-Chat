@@ -40,6 +40,7 @@ from typing import Protocol
 from omni import ui
 
 from ..agent.events import (
+    NO_ANSWER_TEXT,
     AgentEvent,
     RoundStarted,
     ToolCallFinished,
@@ -726,6 +727,8 @@ class ChatWindow(ChatView):
         self._reasoning = None
         if event.error is not None:
             self._add(f"Provider error ({event.error.kind.value}): {event.error.message}", "error", "error")
+        if event.no_answer:
+            self._add(NO_ANSWER_TEXT, "notice", style_name="notice")
         notice = _END_NOTICES.get(event.reason)
         if notice:
             self._add(notice, "notice", style_name="notice")
