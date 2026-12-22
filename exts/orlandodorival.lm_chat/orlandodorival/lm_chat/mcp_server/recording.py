@@ -174,7 +174,13 @@ _DATA_SCHEMAS: dict[str, _Schema] = {
             "network_unchecked": _INTEGER,
             "expressions_unchecked": _INTEGER,
             "unchecked_examples": {"type": "array", "items": _object({"reason": _STRING, **_ASSET})},
-            "complete": _BOOLEAN,
+            "layers_muted": _INTEGER,
+            "layers_not_open": _INTEGER,
+            "prims_with_clips": _INTEGER,
+            "complete": {
+                "type": "boolean",
+                "description": "Nothing was left out. Asset paths in metadata are never checked.",
+            },
         }
     ),
     "get_layer_stack": _object(

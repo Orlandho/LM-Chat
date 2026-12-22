@@ -91,7 +91,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   that do not resolve, with the authoring layer and prim, capped) and `get_layer_stack`
   (layers in strength order with anonymous, dirty, muted and missing flags and the edit
   target), on both scene gateways. Neither contacts another machine: the audit counts
-  network paths, and variable expressions it cannot evaluate, as not checked. (LMCHAT-17)
+  network paths, and variable expressions it cannot evaluate, as not checked. It also
+  counts muted layers, files the stage has not opened and prims with value clips, and does
+  not call itself complete when there are any. (LMCHAT-17)
 - Command-line host, `python -m orlandodorival.lm_chat.cli --stage <file.usda>`: the same
   agent loop on a USD file with usd-core, without Omniverse. y/N approval prompts in the
   terminal (denied when stdin is not a terminal; `--approve-writes` covers WRITE only),
