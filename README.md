@@ -109,8 +109,8 @@ untested.
 ## Requirements
 
 - An Omniverse Kit app.
-  - **Kit 107.3.7:** the Kit test suite passes (57 tests in one Kit process: smoke, saved chats, scene
-    gateway, Python executor and the end-to-end acceptance test).
+  - **Kit 107.3.7:** the Kit test suite passes (61 tests in one Kit process: smoke, saved chats, scene
+    gateway, scene editing, Python executor and the end-to-end acceptance test).
   - **Kit 110:** the extension loads (maintainer check). The Kit test suite has not been
     run on it yet.
 - Kit extensions it depends on (`config/extension.toml`): `omni.kit.pip_archive` (its
