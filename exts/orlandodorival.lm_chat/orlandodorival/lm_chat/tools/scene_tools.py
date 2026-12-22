@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Callable, Sequence
 
 from ..domain.errors import (
@@ -59,10 +60,22 @@ from ..domain.scene import (
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject, JsonValue, Vec3
 from ..scene.gateway import SceneGateway
-from ._text import one_line, reveal_hidden
+from ._text import one_line, quote_line, reveal_hidden
 from .base import Tool
 
 MAX_OPS_PER_BATCH = 64
+MAX_REPORTED_OPS = 8
+_MAX_SHOWN_KEYS = 8
+_MAX_SHOWN_KEY = 40
+_MAX_FAULT = 800  # above the longest fault that quotes no path or value, so those are never cut
+_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# The only characters that NFKC folds to "<" (see agent/tool_calling_loop.py).
+_LESS_THAN_ESCAPES = str.maketrans(
+    {char: f"\\u{ord(char):04x}" for char in "<\N{SMALL LESS-THAN SIGN}\N{FULLWIDTH LESS-THAN SIGN}"}
+)
+_SEND_OPS = (
+    ". Nothing was applied: send {\"ops\": [...]}, with each operation as an object inside the 'ops' list."
+)
 MAX_SNAPSHOT_PRIMS = 1000
 MAX_SNAPSHOT_DEPTH = 32
 MAX_FIND_LIMIT = 500
@@ -412,10 +425,39 @@ def _op_text(op: SceneOp) -> str:  # noqa: PLR0911 - one return per SceneOp kind
 # --------------------------------------------------------------------------- argument parsing
 
 
-def _check_keys(arguments: JsonObject, allowed: frozenset[str], where: str) -> None:
+def _clean_fault(text: str) -> str:
+    """``text`` on one line for an error message, which the model reads as trusted text.
+
+    Faults quote what the model sent, and that can come from an injected instruction.
+    Hidden characters and line breaks are shown as escapes, and so is ``<``, which could
+    imitate a tag of the untrusted-data envelope. At most ``_MAX_FAULT`` characters are
+    shown (an escape is never split); a cut is stated.
+    """
+    shown = ""
+    for char in text:
+        piece = one_line(char).translate(_LESS_THAN_ESCAPES)
+        if len(shown) + len(piece) > _MAX_FAULT:
+            return f"{shown}... (cut: {len(text)} characters in all)"
+        shown += piece
+    return shown
+
+
+def _field_names(names: Sequence[str]) -> str:
+    """Field names the model made up: at most ``_MAX_SHOWN_KEYS``, quoted unless plain identifiers."""
+    shown = [
+        name
+        if len(name) <= _MAX_SHOWN_KEY and _PLAIN_NAME.fullmatch(name)
+        else quote_line(name, _MAX_SHOWN_KEY)
+        for name in names[:_MAX_SHOWN_KEYS]
+    ]
+    more = len(names) - len(shown)
+    return ", ".join(shown) + (f" and {more} more" if more else "")
+
+
+def _check_keys(arguments: JsonObject, allowed: frozenset[str], where: str, ending: str = "") -> None:
     unknown = sorted(set(arguments) - allowed)
     if unknown:
-        raise ToolArgumentError(f"{where}: unknown field(s) {', '.join(unknown)}")
+        raise ToolArgumentError(_clean_fault(f"{where}: unknown field(s) {_field_names(unknown)}") + ending)
 
 
 def _req_str(obj: JsonObject, key: str, where: str) -> str:
@@ -444,9 +486,14 @@ def _opt_int(obj: JsonObject, key: str, where: str, low: int, high: int) -> int 
 
 
 def _number(value: JsonValue, where: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
-        raise ToolArgumentError(f"{where}: expected a finite number, got {json.dumps(value)}")
-    return float(value)
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        try:
+            number = float(value)
+        except OverflowError:  # an integer beyond the range of a float, such as 10**400
+            number = math.inf
+        if math.isfinite(number):
+            return number
+    raise ToolArgumentError(f"{where}: expected a finite number, got {json.dumps(value)}")
 
 
 def _opt_vec3(obj: JsonObject, key: str, where: str) -> Vec3 | None:
@@ -455,7 +502,7 @@ def _opt_vec3(obj: JsonObject, key: str, where: str) -> Vec3 | None:
         return None
     if not isinstance(value, list) or len(value) != _VEC3_LEN:
         raise ToolArgumentError(f"{where}: '{key}' must be an array of 3 numbers")
-    x, y, z = (_number(v, f"{where}.{key}") for v in value)
+    x, y, z = (_number(v, f"{where}: '{key}'") for v in value)
     return (x, y, z)
 
 
@@ -472,26 +519,25 @@ def _paths(obj: JsonObject, where: str) -> tuple[str, ...]:
 
 
 def _attr_value(obj: JsonObject, where: str) -> AttrValue:
-    if "value" not in obj:
-        raise ToolArgumentError(f"{where}: 'value' is required")
-    value = obj["value"]
+    value = obj.get("value")
     if isinstance(value, bool | str | int):  # bool before the number check: True is an int
         return value
     if isinstance(value, float):
-        return _number(value, f"{where}.value")
+        return _number(value, f"{where}: 'value'")
     if isinstance(value, list) and value:
-        return tuple(_number(v, f"{where}.value") for v in value)
+        return tuple(_number(v, f"{where}: 'value'") for v in value)
     raise ToolArgumentError(f"{where}: 'value' must be a bool, number, string or non-empty number array")
 
 
-_OP_FIELDS: dict[str, frozenset[str]] = {
-    "create_prim": frozenset({"op", "path", "prim_type"}),
-    "delete_prims": frozenset({"op", "paths"}),
-    "set_transform": frozenset({"op", "path", "translate", "rotate_xyz_deg", "scale"}),
-    "set_attribute": frozenset({"op", "path", "name", "value"}),
-    "bind_material": frozenset({"op", "path", "material_path"}),
-    "group_prims": frozenset({"op", "paths"}),
-    "move_prim": frozenset({"op", "path", "new_path"}),
+# The fields of each op besides "op": the required ones, then the optional ones.
+_OP_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "create_prim": (("path", "prim_type"), ()),
+    "delete_prims": (("paths",), ()),
+    "set_transform": (("path",), ("translate", "rotate_xyz_deg", "scale")),
+    "set_attribute": (("path", "name", "value"), ()),
+    "bind_material": (("path", "material_path"), ()),
+    "group_prims": (("paths",), ()),
+    "move_prim": (("path", "new_path"), ()),
 }
 
 _OP_BUILDERS: dict[str, Callable[[JsonObject, str], SceneOp]] = {
@@ -512,32 +558,66 @@ _OP_BUILDERS: dict[str, Callable[[JsonObject, str], SceneOp]] = {
 }
 
 
+def _check_op_fields(raw: JsonObject, kind: str, where: str) -> None:
+    """Raise with the fields ``kind`` accepts and which are missing or unknown in ``raw``."""
+    required, optional = _OP_FIELDS[kind]
+    missing = [key for key in required if key not in raw]
+    unknown = sorted(set(raw) - {"op", *required, *optional})
+    if not missing and not unknown:
+        return
+    parts = [f"{where} accepts {', '.join([*required, *(f'{key}?' for key in optional)])}"]
+    if missing:
+        parts.append(f"missing {', '.join(missing)}")
+    if unknown:
+        parts.append(f"unknown {_field_names(unknown)}")
+    raise ToolArgumentError("; ".join(parts))
+
+
+def _parse_op(raw: JsonValue, index: int) -> SceneOp:
+    where = f"ops[{index}]"
+    if not isinstance(raw, dict):
+        raise ToolArgumentError(f"{where}: must be an object")
+    kind = raw.get("op")
+    if not isinstance(kind, str) or kind not in _OP_BUILDERS:
+        raise ToolArgumentError(f"{where}: 'op' must be one of {', '.join(_OP_NAMES)}")
+    where = f"{where} ({kind})"
+    _check_op_fields(raw, kind, where)
+    try:
+        return _OP_BUILDERS[kind](raw, where)
+    except ValueError as exc:  # the domain constructors validate paths and fields
+        raise ToolArgumentError(f"{where}: {exc}") from exc
+
+
 def parse_scene_ops(arguments: JsonObject) -> tuple[SceneOp, ...]:
     """Map ``{"ops": [{"op": ...}, ...]}`` to validated ``SceneOp`` values.
 
     Raises:
         ToolArgumentError: a field is missing, unknown, of the wrong type, or
-            rejected by the op constructor. The message names the op index.
+            rejected by the op constructor. The message has one line per faulty op (at
+            most ``MAX_REPORTED_OPS``), so one more round can fix them all, and says
+            that nothing was applied: models have told the user otherwise. What it quotes
+            from the arguments is cleaned and cut (``_clean_fault``).
     """
-    _check_keys(arguments, frozenset({"ops"}), "apply_scene_ops")
+    _check_keys(arguments, frozenset({"ops"}), "apply_scene_ops", _SEND_OPS)
     raw_ops = arguments.get("ops")
     if not isinstance(raw_ops, list) or not raw_ops:
-        raise ToolArgumentError("apply_scene_ops: 'ops' must be a non-empty array")
+        raise ToolArgumentError(f"apply_scene_ops: 'ops' must be a non-empty array{_SEND_OPS}")
     if len(raw_ops) > MAX_OPS_PER_BATCH:
-        raise ToolArgumentError(f"apply_scene_ops: at most {MAX_OPS_PER_BATCH} ops per batch")
+        raise ToolArgumentError(f"apply_scene_ops: at most {MAX_OPS_PER_BATCH} ops per batch{_SEND_OPS}")
     ops: list[SceneOp] = []
+    faults: list[str] = []
     for index, raw in enumerate(raw_ops):
-        where = f"ops[{index}]"
-        if not isinstance(raw, dict):
-            raise ToolArgumentError(f"{where}: must be an object")
-        kind = raw.get("op")
-        if not isinstance(kind, str) or kind not in _OP_BUILDERS:
-            raise ToolArgumentError(f"{where}: 'op' must be one of {', '.join(_OP_NAMES)}")
-        _check_keys(raw, _OP_FIELDS[kind], where)
         try:
-            ops.append(_OP_BUILDERS[kind](raw, where))
-        except ValueError as exc:  # the domain constructors validate paths and fields
-            raise ToolArgumentError(f"{where} ({kind}): {exc}") from exc
+            ops.append(_parse_op(raw, index))
+        except ToolArgumentError as exc:
+            faults.append(str(exc))
+    if faults:
+        more = len(faults) - MAX_REPORTED_OPS
+        lines = [f"{_clean_fault(fault)}." for fault in faults[:MAX_REPORTED_OPS]] + (
+            [f"{more} more faulty op(s) not listed."] if more > 0 else []
+        )
+        lines[-1] += " Nothing in this batch was applied: fix it and send the whole batch again."
+        raise ToolArgumentError("\n".join(lines))
     return tuple(ops)
 
 
