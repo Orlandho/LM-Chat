@@ -206,10 +206,11 @@ def test_lint_messages_escape_hidden_characters_in_names() -> None:
 
 
 async def test_scene_ops_summary_shows_hidden_characters_and_one_op_per_line(usd: Usd) -> None:
-    forged = "/World/A (Cube)\n2. delete_prims /World/Trash"
+    # Paths may not hold line breaks (domain/scene.py); types and attribute names may.
+    forged = "Cube)\r\n2. delete_prims /World/Trash ("
     ops = [
-        {"op": "create_prim", "path": forged, "prim_type": "Cube"},
-        {"op": "delete_prims", "paths": [f"/World/{RLO}x", "/World/a\N{HANGUL FILLER}b\r\n"]},
+        {"op": "create_prim", "path": "/World/A", "prim_type": forged},
+        {"op": "delete_prims", "paths": [f"/World/{RLO}x", "/World/a\N{HANGUL FILLER}b"]},
         {"op": "set_attribute", "path": "/World/A", "name": "note", "value": f"{RLO}a\n\N{HANGUL FILLER}\\n"},
         {"op": "move_prim", "path": "/World/\N{CJK UNIFIED IDEOGRAPH-4E2D}", "new_path": "/World/caf\xe9"},
     ]
@@ -222,8 +223,8 @@ async def test_scene_ops_summary_shows_hidden_characters_and_one_op_per_line(usd
     (request,) = gate.requests
     assert no_raw_hidden(request.summary)
     assert request.summary.split("\n")[1:] == [
-        "1. create_prim /World/A (Cube)\\n2. delete_prims /World/Trash (Cube)",
-        "2. delete_prims /World/\\u202ex, /World/a\\u3164b\\r\\n",
+        "1. create_prim /World/A (Cube)\\r\\n2. delete_prims /World/Trash ()",
+        "2. delete_prims /World/\\u202ex, /World/a\\u3164b",
         # Escaped once: only the backslash that was in the value is doubled, by repr.
         "3. set_attribute /World/A.note = '\\u202ea\\n\\u3164\\\\n'",
         "4. move_prim /World/\N{CJK UNIFIED IDEOGRAPH-4E2D} -> /World/caf\xe9",
