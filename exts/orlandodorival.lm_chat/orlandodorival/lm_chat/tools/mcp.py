@@ -150,7 +150,7 @@ class _Server:
             self.config.args,
             dict(self.config.env),
             probe_timeout_s=self.hub.probe_timeout_s,
-            request_timeout_s=self.hub.request_timeout_s,
+            start_timeout_s=self.hub.start_timeout_s,
         )
         self.session = session
         return session
@@ -255,11 +255,12 @@ class McpHub:
     """Owns the MCP server subprocesses and their tools.
 
     Timeouts are plain attributes so the composition root (and tests) can tune them:
-    ``probe_timeout_s`` for the ``server/discover`` probe, ``start_timeout_s`` for
-    start plus tool listing per server, ``request_timeout_s`` for the handshake and
-    listing requests, ``call_timeout_s`` as an upper bound for one tool call (the
-    agent's ``tool_timeout_s`` usually cancels earlier), and ``shutdown_grace_s``
-    for each shutdown step.
+    ``probe_timeout_s`` for the ``server/discover`` probe alone, before ``initialize`` is
+    tried too (a slow server is not given up then), ``start_timeout_s`` for a started
+    server to settle a protocol version, and again for listing all its tools,
+    ``request_timeout_s`` for each listing request, ``call_timeout_s`` as an upper bound
+    for one tool call (the agent's ``tool_timeout_s`` usually cancels earlier), and
+    ``shutdown_grace_s`` for each shutdown step.
     """
 
     def __init__(self, servers: Sequence[McpServerConfig]) -> None:
@@ -309,11 +310,12 @@ class McpHub:
     async def _start_one(self, config: McpServerConfig) -> tuple[_Server | None, tuple[RemoteTool, ...]]:
         server = _Server(self, config)
         try:
+            session = await server.open()
             async with asyncio.timeout(self.start_timeout_s):
-                session = await server.open()
                 remote_tools = await session.list_tools(self.request_timeout_s)
         except (McpError, TimeoutError) as exc:
-            _log.warning("MCP server %r skipped: %s", config.name, exc or "start timed out")
+            reason = str(exc) or "it started, but did not list its tools in time"
+            _log.warning("MCP server %r skipped: %s", config.name, reason)
             await server.aclose()
             return None, ()
         except asyncio.CancelledError:

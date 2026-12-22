@@ -160,6 +160,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   the turn. In tool arguments it is an invalid call, which the model may repair; in a
   provider's answer, a protocol error; from an MCP server, an ignored line, as is a number
   with too many digits. (LMCHAT-47)
+- An MCP server that needs over 5 s to start (a first `npx` download, an antivirus scan)
+  no longer loses its tools: its late answer to the version probe is used. A server that
+  answers nothing within 60 s is skipped with a message that says so. (LMCHAT-45)
 
 ### Changed
 
