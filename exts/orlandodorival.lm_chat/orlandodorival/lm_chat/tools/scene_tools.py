@@ -2,15 +2,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """Typed scene tools: the main path for scene changes.
 
-READ tools (``scene_snapshot``, ``describe_prim``, ``find_prims``) never ask for
-approval. The WRITE tool ``apply_scene_ops`` takes one batch of typed operations,
-which the gateway applies all or nothing as one undo step. Every op is validated by
-its domain constructor before anything touches the stage, so ``preview`` (shown in
-the approval dialog) and ``run`` see exactly the same batch.
+READ tools (``scene_snapshot``, ``describe_prim``, ``find_prims``,
+``audit_missing_assets``, ``get_layer_stack``) never ask for approval. The WRITE tool
+``apply_scene_ops`` takes one batch of typed operations, which the gateway applies all
+or nothing as one undo step. Every op is validated by its domain constructor before
+anything touches the stage, so ``preview`` (shown in the approval dialog) and ``run``
+see exactly the same batch.
 
-Scene text (prim names, attribute values) comes from the stage and may carry text
-aimed at the model. These tools report it as data; the control against prompt
-injection is the approval of WRITE and EXTERNAL calls, not this formatting.
+Scene text (prim names, attribute values, asset paths, layer identifiers) comes from
+the stage and its files and may carry text aimed at the model. These tools report it
+as data; the control against prompt injection is the approval of WRITE and EXTERNAL
+calls, not this formatting. Free-form file text in the asset and layer tools (asset
+paths, layer identifiers, spec paths) is quoted, cut at ``MAX_FILE_TEXT`` characters
+and has its line breaks and hidden characters (``_text.HIDDEN_RANGES``) escaped
+(``quote_file_text``), so it cannot add lines to the output.
 
 Owner: work piece (c), agent and tools.
 """
@@ -29,11 +34,17 @@ from ..domain.errors import (
     ToolExecutionError,
 )
 from ..domain.scene import (
+    AssetAuditLimits,
     AttrValue,
+    AuditStop,
     BindMaterial,
     CreatePrim,
     DeletePrims,
     GroupPrims,
+    LayerInfo,
+    LayerStackReport,
+    MissingAsset,
+    MissingAssetsReport,
     MovePrim,
     PrimDetail,
     PrimQuery,
@@ -42,18 +53,22 @@ from ..domain.scene import (
     SetAttribute,
     SetTransform,
     SnapshotLimits,
+    UncheckedAsset,
+    UncheckedReason,
 )
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject, JsonValue, Vec3
 from ..scene.gateway import SceneGateway
+from ._text import one_line, reveal_hidden
 from .base import Tool
 
 MAX_OPS_PER_BATCH = 64
 MAX_SNAPSHOT_PRIMS = 1000
 MAX_SNAPSHOT_DEPTH = 32
 MAX_FIND_LIMIT = 500
+MAX_AUDIT_RESULTS = 500
+MAX_FILE_TEXT = 300
 _VEC3_LEN = 3
-
 _OP_NAMES = (
     "create_prim",
     "delete_prims",
@@ -98,6 +113,21 @@ _FIND_SCHEMA: JsonObject = {
     },
     "additionalProperties": False,
 }
+
+_AUDIT_SCHEMA: JsonObject = {
+    "type": "object",
+    "properties": {
+        "max_results": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": MAX_AUDIT_RESULTS,
+            "description": "Most missing asset paths to list. Default 100.",
+        }
+    },
+    "additionalProperties": False,
+}
+
+_NO_ARGUMENTS_SCHEMA: JsonObject = {"type": "object", "properties": {}, "additionalProperties": False}
 
 _APPLY_SCHEMA: JsonObject = {
     "type": "object",
@@ -147,13 +177,16 @@ _APPLY_DESCRIPTION = (
 def make_scene_tools(scene: SceneGateway) -> tuple[Tool, ...]:
     """Build the scene tool set over ``scene``.
 
-    READ: ``scene_snapshot``, ``describe_prim``, ``find_prims``.
+    READ: ``scene_snapshot``, ``describe_prim``, ``find_prims``, ``audit_missing_assets``,
+    ``get_layer_stack``.
     WRITE: ``apply_scene_ops`` (one batch of typed ops, one undo step).
     """
     return (
         _SnapshotTool(scene),
         _DescribePrimTool(scene),
         _FindPrimsTool(scene),
+        _AuditMissingAssetsTool(scene),
+        _LayerStackTool(scene),
         _ApplySceneOpsTool(scene),
     )
 
@@ -196,12 +229,149 @@ def _format_prim_detail(detail: PrimDetail) -> str:
     return "\n".join(lines)
 
 
+def quote_file_text(text: str, limit: int = MAX_FILE_TEXT) -> str:
+    """Return text read from a scene file as one quoted line, cut at ``limit`` characters.
+
+    JSON escapes quotes, backslashes and line breaks; ``reveal_hidden`` escapes the
+    other hidden characters (line separators, bidirectional overrides, zero-width
+    characters). The cut comes first, so an escape is never split.
+    """
+    cut = text if len(text) <= limit else text[: limit - 1] + "…"
+    return reveal_hidden(json.dumps(cut, ensure_ascii=False))
+
+
+_STOP_TEXT = {
+    AuditStop.MAX_MISSING: "after {missing} missing paths",
+    AuditStop.MAX_SPECS: "after reading {specs} specs",
+    AuditStop.MAX_PATHS: "after resolving {paths} distinct paths",
+    AuditStop.TIME_BUDGET: "at its time budget",
+}
+
+
+_STOP_ADVICE = {
+    AuditStop.MAX_MISSING: f"Call again with a larger max_results (up to {MAX_AUDIT_RESULTS}).",
+    AuditStop.MAX_SPECS: "This is a fixed work limit, so calling again gives the same result.",
+    AuditStop.MAX_PATHS: "This is a fixed work limit, so calling again gives the same result.",
+    AuditStop.TIME_BUDGET: "The stage may be large, or its files slow to look up.",
+}
+
+_UNCHECKED_TEXT = {
+    UncheckedReason.NETWORK: (
+        "path(s) not checked (network): they lead to another machine, which this tool never contacts, "
+        "so they may or may not exist"
+    ),
+    UncheckedReason.EXPRESSION: (
+        "variable expression(s) not checked: they cannot be evaluated here, so the files they name may or "
+        "may not exist"
+    ),
+}
+
+
+def format_missing_assets(report: MissingAssetsReport) -> str:
+    """Render an asset audit for the model, grouped by the layer that authors each path.
+
+    The notes on what was not checked come before the list, because the callers cut long
+    results at the end.
+    """
+    count = f"{len(report.missing)}{'+' if report.truncated else ''}"
+    lines = [
+        f"scanned {report.layers_scanned} of {report.layers_total} layer(s), {report.specs_checked} "
+        f"spec(s), {report.paths_checked} distinct asset path(s); {count} do not resolve"
+        + (f", {report.unchecked} not checked" if report.unchecked else "")
+    ]
+    if not report.missing and not report.complete:
+        lines.append("[incomplete: no missing path was found, but not every path was checked.]")
+    lines.extend(_audit_notes(report))
+    by_layer: dict[str, list[MissingAsset]] = {}
+    for missing in report.missing:
+        by_layer.setdefault(missing.layer, []).append(missing)
+    for layer, entries in by_layer.items():
+        lines.append(f"layer {quote_file_text(layer)}:")
+        lines.extend(f"  {_format_asset(entry)}" for entry in entries)
+    return "\n".join(lines)
+
+
+def _audit_notes(report: MissingAssetsReport) -> list[str]:
+    """What the audit did not check, and why, with a few examples of each kind."""
+    notes: list[str] = []
+    if report.stopped is not None:
+        where = _STOP_TEXT[report.stopped].format(
+            missing=len(report.missing), specs=report.specs_checked, paths=report.paths_checked
+        )
+        notes.append(
+            f"[truncated: the audit stopped {where} ({report.stopped}); the last layer was scanned "
+            f"only in part and later layers not at all. {_STOP_ADVICE[report.stopped]}]"
+        )
+    for reason, count in (
+        (UncheckedReason.NETWORK, report.network_unchecked),
+        (UncheckedReason.EXPRESSION, report.expressions_unchecked),
+    ):
+        if count:
+            notes.append(f"[{count} {_UNCHECKED_TEXT[reason]}. Examples:")
+            notes.extend(
+                f"  {_format_asset(example)} in layer {quote_file_text(example.layer)}"
+                for example in report.unchecked_examples
+                if example.reason is reason
+            )
+            notes[-1] += "]"
+    if report.modules_skipped:
+        notes.append(
+            f"[{report.modules_skipped} material module path(s) (info:*:sourceAsset search paths such "
+            "as OmniPBR.mdl) not checked: the renderer finds them on its own module search paths.]"
+        )
+    return notes
+
+
+def _format_asset(asset: MissingAsset | UncheckedAsset) -> str:
+    where = f" at {quote_file_text(asset.spec_path)}" if asset.spec_path else ""
+    return f"{asset.kind} {quote_file_text(asset.asset_path)}{where}"
+
+
+def format_layer_stack(report: LayerStackReport) -> str:
+    """Render a layer stack for the model, strongest layer first, sublayers indented."""
+    if report.edit_target is None:
+        target = "none (the layer that was the edit target is no longer open)"
+    else:
+        target = quote_file_text(report.edit_target)
+    lines = [f"edit_target: {target}"]
+    if report.truncated:
+        lines.append(f"[truncated: only the first {len(report.layers)} layers are listed]")
+    lines.append("layers, strongest first (* = edit target; sublayers indented under their parent):")
+    lines.extend(_format_layer(layer) for layer in report.layers)
+    return "\n".join(lines)
+
+
+def _format_layer(layer: LayerInfo) -> str:
+    flags = [
+        label
+        for label, on in (
+            ("session", layer.session),
+            ("anonymous", layer.anonymous),
+            ("dirty: unsaved changes", layer.dirty),
+            ("muted", layer.muted),
+            ("missing: could not be opened", layer.missing),
+        )
+        if on
+    ]
+    marker = "* " if layer.edit_target else "  "
+    suffix = f" [{', '.join(flags)}]" if flags else ""
+    return f"{marker}{'  ' * layer.depth}{quote_file_text(layer.identifier)}{suffix}"
+
+
 def _format_vec(vec: Sequence[float]) -> str:
     return "(" + ", ".join(f"{v:g}" for v in vec) + ")"
 
 
-def describe_op(op: SceneOp) -> str:  # noqa: PLR0911 - one return per SceneOp kind
-    """Return a one-line, human-readable form of ``op`` for the approval dialog."""
+def describe_op(op: SceneOp) -> str:
+    """Return a one-line, human-readable form of ``op`` for the approval dialog.
+
+    Hidden characters and line breaks in paths, names and values are shown as escapes, so
+    an op cannot pass for another op of the list (LMCHAT-47).
+    """
+    return one_line(_op_text(op))
+
+
+def _op_text(op: SceneOp) -> str:  # noqa: PLR0911 - one return per SceneOp kind
     match op:
         case CreatePrim():
             return f"create_prim {op.path} ({op.prim_type})"
@@ -466,6 +636,48 @@ class _FindPrimsTool(_SceneTool):
             return "no matching prims"
         suffix = f"\n[limit of {query.limit} reached]" if len(paths) >= query.limit else ""
         return f"{len(paths)} prim(s):\n" + "\n".join(paths) + suffix
+
+
+class _AuditMissingAssetsTool(_SceneTool):
+    _SPEC = _spec(
+        "audit_missing_assets",
+        "List asset paths in the open USD stage that do not resolve: sublayers, references, "
+        "payloads and asset-valued attributes such as textures, each with the layer and the prim "
+        "or attribute that authors it. Scans every layer the stage uses, unselected variants "
+        "included; muted layers, payloads that are not loaded, value clips and asset paths in "
+        "metadata are not scanned. Counted as not checked, with a few examples: paths that lead "
+        "to another machine (UNC paths, any scheme:// such as omniverse:// or https://, and paths "
+        "relative to a layer there), because this tool never contacts one, and variable "
+        "expressions it cannot evaluate. Material modules found on the renderer's search paths "
+        "(info:*:sourceAsset such as OmniPBR.mdl) are only counted. The audit has a small time "
+        "and work budget and says when it stopped early. Nothing is missing only if the report "
+        "has no missing path and no note. Read-only.",
+        _AUDIT_SCHEMA,
+        ToolEffect.READ,
+    )
+
+    def _run(self, arguments: JsonObject) -> str:
+        where = "audit_missing_assets"
+        _check_keys(arguments, frozenset({"max_results"}), where)
+        max_results = _opt_int(arguments, "max_results", where, 1, MAX_AUDIT_RESULTS)
+        limits = AssetAuditLimits(max_results) if max_results is not None else AssetAuditLimits()
+        return format_missing_assets(self._scene.audit_missing_assets(limits))
+
+
+class _LayerStackTool(_SceneTool):
+    _SPEC = _spec(
+        "get_layer_stack",
+        "Return the layer stack of the open USD stage in strength order (strongest first): the "
+        "session layer and its sublayers, then the root layer and its sublayers, with anonymous, "
+        "dirty (unsaved), muted and missing flags, and which layer is the edit target (where "
+        "changes are written). Opens no layer and contacts no other machine. Read-only.",
+        _NO_ARGUMENTS_SCHEMA,
+        ToolEffect.READ,
+    )
+
+    def _run(self, arguments: JsonObject) -> str:
+        _check_keys(arguments, frozenset(), "get_layer_stack")
+        return format_layer_stack(self._scene.layer_stack())
 
 
 class _ApplySceneOpsTool(_SceneTool):

@@ -29,6 +29,8 @@ the Python version Kit ships. Public names, also used outside the approval previ
 - ``reveal_hidden(text)``: ``text`` with each hidden character written as a
   ``\uXXXX`` or ``\UXXXXXXXX`` escape;
 - ``hidden_chars(text)``: the distinct hidden characters of ``text``, as escapes;
+- ``one_line(text)``: ``reveal_hidden``, with tabs and line breaks escaped too;
+- ``quote_line(text, limit)``: ``text`` in double quotes on one line, cut to ``limit``;
 - ``HIDDEN_RANGES``: the table, as inclusive ``(first, last)`` code point pairs;
 - ``HIDDEN_CLASS``: the same table as the body of a regular-expression character
   class (``f"[{HIDDEN_CLASS}]"``), without the carriage-return rule.
@@ -36,6 +38,7 @@ the Python version Kit ships. Public names, also used outside the approval previ
 
 from __future__ import annotations
 
+import json
 import re
 
 HIDDEN_RANGES: tuple[tuple[int, int], ...] = (
@@ -94,3 +97,27 @@ def reveal_hidden(text: str) -> str:
 def hidden_chars(text: str) -> tuple[str, ...]:
     """The distinct hidden characters of ``text`` as escapes, in order of appearance."""
     return tuple(dict.fromkeys(_escape(char) for char in _HIDDEN.findall(text)))
+
+
+def one_line(text: str) -> str:
+    r"""``reveal_hidden(text)`` with tabs and line breaks as ``\t``, ``\r`` and ``\n``.
+
+    For text that must stay on the line it is put on, such as one item of a list.
+    """
+    return reveal_hidden(text).replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n")
+
+
+def quote_line(text: str, limit: int) -> str:
+    """``text`` as a JSON string on one line, for names chosen by an untrusted party.
+
+    Quotes, backslashes and line breaks in it are escaped, so it cannot end the quotes or
+    start a line of its own. At most ``limit`` characters are shown between the quotes
+    (an escape is never split); a cut is stated after the closing quote.
+    """
+    shown = ""
+    for char in text:
+        piece = reveal_hidden(json.dumps(char, ensure_ascii=False)[1:-1])
+        if len(shown) + len(piece) > limit:
+            return f'"{shown}"... (cut: {len(text)} characters in all)'
+        shown += piece
+    return f'"{shown}"'

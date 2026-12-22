@@ -16,7 +16,7 @@ listed for it.
 | `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests and the CLI); `UsdFileStage` (a stage opened from a file, with checkpoints and saving). | `domain` |
 | `tools/` | `Tool` port; scene tools, `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
 | `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; UI events. | `domain`, `providers`, `scene`, `tools` |
-| `app/` | `SettingsStore` and `AppSettings`, `HistoryStore`, atomic owner-only JSON files, and `build_services`, the Kit-free composition of the agent graph. | `domain`, `providers`, `scene`, `tools`, `agent` |
+| `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), atomic owner-only JSON files, and `build_services`, the Kit-free composition of the agent graph. | `domain`, `providers`, `scene`, `tools`, `agent` |
 | `cli/` | The command-line host: the headless `StageSession` API (`open_stage`, `open_session`), the terminal approval gate, the REPL and `--json` output, and `run_python` in the CLI process (off by default). | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
 | `mcp_server/` | The MCP server on a USD file: the scene tools with annotations and structured results, `undo_last`, `save_stage`, and the stdio command. | `domain`, `scene`, `tools`, `agent` |
 | `kit/` | The single `IExt`, the omni.ui window, `KitApprovalGate`, `KitSceneGateway`, `KitPythonExecutor`, `atomic_undo_group`, and the Kit side of start-up and shutdown. | everything except `cli` and `mcp_server` |
@@ -58,7 +58,7 @@ flowchart TD
     end
 
     subgraph TOOLS["tools/"]
-        ReadTools["READ: scene_snapshot, describe_prim, find_prims"]
+        ReadTools["READ: scene_snapshot, describe_prim, find_prims,<br/>audit_missing_assets, get_layer_stack"]
         ApplyOps["WRITE: apply_scene_ops"]
         RunPython["EXTERNAL: run_python"]
         McpTools["EXTERNAL: mcp__server__tool"]
@@ -145,7 +145,7 @@ sequenceDiagram
     Agent->>Provider: next round, with the tool results
     Provider-->>Agent: Done, final answer
     Agent-->>Window: TurnFinished(COMPLETED, new messages)
-    Window->>Window: append the new messages to the history
+    Window->>Window: append the new messages to the history and save the chat
 ```
 
 The same turn with a READ tool skips `preview` and the gate. With `run_python`, the tool
@@ -160,7 +160,10 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 - Budgets (`AgentBudgets`) are counted separately: tool rounds, repairs (rounds with
   at least one invalid call) and calls per round. When `max_tool_rounds` or
   `max_repairs` runs out, the loop makes one final request with no tools and ends with
-  `TOOL_BUDGET_EXHAUSTED` or `REPAIR_BUDGET_EXHAUSTED`.
+  `TOOL_BUDGET_EXHAUSTED` or `REPAIR_BUDGET_EXHAUSTED`. That request tells the model that no
+  more tools can be used, after the last tool result; the notice is not stored.
+- `TurnFinished.no_answer` marks a turn whose last message is only tool calls written as
+  text, or is empty after a budget ran out. The message itself is kept.
 - A `StreamError` ends the turn with `PROVIDER_ERROR` and the messages so far.
 - The last event is always `TurnFinished`, unless the turn is cancelled. Then
   `CancelledError` propagates, no `TurnFinished` is sent, and the history does not

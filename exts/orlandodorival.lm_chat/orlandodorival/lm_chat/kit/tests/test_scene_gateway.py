@@ -9,9 +9,11 @@ commands and methods of the stage object that ``omni.usd`` returns.
 
 from __future__ import annotations
 
+import tempfile
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import cast
+from pathlib import Path
+from typing import Any, cast
 from unittest import mock
 
 import omni.kit.commands
@@ -22,10 +24,14 @@ import omni.usd
 from orlandodorival.lm_chat.domain.errors import SceneApplyError
 from orlandodorival.lm_chat.domain.scene import (
     ApplyResult,
+    AssetAuditLimits,
+    AssetRefKind,
+    AuditStop,
     BindMaterial,
     CreatePrim,
     DeletePrims,
     GroupPrims,
+    MissingAsset,
     MovePrim,
     PrimDetail,
     PrimQuery,
@@ -36,6 +42,7 @@ from orlandodorival.lm_chat.domain.scene import (
 )
 from orlandodorival.lm_chat.kit.scene_gateway import KitSceneGateway
 from orlandodorival.lm_chat.kit.undo import atomic_undo_group
+from orlandodorival.lm_chat.scene import usd_read
 
 _ROOT = "/Test"
 _CUBE = f"{_ROOT}/Cube"
@@ -243,3 +250,128 @@ class TestKitSceneGateway(omni.kit.test.AsyncTestCase):
             raise KeyError("boom")
         self.assertEqual(self._scene(), before)
         self.assertEqual(len(_undo_stack()), 0)
+
+
+_LAYER_TEXT = """#usda 1.0
+(
+    defaultPrim = "Asset"
+)
+
+def Xform "Asset"
+{
+    def Shader "Shader"
+    {
+        uniform asset info:mdl:sourceAsset = @OmniPBR.mdl@
+    }
+}
+"""
+# No variant is selected, so Kit never opens these references itself.
+_NETWORK_LAYER_TEXT = """#usda 1.0
+(
+    defaultPrim = "Asset"
+)
+
+def Xform "Asset" (
+    prepend variantSets = "lod"
+)
+{
+    variantSet "lod" = {
+        "off" (
+            prepend references = [
+                @omniverse://host.invalid/a.usd@,
+                @https://host.invalid/a.usd@,
+                @//host.invalid/share/a.usd@
+            ]
+        ) {
+        }
+    }
+}
+"""
+# The real clock must not stop these audits on a loaded machine.
+_LIMITS = AssetAuditLimits(time_budget_s=3600.0)
+
+
+class TestKitSceneGatewayLayers(omni.kit.test.AsyncTestCase):
+    """``audit_missing_assets`` and ``layer_stack`` on a Kit stage, with Kit's asset resolver."""
+
+    async def setUp(self) -> None:
+        """Open a new stage with two prims and make a folder with one layer file."""
+        await omni.usd.get_context().new_stage_async()
+        self._gateway = KitSceneGateway()
+        self._gateway.apply(
+            (CreatePrim(_ROOT, "Xform"), CreatePrim(_CUBE, "Cube"), CreatePrim(_SPHERE, "Sphere"))
+        )
+        omni.kit.undo.clear_stack()
+        self._folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        folder = Path(self._folder.name)
+        (folder / "exists.usda").write_text(_LAYER_TEXT, encoding="utf-8")
+        self._exists = (folder / "exists.usda").as_posix()
+        self._missing = (folder / "missing.usda").as_posix()
+        self._stage = cast("Any", omni.usd.get_context().get_stage())  # a pxr Usd.Stage
+        self._root = str(self._stage.GetRootLayer().identifier)
+
+    async def tearDown(self) -> None:
+        """Close the stage, then delete the folder."""
+        omni.kit.undo.clear_stack()
+        await omni.usd.get_context().close_stage_async()
+        self._folder.cleanup()
+
+    async def test_audit_reports_what_kit_cannot_resolve(self) -> None:
+        """A missing sublayer and reference are reported with their spec; an existing file is not."""
+        self._stage.GetPrimAtPath(_CUBE).GetReferences().AddReference(self._exists)
+        self._stage.GetPrimAtPath(_SPHERE).GetReferences().AddReference(self._missing)
+        self._stage.GetRootLayer().subLayerPaths.append(self._missing)
+
+        report = self._gateway.audit_missing_assets(_LIMITS)
+
+        self.assertIn(
+            MissingAsset(AssetRefKind.REFERENCE, self._missing, self._root, _SPHERE), report.missing
+        )
+        self.assertIn(MissingAsset(AssetRefKind.SUBLAYER, self._missing, self._root), report.missing)
+        self.assertNotIn(self._exists, [entry.asset_path for entry in report.missing])
+        self.assertFalse(report.truncated)
+        # Kit's own material module is counted, not reported as a missing file.
+        self.assertNotIn("OmniPBR.mdl", [entry.asset_path for entry in report.missing])
+        self.assertEqual(report.modules_skipped, 1)
+
+    async def test_audit_never_looks_up_a_network_path(self) -> None:
+        """Network paths in an unselected variant are counted, and never reach Kit's resolver."""
+        layer = Path(self._folder.name) / "network.usda"
+        layer.write_text(_NETWORK_LAYER_TEXT, encoding="utf-8")
+        self._stage.GetPrimAtPath(_CUBE).GetReferences().AddReference(layer.as_posix())
+
+        with mock.patch.object(usd_read, "_resolves", return_value=True) as look_up:
+            report = self._gateway.audit_missing_assets(_LIMITS)
+
+        # Only the reference to network.usda itself is looked up.
+        self.assertEqual([call.args[1] for call in look_up.call_args_list], [layer.as_posix()])
+        self.assertEqual(report.network_unchecked, 3)
+        self.assertEqual(report.missing, ())
+        self.assertFalse(report.complete)
+
+    async def test_audit_stops_at_a_work_bound(self) -> None:
+        """The audit stops inside a layer once it has read ``max_specs`` specs."""
+        report = self._gateway.audit_missing_assets(replace(_LIMITS, max_specs=1))
+        self.assertIs(report.stopped, AuditStop.MAX_SPECS)
+        self.assertEqual(report.specs_checked, 1)
+
+    async def test_layer_stack_flags_and_edit_target(self) -> None:
+        """Session first, then the root (the edit target) with a muted and a missing sublayer."""
+        root_layer = self._stage.GetRootLayer()
+        root_layer.subLayerPaths.append(self._exists)
+        root_layer.subLayerPaths.append(self._missing)
+        self._stage.MuteLayer(self._exists)
+
+        report = self._gateway.layer_stack()
+
+        self.assertEqual(report.edit_target, self._root)
+        self.assertTrue(report.layers[0].session)
+        main = [layer for layer in report.layers if not layer.session]
+        root = main[0]
+        self.assertEqual(root.identifier, self._root)
+        self.assertEqual((root.depth, root.anonymous, root.edit_target), (0, True, True))
+        # Kit's resolver may spell file identifiers its own way, so match the sublayers by flags.
+        self.assertEqual(
+            [(layer.depth, layer.muted, layer.missing) for layer in main[1:]],
+            [(1, True, False), (1, False, True)],
+        )

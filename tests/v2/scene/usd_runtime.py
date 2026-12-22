@@ -25,8 +25,23 @@ if TYPE_CHECKING:
     from _typeshed.importlib import MetaPathFinderProtocol
 
 _PACKAGE = "orlandodorival.lm_chat.scene"
-_SCENE_MODULES = (f"{_PACKAGE}.usd_values", f"{_PACKAGE}.usd_read", f"{_PACKAGE}.usd_gateway")
-_PXR_MODULES = ("pxr.Gf", "pxr.Kind", "pxr.Sdf", "pxr.Tf", "pxr.Usd", "pxr.UsdGeom", "pxr.UsdShade", "pxr.Vt")
+_SCENE_MODULES = (
+    f"{_PACKAGE}.usd_values",
+    f"{_PACKAGE}.usd_network",
+    f"{_PACKAGE}.usd_read",
+    f"{_PACKAGE}.usd_gateway",
+)
+_PXR_MODULES = (
+    "pxr.Ar",
+    "pxr.Gf",
+    "pxr.Kind",
+    "pxr.Sdf",
+    "pxr.Tf",
+    "pxr.Usd",
+    "pxr.UsdGeom",
+    "pxr.UsdShade",
+    "pxr.Vt",
+)
 
 
 @dataclass(frozen=True)

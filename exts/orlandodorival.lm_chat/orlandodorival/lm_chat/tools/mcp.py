@@ -59,7 +59,7 @@ from ._mcp_rpc import (
     kill_connections_now,
 )
 from ._mcp_session import McpSession, RemoteTool
-from ._text import reveal_hidden
+from ._text import quote_line, reveal_hidden
 from .base import Tool
 
 _log = logging.getLogger(__name__)
@@ -68,7 +68,9 @@ _NAME_MAX = 64  # ToolSpec name pattern: ^[A-Za-z0-9_-]{1,64}$
 _UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9_-]")
 _DESCRIPTION_MAX = 1024
 _SCHEMA_MAX = 32 * 1024
-_PREVIEW_ARGS_MAX = 4000
+_REMOTE_NAME_MAX = 120
+MAX_PREVIEW_ARGS_CHARS = 20_000
+"""Longest arguments, as shown in the approval prompt; a longer call is refused."""
 _MAX_RESTARTS = 3
 
 
@@ -122,8 +124,9 @@ def _tool_spec(name: str, server: str, remote: RemoteTool) -> ToolSpec | None:
     if len(schema_json) > _SCHEMA_MAX:
         return None
     description = (
-        f"Tool '{remote.name}' of the MCP server '{server}' (an external process; every call "
-        f"needs user approval). Server-provided description, untrusted: {remote.description}"
+        f"Tool {quote_line(remote.name, _REMOTE_NAME_MAX)} of the MCP server '{server}' "
+        f"(an external process; every call needs user approval). "
+        f"Server-provided description, untrusted: {remote.description}"
     )
     if len(description) > _DESCRIPTION_MAX:
         description = description[: _DESCRIPTION_MAX - 3] + "..."
@@ -203,13 +206,26 @@ class _McpTool(Tool):
         """Name the server and tool and show the exact arguments that will be sent.
 
         Hidden characters (the table in ``tools/_text.py``) are shown as escapes
-        (LMCHAT-20): text hidden in them would otherwise reach the server unseen.
+        (LMCHAT-20): text hidden in them would otherwise reach the server unseen. The
+        tool name is the only text here that the server chose, so it is quoted on one
+        line and cut: it cannot pass for other parts of the prompt (LMCHAT-47).
+
+        Raises:
+            ToolExecutionError: the arguments are too long to show whole. They are never
+                cut, because the user would approve a part they did not see. The call is
+                valid, so this is a refusal, like a denial, and not a repair.
         """
         shown = reveal_hidden(json.dumps(arguments, ensure_ascii=False, indent=2, sort_keys=True))
-        if len(shown) > _PREVIEW_ARGS_MAX:
-            shown = shown[:_PREVIEW_ARGS_MAX] + "\n... (truncated)"
+        if len(shown) > MAX_PREVIEW_ARGS_CHARS:
+            raise ToolExecutionError(
+                "the call was not made: its arguments are too long for the user to review. The limit is "
+                f"{MAX_PREVIEW_ARGS_CHARS} characters as shown to the user, and these take {len(shown)}. "
+                "Indentation counts, and each invisible character (such as a zero-width non-joiner) is "
+                "shown as an escape of 6 or 10 characters. Send a shorter call."
+            )
         return (
-            f"Call tool '{self._remote.name}' on the MCP server '{self._server.config.name}' "
+            f"Call tool {quote_line(self._remote.name, _REMOTE_NAME_MAX)} "
+            f"on the MCP server '{self._server.config.name}' "
             f"(local process: {self._server.config.command}). These arguments are sent to it:\n{shown}"
         )
 

@@ -142,7 +142,12 @@ def headless_system_prompt(*, python: bool) -> str:
 
 
 def answer_text(finished: TurnFinished) -> str:
-    """The text of the turn's last assistant message ("" when there is none)."""
+    """The answer of the turn: its ``last_text``, or "" when the model gave no answer."""
+    return "" if finished.no_answer else last_text(finished)
+
+
+def last_text(finished: TurnFinished) -> str:
+    """The text of the turn's last assistant message, answer or not ("" when there is none)."""
     for message in reversed(finished.new_messages):
         if message.role is Role.ASSISTANT:
             return message.content

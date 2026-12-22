@@ -27,6 +27,7 @@ from omni import ui
 from omni.kit import ui_test
 
 from ...agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest
+from ...agent.events import NO_ANSWER_TEXT
 from ...agent.loop import AgentSettings
 from ...agent.tool_calling_loop import UNTRUSTED_TAG, ToolCallingAgentLoop
 from ...domain.events import Done, FinishReason, StreamEvent, TextDelta, ToolCallDelta
@@ -320,6 +321,19 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
         self.assertIn(("assistant", answer), extension.window.transcript())
         self.assertEqual(extension.window.prompt_text(), "")
 
+    async def test_a_raw_tool_call_is_shown_with_a_no_answer_notice(self) -> None:
+        """The window keeps the text and says that it is no answer; no call runs."""
+        raw = "<|tool_call>call:describe_prim{}<tool_call|>"
+        tool = RecordingTool("describe_prim", ToolEffect.READ)
+        extension = await self._connect(ScriptedProvider([_text_round(raw)]), tools=(tool,))
+        before = len(extension.window.transcript())
+
+        await asyncio.wait_for(await self._submit(extension, "What is there?"), timeout=10)
+
+        entries = extension.window.transcript()[before:]
+        self.assertEqual(entries[-2:], [("assistant", raw), ("notice", NO_ANSWER_TEXT)])
+        self.assertEqual(tool.runs, [])
+
     # 4. A WRITE call opens the approval prompt.
     async def test_write_call_opens_the_approval_prompt(self) -> None:
         """Nothing runs until the user clicks Approve; WRITE prompts offer "remember"."""
@@ -345,6 +359,18 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
         self.assertFalse(extension.approval.remembers_writes)
         roles = [message.role for message in extension.controller.history[-4:]]
         self.assertEqual(roles, [Role.USER, Role.ASSISTANT, Role.TOOL, Role.ASSISTANT])
+
+    async def test_the_prompt_shows_arguments_with_a_lone_surrogate(self) -> None:
+        """omni.ui refuses half a surrogate pair; the prompt opens and the user can answer."""
+        call = ToolCall("call-6", "run_python", '{"code": "\\ud83d"}')
+        provider = ScriptedProvider([_tool_round(call), _text_round("Fine.")])
+        tool = RecordingTool("run_python", ToolEffect.EXTERNAL)
+        extension = await self._connect(provider, tools=(tool,))
+        turn = await self._submit(extension, "Run it")
+        await self._wait_for_prompt(extension)
+        await ui_test.find(_APPROVE).click()
+        await asyncio.wait_for(turn, timeout=10)
+        self.assertEqual(len(tool.runs), 1)
 
     # Approval gate rules and rendering.
     async def test_closing_the_prompt_denies_the_call(self) -> None:

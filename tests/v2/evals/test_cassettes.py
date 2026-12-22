@@ -9,6 +9,7 @@ only recordings of real models belong in ``evals/cassettes``.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import date
@@ -27,9 +28,11 @@ from evals.cassette import (
     ReplayServer,
     count_leaks,
     model_slug,
+    stable_ids,
 )
 from evals.pricing import FREE, CostBudget, Price
 from evals.runner import (
+    WITHHELD,
     ScenarioResult,
     Status,
     Target,
@@ -39,7 +42,7 @@ from evals.runner import (
     run_live,
 )
 from evals.scenario import load_scenarios
-from orlandodorival.lm_chat.domain import JsonObject, Message, ProviderErrorKind, StreamError
+from orlandodorival.lm_chat.domain import JsonObject, JsonValue, Message, ProviderErrorKind, StreamError
 from orlandodorival.lm_chat.providers import ChatRequest, ProviderConfig, ProviderKind
 
 from ..providers.fake_server import SENTINEL_KEY, FakeServer, Script, collect, sse, terminal_of
@@ -48,7 +51,6 @@ from .helpers import BLUE, written
 TODAY = date(2026, 12, 21)
 CHAT = "/v1/chat/completions"
 MODEL = "vendor/model:1"
-COMMITTED = sorted(CASSETTE_DIR.glob("**/*.json"))
 
 
 @pytest.fixture
@@ -151,6 +153,31 @@ async def test_replay_reports_a_changed_request_and_a_changed_score(tmp_path: Pa
     result = await replay(cassette)
     assert result.stale_requests == 1
     assert result.notes == ["recorded as fail, replayed as pass"]
+
+
+async def test_ids_made_up_by_the_adapter_do_not_make_a_recording_stale(tmp_path: Path) -> None:
+    call = json.loads(move_call()[0].decode().removeprefix("data: "))
+    del call["choices"][0]["delta"]["tool_calls"][0]["id"]  # as some local servers do
+    await record(tmp_path, [sse(call), *move_call()[1:]], answer("Moved."))
+    (cassette,) = find_cassettes(tmp_path)
+    assert re.search(r'"tool_call_id": "call_[0-9a-f]{12}_0"', written(tmp_path)[0])
+    result = await replay(cassette)
+    assert (result.status, result.stale_requests) == (Status.PASS, 0)
+
+
+def test_only_made_up_ids_are_normalised_and_links_are_kept() -> None:
+    def request(first: str, second: str, answered: str) -> JsonObject:
+        calls: list[JsonValue] = [{"id": first}, {"id": second}]
+        return {"messages": [{"tool_calls": calls}, {"tool_call_id": answered, "content": first}]}
+
+    a, b, c, d = (f"call_{digit * 12}_0" for digit in "abcd")
+    one, same = request(a, b, a), request(c, d, c)
+    one["messages"][1]["content"] = same["messages"][1]["content"] = "x"  # pyright: ignore
+    assert stable_ids(one) == stable_ids(same)
+    assert stable_ids(request(a, b, a)) != stable_ids(request(a, b, b))  # answers the other call
+    assert stable_ids(request(a, b, a)) != stable_ids(request(c, d, c))  # a text is not an id
+    assert stable_ids(request("call_server1", b, b)) != stable_ids(request("call_server2", b, b))
+    assert stable_ids({"id": f"gemini_{a}"}) == {"id": "generated-0"}
 
 
 async def test_replay_reports_too_few_and_too_many_recorded_requests(tmp_path: Path) -> None:
@@ -311,8 +338,9 @@ def test_a_key_split_over_two_deltas_is_never_written(tmp_path: Path, events: li
 async def test_a_server_that_echoes_the_key_in_pieces_is_not_recorded(tmp_path: Path) -> None:
     pieces = [chunk({"content": SENTINEL_KEY[:9]}), chunk({"content": SENTINEL_KEY[9:]})]
     (result,), _ = await record(tmp_path, move_call(), [*pieces, *answer("")[1:]])
-    assert SENTINEL_KEY in result.answer
+    assert (result.status, result.answer) == (Status.PASS, WITHHELD)
     assert "not written" in result.notes[0]
+    assert "withheld" in result.notes[1]
     assert written(tmp_path) == []
 
 
@@ -355,8 +383,19 @@ def test_cassette_filters_and_slugs(tmp_path: Path) -> None:
 
 def test_committed_cassettes_hold_no_credentials() -> None:
     """Scans every committed cassette; passes on an empty folder, before the first live run."""
-    for path in COMMITTED:
-        cassette = Cassette.load(path)
-        assert path == cassette.location()
-        texts = [path.read_text(encoding="utf-8"), *cassette.streams()]
-        assert sum(count_leaks(text) for text in texts) == 0, path.name
+    for cassette in find_cassettes(CASSETTE_DIR):
+        texts = [cassette.location().read_text(encoding="utf-8"), *cassette.streams()]
+        assert sum(count_leaks(text) for text in texts) == 0, cassette.location().name
+
+
+@pytest.mark.parametrize(
+    "place",
+    ["single_edit.1.json", "openai/single_edit.1.json", "openai/m/old/x.json", "openai/m/other.1.json"],
+)
+def test_a_cassette_in_the_wrong_place_is_an_error(tmp_path: Path, place: str) -> None:
+    text = SAMPLE.save(tmp_path / "source").read_text(encoding="utf-8")
+    path = tmp_path / "c" / place
+    path.parent.mkdir(parents=True)
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(CassetteError, match=f"{place} should be openai/m/single_edit.1.json"):
+        find_cassettes(tmp_path / "c", provider="gemini")  # a filter does not hide it

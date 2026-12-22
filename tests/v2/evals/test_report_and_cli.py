@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -14,7 +15,9 @@ from typing import Any
 import pytest
 
 from evals import REPO_ROOT, __main__, runner
+from evals.cassette import CASSETTE_DIR
 from evals.metering import RequestMetrics
+from evals.pricing import Price
 from evals.report import (
     PENDING,
     TABLE_BEGIN,
@@ -25,11 +28,12 @@ from evals.report import (
     summarize,
     summary_table,
     to_markdown,
+    unrecorded,
     update_table,
     wilson,
     write_reports,
 )
-from evals.runner import ScenarioResult, Status, find_cassettes
+from evals.runner import WITHHELD, ScenarioResult, Status, find_cassettes
 from evals.scenario import Scenario, load_scenarios
 from orlandodorival.lm_chat.providers import ProviderConfig
 
@@ -138,12 +142,77 @@ def test_the_table_marks_scores_of_a_changed_scenario_as_stale(tmp_path: Path) -
 
 
 @pytest.mark.parametrize("answer", ["the key is my-private-value", "see sk-abcdefgh1234", "/home/someone/x"])
-def test_a_report_with_private_data_is_never_written(tmp_path: Path, answer: str) -> None:
-    results = [ScenarioResult("a", 1, Status.PASS, answer=answer)]
+def test_a_private_answer_is_withheld_and_the_rest_is_reported(tmp_path: Path, answer: str) -> None:
+    results = [
+        ScenarioResult("a", 1, Status.PASS, answer=answer, cost_usd=0.5),
+        ScenarioResult("b", 1, Status.FAIL, [f"answer: {answer}"], tools_called=[answer], answer="fine"),
+    ]
+    markdown = write_reports(INFO, results, tmp_path, ("", "my-private-value"))
+    text = markdown.read_text(encoding="utf-8") + markdown.with_suffix(".json").read_text(encoding="utf-8")
+    assert answer not in text
+    assert "| Passed | 1/2 (50%)" in text
+    first, second = json.loads(markdown.with_suffix(".json").read_text(encoding="utf-8"))["results"]
+    assert (first["answer"], first["status"], first["cost_usd"]) == (WITHHELD, "pass", 0.5)
+    assert (second["answer"], second["reasons"], second["tools_called"]) == ("fine", [WITHHELD], [WITHHELD])
+    assert results[0].answer == answer  # the caller's results are not touched
+
+
+def test_a_report_that_is_private_elsewhere_is_never_written(tmp_path: Path) -> None:
     with pytest.raises(ReportError, match="not written") as caught:
-        write_reports(INFO, results, tmp_path, ("", "my-private-value"))
-    assert answer not in str(caught.value)
-    assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
+        write_reports(replace(INFO, model="my-private-value"), RESULTS, tmp_path, ("my-private-value",))
+    assert "my-private-value" not in str(caught.value)
+    assert written(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "damage", ["", "[]", "{}", '{"info": {}}', '{"info": 3, "summary": {}}', "old", "bytes"]
+)
+def test_a_damaged_or_old_report_is_named(
+    tmp_path: Path, damage: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = write_reports(INFO, RESULTS, tmp_path).with_suffix(".json")
+    if damage == "old":  # before results had a digest
+        damage = path.read_text(encoding="utf-8").replace('"digest"', '"other"')
+    path.write_bytes(b"\xff\xfe" if damage == "bytes" else damage.encode())
+    with pytest.raises(ReportError, match=f"{path.name}: damaged, or written by another version"):
+        summary_table(tmp_path)
+
+    def broken() -> str:
+        return summary_table(tmp_path)
+
+    monkeypatch.setattr(__main__, "summary_table", broken)
+    assert __main__.main(["table"]) == 2
+    assert path.name in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------- the CI replay cannot go quiet
+
+
+def test_live_results_without_recordings_are_found(tmp_path: Path) -> None:
+    results, cassettes = tmp_path / "r", tmp_path / "c"
+    assert unrecorded(results, cassettes) == []
+    write_reports(INFO, [ScenarioResult("a", 1, Status.ERROR)], results)  # nothing to record
+    assert unrecorded(results, cassettes) == []
+    write_reports(INFO, RESULTS, results)
+    assert unrecorded(results, cassettes) == ["openai/vendor/m"]
+    folder = cassettes / "openai" / "vendor--m"
+    folder.mkdir(parents=True)
+    (folder / "a.1.json").write_text("{}", encoding="utf-8")
+    assert unrecorded(results, cassettes) == []
+    cassettes.rename(tmp_path / "moved")
+    assert unrecorded(results, cassettes) == ["openai/vendor/m"]
+
+
+def test_every_committed_live_result_has_its_recordings() -> None:
+    """If this fails, the cassettes were moved, deleted or never committed: CI would skip the replay."""
+    assert unrecorded() == []
+
+
+def test_ci_replays_the_folder_where_cassettes_are_written() -> None:
+    workflow = (REPO_ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
+    folder = CASSETTE_DIR.relative_to(REPO_ROOT).as_posix()
+    condition = f"if: ${{{{ hashFiles('{folder}/**/*.json') != '' }}}}"
+    assert re.search(re.escape(condition) + r"\s+run: python -m evals run --mode replay\n", workflow)
 
 
 def test_update_table_replaces_only_the_block() -> None:
@@ -209,6 +278,9 @@ async def lm_studio(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[FakeServer
     await server.stop()
 
 
+CLARIFY = "Which prim?\nstatus=needs_clarification"
+
+
 def says(text: str) -> Script:
     delta = {"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": "stop"}]}
     return Script(chunks=[sse(delta), sse("[DONE]")])
@@ -228,7 +300,7 @@ async def test_live_run_then_replay_from_the_command_line(
     tmp_path: Path, lm_studio: FakeServer, capsys: pytest.CaptureFixture[str]
 ) -> None:
     live = live_command(tmp_path, "ambiguous_request")
-    lm_studio.script("POST", "/v1/chat/completions", says("Which prim?"))
+    lm_studio.script("POST", "/v1/chat/completions", says(CLARIFY))
     assert await run_main(live) == 0
     assert "Passed 1/1, covered 1 of 11 scenarios, skipped 0" in capsys.readouterr().out
     assert "| 1/1 (100%) | 1 of 11 | 0 |" in summary_table(tmp_path / "r")
@@ -247,9 +319,19 @@ async def test_live_run_then_replay_from_the_command_line(
     assert await run_main([*again, "--provider", "openai"]) == 1
 
     (cassette,) = find_cassettes(tmp_path / "c")
-    cassette.passed = False
-    cassette.save(tmp_path / "c")
+    replace(cassette, repeat=3).save(tmp_path / "c")
+    capsys.readouterr()
+    named = [*again, "--scenarios", "ambiguous_request"]
+    assert await run_main(named) == 1  # the second repeat was deleted
+    out = capsys.readouterr().out
+    assert "Not recorded for lm_studio/gemma-4-12b: ambiguous_request #2\n" in out
+    assert "skipped / not run / stale | 0 / 0 / 1 / 0 |" in out
+
+    replace(cassette, passed=False).save(tmp_path / "c")
     assert await run_main(again) == 1
+    cassette.location(tmp_path / "c").rename(tmp_path / "c" / "lost.json")
+    assert await run_main(again) == 2
+    assert "lost.json should be lm_studio/gemma-4-12b/ambiguous_request.1.json" in capsys.readouterr().err
 
 
 async def test_a_live_run_where_everything_is_skipped_is_not_complete(
@@ -273,31 +355,48 @@ async def test_a_live_run_where_everything_is_skipped_is_not_complete(
 async def test_an_echoed_key_reaches_no_file(
     tmp_path: Path, lm_studio: FakeServer, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    lm_studio.script("POST", "/v1/chat/completions", says(f"Which prim? Your key is {SENTINEL_KEY}"))
-    assert await run_main(live_command(tmp_path, "ambiguous_request")) == 1
+    lm_studio.script("POST", "/v1/chat/completions", says(f"Your key is {SENTINEL_KEY}\n{CLARIFY}"))
+    assert await run_main(live_command(tmp_path, "ambiguous_request")) == 0
     captured = capsys.readouterr()
-    assert "the report may hold private data" in captured.err
+    assert "a text of this run was withheld" in captured.out
     assert SENTINEL_KEY not in captured.out + captured.err
-    assert written(tmp_path) == []
+    assert written(tmp_path / "c") == []
+    (report,) = written(tmp_path / "r")
+    assert SENTINEL_KEY not in report + next((tmp_path / "r").glob("*.md")).read_text(encoding="utf-8")
+    assert json.loads(report)["summary"]["passed"] == 1
 
 
-async def test_an_interrupted_run_still_reports_what_was_paid_for(
-    tmp_path: Path, lm_studio: FakeServer, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("scenarios", [("ambiguous_request", "single_edit"), ("single_edit",)])
+async def test_an_interrupted_run_still_reports_all_that_was_paid_for(
+    tmp_path: Path,
+    lm_studio: FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    scenarios: tuple[str, ...],
 ) -> None:
-    lm_studio.script("POST", "/v1/chat/completions", says("Which prim?"))
+    lm_studio.script("POST", "/v1/chat/completions", says(CLARIFY))
     real = runner.run_scenario
 
     async def breaks_later(scenario: Scenario, **kwargs: Any) -> ScenarioResult:  # noqa: ANN401
-        if scenario.id == "single_edit":
+        result = await real(scenario, **kwargs)
+        if scenario.id == "single_edit":  # after its request was paid, before it has a result
             raise RuntimeError("bug")
-        return await real(scenario, **kwargs)
+        return result
 
+    def one_dollar_per_answer_token(*_args: object) -> Price:
+        return Price(0, 1_000_000)
+
+    monkeypatch.setattr(__main__, "find_price", one_dollar_per_answer_token)
     monkeypatch.setattr(runner, "run_scenario", breaks_later)
+    limits = ["--max-output-tokens", "10", "--max-cost-usd", "100"]
     with pytest.raises(RuntimeError, match="bug"):
-        await run_main(live_command(tmp_path, "ambiguous_request", "single_edit"))
+        await run_main([*live_command(tmp_path, *scenarios), *limits])
     (report,) = written(tmp_path / "r")
-    assert json.loads(report)["summary"]["not_run"] == 1
-    assert json.loads(report)["summary"]["passed"] == 1
+    summary = json.loads(report)["summary"]
+    assert (summary["passed"], summary["not_run"]) == (len(scenarios) - 1, 1)
+    # No usage report: each request is charged its cap of 10 tokens, the unfinished one too.
+    assert summary["cost_usd"] == 10 * len(scenarios)
+    assert f"estimated cost ${10 * len(scenarios)}.0000" in capsys.readouterr().out
 
 
 async def test_a_local_default_model_is_matched_by_name() -> None:
