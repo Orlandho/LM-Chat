@@ -164,8 +164,12 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - MCP server: `save_stage` is refused when the list of the stage's files is incomplete,
   because a layer could not be opened (for example, locked by another program) or an open
   layer was missing while the list was made. The changes stay in memory, and the next
-  `save_stage` makes the list again, so saving works once the cause is solved. The process
-  that makes the list ends with the server. (LMCHAT-40)
+  `save_stage` makes the list again, so saving works once the cause is solved, unless another
+  program has saved one of the open layers since. The process that makes the list ends with
+  the server. (LMCHAT-40)
+- MCP server: a scene can be saved when a layer in another folder names a file by its bare
+  name (`@part.usda@`) and USD finds it beside the scene. The file was listed as missing, so
+  saving stayed off. (LMCHAT-40)
 - Saving a USD file no longer overwrites a layer that the stage opened under a `\\?\C:\`
   name, or, for a target on a network share, under another name of that share. On Windows, a
   save tries again for a moment when another program has the file open. (LMCHAT-40)

@@ -509,7 +509,18 @@ def Xform "P" (
     }
 }
 """
-MOVE_A: dict[str, str] = {"op": "move_prim", "path": "/World/A", "new_path": "/World/B"}
+MOVE_A: dict[str, str] = {"action": "move_prim", "path": "/World/A", "new_path": "/World/B"}
+
+
+def scene_with_part(folder: Path) -> tuple[Path, Path]:
+    """A scene and the path of ``part.usda``, which it references and which does not exist yet."""
+    scene = folder / "scene.usda"
+    scene.write_text(
+        '#usda 1.0\ndef "World"\n{\n    def Xform "A" (references = @./part.usda@)\n    {\n    }\n}\n',
+        encoding="utf-8",
+    )
+    (folder / "deep.usda").write_text('#usda 1.0\n(defaultPrim = "P")\ndef "P" {}\n', encoding="utf-8")
+    return scene, folder / "part.usda"
 
 
 @pytest.mark.parametrize(
@@ -526,12 +537,7 @@ async def test_saving_recovers_with_the_edits_and_the_protection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late: str, target: str
 ) -> None:
     """``part.usda`` could not be read when the list was made, and can be when the user saves."""
-    scene, part, deep = (tmp_path / name for name in ("scene.usda", "part.usda", "deep.usda"))
-    scene.write_text(
-        '#usda 1.0\ndef "World"\n{\n    def Xform "A" (references = @./part.usda@)\n    {\n    }\n}\n',
-        encoding="utf-8",
-    )
-    deep.write_text('#usda 1.0\n(defaultPrim = "P")\ndef "P" {}\n', encoding="utf-8")
+    scene, part = scene_with_part(tmp_path)
     if late == "unlocked":
         part.write_text(VARIANT_NAMES_DEEP, encoding="utf-8")
     stage = UsdFileStage.open(scene)
@@ -539,7 +545,8 @@ async def test_saving_recovers_with_the_edits_and_the_protection(
     with unreadable(part) if late == "unlocked" else nullcontext():
         server = StageServer(stage, allow_writes=True, save_to=tmp_path / target)
         listed[0].listing.result(timeout=240)
-    part.write_text(VARIANT_NAMES_DEEP, encoding="utf-8")
+    if late == "appears":
+        part.write_text(VARIANT_NAMES_DEEP, encoding="utf-8")
     before = contents(tmp_path)
 
     async with Client(server.server) as client:
@@ -553,6 +560,58 @@ async def test_saving_recovers_with_the_edits_and_the_protection(
     else:
         assert "must not be a file the stage uses" in text_of(saved)
         assert contents(tmp_path) == before
+
+
+@pytest.mark.parametrize("opened_by", ["an edit", "an undo"])
+async def test_a_layer_rewritten_after_a_call_opened_it_keeps_saving_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opened_by: str
+) -> None:
+    """``part.usda`` appears, a call opens it, and another program then saves it without ``deep.usda``."""
+    scene, part = scene_with_part(tmp_path)
+    listed = stage_files_of(monkeypatch)
+    server = StageServer(UsdFileStage.open(scene), allow_writes=True, save_to=tmp_path / "deep.usda")
+    listed[0].listing.result(timeout=240)
+    delete: dict[str, object] = {"action": "delete_prims", "paths": ["/World/A"]}
+
+    async with Client(server.server) as client:
+        if opened_by == "an edit":
+            part.write_text(VARIANT_NAMES_DEEP, encoding="utf-8")
+            assert not (await client.call_tool("apply_scene_ops", {"ops": [MOVE_A]})).is_error
+        else:
+            assert not (await client.call_tool("apply_scene_ops", {"ops": [delete]})).is_error
+            part.write_text(VARIANT_NAMES_DEEP, encoding="utf-8")
+            assert not (await client.call_tool("undo_last")).is_error
+        part.write_text('#usda 1.0\n(defaultPrim = "P")\ndef "P" {}\n', encoding="utf-8")
+        before = contents(tmp_path)
+        for _ in range(2):
+            saved = await client.call_tool("save_stage")
+            assert "part.usda has changed on disk since the stage opened it" in text_of(saved)
+            assert "the changes are still in memory" in text_of(saved)
+    server.close()
+    assert contents(tmp_path) == before
+
+
+async def test_a_list_that_cannot_start_does_not_stop_later_saves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scene, part = scene_with_part(tmp_path)
+    listed, out = stage_files_of(monkeypatch), tmp_path / "out.usda"
+    server = StageServer(UsdFileStage.open(scene), allow_writes=True, save_to=out)
+    listed[0].listing.result(timeout=240)
+    part.write_text(VARIANT_NAMES_DEEP, encoding="utf-8")
+
+    def fail(_thread: object) -> None:
+        raise RuntimeError("can't start new thread")
+
+    async with Client(server.server) as client:
+        assert not (await client.call_tool("apply_scene_ops", {"ops": [MOVE_A]})).is_error
+        with monkeypatch.context() as patch:
+            patch.setattr(usd_layers.threading.Thread, "start", fail)
+            assert (await client.call_tool("save_stage")).is_error
+        assert not out.exists()
+        saved = await client.call_tool("save_stage")
+        assert not saved.is_error, text_of(saved)
+    server.close()
 
 
 def stage_files_of(monkeypatch: pytest.MonkeyPatch) -> list[usd_layers.StageFiles]:
@@ -587,9 +646,9 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[threading.Event, 
     """Replaces the process that lists the files: it "ends" at the event. Also records its runs."""
     finish, runs = threading.Event(), list[object]()
 
-    def communicate(_in_memory: bytes) -> tuple[bytes, None]:
+    def communicate() -> tuple[bytes, None]:
         finish.wait(30)
-        return b'{"keys": [], "ids": [], "missing": [], "expressions": []}', None
+        return b'{"keys": [], "ids": [], "missing": []}', None
 
     def start(root: str) -> object:
         runs.append(root)
@@ -612,7 +671,6 @@ async def test_a_slow_listing_delays_only_saving_and_runs_once(
         assert early.is_error
         assert "Nothing was saved, and the changes are still in memory" in text_of(early)
         assert "still running" in text_of(early)
-        assert "Try again in a moment" in text_of(early)
         assert not out.exists()
 
         monkeypatch.setattr(server_module, "SAVE_WAIT_SECONDS", 30)
@@ -626,11 +684,8 @@ async def test_a_slow_listing_delays_only_saving_and_runs_once(
 async def test_a_listing_that_is_stopped_turns_saving_off(
     file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def communicate(_in_memory: bytes) -> tuple[bytes, None]:
-        return b"", None
-
     def stopped(_root: str) -> object:
-        return SimpleNamespace(communicate=communicate, returncode=1)
+        return SimpleNamespace(communicate=lambda: (b"", None), returncode=1)
 
     monkeypatch.setattr(usd_layers, "_start_process", stopped)
     out = tmp_path / "out.usda"

@@ -161,24 +161,21 @@ its approval gate are not involved, so the trust model is different:
   save (`scene/usd_layers.py`); the input and the layers already open are also refused at
   start-up. That covers sublayers, references, payloads, value clips, inactive prims,
   unselected variants, links to those files, and files that are named but missing. A
-  separate process lists them at start-up, from the root file as it is on disk and from the
-  open layers as they are in memory (another program may have saved those files since), and
-  follows the files they name, as they are on disk. It ends with the server (within 5
-  minutes if the server itself is killed). While the list is not ready, or if it cannot be
-  made, saving is refused; that includes a layer that exists but cannot be opened (locked,
-  damaged, no permission), and an open layer that was missing while the list was made. Each
-  save also compares the target with what the open layers name in memory at that moment, so
-  a name that an edit has just added counts. If the list could not be made, or lacks one of
-  those files, that save makes it again first; the changes stay in memory. A new list only
-  adds to the earlier one: a file that was ever listed stays refused. A name with variables
-  (`` @`"./${N}.usda"`@ ``) that the root layer does not define is known only from disk: if
-  another program has saved its layer without that name, saving is refused until the old
-  file is back. **Nothing else updates the list:** if a layer changes on disk after it was
-  listed, or one that is not open appears, the files it then names are not noticed. Restart
-  the server after such a change. A restart loses the unsaved changes, so save first, and
-  restart with the saved file as `--stage` and another `--save-to`: with the old `--stage`,
-  the next save would replace the file just saved. Names inside an edit of an array
-  (`edit [append @a.usda@]`) are never noticed, because USD does not report them.
+  separate process lists them at start-up, from the root file as it is on disk, and ends
+  with the server (within 5 minutes if the server itself is killed). While the list is not
+  ready, or if it cannot be made, saving is refused; that includes a layer that exists but
+  cannot be opened (locked, damaged, no permission), and an open layer that was missing
+  while the list was made. In those cases each save makes the list again first, with the
+  changes still in memory. A new list only adds to the earlier one, and it is accepted only
+  if the file of every layer the stage has opened still has the size and modification time
+  it had then: otherwise the stage could have a name in memory that no file has any more, and
+  saving stays off until a restart. **Nothing else updates the list:** the files that an
+  edit, or a later change of a layer on disk, names are not noticed unless the stage opens
+  them. The same goes for a name with variables (`` @`"./${N}.usda"`@ ``) that stands for
+  several files, because its layer is reached with several values of `N`: USD reports one of
+  them. Restart the server after a change on disk. A restart loses the unsaved changes, so
+  save first, and restart with the saved file as `--stage` and another `--save-to`: with
+  the old `--stage`, the next save would replace the file just saved.
 - **File text is untrusted.** Unlike in the agent loop, READ results are wrapped in the
   envelope above, and so are errors that can quote the stage. Structured content carries
   the same warning in `notice`. As above, this helps the model; it is not a boundary.

@@ -564,13 +564,13 @@ def test_layer_stack_reads_a_bounded_number_of_sublayer_paths(
     stage = usd.Usd.Stage.CreateInMemory()
     stage.GetRootLayer().subLayerPaths = paths
     read: list[str] = []
-    evaluate = usd.read.evaluate
+    evaluate = usd.read._evaluate
 
     def counted(authored: str, variables: dict[str, Any]) -> Any:  # noqa: ANN401 - the wrapped result
         read.append(authored)
         return evaluate(authored, variables)
 
-    monkeypatch.setattr(usd.read, "evaluate", counted)
+    monkeypatch.setattr(usd.read, "_evaluate", counted)
     report = usd.read.layer_stack(stage)
 
     assert report.truncated is True

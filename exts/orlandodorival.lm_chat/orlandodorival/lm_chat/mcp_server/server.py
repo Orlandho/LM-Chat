@@ -292,17 +292,27 @@ class StageServer:
             if self._stage.checkpoint() != before:
                 self._undo.append(before)
             raise
+        finally:
+            self._note_open_layers()
         self._undo.append(before)
         return _result(_cut(text), self._gateway.take(), "The change is in memory only.")
 
     def _undo_last(self) -> CallToolResult:
         if not self._undo:
             return _result("Nothing to undo.", {"undone": False, "remaining_steps": 0}, "")
-        self._stage.restore(self._undo[-1])
+        try:
+            self._stage.restore(self._undo[-1])
+        finally:
+            self._note_open_layers()
         self._undo.pop()
         remaining = len(self._undo)
         text = f"Reverted the last change. {remaining} more can be undone."
         return _result(text, {"undone": True, "remaining_steps": remaining}, "")
+
+    def _note_open_layers(self) -> None:
+        # A change can make the stage open a file that was missing before.
+        if self._files is not None:
+            self._files.note_open_layers()
 
     async def _save(self) -> CallToolResult:
         if self._save_to is None or self._files is None:

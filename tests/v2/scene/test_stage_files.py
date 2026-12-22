@@ -27,31 +27,8 @@ from orlandodorival.lm_chat.scene.usd_layers import StageFiles
 from ..cli.helpers import pxr, unreadable, usd_stage
 
 SHARE = "//files.example.invalid/share"
-EMPTY = b'{"keys": [], "ids": [], "missing": [], "expressions": []}'
+EMPTY = b'{"keys": [], "ids": [], "missing": []}'
 LAYER = '#usda 1.0\n(defaultPrim = "P")\ndef "P" {}\n'
-
-
-def fake_layer(path: str) -> SimpleNamespace:
-    """A layer that names no file."""
-
-    def traverse(*_arguments: object) -> None:
-        return None
-
-    return SimpleNamespace(
-        realPath=path, ComputeAbsolutePath=str, subLayerPaths=[], expressionVariables={}, Traverse=traverse
-    )
-
-
-def fake_stage(path: str) -> SimpleNamespace:
-    """A stage that uses only ``fake_layer(path)``."""
-    layer = fake_layer(path)
-
-    def used(**_options: bool) -> list[object]:
-        return [layer]
-
-    return SimpleNamespace(
-        GetUsedLayers=used, GetLayerStack=used, GetRootLayer=lambda: layer, GetSessionLayer=lambda: None
-    )
 
 
 @pytest.fixture
@@ -86,11 +63,8 @@ def disk(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def finished(file: Path, monkeypatch: pytest.MonkeyPatch, output: bytes = EMPTY) -> StageFiles:
-    def communicate(_in_memory: bytes) -> tuple[bytes, None]:
-        return output, None
-
     def ended(_root: str) -> object:
-        return SimpleNamespace(communicate=communicate, returncode=0)
+        return SimpleNamespace(communicate=lambda: (output, None), returncode=0)
 
     monkeypatch.setattr(usd_layers, "_start_process", ended)
     files = StageFiles(UsdFileStage.open(file).usd_stage)
@@ -102,7 +76,7 @@ def finished(file: Path, monkeypatch: pytest.MonkeyPatch, output: bytes = EMPTY)
 def test_missing_files_on_a_share_are_listed_without_contacting_it(
     file: Path, monkeypatch: pytest.MonkeyPatch, disk: list[str]
 ) -> None:
-    layer = fake_layer(str(file))
+    layer = SimpleNamespace(realPath=str(file), ComputeAbsolutePath=str)
     names = [f"{SHARE}/a.png", f"{SHARE}/b.usda"]
 
     def dependencies(
@@ -113,7 +87,7 @@ def test_missing_files_on_a_share_are_listed_without_contacting_it(
         return [layer], [], names
 
     monkeypatch.setattr(list_stage_files.UsdUtils, "ComputeAllDependencies", dependencies)
-    keys, ids, missing, _ = list_files(str(file))
+    keys, ids, missing = list_files(str(file))
     assert missing == {path_key(name) for name in names}
     assert {path_key(f"{SHARE}/a.png"), path_key(f"{SHARE}/b.usda"), path_key(str(file))} <= keys
     assert len(ids) == 1
@@ -220,35 +194,22 @@ def test_saving_is_refused_if_an_open_layer_was_missing_from_the_list(nested: Pa
     files.listing.result(timeout=240)
     (tmp_path / "away.usda").rename(part)
     # The list does not know that part.usda names deep.usda.
-    with pytest.raises(SceneError, match=r"part\.usda, which was missing when they were listed"):
+    with pytest.raises(SceneError, match=r"part\.usda was missing when they were listed"):
         files.contains(tmp_path / "out.usda")
 
     assert files.outdated
-    files.start()
-    files.listing.result(timeout=240)
+    list_again(files)
     assert not files.outdated
     assert not files.contains(tmp_path / "out.usda")
     assert files.contains(tmp_path / "deep.usda")
 
 
-def test_a_new_list_never_protects_less_than_the_earlier_one(nested: Path, tmp_path: Path) -> None:
-    files = StageFiles(UsdFileStage.open(nested).usd_stage)
-    part, away = tmp_path / "part.usda", tmp_path / "away.usda"
-    part.rename(away)
+def list_again(files: StageFiles) -> None:
     files.start()
     files.listing.result(timeout=240)
-    # The root file on disk no longer names what the stage in memory does.
-    nested.write_text('#usda 1.0\ndef "A" {}\n', encoding="utf-8")
-    away.rename(part)
-    files.start()
-    files.listing.result(timeout=240)
-    assert files.contains(tmp_path / "gone.usda")
-    assert files.contains(tmp_path / "image.png")
-    assert files.contains(tmp_path / "deep.usda")  # only part.usda names it
-    assert not files.contains(tmp_path / "out.usda")
 
 
-VARIANT = """#usda 1.0
+VARIANT_NAMES_DEEP = """#usda 1.0
 (defaultPrim = "P")
 def "P" (
     variants = {{ string v = "a" }}
@@ -258,271 +219,122 @@ def "P" (
     variantSet "v" = {{
         "a" {{
         }}
-        "b" {{
-            def "C" (references = @{name}@)
-            {{
-            }}
+        "b" (references = @{name}@) {{
         }}
     }}
 }}
 """
 
 
-@pytest.mark.parametrize("order", ["root rewritten", "layer rewritten", "late layer rewritten"])
-def test_a_file_named_only_in_memory_is_never_the_target(tmp_path: Path, order: str) -> None:
-    """The stage has read a layer that names ``deep.usda``; the file on disk no longer does."""
-    scene, part, deep, deeper = (tmp_path / f"{name}.usda" for name in ("scene", "part", "deep", "deeper"))
-    locked = tmp_path / "locked.usda"
-    for path, text in (
-        (locked, LAYER),
-        (deeper, LAYER),
-        (deep, VARIANT.format(name="./deeper.usda")),
-        (part, VARIANT.format(name="./deep.usda")),
-        (scene, VARIANT.format(name="./deep.usda")),
-    ):
-        path.write_text(text, encoding="utf-8")
-    rewritten = scene if order == "root rewritten" else part
-    if order != "root rewritten":
-        scene.write_text(
-            '#usda 1.0\ndef "A" (references = @./part.usda@) {}\n'
-            'def "B" (active = false\n references = @./locked.usda@) {}\n',
-            encoding="utf-8",
-        )
-    if order == "late layer rewritten":
-        part.unlink()
+def write_layers(folder: Path, name: str = "./deep.usda") -> tuple[Path, Path, Path]:
+    """The scene references ``part.usda``, which names ``deep.usda`` without using it."""
+    scene, part, deep = (folder / f"{stem}.usda" for stem in ("scene", "part", "deep"))
+    deep.write_text(LAYER, encoding="utf-8")
+    part.write_text(VARIANT_NAMES_DEEP.format(name=name), encoding="utf-8")
+    refer = (
+        '#usda 1.0\n(expressionVariables = { string N = "deep" })\ndef "A" (references = @./part.usda@) {}\n'
+    )
+    scene.write_text(refer, encoding="utf-8")
+    return scene, part, deep
 
-    stage = usd_stage(UsdFileStage.open(scene))
-    files = StageFiles(stage)
-    if order == "late layer rewritten":
-        files.start()
-        files.listing.result(timeout=240)
-        part.write_text(VARIANT.format(name="./deep.usda"), encoding="utf-8")
-        stage.DefinePrim("/New").GetReferences().AddReference("./part.usda")  # opens it
-    else:
-        with unreadable(deep if order == "root rewritten" else locked):
-            files.start()
-            files.listing.result(timeout=240)
-    assert files.outdated
-    rewritten.write_text(LAYER, encoding="utf-8")
 
-    files.start()
-    files.listing.result(timeout=240)
+@pytest.mark.parametrize("name", ["./deep.usda", '`"./${N}.usda"`'])
+@pytest.mark.parametrize("rewritten", ["scene.usda", "part.usda"])
+def test_a_new_list_is_refused_if_an_open_layer_changed_on_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rewritten: str, name: str
+) -> None:
+    """The stage has read that ``deep.usda`` is one of its files. Those on disk no longer say so."""
+    scene, _, deep = write_layers(tmp_path, name)
+    files = StageFiles(UsdFileStage.open(scene).usd_stage)
+    with monkeypatch.context() as patch:
+        patch.setattr(usd_layers, "_read_listing", failing)
+        list_again(files)
+    changed = tmp_path / rewritten
+    text, status = changed.read_text(encoding="utf-8"), changed.stat()
+    changed.write_text(text.replace("deep", "other"), encoding="utf-8")
+    if text == changed.read_text(encoding="utf-8"):  # the value of N is in the other layer
+        changed.write_text(LAYER, encoding="utf-8")
+
+    for _ in range(2):
+        assert files.outdated
+        list_again(files)
+        for target in (deep, tmp_path / "out.usda"):
+            with pytest.raises(SceneError, match=rf"{re.escape(rewritten)} has changed on disk since"):
+                files.contains(target)
+
+    changed.write_text(text, encoding="utf-8")
+    os.utime(changed, ns=(status.st_atime_ns, status.st_mtime_ns))
+    list_again(files)
     assert files.contains(deep)
-    assert files.contains(deeper)  # deep.usda on disk names it
     assert not files.contains(tmp_path / "out.usda")
 
 
-def test_what_an_edit_removed_from_memory_stays_listed(tmp_path: Path) -> None:
-    scene, deep = tmp_path / "scene.usda", tmp_path / "deep.usda"
-    deep.write_text(LAYER, encoding="utf-8")
-    scene.write_text(VARIANT.format(name="./deep.usda"), encoding="utf-8")
+def failing(*_arguments: object) -> list_stage_files.StageListing:
+    raise SceneError("cannot list the files: a layer is locked")
+
+
+def test_what_only_the_earlier_list_found_stays_listed(tmp_path: Path) -> None:
+    scene, part, deep = write_layers(tmp_path)
+    middle, late = tmp_path / "middle.usda", tmp_path / "late.usda"
+    middle.write_text(VARIANT_NAMES_DEEP.format(name="./deep.usda"), encoding="utf-8")
+    part.write_text(VARIANT_NAMES_DEEP.format(name="./middle.usda"), encoding="utf-8")
+    with scene.open("a", encoding="utf-8") as stream:
+        stream.write('def "B" (references = @./late.usda@) {}\n')
     stage = usd_stage(UsdFileStage.open(scene))
     files = StageFiles(stage)
-    with unreadable(deep):
-        files.start()
-        files.listing.result(timeout=240)
-    stage.RemovePrim("/P")  # which can be undone
-    scene.write_text(LAYER, encoding="utf-8")
-    files.start()
-    files.listing.result(timeout=240)
+    list_again(files)
+    middle.write_text(LAYER, encoding="utf-8")  # not open: a new list reads it as it is now
+    late.write_text(LAYER, encoding="utf-8")
+    stage.DefinePrim("/New").GetReferences().AddReference("./late.usda")
+    files.note_open_layers()
+    assert files.outdated
+    list_again(files)
+    assert not files.outdated
     assert files.contains(deep)
+    assert not files.contains(tmp_path / "out.usda")
 
 
-def test_a_missing_bare_name_is_looked_for_beside_its_layer(tmp_path: Path) -> None:
+@pytest.mark.parametrize("missing", ["the package", "a file in it"])
+def test_a_package_that_appears_is_no_longer_missing(tmp_path: Path, missing: str) -> None:
+    inner, package, scene = tmp_path / "inner.usda", tmp_path / "pack.usdz", tmp_path / "scene.usda"
+    inner.write_text(LAYER, encoding="utf-8")
+    assert pxr("UsdUtils").CreateNewUsdzPackage(str(inner), str(package))
+    away = package.rename(tmp_path / "away.usdz")
+    texture = "" if missing == "the package" else "asset a = @./pack.usdz[0/gone.png]@"
+    scene.write_text(
+        f'#usda 1.0\ndef "A" (references = @./pack.usdz[inner.usda]@)\n{{\n    {texture}\n}}\n',
+        encoding="utf-8",
+    )
+    stage = usd_stage(UsdFileStage.open(scene))
+    files = StageFiles(stage)
+    if missing == "a file in it":
+        away.rename(package)
+        away = package
+    list_again(files)
+    away.rename(package)
+    stage.DefinePrim("/New").GetReferences().AddReference("./pack.usdz[inner.usda]")
+    files.note_open_layers()
+    assert files.outdated is (missing == "the package")
+    if files.outdated:
+        list_again(files)
+    assert not files.outdated
+    assert not files.contains(tmp_path / "out.usda")
+
+
+def test_a_bare_name_is_also_looked_for_beside_the_scene(tmp_path: Path) -> None:
     folder = tmp_path / "sub"
     folder.mkdir()
-    scene, part = tmp_path / "scene.usda", folder / "part.usda"
-    scene.write_text('#usda 1.0\ndef "A" (references = @./sub/mid.usda@) {}\n', encoding="utf-8")
-    mid = LAYER.replace('"P" {}', '"P" (references = @part.usda@) {}')
-    (folder / "mid.usda").write_text(mid, encoding="utf-8")
-    stage = usd_stage(UsdFileStage.open(scene))
-    files = StageFiles(stage)
-    files.start()
-    files.listing.result(timeout=240)
-    assert files.contains(part)
-
-    part.write_text(VARIANT.format(name="deep.usda"), encoding="utf-8")  # deep.usda is missing too
-    stage.DefinePrim("/New").GetReferences().AddReference("./sub/part.usda")
-    assert files.outdated
-    part.write_text(LAYER, encoding="utf-8")
-    files.start()
-    files.listing.result(timeout=240)
-    assert files.contains(folder / "deep.usda")
-    assert not files.contains(tmp_path / "out.usda")
-
-
-def test_every_kind_of_name_in_memory_is_listed(nested: Path, tmp_path: Path) -> None:
-    files = StageFiles(UsdFileStage.open(nested).usd_stage)
-    nested.write_text('#usda 1.0\ndef "A" {}\n', encoding="utf-8")
-    files.start()
-    listed = files.listing.result(timeout=240)
-    assert not isinstance(listed, SceneError)
-    names = ("part.usda", "deep.usda", "bare.usda", "clip.2.usda", "gone.usda", "image.png", "lost.png")
-    assert {path_key(str(tmp_path / name)) for name in names} <= listed.keys
-    assert path_key(str(tmp_path / "gone.usda")) in listed.missing
-    package = str(tmp_path / "pack.usdz")
-    inside = list_files(str(nested), {package: ["./inner.usda"], f"{package}[b.usda]": ["inner.usda"]})
-    assert path_key(package) in inside.missing
-    assert path_key(str(tmp_path / "inner.usda")) not in inside.keys
-
-
-EVERY_KIND = """#usda 1.0
-(
-    customLayerData = {
-        asset data = @./layer_data.png@
-        asset[] more = [@./layer_array.png@]
-    }
-    subLayers = [@./sub.usda@]
-)
-def "A" (
-    active = false
-    assetInfo = { asset identifier = @./info.usda@ }
-    customData = { dictionary inner = { asset deep = @./nested_data.png@ } }
-    delete references = @./deleted.usda@
-    append payload = @./payload.usda@</P>
-    clips = {
-        dictionary default = {
-            asset[] assetPaths = [@./clip.1.usda@]
-            asset manifestAssetPath = @./manifest.usda@
-            string templateAssetPath = "./clip.#.usda"
-        }
-    }
-    prepend variantSets = "v"
-)
-{
-    asset plain = @./plain.png@ ( customData = { asset a = @./attribute_data.png@ } )
-    asset tiles = @./tiles.<UDIM>.png@
-    asset share = @//files.example.invalid/share/tiles.<UDIM>.png@
-    asset[] many = [@./one.png@, @./two.png@]
-    asset animated.timeSamples = { 1: @./time1.png@, 2: @./time2.png@ }
-    rel target = </A> ( customData = { asset a = @./relationship_data.png@ } )
-    string text = "./not_a_file.png"
-    variantSet "v" = {
-        "x" (references = [@./variant.usda@, </B>]) {
-            asset inside = @./inside_variant.png@
-        }
-    }
-}
-def "B" {}
-"""
-
-
-def test_the_names_in_memory_are_those_that_usd_finds() -> None:
-    sdf, names = pxr("Sdf"), set[str]()
-    # USD looks for the tiles, and must not contact the share here.
-    text = EVERY_KIND.replace("//files.example.invalid/share/", "./on_share/")
-    layer, copy = (sdf.Layer.CreateAnonymous(".usda") for _ in range(2))
-    assert layer.ImportFromString(text)
-    copy.TransferContent(layer)
-
-    def note(name: str) -> str:
-        names.add(name)
-        return name
-
-    pxr("UsdUtils").ModifyAssetPaths(copy, note)
-    assert len(names) == 21
-    assert list_stage_files.names_in(layer) == names  # pyright: ignore[reportUnknownMemberType]
-
-
-def test_collecting_the_names_looks_nothing_up(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disk: list[str]
-) -> None:
-    file = tmp_path / "scene.usda"
-    file.write_text(EVERY_KIND.replace("    subLayers = [@./sub.usda@]\n", ""), encoding="utf-8")
-    files = StageFiles(UsdFileStage.open(file).usd_stage)
-
-    def fail(*_arguments: object) -> object:
-        raise AssertionError("looked a file up")
-
-    # Everything in these that can reach a file, except in the process that lists.
-    monkeypatch.setattr(list_stage_files, "UsdUtils", None)
-    monkeypatch.setattr(list_stage_files.Ar, "GetResolver", fail)
-    monkeypatch.setattr(os.path, "exists", fail)
-    disk.clear()
-    assert files.contains(tmp_path / "tiles.<UDIM>.png")
-    assert files.contains(Path(f"{SHARE}/tiles.<UDIM>.png"))
-    assert disk == []
-
-
-def test_a_name_that_an_edit_adds_counts_at_once_and_is_then_listed(tmp_path: Path) -> None:
-    scene, late, deep, out = (tmp_path / f"{name}.usda" for name in ("scene", "late", "deep", "out"))
-    scene.write_text(LAYER, encoding="utf-8")
-    late.write_text(VARIANT.format(name="./deep.usda"), encoding="utf-8")
-    stage = usd_stage(UsdFileStage.open(scene))
-    files = StageFiles(stage)
-    files.start()
-    files.listing.result(timeout=240)
-    assert not files.outdated
-    assert not files.contains(out)
-
-    asset = pxr("Sdf").ValueTypeNames.Asset
-    stage.GetPrimAtPath("/P").CreateAttribute("file", asset).Set("./late.usda")
-    assert files.contains(late)
-    with pytest.raises(SceneError, match=r"it names .*late\.usda since they were listed"):
-        files.contains(out)
-    assert files.outdated
-    files.start()
-    files.listing.result(timeout=240)
-    assert not files.outdated
-    assert files.contains(deep)
-    assert not files.contains(out)
-
-
-def test_a_layer_opened_and_rewritten_while_the_first_list_is_made(tmp_path: Path) -> None:
-    scene, late, deep, out = (tmp_path / f"{name}.usda" for name in ("scene", "late", "deep", "out"))
-    for path, text in ((scene, LAYER), (late, VARIANT.format(name="./deep.usda")), (deep, LAYER)):
-        path.write_text(text, encoding="utf-8")
-    stage = usd_stage(UsdFileStage.open(scene))
-    files = StageFiles(stage)
-    files.start()
-    stage.DefinePrim("/New").GetReferences().AddReference("./late.usda")
-    late.write_text(LAYER, encoding="utf-8")
-    files.listing.result(timeout=240)
-    assert files.contains(deep)
-    assert files.outdated
-    files.start()
-    files.listing.result(timeout=240)
-    assert not files.outdated
-    assert not files.contains(out)
-
-
-@pytest.mark.parametrize("defined_in", ["the stage", "a layer between", "no layer"])
-def test_a_name_with_variables_is_evaluated_or_refused(tmp_path: Path, defined_in: str) -> None:
-    scene, between, part, deep, out = (
-        tmp_path / f"{name}.usda" for name in ("scene", "between", "part", "deep", "out")
-    )
-    refer = '#usda 1.0\n(defaultPrim = "P"{variables})\ndef "P" (references = @{name}@) {{}}\n'
-    variables = '\nexpressionVariables = { string N = "deep" }\n'
-    at_stage = variables if defined_in == "the stage" else ""
-    at_between = variables if defined_in == "a layer between" else ""
-    deep.write_text(LAYER, encoding="utf-8")
-    part.write_text(VARIANT.format(name='`"./${N}.usda"`'), encoding="utf-8")
-    between.write_text(refer.format(variables=at_between, name="./part.usda"), encoding="utf-8")
-    scene.write_text(refer.format(variables=at_stage, name="./between.usda"), encoding="utf-8")
-
-    # The files on disk are those that the stage opened: the list is complete.
-    complete = StageFiles(UsdFileStage.open(scene).usd_stage)
-    complete.start()
-    complete.listing.result(timeout=240)
-    assert not complete.contains(out)
-    assert complete.contains(deep) is (defined_in != "no layer")
-
+    scene, common = tmp_path / "scene.usda", tmp_path / "common.usda"
+    scene.write_text('#usda 1.0\ndef "A" (references = @./sub/middle.usda@) {}\n', encoding="utf-8")
+    middle = LAYER.replace('"P" {}', '"P" (references = @common.usda@) {}')
+    (folder / "middle.usda").write_text(middle, encoding="utf-8")
+    common.write_text(VARIANT_NAMES_DEEP.format(name="./deep.usda"), encoding="utf-8")
     files = StageFiles(UsdFileStage.open(scene).usd_stage)
-    part.write_text(LAYER, encoding="utf-8")
-    files.start()
-    files.listing.result(timeout=240)
-    if defined_in == "the stage":
-        assert files.contains(deep)
-        assert not files.contains(out)
-        return
-    for target in (deep, out):
-        with pytest.raises(SceneError, match=r"part\.usda was saved by another program .*\$\{N\}"):
-            files.contains(target)
-    part.write_text(VARIANT.format(name='`"./${N}.usda"`'), encoding="utf-8")
-    assert files.outdated
-    files.start()
-    files.listing.result(timeout=240)
-    assert not files.contains(out)
+    list_again(files)
+    assert not files.outdated
+    assert files.contains(common)
+    assert files.contains(tmp_path / "deep.usda")
+    assert not files.contains(tmp_path / "out.usda")
 
 
 def test_a_device_prefix_does_not_make_a_local_path_remote() -> None:
@@ -572,7 +384,10 @@ def test_a_target_on_a_share_is_compared_with_layers_on_shares(
     for module in (usd_layers, usd_file):
         monkeypatch.setattr(module, "is_remote", remote)
 
-    fake = fake_stage(str(layer))
+    def used(**_options: bool) -> list[object]:
+        return [SimpleNamespace(realPath=str(layer))]
+
+    fake = SimpleNamespace(GetUsedLayers=used)
     stage = UsdFileStage.open(file)
     monkeypatch.setattr(stage, "_stage", fake)
     with pytest.raises(SceneError, match="uses that file"):
@@ -588,7 +403,7 @@ def test_stop_ends_the_process_and_prevents_a_new_one(
 ) -> None:
     started, killed, runs = threading.Event(), threading.Event(), list[str]()
 
-    def communicate(_in_memory: bytes) -> tuple[bytes, None]:
+    def communicate() -> tuple[bytes, None]:
         started.set()
         assert killed.wait(30)
         return b"", None
@@ -617,7 +432,7 @@ def test_comparing_does_not_look_at_each_file(
 ) -> None:
     keys = [path_key(str(tmp_path / f"{number}.png")) for number in range(3000)]
     keys.append(path_key(f"{SHARE}/a.png"))
-    output = json.dumps({"keys": keys, "ids": [], "missing": [], "expressions": []}).encode()
+    output = json.dumps({"keys": keys, "ids": [], "missing": []}).encode()
     files = finished(file, monkeypatch, output)
     disk.clear()
     assert files.contains(tmp_path / "2999.png")
@@ -632,7 +447,10 @@ def test_an_open_layer_on_a_share_is_compared_by_name_only(
     out = tmp_path / "out.usda"
     out.write_text("old", encoding="utf-8")
 
-    fake = fake_stage(f"{SHARE}/layer.usda")
+    def used(**_options: bool) -> list[object]:
+        return [SimpleNamespace(realPath=f"{SHARE}/layer.usda")]
+
+    fake = SimpleNamespace(GetUsedLayers=used)
     monkeypatch.setattr(stage, "_stage", fake)
     disk.clear()
     assert stage.export(out) == out.resolve()

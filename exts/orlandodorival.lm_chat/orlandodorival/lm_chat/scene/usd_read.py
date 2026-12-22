@@ -280,7 +280,7 @@ def layer_stack(
     root = stage.GetRootLayer()
     session = stage.GetSessionLayer()
     network = NetworkPaths(stage, search_paths)
-    variables = expression_variables(stage)
+    variables = _expression_variables(stage)
     budget = _PathBudget(MAX_SUBLAYER_PATHS)
     roots = [_StackEntry(session, str(session.identifier), 0, True)] if session else []
     roots.append(_StackEntry(root, str(root.identifier), 0, False))
@@ -603,7 +603,7 @@ class _Evaluated(NamedTuple):
     portable: bool = True
 
 
-def expression_variables(stage: Usd.Stage) -> dict[str, Any]:
+def _expression_variables(stage: Usd.Stage) -> dict[str, Any]:
     """The variables the stage's expressions see: the root layer's, overridden by the session layer's."""
     variables: dict[str, Any] = dict(stage.GetRootLayer().expressionVariables)
     session = stage.GetSessionLayer()
@@ -612,7 +612,7 @@ def expression_variables(stage: Usd.Stage) -> dict[str, Any]:
     return variables
 
 
-def evaluate(path: str, variables: dict[str, Any]) -> _Evaluated:
+def _evaluate(path: str, variables: dict[str, Any]) -> _Evaluated:
     """``path`` as the stage sees it: evaluated with ``variables`` when it is an expression.
 
     An undefined variable is no error: USD leaves ``${NAME}`` in the path and looks that up.
@@ -646,7 +646,7 @@ def _sublayer_entries(
     for authored in map(str, layer.subLayerPaths):
         if not budget.spend():
             return
-        path = evaluate(authored, variables).path
+        path = _evaluate(authored, variables).path
         if path is None:
             yield _StackEntry(None, authored, depth, session, ancestors)
             continue
@@ -691,7 +691,7 @@ class _AssetAudit:
         self._clock = clock
         self._deadline = clock() + limits.time_budget_s
         self._network = NetworkPaths(stage, search_paths)
-        self._variables = expression_variables(stage)
+        self._variables = _expression_variables(stage)
         self._stack = {str(layer.identifier) for layer in stage.GetLayerStack(includeSessionLayers=True)}
         self._in_use = self._stack | {str(layer.identifier) for layer in stage.GetUsedLayers()}
         self._resolved: dict[str, bool] = {}
@@ -768,7 +768,7 @@ class _AssetAudit:
 
     def _check(self, layer: Sdf.Layer, authored: _Authored) -> _Outcome | None:  # noqa: PLR0911 - one per case
         """Look one path up unless that could reach another machine; None when a bound stopped it."""
-        path, portable = evaluate(authored.asset_path, self._variables)
+        path, portable = _evaluate(authored.asset_path, self._variables)
         if path is None or not (portable or str(layer.identifier) in self._stack):
             return UncheckedReason.EXPRESSION
         if not path:
