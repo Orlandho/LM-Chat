@@ -332,7 +332,7 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
         await asyncio.wait_for(await self._submit(extension, "What is there?"), timeout=10)
 
         entries = extension.window.transcript()[before:]
-        self.assertEqual(entries[-2:], [("assistant", raw), ("notice", NO_ANSWER_TEXT)])
+        self.assertEqual(list(entries[-2:]), [("assistant", raw), ("notice", NO_ANSWER_TEXT)])
         self.assertEqual(tool.runs, [])
 
     async def test_an_empty_answer_is_shown_as_a_notice(self) -> None:

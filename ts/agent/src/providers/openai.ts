@@ -38,9 +38,8 @@ import type {
   ToolCall,
   Usage,
 } from '../types.ts';
+import { DEFAULT_MAX_OUTPUT_TOKENS } from '../types.ts';
 import { endedEarly, redact, toProviderError } from './errors.ts';
-
-const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
 
 export class OpenAIProvider implements ChatProvider {
   readonly name = 'openai' as const;
@@ -205,6 +204,8 @@ export async function* translateOpenAIStream(
       }
       case 'response.failed': {
         const failure = event.response.error;
+        const usage = toUsage(event.response.usage);
+        if (usage !== undefined) yield { type: 'usage', usage };
         yield {
           type: 'error',
           error: {
