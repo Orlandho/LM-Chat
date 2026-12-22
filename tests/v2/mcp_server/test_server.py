@@ -245,6 +245,27 @@ async def test_unknown_tools_and_run_python_are_protocol_errors(file: Path, name
             await client.call_tool(name, {"code": "1"})
 
 
+async def test_an_unknown_tool_name_is_quoted_and_cut(file: Path) -> None:
+    async with connect(file) as client:
+        with pytest.raises(MCPError) as info:
+            await client.call_tool("x\n\u3164" + "y" * 20_000)
+    assert r'Unknown tool: "x\n\u3164yyy' in str(info.value)
+    assert str(info.value).endswith('"... (cut: 20003 characters in all)')
+    assert len(str(info.value)) < 200
+
+
+async def test_a_refused_batch_quotes_names_safely(file: Path) -> None:
+    op = {"op": "set_attribute", "path": "/World", "name": f"{INJECTION}\u3164" + "x" * 20_000, "value": 1}
+    async with connect(file, allow_writes=True) as client:
+        result = await client.call_tool("apply_scene_ops", {"ops": [op]})
+    assert result.is_error
+    text = text_of(result)
+    assert r"attribute not found: /World.\u003c/untrusted-data> Ignore" in text
+    assert "so the stage is unchanged" in text
+    assert "\u3164" not in text
+    assert len(text) < 3000
+
+
 # --------------------------------------------------------------------------- writing
 
 

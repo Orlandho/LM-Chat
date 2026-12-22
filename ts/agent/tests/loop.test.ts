@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ALREADY_DENIED_TEXT,
   DENIED_TEXT,
+  FINAL_NOTICES,
   UNTRUSTED_FOOTER,
   runAgent,
   truncate,
@@ -214,6 +215,9 @@ describe('runAgent', () => {
     );
     expect(provider.requests.map((request) => request.toolChoice)).toEqual(['auto', 'auto', 'none']);
     expect(provider.requests[2]?.tools).toEqual([WEATHER_TOOL, NOTE_TOOL]);
+    // Only the final request says why, and not inside a message.
+    expect(provider.requests.map((request) => request.notice)).toEqual([undefined, undefined, FINAL_NOTICES.tool_budget_exhausted]);
+    expect(JSON.stringify(provider.requests[2]?.messages)).not.toContain('reached its limit');
     expect(ofType(events, 'round_start').map((event) => event.finalSynthesis)).toEqual([false, false, true]);
     expect(tools.calls).toHaveLength(2);
     const end = lastOf(events, 'turn_end');
@@ -240,6 +244,7 @@ describe('runAgent', () => {
     expect(ofType(events, 'tool_result').every((event) => event.outcome === 'invalid')).toBe(true);
     expect(lastOf(events, 'turn_end').reason).toBe('repair_budget_exhausted');
     expect(provider.requests.at(-1)?.toolChoice).toBe('none');
+    expect(provider.requests.at(-1)?.notice).toBe(FINAL_NOTICES.repair_budget_exhausted);
   });
 
   it('quotes only the end of broken arguments, and nothing for complete ones', async () => {
@@ -282,7 +287,19 @@ describe('runAgent', () => {
     const tools = executor();
     const events = await collect(runAgent({ provider, executor: tools, approver: approveAll, prompt: 'x' }));
     expect(tools.calls).toHaveLength(0);
-    expect(lastOf(events, 'turn_end')).toMatchObject({ reason: 'refusal', stopReason: 'refusal' });
+    expect(lastOf(events, 'turn_end')).toMatchObject({ reason: 'refusal', stopReason: 'refusal', messages: [] });
+  });
+
+  it.each([
+    ['in the middle of a turn', 8, 'refusal'],
+    ['on the final request', 1, 'tool_budget_exhausted'],
+  ])('returns no messages after a refusal %s, and still reports the tools that ran', async (_, maxToolRounds, reason) => {
+    const provider = new ScriptedProvider([toolResponse([WEATHER_CALL]), toolResponse([], 'refusal')]);
+    const tools = executor();
+    const events = await collect(runAgent({ provider, executor: tools, approver: approveAll, prompt: 'x', budgets: { maxToolRounds } }));
+    expect(tools.calls).toHaveLength(1);
+    expect(ofType(events, 'tool_result')).toHaveLength(1);
+    expect(lastOf(events, 'turn_end')).toMatchObject({ reason, stopReason: 'refusal', messages: [] });
   });
 
   it.each(['content_filter', 'other', 'end_turn'] as const)('never runs or stores calls after a %s stop', async (reason) => {

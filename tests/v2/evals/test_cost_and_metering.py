@@ -121,6 +121,7 @@ def test_the_prompt_estimate_is_above_what_any_tokenizer_gives() -> None:
     closed = replace(request, closed_tools=(tool,))
     assert estimate_tokens(closed) == estimate_tokens(replace(request, tools=(tool,)))
     assert estimate_tokens(closed) > estimate_tokens(request) + 900
+    assert estimate_tokens(replace(request, closing_note="n" * 300)) > estimate_tokens(request) + 300
 
 
 def test_budget_refuses_the_worst_case_and_stays_exceeded() -> None:

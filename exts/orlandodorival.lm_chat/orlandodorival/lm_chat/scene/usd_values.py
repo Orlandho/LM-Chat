@@ -8,10 +8,11 @@ arguments. Owner: work piece (b), scene.
 
 from __future__ import annotations
 
+import contextlib
 import math
 from typing import Any, cast
 
-from pxr import Gf, Sdf, Usd, UsdGeom
+from pxr import Gf, Sdf, Tf, Usd, UsdGeom
 
 from ..domain.errors import PrimNotFoundError
 from ..domain.scene import AttrValue
@@ -26,6 +27,7 @@ _NUMERIC_TYPES = _BOOL_TYPES | _INT_TYPES | _FLOAT_TYPES
 _TEXT_TYPES = frozenset({"string", "token"})
 _ASSET_TYPES = frozenset({"asset"})
 _UCHAR_MAX = 255
+_HALF_MAX = 65504
 _VEC3_SIZE = 3
 
 
@@ -68,6 +70,9 @@ def set_common_ops(
         if value is None:
             continue
         order = (common.RotationOrderXYZ,) if kind == common.OpRotate else ()
+        # USD raises when the attribute has another type and is not in the op order, but adds it.
+        with contextlib.suppress(Tf.ErrorException):
+            api.CreateXformOps(*order, kind)
         op = api.CreateXformOps(*order, kind)[index]
         if not op:
             return False
@@ -75,6 +80,34 @@ def set_common_ops(
         if not all(math.isfinite(typed[axis]) for axis in range(_VEC3_SIZE)) or not op.Set(typed):
             return False
     return True
+
+
+def check_transform_fits(
+    prim: Usd.Prim, translate: Vec3 | None, rotate_xyz: Vec3 | None, scale: Vec3 | None
+) -> None:
+    """Raise ValueError if a value is too large for the type of the op ``prim`` already has for it."""
+    for name, value in (("translate", translate), ("rotateXYZ", rotate_xyz), ("scale", scale)):
+        attribute = prim.GetAttribute(f"xformOp:{name}")
+        if value is not None and attribute:
+            _check_fits(attribute.GetTypeName(), value)
+
+
+def _check_fits(type_name: Sdf.ValueTypeName, numbers: tuple[float, ...]) -> None:
+    """Raise ValueError if a finite number is too large for the type: pxr would store infinity."""
+    large = [number for number in numbers if abs(number) > _HALF_MAX and math.isfinite(number)]
+    if not large:  # checked first: long arrays come here once per item
+        return
+    # Not the USD name, which does not always tell: PointFloat is a GfVec3f.
+    cpp_name = str(type_name.cppTypeName)
+    if cpp_name.endswith(("h", "half", "Half")):  # GfVec3h, GfQuath, GfHalf
+        narrow, kind, largest = Gf.Vec2h, "half", f"{_HALF_MAX}"
+    elif cpp_name.endswith(("f", "float")):  # GfVec3f, GfQuatf, float
+        narrow, kind, largest = Gf.Vec2f, "float", "3.4e+38"
+    else:
+        return
+    for number in large:
+        if not math.isfinite(narrow(number, 0)[0]):
+            raise ValueError(f"{number:g} does not fit in {type_name}: the largest {kind} is {largest}")
 
 
 def coerce_attribute_value(stage: Usd.Stage, path: str, name: str, value: AttrValue) -> object:
@@ -89,7 +122,8 @@ def coerce_attribute_value(stage: Usd.Stage, path: str, name: str, value: AttrVa
 
     Raises:
         PrimNotFoundError: the prim does not exist.
-        ValueError: the attribute does not exist or ``value`` cannot be converted.
+        ValueError: the attribute does not exist, or ``value`` cannot be converted or is
+            too large for the type.
     """
     prim = stage.GetPrimAtPath(path)
     if not prim:
@@ -117,6 +151,7 @@ def _convert_scalar(type_name: Sdf.ValueTypeName, value: AttrValue) -> object:
             return number
     elif key in _FLOAT_TYPES:
         if isinstance(value, int | float) and not isinstance(value, bool):
+            _check_fits(type_name, (value,))
             return float(value)
     elif key in _TEXT_TYPES:
         if isinstance(value, str):
@@ -134,6 +169,7 @@ def _convert_gf(type_name: Sdf.ValueTypeName, value: AttrValue) -> object:
     if python_class is None:
         raise ValueError(f"attribute type {type_name} is not supported")
     numbers = _numbers(type_name, value)
+    _check_fits(type_name, numbers)
     try:
         return python_class(*numbers)
     except (TypeError, ValueError) as error:  # Boost.Python.ArgumentError is a TypeError

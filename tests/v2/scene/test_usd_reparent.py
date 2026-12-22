@@ -274,6 +274,118 @@ def test_a_prim_moved_together_with_the_one_it_references(usd: UsdApi) -> None:
         )
 
 
+@pytest.mark.parametrize("nested", [False, True], ids=["the copy", "inside the copy"])
+def test_a_copy_whose_parents_do_not_change_keeps_its_place(usd: UsdApi, nested: bool) -> None:
+    """The copy needs no new ops, but it takes those of the chair it references."""
+    stage = _scene(usd)
+    copy = "/World/Holder/Copy" if nested else "/World/Copy"
+    stage.DefinePrim("/World/Holder", "Xform")
+    stage.DefinePrim(copy).GetReferences().AddInternalReference(_CHAIR)
+    before, chair = _world(usd, stage, copy), _world(usd, stage, _CHAIR)
+    result = _apply(usd, stage, GroupPrims((_CHAIR, "/World/Holder" if nested else copy)))
+    assert _world(usd, stage, copy.replace("/World", "/World/Group")) == _close(before)
+    assert _world(usd, stage, "/World/Group/Chair") == _close(chair)
+    assert result.followers == ()
+
+
+def test_an_animated_copy_that_would_take_new_ops_is_refused(usd: UsdApi) -> None:
+    stage = _scene(usd)
+    copy = stage.DefinePrim("/World/Copy")
+    copy.GetReferences().AddInternalReference(_CHAIR)
+    copy.GetAttribute("xformOp:rotateXYZ").Set((0, 0, 45), 10)
+    reason = _refused(usd, stage, GroupPrims((_CHAIR, "/World/Copy")))
+    assert "/World/Group/Copy: it references a moved prim, and it is animated" in reason
+
+
+@pytest.mark.parametrize(
+    ("kind", "far", "offset", "result", "limit"),
+    [
+        ("double3", 1_000_000, 0.9, "xformOp:translate", 1e-9),
+        ("double3", 1_000_000, 0.001, "xformOp:translate", 1e-9),
+        ("float3", 1_000_000, 0.9, "xformOp:translate", 0.032),  # half the step of a 32-bit float
+        ("half3", 60_000, 0.9, "xformOp:transform", 1e-9),
+        ("half3", 60_000, 0.0061, "xformOp:transform", 1e-9),
+        ("half3", 60_000, 0.0059, "xformOp:translate", 0.006),  # the limit: 1e-7 of the distance
+    ],
+)
+def test_a_small_offset_far_from_the_origin_is_kept(  # noqa: PLR0917 - one table row
+    usd: UsdApi, kind: str, far: int, offset: float, result: str, limit: float
+) -> None:
+    room = f"""
+        double3 xformOp:translate = ({offset}, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]"""
+    chair = f"""
+            {kind} xformOp:translate = ({far}, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate"]"""
+    stage = _scene(usd, room=room, chair=chair)
+    before = _world(usd, stage, _CHAIR)
+    _apply(usd, stage, MovePrim(_CHAIR, _NEW_CHAIR))
+    assert _world(usd, stage, _NEW_CHAIR) == pytest.approx(before, abs=limit, rel=0)
+    assert _xform_names(stage, _NEW_CHAIR) == [result]
+
+
+def test_a_small_turn_is_kept_far_from_the_pivot(usd: UsdApi) -> None:
+    room = """
+        double3 xformOp:rotateXYZ = (0, 0, 0.00003)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]"""
+    chair = """
+            double3 xformOp:rotateXYZ = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]"""
+    stage = _scene(usd, room=room, chair=chair)
+    usd.UsdGeom.XformCommonAPI(stage.GetPrimAtPath(f"{_CHAIR}/Knob")).SetTranslate((1e6, 0, 0))
+    before = _world(usd, stage, f"{_CHAIR}/Knob")
+    assert before[13] > 0.5
+    _apply(usd, stage, MovePrim(_CHAIR, _NEW_CHAIR))
+    assert _world(usd, stage, f"{_NEW_CHAIR}/Knob") == pytest.approx(before, abs=1e-2, rel=0)
+
+
+@pytest.mark.parametrize("kind", ["references", "inherits", "specializes", "payload"])
+@pytest.mark.parametrize(
+    ("holder", "target", "looping"),
+    [
+        ("/P", "/A", "/P"),  # moved under a prim that references it
+        ("/P", "/Via", "/P"),  # the same, through another prim
+        ("/A", "/P", "/P/A"),  # moved under the prim it references
+        ("/A/Part", "/P", "/P/A/Part"),
+    ],
+)
+def test_a_move_that_makes_a_cycle_is_refused(
+    usd: UsdApi, kind: str, holder: str, target: str, looping: str
+) -> None:
+    layer = usd.Sdf.Layer.CreateAnonymous(".usda")
+    stage = usd.Usd.Stage.Open(layer)
+    for path in ("/A", "/A/Part", "/P", "/Via"):
+        stage.DefinePrim(path, "Xform")
+    arcs = [(holder, target), *([("/Via", "/A")] if target == "/Via" else [])]
+    for path, to in arcs:
+        spec = layer.GetPrimAtPath(path)
+        if kind in {"inherits", "specializes"}:
+            name = "inheritPathList" if kind == "inherits" else "specializesList"
+            getattr(spec, name).prependedItems = [usd.Sdf.Path(to)]
+        elif kind == "references":
+            spec.referenceList.prependedItems = [usd.Sdf.Reference("", to)]
+        else:
+            spec.payloadList.prependedItems = [usd.Sdf.Payload("", to)]
+    reason = _refused(usd, stage, MovePrim("/A", "/P/A"))
+    assert reason == f"cannot move /A: {looping} would reference itself"
+
+
+def test_long_lists_of_names_are_cut(usd: UsdApi) -> None:
+    stage = _scene(usd)
+    for number in range(23):
+        stage.DefinePrim(f"/World/Copy{number}").GetReferences().AddInternalReference(_CHAIR)
+        sub = usd.Sdf.Layer.CreateAnonymous(f"sub{number}.usda")
+        sub.ImportFromString(f'#usda 1.0\nover "World"\n{{\n    rel link{number} = <{_CHAIR}>\n}}\n')
+        stage.GetRootLayer().subLayerPaths.append(sub.identifier)
+    result = _apply(usd, stage, MovePrim(_CHAIR, _NEW_CHAIR))
+    assert (len(result.followers), result.follower_count) == (20, 23)
+    assert (len(result.stale_layers), result.stale_layer_count) == (20, 23)
+    tool = {t.spec.name: t for t in make_scene_tools(usd.gateway.UsdSceneGateway(stage))}["apply_scene_ops"]
+    move: JsonObject = {"op": "move_prim", "path": _NEW_CHAIR, "new_path": "/World/Room/Chair"}
+    text = asyncio.run(tool.run({"ops": [move]}))
+    assert text.endswith("/World/Copy19 and 3 more")
+
+
 def test_a_prim_that_resets_the_transform_stack_is_left_as_it_is(usd: UsdApi) -> None:
     chair = _CHAIR_XFORM.replace('["xformOp:translate"', '["!resetXformStack!", "xformOp:translate"')
     stage = _scene(usd, chair=chair)

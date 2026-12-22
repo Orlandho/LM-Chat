@@ -55,20 +55,23 @@ def test_set_transform(usd: UsdApi) -> None:
     assert tuple(prim.GetAttribute("xformOp:scale").Get()) == (2.0, 2.0, 2.0)
 
 
+@pytest.mark.parametrize("ordered", [True, False], ids=["in the op order", "not in the op order"])
 @pytest.mark.parametrize("kind", ["double3", "float3", "half3"])
-def test_set_transform_writes_each_op_in_its_own_type(usd: UsdApi, kind: str) -> None:
+def test_set_transform_writes_each_op_in_its_own_type(usd: UsdApi, kind: str, ordered: bool) -> None:
     """Kit writes double3 for the three ops; ``XformCommonAPI`` only sets double3, float3, float3."""
     stage = usd.new_world()
     prim = stage.DefinePrim("/World/Kit", "Cube")
     names = ("xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale")
     for name in names:
         prim.CreateAttribute(name, usd.Sdf.ValueTypeNames.Find(kind), custom=False)
-    prim.CreateAttribute("xformOpOrder", usd.Sdf.ValueTypeNames.TokenArray, custom=False).Set(names)
+    order = prim.CreateAttribute("xformOpOrder", usd.Sdf.ValueTypeNames.TokenArray, custom=False)
+    order.Set(names if ordered else ())
     op = SetTransform(
         "/World/Kit", translate=(1.0, 2.0, 3.0), rotate_xyz_deg=(0.0, 90.0, 0.0), scale=(2.0, 4.0, 2.0)
     )
     usd.gateway.UsdSceneGateway(stage).apply([op])
     attributes = [prim.GetAttribute(name) for name in names]
+    assert tuple(order.Get()) == names
     assert [str(attribute.GetTypeName()) for attribute in attributes] == [kind] * 3
     assert [tuple(attribute.Get()) for attribute in attributes] == [(1, 2, 3), (0, 90, 0), (2, 4, 2)]
 
@@ -77,9 +80,48 @@ def test_set_transform_refuses_a_value_that_does_not_fit(usd: UsdApi) -> None:
     stage = usd.new_world()
     prim = stage.DefinePrim("/World/Half", "Cube")
     usd.UsdGeom.Xformable(prim).AddTranslateOp(usd.UsdGeom.XformOp.PrecisionHalf).Set((1, 2, 3))
-    with pytest.raises(SceneApplyError, match="could not set the transform"):
+    with pytest.raises(
+        SceneApplyError, match=r"^[^:]*: 1e\+06 does not fit in half3: the largest half is 65504"
+    ):
         usd.gateway.UsdSceneGateway(stage).apply([SetTransform("/World/Half", translate=(1e6, 0.0, 0.0))])
     assert tuple(prim.GetAttribute("xformOp:translate").Get()) == (1, 2, 3)
+
+
+def test_validate_op_refuses_a_transform_that_does_not_fit(usd: UsdApi) -> None:
+    """The Kit gateway relies on this call alone: its command would store infinity."""
+    stage = usd.new_world()
+    xformable = usd.UsdGeom.Xformable(stage.DefinePrim("/World/Half", "Cube"))
+    half = usd.UsdGeom.XformOp.PrecisionHalf
+    for op in (xformable.AddTranslateOp(half), xformable.AddRotateXYZOp(half), xformable.AddScaleOp(half)):
+        op.Set((1, 1, 1))
+    big, fits = (0.0, 0.0, 1e6), (0.0, 0.0, 65504.0)
+    usd.read.validate_op(stage, SetTransform("/World/Half", fits, fits, fits))
+    for refused in (
+        SetTransform("/World/Half", translate=big),
+        SetTransform("/World/Half", rotate_xyz_deg=big),
+        SetTransform("/World/Half", scale=big),
+    ):
+        with pytest.raises(ValueError, match=r"^1e\+06 does not fit in half3: the largest half is 65504$"):
+            usd.read.validate_op(stage, refused)
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        SetTransform("/World/Bare", rotate_xyz_deg=(0.0, 1e39, 0.0)),
+        SetTransform("/World/Bare", translate=(1.0, 2.0, 3.0), scale=(1.0, 1.0, -1e39)),
+        SetAttribute("/World/Bare", "primvars:displayColor", (0.5, 0.5, 1e39)),
+    ],
+    ids=["new_rotate_op", "new_scale_op", "color3f_array"],
+)
+def test_a_value_too_large_for_a_float_is_refused_and_nothing_changes(usd: UsdApi, op: SceneOp) -> None:
+    stage = usd.new_world()
+    stage.DefinePrim("/World/Bare", "Cube")
+    before = stage.GetRootLayer().ExportToString()
+    with pytest.raises(SceneApplyError, match=r"1e\+39 does not fit in \w+: the largest float is") as info:
+        usd.gateway.UsdSceneGateway(stage).apply([SetAttribute("/World/Bare", "size", 4), op])
+    assert info.value.rolled_back
+    assert stage.GetRootLayer().ExportToString() == before
 
 
 def test_set_transform_keeps_unset_components(usd: UsdApi) -> None:

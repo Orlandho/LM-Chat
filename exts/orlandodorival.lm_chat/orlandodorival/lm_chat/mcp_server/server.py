@@ -67,6 +67,7 @@ from ..domain.errors import ConfigError, SceneError, ToolArgumentError, ToolErro
 from ..domain.tools import ToolEffect
 from ..domain.values import JsonObject
 from ..scene.gateway import SceneGateway
+from ..tools._text import quote_line
 from ..tools.base import Tool
 from ..tools.scene_tools import make_scene_tools
 from .recording import RecordingGateway, output_schema
@@ -85,6 +86,7 @@ SAVE_WAIT_SECONDS = 20.0
 # Claude Code moves a result over 50,000 characters to a file (code.claude.com/docs/en/mcp).
 MAX_TEXT_CHARS = 40_000
 MAX_STRUCTURED_CHARS = 40_000
+MAX_SHOWN_NAME = 64  # characters of an unknown tool name in the error
 USD_SUFFIXES = (".usda", ".usdc", ".usd")
 
 UNTRUSTED_NOTICE = (
@@ -260,7 +262,7 @@ class StageServer:
         if name not in self.tool_names:
             if name in self._tools or name in (UNDO_TOOL, SAVE_TOOL):
                 return _error(WRITES_OFF if not self._allow_writes else SAVING_OFF)
-            raise MCPError(INVALID_PARAMS, f"Unknown tool: {name}")
+            raise MCPError(INVALID_PARAMS, f"Unknown tool: {quote_line(name, MAX_SHOWN_NAME)}")
         try:
             if name in self._tools:
                 return await self._run_scene_tool(self._tools[name], arguments, str(ctx.request_id))

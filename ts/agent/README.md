@@ -15,18 +15,21 @@ What it shows:
 - **Deterministic tests.** Provider streams are replayed from fixtures through an injected
   `fetch`; the MCP server in the tests is real.
 
-**Status:** no live call to any of the three providers has succeeded yet. The only attempt, one
-Gemini request, was rejected with a 401 (invalid key). Everything below is checked against
-fixtures, a scripted provider and local MCP servers.
+**Status:**
 
-One run with a real model has worked, on a local server: on 2026-12-21, at commit `9880be3`,
-`google/gemma-4-12b-qat` in LM Studio (`--provider openai`, `OPENAI_BASE_URL` set to
-`http://localhost:1234/v1`) called LM-Chat's `find_prims` and listed the seven cubes of the
-example stage correctly.
+- **Anthropic: works with the real API.** On 2026-12-22, `claude-haiku-5-5`, `claude-sonnet-5-6`
+  and `claude-opus-5-6` each edited and saved a USD stage through LM-Chat's MCP server, in one
+  full run per model, with `--approve-all`.
+- **OpenAI and Gemini: no live call has succeeded yet.** This agent has made one Gemini request,
+  which was rejected with a 401 (invalid key;
+  [PR #172](https://github.com/Orlandho/LM-Chat/pull/172) quotes the output). Both are checked
+  against fixtures and a scripted provider.
+- **A local model, `google/gemma-4-12b-qat` in LM Studio** (`--provider openai`,
+  `OPENAI_BASE_URL` set to `http://localhost:1234/v1`): on 2026-12-21, at commit `9880be3`, it
+  called `find_prims` and listed the seven cubes of the example stage correctly. It has saved
+  an approved edit once, on the fifth approved attempt; the first four saved nothing.
 
-**An approved edit with a real model has been saved once**, with the same local model. That was
-the fifth approved attempt; the first four saved nothing. [All the attempts](#live-edit-runs)
-are listed.
+[All the attempts at the edit](#live-edit-runs) are listed, failed ones included.
 
 ## Run
 
@@ -109,8 +112,8 @@ The result is `cell-edited.usda` in the system's temporary folder, with a cube a
 `/World/Crate`; the example is not changed.
 Without `--allow-writes` and `--save-to`, the server offers only its read tools.
 
-To use a cloud model, set a real key and remove `GOOGLE_GEMINI_BASE_URL`. That path is
-untested: no live call to a cloud provider has succeeded yet.
+To use a cloud model, set a real key and remove `GOOGLE_GEMINI_BASE_URL`. So far this has
+worked with [Claude](#live-edit-runs); no OpenAI or Gemini call has succeeded yet.
 
 - Quote a path with spaces inside `--mcp`: `--mcp "'C:\my venv\python.exe' -m ..."`.
 - `--mcp-env` is needed because servers do not inherit your variables. Do not pass secrets
@@ -138,10 +141,11 @@ These do not limit it:
 
 - **Input tokens.** Every request sends the whole conversation again, with each tool result (up
   to 60,000 characters) and earlier reasoning. The agent does not ask for prompt caching.
-- **The token summary.** It only reports. A request that fails or is interrupted midway can be
-  billed without being counted, and "at least" means that the provider sent no final count. For
-  Anthropic, the input count includes what was read from and written to a cache; `--json` also
-  gives those parts, which have other prices.
+- **The token summary.** It only reports. "At least" means that the provider sent no final count.
+  A Claude answer that is cut off midway counts with what was known by then; with OpenAI and
+  Gemini, such a request can be billed without being counted. For Anthropic, the input count
+  includes what was read from and written to a cache; `--json` also gives those parts, which
+  have other prices.
 - **Refusals and discarded answers.** Anthropic can bill both.
 
 For a real cap, set a monthly
@@ -166,6 +170,16 @@ cli.ts ── loop.ts ──┬── providers/ (openai, anthropic, gemini) ─
   request with tool calls disabled, so there is still an answer. Tools run only when the model
   stopped to call them, not after a refusal, a safety filter, a paused turn, an unknown stop
   reason or a stream that was cut off.
+  - **The last request tells the model that it cannot call more tools**, in a short text of the
+    agent's own. It is never inside a tool result, where a model can take it for a prompt
+    injection. Claude gets it as a system message after the results (or as text in the user
+    message, for models not documented to accept that); OpenAI and Gemini get it at the end of
+    that request's system instructions. Seen live with [Claude](#claude) only.
+  - **After a refusal or an abort, `turn_end` returns no messages**, so the declined turn does
+    not stay in the caller's history, where it would usually be declined again. Tools that ran
+    before are not undone. **The model does not know about them in the next turn, so it may
+    repeat a write that already happened**; the `tool_result` events list what ran, so the
+    caller can tell it. If an earlier turn is the cause, the caller has to remove it.
 - `mcp.ts`: starts the servers (30 s limit per startup request, `--mcp-timeout`), names tools
   `mcp__<server>__<tool>` and calls them. `stdio.ts` ends a server's process tree on Windows.
 - `replay.ts`: a call with broken arguments goes back to the provider with empty ones, because
@@ -216,11 +230,61 @@ format; they are not captures of live calls.
 
 ## Live edit runs
 
-All the attempts at this edit are listed, in order; A and B failed before the model answered.
+All the attempts at this edit are listed, with the same prompt: six with a local model on
+2026-12-21, and six with Claude on 2026-12-22. Three of those with Claude had a limit of one
+tool round, to test what happens when the budget runs out.
+
+### Claude
+
+Windows. All six ran with `--approve-all`, so **nobody was asked to approve anything**: these
+runs do not test the approval question. Each one started from a new copy of the example stage.
+
+**Full runs**, 00:50 (Lima), agent at commit `7ab5eb9` and MCP server at `04cf632`. One run per
+model, the only attempt of each with the default limit of 8 tool rounds.
+
+```bash
+# With ANTHROPIC_API_KEY set.
+node dist/bin.js --provider anthropic --model claude-haiku-5-5 --approve-all \
+  --max-output-tokens 16000 --mcp-timeout 120 \
+  --mcp-env PYTHONPATH=<repo>/exts/orlandodorival.lm_chat \
+  --mcp "python -m orlandodorival.lm_chat.mcp_server --stage cell.usda --allow-writes --save-to out.usda" \
+  "<the prompt below>"
+```
+
+| Model | Time | Requests | Tokens in / out | Exit code | Result |
+|---|---|---|---|---|---|
+| `claude-haiku-5-5` | 9 s | 4 | 15,511 / 707 | 0 | **Saved correctly** |
+| `claude-sonnet-5-6` | 10 s | 4 | 16,448 / 694 | 0 | **Saved correctly** |
+| `claude-opus-5-6` | 12 s | 4 | 14,635 / 658 | 0 | **Saved correctly** |
+
+- Every tool call was valid. Each model read the stage first, then sent the cube, its position
+  and its material in one `apply_scene_ops` batch, and saved.
+- Read with usd-core, the three saved files have the cube with that position and material. The
+  input file did not change.
+- One run per model shows that the path works, not how often it does.
+
+**Budget runs**, 02:25 (Lima), agent at commit `b909212`, with `--max-tool-rounds 1`. One run per
+model, the only attempt of each with this limit. The task needs more than one round, so nothing
+was expected to be saved.
+
+| Model | Tool calls | Tokens in / out | Exit code | Result |
+|---|---|---|---|---|
+| `claude-haiku-5-5` | 1 read | 6,315 / 670 | 3 | Nothing saved, and it said so |
+| `claude-sonnet-5-6` | the edit | 6,105 / 474 | 3 | Nothing saved, and it said so |
+| `claude-opus-5-6` | 2 reads | 7,560 / 632 | 3 | Nothing saved, and it said so |
+
+- The API accepted the notice of the last request for the three models, and each answer said
+  that the tool limit was reached and what was not done.
+- Sonnet's edit was applied to the stage in the server's memory only, so it was lost when the
+  run ended.
+
+### Local model
+
 2026-12-21, Windows, `google/gemma-4-12b-qat` in LM Studio with a 16,384-token context. A and B
-used commit `9880be3`, runs 1 to 3 used `a5ed79c`, and run 4 used `ef026ab`, whose server also
-offers two more read tools; the edit tool takes the same arguments. A script answered the
-approval questions, and each numbered run started from a new copy of the example stage.
+failed before the model answered. They used commit `9880be3`, runs 1 to 3 used `a5ed79c`, and
+run 4 used `ef026ab`, whose server also offers two more read tools; the edit tool takes the same
+arguments. A script answered the approval questions, and each numbered run started from a new
+copy of the example stage.
 
 ```bash
 # OPENAI_BASE_URL is LM Studio's /v1 address; OPENAI_API_KEY is a placeholder it ignores.

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
-import { OpenAIProvider, toOpenAIInput } from '../../src/providers/openai.ts';
+import { OpenAIProvider, buildOpenAIRequest, toOpenAIInput } from '../../src/providers/openai.ts';
 import { runAgent } from '../../src/loop.ts';
 import type { AssistantMessage, StreamEvent } from '../../src/types.ts';
 import { NOTE_TOOL, REQUEST, collect, lastOf, ofType } from '../helpers/collect.ts';
@@ -201,6 +201,24 @@ describe('OpenAIProvider', () => {
     ]);
     const events = await collect(provider(fetch).stream(REQUEST));
     expect(lastOf(events, 'error').error.kind).toBe('protocol');
+  });
+
+  it('adds the notice to the instructions of that request, not to the input', () => {
+    const request = buildOpenAIRequest('gpt-6-luna', { ...REQUEST, notice: 'No more tools.' });
+    expect(request.instructions).toBe('Be brief.\n\nNo more tools.');
+    expect(request.input).toEqual([{ role: 'user', content: 'Weather in Paris?' }]);
+    const { messages, tools, toolChoice } = REQUEST;
+    expect(buildOpenAIRequest('gpt-6-luna', { messages, tools, toolChoice, notice: 'No more tools.' }).instructions).toBe('No more tools.');
+  });
+
+  it('gives the text of a refusal as the reason, without the key', async () => {
+    const delta = { type: 'response.refusal.delta', sequence_number: 0, item_id: 'm', output_index: 0, content_index: 0, delta: `I can't. ${KEY}` };
+    const response = { id: 'r', object: 'response', status: 'completed', output: [], usage: null };
+    const text = [delta, { type: 'response.completed', sequence_number: 1, response }]
+      .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+      .join('');
+    const events = await collect(provider(new FakeFetch([{ kind: 'sse', text }])).stream(REQUEST));
+    expect(lastOf(events, 'stop')).toMatchObject({ reason: 'refusal', detail: "the model declined this request: I can't. [REDACTED]" });
   });
 
   it('builds input from messages that have no native items', () => {
