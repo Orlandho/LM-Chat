@@ -57,6 +57,7 @@ describe('GeminiProvider', () => {
     const followUp: ChatRequest = {
       ...REQUEST,
       toolChoice: 'none',
+      notice: 'No more tools.',
       messages: [
         ...REQUEST.messages,
         stop.message,
@@ -66,6 +67,8 @@ describe('GeminiProvider', () => {
     await collect(provider(fetch).stream(followUp));
     const body = fetch.requests[1]?.body;
     expect(body?.['toolConfig']).toEqual({ functionCallingConfig: { mode: 'NONE' } });
+    // The notice goes with the system instruction of this request, not next to the results.
+    expect(body?.['systemInstruction']).toMatchObject({ parts: [{ text: 'Be brief.\n\nNo more tools.' }] });
     expect(body?.['contents']).toEqual([
       { role: 'user', parts: [{ text: 'Weather in Paris?' }] },
       {

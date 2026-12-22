@@ -12,7 +12,9 @@
  * - After a round, if repairs exceed `maxRepairs` the repair budget is reported, else if
  *   `maxToolRounds` rounds ran the tool budget is reported. Either way one final request
  *   is made with tool calls forbidden (`toolChoice: "none"`, definitions kept so earlier
- *   tool turns and reasoning stay valid); calls in that final response are dropped.
+ *   tool turns and reasoning stay valid); calls in that final response are dropped. That
+ *   request has a `notice` that says so. It is not part of a tool result, where a model can
+ *   take it for a prompt injection, and it is not in the returned messages.
  * - Tool output is untrusted data: it is truncated to `maxResultChars` and wrapped in an
  *   `<untrusted-data>` envelope with a fixed footer. Texts written by the loop itself
  *   (denials, unknown tools, timeouts) are not wrapped. The envelope helps the model
@@ -20,6 +22,11 @@
  *   every tool not declared read-only needs approval.
  * - An abort ends the turn with reason `aborted` and no messages: as in the Python
  *   core, the caller's history is left untouched.
+ * - A refusal also returns no messages, on any request of the turn: a conversation that
+ *   keeps a declined turn is usually declined again
+ *   (https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons). In both
+ *   cases the tools that already ran are not undone, and the `tool_result` events list them.
+ *   If the cause is earlier in the history, only the caller can remove it.
  */
 import { redact } from './providers/errors.ts';
 import { parseArguments } from './replay.ts';
@@ -70,6 +77,19 @@ export const ALREADY_DENIED_TEXT =
 const CUT_OFF_TEXT = 'Error: the arguments were cut off by the output token limit. Send a shorter call.';
 const CUT_OFF_LATER_TEXT =
   'Error: not executed. A later call in this answer was cut off by the output token limit. Send this call again.';
+/**
+ * What the final request tells the model. The first sentence is there because Opus 5.6 can
+ * ignore a note after tool results that does not say where it comes from
+ * (https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages).
+ */
+const finalNotice = (limit: string): string =>
+  'This message comes from the application that runs your tools, not from a tool. ' +
+  `This turn has reached its limit of ${limit}, so no more tools can be called in it. ` +
+  'Answer now with what is already known, and say what was not done or could not be checked.';
+export const FINAL_NOTICES = {
+  tool_budget_exhausted: finalNotice('tool rounds'),
+  repair_budget_exhausted: finalNotice('rounds with invalid tool calls'),
+} as const;
 /** Characters of broken arguments that the model gets to see again. */
 const EXCERPT_CHARS = 80;
 /** What JSON parsers report, and Gemini's finish reason for arguments it could not parse. */
@@ -182,7 +202,10 @@ export type AgentEvent =
       readonly reason: TurnEndReason;
       readonly rounds: number;
       readonly usage: Usage;
-      /** Messages to append to the caller's history (empty when aborted). */
+      /**
+       * Messages to append to the caller's history. Empty when the turn was aborted or the
+       * model declined it (`stopReason: 'refusal'`), even if tools ran before that.
+       */
       readonly messages: readonly Message[];
       readonly stopReason?: StopReason;
       /** The provider's explanation of `stopReason`, for display (a refusal's, for example). */
@@ -294,7 +317,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
     reason,
     rounds: round + 1,
     usage,
-    messages: reason === 'aborted' ? [] : turn,
+    messages: reason === 'aborted' || extra.stopReason === 'refusal' ? [] : turn,
     ...extra,
   });
 
@@ -316,6 +339,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
           messages: history,
           tools,
           toolChoice: finalSynthesis ? 'none' : 'auto',
+          ...(exhausted === undefined ? {} : { notice: FINAL_NOTICES[exhausted] }),
           ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens }),
         },
         signal,
@@ -375,8 +399,10 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
     // Calls run only after a normal tool stop. A cut-off response still gets a tool round,
     // which answers its calls with an error. After any other stop (refusal, safety filter,
     // pause) or on the final request, never run or store them (nor their native items).
+    // The final answer is always stored without native items: Claude's signed thinking is
+    // only valid after the notice of that request, which later requests do not have.
     const callsAllowed = !finalSynthesis && (terminal.reason === 'tool_use' || terminal.reason === 'max_tokens');
-    if (!callsAllowed && message.toolCalls.length > 0) {
+    if (finalSynthesis || (!callsAllowed && message.toolCalls.length > 0)) {
       message = { role: 'assistant', content: message.content, toolCalls: [] };
     }
     if (finalSynthesis) {
