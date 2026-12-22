@@ -1,0 +1,108 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""What the three adapters share through ``_http``: redirects, bad base URLs and redaction."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator, Callable
+from typing import NamedTuple
+
+import pytest
+
+from orlandodorival.lm_chat.domain import Message, ProviderError, ProviderErrorKind, StreamError
+from orlandodorival.lm_chat.providers import ChatRequest, ProviderConfig, ProviderKind
+from orlandodorival.lm_chat.providers.anthropic import AnthropicProvider
+from orlandodorival.lm_chat.providers.base import ChatProvider
+from orlandodorival.lm_chat.providers.gemini import GeminiProvider
+from orlandodorival.lm_chat.providers.openai_compat import OpenAICompatProvider
+
+from .fake_server import SENTINEL_HEADER, SENTINEL_KEY, FakeServer, Script, collect, sse, track
+
+REQUEST = ChatRequest("m", (Message.user("hi"),))
+
+
+class Adapter(NamedTuple):
+    create: Callable[[ProviderConfig], ChatProvider]
+    kind: ProviderKind
+    path: str
+
+    def at(self, base_url: str) -> ChatProvider:
+        headers = (("X-Org", SENTINEL_HEADER),)
+        config = ProviderConfig(self.kind, base_url, api_key=SENTINEL_KEY, extra_headers=headers)
+        return track(self.create(config))
+
+
+ADAPTERS = [
+    Adapter(OpenAICompatProvider, ProviderKind.OPENAI_COMPAT, "/v1/chat/completions"),
+    Adapter(AnthropicProvider, ProviderKind.ANTHROPIC, "/v1/messages"),
+    Adapter(GeminiProvider, ProviderKind.GEMINI, "/v1/models/m:streamGenerateContent"),
+]
+each_adapter = pytest.mark.parametrize("adapter", ADAPTERS, ids=[a.kind.value for a in ADAPTERS])
+
+
+async def errors_of(provider: ChatProvider) -> list[StreamError | ProviderError]:
+    """The errors of a chat request and of a model list."""
+    (event,) = await collect(provider, REQUEST)
+    assert isinstance(event, StreamError)
+    with pytest.raises(ProviderError) as caught:
+        await provider.list_models()
+    return [event, caught.value]
+
+
+@pytest.fixture
+async def other_host() -> AsyncIterator[FakeServer]:
+    server = FakeServer()
+    await server.start()
+    yield server
+    await server.stop()
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@each_adapter
+async def test_a_redirect_is_an_error_and_is_not_followed(
+    server: FakeServer, other_host: FakeServer, adapter: Adapter, status: int
+) -> None:
+    target = f"{other_host.base_url}/x?key={SENTINEL_KEY}"
+    redirect = Script(status=status, body=f"Moved to {target}", headers={"Location": target})
+    server.script("POST", adapter.path, redirect)
+    server.script("GET", "/v1/models", redirect)
+    for error in await errors_of(adapter.at(server.base_url)):
+        assert error.message == (
+            f"HTTP {status}: the server sent a redirect, which is not followed; check the base URL"
+        )
+        assert (error.status, error.retryable) == (status, False)
+    assert [r.method for r in server.requests] == ["POST", "GET"]
+    assert other_host.requests == []
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        f"http://user:{SENTINEL_KEY}@[::1/v1",  # urlsplit raises ValueError
+        f"http://user:{SENTINEL_KEY}@localhost:99999/v1",  # only the port is wrong
+    ],
+    ids=["host", "port"],
+)
+@each_adapter
+async def test_a_base_url_that_is_not_valid_is_a_normal_error(
+    adapter: Adapter, base_url: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    provider = adapter.at(base_url)
+    for error in await errors_of(provider):
+        assert error.message == "the base URL is not a valid URL; check it"
+        assert (error.kind, error.retryable) == (ProviderErrorKind.NETWORK, False)
+    assert SENTINEL_KEY not in repr(provider) + caplog.text
+
+
+@each_adapter
+async def test_an_error_inside_a_stream_has_no_secrets(server: FakeServer, adapter: Adapter) -> None:
+    message = f"bad key {SENTINEL_KEY} and header {SENTINEL_HEADER}"
+    payload = {"type": "error", "error": {"type": "api_error", "message": message}}
+    server.script("POST", adapter.path, Script(chunks=[sse(payload, event="error")]))
+    (error,) = await collect(adapter.at(server.base_url), REQUEST)
+    assert isinstance(error, StreamError)
+    assert "bad key" in error.message  # the server's text is shown, without the secrets
+    assert SENTINEL_KEY not in error.message
+    assert SENTINEL_HEADER not in error.message

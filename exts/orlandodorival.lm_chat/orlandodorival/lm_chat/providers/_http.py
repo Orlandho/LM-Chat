@@ -262,6 +262,9 @@ def failure_from_status(
     ``retry_after`` and ``should_retry`` are the ``Retry-After`` and ``x-should-retry``
     headers. A wait in seconds also goes into the message; "false" means no retry.
     """
+    if status < HTTPStatus.BAD_REQUEST:  # a redirect; its body can hold a full URL, so it is not shown
+        text = f"HTTP {status}: the server sent a redirect, which is not followed; check the base URL"
+        return HttpFailure(ProviderErrorKind.UNKNOWN, text, status=status)
     # LMCHAT-20: redact first, then cut. Cutting first left the start of a secret that
     # straddled the cut, where ``redact`` could no longer find it.
     detail = redact(_error_text(body), secrets)[:_MAX_ERROR_TEXT]
@@ -270,11 +273,9 @@ def failure_from_status(
     if kind is None:
         if status >= HTTPStatus.INTERNAL_SERVER_ERROR:  # includes Anthropic 529 (overloaded)
             kind = ProviderErrorKind.SERVER
-        elif status >= HTTPStatus.BAD_REQUEST:
+        else:
             overflow = looks_like_context_overflow(body)
             kind = ProviderErrorKind.CONTEXT_LENGTH if overflow else ProviderErrorKind.BAD_REQUEST
-        else:
-            kind = ProviderErrorKind.UNKNOWN
     retryable = kind in _RETRYABLE and should_retry.lower() != "false" and not _is_out_of_money(body)
     wait = _retry_after(retry_after, body)
     note = "" if wait is None else f" (retry after {wait:g} s)"
@@ -285,6 +286,8 @@ def failure_from_status(
 
 def failure_from_exception(exc: BaseException, config: ProviderConfig) -> HttpFailure:
     """Classify a transport exception. ``CancelledError`` must not reach this."""
+    if isinstance(exc, aiohttp.InvalidURL):  # before ``_endpoint``, which may not be able to parse it either
+        return HttpFailure(ProviderErrorKind.NETWORK, "the base URL is not a valid URL; check it")
     where = _endpoint(config)
     if isinstance(exc, TimeoutError):  # asyncio.TimeoutError is TimeoutError on 3.11+
         return HttpFailure(ProviderErrorKind.TIMEOUT, f"request to {where} timed out", retryable=True)
@@ -306,20 +309,6 @@ def _endpoint(config: ProviderConfig) -> str:
     except ValueError:
         port = None
     return f"{host}:{port}" if port else host
-
-
-def safe_url(url: str) -> str:
-    """``url`` without userinfo, query or fragment, for ``repr`` and messages."""
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    if ":" in host:
-        host = f"[{host}]"  # IPv6 literal
-    try:
-        port = parts.port
-    except ValueError:
-        port = None
-    netloc = f"{host}:{port}" if port else host
-    return f"{parts.scheme}://{netloc}{parts.path}"
 
 
 def _error_text(body: str) -> str:
@@ -354,7 +343,11 @@ def _message_in(parsed: object) -> str:
 
 
 class HttpClient:
-    """Lazily created aiohttp session bound to one ``ProviderConfig``."""
+    """Lazily created aiohttp session bound to one ``ProviderConfig``.
+
+    Redirects are not followed: aiohttp would send the keys in custom headers (``x-api-key``)
+    to the new host too, and turn a POST into a GET after a 302.
+    """
 
     def __init__(self, config: ProviderConfig, default_headers: Mapping[str, str]) -> None:
         self._config = config
@@ -401,7 +394,11 @@ class HttpClient:
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream", **self._headers}
         try:
             response = await self._get_session().post(
-                self.url(path), data=json.dumps(body), headers=headers, timeout=timeout
+                self.url(path),
+                data=json.dumps(body),
+                headers=headers,
+                timeout=timeout,
+                allow_redirects=False,
             )
         except Exception as exc:
             raise failure_from_exception(exc, self._config) from None
@@ -430,7 +427,7 @@ class HttpClient:
         headers = {"Accept": "application/json", **self._headers}
         try:
             async with self._get_session().get(
-                self.url(path), headers=headers, params=params, timeout=timeout
+                self.url(path), headers=headers, params=params, timeout=timeout, allow_redirects=False
             ) as response:
                 if response.status >= HTTPStatus.MULTIPLE_CHOICES:
                     raise await self._status_failure(response)

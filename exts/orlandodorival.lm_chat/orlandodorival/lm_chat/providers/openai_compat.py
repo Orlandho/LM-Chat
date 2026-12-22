@@ -33,6 +33,20 @@ Deliberate choices:
       it is tried once more without the option. If that request is accepted, the provider
       stops asking until it is replaced; if not, the error of the second request is
       reported and the next request asks again. Usage that never arrives is None, never 0.
+    - OpenAI only: from GPT-5.4 on, Chat Completions takes tools only with
+      ``reasoning_effort: "none"``, and the default of current models is "medium". Older
+      models do not know that value, so it is not sent at once: a request with tools that is
+      refused (400 or 422) is tried once more with it. Once that is accepted, the requests of
+      that model with ``tools`` or ``closed_tools`` have it from the start.
+      OpenAI documents no error code for this refusal, so any refusal counts.
+      Some models take tools only in the Responses API, which this adapter does not use. Two
+      refusals with different messages add that to the error. Read on 2026-12-22, and
+      tested against a scripted server only:
+      https://developers.openai.com/api/docs/guides/migrate-to-responses
+      https://developers.openai.com/api/docs/guides/reasoning
+      https://developers.openai.com/api/docs/models/gpt-6-luna
+      https://developers.openai.com/api/docs/changelog
+      https://developers.openai.com/api/docs/guides/error-codes
     - Gemini's ``/models`` returns ids of the form ``models/<name>``; ``list_models``
       strips that prefix so the id is the bare name its chat endpoint documents.
     - Reasoning from earlier turns is not sent back: this wire format has no standard
@@ -75,7 +89,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Iterable
 from contextlib import aclosing
 from dataclasses import dataclass, replace
 from http import HTTPStatus
-from typing import Any
+from typing import Any, TypeGuard
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -104,13 +118,12 @@ from ._http import (
     output_limit_failure,
     parse_event_json,
     protocol_failure,
-    safe_url,
     stream_events,
     to_provider_error,
 )
 from ._replay import replay_arguments_json
 from ._sse import SseEvent
-from .base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig
+from .base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig, redact_url
 
 _LOG = logging.getLogger(__name__)
 
@@ -131,6 +144,11 @@ _OPENAI_HOST = "api.openai.com"
 _GEMINI_HOST = "generativelanguage.googleapis.com"
 _GEMINI_MODEL_PREFIX = "models/"
 
+_RESPONSES_HINT = (
+    "This model may need the Responses API to use tools, which this adapter does not support; "
+    "OpenAI's documentation (2026-12-22) names gpt-6-luna and gpt-6-sol among the models that work without it"
+)
+
 
 @dataclass(frozen=True, slots=True)
 class _Dialect:
@@ -139,15 +157,24 @@ class _Dialect:
     max_tokens_field: str = "max_tokens"
     include_usage: bool = True
     usage_may_be_refused: bool = True
+    reasoning_may_block_tools: bool = False
+    reasoning_effort: str = ""  # not sent when empty
     strip_model_prefix: str = ""
     send_thought_signatures: bool = False
 
 
 def dialect_for(base_url: str) -> _Dialect:
     """Pick the dialect from the host of ``base_url``."""
-    host = (urlsplit(base_url).hostname or "").lower()
+    try:
+        host = (urlsplit(base_url).hostname or "").lower()
+    except ValueError:  # not a valid URL; the first request fails and says so
+        return _Dialect()
     if host == _OPENAI_HOST:
-        return _Dialect(max_tokens_field="max_completion_tokens", usage_may_be_refused=False)
+        return _Dialect(
+            max_tokens_field="max_completion_tokens",
+            usage_may_be_refused=False,
+            reasoning_may_block_tools=True,
+        )
     if host == _GEMINI_HOST:
         return _Dialect(
             usage_may_be_refused=False, strip_model_prefix=_GEMINI_MODEL_PREFIX, send_thought_signatures=True
@@ -155,13 +182,26 @@ def dialect_for(base_url: str) -> _Dialect:
     return _Dialect()
 
 
-def _refused(event: StreamEvent) -> bool:
+def _refused(event: StreamEvent) -> TypeGuard[StreamError]:
     """Whether the server answered that the request itself is wrong, before any output."""
     return (
         isinstance(event, StreamError)
         and event.kind is ProviderErrorKind.BAD_REQUEST
         and event.status in (HTTPStatus.BAD_REQUEST, HTTPStatus.UNPROCESSABLE_ENTITY)
     )
+
+
+def _tools_refused(first: StreamError, second: StreamError) -> StreamError:
+    """The error to show when tools were refused with the default reasoning and without reasoning.
+
+    The same message twice means that reasoning was not the cause: it is shown as it is.
+    A second refusal that is about ``reasoning_effort`` only says that the model cannot turn
+    reasoning off. The first one is about the request itself.
+    """
+    if first.message == second.message:
+        return second
+    shown = first if "reasoning_effort" in second.message else second
+    return replace(shown, message=f"{shown.message.rstrip('.')}. {_RESPONSES_HINT}")
 
 
 def build_body(request: ChatRequest, dialect: _Dialect | None = None) -> dict[str, Any]:
@@ -187,6 +227,8 @@ def build_body(request: ChatRequest, dialect: _Dialect | None = None) -> dict[st
         ]
         if request.tool_choice is not None:
             body["tool_choice"] = _tool_choice(request.tool_choice)
+    if dialect.reasoning_effort:
+        body["reasoning_effort"] = dialect.reasoning_effort
     if request.temperature is not None:
         body["temperature"] = request.temperature
     if request.max_output_tokens is not None:
@@ -389,38 +431,56 @@ class OpenAICompatProvider(ChatProvider):
     def __init__(self, config: ProviderConfig, *, upstream_url: str | None = None) -> None:
         self._config = config
         self._dialect = dialect_for(upstream_url or config.base_url)
+        self._tools_without_reasoning: set[str] = set()  # models that take tools only that way
         headers: dict[str, str] = {}
         if config.api_key:
             headers["Authorization"] = f"Bearer {config.api_key}"
         self._http = HttpClient(config, headers)
 
     def __repr__(self) -> str:
-        return f"OpenAICompatProvider(base_url={safe_url(self._config.base_url)!r})"
+        return f"OpenAICompatProvider(base_url={redact_url(self._config.base_url)!r})"
 
     def stream(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
         """See ``ChatProvider.stream``."""
         return self._stream(request)
 
     async def _stream(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
-        """Send ``request``, and once more without the usage option if it may be what was refused."""
+        """Send ``request``, and once more with one field changed if that may be what was refused."""
         dialect = self._dialect
-        may_retry = dialect.include_usage and dialect.usage_may_be_refused
+        if (request.tools or request.closed_tools) and request.model in self._tools_without_reasoning:
+            dialect = replace(dialect, reasoning_effort="none")
+        refusal: StreamError | None = None
         async with aclosing(self._send(request, dialect)) as events:
             async for event in events:
-                if may_retry and _refused(event):
-                    break
-                yield event
-            else:
-                return
-        without = replace(dialect, include_usage=False)
-        async with aclosing(self._send(request, without)) as events:
+                if _refused(event):
+                    refusal = event  # always the last event
+                else:
+                    yield event
+        if refusal is None:
+            return
+        if dialect.include_usage and dialect.usage_may_be_refused:
+            changed = replace(dialect, include_usage=False)
+        elif request.tools and dialect.reasoning_may_block_tools and not dialect.reasoning_effort:
+            changed = replace(dialect, reasoning_effort="none")
+        else:
+            yield refusal
+            return
+        async with aclosing(self._send(request, changed)) as events:
             async for event in events:
                 if not isinstance(event, StreamError):
-                    self._stop_asking_for_usage()  # accepted: the option was the problem
-                yield event
+                    self._remember(request.model, changed)  # accepted: that field was the problem
+                if changed.reasoning_effort and _refused(event):
+                    yield _tools_refused(refusal, event)
+                else:
+                    yield event
 
-    def _stop_asking_for_usage(self) -> None:
-        if self._dialect.include_usage:
+    def _remember(self, model: str, accepted: _Dialect) -> None:
+        """Send the next requests as the one that was ``accepted`` after a refusal."""
+        if accepted.reasoning_effort:
+            if model not in self._tools_without_reasoning:
+                self._tools_without_reasoning.add(model)
+                _LOG.info("%r: model %r takes tools only without reasoning", self, model)
+        elif self._dialect.include_usage:
             self._dialect = replace(self._dialect, include_usage=False)
             _LOG.info("%r refuses stream_options: token usage will be unknown", self)
 

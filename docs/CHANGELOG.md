@@ -276,6 +276,18 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   turns. (LMCHAT-43)
 - The cost cap of the evals counts the thinking that goes back to the model from the output
   tokens reported, the cache-write price, and the higher price of the US region. (LMCHAT-43)
+- OpenAI: a request with tools that `api.openai.com` refuses is sent once more with
+  `reasoning_effort: "none"`, because current models take tools in Chat Completions only that
+  way. The model is remembered, so later requests are right the first time. If the second
+  request is refused with another message, the error adds that the model may need the Responses
+  API, which the Python adapter does not use. Tested against a scripted server only. (LMCHAT-23)
+- Anthropic: an earlier answer that is only whitespace is no longer sent. The API refused such
+  an answer in the history (2026-12-22; Claude Haiku 5.5, Sonnet 5.6 and Opus 5.6). (LMCHAT-23)
+- Anthropic: a chat with tool calls from another server goes on. Call ids that the API does not
+  accept, such as `functions.get_prim:0`, are sent as valid ones, the same for the call and its
+  result; the saved chat does not change. (LMCHAT-23)
+- A base URL that is not valid gives a clear error in the chat and in the model list, and is not
+  tried again. (LMCHAT-23)
 - MCP: half an emoji in the text of a server (a result, an error, a tool description or its
   schema) is replaced with U+FFFD. It was sent to the provider in every later request and
   saved with the chat. (LMCHAT-25)
@@ -337,10 +349,18 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   (LMCHAT-47)
 - Provider error text is redacted before it is cut to its length limit, so a key at the
   cut is no longer partly shown. (#167)
+- Provider requests no longer follow redirects. The Anthropic and Gemini keys and extra headers
+  could reach another host, and a 302 turned the request into a GET. The error names the status
+  and asks to check the base URL. (LMCHAT-23)
+- A base URL that cannot be parsed no longer reaches the log, with any password in it.
+  (LMCHAT-23)
 
 ### Known gaps
 
 - No live call to OpenAI or Gemini has succeeded yet. Inside Kit, only one local model has been tried.
+- The Python adapter for OpenAI uses Chat Completions: current models use tools there without
+  reasoning, and models that take tools only in the Responses API do not work with it. The
+  TypeScript agent uses the Responses API. (LMCHAT-23)
 - The release ZIP was checked in a clean Kit SDK 107.3.7, not in a full Kit app.
 - In Kit, the viewport misses 16.6 ms per frame at the 95th percentile during an edit and, in some
   runs, also when idle, with and without LM-Chat. Figures: `docs/acceptance/kit-lm-studio.md`. (LMCHAT-24)
