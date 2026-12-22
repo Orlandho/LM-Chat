@@ -55,10 +55,21 @@ Deliberate choices:
       with empty text whose ``signature`` is ``"redacted_thinking:" + data``, an encoding
       private to this adapter, and is sent back as the original block. Server-tool blocks
       are not representable in the domain model and are dropped.
-    - A request with an empty tool list whose history contains tool calls declares those
-      tools with an empty schema and ``tool_choice: none``: the agent makes such a request
-      for its final answer, and the API has rejected tool blocks in a request without
-      tools ("Requests which include tool_use or tool_result blocks must define tools",
+    - Two of the four ``cache_control`` breakpoints that a request may have are used: the last
+      tool and the ``system`` block. The cached prefix follows the order ``tools``,
+      ``system``, ``messages``. Within a turn both parts are the same, so the 5-minute cache
+      serves them; on a new user turn the fresh scene snapshot changes ``system`` only, and
+      the tools are still read. Writing costs 1.25 times the input price and reading a tenth
+      or less, so a turn with one tool round already costs less; a breakpoint itself is free.
+      A prefix below the model's minimum length is not cached, without an error:
+      https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+    - ``ChatRequest.closed_tools`` (the agent's final request, after its tool budget) are
+      declared exactly as before with ``tool_choice: none``, so the thinking of the turn
+      stays valid and is sent, and a cached ``tools`` and ``system`` prefix is still read.
+    - A request with neither ``tools`` nor ``closed_tools`` whose history contains tool
+      calls declares those tools with an empty schema and ``tool_choice: none``: the API
+      has rejected tool blocks in a request without tools ("Requests which include
+      tool_use or tool_result blocks must define tools",
       https://github.com/anthropics/anthropic-sdk-python/issues/494; the current reference
       neither states nor rules out this check). That ``tools`` array differs from the one
       the earlier thinking blocks were produced with, so they would fail the prefix check;
@@ -76,8 +87,12 @@ Deliberate choices:
       by a limit is still a ``Done`` with ``LENGTH``, and so are calls cut by ``max_tokens``:
       the agent runs none of them and answers each with an error result, as the docs ask for
       incomplete input of a non-strict tool. They do not say what to send as the ``input`` of
-      that call; it goes back empty. The thinking blocks of its message are kept: they all
-      come before the call, and a change invalidates only the thinking after it:
+      that call; it goes back empty. The page on stop reasons suggests another way, a retry
+      of the request with a higher ``max_tokens``; the error result was chosen here, so that
+      the model can send a shorter call. This is not confirmed with the live API yet. The
+      thinking blocks of its message are kept: they all come before the call, and a change
+      invalidates only the thinking after it:
+      https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons
       https://platform.claude.com/docs/en/agents-and-tools/tool-use/fine-grained-tool-streaming
       https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
     - ``Usage.output_tokens`` comes only from ``message_delta``. The count in
@@ -120,6 +135,7 @@ from ._http import (
     as_int,
     as_list,
     failure_from_error_payload,
+    output_limit_failure,
     parse_event_json,
     protocol_failure,
     redact,
@@ -201,7 +217,8 @@ def _wire_messages(messages: tuple[Message, ...], *, keep_thinking: bool) -> tup
 def build_body(request: ChatRequest) -> dict[str, Any]:
     """Build the JSON body of a streaming ``/messages`` request."""
     used_tools = dict.fromkeys(c.name for m in request.messages for c in m.tool_calls)
-    stub_tools = not request.tools and bool(used_tools)
+    declared = request.tools or request.closed_tools
+    stub_tools = not declared and bool(used_tools)
     system, wire = _wire_messages(request.messages, keep_thinking=not stub_tools)
     body: dict[str, Any] = {
         "model": request.model,
@@ -210,13 +227,16 @@ def build_body(request: ChatRequest) -> dict[str, Any]:
         "stream": True,
     }
     if system:
-        body["system"] = system
-    if request.tools:
-        body["tools"] = [
-            {"name": t.name, "description": t.description, "input_schema": t.parameters()}
-            for t in request.tools
+        body["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+    if declared:
+        tools: list[dict[str, Any]] = [
+            {"name": t.name, "description": t.description, "input_schema": t.parameters()} for t in declared
         ]
-        if request.tool_choice is not None:
+        tools[-1]["cache_control"] = {"type": "ephemeral"}
+        body["tools"] = tools
+        if request.closed_tools:
+            body["tool_choice"] = {"type": "none"}
+        elif request.tool_choice is not None:
             body["tool_choice"] = _tool_choice(request.tool_choice)
     elif stub_tools:
         body["tools"] = [
@@ -296,6 +316,7 @@ class _AnthropicParser(StreamParser):
         self._counts = {"tool": 0, "thinking": 0}
         self._stop = ""  # the raw ``stop_reason``
         self._stop_details: JsonObject = {}
+        self._geo: str | None = None
         self._tokens: dict[str, int] = {}  # the last value of each ``usage`` field
 
     def feed(self, event: SseEvent) -> Iterable[StreamEvent]:
@@ -333,13 +354,14 @@ class _AnthropicParser(StreamParser):
             count = as_int(usage.get(name))
             if count is not None:
                 self._tokens[name] = count
+        self._geo = _str(usage.get("inference_geo")) or self._geo
 
     def _total_usage(self) -> Usage:
         uncached = self._tokens.get("input_tokens")
         read = self._tokens.get("cache_read_input_tokens", 0)
         written = self._tokens.get("cache_creation_input_tokens", 0)
         total = None if uncached is None else uncached + read + written
-        return Usage(total, self._tokens.get("output_tokens"), read, written)
+        return Usage(total, self._tokens.get("output_tokens"), read, written, self._geo)
 
     def _block_start(self, payload: JsonObject) -> list[StreamEvent]:
         index = as_int(payload.get("index"))
@@ -456,8 +478,7 @@ class _AnthropicParser(StreamParser):
         if self._stop == "max_tokens":
             if message.content or cut_calls:  # the agent runs no call of a LENGTH answer
                 return
-            text = "the response reached the output token limit (max_tokens) before any answer; "
-            raise HttpFailure(ProviderErrorKind.OUTPUT_LIMIT, text + "thinking counts too")
+            raise output_limit_failure(self._total_usage())
         if self._stop == "model_context_window_exceeded":
             if message.content and not cut_calls:
                 return

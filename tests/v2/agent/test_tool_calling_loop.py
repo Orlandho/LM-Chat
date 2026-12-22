@@ -631,6 +631,12 @@ async def test_no_call_of_a_limited_answer_runs() -> None:
     assert tool.calls == []
 
 
+async def test_only_the_last_call_of_a_limited_answer_is_named_as_cut_by_its_limit() -> None:
+    results, _ = await _broken_call_results(FinishReason.LENGTH, '{"a": ', '{"a": 1}')
+    assert CUT_OFF_TEXT not in results[0].content
+    assert "may have been cut off" in results[0].content
+
+
 async def test_a_complete_last_call_of_a_limited_answer_is_not_called_cut_off() -> None:
     (complete,), tool = await _broken_call_results(FinishReason.LENGTH, '{"a": 1}')
     assert complete.content == NOT_RUN_TEXT
@@ -659,7 +665,8 @@ async def test_limited_answers_use_up_the_repair_budget() -> None:
 
 
 @pytest.mark.parametrize(
-    "ending", ["", "1,", '"x', r'"\u', r'"\u00e', "-", "1.", "-1.", "2e", "1.5E+", "tr", "nul", "f", "[1"]
+    "ending",
+    ["", "1,", '"x', r'"\u', r'"\u00e', r'"\u00e9', "-", "1.", "-1.", "2e", "1.5E+", "tr", "nul", "f", "[1"],
 )
 async def test_every_way_to_stop_early_is_named(ending: str) -> None:
     (result,), _ = await _broken_call_results(FinishReason.TOOL_CALLS, '{"a": [' + ending)

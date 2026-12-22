@@ -5,6 +5,7 @@
 from .approval import ApprovalDecision, ApprovalGate, ApprovalRequest
 from .events import (
     AgentEvent,
+    RetryScheduled,
     RoundStarted,
     ToolCallFinished,
     ToolCallStarted,
@@ -22,6 +23,7 @@ __all__ = [
     "ApprovalDecision",
     "ApprovalGate",
     "ApprovalRequest",
+    "RetryScheduled",
     "RoundStarted",
     "ToolCallFinished",
     "ToolCallStarted",
