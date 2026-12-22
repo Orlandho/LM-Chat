@@ -390,6 +390,7 @@ python -m pytest --cov
 
 What each layer is tested by, and what is still manual, is in
 [docs/QA_MATRIX.md](docs/QA_MATRIX.md).
+Live CLI runs with a local model: [docs/acceptance/cli-lm-studio.md](docs/acceptance/cli-lm-studio.md).
 
 **Kit tests.** `orlandodorival.lm_chat.kit.tests` need a Kit SDK, which GitHub runners do
 not have. Run them locally in a windowless Kit process:
