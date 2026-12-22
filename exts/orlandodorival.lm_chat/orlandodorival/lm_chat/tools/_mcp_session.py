@@ -16,10 +16,17 @@ Detection follows the stdio backward-compatibility rules: probe with
 1. A ``DiscoverResult``: modern. Pick a version from ``supportedVersions``.
 2. ``UnsupportedProtocolVersionError`` (``-32022``): modern. Pick a version from
    ``error.data.supported``. Do not fall back to ``initialize``.
-3. Any other error, or no answer within the probe timeout: legacy. Run the
-   ``initialize`` handshake. The fallback is not keyed to one error code, because
-   legacy servers answer unknown methods with implementation-defined errors.
-4. The server exits during negotiation: some legacy servers treat a request before
+3. Any other error: legacy. Run the ``initialize`` handshake. The fallback is not keyed
+   to one error code, because legacy servers answer unknown methods with
+   implementation-defined errors.
+4. No answer within the probe timeout: a legacy server that ignores the probe, or one of
+   either era that is still starting (a download, an antivirus scan). Nothing tells them
+   apart yet, so send ``initialize`` too and keep waiting for both. The first answer that
+   settles it wins: a late answer to the probe counts as in 1 to 3. The probe is not
+   cancelled, because a server must not answer a cancelled request. The official Python
+   SDK does not cancel it either, and handles the same race (``mcp/client/_probe.py``).
+5. Nothing settles it within the start timeout: the server is reported as failed.
+6. The server exits during negotiation: some legacy servers treat a request before
    ``initialize`` as fatal. Start it once more and run ``initialize`` directly.
 
 The era is cached for the life of the process. Results without ``resultType`` are
@@ -31,16 +38,18 @@ Specs:
 - https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio
 - https://modelcontextprotocol.io/specification/2026-07-28/server/discover
 - https://modelcontextprotocol.io/specification/2026-07-28/server/tools
+- https://github.com/modelcontextprotocol/python-sdk/blob/main/src/mcp/client/_probe.py
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import cast
+from typing import Any, cast
 
 from ..domain.values import JsonObject, JsonValue
 from ._mcp_rpc import McpConnectionClosed, McpError, McpRpcError, StdioConnection
@@ -52,6 +61,8 @@ LEGACY_VERSIONS: tuple[str, ...] = ("2025-11-25", "2025-06-18", "2025-03-26", "2
 UNSUPPORTED_PROTOCOL_VERSION = -32022
 CLIENT_INFO: JsonObject = {"name": "lm-chat", "version": "2.0.0"}
 _MAX_TOOL_PAGES = 50
+# How long the probe's answer may follow a refused initialize. The server is up by then.
+_REFUSED_GRACE_S = 5.0
 
 
 class Era(StrEnum):
@@ -103,17 +114,27 @@ class McpSession:
         env: Mapping[str, str],
         *,
         probe_timeout_s: float,
-        request_timeout_s: float,
+        start_timeout_s: float,
     ) -> McpSession:
         """Start the server, detect its era and negotiate a version.
 
+        Args:
+            name: the server's name, for messages.
+            command: the program to run.
+            args: its arguments.
+            env: variables to add to its environment.
+            probe_timeout_s: how long to wait for the probe alone before also trying
+                ``initialize``. A slow server is not given up at this point.
+            start_timeout_s: how long a started process may take to settle a version.
+
         Raises:
-            McpError: the server cannot be started or no common version exists.
+            McpError: the server cannot be started, did not settle a version in time, or
+                no common version exists.
         """
         connection = await StdioConnection.start(name, command, args, env)
         try:
             try:
-                era, version = await cls._negotiate(name, connection, probe_timeout_s, request_timeout_s)
+                era, version = await _negotiate(name, connection, probe_timeout_s, start_timeout_s)
             except McpConnectionClosed:
                 # Some legacy servers exit on a request that arrives before initialize
                 # (the spec allows any error, or none). Start the server once more and
@@ -121,38 +142,16 @@ class McpSession:
                 _log.debug("MCP server %r exited during negotiation; restarting it for initialize", name)
                 await connection.aclose(grace_s=0.5)
                 connection = await StdioConnection.start(name, command, args, env)
-                era, version = Era.LEGACY, await _initialize(name, connection, request_timeout_s)
+                try:
+                    async with asyncio.timeout(start_timeout_s):
+                        era, version = Era.LEGACY, await _initialize(name, connection)
+                except TimeoutError:
+                    raise _start_timeout(name, start_timeout_s, answered=False) from None
         except BaseException:
             await connection.aclose(grace_s=0.5)
             raise
         _log.info("MCP server %r speaks %s protocol %s", name, era.value, version)
         return cls(name, connection, era, version)
-
-    @staticmethod
-    async def _negotiate(
-        name: str, connection: StdioConnection, probe_timeout_s: float, request_timeout_s: float
-    ) -> tuple[Era, str]:
-        preferred = MODERN_VERSIONS[0]
-        try:
-            result = await connection.request(
-                "server/discover", {"_meta": _modern_meta(preferred)}, probe_timeout_s
-            )
-        except McpRpcError as exc:
-            if exc.code == UNSUPPORTED_PROTOCOL_VERSION:
-                supported = exc.data.get("supported") if isinstance(exc.data, dict) else None
-                version = _pick(supported, MODERN_VERSIONS)
-                if version is None:
-                    raise McpError(f"MCP server {name!r} supports none of {list(MODERN_VERSIONS)}") from exc
-                return Era.MODERN, version
-            _log.debug("MCP server %r rejected server/discover (%s); trying initialize", name, exc)
-        except TimeoutError:
-            _log.debug("MCP server %r did not answer server/discover; trying initialize", name)
-        else:
-            version = _pick(result.get("supportedVersions"), MODERN_VERSIONS)
-            if version is not None:
-                return Era.MODERN, version
-            _log.debug("MCP server %r offers no modern version we speak; trying initialize", name)
-        return Era.LEGACY, await _initialize(name, connection, request_timeout_s)
 
     def _params(self, params: JsonObject) -> JsonObject:
         if self.era is Era.MODERN:
@@ -220,11 +219,97 @@ def _modern_meta(version: str) -> JsonObject:
     }
 
 
-async def _initialize(name: str, connection: StdioConnection, timeout_s: float) -> str:
+async def _negotiate(
+    name: str, connection: StdioConnection, probe_timeout_s: float, start_timeout_s: float
+) -> tuple[Era, str]:
+    """Steps 1 to 5 of the module docstring."""
+    params: JsonObject = {"_meta": _modern_meta(MODERN_VERSIONS[0])}
+    probe = asyncio.ensure_future(
+        connection.request("server/discover", params, timeout_s=None, tell_server=False)
+    )
+    started: list[asyncio.Future[Any]] = [probe]
+    try:
+        async with asyncio.timeout(start_timeout_s):
+            await asyncio.wait({probe}, timeout=probe_timeout_s)
+            if probe.done():
+                version = _modern_version(name, probe)
+                if version is not None:
+                    return Era.MODERN, version
+                return Era.LEGACY, await _initialize(name, connection)
+            _log.info(
+                "MCP server %r has not answered in %g s: it is still starting, or ignores "
+                "server/discover; also trying initialize",
+                name,
+                probe_timeout_s,
+            )
+            handshake = asyncio.ensure_future(_initialize(name, connection))
+            started.append(handshake)
+            await asyncio.wait({probe, handshake}, return_when=asyncio.FIRST_COMPLETED)
+            return await _settle(name, probe, handshake)
+    except TimeoutError:
+        raise _start_timeout(name, start_timeout_s, answered=probe.done()) from None
+    finally:
+        for task in started:
+            task.cancel()
+        await asyncio.gather(*started, return_exceptions=True)
+
+
+async def _settle(
+    name: str, probe: asyncio.Future[JsonObject], handshake: asyncio.Future[str]
+) -> tuple[Era, str]:
+    """Decide once the probe, ``initialize`` or both were answered."""
+    if probe.done():
+        version = _modern_version(name, probe)
+        return (Era.MODERN, version) if version is not None else (Era.LEGACY, await handshake)
+    try:
+        return Era.LEGACY, handshake.result()
+    except McpRpcError:
+        # It runs, and refuses initialize. A server that handles requests at the same time
+        # can still be about to answer the probe.
+        await asyncio.wait({probe}, timeout=_REFUSED_GRACE_S)
+        version = _modern_version(name, probe) if probe.done() else None
+        if version is None:
+            raise
+        return Era.MODERN, version
+
+
+def _modern_version(name: str, probe: asyncio.Future[JsonObject]) -> str | None:
+    """The modern version that an answered probe settles, or None for a legacy server.
+
+    Raises:
+        McpError: the server is modern and shares no version with this client.
+    """
+    try:
+        result = probe.result()
+    except McpRpcError as exc:
+        if exc.code != UNSUPPORTED_PROTOCOL_VERSION:
+            _log.debug("MCP server %r rejected server/discover (%s)", name, exc)
+            return None
+        supported = exc.data.get("supported") if isinstance(exc.data, dict) else None
+        version = _pick(supported, MODERN_VERSIONS)
+        if version is None:
+            raise McpError(f"MCP server {name!r} supports none of {list(MODERN_VERSIONS)}") from exc
+        return version
+    return _pick(result.get("supportedVersions"), MODERN_VERSIONS)
+
+
+def _start_timeout(name: str, limit_s: float, *, answered: bool) -> McpError:
+    if answered:
+        return McpError(f"MCP server {name!r} started, but did not answer initialize within {limit_s:g} s")
+    return McpError(
+        f"MCP server {name!r} is running but answered nothing within {limit_s:g} s. If this is its "
+        "first start, it may still be downloading or installing: run its command once in a "
+        "terminal, then try again"
+    )
+
+
+async def _initialize(name: str, connection: StdioConnection) -> str:
+    """The legacy handshake. The caller sets the time limit."""
     result = await connection.request(
         "initialize",
         {"protocolVersion": LEGACY_VERSIONS[0], "capabilities": {}, "clientInfo": dict(CLIENT_INFO)},
-        timeout_s,
+        timeout_s=None,
+        tell_server=False,  # initialize must not be cancelled
     )
     version = result.get("protocolVersion")
     if not isinstance(version, str) or version not in LEGACY_VERSIONS:

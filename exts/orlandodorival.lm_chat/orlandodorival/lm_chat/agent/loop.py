@@ -62,7 +62,9 @@ class AgentLoop(Protocol):
         4. When ``max_tool_rounds`` or ``max_repairs`` is exhausted, the loop makes one
            final request with no tools, which tells the model so, and ends with the
            matching TurnEndReason. That notice is not part of ``new_messages``.
-        5. A StreamError ends the turn with PROVIDER_ERROR and the messages so far.
+        5. A StreamError ends the turn with PROVIDER_ERROR and the messages so far, unless
+           the request had no output and the error is a temporary one of the server: then
+           the loop emits RetryScheduled, waits and sends the request again, twice at most.
     """
 
     def run_turn(self, history: Sequence[Message], user_message: Message) -> AsyncIterator[AgentEvent]:

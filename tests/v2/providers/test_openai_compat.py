@@ -36,6 +36,7 @@ from orlandodorival.lm_chat.providers.openai_compat import OpenAICompatProvider,
 from .fake_server import SENTINEL_HEADER, SENTINEL_KEY, FakeServer, Script, collect, sse, terminal_of, track
 
 PATH = "/v1/chat/completions"
+TOO_DEEP = "[" * 100_000 + "]" * 100_000  # valid JSON, but json.loads raises RecursionError
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 TOOL = ToolSpec("get_weather", "Weather.", '{"type": "object", "properties": {}}', ToolEffect.READ)
 
@@ -239,6 +240,27 @@ async def test_finish_reason_mapping(server: FakeServer, wire: str, expected: Fi
     done = terminal_of(await collect(make(server), request()))
     assert isinstance(done, Done)
     assert done.finish_reason is expected
+
+
+@pytest.mark.parametrize("ending", [(sse("[DONE]"),), ()], ids=["done", "closed"])
+async def test_thinking_that_uses_up_the_output_limit_is_an_error(
+    server: FakeServer, ending: tuple[bytes, ...]
+) -> None:
+    usage = sse({"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 64}})
+    chunks = [chunk({"reasoning_content": "hmm"}), chunk({"content": ""}, "length"), usage, *ending]
+    server.script("POST", PATH, Script(chunks=chunks))
+    error = terminal_of(await collect(make(server), request()))
+    assert isinstance(error, StreamError)
+    assert (error.kind, error.retryable) == (ProviderErrorKind.OUTPUT_LIMIT, False)
+    assert error.usage == Usage(9, 64)  # billed all the same
+
+
+async def test_a_call_cut_by_the_output_limit_is_not_an_error(server: FakeServer) -> None:
+    call = {"index": 0, "id": "c1", "function": {"name": "get_weather", "arguments": '{"ci'}}
+    server.script("POST", PATH, Script(chunks=[chunk({"tool_calls": [call]}, "length"), sse("[DONE]")]))
+    done = terminal_of(await collect(make(server), request(tools=(TOOL,))))
+    assert isinstance(done, Done)
+    assert done.finish_reason is FinishReason.LENGTH
 
 
 async def test_close_without_done_is_accepted_after_finish_reason(server: FakeServer) -> None:
@@ -556,6 +578,7 @@ async def test_timeout_in_the_middle_of_a_stream(server: FakeServer) -> None:
     [
         [b"data: {not json}\n\n"],
         [b'data: ["a list"]\n\n'],
+        [b"data: " + TOO_DEEP.encode() + b"\n\n"],
         [b"data: \xff\xfe\n\n"],
         [chunk({"content": "x"})],  # closes without a finish reason or [DONE]
         [
@@ -638,6 +661,8 @@ async def test_list_models(server: FakeServer) -> None:
         (Script(status=401, body="{}"), ProviderErrorKind.AUTH),
         (Script(status=500, body="{}"), ProviderErrorKind.SERVER),
         (Script(body="not json"), ProviderErrorKind.PROTOCOL),
+        (Script(body=TOO_DEEP), ProviderErrorKind.PROTOCOL),
+        (Script(status=500, body=TOO_DEEP), ProviderErrorKind.SERVER),
         (Script(body='{"data": 3}'), ProviderErrorKind.PROTOCOL),
         (Script(body="[]"), ProviderErrorKind.PROTOCOL),
         (Script(body="{}", delay_s=2.0), ProviderErrorKind.TIMEOUT),

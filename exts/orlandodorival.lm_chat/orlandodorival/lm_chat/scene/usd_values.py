@@ -8,9 +8,10 @@ arguments. Owner: work piece (b), scene.
 
 from __future__ import annotations
 
+import math
 from typing import Any, cast
 
-from pxr import Gf, Sdf, Usd
+from pxr import Gf, Sdf, Usd, UsdGeom
 
 from ..domain.errors import PrimNotFoundError
 from ..domain.scene import AttrValue
@@ -46,6 +47,34 @@ def from_vec3(value: object) -> Vec3 | None:
         return (float(vector[0]), float(vector[1]), float(vector[2]))
     except (TypeError, ValueError, IndexError):
         return None
+
+
+def set_common_ops(
+    prim: Usd.Prim, translate: Vec3 | None = None, rotate_xyz: Vec3 | None = None, scale: Vec3 | None = None
+) -> bool:
+    """Set the given ops of ``prim``, each in the type it already has, adding those that are missing.
+
+    The setters of ``UsdGeom.XformCommonAPI`` only take double3 translate and float3 rotate
+    and scale ops, but Kit writes double3 for the three. Returns False when the op stack is
+    not one the common API can edit or a value does not fit the type; some ops may be set.
+    """
+    common = UsdGeom.XformCommonAPI
+    api = common(prim)
+    if not api:
+        return False
+    values = (translate, None, rotate_xyz, scale)
+    kinds = (common.OpTranslate, common.OpPivot, common.OpRotate, common.OpScale)
+    for index, (value, kind) in enumerate(zip(values, kinds, strict=True)):
+        if value is None:
+            continue
+        order = (common.RotationOrderXYZ,) if kind == common.OpRotate else ()
+        op = api.CreateXformOps(*order, kind)[index]
+        if not op:
+            return False
+        typed = op.GetAttr().GetTypeName().type.pythonClass(*value)
+        if not all(math.isfinite(typed[axis]) for axis in range(_VEC3_SIZE)) or not op.Set(typed):
+            return False
+    return True
 
 
 def coerce_attribute_value(stage: Usd.Stage, path: str, name: str, value: AttrValue) -> object:

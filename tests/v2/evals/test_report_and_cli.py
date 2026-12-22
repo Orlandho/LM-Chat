@@ -121,6 +121,16 @@ def test_tokens_nobody_reported_are_unknown_and_not_zero() -> None:
     )
 
 
+def test_cached_tokens_are_shown_as_a_part_of_the_input() -> None:
+    requests = [RequestMetrics(1, 2, 3000, 5, 0, 0, 2900), RequestMetrics(1, 2, 3500, 5, 0, 2900, 0)]
+    text = to_markdown(INFO, [ScenarioResult("a", 1, Status.PASS, requests=requests)])
+    assert (
+        "| Input / output tokens | 6,500 / 10 |\n| Of the input: cache reads / writes | 2,900 / 2,900 |"
+        in text
+    )
+    assert "cache reads" not in to_markdown(INFO, RESULTS)
+
+
 def test_a_partial_live_run_says_so_everywhere(tmp_path: Path) -> None:
     lost = ScenarioResult("b", 1, Status.ERROR, ["lost the connection to http://x (E)"], connection_lost=True)
     skipped = ScenarioResult("c", 1, Status.SKIPPED)

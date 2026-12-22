@@ -28,10 +28,19 @@ class FinishReason(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Usage:
-    """Token counts reported by the provider, when available."""
+    """Token counts reported by the provider, when available.
+
+    ``input_tokens`` is the whole prompt and ``output_tokens`` includes any thinking. The
+    cache counts are the parts of ``input_tokens`` read from and written to a prompt
+    cache; 0 also when the adapter does not report them. ``inference_geo`` is the region
+    that ran the request, which can change its price; None when not reported.
+    """
 
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    inference_geo: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,12 +93,19 @@ class Done:
 
 @dataclass(frozen=True, slots=True)
 class StreamError:
-    """Terminal event of a failed stream. ``message`` never contains secrets."""
+    """Terminal event of a failed stream. ``message`` never contains secrets.
+
+    ``usage`` is set when the server finished the response and reported its tokens, but the
+    response is no answer (a refusal, for example).
+    ``retry_after_s`` is the wait that the server asked for before another request.
+    """
 
     kind: ProviderErrorKind
     message: str
     status: int | None = None
     retryable: bool = False
+    usage: Usage | None = None
+    retry_after_s: float | None = None
 
 
 StreamEvent: TypeAlias = TextDelta | ReasoningDelta | ToolCallDelta | Done | StreamError

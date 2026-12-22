@@ -47,6 +47,8 @@ Deliberate choices:
       (https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures); the
       ``extra_content.google.thought_signature`` field
       (https://docs.cloud.google.com/vertex-ai/generative-ai/docs/migrate/openai/overview).
+    - An answer that ends with ``length`` before any text or tool call (reasoning can use up
+      the limit) is a ``StreamError`` of kind OUTPUT_LIMIT, not an empty ``Done``.
     - Only the first choice (``choices[0]``) is read.
     - ``ChatRequest.tool_choice`` is sent only with a non-empty tool list, as "auto",
       "none", "required" or ``{"type": "function", "function": {"name": ...}}``
@@ -88,12 +90,14 @@ from ._http import (
     as_int,
     as_list,
     failure_from_error_payload,
+    output_limit_failure,
     parse_event_json,
     protocol_failure,
     safe_url,
     stream_events,
     to_provider_error,
 )
+from ._replay import replay_arguments_json
 from ._sse import SseEvent
 from .base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig
 
@@ -199,7 +203,7 @@ def _wire_call(call: ToolCall, send_signature: bool) -> dict[str, Any]:
     wire: dict[str, Any] = {
         "id": call.id,
         "type": "function",
-        "function": {"name": call.name, "arguments": call.arguments_json},
+        "function": {"name": call.name, "arguments": replay_arguments_json(call)},
     }
     if send_signature and call.signature is not None:
         wire["extra_content"] = {"google": {"thought_signature": call.signature}}
@@ -326,6 +330,8 @@ class _OpenAIParser(StreamParser):
         finish = self._finish or (FinishReason.TOOL_CALLS if calls else FinishReason.STOP)
         if calls and finish is FinishReason.STOP:
             finish = FinishReason.TOOL_CALLS  # some servers report "stop" alongside tool calls
+        if finish is FinishReason.LENGTH and not (message.content or calls):
+            raise output_limit_failure(self._usage)
         return Done(message, finish, self._usage)
 
     def _complete(self, slot: int, acc: _CallAcc) -> ToolCall:

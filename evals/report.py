@@ -177,6 +177,14 @@ def _tokens(summary: Summary) -> str:
     return f"{text} ({missing} of {summary.requests} requests reported no usage)" if missing else text
 
 
+def _cache_row(results: Sequence[ScenarioResult]) -> list[str]:
+    """The row of the cached input tokens, only when a request reported some."""
+    requests = [request for result in results for request in result.requests]
+    read = sum(request.cache_read_tokens for request in requests)
+    written = sum(request.cache_write_tokens for request in requests)
+    return [f"| Of the input: cache reads / writes | {read:,} / {written:,} |"] if read or written else []
+
+
 def partial_note(info: RunInfo, results: Sequence[ScenarioResult], s: Summary) -> str:
     """What a partial run lacks and the first problem that caused it."""
     done = s.scored + s.skipped
@@ -237,6 +245,7 @@ def to_markdown(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
         f"| Approvals requested / denied | {s.approvals_requested} / {s.approvals_denied} |",
         f"| Writes without approval | {s.unapproved_writes} |",
         f"| Input / output tokens | {_tokens(s)} |",
+        *_cache_row(results),
         f"| Time to first token, p50 / p95 | {_ms(s.ttft_p50_ms)} / {_ms(s.ttft_p95_ms)} |",
         f"| Request time, p50 / p95 | {_ms(s.total_p50_ms)} / {_ms(s.total_p95_ms)} |",
         f"| Estimated cost | ${s.cost_usd:.4f} |",

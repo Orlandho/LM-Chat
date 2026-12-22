@@ -109,8 +109,8 @@ untested.
 ## Requirements
 
 - An Omniverse Kit app.
-  - **Kit 107.3.7:** the Kit test suite passes (41 tests in one Kit process: smoke, saved chats, scene
-    gateway, Python executor and the end-to-end acceptance test).
+  - **Kit 107.3.7:** the Kit test suite passes (62 tests in one Kit process: smoke, saved chats, scene
+    gateway, scene editing, Python executor and the end-to-end acceptance test).
   - **Kit 110:** the extension loads (maintainer check). The Kit test suite has not been
     run on it yet.
 - Kit extensions it depends on (`config/extension.toml`): `omni.kit.pip_archive` (its
@@ -226,9 +226,10 @@ bidirectional and invisible characters in a preview are shown as escapes (`\u202
 ask: `--save`, `--save-as`, or `/save [FILE]` in the REPL. The REPL also has `/undo`, which
 reverts the last turn as a whole (every batch it applied, and its messages), and `/help`.
 Ctrl-C cancels the running turn; at the prompt it ends the session without saving. Exit
-codes: 0 ok, 1 runtime error, 2 usage error, 3 incomplete (a `--prompt` turn was stopped by
-the tool round or repair budget, or the model gave no answer), 130 interrupted. A run that
-ends with 3 still saves the changes you approved when `--save` or `--save-as` is given.
+codes: 0 ok, 1 runtime error, 2 usage error, 3 incomplete (a `--prompt` turn used up its tool
+round or repair budget, even if the model then answered, or ended with a tool call written as
+text instead of an answer), 130 interrupted. A run that ends with 3 still saves the changes
+you approved when `--save` or `--save-as` is given.
 
 A save never replaces work by surprise: `--save` refuses if the stage file changed on disk
 since it was opened, other existing files need `--overwrite` (in the REPL,
@@ -351,7 +352,8 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
   names, even one that is missing or not in use (an unselected variant, a value clip).
 - The server lists those files once, in the background, so a slow network share does not
   delay start-up. Until the list is ready `save_stage` answers "still listing", and if it
-  cannot be made (a damaged layer, over 5 minutes) saving stays off; the other tools work.
+  cannot be made (a damaged or locked layer, over 5 minutes) saving stays off; the other
+  tools work. The list is not updated: restart the server if other layers change on disk.
 - As with the CLI, only the root layer is saved, and a relative reference breaks if
   `--save-to` is in another folder.
 
@@ -392,6 +394,7 @@ python -m pytest --cov
 
 What each layer is tested by, and what is still manual, is in
 [docs/QA_MATRIX.md](docs/QA_MATRIX.md).
+Live CLI runs with a local model: [docs/acceptance/cli-lm-studio.md](docs/acceptance/cli-lm-studio.md).
 
 **Kit tests.** `orlandodorival.lm_chat.kit.tests` need a Kit SDK, which GitHub runners do
 not have. Run them locally in a windowless Kit process:
@@ -441,10 +444,20 @@ Known limits of the 2.0.0 design:
   lists.
 - Saved chats can be filtered by title only; there is no search in message text. A turn
   that is stopped is not saved. One that a provider error ends stays in the open chat and
-  is saved with the next turn that ends well, or when you open another chat or start a new
-  one; it is lost if Kit closes before that.
+  is saved with the next turn that ends well, when you open another chat or start a new
+  one, or when Kit closes; it is lost if Kit crashes before that. If a chat cannot be saved
+  when you leave it, it stays open until you click "Discard and continue" or a save works;
+  closing Kit then tries once more. If the chat's file is locked, it saves a separate copy;
+  what is not saved is lost only if nothing can be written, for example on a full disk.
 - Run one Kit app with LM-Chat per history folder at a time. A second one opens the same
-  newest chat, and the last save of that chat wins.
+  newest chat.
+  - Not protected: the save after each turn that ends well. The last save of the chat wins,
+    so turns the other app added are lost, and a chat it deleted comes back.
+  - Protected: the save of an unsaved turn when you leave the chat (open another or start a
+    new one) or when Kit closes. If the other app changed the chat, your version is saved
+    as a separate chat. If the chat is no longer in the history folder, leaving saves it as
+    a new chat, and closing Kit saves nothing, so a deleted chat stays deleted. The
+    exception is a damaged chat that was moved to quarantine: closing saves it too. When you leave a chat, a notice says what was saved.
 - `run_python` has no timeout: an endless loop blocks Kit's main thread. Direct USD API
   edits in it bypass Kit's undo stack.
 - `tool_timeout_s` only interrupts tools that await (MCP). Scene tools and `run_python`

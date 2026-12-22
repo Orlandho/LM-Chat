@@ -130,11 +130,32 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   is saved, the newest chat comes back when the extension starts again, and a "Saved
   chats" list opens, filters (by title), refreshes and deletes chats (two clicks: Delete,
   then Confirm); New chat starts an empty one. A turn that a provider error ended is saved
-  with the next good turn, or when the user leaves the chat. Kit setting
-  `/exts/orlandodorival.lm_chat/saveHistory` (default true). Headless logic in `app/sessions.py` (`SessionManager`).
+  with the next good turn, when the user leaves the chat, or when the extension closes.
+  The last two never replace a chat that another Kit app changed: a separate chat is
+  saved. If its file is gone, leaving saves a new chat, with a notice, and closing saves
+  nothing, unless a damaged version of the chat is in quarantine. If a chat cannot be saved when the user leaves it, it stays open, and
+  only the separate "Discard and continue" button drops the unsaved turns, which the
+  window names. Kit setting `/exts/orlandodorival.lm_chat/saveHistory` (default true). Headless logic in
+  `app/sessions.py` (`SessionManager`).
 
 ### Fixed
 
+- CLI and MCP server: `move_prim` and `group_prims` keep the prims where they are in the
+  world, as in Kit, and update what points to them in the edited file: relationships such as
+  material bindings, shader connections, inherits, and internal references and payloads, in
+  every variant. A move that cannot keep the position (an animated transform, a parent with
+  a zero scale, content inside an instance) fails and changes nothing. Other layers are not
+  edited; the result names those that still point to the old path, and the prims that
+  reference a moved prim and may have moved with it. (LMCHAT-17)
+- CLI and MCP server: `set_transform` works on prims whose ops are not double3 translate and
+  float3 rotate and scale, such as the double3 ops that Kit saves. (LMCHAT-17)
+- MCP server: `save_stage` is refused when the list of the stage's files is incomplete,
+  because a layer could not be opened (for example, locked by another program) or an open
+  layer was missing while the list was made. The process that makes the list ends with the
+  server. (LMCHAT-40)
+- Saving a USD file no longer overwrites a layer that the stage opened under a `\\?\C:\`
+  name, or, for a target on a network share, under another name of that share. On Windows, a
+  save tries again for a moment when another program has the file open. (LMCHAT-40)
 - When a turn runs out of tool rounds or repairs, the last request now tells the model that
   no more tools can be used. The notice goes after the last tool result, in that request
   only, and is not saved in the chat. (LMCHAT-37)
@@ -158,6 +179,47 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Saving text with a lone surrogate (half of a UTF-16 pair, which models and MCP servers
   can send) no longer fails with `UnicodeEncodeError`; it is written as a `\u` escape
   and read back unchanged. (LMCHAT-22)
+- JSON nested thousands of levels deep, which Python cannot decode, no longer raises out of
+  the turn. In tool arguments it is an invalid call, which the model may repair; in a
+  provider's answer, a protocol error; from an MCP server, an ignored line, as is a number
+  with too many digits. (LMCHAT-47)
+- A tool call that the output limit cut off no longer breaks the chat. Its broken JSON went
+  back to OpenAI-compatible servers in the history, and LM Studio answered HTTP 500 to the
+  next request. With every provider, no call of such an answer runs now: the model is told
+  which call was cut off, what it had sent and which calls to send again, and it counts as a
+  repair. Calls with broken arguments go back empty, and the saved chat keeps the original
+  text. (LMCHAT-47)
+- An MCP server that needs over 5 s to start (a first `npx` download, an antivirus scan)
+  no longer loses its tools: its late answer to the version probe is used. A server that
+  answers nothing within 60 s is skipped with a message that says so. (LMCHAT-45)
+- Anthropic: tool calls run only when the response stopped to use tools. A refusal, output
+  that never matched a schema, an output limit reached before any text or call, and a full
+  context window now end the turn with an error that says so, instead of a blank answer.
+  An API error message shows the wait the server asks for (`Retry-After`). (LMCHAT-43)
+- Evaluation cost cap: cached prompt tokens are counted and priced, a missing final output
+  count is charged as the worst case, and the prompt estimate is one token per byte; the
+  old one was too low for Claude's tokenizer. Prices for `claude-sonnet-5-6` and
+  `claude-opus-5-6`. (LMCHAT-43)
+- Evaluation: a refused request (Claude, or a prompt blocked by Gemini) and an output limit
+  reached before a usable answer are failed scenarios with their reason, not provider errors
+  that make the run partial. (LMCHAT-43)
+- OpenAI-compatible servers and Gemini: an answer whose thinking used up the output limit,
+  with no text or tool call, ends the turn with an error that says so, as with Claude,
+  instead of a blank answer. (LMCHAT-43)
+- Anthropic: the last request of a turn, after its tool budget, keeps the tool list and sends
+  `tool_choice: none`, so the thinking of the turn is kept. Other providers send what they
+  sent before. (LMCHAT-43)
+- A request that fails with a rate limit, an overload or another temporary server error
+  before any output is sent again, twice at most. The wait is the one the server asks for,
+  up to 60 s, or 2 s and 8 s; the CLI and the window show it, and Ctrl-C or Stop ends it. A
+  spend cap or an empty balance is never retried. (LMCHAT-43)
+- The CLI and the window say so when the model ends a turn without a final answer.
+  (LMCHAT-43)
+- Anthropic: the tools and the system prompt are cached between the requests of a turn, so
+  a turn that uses tools costs less. The tools stay cached when the scene changes between
+  turns. (LMCHAT-43)
+- The cost cap of the evals counts the thinking that goes back to the model from the output
+  tokens reported, the cache-write price, and the higher price of the US region. (LMCHAT-43)
 
 ### Changed
 
@@ -191,6 +253,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - An MCP server can no longer fake its own approval prompt through a tool name: the name is
   quoted on one line, escaped and cut to 120 characters. MCP arguments are never cut in the
   prompt; a call that takes more than 20,000 characters to show is refused. (LMCHAT-47)
+- After the user denies a call, the agent loop refuses an identical one (same tool, same
+  arguments) for the rest of the turn without asking again. A different call still asks,
+  and approvals are never remembered this way. (LMCHAT-47)
 - `apply_scene_ops` previews and lint warnings show hidden characters as escapes, one op per
   line. The lint lists risky calls first and at most 20 lines with hidden characters.
   (LMCHAT-47)

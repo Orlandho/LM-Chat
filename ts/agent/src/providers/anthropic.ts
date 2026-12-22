@@ -9,11 +9,16 @@
  *   accumulation: https://platform.claude.com/docs/en/build-with-claude/streaming
  * - `tool_use` / `tool_result` blocks; parallel results go back in one user message:
  *   https://platform.claude.com/docs/en/agents-and-tools/tool-use/implement-tool-use
- * - Stop reasons (`refusal`, `max_tokens` with a cut-off `tool_use`):
+ * - Stop reasons (`max_tokens` with a cut-off `tool_use`, `schema_enforcement_failed`):
  *   https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons
+ * - Refusals: `stop_details` with `category` and `explanation`, both nullable; the partial
+ *   output is discarded:
+ *   https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/reference/responses
+ * - `usage.input_tokens` leaves out the tokens read from and written to the cache:
+ *   https://platform.claude.com/docs/en/build-with-claude/prompt-caching
  * - Thinking blocks are returned unchanged within a tool-use turn; to turn tools off
  *   for one request keep `tools` and send `tool_choice: none`:
- *   https://platform.claude.com/docs/en/build-with-claude/thinking
+ *   https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/change-tools-or-instructions
  *
  * No `thinking`, `temperature` or `top_p` is sent: Claude 5 models think adaptively by
  * default, and API version 2026-10-21 (sent by this SDK) rejects sampling parameters.
@@ -22,28 +27,33 @@ import Anthropic from '@anthropic-ai/sdk';
 import type {
   ContentBlockParam,
   MessageCreateParamsStreaming,
+  MessageDeltaUsage,
   MessageParam,
   RawMessageStreamEvent,
-  StopReason as AnthropicStopReason,
+  RefusalStopDetails,
   ToolResultBlockParam,
 } from '@anthropic-ai/sdk/resources/messages';
+import { replayArguments } from '../replay.ts';
 import { toAnthropicTool } from '../schema.ts';
+import { sliceText } from '../terminal.ts';
 import type {
   ChatProvider,
   ChatRequest,
   Message,
+  ProviderErrorInfo,
   ProviderOptions,
   StopReason,
   StreamEvent,
   ToolCall,
+  Usage,
 } from '../types.ts';
-import { endedEarly, toProviderError } from './errors.ts';
-
-const DEFAULT_MAX_TOKENS = 8192;
+import { CLOUD_MAX_OUTPUT_TOKENS } from '../types.ts';
+import { endedEarly, outputLimitFor, redact, toProviderError } from './errors.ts';
 
 export class AnthropicProvider implements ChatProvider {
   readonly name = 'anthropic' as const;
   readonly model: string;
+  readonly defaultMaxOutputTokens: number;
   readonly #client: Anthropic;
   readonly #apiKey: string;
 
@@ -57,24 +67,30 @@ export class AnthropicProvider implements ChatProvider {
       ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
       ...(options.baseURL === undefined ? {} : { baseURL: options.baseURL }),
     });
+    // The client's URL, because the SDK also reads it from the environment.
+    this.defaultMaxOutputTokens = outputLimitFor(this.#client.baseURL, 'anthropic.com');
   }
 
   async *stream(request: ChatRequest, signal?: AbortSignal): AsyncGenerator<StreamEvent> {
     try {
-      const events = await this.#client.messages.create(buildAnthropicRequest(this.model, request), {
+      const events = await this.#client.messages.create(buildAnthropicRequest(this.model, request, this.defaultMaxOutputTokens), {
         ...(signal === undefined ? {} : { signal }),
       });
-      yield* translateAnthropicStream(events, signal);
+      yield* translateAnthropicStream(events, signal, this.#apiKey);
     } catch (error) {
       yield { type: 'error', error: toProviderError(error, signal, this.#apiKey) };
     }
   }
 }
 
-export function buildAnthropicRequest(model: string, request: ChatRequest): MessageCreateParamsStreaming {
+export function buildAnthropicRequest(
+  model: string,
+  request: ChatRequest,
+  defaultLimit = CLOUD_MAX_OUTPUT_TOKENS,
+): MessageCreateParamsStreaming {
   return {
     model,
-    max_tokens: request.maxOutputTokens ?? DEFAULT_MAX_TOKENS,
+    max_tokens: request.maxOutputTokens ?? defaultLimit,
     messages: toAnthropicMessages(request.messages),
     ...(request.system === undefined ? {} : { system: request.system }),
     ...(request.tools.length === 0
@@ -114,7 +130,7 @@ export function toAnthropicMessages(messages: readonly Message[]): MessageParam[
         content = [];
         if (message.content !== '') content.push({ type: 'text', text: message.content });
         for (const call of message.toolCalls) {
-          content.push({ type: 'tool_use', id: call.id, name: call.name, input: parseObject(call.argumentsJson) });
+          content.push({ type: 'tool_use', id: call.id, name: call.name, input: replayArguments(call.argumentsJson) });
         }
       }
       // The API rejects an assistant turn with no content blocks.
@@ -125,17 +141,8 @@ export function toAnthropicMessages(messages: readonly Message[]): MessageParam[
   return out;
 }
 
-/** Parses a tool input for replay; the API requires an object even for a broken call. */
-function parseObject(json: string): Record<string, unknown> {
-  try {
-    const value: unknown = JSON.parse(json);
-    return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function mapStopReason(reason: AnthropicStopReason | null): StopReason {
+/** Takes any text: the API can send stop reasons that this SDK version does not list. */
+function mapStopReason(reason: string | null): StopReason {
   switch (reason) {
     case 'end_turn':
     case 'stop_sequence':
@@ -152,6 +159,66 @@ function mapStopReason(reason: AnthropicStopReason | null): StopReason {
   }
 }
 
+/** Why a response cannot be used at all, or `undefined` when it can. */
+function unusable(reason: string | null, hasCalls: boolean): ProviderErrorInfo | undefined {
+  if (reason === 'schema_enforcement_failed') {
+    const message = "The model's output never matched a tool or output schema (schema_enforcement_failed), so it was discarded.";
+    return { kind: 'protocol', message };
+  }
+  // Calls are complete only after tool_use. The loop answers those cut off by max_tokens.
+  if (!hasCalls || reason === 'tool_use' || reason === 'max_tokens' || reason === 'refusal') return undefined;
+  if (reason === 'model_context_window_exceeded') {
+    return { kind: 'bad_request', message: "The response filled the model's context window inside a tool call; no call was run." };
+  }
+  return { kind: 'protocol', message: `The model stopped with ${reasonName(reason)} after requesting tools; no call was run.` };
+}
+
+function reasonName(reason: string | null): string {
+  return reason === null ? 'no stop reason' : `stop reason '${sliceText(reason, 40)}'`;
+}
+
+/** Display text for the stops that the unified reason does not explain. */
+function stopDetail(reason: string | null, details: RefusalStopDetails | null, secret?: string): string | undefined {
+  if (reason === 'refusal') {
+    const category = details?.category ?? null;
+    const explanation = details?.explanation ?? null;
+    const text = `the model declined this request${category === null ? '' : ` (${category})`}`;
+    return redact(explanation === null ? text : `${text}: ${explanation}`, secret);
+  }
+  if (reason === 'model_context_window_exceeded') return "the answer was cut off because it filled the model's context window";
+  if (reason === 'pause_turn') return 'the provider paused the turn before it was finished (pause_turn)';
+  if (mapStopReason(reason) === 'other') return `the answer may be incomplete: the model stopped with ${reasonName(reason)}`;
+  return undefined;
+}
+
+interface TokenCounts {
+  uncached: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+  thinking: number;
+}
+
+/** Keeps the counts an event reports. They are cumulative, and any event may leave some out. */
+function readCounts(counts: TokenCounts, usage: Partial<MessageDeltaUsage> | null | undefined): void {
+  counts.uncached = usage?.input_tokens ?? counts.uncached;
+  counts.cacheRead = usage?.cache_read_input_tokens ?? counts.cacheRead;
+  counts.cacheWrite = usage?.cache_creation_input_tokens ?? counts.cacheWrite;
+  counts.output = usage?.output_tokens ?? counts.output;
+  counts.thinking = usage?.output_tokens_details?.thinking_tokens ?? counts.thinking;
+}
+
+function toUsage(counts: TokenCounts, final: boolean): Usage {
+  return {
+    inputTokens: counts.uncached + counts.cacheRead + counts.cacheWrite,
+    outputTokens: counts.output,
+    ...(counts.cacheRead > 0 ? { cachedInputTokens: counts.cacheRead } : {}),
+    ...(counts.cacheWrite > 0 ? { cacheWriteInputTokens: counts.cacheWrite } : {}),
+    ...(counts.thinking > 0 ? { reasoningTokens: counts.thinking } : {}),
+    ...(final ? {} : { partial: true }),
+  };
+}
+
 type BlockState =
   | { kind: 'text'; text: string }
   | { kind: 'tool'; index: number; id: string; name: string; json: string; initialInput: unknown }
@@ -159,27 +226,24 @@ type BlockState =
   | { kind: 'redacted'; data: string }
   | { kind: 'other' };
 
-/** Turns the SDK's raw event stream into unified events. Exported for unit tests. */
+/** Turns the SDK's raw event stream into unified events; `secret` is removed from display text. */
 export async function* translateAnthropicStream(
   events: AsyncIterable<RawMessageStreamEvent>,
   signal?: AbortSignal,
+  secret?: string,
 ): AsyncGenerator<StreamEvent> {
   const blocks = new Map<number, BlockState>();
   let toolCount = 0;
-  let inputTokens = 0;
-  let cachedInputTokens = 0;
-  let outputTokens = 0;
-  let reasoningTokens = 0;
-  let stopReason: AnthropicStopReason | null = null;
+  const counts: TokenCounts = { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, thinking: 0 };
+  // The output count in message_start is only a first one; message_delta has the final one.
+  let finalCount = false;
+  let stopReason: string | null = null;
+  let stopDetails: RefusalStopDetails | null = null;
   for await (const event of events) {
     switch (event.type) {
-      case 'message_start': {
-        const usage = event.message.usage;
-        inputTokens = usage.input_tokens;
-        cachedInputTokens = usage.cache_read_input_tokens ?? 0;
-        outputTokens = usage.output_tokens;
+      case 'message_start':
+        readCounts(counts, event.message.usage);
         break;
-      }
       case 'content_block_start': {
         const block = event.content_block;
         if (block.type === 'text') {
@@ -230,28 +294,32 @@ export async function* translateAnthropicStream(
         }
         break;
       }
-      case 'message_delta':
+      case 'message_delta': {
         stopReason = event.delta.stop_reason ?? stopReason;
-        outputTokens = event.usage.output_tokens;
-        // Typed as `number | null`, but older API versions leave it out of message_delta.
-        if (typeof event.usage.input_tokens === 'number') inputTokens = event.usage.input_tokens;
-        reasoningTokens = event.usage.output_tokens_details?.thinking_tokens ?? reasoningTokens;
+        stopDetails = event.delta.stop_details ?? stopDetails;
+        // Typed as always present, but a server or proxy may leave it out.
+        const usage = event.usage as Partial<MessageDeltaUsage> | null | undefined;
+        readCounts(counts, usage);
+        finalCount ||= typeof usage?.output_tokens === 'number';
         break;
+      }
       case 'message_stop': {
-        yield {
-          type: 'usage',
-          usage: {
-            inputTokens,
-            outputTokens,
-            ...(cachedInputTokens > 0 ? { cachedInputTokens } : {}),
-            ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
-          },
-        };
+        yield { type: 'usage', usage: toUsage(counts, finalCount) };
         const { text, toolCalls, native } = assemble(blocks);
+        const error = unusable(stopReason, toolCalls.length > 0);
+        if (error !== undefined) {
+          yield { type: 'error', error };
+          return;
+        }
+        const detail = stopDetail(stopReason, stopDetails, secret);
         yield {
           type: 'stop',
           reason: mapStopReason(stopReason),
-          message: { role: 'assistant', content: text, toolCalls, native: { provider: 'anthropic', items: native } },
+          message:
+            stopReason === 'refusal'
+              ? { role: 'assistant', content: '', toolCalls: [] }
+              : { role: 'assistant', content: text, toolCalls, native: { provider: 'anthropic', items: native } },
+          ...(detail === undefined ? {} : { detail }),
         };
         return;
       }
@@ -277,7 +345,7 @@ function assemble(blocks: Map<number, BlockState>): {
         break;
       case 'tool':
         toolCalls.push({ id: state.id, name: state.name, argumentsJson: state.json });
-        native.push({ type: 'tool_use', id: state.id, name: state.name, input: parseObject(state.json) });
+        native.push({ type: 'tool_use', id: state.id, name: state.name, input: replayArguments(state.json) });
         break;
       case 'thinking':
         native.push({ type: 'thinking', thinking: state.thinking, signature: state.signature });

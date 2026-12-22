@@ -38,6 +38,8 @@ _MAX_BODY = 32 * 1024 * 1024
 _NOT_FORWARDED = frozenset(
     {"host", "content-length", "accept-encoding", "connection", "transfer-encoding", "user-agent"}
 )
+# Response headers that the adapter reads. They are passed on, not recorded.
+_RETRY_HEADERS = ("Retry-After", "x-should-retry")
 _LEAKS = re.compile(
     r"authorization\W{1,4}(?:bearer|basic)|x-api-key|x-goog-api-key|bearer\s+[a-z0-9._-]{8}|\bsk-[a-z0-9_-]{8}|AIza[\w-]{10}|nvapi-"
     r"|[\\/]Users[\\/]+\w|/home/\w",
@@ -130,6 +132,17 @@ def stable_ids(request: JsonValue) -> JsonValue:
     return clean(request)
 
 
+def _is_error(stream: str) -> bool:
+    """Whether an event of an SSE stream is an error object, in any of the protocols."""
+    for line in stream.splitlines():
+        if line.startswith("data:"):
+            with contextlib.suppress(ValueError):
+                event: object = json.loads(line.removeprefix("data:"))
+                if isinstance(event, dict) and cast("dict[str, object]", event).get("error"):
+                    return True
+    return False
+
+
 def model_slug(model: str) -> str:
     """``model`` as one safe folder or file name."""
     return re.sub(r"[^A-Za-z0-9._-]+", "--", model).strip(".-") or "model"
@@ -167,12 +180,15 @@ class Cassette:
     run_scenarios: list[str] = field(default_factory=lambda: [])  # what it planned; empty: unknown
 
     def answered(self) -> list[Interaction]:
-        """The exchanges with an answer: not the requests that the server refused.
+        """The exchanges with an answer: not the requests that the server refused or failed.
 
         The OpenAI-compatible adapter sends a refused request again without the usage option,
-        and the metrics count both as one.
+        and the agent sends one again after a temporary error, which can also come inside a
+        200 stream. The metrics count only the answer.
         """
-        return [i for i in self.interactions if i.status in range(200, 300)]
+        return [
+            i for i in self.interactions if i.status in range(200, 300) and not _is_error("".join(i.chunks))
+        ]
 
     def location(self, root: Path = CASSETTE_DIR) -> Path:
         """``<root>/<provider>/<model>/<scenario>.<repeat>.json``."""
@@ -285,7 +301,10 @@ class RecordingProxy(LocalServer):
     ) -> web.StreamResponse:
         interaction.status = upstream.status
         interaction.content_type = upstream.content_type
-        response = web.StreamResponse(status=upstream.status, headers={"Content-Type": upstream.content_type})
+        answered = {name: upstream.headers[name] for name in _RETRY_HEADERS if name in upstream.headers}
+        response = web.StreamResponse(
+            status=upstream.status, headers={"Content-Type": upstream.content_type, **answered}
+        )
         await response.prepare(request)
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         while True:

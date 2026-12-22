@@ -8,6 +8,7 @@ tools, real usd-core), the real provider adapter over HTTP, a scripted approval 
 
 from __future__ import annotations
 
+import asyncio
 import math
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
@@ -18,7 +19,7 @@ from uuid import uuid4
 
 from orlandodorival.lm_chat.agent.events import TurnFinished
 from orlandodorival.lm_chat.agent.loop import AgentBudgets
-from orlandodorival.lm_chat.app.compose import ProviderFactory
+from orlandodorival.lm_chat.app.compose import ProviderFactory, Sleep
 from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
 from orlandodorival.lm_chat.cli.session import StageSession, answer_text, open_session, open_stage
 from orlandodorival.lm_chat.domain.errors import ProviderErrorKind
@@ -37,7 +38,7 @@ from .cassette import (
     holds_private_data,
 )
 from .checks import Observation, score, tool_stats
-from .metering import MeteredProvider, RequestMetrics, path_scrubber
+from .metering import MODEL_FAILURES, MeteredProvider, RequestMetrics, path_scrubber
 from .pricing import CostBudget, find_price
 from .probe import StageProbe
 from .scenario import Scenario, load_scenarios
@@ -149,8 +150,12 @@ async def run_scenario(
     adapter: ProviderFactory,
     budget: CostBudget,
     max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+    sleep: Sleep = asyncio.sleep,
 ) -> ScenarioResult:
-    """Run one scenario once on a fresh in-memory stage and score it."""
+    """Run one scenario once on a fresh in-memory stage and score it.
+
+    ``sleep`` waits before the agent sends a request again after a temporary error.
+    """
     gate = ScriptedGate(scenario.decisions, scenario.default_decision)
     stage = AuditedStage(open_stage(scenario.stage), gate)
     probe = StageProbe(stage.usd_stage)
@@ -166,7 +171,9 @@ async def run_scenario(
 
     spent = budget.spent
     settings = _settings(scenario, model, config)
-    session = await open_session(stage, settings, approval=gate, provider_factory=factory, environ={})
+    session = await open_session(
+        stage, settings, approval=gate, provider_factory=factory, environ={}, sleep=sleep
+    )
     async with session:
         missing = [name for name in scenario.requires_tools if name not in session.tool_names]
         if missing:
@@ -195,6 +202,10 @@ async def run_scenario(
         digest=scenario.digest,
     )
     error = turns[-1].error
+    if error is not None and error.kind in MODEL_FAILURES:
+        result.status = Status.FAIL
+        result.reasons = [f"{error.kind.value}: {error.message}"]
+        return result
     if error is not None:
         result.status = Status.ABORTED if budget.exceeded else Status.ERROR
         result.reasons = [f"provider: {error.kind.value}: {error.message}"]
@@ -353,6 +364,10 @@ def find_cassettes(
     ]
 
 
+async def _no_wait(_seconds: float) -> None:
+    """The ``sleep`` of a replay: the server that asked for a wait is a recording."""
+
+
 async def replay(cassette: Cassette) -> ScenarioResult:
     """Run the agent again on the recorded responses, with no network and no key.
 
@@ -382,6 +397,7 @@ async def play_back(cassette: Cassette) -> ScenarioResult:
             adapter=local_adapter(cassette.base_url),
             budget=CostBudget(price, math.inf),
             max_output_tokens=cassette.max_output_tokens,
+            sleep=_no_wait,
         )
     result.requests = [
         replace(metrics, ttft_ms=recorded.ttft_ms, total_ms=recorded.total_ms)

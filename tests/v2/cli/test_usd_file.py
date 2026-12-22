@@ -8,6 +8,7 @@ The file on disk changes only through ``save``; two opens of one file do not sha
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -163,6 +164,52 @@ def test_export_refuses_a_file_the_stage_is_made_of(tmp_path: Path, name: str) -
         stage.export(tmp_path / name)
 
     assert (tmp_path / name).read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize(("failures", "saved"), [(2, True), (99, False)])
+def test_a_save_waits_a_moment_for_a_file_in_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: int, saved: bool
+) -> None:
+    file = copy_example(tmp_path)
+    original = file.read_bytes()
+    stage = open_stage(file)
+    stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
+    replace, calls = Path.replace, list[Path]()
+
+    def in_use(self: Path, target: Path) -> Path:
+        calls.append(self)
+        if len(calls) <= failures:
+            raise PermissionError(13, "The file is in use")
+        return replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", in_use)
+    if saved:
+        stage.save()
+        assert has_prim(open_stage(file), CRATE)
+    else:
+        with pytest.raises(SceneError, match=r"could not write .*The file is in use"):
+            stage.save()
+        assert file.read_bytes() == original
+    assert len(calls) == (3 if saved else 4)
+    assert list(tmp_path.glob("*.usda")) == [file]  # no temporary file stays
+
+
+def test_a_temporary_file_in_use_does_not_hide_why_a_save_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage = open_stage(copy_example(tmp_path))
+    stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
+
+    def fails(reason: str) -> Callable[..., None]:
+        def fail(*_args: object, **_options: object) -> None:
+            raise PermissionError(13, reason)
+
+        return fail
+
+    monkeypatch.setattr(Path, "replace", fails("target in use"))
+    monkeypatch.setattr(Path, "unlink", fails("temporary file in use"))
+    with pytest.raises(SceneError, match="target in use"):
+        stage.save()
 
 
 def test_a_read_only_file_is_not_replaced(tmp_path: Path) -> None:

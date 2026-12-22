@@ -13,6 +13,20 @@ Modes:
     legacy-silent  like ``legacy``, but never answers requests sent before ``initialize``.
     legacy-strict  like ``legacy``, but exits on any request sent before ``initialize``.
     modern-future  modern server that only supports "2099-01-01".
+    modern-dual    speaks both eras; once ``server/discover`` settled the connection as modern
+                   it answers ``initialize`` with -32022, like the official Python SDK.
+    modern-odd     refuses ``initialize`` and never answers ``server/discover``.
+
+``MODE+START`` changes how it starts. No start depends on the clock:
+
+    +late          reads nothing until the client has sent ``initialize``, then answers in
+                   order: a server that was still starting when the probe timed out.
+    +reversed      like ``+late``, but answers the latest message first.
+    +mute          runs and reads, but never answers.
+    +exit          exits at once with code 7.
+
+While a file ``PID_FILE.hold`` exists, the server waits before it reads anything. The ``slow``
+tool creates ``PID_FILE.busy`` when it starts.
 """
 
 from __future__ import annotations
@@ -21,9 +35,10 @@ import json
 import os
 import sys
 import time
+from collections.abc import Iterable, Iterator
 from typing import Any
 
-MODE = sys.argv[1]
+MODE, _, START = sys.argv[1].partition("+")
 MODERN = "2026-07-28"
 LEGACY = "2025-06-18"
 SUPPORTED = ["2099-01-01"] if MODE == "modern-future" else [MODERN]
@@ -75,6 +90,8 @@ def call_tool(request_id: RequestId, params: dict[str, Any]) -> None:
     elif name == "crash":
         os._exit(3)
     elif name == "slow":
+        with open(sys.argv[2] + ".busy", "w", encoding="utf-8"):
+            pass
         time.sleep(30)
         reply(request_id, {"content": [{"type": "text", "text": "late"}]})
     elif name == "weird.name/x":
@@ -97,10 +114,13 @@ def handle_modern(message: dict[str, Any]) -> None:
     request_id = message.get("id")
     method = message.get("method")
     params: dict[str, Any] = message.get("params") or {}
-    if request_id is None:
+    if request_id is None or (MODE == "modern-odd" and method == "server/discover"):
         return
     meta: dict[str, Any] = params.get("_meta") or {}
     version = meta.get("io.modelcontextprotocol/protocolVersion")
+    if method == "initialize" and MODE == "modern-dual":
+        error(request_id, -32022, "Unsupported protocol version", {"supported": SUPPORTED})
+        return
     if method == "initialize":
         error(request_id, -32601, f"initialize is not supported; supported versions: {SUPPORTED}")
         return
@@ -167,6 +187,22 @@ def handle_legacy(message: dict[str, Any]) -> None:
         error(request_id, -32601, f"Method not found: {method}")
 
 
+def messages() -> Iterator[dict[str, Any]]:
+    for raw in sys.stdin.buffer:
+        line = raw.decode("utf-8").strip()
+        if line:
+            yield json.loads(line)
+
+
+def held_until_initialize(incoming: Iterator[dict[str, Any]]) -> Iterable[dict[str, Any]]:
+    held: list[dict[str, Any]] = []
+    for message in incoming:
+        held.append(message)
+        if message.get("method") == "initialize":
+            break
+    return reversed(held) if START == "reversed" else held
+
+
 def main() -> None:
     with open(sys.argv[2], "w", encoding="utf-8") as pid_file:
         pid_file.write(str(os.getpid()))
@@ -175,11 +211,18 @@ def main() -> None:
     with open(sys.argv[2] + ".env", "w", encoding="utf-8") as env_file:
         env_file.write("\n".join(sorted(os.environ)))
     print(f"fake MCP server starting in mode {MODE}", file=sys.stderr, flush=True)
+    if START == "exit":
+        sys.exit(7)
+    while os.path.exists(sys.argv[2] + ".hold"):
+        time.sleep(0.01)
     handler = handle_modern if MODE.startswith("modern") else handle_legacy
-    for raw in sys.stdin.buffer:
-        line = raw.decode("utf-8").strip()
-        if line:
-            handler(json.loads(line))
+    incoming = messages()
+    if START in ("late", "reversed"):
+        for message in held_until_initialize(incoming):
+            handler(message)
+    for message in incoming:
+        if START != "mute":
+            handler(message)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ import io
 import json
 import signal
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -27,7 +28,14 @@ from orlandodorival.lm_chat.cli.console import (
     EXIT_USAGE,
 )
 from orlandodorival.lm_chat.cli.main import main
-from orlandodorival.lm_chat.domain import ConfigError, JsonObject, StreamEvent, TextDelta
+from orlandodorival.lm_chat.domain import (
+    ConfigError,
+    JsonObject,
+    ProviderErrorKind,
+    StreamError,
+    StreamEvent,
+    TextDelta,
+)
 from orlandodorival.lm_chat.providers import ChatProvider, ModelInfo, ProviderConfig
 
 from ..agent.fakes import FakeProvider, error_round, text_round, tool_round
@@ -156,6 +164,28 @@ def test_deny_all_denies_even_on_a_terminal(tmp_path: Path) -> None:
     assert "[denied: --deny-all]" in run.err.getvalue()
 
 
+def test_a_repeat_of_a_denied_call_is_not_shown_as_a_new_decision(tmp_path: Path) -> None:
+    repeats = [tool_round(apply_call(f"c{i}", CREATE_CRATE)) for i in (1, 2, 3)]
+    refusal = "Denied automatically: the user already denied this same call in this turn"
+
+    text = Run(tmp_path, FakeProvider(*repeats, text_round("Not added.")), stdin=Terminal("Add\nn\n/quit\n"))
+    assert text() == EXIT_OK
+    assert text.untouched
+    assert text.err.getvalue().count("Approve?") == 1
+    assert text.err.getvalue().count("[denied]") == 1
+    assert text.out.getvalue().count("<- apply_scene_ops error: Denied by the user") == 1
+    assert text.out.getvalue().count(f"<- apply_scene_ops error: {refusal}") == 2
+    assert text.out.getvalue().count("The tool call was not executed.") == 2  # only its end is cut
+
+    as_json = Run(tmp_path, FakeProvider(*repeats, text_round("Not added.")), stdin=Terminal("n\n"))
+    assert as_json("--prompt", "Add", "--json") == EXIT_OK
+    lines = as_json.json_lines()
+    decisions = [(x["call_id"], x["decision"], x["source"]) for x in lines if x["type"] == "approval"]
+    assert decisions == [("c1", "denied", "user")]
+    ends = {x["call_id"]: str(x["content"]) for x in lines if x["type"] == "tool_call_finished"}
+    assert [ends[call_id].startswith(refusal) for call_id in ("c1", "c2", "c3")] == [False, True, True]
+
+
 def test_prompts_run_in_order_and_share_the_history(tmp_path: Path) -> None:
     provider = FakeProvider(text_round("first answer"), text_round("second answer"))
     run = Run(tmp_path, provider)
@@ -271,9 +301,46 @@ def test_provider_error_in_json(tmp_path: Path) -> None:
     assert finished["error"] == {"kind": "server", "message": "boom", "status": 500}
 
 
+BUSY = StreamError(ProviderErrorKind.SERVER, "HTTP 529: Overloaded", 529, retryable=True, retry_after_s=0.0)
+
+
+def test_a_retry_is_shown_on_stderr_and_the_run_succeeds(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider([BUSY], text_round("Done.")))
+
+    assert run("--prompt", "hi") == EXIT_OK
+
+    line = "[Provider error (server): HTTP 529: Overloaded. Trying again in 0 s (1 of 2).]"
+    assert line in run.err.getvalue()
+    assert "Overloaded" not in run.out.getvalue()
+
+
+def test_a_retry_in_json(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider([BUSY], text_round("Done.")))
+
+    assert run("--prompt", "hi", "--json") == EXIT_OK
+
+    assert [line for line in run.json_lines() if line["type"] == "retry_scheduled"] == [
+        {
+            "type": "retry_scheduled",
+            "retry": 1,
+            "max_retries": 2,
+            "delay_s": 0.0,
+            "error": {"kind": "server", "message": "HTTP 529: Overloaded", "status": 529},
+        }
+    ]
+
+
 RAW_CALL = '<|tool_call>call:describe_prim{path:<|"|>/World<|"|>}<tool_call|>'
 NO_ANSWER = "[The model gave no answer: "
 LOOK = ("r1", "describe_prim", '{"path": "/World"}')
+
+
+def test_an_empty_answer_after_a_tool_result_is_said_and_succeeds(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider(tool_round(LOOK), text_round("")))
+
+    assert run("--prompt", "Look") == EXIT_OK
+
+    assert run.out.getvalue().endswith("[The model ended the turn without a final answer.]\n")
 
 
 def test_a_budget_stop_exits_with_3_even_with_an_answer(tmp_path: Path) -> None:
@@ -533,6 +600,28 @@ def test_undo_of_a_saved_change_is_saved_or_reported(
     assert (on_disk(run.stage) == original) is undone_on_disk
 
 
+@pytest.mark.parametrize(
+    ("commands", "args", "code"), [("/save\n", (), EXIT_OK), ("", ("--save",), EXIT_ERROR)]
+)
+def test_a_save_that_fails_because_the_file_is_in_use_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, commands: str, args: tuple[str, ...], code: int
+) -> None:
+    def in_use(_self: Path, _target: Path) -> Path:
+        raise PermissionError(13, "The file is in use")
+
+    monkeypatch.setattr(Path, "replace", in_use)
+    run = Run(tmp_path, _crate_turn(), stdin=Terminal(f"Add a crate\ny\n{commands}/quit\n"))
+
+    assert run(*args) == code
+
+    err = run.err.getvalue()
+    assert "lmchat: error: could not write" in err
+    assert "The file is in use" in err
+    assert "Saved the stage to" not in err
+    assert ("The changes were not saved" in err) is (code == EXIT_OK)  # at the end of the session
+    assert run.untouched
+
+
 def test_save_as_does_not_replace_an_existing_file_without_overwrite(tmp_path: Path) -> None:
     out = tmp_path / "out.usda"
     out.write_text("mine", encoding="utf-8")
@@ -639,6 +728,22 @@ def test_sigint_cancels_the_turn_and_saves_nothing(tmp_path: Path) -> None:
     assert run.untouched
     assert len(provider.requests) == 2  # the second prompt never ran
     assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_sigint_during_the_wait_before_a_retry_cancels_the_turn(tmp_path: Path) -> None:
+    async def busy() -> AsyncIterator[StreamEvent]:
+        # Arrives during the 60 s that the provider asks for, or the test would never end.
+        asyncio.get_running_loop().call_later(0.2, signal.raise_signal, signal.SIGINT)
+        yield replace(BUSY, retry_after_s=60.0)
+
+    provider = FakeProvider(busy, text_round("not reached"))
+    run = Run(tmp_path, provider)
+
+    assert run("--prompt", "hi") == EXIT_INTERRUPTED
+
+    assert "Trying again in 60 s (1 of 2)" in run.err.getvalue()
+    assert "turn cancelled" in run.err.getvalue()
+    assert len(provider.requests) == 1
 
 
 def test_sigint_twice_in_the_repl_with_save_does_not_write_half_a_turn(tmp_path: Path) -> None:

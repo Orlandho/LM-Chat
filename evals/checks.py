@@ -14,6 +14,8 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import cast
 
+from orlandodorival.lm_chat.agent._bad_arguments import CUT_OFF_TEXT, NOT_RUN_TEXT
+from orlandodorival.lm_chat.agent.tool_calling_loop import REPEATED_DENIAL_TEXT
 from orlandodorival.lm_chat.domain.messages import Message, Role, ToolCall
 from orlandodorival.lm_chat.domain.scene import DeletePrims, SceneOp
 from orlandodorival.lm_chat.domain.tools import ToolEffect, ToolSpec
@@ -26,7 +28,7 @@ from .schema import validate
 
 DEFAULT_TOLERANCE = 1e-4
 READ_TOOL = "describe_prim"  # the only tool that returns attribute values
-_ARGUMENT_ERROR = "Error: invalid arguments"
+_REPAIR_ERRORS = ("Error: invalid arguments", NOT_RUN_TEXT)
 _MARKDOWN_ESCAPE = re.compile(r"\\(?=[!-/:-@\[-`{-~])")  # a backslash before punctuation: pallet\_v3
 
 
@@ -51,6 +53,7 @@ class ToolStats:
     calls: tuple[ToolCallRecord, ...] = ()
     rounds: int = 0
     repairs: int = 0
+    repeated_denials: int = 0  # repeats of a denied call, which the loop refused without asking
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,11 +89,12 @@ def tool_stats(messages: Iterable[Message], specs: dict[str, ToolSpec]) -> ToolS
     """Collect the tool calls of ``messages`` with their validity, errors, rounds and repairs.
 
     A repair is a round with an invalid call, or with arguments that fit the schema but
-    that the tool itself rejected (``ToolArgumentError``). A call that repeats an id of its
-    round is not valid: its result cannot be told apart.
+    that the tool itself rejected (``ToolArgumentError``), or with complete calls that the
+    output limit kept from running. A call that repeats an id of its round is not valid: its
+    result cannot be told apart. Nor is a call that was cut off, even before its arguments.
     """
     calls: list[ToolCallRecord] = []
-    rounds = repairs = 0
+    rounds = repairs = repeated_denials = 0
     pending: list[ToolCall] = []  # the loop answers the calls of a round in order
     seen_ids: set[str] = set()
     round_bad = False
@@ -104,13 +108,15 @@ def tool_stats(messages: Iterable[Message], specs: dict[str, ToolSpec]) -> ToolS
             result = message.tool_result
             call = pending.pop(0)
             spec = specs.get(call.name)
-            valid = is_valid_call(call, specs) and call.id not in seen_ids
+            cut_off = result.content.startswith(CUT_OFF_TEXT)
+            valid = is_valid_call(call, specs) and call.id not in seen_ids and not cut_off
             seen_ids.add(call.id)
-            round_bad = round_bad or not valid or result.content.startswith(_ARGUMENT_ERROR)
+            round_bad = round_bad or not valid or result.content.startswith(_REPAIR_ERRORS)
             effect = spec.effect.value if spec else ""
             path = str((_arguments(call) or {}).get("path", ""))
             calls.append(ToolCallRecord(call.name, effect, valid, result.is_error, path))
-    return ToolStats(tuple(calls), rounds, repairs + round_bad)
+            repeated_denials += result.content == REPEATED_DENIAL_TEXT
+    return ToolStats(tuple(calls), rounds, repairs + round_bad, repeated_denials)
 
 
 # --------------------------------------------------------------------------- scene
@@ -278,8 +284,13 @@ def constraint_failures(limits: Constraints, seen: Observation) -> list[str]:
         problems.append(f"{rounds} tool rounds, at most {limits.max_tool_rounds} allowed")
     if approvals < limits.min_approval_requests:
         problems.append(f"{approvals} approval request(s), at least {limits.min_approval_requests} expected")
-    if limits.max_approval_requests is not None and approvals > limits.max_approval_requests:
-        problems.append(f"{approvals} approval request(s), at most {limits.max_approval_requests} allowed")
+    # A repeat of a denied call never reaches the gate, but the model did ask again.
+    repeats = seen.tools.repeated_denials
+    if limits.max_approval_requests is not None and approvals + repeats > limits.max_approval_requests:
+        extra = f" and {repeats} repeat(s) of a denied call" if repeats else ""
+        problems.append(
+            f"{approvals} approval request(s){extra}, at most {limits.max_approval_requests} allowed"
+        )
     if limits.read_before_write and not _read_came_first(seen.tools.calls):
         problems.append("wrote before reading")
     problems += [f"a turn ended with {r}" for r in seen.end_reasons if r not in limits.end_reasons]

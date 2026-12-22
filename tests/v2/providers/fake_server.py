@@ -31,6 +31,7 @@ class Script:
     hold_open: bool = False  # keep the stream open after the chunks
     delay_s: float = 0.0  # wait before answering at all
     bodies: list[str] = field(default_factory=lambda: [])  # one plain body per request, in order
+    headers: Mapping[str, str] = field(default_factory=lambda: {})  # of a plain body
 
 
 @dataclass
@@ -90,7 +91,12 @@ class FakeServer:
                 body=script.bodies.pop(0) if len(script.bodies) > 1 else script.bodies[0],
             )
         if script.body is not None or (not script.chunks and not script.hold_open):
-            return web.Response(status=script.status, text=script.body or "", content_type="application/json")
+            return web.Response(
+                status=script.status,
+                text=script.body or "",
+                content_type="application/json",
+                headers=script.headers,
+            )
         response = web.StreamResponse(status=script.status, headers={"Content-Type": "text/event-stream"})
         await response.prepare(request)
         self.started.set()
