@@ -54,6 +54,10 @@ Deliberate choices:
       "none", "required" or ``{"type": "function", "function": {"name": ...}}``
       (https://developers.openai.com/api/reference/resources/chat). Local servers may
       ignore it.
+    - ``ChatRequest.closing_note`` is a ``user`` message after the tool results. A second
+      ``system`` message is refused by some chat templates. Gemma 4's template (LM Studio)
+      closes the model's turn after the results and opens a normal user turn. A template
+      that wants strict user/assistant turns, tool messages aside, could refuse it.
 """
 
 from __future__ import annotations
@@ -159,6 +163,8 @@ def build_body(request: ChatRequest, dialect: _Dialect | None = None) -> dict[st
         "messages": [_wire_message(m, dialect.send_thought_signatures) for m in request.messages],
         "stream": True,
     }
+    if request.closing_note:
+        body["messages"].append({"role": "user", "content": request.closing_note})
     if dialect.include_usage:
         body["stream_options"] = {"include_usage": True}
     if request.tools:

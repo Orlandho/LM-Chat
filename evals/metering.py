@@ -77,7 +77,8 @@ def estimate_tokens(request: ChatRequest, earlier_output: int = 0) -> int:
     """
     tools = request.tools or request.closed_tools
     texts = [text for t in tools for text in (t.name, t.description, t.parameters_json)]
-    items = len(tools)
+    texts.append(request.closing_note)
+    items = len(tools) + bool(request.closing_note)
     for message in request.messages:
         items += 1 + len(message.tool_calls)
         texts.append(message.content)
