@@ -144,6 +144,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 
 - Single license: Apache-2.0, with SPDX headers in the extension's source files. (#158)
 - Tests run without Kit mocks, and never write to the real home directory. (#162)
+- The README is shorter and written for reviewers. The CLI, MCP server and configuration
+  references moved to `docs/CLI.md`, `docs/MCP_SERVER.md` and `docs/CONFIGURATION.md`.
+  (LMCHAT-34)
 
 ### Security
 
