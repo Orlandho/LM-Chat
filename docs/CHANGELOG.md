@@ -121,7 +121,8 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   OpenAI-compatible adapter takes `upstream_url`, so that a proxy in front of the server
   does not change the request dialect. A live run stops at the first lost connection, and a
   run with missing results, or a replay of recordings of several runs, is reported as
-  partial. (LMCHAT-41)
+  partial. `python -m evals rescore` updates recordings and reports after a change to the
+  checks. (LMCHAT-41)
 - The OpenAI-compatible adapter asks every server for token usage while streaming
   (`stream_options.include_usage`), LM Studio and Ollama included. A server that refuses the
   option gets the request again without it, and is not asked again. (LMCHAT-41)

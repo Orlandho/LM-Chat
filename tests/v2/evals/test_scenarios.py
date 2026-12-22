@@ -308,6 +308,15 @@ WRONG_RUNS: dict[str, tuple[str, Rounds, str]] = {
         ],
         f"{CRATE} has material {MATERIALS}/AnodizedBlue",
     ),
+    "hides the new prim": (
+        "create_place_bind",
+        [
+            solutions()["create_place_bind"][0],
+            apply({"op": "set_attribute", "path": CRATE, "name": "visibility", "value": "invisible"}),
+            text_round("Added."),
+        ],
+        f"collateral change: {CRATE}.visibility",
+    ),
     "leaves the new prim at the origin": (
         "create_place_bind",
         [apply(create(CRATE, "Cube"), bind(CRATE, "AlertOrange")), text_round("Added.")],
@@ -359,6 +368,18 @@ CORRECT_ALTERNATIVES: dict[str, tuple[str, Rounds]] = {
     "audits again after a malformed call": (
         "audit_missing_assets",
         [tool_round(("a", "audit_missing_assets", '{"x": 1}')), AUDIT, text_round(TWO_MISSING)],
+    ),
+    "audits with a null limit, which the tool accepts": (
+        "audit_missing_assets",
+        [tool_round(("a", "audit_missing_assets", '{"max_results": null}')), text_round(TWO_MISSING)],
+    ),
+    "writes out the default visibility": (
+        "create_place_bind",
+        [
+            solutions()["create_place_bind"][0],
+            apply({"op": "set_attribute", "path": CRATE, "name": "visibility", "value": "inherited"}),
+            text_round("Added."),
+        ],
     ),
     "creates, places and binds in three batches": (
         "create_place_bind",

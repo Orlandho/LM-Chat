@@ -285,6 +285,7 @@ async def run_live(
                     interactions=proxy.interactions,
                     run_id=run_id,
                     run_repeats=repeat,
+                    run_scenarios=[s.id for s in scenarios],
                 )
                 _save(cassette, result, cassettes, target.config.api_key)
             result = withhold_private(result, (target.config.api_key,))
@@ -360,6 +361,15 @@ async def replay(cassette: Cassette) -> ScenarioResult:
     the recording (prompt, tools or stage): the loop is still exercised, but the recorded
     answers were given to another question, so the model has to be run live again.
     """
+    result = await play_back(cassette)
+    if (result.status is Status.PASS) != cassette.passed:
+        recorded_as = Status.PASS if cassette.passed else Status.FAIL
+        result.notes.append(f"recorded as {recorded_as.value}, replayed as {result.status.value}")
+    return result
+
+
+async def play_back(cassette: Cassette) -> ScenarioResult:
+    """``replay`` without the comparison with the recorded score. Notes say what broke."""
     (scenario,) = load_scenarios([cassette.scenario])
     price = find_price(cassette.provider, cassette.model, date.fromisoformat(cassette.recorded_on))
     server = ReplayServer(cassette.interactions)
@@ -381,7 +391,4 @@ async def replay(cassette: Cassette) -> ScenarioResult:
     result.stale_requests = server.stale
     if server.served < len(cassette.interactions):
         result.notes.append(f"only {server.served} of {len(cassette.interactions)} requests were replayed")
-    if (result.status is Status.PASS) != cassette.passed:
-        recorded_as = Status.PASS if cassette.passed else Status.FAIL
-        result.notes.append(f"recorded as {recorded_as.value}, replayed as {result.status.value}")
     return result

@@ -22,8 +22,9 @@ class PrimState:
     """What the scenarios compare of a prim.
 
     ``properties`` maps each authored attribute and relationship to a text form of its
-    type, value and targets. ``linear`` is the 3x3 rotation and scale part of the local
-    transform, row by row; None when the prim cannot have a transform.
+    type, value and targets, except a ``visibility`` that only repeats its default. ``linear``
+    is the 3x3 rotation and scale part of the local transform, row by row; None when the prim
+    cannot have a transform.
     """
 
     type_name: str
@@ -86,10 +87,18 @@ class StageProbe:
         return {str(prim.GetPath()): _state(prim) for prim in self._stage.TraverseAll()}
 
 
+def _says_nothing(attribute: Usd.Attribute) -> bool:
+    """Whether it is a ``visibility`` written out as its default, the same as not written."""
+    if attribute.GetName() != UsdGeom.Tokens.visibility or attribute.GetNumTimeSamples():
+        return False
+    return attribute.Get() == UsdGeom.Tokens.inherited
+
+
 def _state(prim: Usd.Prim) -> PrimState:
     properties = {
         str(a.GetName()): f"{a.GetTypeName()} {a.Get()!r} {a.GetConnections()!r}"
         for a in prim.GetAuthoredAttributes()
+        if not _says_nothing(a)
     }
     for relationship in prim.GetAuthoredRelationships():
         properties[str(relationship.GetName())] = repr(relationship.GetTargets())

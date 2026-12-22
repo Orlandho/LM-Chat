@@ -59,6 +59,22 @@ def count_leaks(text: str) -> int:
     return len(_LEAKS.findall(text))
 
 
+def whole_text(text: str) -> str:
+    """``text`` that can be written as UTF-8: split emoji joined, and halves replaced by U+FFFD.
+
+    A server can send the two JSON escapes of one emoji in two events, or only the first one.
+    """
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+def write_whole(path: Path, text: str) -> None:
+    """Write ``text`` as UTF-8, or leave what was at ``path``: never an empty or half file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(whole_text(text), encoding="utf-8", newline="\n")
+    temporary.replace(path)
+
+
 def holds_private_data(texts: Iterable[str], secrets: Iterable[str]) -> bool:
     """Whether a text holds one of ``secrets``, or something shaped like a credential or home folder."""
     known = [secret for secret in secrets if secret]
@@ -108,7 +124,7 @@ def stable_ids(request: JsonValue) -> JsonValue:
         if isinstance(value, str) and key in _ID_KEYS and _GENERATED_ID.fullmatch(value):
             return numbers.setdefault(value, f"generated-{len(numbers)}")
         if isinstance(value, str):
-            return _ANONYMOUS_LAYER.sub("anon:address", value)
+            return _ANONYMOUS_LAYER.sub("anon:address", whole_text(value))  # the recording was cleaned
         return value
 
     return clean(request)
@@ -148,6 +164,7 @@ class Cassette:
     interactions: list[Interaction]
     run_id: str  # the live run that recorded it
     run_repeats: int  # how many repeats that run planned
+    run_scenarios: list[str] = field(default_factory=lambda: [])  # what it planned; empty: unknown
 
     def answered(self) -> list[Interaction]:
         """The exchanges with an answer: not the requests that the server refused.
@@ -167,12 +184,13 @@ class Cassette:
         Raises:
             CassetteError: the text holds a secret, or looks like it does. Nothing is written.
         """
-        text = json.dumps({"format": FORMAT_VERSION, **asdict(self)}, indent=1, ensure_ascii=False)
+        text = whole_text(
+            json.dumps({"format": FORMAT_VERSION, **asdict(self)}, indent=1, ensure_ascii=False)
+        )
         if holds_private_data((text, *self.streams()), secrets):
             raise CassetteError(f"{self.scenario}: the recording may hold private data; not written")
         path = self.location(root)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text + "\n", encoding="utf-8", newline="\n")
+        write_whole(path, text + "\n")
         return path
 
     def streams(self) -> list[str]:

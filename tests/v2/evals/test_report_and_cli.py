@@ -350,9 +350,14 @@ async def test_live_run_then_replay_from_the_command_line(
     out = capsys.readouterr().out
     assert "Mode: replay (latency and tokens as recorded)" in out
     assert "Not recorded for lm_studio/gemma-4-12b: audit_missing_assets, " in out
-    assert f"skipped / not run / stale | 0 / 0 / {SUITE - 1} / 0 |" in out
+    # Complete with what the run planned: scenarios added later do not make it partial.
+    assert "skipped / not run / stale | 0 / 0 / 0 / 0 |" in out
+    assert "# Evaluation: lm_studio / gemma-4-12b\n" in out
+    replace(cassette, run_scenarios=["ambiguous_request", "single_edit"]).save(tmp_path / "c")
+    assert await run_main(again) == 0
+    out = capsys.readouterr().out
     assert "# Partial evaluation: lm_studio / gemma-4-12b\n" in out
-    assert f"not a complete evaluation: 1 of {SUITE} planned runs have a result." in out
+    assert "not a complete evaluation: 1 of 2 planned runs have a result." in out
 
     assert await run_main([*again, "--scenarios", "ambiguous_request"]) == 0
     assert "# Evaluation: lm_studio / gemma-4-12b\n" in capsys.readouterr().out
@@ -399,6 +404,73 @@ async def test_a_replay_of_mixed_or_unfinished_recordings_is_partial(
     out = capsys.readouterr().out
     assert "Not recorded for lm_studio/gemma-4-12b: ambiguous_request #2\n" in out
     assert "1 of 2 planned runs have a result." in out
+
+
+async def test_rescore_updates_the_recording_and_its_live_report(
+    tmp_path: Path, lm_studio: FakeServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lm_studio.script("POST", "/v1/chat/completions", says(CLARIFY))
+    assert await run_main(live_command(tmp_path, "ambiguous_request")) == 0
+    (before,) = written(tmp_path / "r")
+    folders = ["--cassettes", str(tmp_path / "c"), "--results", str(tmp_path / "r")]
+    again = ["run", "--mode", "replay", *folders]
+
+    def stricter(_scenario: Scenario, _seen: object) -> list[str]:
+        return ["a new check"]
+
+    monkeypatch.setattr(runner, "score", stricter)
+    assert await run_main(again) == 1  # the scoring changed: CI says so until someone rescores
+    assert "recorded as pass, replayed as fail" in capsys.readouterr().out
+    assert await run_main(["rescore", *folders]) == 0
+    assert "changed  ambiguous_request #1  pass -> fail" in capsys.readouterr().out
+    assert await run_main(again) == 0
+
+    (after,) = written(tmp_path / "r")
+    old, new = json.loads(before), json.loads(after)
+    (old_run,), (new_run,) = old.pop("results"), new.pop("results")
+    assert (new["summary"]["passed"], new["summary"]["scored"]) == (0, 1)
+    assert new["info"].pop("rescored_at") != old["info"].pop("rescored_at") == ""
+    assert new["info"] == old["info"]
+    changed = {"status": "fail", "reasons": ["a new check"], "notes": ["scored again: was pass, now fail"]}
+    assert new_run == {**old_run, **changed}  # tokens, times and the answer are the live ones
+    (markdown,) = (tmp_path / "r").glob("*.md")
+    assert "- Scored again from the recordings at `" in markdown.read_text(encoding="utf-8")
+
+    for path in (tmp_path / "r").iterdir():
+        path.unlink()
+    assert await run_main(["rescore", *folders]) == 0
+    assert "Report: none for run " in capsys.readouterr().out
+
+
+async def test_rescore_keeps_what_was_asked_differently(
+    tmp_path: Path, lm_studio: FakeServer, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folders = ["--cassettes", str(tmp_path / "c"), "--results", str(tmp_path / "r")]
+    assert await run_main(["rescore", *folders]) == 1
+    assert "Nothing was scored again" in capsys.readouterr().err
+    lm_studio.script("POST", "/v1/chat/completions", says(CLARIFY))
+    assert await run_main(live_command(tmp_path, "ambiguous_request")) == 0
+    (cassette,) = find_cassettes(tmp_path / "c")
+    cassette.interactions[0].request = {"messages": []}
+    replace(cassette, passed=False).save(tmp_path / "c")
+    before = written(tmp_path)
+    assert await run_main(["rescore", *folders]) == 1
+    assert "kept     ambiguous_request #1  its requests changed since" in capsys.readouterr().out
+    assert written(tmp_path) == before
+
+
+async def test_a_report_that_cannot_be_written_still_prints_the_totals(
+    tmp_path: Path, lm_studio: FakeServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def full(*_args: object) -> Path:
+        raise OSError("disk full")
+
+    lm_studio.script("POST", "/v1/chat/completions", says(CLARIFY))
+    monkeypatch.setattr(__main__, "write_reports", full)
+    assert await run_main(live_command(tmp_path, "ambiguous_request")) == 1
+    captured = capsys.readouterr()
+    assert "Passed 1/1" in captured.out
+    assert "error: the report was not written (OSError)" in captured.err
 
 
 async def test_the_report_is_written_before_anything_that_can_fail_on_the_console(

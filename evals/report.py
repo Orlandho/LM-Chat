@@ -6,15 +6,16 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterable, Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
 from orlandodorival.lm_chat.domain.values import parse_json_object
 
 from . import EVALS_DIR
-from .cassette import CASSETTE_DIR, holds_private_data, model_slug
+from .cassette import CASSETTE_DIR, holds_private_data, model_slug, whole_text, write_whole
+from .metering import RequestMetrics
 from .runner import ScenarioResult, Status, withhold_private
 from .scenario import load_scenarios
 
@@ -47,6 +48,7 @@ class RunInfo:
     spent_usd: float | None = None  # live only: all that was charged, also in a scenario without a result
     run_id: str = ""  # live only: also in the recordings of the run
     recorded_runs: int = 1  # replay only: how many live runs the recordings come from
+    rescored_at: str = ""  # the commit that scored the recordings again, see ``rescore_report``
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,7 +214,8 @@ def to_markdown(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
         "",
         *([f"**{_cell(partial_note(info, results, s))}**", ""] if partial else []),
         f"- Mode: {info.mode}. Date: {info.date}. Commit: `{info.commit}`.",
-        f"- Repeats: {info.repeat}. Cost cap: ${info.max_cost_usd:g}. "
+        *([f"- Scored again from the recordings at `{info.rescored_at}`."] if info.rescored_at else []),
+        f"- Repeats: {info.repeat}.Cost cap: ${info.max_cost_usd:g}. "
         f"Output cap per request: {info.max_output_tokens} tokens.",
         f"- Prices: {info.price_source or 'n/a'}",
         "",
@@ -262,20 +265,54 @@ def write_reports(
             is written.
     """
     results = [withhold_private(result, secrets) for result in results]
-    as_json, as_markdown = to_json(info, results), to_markdown(info, results)
-    if holds_private_data((as_json, as_markdown), secrets):
-        raise ReportError("the report may hold private data (a key, or a home folder); not written")
-    folder.mkdir(parents=True, exist_ok=True)
     partial = is_partial(info, summarize(results, info.planned))
     base = f"{info.date}-{info.provider}-{model_slug(info.model)}{'-partial' if partial else ''}"
     name, number = base, 1
     while (folder / f"{name}.json").exists():
         number += 1
         name = f"{base}-{number}"
-    (folder / f"{name}.json").write_text(as_json, encoding="utf-8", newline="\n")
-    markdown = folder / f"{name}.md"
-    markdown.write_text(as_markdown, encoding="utf-8", newline="\n")
+    return _write_both(folder / f"{name}.json", info, results, secrets)
+
+
+def _write_both(path: Path, info: RunInfo, results: Sequence[ScenarioResult], secrets: Sequence[str]) -> Path:
+    as_json, as_markdown = whole_text(to_json(info, results)), whole_text(to_markdown(info, results))
+    if holds_private_data((as_json, as_markdown), secrets):
+        raise ReportError("the report may hold private data (a key, or a home folder); not written")
+    markdown = path.with_suffix(".md")
+    write_whole(path, as_json)
+    write_whole(markdown, as_markdown)
     return markdown
+
+
+def rescore_report(
+    run_id: str, scores: Mapping[tuple[str, int], ScenarioResult], commit: str, folder: Path = RESULTS_DIR
+) -> Path | None:
+    """Put new scores in the live report of ``run_id``; None when ``folder`` has no such report.
+
+    ``scores`` maps scenario and repeat to the result of playing the recording back. Only the
+    score, its reasons and the scenario digest change: what was measured live stays. The
+    report says which commit scored it again, and each changed run what it was before.
+
+    Raises:
+        ReportError: a report cannot be read, or the new one may hold private data.
+    """
+    for report in _live_reports(folder):
+        if report.info.run_id != run_id:
+            continue
+        results = [_rescored(r, scores.get((r.scenario, r.repeat))) for r in report.results]
+        info = replace(report.info, rescored_at=commit)
+        return _write_both(folder / f"{report.name}.json", info, results, ())
+    return None
+
+
+def _rescored(old: ScenarioResult, new: ScenarioResult | None) -> ScenarioResult:
+    if new is None:
+        return old
+    new = withhold_private(new, ())
+    notes = old.notes
+    if new.status != old.status:
+        notes = [*notes, f"scored again: was {old.status}, now {new.status}"]
+    return replace(old, status=new.status, reasons=new.reasons, digest=new.digest, notes=notes)
 
 
 # --------------------------------------------------------------------------- README table
@@ -286,7 +323,11 @@ class _LiveReport:
     name: str
     info: RunInfo
     summary: Summary
-    scored: tuple[tuple[str, str], ...]  # scenario and digest of each scored run
+    results: tuple[ScenarioResult, ...]
+
+    @property
+    def scored(self) -> list[ScenarioResult]:
+        return [r for r in self.results if r.status in (Status.PASS, Status.FAIL)]
 
 
 def _live_reports(folder: Path) -> list[_LiveReport]:
@@ -300,19 +341,25 @@ def _live_reports(folder: Path) -> list[_LiveReport]:
         try:
             data = cast("dict[str, Any]", parse_json_object(path.read_text(encoding="utf-8")))
             info, summary = RunInfo(**data["info"]), Summary(**data["summary"])
-            scored = tuple(
-                (str(r["scenario"]), str(r["digest"]))
-                for r in data["results"]
-                if r["status"] in (Status.PASS, Status.FAIL)
-            )
+            results = tuple(_result(r) for r in data["results"])
         except (ValueError, TypeError, KeyError) as exc:
             raise ReportError(
                 f"{path.name}: damaged, or written by another version of the harness; "
                 f"run it again or delete it ({type(exc).__name__}: {exc})"
             ) from exc
         if info.mode == "live":
-            reports.append(_LiveReport(path.stem, info, summary, scored))
+            reports.append(_LiveReport(path.stem, info, summary, results))
     return reports
+
+
+def _result(data: dict[str, Any]) -> ScenarioResult:
+    values: dict[str, Any] = {
+        **data,
+        "status": Status(data["status"]),
+        "requests": [RequestMetrics(**metrics) for metrics in data["requests"]],
+        "digest": data["digest"],  # has a default, but every report must hold it
+    }
+    return ScenarioResult(**values)
 
 
 def unrecorded(results: Path = RESULTS_DIR, cassettes: Path = CASSETTE_DIR) -> list[str]:
@@ -342,7 +389,7 @@ def summary_table(folder: Path = RESULTS_DIR) -> str:
     rows: list[str] = []
     for report in _live_reports(folder):
         info, s = report.info, report.summary
-        stale = {scenario for scenario, digest in report.scored if digest != current.get(scenario)}
+        stale = {r.scenario for r in report.scored if r.digest != current.get(r.scenario)}
         rows.append(
             f"| [{info.date}](evals/results/{report.name}.md) | {info.provider} | {info.model} "
             f"| {'**Partial run:** ' if is_partial(info, s) else ''}{_rate(s.passed, s.scored)} "

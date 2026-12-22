@@ -85,6 +85,7 @@ python -m evals run --provider anthropic                  # needs ANTHROPIC_API_
 python -m evals run --provider lm_studio --repeat 3       # local, free
 python -m evals run --provider openai --model gpt-6-luna --scenarios single_edit --max-cost-usd 0.10
 python -m evals run --mode replay                         # recorded runs: no network, no keys
+python -m evals rescore                                   # after a change to the checks, see below
 python -m evals table --write README.md                   # refresh the results table
 ```
 
@@ -150,8 +151,13 @@ measure the model again: tokens and latencies are the recorded ones.
 
 - A replay that breaks, or scores differently, fails CI. The CI step is skipped while there
   are no cassettes.
-- Each cassette holds the id of its live run and how many repeats it planned. A replay with
-  missing scenarios or repeats, or with recordings of several runs, is titled "Partial
+- If a check changed and the score with it, the replay fails with "recorded as pass, replayed
+  as fail". `python -m evals rescore` then scores the recordings again and updates them and
+  their live report, which says so: the commit, and for each changed run what it was. Nothing
+  measured live changes. A recording whose requests changed is kept as it was: run it live
+  again. Read the diff, refresh the table and commit it all together with the new check.
+- Each cassette holds the id of its live run, and the scenarios and repeats it planned (not
+  those added later). A replay with missing ones, or with recordings of several runs, is titled "Partial
   evaluation" and says what is missing. A partial run after a complete one leaves such a mix:
   start from an empty folder. This alone does not change the exit status, except for a missing
   scenario or repeat that was asked for by name.

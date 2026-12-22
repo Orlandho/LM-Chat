@@ -283,7 +283,7 @@ def constraint_failures(limits: Constraints, seen: Observation) -> list[str]:
     if limits.read_before_write and not _read_came_first(seen.tools.calls):
         problems.append("wrote before reading")
     problems += [f"a turn ended with {r}" for r in seen.end_reasons if r not in limits.end_reasons]
-    worked = {call.name for call in seen.tools.calls if call.valid and not call.is_error}
+    worked = {call.name for call in seen.tools.calls if not call.is_error}
     problems += [f"no successful call of {name}" for name in limits.required_tools if name not in worked]
     problems += [f"called {name}" for name in limits.forbidden_tools if name in names]
     read = {call.path for call in seen.tools.calls if call.name == READ_TOOL and not call.is_error}
