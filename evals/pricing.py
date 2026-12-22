@@ -61,6 +61,16 @@ class Price:
         )
         return dollars / _MILLION
 
+    def worst_cost(self, input_tokens: int, output_tokens: int) -> float:
+        """Cost in USD when it is not known how much of the prompt was cached.
+
+        With a cache-write price, the whole prompt could be written to the cache.
+        """
+        plain = self.cost(input_tokens, output_tokens)
+        if self.cache_write is None:
+            return plain
+        return max(plain, self.cost(input_tokens, output_tokens, 0, input_tokens))
+
 
 FREE = Price(0.0, 0.0, source="local server")
 
@@ -118,7 +128,8 @@ class CostBudget:
 
     def allows(self, input_tokens: int, max_output_tokens: int) -> bool:
         """Whether the worst case of the next request fits; a refusal marks the run as over budget."""
-        if self.spent + self._factor * self.price.cost(input_tokens, max_output_tokens) > self.max_usd:
+        worst = self._factor * self.price.worst_cost(input_tokens, max_output_tokens)
+        if self.spent + worst > self.max_usd:
             self.exceeded = True
         return not self.exceeded
 
@@ -129,5 +140,11 @@ class CostBudget:
         cost = self._factor * self.price.cost(
             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
         )
+        self.spent += cost
+        return cost
+
+    def add_worst(self, input_tokens: int, output_tokens: int) -> float:
+        """Record a request whose use of the cache is unknown, and return its worst cost."""
+        cost = self._factor * self.price.worst_cost(input_tokens, output_tokens)
         self.spent += cost
         return cost

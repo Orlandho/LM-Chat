@@ -197,6 +197,22 @@ async def test_missing_usage_is_unknown_and_charged_at_the_worst_case() -> None:
     assert budget.spent == estimate_tokens(REQUEST) + 10
 
 
+async def test_the_worst_case_writes_the_whole_prompt_to_the_cache() -> None:
+    price = replace(DOLLAR_PER_TOKEN, cache_read=100_000, cache_write=1_250_000)
+    worst = estimate_tokens(REQUEST) * 1.25 + 10
+    assert not CostBudget(price, worst - 1).allows(estimate_tokens(REQUEST), 10)
+    failed = [failure(ProviderErrorKind.SERVER, 529)]
+    for script in (answer(None), failed):
+        budget = CostBudget(price, worst)
+        provider, inner = metered(budget, script)
+        await collect(provider, REQUEST)
+        assert len(inner.requests) == 1
+        assert budget.spent == pytest.approx(worst)
+    haiku = find_price("anthropic", "claude-haiku-5-5", date(2026, 12, 21))
+    assert haiku.worst_cost(1_000_000, 0) == pytest.approx(0.625)
+    assert Price(1, 1).worst_cost(1_000_000, 0) == 1
+
+
 async def test_a_refusal_is_charged_what_it_reported() -> None:
     budget = CostBudget(DOLLAR_PER_TOKEN, math.inf)
     refusal = StreamError(ProviderErrorKind.REFUSAL, "no", usage=Usage(100, 3))

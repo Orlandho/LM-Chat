@@ -109,7 +109,8 @@ the match is somewhere else, such as the model name. Read them before you commit
 **Cost.** `--max-cost-usd` (default 1) is checked before each request against its worst
 case: a high estimate of the prompt (one token per byte, plus the output of the earlier
 answers, because their thinking goes back) and the full output cap (`--max-output-tokens`,
-default 4096). Claude in the US region costs 1.1 times as much; the cap assumes that price
+default 4096). For Claude, whose adapter caches the tools and the system prompt, the prompt
+is taken at the cache-write price. Claude in the US region costs 1.1 times as much; the cap assumes that price
 until an answer reports its region. Thinking counts as output, so give models that always
 think more room, for example 16000: an answer cut by the cap usually fails the scenario. A
 request that could go over is not sent and the run stops. A paid model
@@ -144,7 +145,7 @@ scenarios do not change the status, but the output and the reports count them.
 | Time to first token | From sending a request to its first text, reasoning or tool-call event; per request |
 | Request time | From sending a request to the end of its stream; per request |
 | Percentiles | Nearest rank over all requests of the run, so always a measured value |
-| Tokens | As reported by the server; every adapter gets or asks for them. A request without a report is unknown (`n/a`), never 0, and the report says how many there were. LM Studio reports them [since 0.3.18, with corrected counts since 0.3.19](https://lmstudio.ai/docs/developer/api-changelog) |
+| Tokens | As reported by the server; every adapter gets or asks for them. The input is the whole prompt, its cached part included; when there is one, a row under it shows how much was read from and written to the cache. A request without a report is unknown (`n/a`), never 0, and the report says how many there were. LM Studio reports them [since 0.3.18, with corrected counts since 0.3.19](https://lmstudio.ai/docs/developer/api-changelog) |
 | Estimated cost | Reported tokens times `prices.json`. Without a report, and for failed requests, the worst case is charged: the estimated prompt plus the full output cap. Only a refused connection or a 4xx answer (except 408) is charged no output. Cache reads and writes have their own price when the adapter reports them (Anthropic); otherwise cache discounts are ignored. The total is what counts against the cap, so it includes the requests of a scenario that was interrupted |
 
 ## Record and replay

@@ -55,6 +55,11 @@ Deliberate choices:
       with empty text whose ``signature`` is ``"redacted_thinking:" + data``, an encoding
       private to this adapter, and is sent back as the original block. Server-tool blocks
       are not representable in the domain model and are dropped.
+    - The ``system`` block has the one ``cache_control`` of the request, so the 5-minute
+      cache holds ``tools`` and ``system``, which are the same in every request of a turn.
+      Writing it costs 1.25 times the input price and reading it a tenth or less, so a turn
+      with one tool round already costs less. A prefix below the model's minimum length is
+      not cached, without an error.
     - ``ChatRequest.closed_tools`` (the agent's final request, after its tool budget) are
       declared exactly as before with ``tool_choice: none``, so the thinking of the turn
       stays valid and is sent, and a cached ``tools`` and ``system`` prefix is still read.
@@ -207,7 +212,7 @@ def build_body(request: ChatRequest) -> dict[str, Any]:
         "stream": True,
     }
     if system:
-        body["system"] = system
+        body["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
     if declared:
         body["tools"] = [
             {"name": t.name, "description": t.description, "input_schema": t.parameters()} for t in declared

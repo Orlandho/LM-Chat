@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import socket
 from dataclasses import replace
@@ -440,7 +441,8 @@ async def test_request_body_and_headers(server: FakeServer) -> None:
     assert "Authorization" not in sent.headers
     body = sent.body
     assert body is not None
-    assert body["system"] == "be brief"
+    assert body["system"] == [{"type": "text", "text": "be brief", "cache_control": {"type": "ephemeral"}}]
+    assert json.dumps(body).count("cache_control") == 1
     assert body["stream"] is True
     assert "temperature" not in body  # rejected by API version 2026-10-21
     assert body["max_tokens"] == DEFAULT_MAX_TOKENS

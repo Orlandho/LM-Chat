@@ -44,13 +44,18 @@ _SESSION_ARGUMENT = re.compile(r":SDF_FORMAT_ARGS:lmchat_session=[0-9a-f]+")
 
 @dataclass(frozen=True, slots=True)
 class RequestMetrics:
-    """One completed request, a refused one included. Token counts are None when none were reported."""
+    """One completed request, a refused one included. Token counts are None when none were reported.
+
+    The cache counts are parts of ``input_tokens``; 0 also when the adapter reports none.
+    """
 
     ttft_ms: float | None
     total_ms: float
     input_tokens: int | None
     output_tokens: int | None
     cost_usd: float
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
 
 
 def path_scrubber(stage: Path) -> Callable[[str], str]:
@@ -166,7 +171,7 @@ class MeteredProvider(ChatProvider):
                 yield event
         finally:
             if not settled:  # failed or cancelled: the server may still bill what it did
-                self._budget.add(estimate, worst_output)
+                self._budget.add_worst(estimate, worst_output)
             if isinstance(events, AsyncGenerator):
                 await events.aclose()
 
@@ -177,13 +182,12 @@ class MeteredProvider(ChatProvider):
         output = self._max_output if tokens_out is None else tokens_out
         self._earlier_output += output
         self._budget.see_region(usage.inference_geo)
-        cost = self._budget.add(
-            estimate if tokens_in is None else tokens_in,
-            output,
-            0 if tokens_in is None else usage.cache_read_tokens,
-            0 if tokens_in is None else usage.cache_write_tokens,
-        )
-        self.requests.append(RequestMetrics(ttft_ms, total_ms, tokens_in, tokens_out, cost))
+        read, written = usage.cache_read_tokens, usage.cache_write_tokens
+        if tokens_in is None:
+            cost = self._budget.add_worst(estimate, output)
+        else:
+            cost = self._budget.add(tokens_in, output, read, written)
+        self.requests.append(RequestMetrics(ttft_ms, total_ms, tokens_in, tokens_out, cost, read, written))
 
     def _clean(self, message: Message) -> Message:
         if message.tool_result is not None:
