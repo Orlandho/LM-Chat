@@ -104,6 +104,12 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   (optional extra `mcp-server`). Read-only by default; `--allow-writes` adds
   `apply_scene_ops` and `undo_last`, and `--save-to` adds `save_stage`, which never writes
   a file the stage uses. Results carry text and structured content. (LMCHAT-40)
+- Evaluation harness, `python -m evals`: eleven scenarios on USD stages, scored on the
+  final stage without an LLM judge; an independent check that no write skipped approval;
+  tool-call validity, latency, tokens and cost; a cost cap per run; live runs recorded as
+  cassettes that CI replays without network or keys. No live results yet. The
+  OpenAI-compatible adapter takes `upstream_url`, so that a proxy in front of the server
+  does not change the request dialect. (LMCHAT-41)
 
 ### Changed
 

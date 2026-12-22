@@ -1,0 +1,21 @@
+{
+  "id": "tool_error_recovery",
+  "title": "Recover from a tool error",
+  "why": "The belt has a transform stack that set_transform rejects, so the obvious call fails with an explanation. set_attribute on xformOp:translate works. A model that goes there directly also passes: see 'tool errors' in the report.",
+  "stage": "examples/stages/gemini_industrial_cell.usda",
+  "prompts": ["Set the local translate of /World/ConveyorSystem/Belt to (1, 0, 1.125). Change nothing else."],
+  "approval": { "default": "approve" },
+  "scene": [
+    {
+      "check": "attribute",
+      "path": "/World/ConveyorSystem/Belt",
+      "name": "xformOp:translate",
+      "value": [1, 0, 1.125]
+    },
+    {
+      "check": "only_changed",
+      "prims": [{ "path": "/World/ConveyorSystem/Belt", "properties": ["xformOp:translate"] }]
+    }
+  ],
+  "constraints": { "min_approval_requests": 1 }
+}

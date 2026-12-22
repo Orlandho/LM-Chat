@@ -147,7 +147,10 @@ class UsdFileStage:
         layer = self._find_layer(identifier)
         if layer.ExportToString() == text:
             return
-        if not layer.ImportFromString(text) or layer.ExportToString() != text:
+        imported = layer.ImportFromString(text)
+        if imported and not layer.dirty:
+            _mark_edited(layer)
+        if not imported or layer.ExportToString() != text:
             raise SceneError(f"could not restore the stage: layer {without_session_argument(identifier)}")
 
     def _find_layer(self, identifier: str) -> Sdf.Layer:
@@ -291,6 +294,25 @@ class UsdFileStage:
             raise SceneError(f"could not write {target}: {_first_line(error)}") from error
         finally:
             temporary.unlink(missing_ok=True)
+
+
+def _mark_edited(layer: Sdf.Layer) -> None:
+    """Make ``layer.dirty`` true without changing the content.
+
+    ``ImportFromString`` leaves a clean crate layer clean although its content no longer
+    matches its file (a text layer becomes dirty). A clean layer counts as saved here, so
+    the restored content would be taken for what is on disk. Any edit sets the flag: this
+    one changes the layer's comment and puts it back.
+    """
+    root = layer.pseudoRoot
+    had_comment = root.HasInfo("comment")
+    comment = layer.comment
+    with Sdf.ChangeBlock():
+        layer.comment = f"{comment} "
+        if had_comment:
+            layer.comment = comment
+        else:
+            root.ClearInfo("comment")
 
 
 def _stamp(path: Path) -> _Stamp | None:

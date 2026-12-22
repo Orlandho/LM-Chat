@@ -1,0 +1,266 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""Record and replay provider HTTP streams through a server on 127.0.0.1.
+
+Live: ``RecordingProxy`` forwards each request to the real API and keeps the request
+body and the response stream. Replay: ``ReplayServer`` answers with the recorded
+streams in order. In both cases the agent uses the real provider adapters over HTTP.
+
+A cassette never holds request or response headers (except the response content type)
+nor query strings. ``Cassette.save`` also refuses to write text that contains a secret
+of the run or something that looks like a credential or a home folder.
+"""
+
+from __future__ import annotations
+
+import codecs
+import contextlib
+import json
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from types import TracebackType
+from typing import Any, cast
+
+import aiohttp
+from aiohttp import web
+
+from orlandodorival.lm_chat.domain.values import JsonValue, parse_json_object
+
+from . import EVALS_DIR
+
+CASSETTE_DIR = EVALS_DIR / "cassettes"
+FORMAT_VERSION = 1
+NOT_CONNECTED = "evals proxy: no connection to the server"
+_MAX_BODY = 32 * 1024 * 1024
+_NOT_FORWARDED = frozenset(
+    {"host", "content-length", "accept-encoding", "connection", "transfer-encoding", "user-agent"}
+)
+_LEAKS = re.compile(
+    r"authorization\W{1,4}(?:bearer|basic)|x-api-key|x-goog-api-key|bearer\s+[a-z0-9._-]{8}|\bsk-[a-z0-9_-]{8}|AIza[\w-]{10}|nvapi-"
+    r"|[\\/]Users[\\/]+\w|/home/\w",
+    re.IGNORECASE,
+)
+
+
+class CassetteError(ValueError):
+    """A cassette cannot be read, or must not be written."""
+
+
+def count_leaks(text: str) -> int:
+    """How many credential-like or home-folder strings ``text`` holds. Never returns them."""
+    return len(_LEAKS.findall(text))
+
+
+def holds_private_data(texts: Iterable[str], secrets: Iterable[str]) -> bool:
+    """Whether a text holds one of ``secrets``, or something shaped like a credential or home folder."""
+    known = [secret for secret in secrets if secret]
+    return any(count_leaks(text) or any(secret in text for secret in known) for text in texts)
+
+
+def reassemble(stream: str) -> list[str]:
+    """The strings that an SSE stream delivers in pieces, each one joined.
+
+    Works for any protocol: strings at the same place of successive JSON events (such as
+    ``choices.0.delta.content``) are pieces of one text.
+    """
+    texts: dict[str, list[str]] = {}
+
+    def collect(value: object, place: str) -> None:
+        if isinstance(value, str):
+            texts.setdefault(place, []).append(value)
+        elif isinstance(value, dict):
+            for key, item in cast("dict[str, object]", value).items():
+                collect(item, f"{place}.{key}")
+        elif isinstance(value, list):
+            for index, item in enumerate(cast("list[object]", value)):
+                collect(item, f"{place}.{index}")
+
+    for line in stream.splitlines():
+        if line.startswith("data:"):
+            with contextlib.suppress(ValueError):  # "[DONE]" and the like
+                collect(json.loads(line.removeprefix("data:")), "")
+    return ["".join(pieces) for pieces in texts.values()]
+
+
+def model_slug(model: str) -> str:
+    """``model`` as one safe folder or file name."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "--", model).strip(".-") or "model"
+
+
+@dataclass(slots=True)
+class Interaction:
+    """One request and its response. ``chunks`` joined is the exact response text."""
+
+    path: str
+    request: JsonValue
+    status: int = 0
+    content_type: str = ""
+    chunks: list[str] = field(default_factory=lambda: [])
+    ttft_ms: float | None = None
+    total_ms: float = 0.0
+
+
+@dataclass(slots=True)
+class Cassette:
+    """All HTTP exchanges of one scenario run against one model."""
+
+    provider: str
+    model: str
+    scenario: str
+    repeat: int
+    recorded_on: str
+    kind: str
+    base_url: str
+    max_output_tokens: int
+    passed: bool
+    interactions: list[Interaction]
+
+    def location(self, root: Path = CASSETTE_DIR) -> Path:
+        """``<root>/<provider>/<model>/<scenario>.<repeat>.json``."""
+        return root / self.provider / model_slug(self.model) / f"{self.scenario}.{self.repeat}.json"
+
+    def save(self, root: Path = CASSETTE_DIR, secrets: Sequence[str] = ()) -> Path:
+        """Write the cassette and return its path.
+
+        Raises:
+            CassetteError: the text holds a secret, or looks like it does. Nothing is written.
+        """
+        text = json.dumps({"format": FORMAT_VERSION, **asdict(self)}, indent=1, ensure_ascii=False)
+        if holds_private_data((text, *self.streams()), secrets):
+            raise CassetteError(f"{self.scenario}: the recording may hold private data; not written")
+        path = self.location(root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text + "\n", encoding="utf-8", newline="\n")
+        return path
+
+    def streams(self) -> list[str]:
+        """The response texts, raw and put together, where a secret split in pieces is whole again."""
+        raw = ["".join(i.chunks) for i in self.interactions]
+        return [*raw, *(text for stream in raw for text in reassemble(stream))]
+
+    @classmethod
+    def load(cls, path: Path) -> Cassette:
+        """Read a cassette file.
+
+        Raises:
+            CassetteError: the file is not a cassette of this format.
+        """
+        try:
+            data = cast("dict[str, Any]", parse_json_object(path.read_text(encoding="utf-8")))
+            if data.pop("format") != FORMAT_VERSION:
+                raise ValueError("unknown format version")
+            interactions = [Interaction(**item) for item in data.pop("interactions")]
+            return cls(**data, interactions=interactions)
+        except (ValueError, TypeError, KeyError) as exc:
+            raise CassetteError(f"{path.name}: not a valid cassette: {exc}") from exc
+
+
+class LocalServer:
+    """An aiohttp server on a free port of 127.0.0.1, as an async context manager."""
+
+    def __init__(self) -> None:
+        self._runner: web.AppRunner | None = None
+        self.base_url = ""
+
+    async def __aenter__(self) -> None:
+        app = web.Application(client_max_size=_MAX_BODY)
+        app.router.add_route("*", "/{tail:.*}", self.handle)
+        self._runner = web.AppRunner(app, access_log=None, shutdown_timeout=1.0)
+        await self._runner.setup()
+        await web.TCPSite(self._runner, "127.0.0.1", 0).start()
+        host, port = self._runner.addresses[0][:2]
+        self.base_url = f"http://{host}:{port}"
+
+    async def __aexit__(
+        self, _type: type[BaseException] | None, _value: BaseException | None, _tb: TracebackType | None
+    ) -> None:
+        if self._runner is not None:
+            await self._runner.cleanup()
+
+    async def handle(self, request: web.Request) -> web.StreamResponse:
+        """Answer one request."""
+        raise NotImplementedError
+
+
+class RecordingProxy(LocalServer):
+    """Forwards requests to ``upstream`` and records them in ``interactions``.
+
+    Auth headers pass through this process only, over loopback, and are not kept.
+    """
+
+    def __init__(self, upstream: str) -> None:
+        super().__init__()
+        self._upstream = upstream.rstrip("/")
+        self.interactions: list[Interaction] = []
+
+    async def handle(self, request: web.Request) -> web.StreamResponse:
+        """Forward one request, streaming the answer back while recording it."""
+        raw = await request.read()
+        interaction = Interaction(request.path, json.loads(raw) if raw else None)
+        self.interactions.append(interaction)
+        headers = {k: v for k, v in request.headers.items() if k.lower() not in _NOT_FORWARDED}
+        headers["Accept-Encoding"] = "identity"
+        url = f"{self._upstream}{request.path_qs}"
+        timeout = aiohttp.ClientTimeout(total=None)  # the adapter in front of the proxy owns the timeouts
+        try:
+            async with (
+                aiohttp.ClientSession(timeout=timeout) as session,
+                session.request(
+                    request.method, url, data=raw, headers=headers, allow_redirects=False
+                ) as upstream,
+            ):
+                interaction.status = upstream.status
+                interaction.content_type = upstream.content_type
+                response = web.StreamResponse(
+                    status=upstream.status, headers={"Content-Type": upstream.content_type}
+                )
+                await response.prepare(request)
+                decoder = codecs.getincrementaldecoder("utf-8")("replace")
+                async for chunk in upstream.content.iter_any():
+                    interaction.chunks.append(decoder.decode(chunk))  # recorded before it is delivered
+                    await response.write(chunk)
+                return response
+        except aiohttp.ClientConnectorError as exc:
+            interaction.status = 502
+            return web.json_response(
+                {"error": {"message": f"{NOT_CONNECTED}: {type(exc).__name__}"}}, status=502
+            )
+
+
+class ReplayServer(LocalServer):
+    """Serves recorded interactions in order.
+
+    ``problems`` lists requests beyond the recording or to another path. ``stale`` counts
+    requests whose body differs from the recorded one: the prompt, a tool or the stage
+    changed since the recording, so the recorded answers may no longer fit.
+    """
+
+    def __init__(self, interactions: Sequence[Interaction]) -> None:
+        super().__init__()
+        self._interactions = tuple(interactions)
+        self.served = 0
+        self.stale = 0
+        self.problems: list[str] = []
+
+    async def handle(self, request: web.Request) -> web.StreamResponse:
+        """Serve the next recorded response."""
+        index = self.served
+        self.served += 1
+        raw = await request.read()
+        if index >= len(self._interactions):
+            self.problems.append(f"request {index}: not in the recording")
+            return web.json_response({"error": {"message": "cassette exhausted"}}, status=500)
+        recorded = self._interactions[index]
+        if request.path != recorded.path:
+            self.problems.append(f"request {index}: path differs from the recording")
+        if (json.loads(raw) if raw else None) != recorded.request:
+            self.stale += 1
+        response = web.StreamResponse(
+            status=recorded.status, headers={"Content-Type": recorded.content_type or "text/event-stream"}
+        )
+        await response.prepare(request)
+        for chunk in recorded.chunks:
+            await response.write(chunk.encode())
+        return response

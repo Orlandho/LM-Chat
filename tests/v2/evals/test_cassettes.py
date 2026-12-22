@@ -1,0 +1,362 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""Record and replay over real HTTP on loopback, and the scan of committed cassettes.
+
+The upstream here is a scripted local server. Its recordings go to a temporary folder:
+only recordings of real models belong in ``evals/cassettes``.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from dataclasses import replace
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pytest
+from aiohttp import web
+
+from evals.cassette import (
+    CASSETTE_DIR,
+    Cassette,
+    CassetteError,
+    Interaction,
+    RecordingProxy,
+    ReplayServer,
+    count_leaks,
+    model_slug,
+)
+from evals.pricing import FREE, CostBudget, Price
+from evals.runner import (
+    ScenarioResult,
+    Status,
+    Target,
+    find_cassettes,
+    local_adapter,
+    replay,
+    run_live,
+)
+from evals.scenario import load_scenarios
+from orlandodorival.lm_chat.domain import JsonObject, Message, ProviderErrorKind, StreamError
+from orlandodorival.lm_chat.providers import ChatRequest, ProviderConfig, ProviderKind
+
+from ..providers.fake_server import SENTINEL_KEY, FakeServer, Script, collect, sse, terminal_of
+from .helpers import BLUE, written
+
+TODAY = date(2026, 12, 21)
+CHAT = "/v1/chat/completions"
+MODEL = "vendor/model:1"
+COMMITTED = sorted(CASSETTE_DIR.glob("**/*.json"))
+
+
+@pytest.fixture
+async def upstream() -> AsyncIterator[FakeServer]:
+    server = FakeServer()
+    await server.start()
+    yield server
+    await server.stop()
+
+
+def chunk(delta: dict[str, Any], finish: str | None = None) -> bytes:
+    return sse({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+
+
+def answer(text: str) -> list[bytes]:
+    return [chunk({"content": text}), chunk({}, "stop"), sse("[DONE]")]
+
+
+def move_call() -> list[bytes]:
+    ops = [{"op": "set_transform", "path": BLUE, "translate": [2, 0.5, 1.2]}]
+    function = {"name": "apply_scene_ops", "arguments": json.dumps({"ops": ops})}
+    call = {"index": 0, "id": "c1", "type": "function", "function": function}
+    return [chunk({"tool_calls": [call]}), chunk({}, "tool_calls"), sse("[DONE]")]
+
+
+class SequenceServer(FakeServer):
+    """A ``FakeServer`` that answers each chat request with the next stream."""
+
+    def __init__(self, *streams: list[bytes]) -> None:
+        super().__init__()
+        self.streams = list(streams)
+
+    async def _handle(self, request: web.Request) -> web.StreamResponse:
+        self.script("POST", CHAT, Script(chunks=self.streams.pop(0)))
+        return await super()._handle(request)
+
+
+def target(server: FakeServer, provider: str = "lm_studio") -> Target:
+    return Target(provider, MODEL, ProviderConfig(ProviderKind.OPENAI_COMPAT, server.base_url, SENTINEL_KEY))
+
+
+async def record(
+    folder: Path | None, *streams: list[bytes], budget: CostBudget | None = None, repeat: int = 1
+) -> tuple[list[ScenarioResult], SequenceServer]:
+    """Run ``single_edit`` live against a scripted upstream."""
+    server = SequenceServer(*streams)
+    await server.start()
+    try:
+        results = await run_live(
+            target(server),
+            load_scenarios(["single_edit"]),
+            repeat=repeat,
+            budget=budget or CostBudget(FREE, 1),
+            today=TODAY,
+            cassettes=folder,
+        )
+    finally:
+        await server.stop()
+    return results, server
+
+
+# --------------------------------------------------------------------------- round trip
+
+
+async def test_a_recorded_run_replays_offline_with_the_same_result(tmp_path: Path) -> None:
+    (live,), server = await record(tmp_path, move_call(), answer("Moved."))
+    assert (live.status, live.reasons, live.notes) == (Status.PASS, [], [])
+    assert server.requests[0].headers["Authorization"] == f"Bearer {SENTINEL_KEY}"
+
+    (cassette,) = find_cassettes(tmp_path)  # the upstream is down from here on
+    assert cassette.location(tmp_path) == tmp_path / "lm_studio/vendor--model--1/single_edit.1.json"
+    again = await replay(cassette)
+    assert (again.status, again.notes, again.answer) == (Status.PASS, [], "Moved.")
+    assert again.requests == live.requests  # latencies as recorded
+    assert again.tools_called == live.tools_called == ["apply_scene_ops"]
+
+
+async def test_a_cassette_holds_no_key_no_headers_and_no_local_path(tmp_path: Path) -> None:
+    await record(tmp_path, move_call(), answer("Moved."))
+    (text,) = written(tmp_path)
+    assert SENTINEL_KEY not in text
+    assert "headers" not in text
+    assert "root_layer: gemini_industrial_cell.usda" in text
+    assert count_leaks(text) == 0
+
+
+async def test_a_failed_scenario_is_recorded_as_failed(tmp_path: Path) -> None:
+    (live,), _ = await record(tmp_path, answer("Done."))
+    (cassette,) = find_cassettes(tmp_path)
+    assert (live.status, cassette.passed) == (Status.FAIL, False)
+    assert (await replay(cassette)).notes == []
+
+
+async def test_replay_reports_a_changed_request_and_a_changed_score(tmp_path: Path) -> None:
+    await record(tmp_path, move_call(), answer("Moved."))
+    (cassette,) = find_cassettes(tmp_path)
+    assert isinstance(cassette.interactions[0].request, dict)
+    cassette.interactions[0].request["model"] = "another"
+    cassette.passed = False
+    result = await replay(cassette)
+    assert result.stale_requests == 1
+    assert result.notes == ["recorded as fail, replayed as pass"]
+
+
+async def test_replay_reports_too_few_and_too_many_recorded_requests(tmp_path: Path) -> None:
+    await record(tmp_path, move_call(), answer("Moved."))
+    (cassette,) = find_cassettes(tmp_path)
+    second = cassette.interactions.pop()
+    short = await replay(cassette)
+    assert short.status is Status.ERROR
+    assert "request 1: not in the recording" in short.notes
+    cassette.interactions += [second, second]
+    assert (await replay(cassette)).notes == ["only 2 of 3 requests were replayed"]
+
+
+async def test_provider_errors_are_not_recorded_and_a_bad_key_stops_the_run(
+    tmp_path: Path, upstream: FakeServer
+) -> None:
+    upstream.script("POST", CHAT, Script(status=401, body='{"error": {"message": "bad key"}}'))
+    scenarios = load_scenarios(["single_edit", "ambiguous_request"])
+    results = await run_live(
+        target(upstream), scenarios, repeat=1, budget=CostBudget(FREE, 1), today=TODAY, cassettes=tmp_path
+    )
+    assert [r.status for r in results] == [Status.ERROR]
+    assert results[0].auth_failed
+    assert find_cassettes(tmp_path) == []
+
+
+async def test_the_cost_cap_aborts_the_run(tmp_path: Path) -> None:
+    budget = CostBudget(Price(1_000_000, 0), 1)
+    results, server = await record(tmp_path, budget=budget, repeat=3)
+    assert [r.status for r in results] == [Status.ABORTED]
+    assert "cost cap" in results[0].reasons[0]
+    assert server.requests == []
+    assert find_cassettes(tmp_path) == []
+
+
+async def test_recording_can_be_turned_off(tmp_path: Path) -> None:
+    results, _ = await record(None, answer("a"), answer("b"), repeat=2)
+    assert [r.repeat for r in results] == [1, 2]
+    assert written(tmp_path) == []
+
+
+# --------------------------------------------------------------------------- proxy and server
+
+
+@pytest.mark.parametrize(
+    ("real_url", "field", "usage"),
+    [
+        ("https://api.openai.com/v1", "max_completion_tokens", True),
+        ("http://localhost:1234/v1", "max_tokens", False),
+    ],
+)
+async def test_the_request_dialect_is_the_one_of_the_real_server(
+    upstream: FakeServer, real_url: str, field: str, usage: bool
+) -> None:
+    upstream.script("POST", CHAT, Script(chunks=answer("hi")))
+    proxy = RecordingProxy(upstream.base_url)
+    async with proxy:
+        provider = local_adapter(real_url)(ProviderConfig(ProviderKind.OPENAI_COMPAT, proxy.base_url))
+        await collect(provider, ChatRequest("m", (Message.user("x"),), max_output_tokens=5))
+        await provider.aclose()
+    (interaction,) = proxy.interactions
+    assert isinstance(interaction.request, dict)
+    assert interaction.request[field] == 5
+    assert ("stream_options" in interaction.request) is usage
+    assert upstream.requests[0].body == interaction.request
+
+
+async def test_split_characters_survive_and_queries_are_not_recorded(upstream: FakeServer) -> None:
+    raw = sse(json.dumps({"choices": [{"index": 0, "delta": {"content": "año"}}]}, ensure_ascii=False))
+    cut = raw.index("ñ".encode()) + 1
+    upstream.script("POST", CHAT, Script(chunks=[raw[:cut], 0.05, raw[cut:], *answer("")[1:]]))
+    proxy = RecordingProxy(upstream.base_url)
+    async with proxy:
+        config = ProviderConfig(ProviderKind.OPENAI_COMPAT, proxy.base_url)
+        provider = local_adapter("http://x/v1")(config)
+        await collect(provider, ChatRequest("m", (Message.user("x"),)))
+        await provider.aclose()
+    (interaction,) = proxy.interactions
+    assert "año" in "".join(interaction.chunks)
+    assert interaction.path == "/chat/completions"
+
+
+async def test_an_unreachable_upstream_is_a_provider_error() -> None:
+    proxy = RecordingProxy("http://127.0.0.1:9/v1")
+    async with proxy:
+        provider = local_adapter("http://x/v1")(ProviderConfig(ProviderKind.OPENAI_COMPAT, proxy.base_url))
+        terminal = terminal_of(await collect(provider, ChatRequest("m", (Message.user("x"),))))
+        await provider.aclose()
+    assert isinstance(terminal, StreamError)
+    assert terminal.kind is ProviderErrorKind.SERVER
+
+
+async def test_anthropic_goes_through_the_proxy_with_its_own_adapter(upstream: FakeServer) -> None:
+    upstream.script("POST", "/v1/messages", Script(status=400, body="{}"))
+    proxy = RecordingProxy(upstream.base_url)
+    async with proxy:
+        config = ProviderConfig(ProviderKind.ANTHROPIC, proxy.base_url, SENTINEL_KEY)
+        provider = local_adapter(upstream.base_url)(config)
+        await collect(provider, ChatRequest("m", (Message.user("x"),), max_output_tokens=5))
+        await provider.aclose()
+    assert [(i.path, i.status) for i in proxy.interactions] == [("/messages", 400)]
+
+
+async def test_replay_reports_a_different_path() -> None:
+    server = ReplayServer([Interaction("/messages", None, 200, "text/event-stream", ["data: [DONE]\n\n"])])
+    async with server:
+        provider = local_adapter("http://x/v1")(ProviderConfig(ProviderKind.OPENAI_COMPAT, server.base_url))
+        await collect(provider, ChatRequest("m", (Message.user("x"),)))
+        await provider.aclose()
+    assert "request 0: path differs from the recording" in server.problems
+
+
+# --------------------------------------------------------------------------- files
+
+SAMPLE = Cassette(
+    "openai", "m", "single_edit", 1, "2026-12-21", "openai_compat", "https://api.openai.com/v1", 9, True, []
+)
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        ["Authorization: Bearer abc"],
+        ['{"x-api-key": "1"}'],
+        ["sk-", "abcdefgh1234"],  # split between two chunks
+        ["AIzaSyA1234567890"],
+        ["nvapi-1"],
+        [r"C:\Users\someone\stage.usda"],
+        ["/home/someone/stage.usda"],
+        ["my private ", "value"],  # the run's own secret, with no known shape
+    ],
+)
+def test_private_data_is_never_written(tmp_path: Path, chunks: list[str]) -> None:
+    cassette = replace(SAMPLE, interactions=[Interaction("/x", None, 200, "", chunks)])
+    with pytest.raises(CassetteError, match="not written"):
+        cassette.save(tmp_path, secrets=("", "my private value"))
+    assert written(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        [{"choices": [{"delta": {"content": piece}}]} for piece in ("key: my-pri", "vate-value")],
+        [{"delta": {"type": "text_delta", "text": piece}} for piece in ("my-pri", "vate-value")],
+        [{"delta": {"partial_json": piece}} for piece in ('{"a": "my-pri', 'vate-value"}')],
+        [{"candidates": [{"content": {"parts": [{"text": p}]}}]} for p in ("my-pri", "vate-value")],
+        [{"choices": [{"delta": {"content": piece}}]} for piece in ("sk-ab", "cdefgh1234")],
+    ],
+)
+def test_a_key_split_over_two_deltas_is_never_written(tmp_path: Path, events: list[JsonObject]) -> None:
+    chunks = [sse(event).decode() for event in events]
+    cassette = replace(SAMPLE, interactions=[Interaction("/x", None, 200, "", chunks)])
+    with pytest.raises(CassetteError, match="not written"):
+        cassette.save(tmp_path, secrets=("my-private-value",))
+    assert written(tmp_path) == []
+
+
+async def test_a_server_that_echoes_the_key_in_pieces_is_not_recorded(tmp_path: Path) -> None:
+    pieces = [chunk({"content": SENTINEL_KEY[:9]}), chunk({"content": SENTINEL_KEY[9:]})]
+    (result,), _ = await record(tmp_path, move_call(), [*pieces, *answer("")[1:]])
+    assert SENTINEL_KEY in result.answer
+    assert "not written" in result.notes[0]
+    assert written(tmp_path) == []
+
+
+async def test_a_stream_with_only_done_is_an_error_and_not_a_failure(tmp_path: Path) -> None:
+    (result,), _ = await record(tmp_path, [sse("[DONE]")])
+    assert result.status is Status.ERROR
+    assert written(tmp_path) == []
+
+
+async def test_a_recording_that_cannot_be_written_does_not_lose_the_result(tmp_path: Path) -> None:
+    blocked = tmp_path / "file"
+    blocked.write_text("", encoding="utf-8")
+    (result,), _ = await record(blocked, move_call(), answer("Moved."))
+    assert result.status is Status.PASS
+    assert "the recording was not written" in result.notes[0]
+
+
+def test_ordinary_text_is_not_a_leak() -> None:
+    assert count_leaks("The task-based approach needs your authorization. Users / home. ask-me") == 0
+
+
+def test_broken_cassettes_are_errors(tmp_path: Path) -> None:
+    path = SAMPLE.save(tmp_path)
+    assert Cassette.load(path) == SAMPLE
+    for text in ("[]", "{}", '{"format": 2}', '{"format": 1, "interactions": []}'):
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(CassetteError, match="not a valid cassette"):
+            Cassette.load(path)
+
+
+def test_cassette_filters_and_slugs(tmp_path: Path) -> None:
+    SAMPLE.save(tmp_path)
+    replace(SAMPLE, provider="gemini", scenario="other").save(tmp_path)
+    assert len(find_cassettes(tmp_path)) == 2
+    assert [c.scenario for c in find_cassettes(tmp_path, provider="gemini")] == ["other"]
+    assert find_cassettes(tmp_path, model="z") == []
+    assert [c.provider for c in find_cassettes(tmp_path, scenarios=["single_edit"])] == ["openai"]
+    assert model_slug("../..") == "model"
+
+
+def test_committed_cassettes_hold_no_credentials() -> None:
+    """Scans every committed cassette; passes on an empty folder, before the first live run."""
+    for path in COMMITTED:
+        cassette = Cassette.load(path)
+        assert path == cassette.location()
+        texts = [path.read_text(encoding="utf-8"), *cassette.streams()]
+        assert sum(count_leaks(text) for text in texts) == 0, path.name
