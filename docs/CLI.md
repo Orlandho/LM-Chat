@@ -104,7 +104,9 @@ A move does not update, and does not report:
   on the prim or on one above it (`/World/Chair{isa:Cube}`). `/World/Chair//{isa:Mesh}`, with
   the predicate on what is below the prim, is updated;
 - the names in `reorder nameChildren`;
-- other files that name the prim by its path, and a reference that names the edited file itself.
+- other files that name the prim by its path, and a reference that names the edited file itself;
+- copies of a part: if `/Copy` references `/Chair`, moving or grouping `/Chair/Leg` takes the leg out
+  of `/Copy` too, or leaves it empty there if `/Copy` changes it. The leg that moves keeps its content.
 
 A default prim that a move puts below another prim is saved as a path (`/Group/World`), and the
 result says so. USD reads that since version 24.08. An older one, such as that of Kit 107.3.7,
