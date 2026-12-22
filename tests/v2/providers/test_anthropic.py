@@ -249,15 +249,128 @@ async def test_thinking_is_kept_only_for_the_tool_chain_after_the_last_user_mess
         ("tool_use", FinishReason.TOOL_CALLS),
         ("max_tokens", FinishReason.LENGTH),
         ("model_context_window_exceeded", FinishReason.LENGTH),
-        ("refusal", FinishReason.REFUSAL),
         ("pause_turn", FinishReason.OTHER),
+        ("a_later_reason", FinishReason.OTHER),
     ],
 )
 async def test_stop_reason_mapping(server: FakeServer, wire: str, expected: FinishReason) -> None:
-    server.script("POST", PATH, Script(chunks=[START, message_delta(wire), STOP]))
+    text = block_start(0, {"type": "text", "text": "partial"})
+    server.script("POST", PATH, Script(chunks=[START, text, message_delta(wire), STOP]))
     done = terminal_of(await collect(make(server), request()))
     assert isinstance(done, Done)
     assert done.finish_reason is expected
+    assert done.message.content == "partial"
+
+
+async def test_a_refusal_is_an_error_with_its_explanation(server: FakeServer) -> None:
+    details: JsonObject = {"type": "refusal", "category": "cyber", "explanation": f"No. {SENTINEL_KEY}"}
+    no_details: JsonObject = {"type": "refusal", "category": None, "explanation": None}
+    cases: list[tuple[JsonObject | None, str]] = [
+        (details, "the model declined this request (cyber): No. [redacted]"),
+        (no_details, "the model declined this request"),
+        (None, "the model declined this request"),
+    ]
+    for stop_details, message in cases:
+        stop = ev(
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": "refusal", "stop_sequence": None, "stop_details": stop_details},
+                "usage": {"output_tokens": 3},
+            }
+        )
+        text = block_start(0, {"type": "text", "text": "partial"})
+        server.script("POST", PATH, Script(chunks=[START, text, stop, STOP]))
+        error = terminal_of(await collect(make(server), request()))
+        assert error == StreamError(ProviderErrorKind.REFUSAL, message, usage=Usage(25, 3))
+
+
+@pytest.mark.parametrize(
+    ("reason", "kind"),
+    [
+        ("max_tokens", ProviderErrorKind.OUTPUT_LIMIT),
+        ("model_context_window_exceeded", ProviderErrorKind.CONTEXT_LENGTH),
+        ("schema_enforcement_failed", ProviderErrorKind.PROTOCOL),
+        ("pause_turn", ProviderErrorKind.PROTOCOL),
+        ("end_turn", ProviderErrorKind.PROTOCOL),
+    ],
+)
+async def test_tool_calls_never_run_after_another_stop_reason(
+    server: FakeServer, reason: str, kind: ProviderErrorKind
+) -> None:
+    # The first call is complete, the second one is cut and its block stays open.
+    chunks = [
+        START,
+        block_start(0, {"type": "text", "text": "Checking."}),
+        block_stop(0),
+        block_start(1, {"type": "tool_use", "id": "t1", "name": "get_weather", "input": {}}),
+        block_delta(1, {"type": "input_json_delta", "partial_json": '{"city": "Paris"}'}),
+        block_stop(1),
+        block_start(2, {"type": "tool_use", "id": "t2", "name": "get_weather", "input": {}}),
+        block_delta(2, {"type": "input_json_delta", "partial_json": '{"city": "Li'}),
+        message_delta(reason),
+        STOP,
+    ]
+    server.script("POST", PATH, Script(chunks=chunks))
+    error = terminal_of(await collect(make(server), request(tools=(TOOL,))))
+    assert isinstance(error, StreamError)
+    assert (error.kind, error.retryable) == (kind, False)
+
+
+async def test_thinking_that_uses_up_max_tokens_is_an_error(server: FakeServer) -> None:
+    chunks = [
+        START,
+        block_start(0, {"type": "thinking", "thinking": "", "signature": ""}),
+        block_delta(0, {"type": "thinking_delta", "thinking": ""}),
+        block_delta(0, {"type": "signature_delta", "signature": "sig"}),
+        block_stop(0),
+        message_delta("max_tokens"),
+        STOP,
+    ]
+    server.script("POST", PATH, Script(chunks=chunks))
+    error = terminal_of(await collect(make(server), request()))
+    assert isinstance(error, StreamError)
+    assert error.kind is ProviderErrorKind.OUTPUT_LIMIT
+    assert "max_tokens" in error.message
+    assert "before any answer" in error.message
+
+
+async def test_usage_counts_the_cached_prompt(server: FakeServer) -> None:
+    usage: JsonObject = {
+        "input_tokens": 50,
+        "cache_creation_input_tokens": 2000,
+        "cache_read_input_tokens": 100_000,
+        "output_tokens": 1,
+    }
+    start = ev({"type": "message_start", "message": {"id": "m", "content": [], "usage": usage}})
+    server.script("POST", PATH, Script(chunks=[start, message_delta("end_turn", 503), STOP]))
+    done = terminal_of(await collect(make(server), request()))
+    assert isinstance(done, Done)
+    assert done.usage == Usage(102_050, 503, cache_read_tokens=100_000, cache_write_tokens=2000)
+
+
+async def test_the_first_output_count_is_not_taken_for_the_final_one(server: FakeServer) -> None:
+    # The documented thinking stream has a message_delta without usage.
+    delta = ev({"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None}})
+    server.script("POST", PATH, Script(chunks=[START, delta, STOP]))
+    done = terminal_of(await collect(make(server), request()))
+    assert isinstance(done, Done)
+    assert done.usage == Usage(25, None)
+
+
+async def test_a_rate_limit_shows_the_wait_and_a_spend_cap_is_not_retryable(server: FakeServer) -> None:
+    body = '{"type": "error", "error": {"type": "rate_limit_error", "message": "Slow down"}}'
+    server.script("POST", PATH, Script(status=429, body=body, headers={"Retry-After": "37"}))
+    error = terminal_of(await collect(make(server), request()))
+    assert error == StreamError(
+        ProviderErrorKind.RATE_LIMIT, "HTTP 429 (retry after 37 s): Slow down", 429, retryable=True
+    )
+    capped = (
+        '{"type": "error", "error": {"type": "rate_limit_error", "message": "Spend limit",'
+        ' "details": {"error_code": "enforced_spend_limit_reached"}}}'
+    )
+    server.script("POST", PATH, Script(status=429, body=capped, headers={"Retry-After": "soon"}))
+    error = terminal_of(await collect(make(server), request()))
+    assert error == StreamError(ProviderErrorKind.RATE_LIMIT, "HTTP 429: Spend limit", 429)
 
 
 async def test_unknown_blocks_and_events_are_ignored(server: FakeServer) -> None:

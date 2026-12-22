@@ -36,7 +36,7 @@ from .cassette import (
     holds_private_data,
 )
 from .checks import Observation, score, tool_stats
-from .metering import MeteredProvider, RequestMetrics, path_scrubber
+from .metering import MODEL_FAILURES, MeteredProvider, RequestMetrics, path_scrubber
 from .pricing import CostBudget, find_price
 from .probe import StageProbe
 from .scenario import Scenario, load_scenarios
@@ -194,6 +194,10 @@ async def run_scenario(
         digest=scenario.digest,
     )
     error = turns[-1].error
+    if error is not None and error.kind in MODEL_FAILURES:
+        result.status = Status.FAIL
+        result.reasons = [f"{error.kind.value}: {error.message}"]
+        return result
     if error is not None:
         result.status = Status.ABORTED if budget.exceeded else Status.ERROR
         result.reasons = [f"provider: {error.kind.value}: {error.message}"]
