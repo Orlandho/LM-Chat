@@ -29,7 +29,7 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   API keys come from the environment variables named in a profile's `api_key_env` first,
   then from the file. (#163)
 - Provider presets are LM Studio, Ollama, OpenAI, Gemini (native Gemini API), Gemini
-  through its OpenAI-compatible endpoint (`gemini_openai`) and Anthropic. The v1 vLLM
+  through its OpenAI-compatible endpoint (`gemini_openai`), Anthropic and NVIDIA. The v1 vLLM
   preset is not carried over. (#157, LMCHAT-39)
 - Existing settings files are not changed: their Gemini profile keeps using the
   OpenAI-compatible endpoint. To use the native adapter, add a profile by hand with
@@ -58,8 +58,8 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Scene gateways: `KitSceneGateway` (Kit commands for each op inside one undo group, with
   rollback on failure) and `UsdSceneGateway` on usd-core for tests. (#160)
 - `ToolCallingAgentLoop` with separate budgets for tool rounds, repairs and calls per
-  round, and a final request without tools when the tool-round or repair budget runs
-  out. (#159)
+  round, and a final request, in which no tool can be called, when the tool-round or repair
+  budget runs out. (#159)
 - Typed scene tools: `scene_snapshot`, `describe_prim`, `find_prims` (READ) and
   `apply_scene_ops` (WRITE). (#159)
 - When `apply_scene_ops` gets faulty arguments, the error lists every faulty op (at most 8)
@@ -91,7 +91,7 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   Gemini host only. (#163)
 - Kit end-to-end acceptance test (`kit/tests/test_acceptance.py`): scripted provider,
   real loop, `KitSceneGateway`, `KitPythonExecutor` and approval gate. (#163)
-- CI: 80% branch-coverage gate on the package without `kit/`, JUnit and coverage reports
+- CI: 80% branch-coverage gate on `evals/` and the package without `kit/`, JUnit and coverage reports
   kept per commit SHA, and `docs/QA_MATRIX.md`. (#165)
 - READ tools `audit_missing_assets` (sublayers, references, payloads and asset attributes
   that do not resolve, with the authoring layer and prim, capped) and `get_layer_stack`
@@ -119,11 +119,19 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   a file the stage uses. Those files are listed by a background process, so network
   shares that do not answer delay neither start-up nor each save. Results carry text and
   structured content. (LMCHAT-40)
+- TypeScript agent, `ts/agent` (Node 26.13 or later): a command-line agent that streams from
+  the OpenAI Responses, Anthropic Messages and Gemini APIs through their official SDKs, and
+  calls the tools of MCP servers over stdio, LM-Chat's own included. It has budgets like the
+  Python loop, asks before each tool that its server does not declare read-only, and prints
+  JSON events with `--json`. Its tests replay provider streams from fixtures, and a CI job
+  runs it against LM-Chat's MCP server. Live runs, with Claude and a local model, are listed in
+  `ts/agent/README.md`; no OpenAI or Gemini call has succeeded yet. It is a separate program:
+  the extension and the release zip do not contain it. (LMCHAT-42)
 - Evaluation harness, `python -m evals`: twelve scenarios on USD stages, scored on the
   final stage, and on a fixed last line where the answer matters, without an LLM judge; an
   independent check that no write skipped approval;
   tool-call validity, latency, tokens and cost; a cost cap per run; live runs recorded as
-  cassettes that CI replays without network or keys. No live results yet. The
+  cassettes that CI replays without network or keys. No live results are recorded in the repository yet. The
   OpenAI-compatible adapter takes `upstream_url`, so that a proxy in front of the server
   does not change the request dialect. A live run stops at the first lost connection, and a
   run with missing results, or a replay of recordings of several runs, is reported as
@@ -257,6 +265,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 
 - Single license: Apache-2.0, with SPDX headers in the extension's source files. (#158)
 - Tests run without Kit mocks, and never write to the real home directory. (#162)
+- The README is shorter and written for reviewers. The CLI, MCP server and configuration
+  references moved to `docs/CLI.md`, `docs/MCP_SERVER.md` and `docs/CONFIGURATION.md`.
+  (LMCHAT-34)
 
 ### Security
 

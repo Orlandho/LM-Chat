@@ -120,7 +120,8 @@ which was rejected only for `paths`, so the model did not always make the same m
   only in the final request, which offers no tools.
 - **Our part:** the error names the unknown fields, but not the fields that the operation takes, nor that
   nothing in the batch was applied. The tool's JSON schema also lists the fields of all operations
-  together, so it allows this mix. Whether changing either would be enough for this model has not been tested.
+  together, so it allows this mix. Both were tried later: the errors are clearer now, but neither change
+  brought a measurable gain with this model ([#189](https://github.com/Orlandho/LM-Chat/pull/189)).
 
 ## b, c, d. A smaller edit: passed
 

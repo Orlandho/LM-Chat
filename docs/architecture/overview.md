@@ -12,7 +12,7 @@ listed for it.
 | Layer | Holds | May import |
 |---|---|---|
 | `domain/` | Frozen values (`Message`, `ToolCall`, `ToolResult`, `SceneOp`s), the `StreamEvent` union, the `LMChatError` hierarchy. Standard library only. | nothing |
-| `providers/` | `ChatProvider` port; `OpenAICompatProvider`, `AnthropicProvider` (aiohttp). | `domain` |
+| `providers/` | `ChatProvider` port; `OpenAICompatProvider`, `AnthropicProvider`, `GeminiProvider` (aiohttp). | `domain` |
 | `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests and the CLI); `UsdFileStage` (a stage opened from a file, with checkpoints and saving). | `domain` |
 | `tools/` | `Tool` port; scene tools, `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
 | `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; UI events. | `domain`, `providers`, `scene`, `tools` |
@@ -54,7 +54,7 @@ flowchart TD
     end
 
     subgraph PROVIDERS["providers/"]
-        Adapter["OpenAICompatProvider or AnthropicProvider"]
+        Adapter["OpenAICompatProvider, AnthropicProvider<br/>or GeminiProvider"]
     end
 
     subgraph TOOLS["tools/"]
@@ -159,9 +159,9 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 - Tool calls of one round run one after another, in the order the model sent them.
 - Budgets (`AgentBudgets`) are counted separately: tool rounds, repairs (rounds with
   at least one invalid call) and calls per round. When `max_tool_rounds` or
-  `max_repairs` runs out, the loop makes one final request with no tools and ends with
-  `TOOL_BUDGET_EXHAUSTED` or `REPAIR_BUDGET_EXHAUSTED`. That request tells the model that no
-  more tools can be used, after the last tool result; the notice is not stored.
+  `max_repairs` runs out, the loop makes one final request, whose tools cannot be called, and
+  ends with `TOOL_BUDGET_EXHAUSTED` or `REPAIR_BUDGET_EXHAUSTED`. That request tells the model
+  that no more tools can be used; the notice is not stored.
 - `TurnFinished.no_answer` marks a turn whose last message is only tool calls written as
   text, or is empty after a budget ran out. The message itself is kept.
 - A `StreamError` ends the turn with `PROVIDER_ERROR` and the messages so far.
@@ -215,7 +215,11 @@ at startup. The Kit tests turn it off and call `LMChatExtension.connect` themsel
 | Settings, history, atomic files, `build_services` with a scripted provider | `tests/v2/app/` | pytest, CI |
 | CLI end to end: usd-core stage file, real loop, terminal approvals, undo, saving, `--json`, and `python -m` against a local HTTP server | `tests/v2/cli/` | pytest, CI |
 | MCP server through the SDK's client, in memory and as a stdio process | `tests/v2/mcp_server/` | pytest, CI |
+| Prompt injection and approval bypass, with a scripted model that obeys every injected instruction | `tests/v2/security/` | pytest, CI |
+| Evaluation harness, with scripted models | `tests/v2/evals/` | pytest, CI |
 | Extension, window and approval prompt (real loop; scripted provider and recording tools) | `kit/tests/test_smoke.py` | Kit, local |
 | End to end: scripted provider, real loop, `KitSceneGateway`, approval | `kit/tests/test_acceptance.py` | Kit, local |
 | `KitSceneGateway` commands, undo and rollback | `kit/tests/test_scene_gateway.py` | Kit, local |
+| Scene editing through `apply_scene_ops`, with undo | `kit/tests/test_editing.py` | Kit, local |
+| Saved chats in the window | `kit/tests/test_history.py` | Kit, local |
 | `KitPythonExecutor` (stdout, one undo step, `sys.exit`) | `kit/tests/test_python_executor.py` | Kit, local |

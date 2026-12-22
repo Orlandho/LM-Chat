@@ -22,7 +22,7 @@ from .scenario import load_scenarios
 RESULTS_DIR = EVALS_DIR / "results"
 TABLE_BEGIN = "<!-- evals:begin -->"
 TABLE_END = "<!-- evals:end -->"
-PENDING = "_No live run yet: results are pending._"
+PENDING = "_No run of the evaluation harness is published here yet._"
 _Z95 = 1.959963984540054
 
 
@@ -394,7 +394,7 @@ def unrecorded(results: Path = RESULTS_DIR, cassettes: Path = CASSETTE_DIR) -> l
 
 
 def summary_table(folder: Path = RESULTS_DIR) -> str:
-    """One row per live report in ``folder``, or a note that results are pending.
+    """One row per live report in ``folder``, or a note that none is published.
 
     A scored scenario is stale when its file or its stage changed after the run.
 
