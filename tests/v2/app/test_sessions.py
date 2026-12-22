@@ -172,6 +172,154 @@ def test_a_failed_write_leaves_the_previous_file_whole(folder: Path, monkeypatch
     assert [p.name for p in folder.iterdir()] == [path.name]  # no temporary file left
 
 
+# The save of a host that closes
+
+UNSAVED = (*FIRST, Message.user("Failed"))
+
+
+def _two_hosts(folder: Path) -> tuple[SessionManager, SessionManager, Path]:
+    """Two managers that show the same saved chat, and its file."""
+    ours = _manager(folder)
+    ours.record(FIRST)
+    theirs = _manager(folder)
+    theirs.restore_latest()
+    assert theirs.current == ours.current
+    return ours, theirs, folder / f"{ours.current.id}.json"
+
+
+def _assert_kept_as_a_copy(folder: Path, ours: SessionManager, path: Path) -> None:
+    assert ours.current.id != path.stem
+    assert _json_files(folder) == sorted([path.name, f"{ours.current.id}.json"])
+    assert HistoryStore(folder).load(ours.current.id).messages == UNSAVED
+
+
+def test_exit_saves_in_the_same_file_when_it_is_unchanged(folder: Path) -> None:
+    ours, theirs, path = _two_hosts(folder)
+    theirs.record_at_exit(UNSAVED)  # knows the file from reading it
+    assert HistoryStore(folder).load(path.stem).messages == UNSAVED
+    theirs.record_at_exit(SECOND)  # and now from writing it
+    assert HistoryStore(folder).load(path.stem).messages == SECOND
+    assert _json_files(folder) == [path.name]
+    assert [s.message_count for s in theirs.summaries()] == [len(SECOND)]
+    assert ours.current.messages == FIRST
+
+
+def test_exit_saves_a_chat_that_never_had_a_file(folder: Path) -> None:
+    manager = _manager(folder)
+    manager.record_at_exit(FIRST)
+    assert HistoryStore(folder).load(manager.current.id).messages == FIRST
+
+
+def test_exit_keeps_the_turns_another_host_saved(folder: Path) -> None:
+    ours, theirs, path = _two_hosts(folder)
+    theirs.record(SECOND)
+    written = path.read_bytes()
+    ours.record_at_exit(UNSAVED)
+    assert path.read_bytes() == written
+    _assert_kept_as_a_copy(folder, ours, path)
+
+
+def test_exit_sees_a_change_after_its_own_failed_save(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ours, theirs, path = _two_hosts(folder)
+
+    def fail(_src: object, _dst: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(_files.os, "replace", fail)
+        with pytest.raises(ConfigError):
+            ours.record(UNSAVED)
+    theirs.record(SECOND)
+    ours.record_at_exit(UNSAVED)
+    assert HistoryStore(folder).load(path.stem).messages == SECOND
+    _assert_kept_as_a_copy(folder, ours, path)
+
+
+def test_exit_sees_a_rewrite_of_the_same_size_and_time(folder: Path) -> None:
+    ours, _theirs, path = _two_hosts(folder)
+    before = path.stat()
+    rewritten = path.read_bytes().replace(b"Done.", b"Gone.")
+    path.write_bytes(rewritten)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = path.stat()
+    assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+    ours.record_at_exit(UNSAVED)
+    assert path.read_bytes() == rewritten
+    _assert_kept_as_a_copy(folder, ours, path)
+
+
+def test_exit_does_not_restore_a_chat_deleted_elsewhere(folder: Path) -> None:
+    ours, theirs, _path = _two_hosts(folder)
+    assert theirs.delete(theirs.current.id)
+    ours.record_at_exit(UNSAVED)
+    assert list(folder.iterdir()) == []
+
+
+@pytest.mark.parametrize("call", ["read_bytes", "replace"])
+def test_exit_never_overwrites_a_file_it_cannot_check_or_replace(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    ours, _theirs, path = _two_hosts(folder)
+    written = path.read_bytes()
+    read, replace_file = Path.read_bytes, os.replace
+
+    def locked_read(self: Path) -> bytes:
+        if self == path:
+            raise PermissionError(13, "The file is in use")
+        return read(self)
+
+    def locked_replace(src: Path, dst: Path) -> None:
+        if dst == path:
+            raise PermissionError(13, "The file is in use")
+        replace_file(src, dst)
+
+    with monkeypatch.context() as patched:
+        if call == "read_bytes":
+            patched.setattr(Path, "read_bytes", locked_read)
+        else:
+            patched.setattr(_files.os, "replace", locked_replace)
+        ours.record_at_exit(UNSAVED)
+    assert path.read_bytes() == written
+    _assert_kept_as_a_copy(folder, ours, path)
+
+
+def test_exit_never_overwrites_a_file_with_unreadable_content(folder: Path) -> None:
+    ours, _theirs, path = _two_hosts(folder)
+    path.write_bytes(b"{damaged")
+    ours.record_at_exit(UNSAVED)
+    assert path.read_bytes() == b"{damaged"
+    _assert_kept_as_a_copy(folder, ours, path)
+
+
+def test_exit_keeps_a_chat_whose_file_this_host_quarantined(folder: Path) -> None:
+    ours, _theirs, path = _two_hosts(folder)
+    path.write_bytes(b"{damaged")
+    assert ours.refresh() is not None
+    assert _json_files(folder) == []
+    ours.record_at_exit(UNSAVED)
+    assert HistoryStore(folder).load(ours.current.id).messages == UNSAVED
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_exit_with_a_v1_chat(folder: Path, deleted: bool) -> None:
+    path = folder / "old_1.json"
+    path.write_text(
+        json.dumps({"session_id": "old_1", "messages": [{"role": "user", "content": "hello"}]}),
+        encoding="utf-8",
+    )
+    original = path.read_bytes()
+    manager = _manager(folder)
+    manager.restore_latest()
+    if deleted:
+        path.unlink()
+    manager.record_at_exit(UNSAVED)
+    if deleted:
+        assert _json_files(folder) == []
+    else:
+        assert path.read_bytes() == original
+        _assert_kept_as_a_copy(folder, manager, path)
+
+
 # Corrupt and unreadable files
 
 

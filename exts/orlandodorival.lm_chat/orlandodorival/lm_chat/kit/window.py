@@ -15,7 +15,8 @@ Saved chats (``app.sessions.SessionManager``, when chat history is on):
       error. A stopped turn changes nothing (ADR-006), so nothing is saved for it. A
       turn that a provider error ends stays in the open chat but is not saved by
       itself: the next turn that ends well, leaving the chat (Open, New chat), or
-      closing the extension saves it too.
+      closing the extension saves it too. The save at closing never replaces a file that
+      another Kit app changed (the chat gets a new id) nor restores one it deleted.
     - If the save before Open or New chat fails, the chat stays open and the window
       offers "Discard and continue", a separate button, for that one action. Clicking
       the original control again only tries to save again, and any other action
@@ -234,14 +235,18 @@ class ChatController:
     def close(self) -> asyncio.Task[None] | None:
         """Stop updating the view, cancel the running turn and save what is not saved yet.
 
-        Returns the task of that turn. Like every save, this writes one small file; a
+        Returns the task of that turn. The save writes one small file and never replaces
+        what another Kit app did to this chat (``SessionManager.record_at_exit``). A
         failure is only logged, because the window is closing.
         """
         self._view = None
         self.stop()
-        if self._has_unsaved():
+        if self._sessions is not None and self._has_unsaved():
             try:
-                self._save()
+                self._sessions.record_at_exit(self._history)
+                self._saved = len(self._history)
+            except ConfigError as exc:
+                _LOG.warning("LM-Chat: chat history not saved: %s", exc)
             except Exception:
                 # Boundary: a bug in the history code must not stop the shutdown.
                 _LOG.exception("LM-Chat could not save the chat at shutdown")
@@ -505,8 +510,9 @@ class ChatWindow(ChatView):
                 identifier="lm_chat_transcript_scroll",
             ):
                 self._transcript = ui.VStack(height=0, spacing=8, identifier="lm_chat_transcript")
-            # Between the transcript, which gives up the room, and the prompt: showing it moves neither
-            # New chat nor the saved chats, so a double-click there cannot land on its buttons.
+            # Between the transcript, which gives up the room, and the prompt. While the transcript has
+            # enough room to give, showing the offer moves neither New chat nor the saved chats. In a
+            # short window, or with the list open and several long unsaved prompts, it can move them.
             self._discard_offer = ui.VStack(height=0, spacing=4, visible=False)
             with self._discard_offer:
                 self._discard_text = ui.Label(

@@ -17,9 +17,11 @@ from orlandodorival.lm_chat.app import _files
 from orlandodorival.lm_chat.app._files import (
     STALE_TEMP_AGE_S,
     CorruptFileError,
+    NotReplaced,
     ensure_private_dir,
     read_json_object,
     remove_stale_temp_files,
+    replace_json_if_unchanged,
     write_json_atomic,
 )
 from orlandodorival.lm_chat.domain import ConfigError, JsonObject
@@ -118,6 +120,22 @@ def test_a_read_waits_for_the_lock_only_when_asked(tmp_path: Path, monkeypatch: 
         read_json_object(path)
     monkeypatch.setattr(Path, "read_bytes", _Locked(lambda: raw, 1))
     assert read_json_object(path, wait_for_lock=True) == {"n": 1}
+
+
+def test_the_content_is_checked_again_after_every_wait_for_a_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "f.json"
+    digest = write_json_atomic(path, {"n": 1})
+
+    def locked_then_changed(_src: object, _dst: object) -> None:
+        path.write_bytes(b'{"n": 9}')  # the process that held the file wrote it
+        raise PermissionError(13, "The file is in use")
+
+    monkeypatch.setattr(_files.os, "replace", locked_then_changed)
+    assert replace_json_if_unchanged(path, {"n": 2}, digest) is NotReplaced.CHANGED
+    assert path.read_bytes() == b'{"n": 9}'
+    assert list(tmp_path.glob("*.tmp")) == []
 
 
 def test_only_abandoned_temporary_files_are_deleted(tmp_path: Path) -> None:

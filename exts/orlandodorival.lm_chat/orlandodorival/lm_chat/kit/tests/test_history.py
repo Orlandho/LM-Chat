@@ -31,7 +31,8 @@ from omni.kit import ui_test
 
 from ...agent.events import AgentEvent, TurnFinished
 from ...agent.tool_calling_loop import ToolCallingAgentLoop
-from ...app.history import QUARANTINE_DIR, STORAGE_PATH_VARIABLE, ChatSession
+from ...app.history import QUARANTINE_DIR, STORAGE_PATH_VARIABLE, ChatSession, HistoryStore
+from ...app.sessions import SessionManager
 from ...app.settings import AppSettings, ProviderProfile
 from ...domain.errors import ConfigError, ProviderErrorKind
 from ...domain.events import Done, FinishReason, StreamError, StreamEvent, TextDelta
@@ -371,7 +372,7 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
             raise ConfigError("disk full")
 
         store = _require(self._extension.controller.sessions, "sessions").store
-        return patch.object(store, "save", fail)
+        return patch.multiple(store, save=fail, save_if_unchanged=fail)
 
     async def _two_chats(self) -> tuple[str, tuple[Message, ...]]:
         """Make a saved chat, then an open one with an unsaved turn.
@@ -502,6 +503,33 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         await _restart(self._extension)
         self.assertEqual(self._extension.controller.history, messages)
         self.assertEqual(len(self._files()), 1)
+
+    async def test_closing_keeps_the_turns_another_app_saved(self) -> None:
+        """Both versions of the chat are kept, and closing twice saves only one copy."""
+        messages = await self._fail_a_turn()
+        path = self._files()[0]
+        other = SessionManager(HistoryStore(self._folder))
+        other.open(path.stem)
+        theirs = (*messages[:2], Message.user("Elsewhere"), Message.assistant("Good."))
+        other.record(theirs)
+        written = path.read_bytes()
+
+        self._extension.controller.close()
+        await _restart(self._extension)
+        self.assertEqual(path.read_bytes(), written)
+        self.assertEqual(len(self._files()), 2)
+        controller = self._extension.controller
+        self.assertEqual(controller.history, messages)  # the copy is the newest chat
+        self.assertTrue(controller.open_session(path.stem))
+        self.assertEqual(controller.history, theirs)
+
+    async def test_closing_does_not_restore_a_chat_another_app_deleted(self) -> None:
+        """Its file does not come back, under any name."""
+        await self._fail_a_turn()
+        self._files()[0].unlink()
+        await _restart(self._extension)
+        self.assertEqual(self._files(), [])
+        self.assertEqual(self._extension.controller.history, ())
 
     async def test_a_failed_save_does_not_stop_the_shutdown(self) -> None:
         """What was saved before is still there after the restart."""

@@ -20,7 +20,9 @@ Rules:
       for another reason is skipped and reported, and left where it is.
     - A v1 file is never written: continuing its chat saves a copy (``record``).
     - One host per history folder at a time. A second one restores the same newest chat,
-      and the last save of that chat wins; no file is damaged.
+      and the last save of that chat wins; no file is damaged. The save of a host that
+      closes is the exception: it never replaces what another host wrote, nor restores
+      what it deleted (``record_at_exit``).
     - An operation the user asked for that fails (a save, opening or deleting a chat)
       raises ``ConfigError`` with a message the host shows as is. The current session
       is unchanged then.
@@ -43,6 +45,7 @@ from .history import (
     ChatSession,
     CorruptFileError,
     HistoryStore,
+    NotReplaced,
     SessionSummary,
     generate_title,
     new_session_id,
@@ -134,6 +137,9 @@ class SessionManager:
             except ConfigError as exc:
                 _LOG.warning("history: %s could not be quarantined: %s", name, exc)
                 skipped.append(name)
+            else:
+                if name == f"{self._current.id}.json":  # moved here, so not deleted elsewhere
+                    self._current = replace(self._current, digest=None)
         self._index = {s.id: s for s in scan.sessions}
         notes: list[str] = []
         if moved:
@@ -225,17 +231,53 @@ class SessionManager:
             ConfigError: the file could not be written. The current session keeps the
                 messages, so the next ``record`` writes them all.
         """
+        self._current = self._with(messages)
+        self._current = self._store.save(self._current)
+        self._index[self._current.id] = _summary(self._current)
+
+    def record_at_exit(self, messages: Sequence[Message]) -> None:
+        """``record`` for a host that closes: the user did not ask for this save.
+
+        So it never overwrites or restores what another host did to the file since this
+        one last read or wrote it:
+
+        - unchanged: saved in the same file, like ``record``;
+        - changed, or it cannot be checked: saved as another chat, under a new id;
+        - deleted: not saved, and the chat stays deleted.
+
+        Raises:
+            ConfigError: nothing could be written; every existing file is unchanged.
+        """
+        session = self._with(messages)
+        known = self._current.digest is not None
+        if self._current.legacy and known and self._store.is_missing(self._current.id):
+            result = NotReplaced.MISSING
+        else:
+            result = self._store.save_if_unchanged(session)
+        if result is NotReplaced.MISSING:
+            _LOG.warning("history: chat %s was deleted elsewhere; it is not saved again", self._current.id)
+            return
+        if isinstance(result, NotReplaced):
+            copy = replace(session, id=new_session_id(), digest=None)
+            _LOG.warning(
+                "history: the file of chat %s is %s; this window's chat is saved as %s",
+                session.id,
+                result.value,
+                copy.id,
+            )
+            result = self._store.save(copy)
+        self._current = result
+        self._index[result.id] = _summary(result)
+
+    def _with(self, messages: Sequence[Message]) -> ChatSession:
+        """The current session with ``messages``; under a new id if its file is a v1 file."""
         session = self._current
         if session.legacy:
-            session = replace(session, id=new_session_id(), legacy=False)
+            session = replace(session, id=new_session_id(), legacy=False, digest=None)
         now = self._clock()
         title = session.title if session.title != DEFAULT_TITLE else _title(messages)
         created = session.created_at if session.messages else now
-        self._current = replace(
-            session, title=title, created_at=created, updated_at=now, messages=tuple(messages)
-        )
-        self._store.save(self._current)
-        self._index[self._current.id] = _summary(self._current)
+        return replace(session, title=title, created_at=created, updated_at=now, messages=tuple(messages))
 
     def _fresh(self) -> ChatSession:
         now = self._clock()
