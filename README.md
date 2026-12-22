@@ -62,21 +62,21 @@ this repository, failures included. In the 1 of 5, two attempts failed before th
 
 ### Test counts
 
-Measured in [CI on Linux](https://github.com/Orlandho/LM-Chat/actions/runs/51033961744) at commit
-`5b080a2` (2026-12-22), the code of 2.0.0:
+Measured in [CI on Linux](https://github.com/Orlandho/LM-Chat/actions/runs/51163475396) at commit
+`585f409` (2026-12-22), the code of 2.0.0:
 
 | Suite | Result | Reproduce |
 |---|---|---|
-| Python | 2,359 passed, 1 skipped; 96.0% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
+| Python | 2,474 passed, 1 skipped; 96.3% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
 | TypeScript | 178 passed, 1 skipped; 96.7% of lines | `npm run check` in `ts/agent` |
 | TypeScript agent with the MCP server | 26 passed | `npm run test:e2e` in `ts/agent` |
 
-On Windows, at the same commit, 2,357 Python tests passed and 3 were skipped, because they check
+On Windows, at the same commit, 2,472 Python tests passed and 3 were skipped, because they check
 POSIX file permissions.
 
-The 64 Kit tests need a Kit SDK, so CI does not run them;
+The 66 Kit tests need a Kit SDK, so CI does not run them;
 [`scripts/run_kit_tests.ps1`](scripts/run_kit_tests.ps1) does. On Kit 107.3.7, on the maintainer's
-machine, all 64 passed at commit `5b080a2` (2026-12-22).
+machine, all 66 passed at commit `585f409` (2026-12-22).
 
 ## Architecture
 

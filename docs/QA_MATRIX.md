@@ -1,7 +1,7 @@
 # QA matrix (v2)
 
 What is tested, where it runs and how far it is done. Checked against `develop` at
-5b080a2 (2026-12-22), the code of 2.0.0. Paths are relative to the repository root.
+585f409 (2026-12-22), the code of 2.0.0. Paths are relative to the repository root.
 
 Where it runs:
 
@@ -19,7 +19,7 @@ Where it runs:
 | Tools and approval | CI + Kit | CI: `tests/v2/tools/test_scene_tools.py`, `test_run_python.py` (fake scene and executor), approval gate in `tests/v2/agent/`. Kit: approval prompt in `kit/tests/test_smoke.py` | Done |
 | Prompt injection and approval bypass | CI | `tests/v2/security/`: a scripted model that obeys every injected instruction, with hostile text in scenes, tool results and an MCP server; forged or hidden text in approval prompts; what an MCP server's environment holds; budgets | Done. Says nothing about how often a real model obeys |
 | Scene gateway with usd-core | CI | `tests/v2/scene/` (real `usd-core`). `test_usd_reparent.py` has the scene of TC-EDT-003: moving and grouping keep world transforms and what points to the prims | Done |
-| Scene gateway in Kit | Kit | `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/tests/test_scene_gateway.py` (14 tests) | Done, passes locally; not in CI |
+| Scene gateway in Kit | Kit | `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/tests/test_scene_gateway.py` (16 tests) | Done, passes locally; not in CI |
 | Scene editing in Kit (TC-EDT-001, TC-EDT-003, TC-EDT-004) | Kit | `.../kit/tests/test_editing.py` (5 tests), through the `apply_scene_ops` tool, each batch one undo step: create five kinds of light and change every intensity without moving or adding any; move prims from a transformed parent to a Scope, and group them, with the same world transform; edit 10 objects and undo them at once; `set_transform` is local to the parent | Done, passes locally; not in CI |
 | Python executor in Kit | Kit | `.../kit/tests/test_python_executor.py` (5 tests) | Done, passes locally; not in CI |
 | MCP client | CI | `tests/v2/tools/test_mcp.py` (stdio fake server: handshake, tools, child environment allowlist, one time limit for the whole start, shutdown and kill by PID, cancelled start). Inside Kit, one run with LM-Chat's own MCP server: [acceptance/kit-lm-studio.md](acceptance/kit-lm-studio.md) | Done. Not tried with other people's servers |
@@ -37,25 +37,26 @@ Where it runs:
 | Live runs with real models in Kit | Manual | The window with a local model, eleven scenarios with scripted input: [acceptance/kit-lm-studio.md](acceptance/kit-lm-studio.md). Frame time with Claude, in a visible window: [acceptance/kit-claude.md](acceptance/kit-claude.md) | Partly done: ten of ten functional scenarios with the local model, without a visible window. Frame time: the update loop passes; the viewport misses 16.6 ms during an edit, with and without LM-Chat |
 | Release ZIP install in a clean Kit | Manual | See below | Done on the bare Kit SDK 107.3.7. Not tried in a full Kit app |
 
-Kit suite: 64 tests (saved chats 24, scene gateway 14, smoke 12, scene editing 5, Python
-executor 5, acceptance 4). On Kit 107.3.7, on the maintainer's machine, all 64 passed at commit
-5b080a2 (2026-12-22). Kit 110: the extension loads (maintainer check); the suite has not been run
+Kit suite: 66 tests (saved chats 24, scene gateway 16, smoke 12, scene editing 5, Python
+executor 5, acceptance 4). On Kit 107.3.7, on the maintainer's machine, all 66 passed at commit
+585f409 (2026-12-22). Kit 110: the extension loads (maintainer check); the suite has not been run
 on it.
 
-Release ZIP: built from 5b080a2 with the steps of `release.yml` (104 entries, one root folder) and used in
+Release ZIP: built from 585f409 with the steps of `release.yml` (104 entries, one root folder) and used in
 Kit SDK 107.3.7 with a new portable root and no other copy of the extension. Two starts, a chat with a
-scripted server, an approved edit and its undo, disable and enable twice, and a hot reload gave no
-errors. The window was not visible (`--no-window`), and `omni.kit.uiapp`, which that SDK does not
-include, came from a local cache and not from NVIDIA's registry. That ZIP had the README and changelog
-of 5b080a2, so its SHA-256 is not the one of the published ZIP.
+scripted server, an approved edit and its undo, a camera turned with the angles that `describe_prim`
+shows, disable and enable twice, and a hot reload gave no errors. The window was not visible
+(`--no-window`), and `omni.kit.uiapp`, which that SDK does not include, came from a local cache and not
+from NVIDIA's registry. That ZIP had the README and changelog of 585f409, so its SHA-256 is not the one
+of the published ZIP.
 
-[CI at 5b080a2](https://github.com/Orlandho/LM-Chat/actions/runs/51033961744): 2,359 pytest tests
-passed and 1 was skipped, with 96.0% coverage; 178 vitest tests passed and 1 was skipped, with
+[CI at 585f409](https://github.com/Orlandho/LM-Chat/actions/runs/51163475396): 2,474 pytest tests
+passed and 1 was skipped, with 96.3% coverage; 178 vitest tests passed and 1 was skipped, with
 96.7% of lines; 26 end-to-end tests passed.
 
-On Windows at 5b080a2, on the maintainer's machine: 2,357 pytest tests passed and 3 were skipped
-(POSIX file permissions). `test_mcp.py`, whose tests start and stop real processes, was run 50 times
-in a row and passed every time.
+On Windows at 585f409, on the maintainer's machine: 2,472 pytest tests passed and 3 were skipped
+(POSIX file permissions). At 5b080a2, before its last changes, `test_mcp.py`, whose tests start and
+stop real processes, was run 50 times in a row and passed every time.
 
 ## Coverage and reports
 

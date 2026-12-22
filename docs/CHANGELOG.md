@@ -167,7 +167,7 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - CLI and MCP server: the default prim, path expressions (the members of a collection),
   relocates and the render settings prim follow a moved prim too. Before, a file that
   references the edited one by its default prim lost its content, and a collection its
-  members, without a warning. [CLI.md](CLI.md) names what a move does not update. The result
+  members, without a warning. `docs/CLI.md` names what a move does not update. The result
   warns when the default prim ends below another prim, where USD before 24.08 does not find
   it. (LMCHAT-17)
 - CLI and MCP server: `set_transform` works on prims whose ops are not double3 translate and
