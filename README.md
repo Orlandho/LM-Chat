@@ -49,7 +49,11 @@ Implemented on `develop` and covered by pytest or the Kit tests:
   still gets an answer.
 - **Typed scene tools** (`tools/scene_tools.py`):
   - READ: `scene_snapshot`, `describe_prim` (including the prim's world-space bounding
-    box, `PrimDetail.world_bbox`), `find_prims`;
+    box, `PrimDetail.world_bbox`), `find_prims`, `audit_missing_assets` (sublayers,
+    references, payloads and asset attributes such as textures that do not resolve, with
+    the layer and prim that author each; network paths are counted, never contacted) and
+    `get_layer_stack` (layers in strength order, with anonymous, dirty, muted and missing
+    flags and the edit target);
   - WRITE: `apply_scene_ops`, a batch of up to 64 ops (`create_prim`, `delete_prims`,
     `set_transform`, `set_attribute`, `bind_material`, `group_prims`, `move_prim`)
     applied all or nothing.
@@ -105,7 +109,7 @@ untested.
 ## Requirements
 
 - An Omniverse Kit app.
-  - **Kit 107.3.7:** the Kit test suite passes (27 tests in one Kit process: smoke, scene
+  - **Kit 107.3.7:** the Kit test suite passes (41 tests in one Kit process: smoke, saved chats, scene
     gateway, Python executor and the end-to-end acceptance test).
   - **Kit 110:** the extension loads (maintainer check). The Kit test suite has not been
     run on it yet.
@@ -165,7 +169,12 @@ folder on the search path.
   (`choose_model` in `app/compose.py`).
 - Settings and history files are written atomically with mode `0o600` in a `0o700`
   directory (`app/_files.py`; best effort on Windows). Chat sessions go to
-  `~/.lm_chat/sessions`, or `$LM_CHAT_STORAGE_PATH` when set (`app/history.py`).
+  `~/.lm_chat/sessions`, or `$LM_CHAT_STORAGE_PATH` when set (`app/history.py`). They
+  hold messages only, never API keys or headers. A session file that is not valid JSON
+  (v1 files too), or a v2 file that is not a valid session, is moved unchanged to
+  `quarantine/` in that folder, and the window names it. v1 chats can be opened, but the
+  content of their files is never changed: going on with one saves a copy as a new chat. Set
+  `/exts/orlandodorival.lm_chat/saveHistory` to false to keep chats in memory only.
 - `repr` hides secrets: `ProviderConfig` leaves out `api_key` and `extra_headers`, and
   `McpServerConfig` shows only how many `args` and `env` entries it has. Provider error
   text is redacted (`providers/_http.py`).
@@ -217,7 +226,9 @@ bidirectional and invisible characters in a preview are shown as escapes (`\u202
 ask: `--save`, `--save-as`, or `/save [FILE]` in the REPL. The REPL also has `/undo`, which
 reverts the last turn as a whole (every batch it applied, and its messages), and `/help`.
 Ctrl-C cancels the running turn; at the prompt it ends the session without saving. Exit
-codes: 0 ok, 1 runtime error, 2 usage error, 130 interrupted.
+codes: 0 ok, 1 runtime error, 2 usage error, 3 incomplete (a `--prompt` turn was stopped by
+the tool round or repair budget, or the model gave no answer), 130 interrupted. A run that
+ends with 3 still saves the changes you approved when `--save` or `--save-as` is given.
 
 A save never replaces work by surprise: `--save` refuses if the stage file changed on disk
 since it was opened, other existing files need `--overwrite` (in the REPL,
@@ -307,7 +318,7 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
 
 | Tool | Listed | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
 |---|---|---|---|---|---|
-| `scene_snapshot`, `describe_prim`, `find_prims` | always | true | not set | not set | false |
+| `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack` | always | true | not set | not set | false |
 | `apply_scene_ops` | with `--allow-writes` | false | true | false | false |
 | `undo_last` | with `--allow-writes` | false | true | false | false |
 | `save_stage` | with `--allow-writes` and `--save-to` | false | true | false | false |
@@ -338,6 +349,9 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
 - Only `save_stage` writes a file, and only to `--save-to`, replacing it if it exists. The
   server refuses a `--save-to` that is the `--stage` file or any other file the stage
   names, even one that is missing or not in use (an unselected variant, a value clip).
+- The server lists those files once, in the background, so a slow network share does not
+  delay start-up. Until the list is ready `save_stage` answers "still listing", and if it
+  cannot be made (a damaged layer, over 5 minutes) saving stays off; the other tools work.
 - As with the CLI, only the root layer is saved, and a relative reference breaks if
   `--save-to` is in another folder.
 
@@ -425,9 +439,12 @@ Known limits of the 2.0.0 design:
 - No provider or model picker and no settings UI: edit the settings file, then re-enable
   the extension. The model is the profile's default, or else the first one the provider
   lists.
-- The window keeps the conversation in memory. `app/history.py` can save and load
-  sessions, but the window does not use it yet, so a conversation is not kept between
-  sessions.
+- Saved chats can be filtered by title only; there is no search in message text. A turn
+  that is stopped is not saved. One that a provider error ends stays in the open chat and
+  is saved with the next turn that ends well, or when you open another chat or start a new
+  one; it is lost if Kit closes before that.
+- Run one Kit app with LM-Chat per history folder at a time. A second one opens the same
+  newest chat, and the last save of that chat wins.
 - `run_python` has no timeout: an endless loop blocks Kit's main thread. Direct USD API
   edits in it bypass Kit's undo stack.
 - `tool_timeout_s` only interrupts tools that await (MCP). Scene tools and `run_python`

@@ -29,6 +29,8 @@ class UsdApi:
     Sdf: ModuleType
     Gf: ModuleType
     Vt: ModuleType
+    Ar: ModuleType
+    network: ModuleType
     read: ModuleType
     values: ModuleType
     gateway: ModuleType
@@ -72,6 +74,8 @@ def usd(_real_usd: usd_runtime.UsdRuntime) -> UsdApi:
         Sdf=module("pxr.Sdf"),
         Gf=module("pxr.Gf"),
         Vt=module("pxr.Vt"),
+        Ar=module("pxr.Ar"),
+        network=module("orlandodorival.lm_chat.scene.usd_network"),
         read=module("orlandodorival.lm_chat.scene.usd_read"),
         values=module("orlandodorival.lm_chat.scene.usd_values"),
         gateway=module("orlandodorival.lm_chat.scene.usd_gateway"),

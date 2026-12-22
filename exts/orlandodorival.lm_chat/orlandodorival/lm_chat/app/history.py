@@ -20,7 +20,22 @@ the provider unchanged.
 
 v1 files (``session_id``, ISO times, messages with ``role``/``content``/``metadata``)
 are read too: user and assistant text is kept, other roles are dropped (v1 kept no
-tool-call ids, so its tool messages cannot be paired again).
+tool-call ids, so its tool messages cannot be paired again). Reading one loses data, so
+a file this version did not write is never overwritten: its session has ``legacy`` set,
+``save`` refuses it, and ``SessionManager`` saves the continued chat under a new id.
+
+A file that is not JSON, or a v2 file whose content is not a valid session, raises
+``CorruptFileError``. ``quarantine`` moves such a file into the ``quarantine``
+subdirectory, where it is kept, untouched, for the user to inspect; ``scan`` and
+``list_sessions`` never look there. A file that cannot be used for another reason (an
+I/O error, a ``schema_version`` newer than ``SCHEMA_VERSION``, a v1 file with a bad
+date) raises a plain ``ConfigError`` and stays where it is.
+
+Session files have no size limit: what was saved can be read again.
+``MAX_IMPORT_BYTES`` limits ``import_json`` only.
+
+Only messages are stored: the provider settings, and with them API keys and request
+headers, never reach a session file.
 """
 
 from __future__ import annotations
@@ -40,14 +55,43 @@ from typing import cast
 from ..domain.errors import ConfigError
 from ..domain.messages import BlockKind, ContentBlock, Message, ReasoningBlock, Role, ToolCall, ToolResult
 from ..domain.values import JsonObject, JsonValue
-from ._files import ensure_private_dir, read_json_object, write_json_atomic
+from ._files import (
+    CorruptFileError,
+    ensure_private_dir,
+    read_json_object,
+    remove_stale_temp_files,
+    retry_while_locked,
+    write_json_atomic,
+)
+
+__all__ = [
+    "DEFAULT_TITLE",
+    "MAX_IMPORT_BYTES",
+    "MAX_TITLE_CHARS",
+    "QUARANTINE_DIR",
+    "SCHEMA_VERSION",
+    "STORAGE_PATH_VARIABLE",
+    "ChatSession",
+    "CorruptFileError",
+    "HistoryStore",
+    "SessionScan",
+    "SessionSummary",
+    "default_history_dir",
+    "generate_title",
+    "new_session_id",
+    "safe_session_id",
+    "session_from_json",
+    "session_to_json",
+]
 
 _LOG = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 2
 DEFAULT_TITLE = "New chat"
-MAX_IMPORT_BYTES = 10_000_000  # as v1: a bound on memory for one session file
+MAX_TITLE_CHARS = 120  # longer titles in a file are cut when it is read
+MAX_IMPORT_BYTES = 10_000_000  # as v1: a bound on memory for one imported text
 STORAGE_PATH_VARIABLE = "LM_CHAT_STORAGE_PATH"
+QUARANTINE_DIR = "quarantine"
 _UNSAFE_ID_CHARS = re.compile(r"[^A-Za-z0-9_-]")
 
 
@@ -96,14 +140,33 @@ class SessionSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class SessionScan:
+    """Result of ``HistoryStore.scan``.
+
+    ``sessions``: the readable sessions, newest first. ``corrupt``: names of files whose
+    content is not a valid session (``CorruptFileError``; candidates for ``quarantine``).
+    ``unreadable``: names of files that could not be read for another reason.
+    """
+
+    sessions: tuple[SessionSummary, ...]
+    corrupt: tuple[str, ...] = ()
+    unreadable: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class ChatSession:
-    """A stored conversation, including tool calls, tool results and reasoning."""
+    """A stored conversation, including tool calls, tool results and reasoning.
+
+    ``legacy``: read from a file in another format than v2 (v1). ``HistoryStore.save``
+    refuses it, so that file is never overwritten; save a copy with a new id instead.
+    """
 
     id: str
     title: str
     created_at: float
     updated_at: float
     messages: tuple[Message, ...]
+    legacy: bool = False
 
 
 class HistoryStore:
@@ -128,31 +191,102 @@ class HistoryStore:
             raise ValueError("a session id may hold only letters, digits, '_' and '-'")
         return self._directory / f"{session_id}.json"
 
+    @property
+    def quarantine_directory(self) -> Path:
+        """Where ``quarantine`` moves corrupt session files."""
+        return self._directory / QUARANTINE_DIR
+
     def list_sessions(self) -> tuple[SessionSummary, ...]:
         """Return stored sessions, newest first. Unreadable files are skipped with a warning."""
-        if not self._directory.is_dir():
-            return ()
+        return self.scan().sessions
+
+    def scan(self) -> SessionScan:
+        """Read every session file; see ``SessionScan``. Nothing is moved or changed.
+
+        Files whose name is not a session id (``safe_session_id``), and temporary files
+        of an interrupted write, are not session files and are ignored. A file that
+        cannot be read is tried once more after all the others, without waiting: another
+        process may have held it for a moment.
+
+        Raises:
+            ConfigError: the directory exists but cannot be listed.
+        """
+        try:
+            if not self._directory.is_dir():
+                return SessionScan(())
+            paths = sorted(p for p in self._directory.glob("*.json") if p.is_file())
+        except OSError as exc:
+            raise ConfigError(f"cannot list {self._directory}: {exc.strerror or exc}") from exc
         summaries: list[SessionSummary] = []
-        for path in self._directory.glob("*.json"):
-            if path.name.startswith("."):
-                continue  # a temporary file of an interrupted write
-            try:
-                session = self._read(path)
-            except ConfigError as exc:
-                _LOG.warning("history: %s skipped: %s", path.name, exc)
-                continue
-            summaries.append(
-                SessionSummary(session.id, session.title, session.updated_at, len(session.messages))
-            )
+        corrupt: list[str] = []
+        unreadable: list[str] = []
+        pending = [p for p in paths if p.stem and not _UNSAFE_ID_CHARS.search(p.stem)]
+        for last_try in (False, True):
+            failed: list[Path] = []
+            for path in pending:
+                try:
+                    session = self._read(path)
+                except CorruptFileError as exc:
+                    _LOG.warning("history: %s is not a valid session: %s", path.name, exc)
+                    corrupt.append(path.name)
+                except ConfigError as exc:
+                    if last_try:
+                        _LOG.warning("history: %s skipped: %s", path.name, exc)
+                        unreadable.append(path.name)
+                    else:
+                        failed.append(path)
+                else:
+                    summaries.append(
+                        SessionSummary(session.id, session.title, session.updated_at, len(session.messages))
+                    )
+            pending = failed
         summaries.sort(key=lambda s: s.updated_at, reverse=True)
-        return tuple(summaries)
+        return SessionScan(tuple(summaries), tuple(corrupt), tuple(unreadable))
+
+    def remove_stale_temp_files(self) -> int:
+        """Delete temporary files that interrupted writes left here; return how many."""
+        return remove_stale_temp_files(self._directory)
+
+    def quarantine(self, file_name: str) -> Path:
+        """Move the session file ``file_name`` into ``quarantine_directory``; return its new path.
+
+        The file keeps its content and gets a unique name, ``<id>.<UTC time>[.<n>].json``,
+        so a later file with the same name never overwrites it.
+
+        Raises:
+            KeyError: there is no such file (already moved or deleted).
+            ValueError: ``file_name`` is not the name of a session file.
+            ConfigError: the file exists but could not be moved.
+        """
+        stem, dot, suffix = file_name.rpartition(".")
+        if not (dot and stem and suffix == "json") or _UNSAFE_ID_CHARS.search(stem):
+            raise ValueError(f"not a session file name: {file_name!r}")
+        source = self._directory / file_name
+        if not source.is_file():
+            raise KeyError(file_name)
+        target_dir = self.quarantine_directory
+        ensure_private_dir(target_dir)
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        target = target_dir / f"{stem}.{stamp}.json"
+        number = 1
+        while target.exists():
+            target = target_dir / f"{stem}.{stamp}.{number}.json"
+            number += 1
+        try:
+            os.replace(source, target)
+        except FileNotFoundError:
+            raise KeyError(file_name) from None
+        except OSError as exc:
+            raise ConfigError(f"cannot move {source} to {target_dir}: {exc.strerror or exc}") from exc
+        return target
 
     def load(self, session_id: str) -> ChatSession:
         """Load one session.
 
         Raises:
             KeyError: no session with ``session_id``.
-            ConfigError: the file exists but cannot be parsed.
+            CorruptFileError: the file's content is not a valid session.
+            ConfigError: the file exists but cannot be read.
         """
         try:
             path = self._path(session_id)
@@ -160,15 +294,18 @@ class HistoryStore:
             raise KeyError(session_id) from None
         if not path.is_file():
             raise KeyError(session_id)
-        return self._read(path)
+        return self._read(path, wait_for_lock=True)
 
     def save(self, session: ChatSession) -> None:
         """Write one session atomically.
 
         Raises:
             ConfigError: the file could not be written; the previous file is unchanged.
-            ValueError: the session id is not a safe file name (see ``safe_session_id``).
+            ValueError: the session id is not a safe file name (see ``safe_session_id``),
+                or the session is ``legacy`` (see ``ChatSession``).
         """
+        if session.legacy:
+            raise ValueError("a session read from an older file must be saved under a new id")
         write_json_atomic(self._path(session.id), session_to_json(session))
 
     def delete(self, session_id: str) -> None:
@@ -182,7 +319,7 @@ class HistoryStore:
         except ValueError:
             return
         try:
-            path.unlink(missing_ok=True)
+            retry_while_locked(lambda: path.unlink(missing_ok=True))
         except OSError as exc:
             raise ConfigError(f"cannot delete {path}: {exc.strerror or exc}") from exc
 
@@ -201,7 +338,8 @@ class HistoryStore:
         Raises:
             ConfigError: the text is too large or is not a valid session.
         """
-        if len(text.encode("utf-8")) > MAX_IMPORT_BYTES:
+        # "surrogatepass": exported text can hold a lone surrogate, which plain UTF-8 refuses.
+        if len(text.encode("utf-8", "surrogatepass")) > MAX_IMPORT_BYTES:
             raise ConfigError(f"the session is larger than {MAX_IMPORT_BYTES} bytes")
         try:
             decoded: object = json.loads(text)
@@ -218,21 +356,32 @@ class HistoryStore:
             session_id = new_session_id()
         if (self._directory / f"{session_id}.json").exists():
             session_id = new_session_id()
-        session = replace(session, id=session_id)
+        session = replace(session, id=session_id, legacy=False)
         ensure_private_dir(self._directory)
         self.save(session)
         return session
 
-    def _read(self, path: Path) -> ChatSession:
-        """Read one session file. The file name is the id; an id inside the file is ignored."""
-        data = read_json_object(path, max_bytes=MAX_IMPORT_BYTES)
+    def _read(self, path: Path, *, wait_for_lock: bool = False) -> ChatSession:
+        """Read one session file. The file name is the id; an id inside the file is ignored.
+
+        Raises:
+            CorruptFileError: the content is not JSON, or not a valid v2 session.
+            ConfigError: the file cannot be read, is gone, or is not a v2 file and
+                cannot be used (newer, or damaged v1): it is not ours to move.
+        """
+        data = read_json_object(path, wait_for_lock=wait_for_lock)
         if data is None:
             raise ConfigError(f"{path.name} disappeared while it was read")
         try:
             mtime = path.stat().st_mtime
         except OSError:
             mtime = time.time()
-        return replace(session_from_json(data, path.stem, mtime), id=path.stem)
+        try:
+            session = session_from_json(data, path.stem, mtime)
+        except ConfigError as exc:
+            error = CorruptFileError if data.get("schema_version") == SCHEMA_VERSION else ConfigError
+            raise error(f"{path.name}: {exc}") from None
+        return replace(session, id=path.stem)
 
 
 # --- serialization ------------------------------------------------------------------
@@ -301,10 +450,43 @@ def _time(value: JsonValue, fallback: float) -> float:
     return seconds
 
 
-def _objects(value: JsonValue) -> list[JsonObject]:
-    if not isinstance(value, list):
+def _objects(value: JsonValue, what: str) -> list[JsonObject]:
+    """``value`` as a list of objects; an absent list is empty.
+
+    Raises:
+        ValueError: it is not a list, or an entry is not an object. Nothing is dropped.
+    """
+    if value is None:
         return []
-    return [cast("JsonObject", item) for item in value if isinstance(item, dict)]
+    if not isinstance(value, list):
+        raise ValueError(f"{what} is not a list")
+    for number, item in enumerate(value, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"{what} entry #{number} is not an object")
+    return cast("list[JsonObject]", value)
+
+
+def _title(value: JsonValue) -> str:
+    """A title on one line, at most ``MAX_TITLE_CHARS`` long."""
+    title = " ".join(_text(value).split())
+    if len(title) > MAX_TITLE_CHARS:
+        title = title[: MAX_TITLE_CHARS - 3].rstrip() + "..."
+    return title or DEFAULT_TITLE
+
+
+def _check_schema(data: JsonObject) -> None:
+    """Refuse a ``schema_version`` this version does not know. v1 files have none.
+
+    Raises:
+        ConfigError: the version is newer, or not a version number.
+    """
+    if "schema_version" not in data:
+        return
+    version = data["schema_version"]
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise ConfigError("schema_version is not a version number")
+    if version > SCHEMA_VERSION:
+        raise ConfigError(f"written by a newer version of LM-Chat (schema_version {version})")
 
 
 def _message_from_json(raw: JsonObject) -> Message:
@@ -316,10 +498,12 @@ def _message_from_json(raw: JsonObject) -> Message:
             _text(c.get("arguments_json")) or "{}",
             sig if isinstance(sig := c.get("signature"), str) else None,
         )
-        for c in _objects(raw.get("tool_calls"))
+        for c in _objects(raw.get("tool_calls"), "tool_calls")
     )
     result: ToolResult | None = None
-    if isinstance(raw_result := raw.get("tool_result"), dict):
+    if (raw_result := raw.get("tool_result")) is not None:
+        if not isinstance(raw_result, dict):
+            raise ValueError("tool_result is not an object")
         r = cast("JsonObject", raw_result)
         result = ToolResult(
             _text(r.get("call_id")),
@@ -330,7 +514,7 @@ def _message_from_json(raw: JsonObject) -> Message:
         )
     reasoning = tuple(
         ReasoningBlock(_text(r.get("text")), sig if isinstance(sig := r.get("signature"), str) else None)
-        for r in _objects(raw.get("reasoning"))
+        for r in _objects(raw.get("reasoning"), "reasoning")
     )
     blocks = tuple(
         ContentBlock(
@@ -338,7 +522,7 @@ def _message_from_json(raw: JsonObject) -> Message:
             idx if isinstance(idx := b.get("index"), int) and not isinstance(idx, bool) else 0,
             _text(b.get("text")),
         )
-        for b in _objects(raw.get("blocks"))
+        for b in _objects(raw.get("blocks"), "blocks")
     )
     return Message(role, _text(raw.get("content")), calls, result, reasoning, blocks)
 
@@ -347,17 +531,22 @@ def session_from_json(data: JsonObject, fallback_id: str, fallback_time: float |
     """Parse a v2 or v1 session object.
 
     Raises:
-        ConfigError: a v2 message is not valid (the whole session is refused, so a
-            tool call is never left without its result).
+        ConfigError: the ``schema_version`` is not supported, a time is not valid, or
+            ``messages`` is not a list of valid messages (the whole session is refused,
+            so nothing is dropped and a tool call is never left without its result).
     """
+    _check_schema(data)
     now = time.time() if fallback_time is None else fallback_time
     is_v1 = "schema_version" not in data and "session_id" in data
     raw_id = _text(data.get("session_id" if is_v1 else "id")) or fallback_id
     created = _time(data.get("created_at"), now)
     updated = _time(data.get("updated_at"), created)
-    title = _text(data.get("title")).strip() or DEFAULT_TITLE
     messages: list[Message] = []
-    for number, raw in enumerate(_objects(data.get("messages")), start=1):
+    try:
+        entries = _objects(data.get("messages"), "messages")
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from None
+    for number, raw in enumerate(entries, start=1):
         if is_v1:
             role = _text(raw.get("role"))
             if role in (Role.USER.value, Role.ASSISTANT.value):
@@ -370,4 +559,5 @@ def session_from_json(data: JsonObject, fallback_id: str, fallback_time: float |
         if message.role == Role.SYSTEM:
             continue  # the loop builds its own system message
         messages.append(message)
-    return ChatSession(raw_id, title, created, updated, tuple(messages))
+    legacy = data.get("schema_version") != SCHEMA_VERSION
+    return ChatSession(raw_id, _title(data.get("title")), created, updated, tuple(messages), legacy)

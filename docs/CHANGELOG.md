@@ -87,6 +87,13 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   real loop, `KitSceneGateway`, `KitPythonExecutor` and approval gate. (#163)
 - CI: 80% branch-coverage gate on the package without `kit/`, JUnit and coverage reports
   kept per commit SHA, and `docs/QA_MATRIX.md`. (#165)
+- READ tools `audit_missing_assets` (sublayers, references, payloads and asset attributes
+  that do not resolve, with the authoring layer and prim, capped) and `get_layer_stack`
+  (layers in strength order with anonymous, dirty, muted and missing flags and the edit
+  target), on both scene gateways. Neither contacts another machine: the audit counts
+  network paths, and variable expressions it cannot evaluate, as not checked. It also
+  counts muted layers, files the stage has not opened and prims with value clips, and does
+  not call itself complete when there are any. (LMCHAT-17)
 - Command-line host, `python -m orlandodorival.lm_chat.cli --stage <file.usda>`: the same
   agent loop on a USD file with usd-core, without Omniverse. y/N approval prompts in the
   terminal (denied when stdin is not a terminal; `--approve-writes` covers WRITE only),
@@ -103,13 +110,48 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   tools on a USD file for any MCP client, over stdio, on the official MCP Python SDK
   (optional extra `mcp-server`). Read-only by default; `--allow-writes` adds
   `apply_scene_ops` and `undo_last`, and `--save-to` adds `save_stage`, which never writes
-  a file the stage uses. Results carry text and structured content. (LMCHAT-40)
+  a file the stage uses. Those files are listed once, by a background process, so network
+  shares that do not answer delay neither start-up nor each save. Results carry text and
+  structured content. (LMCHAT-40)
 - Evaluation harness, `python -m evals`: eleven scenarios on USD stages, scored on the
-  final stage without an LLM judge; an independent check that no write skipped approval;
+  final stage, and on a fixed last line where the answer matters, without an LLM judge; an
+  independent check that no write skipped approval;
   tool-call validity, latency, tokens and cost; a cost cap per run; live runs recorded as
   cassettes that CI replays without network or keys. No live results yet. The
   OpenAI-compatible adapter takes `upstream_url`, so that a proxy in front of the server
   does not change the request dialect. (LMCHAT-41)
+- Saved chats in the Kit window (LMCHAT-22): each turn that ends without a provider error
+  is saved, the newest chat comes back when the extension starts again, and a "Saved
+  chats" list opens, filters (by title), refreshes and deletes chats (two clicks: Delete,
+  then Confirm); New chat starts an empty one. A turn that a provider error ended is saved
+  with the next good turn, or when the user leaves the chat. Kit setting
+  `/exts/orlandodorival.lm_chat/saveHistory` (default true). Headless logic in `app/sessions.py` (`SessionManager`).
+
+### Fixed
+
+- When a turn runs out of tool rounds or repairs, the last request now tells the model that
+  no more tools can be used. The notice goes after the last tool result, in that request
+  only, and is not saved in the chat. (LMCHAT-37)
+- A turn that ends with only a tool call written as text (Gemma, Hermes and Qwen syntax), or
+  with nothing after a budget ran out, is reported as "The model gave no answer" in the CLI
+  and the Kit window; the original text stays visible. In `--json`, `turn_finished` has an
+  empty `answer` and the text in the new `raw_answer`. (LMCHAT-37)
+- CLI: a `--prompt` run with a turn stopped by a budget, or without an answer, ends with the
+  new exit code 3 instead of 0. (LMCHAT-37)
+- A chat history file that is not valid JSON (whichever version wrote it), or a v2 file
+  that is not a valid session, is moved unchanged to `<history folder>/quarantine/`,
+  instead of being skipped or stopping the window. A file that cannot be used for another
+  reason (an I/O error, a newer `schema_version`, a v1 file that is valid JSON but not a
+  valid session) is left in place. The notice in the window names the files. (LMCHAT-22)
+- The content of v1 chat files is never changed: going on with a v1 chat saves it as a new chat.
+  Saved chats have no size limit; the 10 MB limit is for `import_json` only. (LMCHAT-22)
+- Text with a lone surrogate no longer raises `TypeError` in the window or the approval
+  prompt; it is shown as a `\u` escape. (LMCHAT-22)
+- On Windows, a history or settings file that another process holds for a moment is
+  tried again; temporary files of interrupted writes are deleted at startup. (LMCHAT-22)
+- Saving text with a lone surrogate (half of a UTF-16 pair, which models and MCP servers
+  can send) no longer fails with `UnicodeEncodeError`; it is written as a `\u` escape
+  and read back unchanged. (LMCHAT-22)
 
 ### Changed
 
@@ -140,6 +182,12 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Approval prompts for `run_python` and MCP calls show hidden characters (bidirectional
   overrides, zero-width, tag, filler and control characters, and a lone carriage return)
   as escapes, and `run_python`'s lint names the lines that hold them. (#167)
+- An MCP server can no longer fake its own approval prompt through a tool name: the name is
+  quoted on one line, escaped and cut to 120 characters. MCP arguments are never cut in the
+  prompt; a call that takes more than 20,000 characters to show is refused. (LMCHAT-47)
+- `apply_scene_ops` previews and lint warnings show hidden characters as escapes, one op per
+  line. The lint lists risky calls first and at most 20 lines with hidden characters.
+  (LMCHAT-47)
 - Provider error text is redacted before it is cut to its length limit, so a key at the
   cut is no longer partly shown. (#167)
 

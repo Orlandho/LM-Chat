@@ -19,8 +19,9 @@ script can follow a turn. Every object has a ``type``:
   text the model sent); only for calls that passed validation and approval;
 - ``tool_call_finished``: ``call_id``, ``tool``, ``is_error``, ``trusted``, ``content``;
   for every call, denied and invalid ones included;
-- ``turn_finished``: ``reason``, ``answer`` (the last assistant text), ``error`` (null,
-  or ``kind``, ``message``, ``status``);
+- ``turn_finished``: ``reason``, ``answer`` (the last assistant text), ``raw_answer``
+  (null; when the model gave no answer, the text it ended with, and then ``answer`` is
+  empty), ``error`` (null, or ``kind``, ``message``, ``status``);
 - notices: ``cancelled``, ``undo``, ``saved``, ``not_saved``, ``error``, ``info``,
   each with a ``message`` and sometimes a ``path``.
 
@@ -34,6 +35,7 @@ from typing import Protocol, TextIO
 
 from ..agent.approval import ApprovalDecision, ApprovalRequest
 from ..agent.events import (
+    NO_ANSWER_TEXT,
     AgentEvent,
     RoundStarted,
     ToolCallFinished,
@@ -44,7 +46,7 @@ from ..agent.events import (
 from ..domain.events import ReasoningDelta, TextDelta
 from ..domain.messages import ToolResult
 from ..domain.values import JsonObject, JsonValue
-from .session import answer_text
+from .session import answer_text, last_text
 from .terminal import clean, short
 
 
@@ -120,6 +122,8 @@ class TextOutput(EventSink):
 
     def _finish(self, event: TurnFinished) -> None:
         self._end_line()
+        if event.no_answer:
+            self._line(f"[{NO_ANSWER_TEXT}]")
         note = _END_NOTES.get(event.reason)
         if note is not None:
             self._line(note)
@@ -151,6 +155,7 @@ def _turn_json(event: TurnFinished) -> JsonObject:
         "type": "turn_finished",
         "reason": event.reason.value,
         "answer": answer_text(event),
+        "raw_answer": last_text(event) if event.no_answer else None,
         "error": error,
     }
 

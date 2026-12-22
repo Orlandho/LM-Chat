@@ -17,6 +17,9 @@ from typing import TypeAlias, cast
 
 from ..domain.scene import (
     ApplyResult,
+    AssetAuditLimits,
+    LayerStackReport,
+    MissingAssetsReport,
     PrimDetail,
     PrimQuery,
     SceneOp,
@@ -55,6 +58,18 @@ class RecordingGateway(SceneGateway):
         """See ``SceneGateway.find_prims``."""
         result = self._inner.find_prims(query)
         self._last = {"paths": list(result), "limit_reached": len(result) >= query.limit}
+        return result
+
+    def audit_missing_assets(self, limits: AssetAuditLimits) -> MissingAssetsReport:
+        """See ``SceneGateway.audit_missing_assets``."""
+        result = self._inner.audit_missing_assets(limits)
+        self._last = _to_object({**asdict(result), "complete": result.complete})
+        return result
+
+    def layer_stack(self) -> LayerStackReport:
+        """See ``SceneGateway.layer_stack``."""
+        result = self._inner.layer_stack()
+        self._last = _to_object(asdict(result))
         return result
 
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
@@ -98,6 +113,14 @@ def _object(properties: dict[str, JsonValue]) -> _Schema:
     return {"type": "object", "properties": properties, "required": list(properties)}
 
 
+_ASSET: dict[str, JsonValue] = {
+    "kind": _STRING,
+    "asset_path": _STRING,
+    "layer": _STRING,
+    "spec_path": _STRING,
+}
+
+
 _DATA_SCHEMAS: dict[str, _Schema] = {
     "scene_snapshot": _object(
         {
@@ -139,6 +162,48 @@ _DATA_SCHEMAS: dict[str, _Schema] = {
         }
     ),
     "find_prims": _object({"paths": _STRINGS, "limit_reached": _BOOLEAN}),
+    "audit_missing_assets": _object(
+        {
+            "missing": {"type": "array", "items": _object(_ASSET)},
+            "layers_scanned": _INTEGER,
+            "layers_total": _INTEGER,
+            "specs_checked": _INTEGER,
+            "paths_checked": _INTEGER,
+            "modules_skipped": _INTEGER,
+            "stopped": _OPTIONAL_STRING,
+            "network_unchecked": _INTEGER,
+            "expressions_unchecked": _INTEGER,
+            "unchecked_examples": {"type": "array", "items": _object({"reason": _STRING, **_ASSET})},
+            "layers_muted": _INTEGER,
+            "layers_not_open": _INTEGER,
+            "prims_with_clips": _INTEGER,
+            "complete": {
+                "type": "boolean",
+                "description": "Nothing was left out. Asset paths in metadata are never checked.",
+            },
+        }
+    ),
+    "get_layer_stack": _object(
+        {
+            "layers": {
+                "type": "array",
+                "items": _object(
+                    {
+                        "identifier": _STRING,
+                        "depth": _INTEGER,
+                        "session": _BOOLEAN,
+                        "anonymous": _BOOLEAN,
+                        "dirty": _BOOLEAN,
+                        "muted": _BOOLEAN,
+                        "missing": _BOOLEAN,
+                        "edit_target": _BOOLEAN,
+                    }
+                ),
+            },
+            "edit_target": _OPTIONAL_STRING,
+            "truncated": _BOOLEAN,
+        }
+    ),
     "apply_scene_ops": _object({"applied": _INTEGER, "created_paths": _STRINGS}),
     "undo_last": _object({"undone": _BOOLEAN, "remaining_steps": _INTEGER}),
     "save_stage": _object({"path": _STRING}),

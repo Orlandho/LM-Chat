@@ -21,7 +21,7 @@ Every tool declares one effect in its `ToolSpec` (`domain/tools.py`, `ToolEffect
 
 | Effect | Meaning | Tools | Approval |
 |---|---|---|---|
-| `READ` | Reads the stage or app state. | `scene_snapshot`, `describe_prim`, `find_prims` | Never asked. |
+| `READ` | Reads the stage or app state. | `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack` | Never asked. |
 | `WRITE` | Changes the open stage through `SceneGateway.apply`, as one undo step. | `apply_scene_ops` | Asked before each call. The prompt offers "Approve stage changes for the rest of this session", off by default. |
 | `EXTERNAL` | May act beyond the stage: files, network, processes, Kit settings. | `run_python`, every MCP tool (`mcp__<server>__<tool>`) | Asked before every call. Never remembered. |
 
@@ -58,8 +58,13 @@ Who enforces it:
     line break it is instead, and the `lint` warning still names it.
   - Not in the table, so shown as they are: lookalike letters (a Cyrillic `a`) and
     spaces other than U+0020.
+  - The same escapes are used in the `lint` warnings, the ops listed for
+    `apply_scene_ops` (where tabs and line breaks inside a path, name or value are
+    escaped too, so each op stays on its line) and MCP calls (below). The raw arguments
+    that Kit's prompt shows on demand are the exception: they are not escaped.
 - `lint` flags a fixed list of risky calls, modules and patterns (`os.system`,
-  `subprocess`, `shutil.rmtree`, `while True` without `break`, and others). It is a
+  `subprocess`, `shutil.rmtree`, `while True` without `break`, and others). These come
+  first; then the first 20 lines with hidden characters and how many more there are. It is a
   reading aid, not a security control: code can reach the same capabilities another way
   (`getattr`, `importlib`, the `omni` APIs). There is no import allowlist.
 - The code runs inside `atomic_undo_group`: the Kit commands it executes are one undo
@@ -82,6 +87,15 @@ out of scope for 2.0 (ADR-006, rejected alternative 6).
 - Every MCP tool is EXTERNAL. Its preview names the server, the local command and the
   exact arguments that will be sent, with hidden characters shown as escapes (as for
   `run_python`).
+  - The arguments are never cut. A call whose arguments take more than 20,000 characters
+    as shown, with indentation and escapes (`MAX_PREVIEW_ARGS_CHARS`), is refused without
+    asking, and the model is told to send a shorter one. Like a denial, the refusal is not
+    a repair, because the call is valid; `max_tool_rounds` still bounds the retries.
+  - The tool's name is the only text in the preview that the server chooses. It is shown
+    in double quotes on one line, with quotes, backslashes, line breaks and hidden
+    characters escaped, and cut to 120 characters, stating the cut. So a name cannot pass
+    for the arguments or push them out of view. The server's description and schema are
+    not in the preview.
 - The tool description the model sees says the server-provided text is untrusted. It is
   capped at 1,024 characters. A tool whose input schema is not an object or is over
   32 KiB is skipped.
@@ -135,11 +149,12 @@ its approval gate are not involved, so the trust model is different:
   are neither listed nor run. `run_python` and other EXTERNAL tools are never served.
 - **The input file is never modified.** Changes stay in memory. `save_stage` exists only
   with `--save-to`, takes no path from the model, and writes only that file, replacing it
-  if it exists. A target that is the input or any file the stage names is refused at
-  start-up and again at each save (`scene/usd_layers.py`). That covers sublayers,
-  references, payloads, value clips, inactive prims, unselected variants, links to those
-  files, and files that are named but missing. If the files cannot be listed, saving is
-  refused.
+  if it exists. A target that is the input or any file the stage names is refused at each
+  save (`scene/usd_layers.py`); the input and the layers already open are also refused at
+  start-up. That covers sublayers, references, payloads, value clips, inactive prims,
+  unselected variants, links to those files, and files that are named but missing. A
+  separate process lists them once, from the root file as it is on disk at start-up. While
+  the list is not ready, or if it cannot be made, saving is refused.
 - **File text is untrusted.** Unlike in the agent loop, READ results are wrapped in the
   envelope above, and so are errors that can quote the stage. Structured content carries
   the same warning in `notice`. As above, this helps the model; it is not a boundary.
@@ -148,7 +163,9 @@ its approval gate are not involved, so the trust model is different:
 - **Opening a stage reads every path it references,** including network paths. On Windows
   a UNC path (`\\server\share\...`) makes the system contact that server and may send it
   the user's Windows credentials (NTLM). Do not open stages from sources you do not trust.
-  With `--save-to`, the check above also opens layers that composition would skip.
+  With `--save-to`, the list above also opens layers that composition would skip, once.
+  Comparing the target with the list contacts no host, so a file on a share that did not
+  answer is known only by the name the stage gives it.
 - Stdout carries only the protocol. Logs and USD's own messages go to stderr. An
   unexpected exception is logged there, and the client gets a generic message.
 
@@ -158,7 +175,7 @@ Per turn, from `AgentBudgets` (`agent/loop.py`):
 
 | Budget | Default | Effect when reached |
 |---|---|---|
-| `max_tool_rounds` | 8 | Provider responses that request tools. When reached, one final request with no tools, then `TOOL_BUDGET_EXHAUSTED`. |
+| `max_tool_rounds` | 8 | Provider responses that request tools. When reached, one final request with no tools, which tells the model so, then `TOOL_BUDGET_EXHAUSTED`. |
 | `max_repairs` | 2 | Tool rounds with at least one invalid call (bad JSON, unknown tool, invalid arguments). When exceeded, one final request with no tools, then `REPAIR_BUDGET_EXHAUSTED`. Failures and denials are not repairs. |
 | `max_calls_per_round` | 8 | Calls beyond it get an error result without running. |
 | `tool_timeout_s` | 120.0 | Applies to tools that await (MCP). Synchronous tools (scene tools, `run_python`) cannot be interrupted. |
@@ -239,10 +256,23 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
   and the user profile paths) reach every server.
 - **Remembered WRITE approvals.** After the user opts in, `apply_scene_ops` runs without
   asking for the rest of the session. The changes stay undoable.
-- **Prompt injection.** Scene text (prim names, attribute values) and tool output can
-  steer the model. READ results, including scene text, are not wrapped in the envelope.
-  The control is approval of WRITE and EXTERNAL calls, so users must read what they
-  approve.
+- **Prompt injection.** Scene text (prim names, attribute values, asset paths, layer
+  identifiers) and tool output can steer the model. READ results, including scene text,
+  are not wrapped in the envelope. `audit_missing_assets` and `get_layer_stack` write
+  asset paths, layer identifiers and spec paths quoted, cut at 300 characters, with
+  line breaks and the hidden characters of `tools/_text.py` escaped. That text cannot
+  add lines of its own, but it still reaches the model. The control is approval of
+  WRITE and EXTERNAL calls, so users must read what they approve.
+- **Network paths in scene files.** `audit_missing_assets` and `get_layer_stack` run
+  without approval, so they never look up a path that leads to another machine: UNC paths
+  (`\\host`, `//host`), any `scheme://` (`omniverse://`, `https://`), paths relative to a
+  layer on one, and bare paths when a search folder is on one (`scene/usd_network.py`).
+  The audit counts those paths as "not checked (network)", with examples; it also counts
+  the variable expressions it cannot evaluate. A drive letter mapped to a share, or a
+  local link to one, is not recognised and is looked up. A search folder on a host set
+  with `Ar.DefaultResolver.SetDefaultSearchPath()` is not seen either, because USD has no
+  way to read it back, so bare paths are searched for there. Opening a stage is different:
+  USD itself contacts the hosts its layers name.
 - **Data sent to the provider.** Each turn sends a scene snapshot (up to 200 prims, depth
   6 by default), the conversation and tool results to the configured endpoint. With a
   cloud provider, that data leaves the machine.

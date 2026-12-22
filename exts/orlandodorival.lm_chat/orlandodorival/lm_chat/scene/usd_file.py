@@ -45,6 +45,7 @@ from pxr import Sdf, Usd
 
 from ..domain.errors import SceneError, SceneUnavailableError
 from .gateway import SceneGateway
+from .list_stage_files import is_remote, path_key
 from .session_argument import SESSION_ARGUMENT, without_session_argument
 from .usd_gateway import UsdSceneGateway
 
@@ -270,7 +271,11 @@ class UsdFileStage:
         if _same_file(target, self._path):
             return self.save()
         layers = self._stage.GetUsedLayers(includeClipLayers=True)
-        if any(layer.realPath and _same_file(target, Path(layer.realPath)) for layer in layers):
+        paths = [layer.realPath for layer in layers if layer.realPath]
+        # A layer on a network share is compared by name only: its host may not answer now.
+        if path_key(str(target)) in {path_key(path) for path in paths} or (
+            target.exists() and any(_same_file(target, Path(path)) for path in paths if not is_remote(path))
+        ):
             raise SceneError(f"could not write {target}: the stage uses that file as a sublayer or reference")
         self._write(target, {})
         return target

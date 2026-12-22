@@ -1,0 +1,538 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""``app.sessions.SessionManager``: save, restore, list, open, new, delete, quarantine."""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from orlandodorival.lm_chat.agent import TurnFinished
+from orlandodorival.lm_chat.app import _files, history
+from orlandodorival.lm_chat.app.compose import build_services
+from orlandodorival.lm_chat.app.history import (
+    DEFAULT_TITLE,
+    QUARANTINE_DIR,
+    ChatSession,
+    HistoryStore,
+    SessionScan,
+    SessionSummary,
+)
+from orlandodorival.lm_chat.app.sessions import SessionManager, describe_session, filter_sessions
+from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
+from orlandodorival.lm_chat.domain import ConfigError, JsonObject, Message, ToolCall, ToolResult
+from orlandodorival.lm_chat.providers import ChatProvider, ProviderConfig, ProviderKind
+
+from ..agent.fakes import FakeGate, FakeProvider, text_round, tool_round
+from ..tools.fake_scene import FakeScene
+
+FIRST = (Message.user("Make a red cube"), Message.assistant("Done."))
+SECOND = (*FIRST, Message.user("Now a sphere"), Message.assistant("Done again."))
+
+
+class Clock:
+    """A clock that moves one second per call."""
+
+    def __init__(self, start: float = 1_800_000_000.0) -> None:
+        self.now = start
+
+    def __call__(self) -> float:
+        self.now += 1.0
+        return self.now
+
+
+@pytest.fixture
+def folder(tmp_path: Path) -> Path:
+    path = tmp_path / "sessions"
+    path.mkdir()
+    return path
+
+
+def _manager(directory: Path, store: HistoryStore | None = None) -> SessionManager:
+    return SessionManager(store or HistoryStore(directory), clock=Clock())
+
+
+def _json_files(directory: Path) -> list[str]:
+    return sorted(p.name for p in directory.glob("*.json"))
+
+
+def _quarantined(directory: Path) -> list[Path]:
+    return sorted((directory / QUARANTINE_DIR).glob("*.json"))
+
+
+# Save and restore
+
+
+def test_a_new_session_is_empty_and_writes_nothing(folder: Path) -> None:
+    manager = _manager(folder)
+    assert manager.current.messages == ()
+    assert manager.current.title == DEFAULT_TITLE
+    assert manager.summaries() == ()
+    assert manager.restore_latest() is None
+    assert manager.current.messages == ()
+    assert list(folder.iterdir()) == []
+
+
+def test_record_saves_the_session_titled_after_the_first_prompt(folder: Path) -> None:
+    manager = _manager(folder)
+    manager.record(FIRST)
+    session = manager.current
+    assert session.title == "Make a red cube"
+    assert _json_files(folder) == [f"{session.id}.json"]
+    assert HistoryStore(folder).load(session.id) == session
+    assert manager.summaries() == (SessionSummary(session.id, "Make a red cube", session.updated_at, 2),)
+
+
+def test_record_again_keeps_title_and_creation_time(folder: Path) -> None:
+    manager = _manager(folder)
+    manager.record(FIRST)
+    first = manager.current
+    manager.record(SECOND)
+    second = manager.current
+    assert (second.id, second.title, second.created_at) == (first.id, first.title, first.created_at)
+    assert second.updated_at > first.updated_at
+    assert HistoryStore(folder).load(first.id).messages == SECOND
+    assert [s.message_count for s in manager.summaries()] == [4]
+
+
+def test_a_session_without_a_prompt_keeps_the_default_title(folder: Path) -> None:
+    manager = _manager(folder)
+    manager.record((Message.user("   "), Message.assistant("?")))
+    assert manager.current.title == DEFAULT_TITLE
+
+
+def test_the_session_survives_a_reload(folder: Path) -> None:
+    before = _manager(folder)
+    before.record(FIRST)
+    before.start_new()
+    before.record((Message.user("Second chat"), Message.assistant("ok")))
+    newest = before.current
+
+    after = _manager(folder)  # a new extension instance on the same folder
+    assert after.restore_latest() is None
+    assert after.current == newest
+    assert [s.title for s in after.summaries()] == ["Second chat", "Make a red cube"]
+
+
+def test_tool_calls_results_and_untrusted_flags_survive_a_reload(folder: Path) -> None:
+    call = ToolCall("c1", "run_python", '{"code": "print(1)"}')
+    messages = (
+        Message.user("Run it"),
+        Message.assistant(tool_calls=(call,)),
+        Message.tool(ToolResult("c1", "run_python", "<untrusted-data>1", trusted=False)),
+        Message.assistant("It printed 1."),
+    )
+    _manager(folder).record(messages)
+    after = _manager(folder)
+    after.restore_latest()
+    assert after.current.messages == messages
+
+
+def test_a_lone_surrogate_from_a_model_or_tool_is_saved_and_restored(folder: Path) -> None:
+    # Half a surrogate pair can reach the history from model text or MCP output.
+    messages = (
+        Message.user("Describe the prim"),
+        Message.assistant(tool_calls=(ToolCall("c1", "describe_prim", '{"path": "/World/\ud83d"}'),)),
+        Message.tool(ToolResult("c1", "describe_prim", "name: \udcff", trusted=False)),
+        Message.assistant("It is called \ud83d."),
+    )
+    _manager(folder).record(messages)
+    after = _manager(folder)
+    assert after.restore_latest() is None  # no notice: the file is not corrupt
+    assert after.current.messages == messages
+
+
+def test_a_failed_save_raises_and_keeps_the_messages(tmp_path: Path) -> None:
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("a file where the history folder should be", encoding="utf-8")
+    manager = _manager(blocker)
+    with pytest.raises(ConfigError, match="cannot create"):
+        manager.record(FIRST)
+    assert manager.current.messages == FIRST  # the next record writes them all
+    assert manager.summaries() == ()
+
+
+def test_a_failed_write_leaves_the_previous_file_whole(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = _manager(folder)
+    manager.record(FIRST)
+    path = folder / f"{manager.current.id}.json"
+    saved = path.read_bytes()
+
+    def fail(_src: object, _dst: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(_files.os, "replace", fail)
+    with pytest.raises(ConfigError, match="No space left"):
+        manager.record(SECOND)
+    assert path.read_bytes() == saved
+    assert [p.name for p in folder.iterdir()] == [path.name]  # no temporary file left
+
+
+# Corrupt and unreadable files
+
+
+def test_restore_quarantines_a_corrupt_file_and_restores_the_newest_good_one(folder: Path) -> None:
+    good = _manager(folder)
+    good.record(FIRST)
+    (folder / "broken.json").write_text("{not json", encoding="utf-8")
+    invalid = {"schema_version": 2, "messages": [{"role": "tool", "content": "no result"}]}
+    (folder / "invalid.json").write_text(json.dumps(invalid), encoding="utf-8")
+
+    manager = _manager(folder)
+    notice = manager.restore_latest()
+
+    assert manager.current == good.current
+    assert notice is not None
+    assert "2 chat history files could not be read and were moved to" in notice
+    assert str(folder / QUARANTINE_DIR) in notice
+    assert _json_files(folder) == [f"{good.current.id}.json"]
+    moved = _quarantined(folder)
+    assert [p.name.split(".")[0] for p in moved] == ["broken", "invalid"]
+    assert notice.endswith(f": {moved[0].name}, {moved[1].name}.")  # as they are named there
+    assert moved[0].read_text(encoding="utf-8") == "{not json"  # kept unchanged
+    assert manager.restore_latest() is None  # nothing left to report
+
+
+def test_restore_with_only_corrupt_files_starts_a_new_chat(folder: Path) -> None:
+    (folder / "broken.json").write_text("[]", encoding="utf-8")
+    manager = _manager(folder)
+    notice = manager.restore_latest()
+    moved = _quarantined(folder)[0]
+    assert notice == f"1 chat history file could not be read and was moved to {moved.parent}: {moved.name}."
+    assert manager.current.messages == ()
+    assert manager.summaries() == ()
+
+
+def test_a_chat_over_the_import_limit_is_restored_and_continued(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(history, "MAX_IMPORT_BYTES", 100)
+    before = _manager(folder)
+    before.record((Message.user("an older, small chat"),))
+    before.start_new()
+    before.record((Message.user("x" * 500),))
+    after = _manager(folder)
+    assert after.restore_latest() is None
+    assert after.current == before.current
+    after.record((*after.current.messages, Message.assistant("ok")))
+    assert len(_json_files(folder)) == 2  # the big chat went on in its own file
+
+
+def test_a_v1_chat_goes_on_in_a_new_file_and_its_own_never_changes(folder: Path) -> None:
+    v1: JsonObject = {
+        "session_id": "old_1",
+        "title": "Old chat",
+        "created_at": "2026-11-01T10:00:00+00:00",
+        "updated_at": "2026-11-01T10:05:00+00:00",
+        "messages": [
+            {"role": "system", "content": "sys", "metadata": {}},
+            {"role": "user", "content": "hello", "metadata": {}},
+            {"role": "assistant", "content": "hi", "metadata": {"model": "m"}},
+            {"role": "tool", "content": "orphan", "metadata": {}},
+        ],
+        "metadata": {"kept": True},
+    }
+    path = folder / "old_1.json"
+    path.write_text(json.dumps(v1), encoding="utf-8")
+    original = path.read_bytes()
+
+    manager = _manager(folder)
+    assert manager.restore_latest() is None
+    assert manager.current.id == "old_1"
+    assert _json_files(folder) == ["old_1.json"]  # opening writes nothing
+    messages = (*manager.current.messages, Message.user("more"), Message.assistant("ok"))
+    manager.record(messages)
+    copy = manager.current
+    manager.record((*messages, Message.user("and more")))
+
+    assert path.read_bytes() == original
+    assert copy.id != "old_1"
+    assert manager.current.id == copy.id  # one copy, not one per turn
+    assert _json_files(folder) == sorted([f"{copy.id}.json", "old_1.json"])
+    assert [s.id for s in manager.summaries()] == [copy.id, "old_1"]
+    again = _manager(folder)
+    again.restore_latest()
+    assert again.current == manager.current
+    assert again.current.title == "Old chat"
+    assert again.current.messages[:4] == messages
+
+
+def test_restore_deletes_abandoned_temporary_files(folder: Path) -> None:
+    stale = folder / ".abc.json.123.tmp"
+    stale.write_text("{", encoding="utf-8")
+    os.utime(stale, (0, 0))
+    assert _manager(folder).restore_latest() is None
+    assert list(folder.iterdir()) == []
+
+
+def test_unreadable_files_are_skipped_and_left_in_place(folder: Path) -> None:
+    (folder / "newer.json").write_text('{"schema_version": 3}', encoding="utf-8")
+    manager = _manager(folder)
+    notice = manager.restore_latest()
+    name = _json_files(folder)[0]
+    assert notice == f"1 chat history file could not be read and was skipped: {name}."
+    assert _json_files(folder) == [name]
+    assert _quarantined(folder) == []
+    assert manager.current.messages == ()
+
+
+class _NoQuarantine(HistoryStore):
+    def __init__(self, directory: Path, error: Exception) -> None:
+        super().__init__(directory)
+        self.error = error
+
+    def quarantine(self, file_name: str) -> Path:
+        raise self.error
+
+
+def test_a_corrupt_file_that_cannot_be_moved_is_reported_as_skipped(folder: Path) -> None:
+    (folder / "broken.json").write_text("{", encoding="utf-8")
+    store = _NoQuarantine(folder, ConfigError("locked"))
+    notice = _manager(folder, store).restore_latest()
+    assert notice == "1 chat history file could not be read and was skipped: broken.json."
+    assert _json_files(folder) == ["broken.json"]
+
+
+def test_a_corrupt_file_deleted_before_the_move_is_ignored(folder: Path) -> None:
+    (folder / "broken.json").write_text("{", encoding="utf-8")
+    store = _NoQuarantine(folder, KeyError("broken.json"))
+    assert _manager(folder, store).restore_latest() is None
+
+
+class _Unlistable(HistoryStore):
+    def scan(self) -> SessionScan:
+        raise ConfigError("cannot list the folder: Access is denied")
+
+
+def test_a_folder_that_cannot_be_listed_starts_a_new_chat(folder: Path) -> None:
+    manager = _manager(folder, _Unlistable(folder))
+    notice = manager.restore_latest()
+    expected = (
+        "Chat history could not be read (cannot list the folder: Access is denied). Starting a new chat."
+    )
+    assert notice == expected
+    assert manager.current.messages == ()
+    with pytest.raises(ConfigError, match="Access is denied"):
+        manager.refresh()
+
+
+class _Vanishing(HistoryStore):
+    """``load`` fails for ``missing``, as if the file was deleted after the scan."""
+
+    def __init__(self, directory: Path, missing: str) -> None:
+        super().__init__(directory)
+        self.missing = missing
+
+    def load(self, session_id: str) -> ChatSession:
+        if session_id == self.missing:
+            raise KeyError(session_id)
+        return super().load(session_id)
+
+
+def test_restore_falls_back_to_the_next_session_when_the_newest_vanished(folder: Path) -> None:
+    first = _manager(folder)
+    first.record(FIRST)
+    older = first.current
+    first.start_new()
+    first.record((Message.user("newer"),))
+    manager = _manager(folder, _Vanishing(folder, first.current.id))
+    notice = manager.restore_latest()
+    assert notice == "That chat no longer exists."
+    assert manager.current == older
+
+
+# Open, new, delete
+
+
+def test_open_switches_the_current_session(folder: Path) -> None:
+    manager = _manager(folder)
+    manager.record(FIRST)
+    first = manager.current
+    manager.start_new()
+    assert manager.current.messages == ()
+    assert manager.current.id != first.id
+    assert manager.open(first.id) == first
+    assert manager.current == first
+    assert manager.open(first.id) is manager.current  # already open: no disk access
+
+
+def test_open_a_missing_session_raises_and_drops_it_from_the_list(folder: Path) -> None:
+    manager = _manager(folder)
+    manager.record(FIRST)
+    gone = manager.current.id
+    manager.start_new()
+    (folder / f"{gone}.json").unlink()
+    with pytest.raises(ConfigError, match="no longer exists"):
+        manager.open(gone)
+    assert manager.summaries() == ()
+    with pytest.raises(ConfigError, match="no longer exists"):
+        manager.open("../../etc")
+
+
+def test_open_a_corrupt_session_quarantines_it(folder: Path) -> None:
+    manager = _manager(folder)
+    manager.record(FIRST)
+    broken = manager.current.id
+    manager.start_new()
+    current = manager.current
+    (folder / f"{broken}.json").write_text("{", encoding="utf-8")
+    with pytest.raises(ConfigError, match="could not be read and was moved to") as info:
+        manager.open(broken)
+    assert str(folder / QUARANTINE_DIR) in str(info.value)
+    assert manager.current == current
+    assert manager.summaries() == ()
+    assert _json_files(folder) == []
+    assert len(_quarantined(folder)) == 1
+
+
+def test_open_an_unreadable_session_raises_and_leaves_it(folder: Path) -> None:
+    (folder / "newer.json").write_text('{"schema_version": 3}', encoding="utf-8")
+    with pytest.raises(ConfigError, match=r"could not be opened: .*newer version of LM-Chat"):
+        _manager(folder).open("newer")
+    assert _json_files(folder) == ["newer.json"]
+
+
+def test_a_corrupt_session_that_cannot_be_moved_is_still_reported(folder: Path) -> None:
+    (folder / "broken.json").write_text("{", encoding="utf-8")
+    manager = _manager(folder, _NoQuarantine(folder, ConfigError("locked")))
+    with pytest.raises(ConfigError, match="could not be read: locked"):
+        manager.open("broken")
+    manager = _manager(folder, _NoQuarantine(folder, KeyError("broken.json")))
+    with pytest.raises(ConfigError, match="no longer exists"):
+        manager.open("broken")
+
+
+def test_delete_another_session(folder: Path) -> None:
+    manager = _manager(folder)
+    manager.record(FIRST)
+    other = manager.current.id
+    manager.start_new()
+    manager.record((Message.user("keep me"),))
+    kept = manager.current
+    assert manager.delete(other) is False
+    assert manager.current == kept
+    assert [s.id for s in manager.summaries()] == [kept.id]
+    assert _json_files(folder) == [f"{kept.id}.json"]
+
+
+def test_delete_the_current_session_starts_a_new_one(folder: Path) -> None:
+    manager = _manager(folder)
+    manager.record(FIRST)
+    deleted = manager.current.id
+    assert manager.delete(deleted) is True
+    assert manager.current.id != deleted
+    assert manager.current.messages == ()
+    assert manager.summaries() == ()
+    assert _json_files(folder) == []
+    manager.record((Message.user("fresh"),))
+    assert _json_files(folder) == [f"{manager.current.id}.json"]
+
+
+class _Undeletable(HistoryStore):
+    def delete(self, session_id: str) -> None:
+        raise ConfigError(f"cannot delete {session_id}: in use")
+
+
+def test_a_failed_delete_raises_and_changes_nothing(folder: Path) -> None:
+    manager = _manager(folder, _Undeletable(folder))
+    manager.record(FIRST)
+    current = manager.current
+    with pytest.raises(ConfigError, match="in use"):
+        manager.delete(current.id)
+    assert manager.current == current
+    assert len(manager.summaries()) == 1
+
+
+def test_summaries_are_newest_first_and_filtered_by_title(folder: Path) -> None:
+    manager = _manager(folder)
+    for prompt in ("Red cube", "Blue sphere", "red light"):
+        manager.start_new()
+        manager.record((Message.user(prompt),))
+    assert [s.title for s in manager.summaries()] == ["red light", "Blue sphere", "Red cube"]
+    assert [s.title for s in manager.summaries(" RED ")] == ["red light", "Red cube"]
+    assert manager.summaries("green") == ()
+
+
+def test_refresh_sees_files_written_by_another_instance(folder: Path) -> None:
+    manager = _manager(folder)
+    other = _manager(folder)
+    other.record(FIRST)
+    assert manager.summaries() == ()
+    assert manager.refresh() is None
+    assert [s.id for s in manager.summaries()] == [other.current.id]
+
+
+# Helpers
+
+
+def _summary(title: str, updated_at: float = 0.0, count: int = 1) -> SessionSummary:
+    return SessionSummary("id", title, updated_at, count)
+
+
+def test_filter_sessions() -> None:
+    summaries = (_summary("Cube"), _summary("Sphere"))
+    assert filter_sessions(summaries, "") == summaries
+    assert filter_sessions(summaries, "  ") == summaries
+    assert filter_sessions(summaries, "SPH") == (summaries[1],)
+
+
+def test_describe_session() -> None:
+    text = describe_session(_summary("Cube", 1_800_000_000.0, 1))
+    assert text.startswith("Cube (")
+    assert text.endswith(", 1 message)")
+    assert describe_session(_summary("Cube", 1_800_000_000.0, 3)).endswith(", 3 messages)")
+    assert describe_session(_summary("Odd", 1e300)) == "Odd (unknown date, 1 message)"
+
+
+# No secrets
+
+
+FAKE_API_KEY = "sk-lmchat-test-placeholder-not-a-real-key"
+
+
+class _Factory:
+    def __init__(self, provider: ChatProvider) -> None:
+        self.provider = provider
+
+    def __call__(self, config: ProviderConfig) -> ChatProvider:
+        assert config.api_key == FAKE_API_KEY
+        return self.provider
+
+
+def _all_text(directory: Path) -> Iterator[str]:
+    for root, _dirs, files in os.walk(directory):
+        for name in files:
+            yield Path(root, name).read_text(encoding="utf-8", errors="replace")
+
+
+async def test_api_keys_and_headers_never_reach_the_history(folder: Path) -> None:
+    config = ProviderConfig(
+        ProviderKind.OPENAI_COMPAT,
+        "http://127.0.0.1:9/v1",
+        api_key=FAKE_API_KEY,
+        extra_headers=(("X-Test-Header", FAKE_API_KEY),),
+    )
+    settings = AppSettings((ProviderProfile("P", config, default_model="m"),), "P")
+    provider = FakeProvider(
+        tool_round(("c1", "describe_prim", '{"path": "/World/Cube"}')), text_round("Done.")
+    )
+    services = await build_services(
+        settings, approval=FakeGate(), scene=FakeScene(), provider_factory=_Factory(provider)
+    )
+    messages: list[Message] = []
+    async for event in services.loop.run_turn((), Message.user("Describe the cube")):
+        if isinstance(event, TurnFinished):
+            messages.extend(event.new_messages)
+    _manager(folder).record(messages)
+
+    texts = list(_all_text(folder))
+    assert len(texts) == 1
+    assert FAKE_API_KEY not in texts[0]
+    assert "X-Test-Header" not in texts[0]
+    stored = json.loads(texts[0])
+    assert set(stored) == {"schema_version", "id", "title", "created_at", "updated_at", "messages"}
+    assert len(stored["messages"]) == len(messages) == 4

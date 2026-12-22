@@ -9,6 +9,9 @@ from typing import Protocol
 
 from ..domain.scene import (
     ApplyResult,
+    AssetAuditLimits,
+    LayerStackReport,
+    MissingAssetsReport,
     PrimDetail,
     PrimQuery,
     SceneOp,
@@ -42,6 +45,37 @@ class SceneGateway(Protocol):
 
     def find_prims(self, query: PrimQuery) -> tuple[str, ...]:
         """Return paths matching ``query`` in depth-first order, at most ``query.limit``."""
+        ...
+
+    def audit_missing_assets(self, limits: AssetAuditLimits) -> MissingAssetsReport:
+        """Return the authored asset paths that do not resolve, with where each is authored.
+
+        Scans every layer the stage uses for sublayers, references, payloads and
+        ``asset``/``asset[]`` attribute values (default and time samples), including
+        specs inside unselected variants. Each path is resolved the way the stage resolves
+        it: its variable expression evaluated, anchored to its layer, in the stage's
+        resolver context. Opens no layer and changes nothing, so what is inside muted
+        layers, files the stage has not opened (unselected variants, unloaded payloads,
+        prims below an inactive one) and value clips is not audited, only counted. Asset paths in
+        metadata are neither audited nor counted.
+
+        Never contacts another machine: a path that leads to one is counted in
+        ``network_unchecked`` unless the stage has its layer open. Expressions that cannot
+        be evaluated and the renderer's material modules are counted too. Nothing (outside
+        metadata) is missing only when ``missing`` is empty and ``complete`` is True.
+
+        Stops at the first bound of ``limits`` it reaches (missing entries, specs read,
+        paths resolved, seconds) and names it in ``stopped``.
+        """
+        ...
+
+    def layer_stack(self) -> LayerStackReport:
+        """Return the stage's layer stack in strength order, with flags and the edit target.
+
+        Lists muted and missing sublayers too, up to a fixed number of layers
+        (``truncated``). ``edit_target`` is None when its layer is no longer open. Opens no
+        layer, contacts no other machine and changes nothing.
+        """
         ...
 
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:

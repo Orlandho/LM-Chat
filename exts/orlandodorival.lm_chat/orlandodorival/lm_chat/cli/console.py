@@ -10,7 +10,9 @@ are reported and dropped.
 
 The end of a session saves nothing when a turn failed in a scripted run, when Ctrl-C
 ended the session, or when a cancelled turn left changes that were not undone: nobody
-asked for a half-finished turn on disk. An explicit ``/save`` always saves.
+asked for a half-finished turn on disk. An explicit ``/save`` always saves. A scripted run
+with an incomplete turn (``EXIT_INCOMPLETE``) does save: its changes were approved and
+applied, and the exit code tells that the work may not be finished.
 
 An existing file other than the stage file is replaced only with ``--overwrite`` (the
 option, or ``/save --overwrite FILE``), or when this session wrote it and nothing else
@@ -36,6 +38,8 @@ T = TypeVar("T")
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
+EXIT_INCOMPLETE = 3
+"""A ``--prompt`` turn was stopped by a budget, or the model gave no answer."""
 EXIT_INTERRUPTED = 130
 
 HELP_TEXT = """\
@@ -52,6 +56,7 @@ class TurnOutcome(Enum):
     """How a turn ended, from the CLI's point of view."""
 
     ANSWERED = "answered"
+    INCOMPLETE = "incomplete"  # stopped by a budget, or no answer from the model
     FAILED = "failed"
     INTERRUPTED = "interrupted"
 
@@ -63,7 +68,7 @@ class _Interrupted(Exception):
 class _Mark(Enum):
     """What a turn means for saving at the end."""
 
-    ACCEPTED = "accepted"  # answered, or saved by the user since
+    ACCEPTED = "accepted"  # ended by itself (answered or incomplete), or saved by the user since
     PARTIAL = "partial"  # cancelled after it changed the stage
     NEUTRAL = "neutral"
 
@@ -164,17 +169,26 @@ class Console:
         if finished.reason is TurnEndReason.PROVIDER_ERROR:
             return TurnOutcome.FAILED
         self._marks[-1] = _Mark.ACCEPTED
+        if finished.no_answer or finished.reason is not TurnEndReason.COMPLETED:
+            return TurnOutcome.INCOMPLETE
         return TurnOutcome.ANSWERED
 
     async def run_prompts(self, prompts: Sequence[str]) -> int:
-        """Run one turn per prompt, in order; stop at the first that fails or is cancelled."""
+        """Run one turn per prompt, in order; stop at the first that fails or is cancelled.
+
+        An incomplete turn does not stop the run, but the run then ends with
+        ``EXIT_INCOMPLETE``.
+        """
+        code = EXIT_OK
         for prompt in prompts:
             outcome = await self.turn(prompt)
             if outcome is TurnOutcome.INTERRUPTED:
                 return EXIT_INTERRUPTED
             if outcome is TurnOutcome.FAILED:
                 return EXIT_ERROR
-        return EXIT_OK
+            if outcome is TurnOutcome.INCOMPLETE:
+                code = EXIT_INCOMPLETE
+        return code
 
     async def repl(self) -> int:
         """Read prompts until /quit or the end of the input (0), or Ctrl-C at the prompt (130)."""
@@ -271,8 +285,9 @@ class Console:
     def finish(self, code: int = EXIT_OK) -> int:
         """Save as the options say, at the end of a session that ended with ``code``.
 
-        Returns the exit code of the run. Nothing is saved when ``code`` is not 0 or a
-        cancelled turn left changes (see the module docstring).
+        Returns the exit code of the run; a failed save replaces ``EXIT_INCOMPLETE``. Nothing
+        is saved when ``code`` is an error or an interruption, or a cancelled turn left
+        changes (see the module docstring).
         """
         wants_save = self._save_in_place or self._save_as is not None
         reason = "Ctrl-C ended the session" if code == EXIT_INTERRUPTED else "a turn failed"
@@ -281,21 +296,21 @@ class Console:
             if wants_save and code == EXIT_OK:
                 code = EXIT_INTERRUPTED
         exported = self._exported_file()
-        if code != EXIT_OK:
+        if code not in (EXIT_OK, EXIT_INCOMPLETE):
             if exported is None and (self._session.changed or self._save_as is not None):
                 self._not_saved(f"The changes were not saved: {reason}.")
             return code
         if self._save_as is not None:
-            return EXIT_OK if self.save(self._save_as) else EXIT_ERROR
+            return code if self.save(self._save_as) else EXIT_ERROR
         if self._save_in_place:
             if not self._session.changed:
                 path = str(self._session.stage.path)
                 self._sink.notice("info", f"No unsaved changes; {path} was not written.", path=path)
-                return EXIT_OK
-            return EXIT_OK if self.save() else EXIT_ERROR
+                return code
+            return code if self.save() else EXIT_ERROR
         if self._session.changed and exported is None:
             self._not_saved("The changes were not saved (use /save, --save or --save-as to keep them).")
-        return EXIT_OK
+        return code
 
     def _exported_file(self) -> Path | None:
         """The other file that already holds the stage as it is now, if any."""
