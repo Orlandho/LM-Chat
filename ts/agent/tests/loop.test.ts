@@ -136,7 +136,10 @@ describe('runAgent', () => {
   });
 
   it('names the likely cause when the stream fails on tool arguments', async () => {
-    const failure = (message: string, outputTokens?: number): StreamEvent[] => [
+    const start: StreamEvent = { type: 'tool_call_start', index: 0, id: 'c1', name: NOTE_TOOL.name };
+    const done: StreamEvent = { type: 'tool_call_end', index: 0, id: 'c1', name: NOTE_TOOL.name, argumentsJson: '{}' };
+    const failure = (message: string, outputTokens?: number, before: StreamEvent[] = [start]): StreamEvent[] => [
+      ...before,
       ...(outputTokens === undefined ? [] : [{ type: 'usage', usage: { inputTokens: 1, outputTokens } } as const]),
       { type: 'error', error: { kind: 'unknown', message } },
     ];
@@ -160,6 +163,15 @@ describe('runAgent', () => {
     const plain = { kind: 'protocol', message: `The arguments of a tool call were not valid JSON. The provider reported: ${raw}` };
     expect(await errorOf(failure(raw, 100), executor())).toEqual(plain);
     expect(await errorOf(failure(raw), executor())).toEqual(plain);
+    // With no call being written, the cause is only a possibility, and the kind stays.
+    const hint = '(This can mean that the arguments of a tool call were cut off or were not valid JSON.)';
+    const config = 'Failed to load model config: "x" is not valid JSON';
+    for (const [message, before] of [[raw, []], [config, []], [raw, [start, done]]] as [string, StreamEvent[]][]) {
+      expect(await errorOf(failure(message, DEFAULT_MAX_OUTPUT_TOKENS, before), executor())).toEqual({
+        kind: 'unknown',
+        message: `${message} ${hint}`,
+      });
+    }
     // Other errors, and turns without tools, keep their message.
     expect(await errorOf(failure('Overloaded'), executor())).toEqual({ kind: 'unknown', message: 'Overloaded' });
     expect(await errorOf(failure(raw))).toEqual({ kind: 'unknown', message: raw });
@@ -170,6 +182,23 @@ describe('runAgent', () => {
     // The scripted response reports 5 output tokens and a normal stop.
     const events = await collect(runAgent({ provider, executor: executor(), approver: approveAll, prompt: 'x', maxOutputTokens: 5 }));
     expect(toolMessages(events)[0]?.content).toContain('cut off by the output token limit');
+  });
+
+  it.each(['tool_use', 'max_tokens'] as const)('reports only the last call as cut off (stop reason %s)', async (reason) => {
+    const calls = [
+      { name: NOTE_TOOL.name, args: '{"text":' },
+      { name: NOTE_TOOL.name, args: reason === 'tool_use' ? '{"text":"b"}' : '{"text":"b' },
+    ];
+    const provider = new ScriptedProvider([toolResponse(calls, reason), textResponse('ok')]);
+    const events = await collect(runAgent({ provider, executor: executor(), approver: approveAll, prompt: 'x', maxOutputTokens: 5 }));
+    const [first, last] = toolMessages(events).map((message) => message.content);
+    if (reason === 'tool_use') {
+      expect(first).toBe('Error: the arguments are not valid JSON. Send the arguments as one JSON object.');
+      expect(last).toContain('result of');
+    } else {
+      expect(first).toContain('A later call in this answer was cut off');
+      expect(last).toBe('Error: the arguments were cut off by the output token limit. Send a shorter call.');
+    }
   });
 
   it('stops after maxToolRounds and makes one final request with tool calls forbidden', async () => {

@@ -25,8 +25,8 @@ One run with a real model has worked, on a local server: on 2026-12-21, at commi
 example stage correctly.
 
 **An approved edit with a real model has been saved once**, with the same local model. That was
-the third approved run; the first two saved nothing. [All four edit runs](#live-edit-runs) are
-listed.
+the fifth approved attempt; the first four saved nothing. [All the attempts](#live-edit-runs)
+are listed.
 
 ## Run
 
@@ -107,7 +107,7 @@ node ts/agent/dist/bin.js --provider gemini `
 
 The result is `cell-edited.usda` in the system's temporary folder, with a cube at
 `/World/Crate`; the example is not changed.
-Without `--allow-writes` and `--save-to`, the server offers only its three read tools.
+Without `--allow-writes` and `--save-to`, the server offers only its read tools.
 
 To use a cloud model, set a real key and remove `GOOGLE_GEMINI_BASE_URL`. That path is
 untested: no live call to a cloud provider has succeeded yet.
@@ -182,11 +182,11 @@ format; they are not captures of live calls.
 
 ## Live edit runs
 
-All the runs of this edit are listed, in order. 2026-12-21, Windows, `google/gemma-4-12b-qat` in
-LM Studio with a 16,384-token context. Runs 1 to 3 used commit `a5ed79c`, and run 4 used
-`ef026ab`, whose server also offers two more read tools; the edit tool takes the same
-arguments. A script answered the approval questions, and each run started from a new copy of
-the example stage.
+All the attempts at this edit are listed, in order; A and B failed before the model answered.
+2026-12-21, Windows, `google/gemma-4-12b-qat` in LM Studio with a 16,384-token context. A and B
+used commit `9880be3`, runs 1 to 3 used `a5ed79c`, and run 4 used `ef026ab`, whose server also
+offers two more read tools; the edit tool takes the same arguments. A script answered the
+approval questions, and each numbered run started from a new copy of the example stage.
 
 ```bash
 # OPENAI_BASE_URL is LM Studio's /v1 address; OPENAI_API_KEY is a placeholder it ignores.
@@ -198,10 +198,16 @@ node dist/bin.js --provider openai --model google/gemma-4-12b-qat --max-retries 
 
 | Run | LM Studio | Time | Tokens in / out | Exit code | Result |
 |---|---|---|---|---|---|
+| A. Approve | not recorded | 77 s | none | 2 | **Not saved: the MCP server did not start in time** |
+| B. Approve | not running | 7 s | none | 1 | **Not saved: no connection to the model** |
 | 1. Approve | not recorded | 291 s | 34,518 / 1,775 | 0 | **Not saved: test script error** |
 | 2. Approve | 0.4.32 | 203 s | unknown | 1 | **Not saved: model error** |
 | 3. Deny | 0.4.32 | 214 s | 145,085 / 5,201 | 0 | File unchanged, as expected |
 | 4. Approve | 0.4.32 | 66 s | 29,895 / 1,079 | 0 | **Saved correctly** |
+
+- A ran with the default 30 s startup limit on a busy machine. The command above has the longer
+  limit that every later attempt used.
+- B came just after LM Studio had been turned off.
 
 1. The server rejected the model's first six calls: `bind_material` had fields that do not
    belong to it and no `material_path`. The model then sent one operation per call. The cube
@@ -212,15 +218,15 @@ node dist/bin.js --provider openai --model google/gemma-4-12b-qat --max-retries 
    cut-off arguments: `error: unknown: Unexpected end of JSON input`. It was not repeated.
 3. The model asked 31 times for the denied edit, although each denial says not to retry, and
    stopped after seven rounds. The answer said that the edit needs approval.
-
 4. The server again rejected the first six calls, for the same extra fields in
    `bind_material`. The model then sent valid ones and saved; nine questions were approved.
    Read with usd-core, the saved file has the cube with that position and material, and
    everything else authored in the stage is equal to the original.
 
-In all four, the input file kept the same bytes. Only run 4 wrote an output file. Since run 3,
-the agent no longer asks again about a call that was just denied, and it explains arguments
-like those of run 2.
+The input file always kept the same bytes, and only run 4 wrote an output file. Since run 3, the
+agent no longer asks again about a call that was just denied, and it says what an error like
+that of run 2 can mean. The console output of every attempt was kept, but outside this
+repository, because it contains local paths.
 
 ## Differences from the Python core
 

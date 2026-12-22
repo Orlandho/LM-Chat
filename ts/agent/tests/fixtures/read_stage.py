@@ -1,10 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""Print everything authored in a USD file as JSON, read with usd-core alone.
+"""Print the composed prims of a USD file as JSON, read with usd-core alone.
 
 Usage: ``python read_stage.py FILE``. It shares no code with LM-Chat, so the tests can
 check what the MCP server wrote without trusting the server. Values are printed with
 ``repr``, so any difference in type or value shows.
+
+It covers the stage metadata and, for each composed prim, its type and its authored metadata
+and properties. It does not cover what USD does not compose or does not report: a payload or
+reference to a missing file, an inherit from a missing class, and variants not selected.
 """
 
 import json

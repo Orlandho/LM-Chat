@@ -156,7 +156,7 @@ describe('lmchat-agent CLI', () => {
     expect(failed).toMatchObject({ code: 2, stderr: 'error: could not start the MCP server: spawn missing-server ENOENT\n' });
   });
 
-  it('explains a stream that failed on cut-off tool arguments', async () => {
+  it('explains a stream that failed on invalid JSON before announcing a call', async () => {
     const text = `event: error\ndata: ${JSON.stringify({ type: 'error', error: { message: 'Unexpected end of JSON input' } })}\n\n`;
     const fetch = new FakeFetch([{ kind: 'sse', text }]);
     const result = await runCli(['-p', 'openai', '--max-retries', '0', '--mcp', 'srv', 'hi'], {
@@ -166,7 +166,7 @@ describe('lmchat-agent CLI', () => {
     });
     expect(result.code).toBe(1);
     expect(result.stderr).toContain(
-      'error: protocol: The arguments of a tool call were not valid JSON. The provider reported: Unexpected end of JSON input',
+      'error: unknown: Unexpected end of JSON input (This can mean that the arguments of a tool call were cut off or were not valid JSON.)',
     );
   });
 

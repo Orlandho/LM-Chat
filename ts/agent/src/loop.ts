@@ -65,9 +65,11 @@ export const UNTRUSTED_FOOTER =
 export const DENIED_TEXT = 'Denied by the user: the tool call was not executed. Do not retry it unless the user asks.';
 export const ALREADY_DENIED_TEXT =
   'Denied automatically: the user already denied this same call in this turn, and was not asked again. ' +
-  'The tool call was not executed. Do not retry it.';
+  'The tool call was not executed. Do not retry it unless the user asks.';
 
 const CUT_OFF_TEXT = 'Error: the arguments were cut off by the output token limit. Send a shorter call.';
+const CUT_OFF_LATER_TEXT =
+  'Error: not executed. A later call in this answer was cut off by the output token limit. Send this call again.';
 /** What JSON parsers report, and Gemini's finish reason for arguments it could not parse. */
 const BAD_JSON_ERROR =
   /unexpected end of (JSON )?input|unexpected (token|non-whitespace)|unterminated string|JSON at position|not valid JSON|MALFORMED_FUNCTION_CALL/i;
@@ -242,11 +244,16 @@ function canonicalJson(value: unknown): string {
 }
 
 /**
- * Rewrites the error of a server that ended the stream because it could not parse the
- * model's tool arguments. The output limit is named only when the token count supports it.
+ * Explains the error of a stream that ended because of invalid JSON. `inCall` says whether
+ * the model was writing a tool call: some servers fail without announcing it, and then the
+ * cause is only a possibility. The output limit is named only when the token count supports it.
  */
-function explainBadArguments(error: ProviderErrorInfo, reachedLimit: boolean, limit: number): ProviderErrorInfo {
+function explainBadJson(error: ProviderErrorInfo, inCall: boolean, reachedLimit: boolean, limit: number): ProviderErrorInfo {
   if (error.status !== undefined || !BAD_JSON_ERROR.test(error.message)) return error;
+  if (!inCall) {
+    const hint = 'This can mean that the arguments of a tool call were cut off or were not valid JSON.';
+    return { ...error, message: `${error.message} (${hint})` };
+  }
   const cause = reachedLimit
     ? `The output limit of ${String(limit)} tokens was reached inside a tool call, so its arguments were cut off.`
     : 'The arguments of a tool call were not valid JSON.';
@@ -295,6 +302,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
     const finalSynthesis = exhausted !== undefined;
     yield { type: 'round_start', round, finalSynthesis, ...(exhausted === undefined ? {} : { exhausted }) };
     const ids = new Map<number, string>();
+    const openCalls = new Set<number>();
     let roundOutputTokens = 0;
     let terminal: { reason: StopReason; message: AssistantMessage } | { error: ProviderErrorInfo } | undefined;
     try {
@@ -313,11 +321,14 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
           yield event;
         } else if (event.type === 'tool_call_start') {
           ids.set(event.index, event.id);
+          openCalls.add(event.index);
           if (!finalSynthesis) yield { type: 'tool_call_start', round, id: event.id, name: event.name };
         } else if (event.type === 'tool_call_delta') {
           if (!finalSynthesis) {
             yield { type: 'tool_call_delta', round, id: ids.get(event.index) ?? '', argumentsDelta: event.argumentsDelta };
           }
+        } else if (event.type === 'tool_call_end') {
+          openCalls.delete(event.index);
         } else if (event.type === 'usage') {
           usage = addUsage(usage, event.usage);
           roundOutputTokens += event.usage.outputTokens;
@@ -325,7 +336,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
         } else if (event.type === 'stop') {
           terminal = { reason: event.reason, message: event.message };
           break;
-        } else if (event.type === 'error') {
+        } else {
           terminal = { error: event.error };
           break;
         }
@@ -344,7 +355,10 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
         ? end('aborted')
         : end('provider_error', {
             // Without tools on offer, bad JSON cannot be the arguments of a call.
-            error: tools.length === 0 || finalSynthesis ? error : explainBadArguments(error, reachedLimit, outputLimit),
+            error:
+              tools.length === 0 || finalSynthesis
+                ? error
+                : explainBadJson(error, openCalls.size > 0, reachedLimit, outputLimit),
           });
       return;
     }
@@ -392,9 +406,11 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
           'request the remaining calls in the next round.';
         outcome = 'skipped';
       } else {
+        // Only the last call of an answer can be cut off.
+        const isLast = position === message.toolCalls.length - 1;
         const prepared = truncatedOutput
-          ? ({ text: CUT_OFF_TEXT, outcome: 'invalid' } satisfies Rejected)
-          : await prepare(call, byName, options.approver, signal, denied, reachedLimit);
+          ? ({ text: isLast ? CUT_OFF_TEXT : CUT_OFF_LATER_TEXT, outcome: 'invalid' } satisfies Rejected)
+          : await prepare(call, byName, options.approver, signal, denied, reachedLimit && isLast);
         if (isAborted()) {
           yield end('aborted');
           return;
@@ -438,7 +454,7 @@ async function prepare(
   approver: Approver,
   signal: AbortSignal,
   denied: Set<string>,
-  reachedLimit: boolean,
+  cutOff: boolean,
 ): Promise<PreparedCall | Rejected> {
   const tool = byName.get(call.name);
   if (tool === undefined) {
@@ -449,7 +465,7 @@ async function prepare(
   const args = parseArguments(call.argumentsJson);
   if (typeof args === 'string') {
     // Some servers report a normal stop for a response that the limit cut off.
-    if (reachedLimit) return { text: CUT_OFF_TEXT, outcome: 'invalid' };
+    if (cutOff) return { text: CUT_OFF_TEXT, outcome: 'invalid' };
     return { text: `Error: ${args}. Send the arguments as one JSON object.`, outcome: 'invalid' };
   }
   if (tool.readOnly) return { call, tool, args };
