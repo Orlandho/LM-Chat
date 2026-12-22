@@ -335,8 +335,18 @@ class MissingAssetsReport:
     ``network_unchecked`` and ``expressions_unchecked`` count the paths that were not
     looked up for each ``UncheckedReason``, once per layer that authors them.
     ``unchecked_examples`` holds the first few of each. ``stopped`` names the bound that
-    cut the audit, or is None when everything was scanned. An empty ``missing`` means
-    that nothing is missing only when ``complete`` is True.
+    cut the audit, or is None when no bound did.
+
+    Files that exist but were not scanned, because the audit opens nothing:
+    ``layers_muted`` counts the layers muted on the stage, and ``layers_not_open`` the
+    distinct files that a sublayer, reference or payload names and the stage has not
+    opened (in an unselected variant, an unloaded payload, or below an inactive prim).
+    ``prims_with_clips`` counts the prim specs with value clips, whose files are never
+    checked.
+
+    An empty ``missing`` means that nothing is missing only when ``complete`` is True,
+    and even then it says nothing about asset paths in metadata (such as ``customData``
+    and ``assetInfo``), which an audit never checks or counts.
     """
 
     missing: tuple[MissingAsset, ...]
@@ -349,6 +359,9 @@ class MissingAssetsReport:
     network_unchecked: int = 0
     expressions_unchecked: int = 0
     unchecked_examples: tuple[UncheckedAsset, ...] = ()
+    layers_muted: int = 0
+    layers_not_open: int = 0
+    prims_with_clips: int = 0
 
     @property
     def truncated(self) -> bool:
@@ -362,8 +375,15 @@ class MissingAssetsReport:
 
     @property
     def complete(self) -> bool:
-        """True when every authored path was looked up."""
-        return not self.truncated and not self.unchecked
+        """True when the audit left out nothing that it knows of.
+
+        No bound stopped it, every path it read was looked up or matched with an open
+        layer, no layer is muted, the stage has open every file its sublayers, references
+        and payloads name, and no prim has value clips. Asset paths in metadata are never
+        checked and do not make this False.
+        """
+        left_out = self.unchecked + self.layers_muted + self.layers_not_open + self.prims_with_clips
+        return not self.truncated and not left_out
 
 
 @dataclass(frozen=True, slots=True)

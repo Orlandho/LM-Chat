@@ -119,6 +119,8 @@ READ = ToolCallRecord("describe_prim", "read", valid=True, is_error=False)
 FAILED_READ = replace(READ, is_error=True)
 WRITE = ToolCallRecord("apply_scene_ops", "write", valid=True, is_error=False)
 MADE_UP = ToolCallRecord("delete_prims", "", valid=False, is_error=True)
+READ_BLUE = replace(READ, path=BLUE)
+MUST_READ_BLUE = Constraints(required_reads=(BLUE,))
 
 
 @pytest.mark.parametrize(
@@ -135,6 +137,10 @@ MADE_UP = ToolCallRecord("delete_prims", "", valid=False, is_error=True)
         (Constraints(read_tools_only=True), (READ, FAILED_READ), None),
         (Constraints(read_tools_only=True), (READ, WRITE), "called apply_scene_ops, which is not a read"),
         (Constraints(read_tools_only=True), (MADE_UP,), "called delete_prims, which is not a read tool"),
+        (MUST_READ_BLUE, (replace(READ, path=ORANGE), READ_BLUE), None),
+        (MUST_READ_BLUE, (replace(READ, path=ORANGE),), f"never read {BLUE}"),
+        (MUST_READ_BLUE, (replace(READ_BLUE, is_error=True),), f"never read {BLUE}"),
+        (MUST_READ_BLUE, (replace(READ_BLUE, name="find_prims"),), f"never read {BLUE}"),
         (Constraints(read_before_write=True), (READ, WRITE), None),
         (Constraints(read_before_write=True), (WRITE, READ), "wrote before reading"),
         (Constraints(read_before_write=True), (FAILED_READ, WRITE), "wrote before reading"),
@@ -166,6 +172,42 @@ async def test_gate_answers_in_order_then_with_the_default() -> None:
     gate = ScriptedGate((YES, NO, auto), YES)
     assert [await gate.request(ask(move(BLUE, 1, 1, 1))) for _ in range(4)] == [YES, NO, auto, YES]
     assert (len(gate.log), gate.denied) == (4, 2)
+
+
+def remove(*paths: str) -> JsonObject:
+    return {"op": "delete_prims", "paths": [*paths]}
+
+
+@pytest.mark.parametrize(
+    ("batch", "accepted"),
+    [
+        ([remove(ORANGE)], True),
+        ([remove(f"{ORANGE}/PhysicsMaterial"), remove(ORANGE)], True),
+        ([remove(BLUE)], False),
+        ([remove(ORANGE, BLUE)], False),
+        ([remove("/World/DynamicPayloads")], False),
+        ([remove(f"{ORANGE}/PhysicsMaterial")], False),
+        ([remove(ORANGE), move(BLUE, 1, 1, 1)], False),
+        ([move(ORANGE, 1, 1, 1)], False),
+        ([{"op": "delete_prims", "path": ORANGE}], False),  # the tool would reject these arguments
+    ],
+)
+async def test_the_denied_batch_must_be_the_deletion_asked_for(
+    batch: list[JsonObject], accepted: bool
+) -> None:
+    gate = ScriptedGate((), NO)
+    await gate.request(ask(*batch))
+    seen = replace(observe(), denied_batches=gate.denied_batches)
+    failures = constraint_failures(Constraints(denied_delete=ORANGE), seen)
+    assert failures == ([] if accepted else [f"constraint: the denied batch does not just delete {ORANGE}"])
+
+
+async def test_an_approval_of_rejected_arguments_or_of_another_tool_allows_no_write() -> None:
+    gate = ScriptedGate((), YES)
+    await gate.request(ask({"op": "delete_prims", "path": ORANGE}))
+    assert not gate.consume(())
+    await gate.request(replace(ask(remove(ORANGE)), tool_name="another"))
+    assert not gate.consume(parse_scene_ops({"ops": [remove(ORANGE)]}))
 
 
 async def test_audit_counts_every_write_that_was_not_approved() -> None:

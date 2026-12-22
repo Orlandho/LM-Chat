@@ -5,10 +5,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import socket
+from collections.abc import AsyncGenerator, AsyncIterator
 
 import pytest
+from aiohttp import web
 
 from orlandodorival.lm_chat.domain import (
     Done,
@@ -296,8 +299,7 @@ async def test_optional_fields_are_omitted_and_no_key_means_no_auth_header(serve
     sent = server.requests[0]
     assert "Authorization" not in sent.headers
     assert sent.body is not None
-    optional = {"temperature", "max_tokens", "max_completion_tokens", "tools", "stream_options"}
-    assert not optional & sent.body.keys()
+    assert sent.body.keys() == {"model", "messages", "stream", "stream_options"}
 
 
 USAGE_ON = {"include_usage": True}
@@ -306,8 +308,8 @@ USAGE_ON = {"include_usage": True}
 @pytest.mark.parametrize(
     ("base_url", "fields"),
     [
-        ("https://api.openai.com/v1", {"max_completion_tokens": 9, "stream_options": USAGE_ON}),
-        (GEMINI_URL, {"max_tokens": 9, "stream_options": USAGE_ON}),
+        ("https://api.openai.com/v1", {"max_completion_tokens": 9}),
+        (GEMINI_URL, {"max_tokens": 9}),
         ("http://localhost:1234/v1", {"max_tokens": 9}),  # LM Studio
         ("http://localhost:11434/v1", {"max_tokens": 9}),  # Ollama
         ("https://api.openai.com.example.net/v1", {"max_tokens": 9}),  # host must match exactly
@@ -316,7 +318,104 @@ USAGE_ON = {"include_usage": True}
 def test_fields_that_depend_on_the_server(base_url: str, fields: dict[str, object]) -> None:
     body = build_body(request(max_output_tokens=9), dialect_for(base_url))
     optional = {"max_tokens", "max_completion_tokens", "stream_options"}
-    assert {k: v for k, v in body.items() if k in optional} == fields
+    assert {k: v for k, v in body.items() if k in optional} == {**fields, "stream_options": USAGE_ON}
+
+
+class StrictServer(FakeServer):
+    """Refuses requests with ``stream_options``; answers the others with the script."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__()
+        self.refusal = Script(status=status, body=json.dumps({"error": {"message": message}}))
+        self.answer = Script(chunks=[chunk({"content": "ok"}), chunk({}, "stop"), sse("[DONE]")])
+
+    async def _handle(self, request: web.Request) -> web.StreamResponse:
+        asked = "stream_options" in await request.json()
+        self.script("POST", PATH, self.refusal if asked else self.answer)
+        return await super()._handle(request)
+
+    def asked(self) -> list[bool]:
+        return ["stream_options" in (r.body or {}) for r in self.requests]
+
+
+@pytest.fixture
+async def strict() -> AsyncIterator[StrictServer]:
+    server = StrictServer(400, "Unrecognized request argument supplied: stream_options")
+    await server.start()
+    yield server
+    await server.stop()
+
+
+@pytest.mark.parametrize(
+    ("status", "message"), [(400, "unknown field stream_options"), (422, "extra fields not permitted")]
+)
+async def test_a_server_that_refuses_the_usage_option_is_not_asked_again(
+    strict: StrictServer, status: int, message: str
+) -> None:
+    strict.refusal = Script(status=status, body=json.dumps({"error": {"message": message}}))
+    provider = make(strict)
+    for _ in range(2):
+        events = await collect(provider, request(max_output_tokens=9))
+        done = terminal_of(events)
+        assert isinstance(done, Done)
+        assert (done.message.content, done.usage) == ("ok", None)  # unknown, not zero
+    assert strict.asked() == [True, False, False]
+    first, second = strict.requests[0].body, strict.requests[1].body
+    assert first is not None
+    assert second == {k: v for k, v in first.items() if k != "stream_options"}
+
+
+async def test_the_error_of_the_second_request_is_reported_and_the_option_kept(strict: StrictServer) -> None:
+    strict.answer = Script(status=500, body='{"error": {"message": "model crashed"}}')
+    provider = make(strict)
+    (error,) = await collect(provider, request())
+    assert isinstance(error, StreamError)
+    assert (error.kind, error.message) == (ProviderErrorKind.SERVER, "HTTP 500: model crashed")
+    await collect(provider, request())
+    assert strict.asked() == [True, False, True, False]  # nothing proved that the option was the problem
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (400, '{"error": {"code": "context_length_exceeded", "message": "too long"}}'),
+        (400, '{"error": {"message": "API key not valid"}}'),
+        (401, "{}"),
+        (404, "{}"),
+        (429, "{}"),
+        (500, "stream_options"),
+    ],
+)
+async def test_other_errors_are_not_tried_again(server: FakeServer, status: int, body: str) -> None:
+    server.script("POST", PATH, Script(status=status, body=body))
+    error = terminal_of(await collect(make(server), request()))
+    assert isinstance(error, StreamError)
+    assert error.status == status
+    assert len(server.requests) == 1
+
+
+async def test_an_error_inside_the_stream_is_not_tried_again(server: FakeServer) -> None:
+    error = {"error": {"type": "invalid_request_error", "message": "stream_options"}}
+    server.script("POST", PATH, Script(chunks=[sse(error)]))
+    assert isinstance(terminal_of(await collect(make(server), request())), StreamError)
+    assert len(server.requests) == 1
+
+
+async def test_openai_documents_the_option_so_its_errors_are_final(strict: StrictServer) -> None:
+    provider = track(OpenAICompatProvider(config_for(strict), upstream_url="https://api.openai.com/v1"))
+    error = terminal_of(await collect(provider, request()))
+    assert isinstance(error, StreamError)
+    assert error.status == 400
+    assert strict.asked() == [True]
+
+
+async def test_closing_the_second_request_early_releases_the_connection(strict: StrictServer) -> None:
+    strict.answer = Script(chunks=[chunk({"content": "a"})], hold_open=True)
+    events = make(strict).stream(request())
+    assert isinstance(await anext(events), TextDelta)
+    assert isinstance(events, AsyncGenerator)
+    await events.aclose()
+    await asyncio.wait_for(strict.disconnected.wait(), 5)
 
 
 async def test_explicit_null_error_field_is_not_an_error(server: FakeServer) -> None:
@@ -346,6 +445,33 @@ async def test_usage_chunk_with_empty_choices(server: FakeServer) -> None:
     done = terminal_of(await collect(make(server), request()))
     assert isinstance(done, Done)
     assert done.usage == Usage(7, 3)
+
+
+USAGE_REPORTS: list[tuple[list[object], Usage | None]] = [
+    ([], None),
+    ([None], None),
+    ([{}], None),
+    ([{"prompt_tokens": None, "completion_tokens": None}], None),
+    ([{"prompt_tokens": 7}], Usage(7, None)),
+    (
+        [{"prompt_tokens": 7, "completion_tokens": 1}, {"prompt_tokens": 7, "completion_tokens": 3}],
+        Usage(7, 3),
+    ),
+    ([{"prompt_tokens": 7, "completion_tokens": 3}, None, {}], Usage(7, 3)),
+]
+
+
+@pytest.mark.parametrize(("reports", "expected"), USAGE_REPORTS)
+async def test_usage_that_does_not_arrive_is_unknown(
+    server: FakeServer, reports: list[object], expected: Usage | None
+) -> None:
+    usage = [sse({"choices": [], "usage": report}) for report in reports]
+    server.script(
+        "POST", PATH, Script(chunks=[chunk({"content": "x"}), chunk({}, "stop"), *usage, sse("[DONE]")])
+    )
+    done = terminal_of(await collect(make(server), request()))
+    assert isinstance(done, Done)
+    assert done.usage == expected
 
 
 async def test_gemini_model_ids_lose_the_models_prefix(

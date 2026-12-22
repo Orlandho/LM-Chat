@@ -91,7 +91,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   that do not resolve, with the authoring layer and prim, capped) and `get_layer_stack`
   (layers in strength order with anonymous, dirty, muted and missing flags and the edit
   target), on both scene gateways. Neither contacts another machine: the audit counts
-  network paths, and variable expressions it cannot evaluate, as not checked. (LMCHAT-17)
+  network paths, and variable expressions it cannot evaluate, as not checked. It also
+  counts muted layers, files the stage has not opened and prims with value clips, and does
+  not call itself complete when there are any. (LMCHAT-17)
 - Command-line host, `python -m orlandodorival.lm_chat.cli --stage <file.usda>`: the same
   agent loop on a USD file with usd-core, without Omniverse. y/N approval prompts in the
   terminal (denied when stdin is not a terminal; `--approve-writes` covers WRITE only),
@@ -108,14 +110,20 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   tools on a USD file for any MCP client, over stdio, on the official MCP Python SDK
   (optional extra `mcp-server`). Read-only by default; `--allow-writes` adds
   `apply_scene_ops` and `undo_last`, and `--save-to` adds `save_stage`, which never writes
-  a file the stage uses. Results carry text and structured content. (LMCHAT-40)
+  a file the stage uses. Those files are listed once, by a background process, so network
+  shares that do not answer delay neither start-up nor each save. Results carry text and
+  structured content. (LMCHAT-40)
 - Evaluation harness, `python -m evals`: eleven scenarios on USD stages, scored on the
   final stage, and on a fixed last line where the answer matters, without an LLM judge; an
   independent check that no write skipped approval;
   tool-call validity, latency, tokens and cost; a cost cap per run; live runs recorded as
   cassettes that CI replays without network or keys. No live results yet. The
   OpenAI-compatible adapter takes `upstream_url`, so that a proxy in front of the server
-  does not change the request dialect. (LMCHAT-41)
+  does not change the request dialect. A live run stops at the first lost connection, and a
+  run with missing results is reported as partial. (LMCHAT-41)
+- The OpenAI-compatible adapter asks every server for token usage while streaming
+  (`stream_options.include_usage`), LM Studio and Ollama included. A server that refuses the
+  option gets the request again without it, and is not asked again. (LMCHAT-41)
 - Saved chats in the Kit window (LMCHAT-22): each turn that ends without a provider error
   is saved, the newest chat comes back when the extension starts again, and a "Saved
   chats" list opens, filters (by title), refreshes and deletes chats (two clicks: Delete,
