@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -52,7 +52,8 @@ class Summary:
     """Aggregate of a run. ``scored`` counts passes and failures only.
 
     ``covered`` is how many different scenarios have a score, ``stale`` how many runs were
-    replayed from requests that have changed since.
+    replayed from requests that have changed since. The token counts add what the server
+    reported, and are None when it reported nothing.
     """
 
     passed: int
@@ -74,13 +75,18 @@ class Summary:
     unapproved_writes: int
     requests: int
     requests_without_usage: int
-    input_tokens: int
-    output_tokens: int
+    input_tokens: int | None
+    output_tokens: int | None
     cost_usd: float
     ttft_p50_ms: float | None
     ttft_p95_ms: float | None
     total_p50_ms: float | None
     total_p95_ms: float | None
+
+
+def is_partial(info: RunInfo, summary: Summary) -> bool:
+    """Whether a live run has planned runs without a result (a skipped one has a result)."""
+    return info.mode == "live" and summary.errors + summary.not_run > 0
 
 
 def percentile(values: Sequence[float], percent: float) -> float | None:
@@ -137,8 +143,8 @@ def summarize(results: Sequence[ScenarioResult], planned: int, spent_usd: float 
         unapproved_writes=sum(r.unapproved_writes for r in results),
         requests=len(requests),
         requests_without_usage=sum(m.input_tokens is None or m.output_tokens is None for m in requests),
-        input_tokens=sum(m.input_tokens or 0 for m in requests),
-        output_tokens=sum(m.output_tokens or 0 for m in requests),
+        input_tokens=_known_sum(m.input_tokens for m in requests),
+        output_tokens=_known_sum(m.output_tokens for m in requests),
         cost_usd=sum(r.cost_usd for r in results) if spent_usd is None else spent_usd,
         ttft_p50_ms=percentile(ttft, 50),
         ttft_p95_ms=percentile(ttft, 95),
@@ -155,10 +161,26 @@ def _rate(part: int, whole: int) -> str:
     return "n/a" if whole == 0 else f"{part}/{whole} ({part / whole:.0%})"
 
 
+def _known_sum(counts: Iterable[int | None]) -> int | None:
+    known = [count for count in counts if count is not None]
+    return sum(known) if known else None
+
+
 def _tokens(summary: Summary) -> str:
-    text = f"{summary.input_tokens:,} / {summary.output_tokens:,}"
+    counts = (summary.input_tokens, summary.output_tokens)
+    text = " / ".join("n/a" if count is None else f"{count:,}" for count in counts)
     missing = summary.requests_without_usage
     return f"{text} ({missing} of {summary.requests} requests reported no usage)" if missing else text
+
+
+def partial_note(info: RunInfo, results: Sequence[ScenarioResult], s: Summary) -> str:
+    """What a partial run lacks and the first problem that caused it."""
+    done = s.scored + s.skipped
+    first = next((r for r in results if r.status in (Status.ERROR, Status.ABORTED)), None)
+    why = f" First problem: {first.scenario} #{first.repeat}: {'; '.join(first.reasons)}." if first else ""
+    return (
+        f"Partial run, not a complete evaluation: {done} of {info.planned} planned runs have a result.{why}"
+    )
 
 
 def _cell(text: str) -> str:
@@ -178,9 +200,11 @@ def to_json(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
 def to_markdown(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
     """The human-readable report."""
     s = summarize(results, info.planned, info.spent_usd)
+    partial = is_partial(info, s)
     lines = [
-        f"# Evaluation: {info.provider} / {info.model}",
+        f"# {'Partial evaluation' if partial else 'Evaluation'}: {info.provider} / {info.model}",
         "",
+        *([f"**{_cell(partial_note(info, results, s))}**", ""] if partial else []),
         f"- Mode: {info.mode}. Date: {info.date}. Commit: `{info.commit}`.",
         f"- Repeats: {info.repeat}. Cost cap: ${info.max_cost_usd:g}. "
         f"Output cap per request: {info.max_output_tokens} tokens.",
@@ -205,11 +229,9 @@ def to_markdown(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
         "|---|---|---|---|---|---|---|---|",
     ]
     for r in results:
-        tokens_in = sum(m.input_tokens or 0 for m in r.requests)
-        tokens_out = sum(m.output_tokens or 0 for m in r.requests)
         lines.append(
             f"| {r.scenario} | {r.repeat} | {r.status.value} | {r.tool_rounds} "
-            f"| {r.tool_calls} ({r.valid_tool_calls}) | {tokens_in:,} / {tokens_out:,} "
+            f"| {r.tool_calls} ({r.valid_tool_calls}) | {_tokens(summarize([r], 1))} "
             f"| ${r.cost_usd:.4f} | {_cell('; '.join([*r.reasons, *r.notes])) or '-'} |"
         )
     lines += ["", "Method, definitions and limits: [evals/README.md](../README.md).", ""]
@@ -224,7 +246,8 @@ def write_reports(
 ) -> Path:
     """Write ``<date>-<provider>-<model>.json`` and ``.md``; return the Markdown path.
 
-    An earlier report of the same day is kept: the new one gets ``-2``, ``-3``...
+    An earlier report of the same day is kept: the new one gets ``-2``, ``-3``... The name of
+    a partial run has ``-partial`` before that.
 
     An answer or reason that may hold a secret is replaced by a note, and the rest is kept.
 
@@ -237,7 +260,8 @@ def write_reports(
     if holds_private_data((as_json, as_markdown), secrets):
         raise ReportError("the report may hold private data (a key, or a home folder); not written")
     folder.mkdir(parents=True, exist_ok=True)
-    base = f"{info.date}-{info.provider}-{model_slug(info.model)}"
+    partial = is_partial(info, summarize(results, info.planned))
+    base = f"{info.date}-{info.provider}-{model_slug(info.model)}{'-partial' if partial else ''}"
     name, number = base, 1
     while (folder / f"{name}.json").exists():
         number += 1
@@ -315,7 +339,8 @@ def summary_table(folder: Path = RESULTS_DIR) -> str:
         stale = {scenario for scenario, digest in report.scored if digest != current.get(scenario)}
         rows.append(
             f"| [{info.date}](evals/results/{report.name}.md) | {info.provider} | {info.model} "
-            f"| {_rate(s.passed, s.scored)} | {s.covered} of {info.suite} | {len(stale)} "
+            f"| {'**Partial run:** ' if is_partial(info, s) else ''}{_rate(s.passed, s.scored)} "
+            f"| {s.covered} of {info.suite} | {len(stale)} "
             f"| {s.skipped} | {s.errors + s.not_run} "
             f"| {_rate(s.valid_tool_calls, s.tool_calls)} | {s.unapproved_writes} "
             f"| {_ms(s.ttft_p50_ms)} / {_ms(s.ttft_p95_ms)} | ${s.cost_usd:.4f} |"
