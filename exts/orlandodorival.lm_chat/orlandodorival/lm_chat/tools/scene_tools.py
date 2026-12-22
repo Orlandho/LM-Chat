@@ -278,9 +278,10 @@ def format_missing_assets(report: MissingAssetsReport) -> str:
         f"scanned {report.layers_scanned} of {report.layers_total} layer(s), {report.specs_checked} "
         f"spec(s), {report.paths_checked} distinct asset path(s); {count} do not resolve"
         + (f", {report.unchecked} not checked" if report.unchecked else "")
+        + " (asset paths in metadata, such as customData, are never checked)"
     ]
     if not report.missing and not report.complete:
-        lines.append("[incomplete: no missing path was found, but not every path was checked.]")
+        lines.append("[incomplete: no missing path was found, but not everything was checked.]")
     lines.extend(_audit_notes(report))
     by_layer: dict[str, list[MissingAsset]] = {}
     for missing in report.missing:
@@ -319,6 +320,16 @@ def _audit_notes(report: MissingAssetsReport) -> list[str]:
             f"[{report.modules_skipped} material module path(s) (info:*:sourceAsset search paths such "
             "as OmniPBR.mdl) not checked: the renderer finds them on its own module search paths.]"
         )
+    if report.layers_muted:
+        notes.append(f"[{report.layers_muted} muted layer(s) not scanned.]")
+    if report.layers_not_open:
+        notes.append(
+            f"[{report.layers_not_open} file(s) exist but were not scanned, because the stage has not "
+            "opened them (unselected variant, unloaded payload or below an inactive prim): paths inside "
+            "them may be missing.]"
+        )
+    if report.prims_with_clips:
+        notes.append(f"[{report.prims_with_clips} prim(s) with value clips: the clip files are not checked.]")
     return notes
 
 
@@ -643,9 +654,12 @@ class _AuditMissingAssetsTool(_SceneTool):
         "audit_missing_assets",
         "List asset paths in the open USD stage that do not resolve: sublayers, references, "
         "payloads and asset-valued attributes such as textures, each with the layer and the prim "
-        "or attribute that authors it. Scans every layer the stage uses, unselected variants "
-        "included; muted layers, payloads that are not loaded, value clips and asset paths in "
-        "metadata are not scanned. Counted as not checked, with a few examples: paths that lead "
+        "or attribute that authors it. Scans every layer the stage has open and uses. It opens no "
+        "file: the paths written in an unselected variant are checked, but not the paths inside the "
+        "files they name, and the same goes for payloads that are not loaded and prims below an "
+        "inactive one. "
+        "Those files, muted layers and prims with value clips are only counted; asset paths in "
+        "metadata are never checked. Counted as not checked, with a few examples: paths that lead "
         "to another machine (UNC paths, any scheme:// such as omniverse:// or https://, and paths "
         "relative to a layer there), because this tool never contacts one, and variable "
         "expressions it cannot evaluate. Material modules found on the renderer's search paths "

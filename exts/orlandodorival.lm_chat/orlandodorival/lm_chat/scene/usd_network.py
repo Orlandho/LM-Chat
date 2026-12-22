@@ -8,7 +8,8 @@ reads in ``usd_read`` ask ``NetworkPaths`` first and never look such a path up. 
 stage already has open is matched by name instead.
 
 A drive letter mapped to a network share, or a link in a local folder, is not
-recognised: nothing in the path shows it.
+recognised: nothing in the path shows it. Neither is a search folder set with
+``Ar.DefaultResolver.SetDefaultSearchPath()``, which has no getter.
 
 Pure pxr: no omni imports. Owner: work piece (b), scene.
 """
@@ -156,7 +157,7 @@ def _context_search_paths(stage: Usd.Stage) -> list[str]:
 
 
 def _key(path: str) -> str:
-    """``path`` in one spelling: forward slashes, no ``.``/``..``, format arguments kept."""
+    """``path`` in one spelling: forward slashes, no ``.``/``..``, format arguments sorted as USD does."""
     file_path, separator, arguments = path.replace("\\", "/").partition(_FORMAT_ARGS)
     root = _HOST_ROOT.match(file_path) if names_host(file_path) else None
     if root is None:
@@ -164,4 +165,4 @@ def _key(path: str) -> str:
     else:
         inside = file_path[root.end() :].lstrip("/")
         text = f"{root.group(1)}//{root.group(2)}{posixpath.normpath('/' + inside)}"
-    return text + separator + arguments
+    return text + separator + "&".join(sorted(arguments.split("&")))

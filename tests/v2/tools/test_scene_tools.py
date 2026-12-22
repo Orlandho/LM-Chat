@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -254,7 +255,8 @@ async def test_audit_missing_assets_groups_by_layer(scene: FakeScene) -> None:
     text = await tool.run({})
     assert scene.audit_limits == [AssetAuditLimits()]
     assert text.splitlines() == [
-        "scanned 3 of 3 layer(s), 40 spec(s), 9 distinct asset path(s); 3 do not resolve, 2 not checked",
+        "scanned 3 of 3 layer(s), 40 spec(s), 9 distinct asset path(s); 3 do not resolve, 2 not checked"
+        + _METADATA,
         "[2 material module path(s) (info:*:sourceAsset search paths such as OmniPBR.mdl) not checked: "
         "the renderer finds them on its own module search paths.]",
         'layer "C:/proj/scene.usda":',
@@ -290,6 +292,9 @@ def test_audit_limits_must_be_positive(limits: dict[str, float], field: str) -> 
         AssetAuditLimits(**limits)  # pyright: ignore[reportArgumentType]
 
 
+_METADATA = " (asset paths in metadata, such as customData, are never checked)"
+
+
 def _report(*missing: MissingAsset, stopped: AuditStop | None = None) -> MissingAssetsReport:
     return MissingAssetsReport(
         missing, layers_scanned=1, layers_total=4, specs_checked=7, paths_checked=4, stopped=stopped
@@ -300,8 +305,32 @@ def test_audit_report_empty() -> None:
     report = MissingAssetsReport((), layers_scanned=2, layers_total=2, specs_checked=0, paths_checked=0)
     assert report.truncated is False
     assert format_missing_assets(report) == (
-        "scanned 2 of 2 layer(s), 0 spec(s), 0 distinct asset path(s); 0 do not resolve"
+        "scanned 2 of 2 layer(s), 0 spec(s), 0 distinct asset path(s); 0 do not resolve" + _METADATA
     )
+
+
+def test_audit_report_with_content_left_out_does_not_read_as_clean() -> None:
+    report = replace(_report(), layers_muted=2, layers_not_open=3, prims_with_clips=1)
+    assert report.complete is False
+    assert format_missing_assets(report).splitlines()[1:] == [
+        "[incomplete: no missing path was found, but not everything was checked.]",
+        "[2 muted layer(s) not scanned.]",
+        "[3 file(s) exist but were not scanned, because the stage has not opened them (unselected "
+        "variant, unloaded payload or below an inactive prim): paths inside them may be missing.]",
+        "[1 prim(s) with value clips: the clip files are not checked.]",
+    ]
+    for field in ("layers_muted", "layers_not_open", "prims_with_clips"):
+        assert replace(_report(), **{field: 1}).complete is False
+
+
+def test_audit_description_says_what_is_not_scanned() -> None:
+    (description,) = [
+        tool.spec.description
+        for tool in make_scene_tools(FakeScene())
+        if tool.spec.name == "audit_missing_assets"
+    ]
+    assert "the paths written in an unselected variant are checked, but not the paths inside" in description
+    assert "asset paths in metadata are never checked" in description
 
 
 @pytest.mark.parametrize(
@@ -318,7 +347,9 @@ def test_audit_report_says_why_it_stopped(stopped: AuditStop, where: str, advice
     report = _report(one, stopped=stopped)
     assert report.truncated is True
     lines = format_missing_assets(report).splitlines()
-    assert lines[0] == "scanned 1 of 4 layer(s), 7 spec(s), 4 distinct asset path(s); 1+ do not resolve"
+    assert lines[0] == (
+        "scanned 1 of 4 layer(s), 7 spec(s), 4 distinct asset path(s); 1+ do not resolve" + _METADATA
+    )
     assert lines[1].startswith(f"[truncated: the audit stopped {where}; the last layer")
     assert advice in lines[1]
     assert lines[3] == '  payload "big.usd" at "/World/Big"'
@@ -342,8 +373,9 @@ def test_audit_report_with_unchecked_paths_does_not_read_as_clean() -> None:
     )
     assert report.complete is False
     assert format_missing_assets(report).splitlines() == [
-        "scanned 1 of 1 layer(s), 7 spec(s), 4 distinct asset path(s); 0 do not resolve, 6 not checked",
-        "[incomplete: no missing path was found, but not every path was checked.]",
+        "scanned 1 of 1 layer(s), 7 spec(s), 4 distinct asset path(s); 0 do not resolve, 6 not checked"
+        + _METADATA,
+        "[incomplete: no missing path was found, but not everything was checked.]",
         "[5 path(s) not checked (network): they lead to another machine, which this tool never contacts, "
         "so they may or may not exist. Examples:",
         '  reference "//nas/a.usd" at "/A" in layer "root.usda"',

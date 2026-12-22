@@ -274,7 +274,9 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
   layer on one, and bare paths when a search folder is on one (`scene/usd_network.py`).
   The audit counts those paths as "not checked (network)", with examples; it also counts
   the variable expressions it cannot evaluate. A drive letter mapped to a share, or a
-  local link to one, is not recognised and is looked up. Opening a stage is different:
+  local link to one, is not recognised and is looked up. A search folder on a host set
+  with `Ar.DefaultResolver.SetDefaultSearchPath()` is not seen either, because USD has no
+  way to read it back, so bare paths are searched for there. Opening a stage is different:
   USD itself contacts the hosts its layers name.
 - **Data sent to the provider.** Each turn sends a scene snapshot (up to 200 prims, depth
   6 by default), the conversation and tool results to the configured endpoint. With a
