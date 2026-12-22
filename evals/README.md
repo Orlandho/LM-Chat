@@ -3,9 +3,9 @@
 Measures how well a real model drives the LM-Chat agent on USD stages: does the final
 stage hold what was asked, did anything else change, and were the safety rules kept.
 
-**Status (2026-12-21): the harness is ready, results are pending.** No live run has been
-made, so `cassettes/` and `results/` do not exist yet. The tests use scripted answers to check the
-harness itself; they say nothing about any model.
+**Results:** the table in the [repository README](../README.md#evaluations) lists every live run
+published here. Each has its report in `results/` and its recordings in `cassettes/`. The tests
+use scripted answers to check the harness itself; they say nothing about any model.
 
 ## How it works
 

@@ -418,7 +418,7 @@ python -m evals run --provider lm_studio
 ```
 
 <!-- evals:begin -->
-_No live run yet: results are pending._
+_No live run is published here yet._
 <!-- evals:end -->
 
 Method, metrics and limits: [evals/README.md](evals/README.md).
