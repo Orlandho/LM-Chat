@@ -9,6 +9,7 @@ import json
 import logging
 import socket
 from collections.abc import AsyncGenerator, AsyncIterator
+from dataclasses import replace
 
 import pytest
 from aiohttp import web
@@ -473,6 +474,110 @@ async def test_openai_documents_the_option_so_its_errors_are_final(strict: Stric
     assert isinstance(error, StreamError)
     assert error.status == 400
     assert strict.asked() == [True]
+
+
+class ReasoningServer(FakeServer):
+    """Like api.openai.com with a current model: takes tools only with ``reasoning_effort: "none"``.
+
+    Written from the documentation (2026-12-22); no live OpenAI call confirms it.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.answer = Script(chunks=[chunk({"content": "ok"}), chunk({}, "stop"), sse("[DONE]")])
+        self.without_reasoning = self.answer
+
+    async def _handle(self, request: web.Request) -> web.StreamResponse:
+        body = await request.json()
+        script = self.answer
+        if "tools" in body:
+            refusal = {"error": {"message": "Tools need reasoning_effort none.", "code": None}}
+            script = Script(status=400, body=json.dumps(refusal))
+        if "reasoning_effort" in body:
+            script = self.without_reasoning
+        self.script("POST", PATH, script)
+        return await super()._handle(request)
+
+    def efforts(self) -> list[object]:
+        return [(r.body or {}).get("reasoning_effort") for r in self.requests]
+
+
+@pytest.fixture
+async def reasoning() -> AsyncIterator[ReasoningServer]:
+    server = ReasoningServer()
+    await server.start()
+    yield server
+    await server.stop()
+
+
+def openai(server: FakeServer) -> OpenAICompatProvider:
+    return track(OpenAICompatProvider(config_for(server), upstream_url="https://api.openai.com/v1"))
+
+
+async def test_openai_tools_are_sent_again_without_reasoning_and_the_model_is_remembered(
+    reasoning: ReasoningServer,
+) -> None:
+    provider = openai(reasoning)
+    with_tools = request(tools=(TOOL,))
+    for turn in (with_tools, with_tools, request(closed_tools=(TOOL,)), request()):
+        assert isinstance(terminal_of(await collect(provider, turn)), Done)
+    # Refused, repeated, remembered, the last request of a turn, and a chat without tools.
+    assert reasoning.efforts() == [None, "none", "none", "none", None]
+    first, second = reasoning.requests[0].body, reasoning.requests[1].body
+    assert first is not None
+    assert second == {**first, "reasoning_effort": "none"}
+
+    other_model = replace(with_tools, model="other")
+    assert isinstance(terminal_of(await collect(provider, other_model)), Done)
+    assert reasoning.efforts()[5:] == [None, "none"]
+
+
+@pytest.mark.parametrize(
+    ("second", "shown"),
+    [
+        ("Use /v1/responses for tools.", "Use /v1/responses for tools"),
+        # The model cannot turn reasoning off: the first error is the useful one.
+        ("Unsupported value: 'reasoning_effort'.", "Tools need reasoning_effort none"),
+    ],
+)
+async def test_openai_tools_refused_twice_name_the_responses_api(
+    reasoning: ReasoningServer, second: str, shown: str
+) -> None:
+    reasoning.without_reasoning = Script(status=400, body=json.dumps({"error": {"message": second}}))
+    provider = openai(reasoning)
+    for _ in range(2):
+        (error,) = await collect(provider, request(tools=(TOOL,)))
+        assert isinstance(error, StreamError)
+        assert error.message.startswith(f"HTTP 400: {shown}. This model may need the Responses API")
+        assert "gpt-6-luna" in error.message
+        assert (error.kind, error.retryable) == (ProviderErrorKind.BAD_REQUEST, False)
+    assert reasoning.efforts() == [None, "none", None, "none"]  # nothing was accepted, so nothing is kept
+
+
+async def test_openai_other_error_of_the_second_request_is_reported_as_it_is(
+    reasoning: ReasoningServer,
+) -> None:
+    reasoning.without_reasoning = Script(status=429, body='{"error": {"message": "slow down"}}')
+    (error,) = await collect(openai(reasoning), request(tools=(TOOL,)))
+    assert isinstance(error, StreamError)
+    assert (error.kind, error.message) == (ProviderErrorKind.RATE_LIMIT, "HTTP 429: slow down")
+
+
+async def test_openai_is_not_asked_again_after_output(server: FakeServer) -> None:
+    failure = {"error": {"type": "invalid_request_error", "message": "reasoning_effort"}}
+    server.script("POST", PATH, Script(chunks=[chunk({"content": "a"}), sse(failure)]))
+    events = await collect(openai(server), request(tools=(TOOL,)))
+    assert [type(e) for e in events] == [TextDelta, StreamError]
+    assert len(server.requests) == 1
+
+
+async def test_other_servers_never_receive_reasoning_effort(server: FakeServer) -> None:
+    server.script("POST", PATH, Script(status=400, body='{"error": {"message": "reasoning_effort"}}'))
+    (error,) = await collect(make(server), request(tools=(TOOL,)))
+    assert isinstance(error, StreamError)
+    assert error.message == "HTTP 400: reasoning_effort"
+    assert len(server.requests) == 2  # the second one is without the usage option
+    assert not any("reasoning_effort" in (r.body or {}) for r in server.requests)
 
 
 async def test_closing_the_second_request_early_releases_the_connection(strict: StrictServer) -> None:

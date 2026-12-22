@@ -121,13 +121,12 @@ from ._http import (
     parse_event_json,
     protocol_failure,
     redact,
-    safe_url,
     stream_events,
     to_provider_error,
 )
 from ._replay import replay_arguments
 from ._sse import SseEvent
-from .base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig
+from .base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig, redact_url
 
 _LOG = logging.getLogger(__name__)
 
@@ -723,7 +722,7 @@ class GeminiProvider(ChatProvider):
         self._http = HttpClient(config, headers)
 
     def __repr__(self) -> str:
-        return f"GeminiProvider(base_url={safe_url(self._config.base_url)!r})"
+        return f"GeminiProvider(base_url={redact_url(self._config.base_url)!r})"
 
     def stream(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
         """See ``ChatProvider.stream``."""

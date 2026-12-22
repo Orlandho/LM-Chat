@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import socket
 from dataclasses import replace
 
@@ -572,6 +573,44 @@ async def test_final_request_without_tools_keeps_a_valid_history(server: FakeSer
         "role": "assistant",
         "content": [{"type": "tool_use", "id": "t1", "name": "get_weather", "input": {}}],
     }
+
+
+@pytest.mark.parametrize("text", ["\n\n", " \t"])
+def test_text_of_only_whitespace_is_not_sent(text: str) -> None:
+    call = ToolCall("t1", "get_weather", "{}")
+    history = (
+        Message.user("a"),
+        Message.assistant(text),  # nothing else in it: the whole message is left out
+        Message.user("b"),
+        Message.assistant(text, tool_calls=(call,), reasoning=(ReasoningBlock("", "sig"),)),
+        Message.tool(ToolResult("t1", "get_weather", "ok")),
+    )
+    sent = build_body(ChatRequest("claude", history, tools=(TOOL,)))["messages"]
+    assert [m["role"] for m in sent] == ["user", "user", "assistant", "user"]
+    assert [block["type"] for block in sent[2]["content"]] == ["thinking", "tool_use"]
+
+
+def test_text_with_whitespace_around_it_is_sent_unchanged() -> None:
+    history = (Message.user("a"), Message.assistant("\n b \n"), Message.user("c"))
+    sent = build_body(ChatRequest("claude", history))["messages"]
+    assert sent[1] == {"role": "assistant", "content": [{"type": "text", "text": "\n b \n"}]}
+
+
+def test_call_ids_of_another_server_are_sent_as_valid_ones() -> None:
+    foreign = ["functions.get_prim:0", "functions:get_prim.0", "llamada-ñ", "t1\n", ""]
+    fitting = ["toolu_01A-b", "call_9"]
+    ids = foreign + fitting
+    history = (
+        Message.user("q"),
+        Message.assistant("", tool_calls=tuple(ToolCall(i, "get_weather", "{}") for i in ids)),
+        *(Message.tool(ToolResult(i, "get_weather", "ok")) for i in ids),
+    )
+    sent = build_body(ChatRequest("claude", history, tools=(TOOL,)))["messages"]
+    calls = [block["id"] for block in sent[1]["content"]]
+    assert calls == [block["tool_use_id"] for block in sent[2]["content"]]
+    assert all(re.fullmatch(r"[a-zA-Z0-9_-]+", i) for i in calls)
+    assert len(set(calls)) == len(ids)
+    assert calls[len(foreign) :] == fitting
 
 
 async def test_redacted_thinking_round_trips_unchanged(server: FakeServer) -> None:
