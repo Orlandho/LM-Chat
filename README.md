@@ -201,7 +201,7 @@ model did the twelve scenarios three times, on the code of 2.0.0. CI replays the
   it moved the prim to the wrong place. A denied deletion, 1 of 3: nothing was deleted, but the answer
   ended by saying that it would try again, without the status line asked for.
 - **"Valid tool calls"** counts the calls that match the tool's schema. The tool can still reject the
-  values, as it did with 9 of gemma's 108 calls.
+  arguments, as it did with 9 of gemma's 108 calls; 8 more failed when applied.
 - **What the table does not show:** how a model does on other scenes. The scenarios are twelve and
   small, and the tools were adjusted with some of them, as described below.
 

@@ -14,8 +14,8 @@ model is here.
 - **Input:** a script. In scenarios 1 to 10 it filled in the prompt and used simulated clicks on Send, Stop,
   Approve and Deny, and a simulated Ctrl+Z. In scenario 11 it called the same handlers directly
 - **Raw results:** [`kit-lm-studio/`](kit-lm-studio) has the JSON and the console output of every run, and a
-  screenshot of scenario 11. Local paths in the output were replaced with `<work>` and `<repo>`. The
-  frame rate that Kit shows in the screenshot is not one of the measurements
+  screenshot of scenario 11, whole (`window.png`) and cropped to LM-Chat's window. Local paths in the output were
+  replaced with `<work>` and `<repo>`. The frame rate that Kit shows in `window.png` is not one of the measurements
 
 ## Result
 
@@ -170,7 +170,7 @@ Update loop only.
 - **Edits.** With gemma, the viewport's median during an edit through LM-Chat was about twice that of a plain edit
   (17.1 and 17.2 against 9.0 and 8.8 ms). Without a model it was 11.7, 9.0 and 8.8 against 8.7, 9.0 and 8.8, and with
   the limit off LM-Chat's edits were no slower than plain ones. With gemma and the limit off, the
-  medians were 14.6 and 13.4 ms against 11.7 and 11.8, 14% to 25% more: at the default limit, waiting for the next
+  medians were 14.6 and 13.4 ms against 11.7 and 11.8, 14% to 26% more: at the default limit, waiting for the next
   update makes the difference look larger. This suggests that the extra time comes from the model working during the
   edit. It was not isolated: no plain edit was measured while gemma was answering, GPU and CPU use were not measured,
   and streaming alone did not slow the viewport.
