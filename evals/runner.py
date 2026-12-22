@@ -43,6 +43,7 @@ from .scenario import Scenario, load_scenarios
 
 DEFAULT_MAX_OUTPUT_TOKENS = 4096
 WITHHELD = "[withheld: may hold private data]"
+CUT_ANSWER = "stream ended before"  # how the message of every adapter for a cut stream starts
 
 
 class Status(StrEnum):
@@ -88,6 +89,7 @@ class ScenarioResult:
     cost_usd: float = 0.0
     answer: str = ""
     auth_failed: bool = False
+    connection_lost: bool = False
     stale_requests: int = 0  # replay only: requests that differ from the recorded ones
     digest: str = ""  # ``Scenario.digest`` at the time of the run
 
@@ -207,6 +209,7 @@ async def run_scenario(
         answer=result.answer,
         approvals=len(gate.log),
         unapproved_writes=stage.unapproved_writes,
+        denied_batches=gate.denied_batches,
     )
     result.reasons = score(scenario, seen)
     result.status = Status.FAIL if result.reasons else Status.PASS
@@ -238,7 +241,8 @@ async def run_live(
     """Run every scenario ``repeat`` times against the real API and record cassettes.
 
     All scenarios run once before any runs twice, so a run cut short by the cost cap still
-    covers as many scenarios as it can. Stops at the cost cap and at a rejected key.
+    covers as many scenarios as it can. Stops at the cost cap, at a rejected key and at the
+    first lost connection: what follows would say nothing about the model.
     ``cassettes=None`` records nothing. Runs with a provider error are never recorded.
     """
     results: list[ScenarioResult] = []
@@ -255,20 +259,36 @@ async def run_live(
                     budget=budget,
                     max_output_tokens=target.max_output_tokens,
                 )
+            if result.status is Status.ERROR:
+                _name_the_server(result, proxy, target.config.base_url)
             if cassettes is not None and result.status in (Status.PASS, Status.FAIL):
                 _record(target, result, proxy, today, cassettes)
             result = withhold_private(result, (target.config.api_key,))
             results.append(result)
             on_result(result)
-            if budget.exceeded or result.auth_failed:
+            if budget.exceeded or result.auth_failed or result.connection_lost:
                 return results
     return results
 
 
+def _name_the_server(result: ScenarioResult, proxy: RecordingProxy, upstream: str) -> None:
+    """Say which server failed, not the proxy in front of it, and whether its connection was lost.
+
+    A stream that ends early without an error counts as lost too: without chunked encoding, a
+    server that dies in the middle of an answer looks just like that.
+    """
+    cut = CUT_ANSWER in result.reasons[0]
+    server = redact_url(upstream)
+    if proxy.lost or cut:
+        result.connection_lost = True
+        detail = proxy.lost or "the answer ended before it was complete"
+        result.reasons = [f"lost the connection to {server} ({detail})"]
+    else:
+        address = proxy.base_url.removeprefix("http://")
+        result.reasons = [reason.replace(address, server) for reason in result.reasons]
+
+
 def _record(target: Target, result: ScenarioResult, proxy: RecordingProxy, today: date, folder: Path) -> None:
-    for interaction, metrics in zip(proxy.interactions, result.requests, strict=True):
-        interaction.ttft_ms = metrics.ttft_ms
-        interaction.total_ms = metrics.total_ms
     cassette = Cassette(
         provider=target.provider,
         model=target.model,
@@ -281,6 +301,9 @@ def _record(target: Target, result: ScenarioResult, proxy: RecordingProxy, today
         passed=result.status is Status.PASS,
         interactions=proxy.interactions,
     )
+    for interaction, metrics in zip(cassette.answered(), result.requests, strict=True):
+        interaction.ttft_ms = metrics.ttft_ms
+        interaction.total_ms = metrics.total_ms
     try:
         cassette.save(folder, secrets=(target.config.api_key,))
     except CassetteError as exc:
@@ -304,7 +327,7 @@ def find_cassettes(
     wanted = set(scenarios)
     loaded: list[Cassette] = []
     for path in sorted(folder.rglob("*.json")):
-        cassette = Cassette.load(path)
+        cassette = Cassette.load(path, folder)
         expected = cassette.location(folder)
         if path != expected:
             here, there = path.relative_to(folder).as_posix(), expected.relative_to(folder).as_posix()
@@ -340,7 +363,7 @@ async def replay(cassette: Cassette) -> ScenarioResult:
         )
     result.requests = [
         replace(metrics, ttft_ms=recorded.ttft_ms, total_ms=recorded.total_ms)
-        for metrics, recorded in zip(result.requests, cassette.interactions, strict=False)
+        for metrics, recorded in zip(result.requests, cassette.answered(), strict=False)
     ]
     result.notes += server.problems
     result.stale_requests = server.stale

@@ -226,9 +226,10 @@ bidirectional and invisible characters in a preview are shown as escapes (`\u202
 ask: `--save`, `--save-as`, or `/save [FILE]` in the REPL. The REPL also has `/undo`, which
 reverts the last turn as a whole (every batch it applied, and its messages), and `/help`.
 Ctrl-C cancels the running turn; at the prompt it ends the session without saving. Exit
-codes: 0 ok, 1 runtime error, 2 usage error, 3 incomplete (a `--prompt` turn was stopped by
-the tool round or repair budget, or the model gave no answer), 130 interrupted. A run that
-ends with 3 still saves the changes you approved when `--save` or `--save-as` is given.
+codes: 0 ok, 1 runtime error, 2 usage error, 3 incomplete (a `--prompt` turn used up its tool
+round or repair budget, even if the model then answered, or ended with a tool call written as
+text instead of an answer), 130 interrupted. A run that ends with 3 still saves the changes
+you approved when `--save` or `--save-as` is given.
 
 A save never replaces work by surprise: `--save` refuses if the stage file changed on disk
 since it was opened, other existing files need `--overwrite` (in the REPL,
@@ -392,6 +393,7 @@ python -m pytest --cov
 
 What each layer is tested by, and what is still manual, is in
 [docs/QA_MATRIX.md](docs/QA_MATRIX.md).
+Live CLI runs with a local model: [docs/acceptance/cli-lm-studio.md](docs/acceptance/cli-lm-studio.md).
 
 **Kit tests.** `orlandodorival.lm_chat.kit.tests` need a Kit SDK, which GitHub runners do
 not have. Run them locally in a windowless Kit process:

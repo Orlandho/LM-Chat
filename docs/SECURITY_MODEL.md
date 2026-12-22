@@ -32,6 +32,13 @@ Who enforces it:
   `ApprovalGate.request`, and runs the tool only on `APPROVED`. A denial, or a gate that
   raises, becomes an error result telling the model the user said no (or, for
   `AUTO_DENIED`, that the host refused without asking). The call does not run.
+  - After the user denies a call, an identical one (same tool, same arguments as parsed
+    JSON, in any key order) is refused for the rest of the turn without asking again. Any
+    other call still asks. Only the user's own denial is remembered, never an approval, an
+    `AUTO_DENIED` or a gate that raised, and the memory ends with the turn.
+  - That refusal is not a decision of the user, and nothing records it as one. Its result
+    starts with "Denied automatically: the user already denied this same call in this
+    turn", in the CLI and in the Kit window; `--json` emits no `approval` object for it.
 - **The approval contract.** `ApprovalRequest` refuses a READ effect (`agent/approval.py`).
 - **The gate** (`kit/approval.py`, `KitApprovalGate`). It shows the tool name, the
   effect, the preview and, on demand, the raw arguments. Only WRITE prompts offer
@@ -184,8 +191,8 @@ Other limits:
 
 - Tool results longer than 60,000 characters are truncated (`MAX_RESULT_CHARS`).
 - `apply_scene_ops` takes at most 64 ops per batch (`MAX_OPS_PER_BATCH`).
-- MCP (`McpHub`): 5 s probe, 60 s start per server, 30 s per handshake or listing
-  request, 600 s upper bound per call, at most 3 restarts of a crashed server.
+- MCP (`McpHub`): 5 s for the version probe before `initialize` is tried too, 60 s for a
+  started server to agree on a version, 60 s to list its tools (30 s per request), 600 s upper bound per call, at most 3 restarts of a crashed server.
 - Provider HTTP (`ProviderConfig`, `providers/_http.py`): 10 s to connect; while
   streaming, at most 120 s without data (`request_timeout_s`); 120 s in total for the
   model list.

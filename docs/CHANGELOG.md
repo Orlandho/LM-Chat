@@ -124,7 +124,11 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   tool-call validity, latency, tokens and cost; a cost cap per run; live runs recorded as
   cassettes that CI replays without network or keys. No live results yet. The
   OpenAI-compatible adapter takes `upstream_url`, so that a proxy in front of the server
-  does not change the request dialect. (LMCHAT-41)
+  does not change the request dialect. A live run stops at the first lost connection, and a
+  run with missing results is reported as partial. (LMCHAT-41)
+- The OpenAI-compatible adapter asks every server for token usage while streaming
+  (`stream_options.include_usage`), LM Studio and Ollama included. A server that refuses the
+  option gets the request again without it, and is not asked again. (LMCHAT-41)
 - Saved chats in the Kit window (LMCHAT-22): each turn that ends without a provider error
   is saved, the newest chat comes back when the extension starts again, and a "Saved
   chats" list opens, filters (by title), refreshes and deletes chats (two clicks: Delete,
@@ -157,6 +161,13 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Saving text with a lone surrogate (half of a UTF-16 pair, which models and MCP servers
   can send) no longer fails with `UnicodeEncodeError`; it is written as a `\u` escape
   and read back unchanged. (LMCHAT-22)
+- JSON nested thousands of levels deep, which Python cannot decode, no longer raises out of
+  the turn. In tool arguments it is an invalid call, which the model may repair; in a
+  provider's answer, a protocol error; from an MCP server, an ignored line, as is a number
+  with too many digits. (LMCHAT-47)
+- An MCP server that needs over 5 s to start (a first `npx` download, an antivirus scan)
+  no longer loses its tools: its late answer to the version probe is used. A server that
+  answers nothing within 60 s is skipped with a message that says so. (LMCHAT-45)
 
 ### Changed
 
@@ -190,6 +201,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - An MCP server can no longer fake its own approval prompt through a tool name: the name is
   quoted on one line, escaped and cut to 120 characters. MCP arguments are never cut in the
   prompt; a call that takes more than 20,000 characters to show is refused. (LMCHAT-47)
+- After the user denies a call, the agent loop refuses an identical one (same tool, same
+  arguments) for the rest of the turn without asking again. A different call still asks,
+  and approvals are never remembered this way. (LMCHAT-47)
 - `apply_scene_ops` previews and lint warnings show hidden characters as escapes, one op per
   line. The lint lists risky calls first and at most 20 lines with hidden characters.
   (LMCHAT-47)

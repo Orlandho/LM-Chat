@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncGenerator, Iterable, Mapping
 from contextlib import aclosing
 from http import HTTPStatus
 from typing import Any, Protocol, cast
@@ -103,7 +103,7 @@ def parse_event_json(data: str) -> JsonObject:
     """
     try:
         parsed: object = json.loads(data)
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: nested too deeply
         raise protocol_failure("stream event is not valid JSON") from None
     if not isinstance(parsed, dict):
         raise protocol_failure("stream event is not a JSON object")
@@ -252,7 +252,7 @@ def _error_text(body: str) -> str:
         return ""
     try:
         parsed: object = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         return body
     message = _message_in(parsed)
     return message if message else body
@@ -363,7 +363,7 @@ class HttpClient:
             raise protocol_failure("response body is too large")
         try:
             parsed: object = json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             raise protocol_failure("response is not valid JSON") from None
         if not isinstance(parsed, dict):
             raise protocol_failure("response is not a JSON object")
@@ -407,7 +407,7 @@ class StreamParser(Protocol):
 
 async def stream_events(
     http: HttpClient, config: ProviderConfig, path: str, body: Mapping[str, Any], parser: StreamParser
-) -> AsyncIterator[StreamEvent]:
+) -> AsyncGenerator[StreamEvent, None]:
     """Run one streaming request and yield events, ending with exactly one terminal event.
 
     Never raises for transport or protocol failures (they become ``StreamError``);
