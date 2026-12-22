@@ -154,6 +154,11 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   reference a moved prim and may have moved with it. (LMCHAT-17)
 - CLI and MCP server: `set_transform` works on prims whose ops are not double3 translate and
   float3 rotate and scale, such as the double3 ops that Kit saves. (LMCHAT-17)
+- An operation that the stage refuses after approval, and the errors of the read tools, quote
+  names and paths cut, with hidden characters and `<` shown as escapes, as faulty arguments
+  already did. (LMCHAT-41)
+- `set_attribute` refuses a number too large for a half or float attribute, which was stored as
+  infinity and reported as applied. `set_transform` gives that reason too. (LMCHAT-41)
 - MCP server: `save_stage` is refused when the list of the stage's files is incomplete,
   because a layer could not be opened (for example, locked by another program) or an open
   layer was missing while the list was made. The process that makes the list ends with the
@@ -170,7 +175,8 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   final answer. (LMCHAT-47)
 - OpenAI-compatible servers: after a turn that failed, models whose chat template wants
   strict user/assistant turns (Mistral Small 3.2, Ministral 3, Mistral Nemo) no longer refuse
-  every later message of that chat. The saved chat does not change. (LMCHAT-47)
+  every later message of that chat. The same goes for Ministral 3 after an empty answer. The
+  saved chat does not change. (LMCHAT-47)
 - A turn that ends with only a tool call written as text (Gemma, Hermes and Qwen syntax), or
   with nothing after a budget ran out, is reported as "The model gave no answer" in the CLI
   and the Kit window; the original text stays visible. In `--json`, `turn_finished` has an

@@ -63,7 +63,8 @@ Deliberate choices:
     - A turn that failed stays in the history without an answer, so the next ``user`` message
       follows another one, or tool results. The same templates refuse that in every later
       request of the chat. The request then has ``_NO_ANSWER`` as the answer of the failed
-      turn; the stored chat does not change.
+      turn; the stored chat does not change. An answer with no text and no calls is sent as
+      ``_NO_ANSWER`` too, because Ministral 3's template refuses an empty one.
 """
 
 from __future__ import annotations
@@ -204,12 +205,13 @@ def _with_note(messages: tuple[Message, ...], note: str) -> tuple[Message, ...]:
 
 
 def _answered(messages: Iterable[Message]) -> Iterable[Message]:
-    """``messages`` with ``_NO_ANSWER`` after each earlier turn that has no answer."""
+    """``messages`` with ``_NO_ANSWER`` for each earlier turn whose answer is missing or empty."""
     previous: Role | None = None
     for message in messages:
         if message.role == Role.USER and previous in (Role.USER, Role.TOOL):
             yield Message.assistant(_NO_ANSWER)
-        yield message
+        empty = message.role == Role.ASSISTANT and not message.tool_calls and not message.content.strip()
+        yield Message.assistant(_NO_ANSWER) if empty else message
         previous = message.role
 
 

@@ -58,7 +58,7 @@ from .usd_read import (
     verify_op,
 )
 from .usd_reparent import PrimMover
-from .usd_values import coerce_attribute_value, set_common_ops
+from .usd_values import check_transform_fits, coerce_attribute_value, set_common_ops
 
 _LOGGER = logging.getLogger(__name__)
 _MAX_NAMES = 20  # stale layers, and followers, that a result names
@@ -203,6 +203,7 @@ def _set_transform(prim: Usd.Prim, translate: Vec3 | None, rotate: Vec3 | None, 
     if not UsdGeom.XformCommonAPI(prim):
         raise ValueError(f"{prim.GetPath()} has an xformOp stack that XformCommonAPI cannot edit")
     if not set_common_ops(prim, translate, rotate, scale):
+        check_transform_fits(prim, translate, rotate, scale)  # it may have added the op that is too narrow
         raise ValueError(f"could not set the transform of {prim.GetPath()}")
 
 
