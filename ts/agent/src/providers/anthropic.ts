@@ -106,7 +106,9 @@ export function buildAnthropicRequest(
 
 /**
  * The models documented to accept `role: "system"` inside `messages`. Any other model,
- * including those of other servers, could answer with a 400.
+ * including those of other servers, could answer with a 400. It matches by prefix, so it also
+ * takes later names of the same families (`claude-opus-5-7`, for example): that they accept
+ * it too is an assumption.
  */
 const TAKES_SYSTEM_MESSAGES = /^claude-(opus-4-8|(fable|mythos|opus)-5|(sonnet|haiku)-5-[56])(-|$)/;
 
