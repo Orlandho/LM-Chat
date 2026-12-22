@@ -138,13 +138,15 @@ class ApplyResult:
     the layers the gateway does not edit that still point to the old path of a moved prim
     (relationships, connections, references). Their identifiers are text from scene files.
     ``followers`` are prims that reference a moved prim and take its new transform ops, so
-    they may have moved too.
+    they may have moved too. Both list the first ones only; the counts are the totals.
     """
 
     applied: int
     created_paths: tuple[str, ...] = ()
     stale_layers: tuple[str, ...] = ()
+    stale_layer_count: int = 0
     followers: tuple[str, ...] = ()
+    follower_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)

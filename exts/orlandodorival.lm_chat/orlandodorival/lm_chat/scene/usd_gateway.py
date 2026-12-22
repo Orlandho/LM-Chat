@@ -61,6 +61,7 @@ from .usd_reparent import PrimMover
 from .usd_values import coerce_attribute_value, set_common_ops
 
 _LOGGER = logging.getLogger(__name__)
+_MAX_NAMES = 20  # stale layers, and followers, that a result names
 _GROUP_NAME = "Group"
 _INDEX_SUFFIX = re.compile(r"_(\d+)$")
 
@@ -121,11 +122,14 @@ class UsdSceneGateway(SceneGateway):
         except _OpFailedError as failure:
             error = SceneApplyError(failure.index, failure.reason, rolled_back=self._restore(layer, saved))
             raise error from failure.__cause__
+        stale, followers = mover.stale_layers(), mover.followers()
         return ApplyResult(
             applied=len(ops),
             created_paths=existing_prims(self._stage, created),
-            stale_layers=tuple(without_session_argument(name) for name in mover.stale_layers()),
-            followers=mover.followers(),
+            stale_layers=tuple(without_session_argument(name) for name in stale[:_MAX_NAMES]),
+            stale_layer_count=len(stale),
+            followers=followers[:_MAX_NAMES],
+            follower_count=len(followers),
         )
 
     def _apply_checked(self, mover: PrimMover, index: int, op: SceneOp) -> str | None:

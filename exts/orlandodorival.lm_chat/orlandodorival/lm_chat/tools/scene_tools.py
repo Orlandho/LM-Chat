@@ -722,9 +722,15 @@ class _ApplySceneOpsTool(_SceneTool):
         if result.created_paths:
             text += "; created: " + ", ".join(result.created_paths)
         if result.stale_layers:
-            layers = ", ".join(quote_file_text(layer) for layer in result.stale_layers)
-            text += f"; WARNING: these layers were not edited and still point to an old path: {layers}"
+            layers = [quote_file_text(layer) for layer in result.stale_layers]
+            text += "; WARNING: these layers were not edited and still point to an old path: "
+            text += _name_some(layers, result.stale_layer_count)
         if result.followers:
             text += "; WARNING: these prims reference a moved prim and may have moved with it: "
-            text += ", ".join(result.followers)
+            text += _name_some(result.followers, result.follower_count)
         return text
+
+
+def _name_some(names: Sequence[str], total: int) -> str:
+    more = total - len(names)
+    return ", ".join(names) + (f" and {more} more" if more > 0 else "")
