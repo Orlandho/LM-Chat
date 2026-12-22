@@ -29,7 +29,13 @@ const FIND = 'mcp__lm-chat__find_prims';
 const APPLY = 'mcp__lm-chat__apply_scene_ops';
 const UNDO = 'mcp__lm-chat__undo_last';
 const SAVE = 'mcp__lm-chat__save_stage';
-const READ_TOOLS = ['mcp__lm-chat__scene_snapshot', 'mcp__lm-chat__describe_prim', FIND];
+const READ_TOOLS = [
+  'mcp__lm-chat__scene_snapshot',
+  'mcp__lm-chat__describe_prim',
+  FIND,
+  'mcp__lm-chat__audit_missing_assets',
+  'mcp__lm-chat__get_layer_stack',
+];
 
 const CRATE = '/World/Crate';
 const EDIT = DEMO_STEPS.find((step) => 'tool' in step && step.tool === APPLY) as Step;
