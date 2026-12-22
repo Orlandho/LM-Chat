@@ -378,7 +378,7 @@ async def test_only_a_denial_by_the_user_is_remembered() -> None:
     assert len(write.calls) == 2
 
 
-# 6---------------------------------------------------------------------------------------
+# 6 ---------------------------------------------------------------------------------------
 
 
 async def test_stream_error_ends_with_provider_error_and_partial_messages() -> None:
