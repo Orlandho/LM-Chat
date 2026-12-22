@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""Kit tests of the editing cases TC-EDT-001 and TC-EDT-003 (PLAN-02).
+"""Kit tests of the editing cases TC-EDT-001, TC-EDT-003 and TC-EDT-004 (PLAN-02).
 
 They call the ``apply_scene_ops`` tool with JSON arguments, as the agent loop does after
 an approval, over the real ``KitSceneGateway``. Values are read back from the stage. They
@@ -222,6 +222,27 @@ class TestSceneEditing(omni.kit.test.AsyncTestCase):
         self._assert_close(_world_matrix(f"{group}/Chair"), chair, "chair after")
         self._assert_close(_world_matrix(f"{group}/Table"), table, "table after")
         self._undo_once()
+        self.assertEqual(self._scene(), before)
+
+    async def test_tc_edt_004_one_undo_reverts_an_edit_of_ten_objects(self) -> None:
+        """One batch edits a property of 10 objects; one undo brings the 10 original values back."""
+        sizes = {f"{_WORLD}/Box{number}": number for number in range(1, 11)}
+        ops: list[JsonObject] = []
+        for path, size in sizes.items():
+            ops.append({"op": "create_prim", "path": path, "prim_type": "Cube"})
+            ops.append({"op": "set_attribute", "path": path, "name": "size", "value": size})
+        await self._apply(ops)
+        before = self._scene()
+
+        await self._apply(
+            [{"op": "set_attribute", "path": path, "name": "size", "value": 50} for path in sizes]
+        )
+        self.assertEqual([self._values(path)["size"] for path in sizes], ["50"] * 10)
+        self._undo_once()
+        self.assertEqual(
+            {path: self._values(path)["size"] for path in sizes},
+            {path: str(size) for path, size in sizes.items()},
+        )
         self.assertEqual(self._scene(), before)
 
     async def test_set_transform_is_local_to_a_transformed_parent(self) -> None:
