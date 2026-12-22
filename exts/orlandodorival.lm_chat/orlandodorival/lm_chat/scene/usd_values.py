@@ -29,6 +29,7 @@ _ASSET_TYPES = frozenset({"asset"})
 _UCHAR_MAX = 255
 _HALF_MAX = 65504
 _VEC3_SIZE = 3
+_AXES = "XYZ"
 
 
 def to_vec3d(value: Vec3) -> Gf.Vec3d:
@@ -51,11 +52,52 @@ def from_vec3(value: object) -> Vec3 | None:
         return None
 
 
+def _rotation_order(prim: Usd.Prim) -> str:
+    """The axis order of the prim's rotate op, such as "YXZ".
+
+    "XYZ" when it has none, or when its first one is a quaternion or turns about one axis.
+    """
+    for op in UsdGeom.Xformable(prim).GetOrderedXformOps():
+        kind = str(UsdGeom.XformOp.GetOpTypeToken(op.GetOpType()))
+        # Kit adds the unitsResolve ops to a reference in other units: they are not the prim's rotation.
+        if kind.startswith(("rotate", "orient")) and not str(op.GetOpName()).endswith(":unitsResolve"):
+            order = kind.removeprefix("rotate")
+            return order if len(order) == _VEC3_SIZE else _AXES
+    return _AXES
+
+
+def _in_order(rotate_xyz: Vec3, order: str) -> Vec3:
+    """The angles, still by axis, that turn an op with ``order`` like ``rotate_xyz`` turns an XYZ one."""
+    used = [axis for axis in order if rotate_xyz[_AXES.index(axis)]]
+    if used == sorted(used):  # the same turns, one after the other: keep the exact numbers
+        return rotate_xyz
+    x, y, z = (Gf.Rotation(Gf.Vec3d.Axis(axis), angle) for axis, angle in enumerate(rotate_xyz))
+    axes = [_AXES.index(axis) for axis in reversed(order)]
+    angles = (x * y * z).Decompose(*(Gf.Vec3d.Axis(axis) for axis in axes))
+    by_axis = {axis: float(angles[index]) for index, axis in enumerate(axes)}
+    return (by_axis[0], by_axis[1], by_axis[2])
+
+
+def kit_rotation(
+    stage: Usd.Stage, path: str, rotate_xyz: Vec3 | None
+) -> tuple[Gf.Vec3d | None, Gf.Vec3i | None]:
+    """``new_rotation_euler`` and ``new_rotation_order`` of Kit's ``TransformPrimSRT``; None keeps the value.
+
+    The order is always given: without it, Kit reads the angles in the order of the prim's
+    rotate op, or, when it has none, in the one of a user preference (YXZ for cameras).
+    """
+    if rotate_xyz is None:
+        return None, None
+    order = _rotation_order(stage.GetPrimAtPath(path))
+    return to_vec3d(_in_order(rotate_xyz, order)), Gf.Vec3i(*(_AXES.index(axis) for axis in order))
+
+
 def set_common_ops(
     prim: Usd.Prim, translate: Vec3 | None = None, rotate_xyz: Vec3 | None = None, scale: Vec3 | None = None
 ) -> bool:
     """Set the given ops of ``prim``, each in the type it already has, adding those that are missing.
 
+    A rotate op with another axis order keeps it and gets the angles of the same rotation.
     The setters of ``UsdGeom.XformCommonAPI`` only take double3 translate and float3 rotate
     and scale ops, but Kit writes double3 for the three. Returns False when the op stack is
     not one the common API can edit or a value does not fit the type; some ops may be set.
@@ -64,12 +106,13 @@ def set_common_ops(
     api = common(prim)
     if not api:
         return False
-    values = (translate, None, rotate_xyz, scale)
+    axes = _rotation_order(prim)
+    values = (translate, None, None if rotate_xyz is None else _in_order(rotate_xyz, axes), scale)
     kinds = (common.OpTranslate, common.OpPivot, common.OpRotate, common.OpScale)
     for index, (value, kind) in enumerate(zip(values, kinds, strict=True)):
         if value is None:
             continue
-        order = (common.RotationOrderXYZ,) if kind == common.OpRotate else ()
+        order = (getattr(common, f"RotationOrder{axes}"),) if kind == common.OpRotate else ()
         # USD raises when the attribute has another type and is not in the op order, but adds it.
         with contextlib.suppress(Tf.ErrorException):
             api.CreateXformOps(*order, kind)
@@ -86,7 +129,8 @@ def check_transform_fits(
     prim: Usd.Prim, translate: Vec3 | None, rotate_xyz: Vec3 | None, scale: Vec3 | None
 ) -> None:
     """Raise ValueError if a value is too large for the type of the op ``prim`` already has for it."""
-    for name, value in (("translate", translate), ("rotateXYZ", rotate_xyz), ("scale", scale)):
+    rotate = f"rotate{_rotation_order(prim)}"
+    for name, value in (("translate", translate), (rotate, rotate_xyz), ("scale", scale)):
         attribute = prim.GetAttribute(f"xformOp:{name}")
         if value is not None and attribute:
             _check_fits(attribute.GetTypeName(), value)

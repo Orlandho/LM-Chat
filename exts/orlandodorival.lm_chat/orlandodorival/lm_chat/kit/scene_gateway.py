@@ -11,8 +11,8 @@ Op to command (signatures from Kit SDK ``exts/omni.usd/omni/usd/commands/usd_com
 ====================  ==================================================================
 ``CreatePrim``        ``CreatePrimWithDefaultXform(prim_type, prim_path, select_new_prim=False)``
 ``DeletePrims``       ``DeletePrims(paths)``
-``SetTransform``      ``TransformPrimSRT(path, new_translation, new_rotation_euler, new_scale)``,
-                      after ``LMChatReserveTransformSpecs(path)`` (see below)
+``SetTransform``      ``TransformPrimSRT(path, new_translation, new_rotation_euler, new_scale,
+                      new_rotation_order)``, after ``LMChatReserveTransformSpecs(path)`` (see below)
 ``SetAttribute``      ``ChangeProperty(prop_path, value, prev=None)``
 ``BindMaterial``      ``BindMaterial(prim_path, material_path)``
 ``GroupPrims``        ``GroupPrims(prim_paths)``
@@ -35,8 +35,9 @@ property spec with ``UsdEditTargetUndo`` and its undo restores that spec exactly
 non-None ``prev`` is then written on top, which would author an opinion where there
 was none.
 
-``SetTransform`` rotation is Euler XYZ in degrees. ``new_rotation_order`` is not passed,
-so ``TransformPrimSRT`` keeps the rotation order of the prim's existing rotate op.
+``SetTransform`` rotation is Euler XYZ in degrees. ``TransformPrimSRT`` gets the same
+rotation in the order of the prim's rotate op, which it keeps: Kit creates cameras with
+``rotateYXZ``, and writes the angles it gets there as they are (``scene.usd_values.kit_rotation``).
 
 ``SetTransform`` also runs ``LMChatReserveTransformSpecs`` right before
 ``TransformPrimSRT``. When the prim has no xformOps yet (Kit creates prims without them
@@ -85,7 +86,7 @@ from ..domain.scene import (
 from ..domain.values import Vec3
 from ..scene import usd_read
 from ..scene.gateway import SceneGateway
-from ..scene.usd_values import coerce_attribute_value, to_vec3d
+from ..scene.usd_values import coerce_attribute_value, kit_rotation, to_vec3d
 from .undo import AtomicUndoGroup
 
 _LOGGER = logging.getLogger(__name__)
@@ -250,12 +251,14 @@ class KitSceneGateway(SceneGateway):
             case DeletePrims(paths=paths):
                 self._execute("DeletePrims", paths=list(paths), context_name=context)
             case SetTransform(path=path, translate=translate, rotate_xyz_deg=rotate, scale=scale):
+                angles, order = cast("tuple[object, object]", kit_rotation(stage, path, rotate))
                 self._execute(RESERVE_TRANSFORM_SPECS, path=path, usd_context_name=context)
                 self._execute(
                     "TransformPrimSRT",
                     path=path,
                     new_translation=_vec3d_or_none(translate),
-                    new_rotation_euler=_vec3d_or_none(rotate),
+                    new_rotation_euler=angles,
+                    new_rotation_order=order,
                     new_scale=_vec3d_or_none(scale),
                     usd_context_name=context,
                 )

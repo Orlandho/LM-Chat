@@ -260,3 +260,52 @@ def test_unexpected_exception_is_rolled_back(usd: UsdApi, monkeypatch: pytest.Mo
     assert raised.value.reason == "RuntimeError: boom"
     assert raised.value.rolled_back is True
     assert stage.GetRootLayer().ExportToString() == before
+
+
+@pytest.mark.parametrize("order", ["XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX"])
+def test_a_rotation_is_xyz_whatever_the_order_of_the_rotate_op(usd: UsdApi, order: str) -> None:
+    """Kit gives cameras a ``rotateYXZ`` op. The op is kept and turns the prim as asked."""
+    stage = usd.new_world()
+    prim = stage.DefinePrim("/World/Camera", "Camera")
+    kind = getattr(usd.UsdGeom.XformOp, f"TypeRotate{order}")
+    camera = usd.UsdGeom.Xformable(prim)
+    camera.AddXformOp(kind, usd.UsdGeom.XformOp.PrecisionDouble).Set((1.0, 2.0, 3.0))
+    gateway = usd.gateway.UsdSceneGateway(stage)
+    gateway.apply([SetTransform("/World/Camera", rotate_xyz_deg=(90.0, 90.0, 0.0))])
+    matrix = camera.GetLocalTransformation()
+    rows = [[matrix[row][column] for column in range(3)] for row in range(3)]
+    assert rows == [pytest.approx(row, abs=1e-9) for row in ([0, 0, -1], [1, 0, 0], [0, -1, 0])]
+    assert list(prim.GetAttribute("xformOpOrder").Get()) == [f"xformOp:rotate{order}"]
+    # One turn is the same in every order: the numbers are written as they are.
+    gateway.apply([SetTransform("/World/Camera", rotate_xyz_deg=(0.0, 725.1, 0.0))])
+    assert tuple(prim.GetAttribute(f"xformOp:rotate{order}").Get()) == (0.0, 725.1, 0.0)
+
+
+def test_kit_gets_the_rotation_in_the_order_of_the_prim(usd: UsdApi) -> None:
+    """What ``TransformPrimSRT`` is called with; the Kit tests check what it does."""
+    stage = usd.new_world()
+    asked = (90.0, 90.0, 0.0)
+
+    def rotation(name: str, *ops: str) -> tuple[object, object]:
+        xformable = usd.UsdGeom.Xformable(stage.DefinePrim(f"/World/{name}", "Camera"))
+        for op in ops:
+            kind, _, suffix = op.partition(":")
+            xformable.AddXformOp(
+                getattr(usd.UsdGeom.XformOp, f"Type{kind}"), usd.UsdGeom.XformOp.PrecisionDouble, suffix
+            )
+        angles, order = usd.values.kit_rotation(stage, f"/World/{name}", asked)
+        return tuple(round(angle, 6) for angle in usd.values.from_vec3(angles)), tuple(order)
+
+    assert rotation("NoOps") == (asked, (0, 1, 2))  # not Kit's own default for cameras, YXZ
+    assert rotation("Single", "Translate", "RotateZ", "RotateY") == (asked, (0, 1, 2))
+    assert rotation("Quaternion", "Orient") == (asked, (0, 1, 2))
+    assert rotation("OtherUnits", "RotateX:unitsResolve", "RotateYXZ")[1] == (1, 0, 2)
+    assert usd.values.kit_rotation(stage, "/World/NoOps", None) == (None, None)
+
+
+def test_a_rotation_that_does_not_fit_is_refused_in_every_order(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    half = usd.UsdGeom.XformOp.PrecisionHalf
+    usd.UsdGeom.Xformable(stage.DefinePrim("/World/Half", "Cube")).AddRotateZYXOp(half).Set((1, 1, 1))
+    with pytest.raises(ValueError, match=r"^1e\+06 does not fit in half3"):
+        usd.read.validate_op(stage, SetTransform("/World/Half", rotate_xyz_deg=(0.0, 0.0, 1e6)))

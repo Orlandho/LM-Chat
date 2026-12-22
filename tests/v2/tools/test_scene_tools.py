@@ -413,6 +413,26 @@ def test_apply_preview_lists_ops_without_touching_the_scene(scene: FakeScene) ->
         tool.preview({"ops": [{"action": "nope"}]})
 
 
+def test_apply_preview_shows_every_digit_of_the_numbers(scene: FakeScene) -> None:
+    """The user approves what will be applied, not a rounded form of it."""
+    transform: JsonValue = {
+        "action": "set_transform",
+        "path": "/A",
+        "translate": [1000001, -1234.56789, 0.5],
+        "rotate_xyz_deg": [0, 89.9999999, -0.1],
+        "scale": [1, 1e-7, 1e22],
+    }
+    array: JsonValue = {"action": "set_attribute", "path": "/A", "name": "c", "value": [1000001, 0.123456789]}
+    number: JsonValue = {"action": "set_attribute", "path": "/A", "name": "size", "value": 1000001.25}
+    text = _tools(scene)["apply_scene_ops"].preview({"ops": [transform, array, number]})
+    assert (
+        "1. set_transform /A translate=(1000001, -1234.56789, 0.5) "
+        "rotate_xyz_deg=(0, 89.9999999, -0.1) scale=(1, 1e-07, 1e+22)\n"
+    ) in text
+    assert "2. set_attribute /A.c = (1000001.0, 0.123456789)\n" in text
+    assert "3. set_attribute /A.size = 1000001.25" in text
+
+
 async def test_apply_runs_one_batch(scene: FakeScene) -> None:
     tool = _tools(scene)["apply_scene_ops"]
     text = await tool.run(

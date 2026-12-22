@@ -182,6 +182,37 @@ class TestKitSceneGateway(omni.kit.test.AsyncTestCase):
         self.assertTrue(omni.kit.undo.undo())
         self.assertEqual(self._scene(), before)
 
+    async def test_a_rotation_is_xyz_whatever_the_order_of_the_rotate_op(self) -> None:
+        """Kit gives cameras a ``rotateYXZ`` op, or, without ops, turns them in that order.
+
+        Turned 90 degrees around X and then around Y, a prim has its x axis at -z, its y
+        axis at x and its z axis at -y. The other order gives another rotation.
+        """
+        camera, bare = f"{_ROOT}/Camera", f"{_ROOT}/BareCamera"
+        for path, with_ops in ((camera, True), (bare, False)):
+            omni.kit.commands.execute(
+                "CreatePrimWithDefaultXform",
+                prim_type="Camera",
+                prim_path=path,
+                select_new_prim=False,
+                create_default_xform=with_ops,
+            )
+        omni.kit.undo.clear_stack()
+        before = self._scene()
+        stage = cast("Any", omni.usd.get_context().get_stage())
+        for path in (camera, bare, _CUBE):
+            ops_before = stage.GetPrimAtPath(path).GetAttribute("xformOpOrder").Get()
+            self._gateway.apply([SetTransform(path, rotate_xyz_deg=(90.0, 90.0, 0.0))])
+            matrix = cast("Any", omni.usd.get_local_transform_matrix(stage.GetPrimAtPath(path)))
+            for row, expected in enumerate(((0, 0, -1), (1, 0, 0), (0, -1, 0))):
+                for column, value in enumerate(expected):
+                    self.assertAlmostEqual(matrix[row][column], value, places=5, msg=f"{path} {matrix}")
+            if ops_before:  # the prim keeps its rotate op
+                ops_after = stage.GetPrimAtPath(path).GetAttribute("xformOpOrder").Get()
+                self.assertEqual(list(ops_after), list(ops_before), path)
+            self.assertTrue(omni.kit.undo.undo())
+            self.assertEqual(self._scene(), before, path)
+
     async def test_failing_batch_leaves_stage_and_undo_stack_unchanged(self) -> None:
         """A batch that fails at op k is rolled back and leaves no undo or redo entry."""
         before = self._scene()

@@ -7,8 +7,9 @@ runs. Owner: work piece (b), scene.
 
 Writes go to the root layer and mirror the Kit commands closely enough for tests:
 
-- ``SetTransform`` sets translate, rotateXYZ and scale ops in the type they already have. A
-  prim whose op stack ``UsdGeom.XformCommonAPI`` cannot edit fails the batch.
+- ``SetTransform`` sets translate, rotate and scale ops in the type, and the rotation order,
+  they already have. A prim whose op stack ``UsdGeom.XformCommonAPI`` cannot edit fails the
+  batch.
 - ``MovePrim`` and ``GroupPrims`` are namespace edits of the root layer. Like Kit, they
   keep world transforms and retarget what points to the prims; ``usd_reparent`` says how,
   when they fail instead, and the limits. Unlike Kit, they edit no other layer
