@@ -27,6 +27,7 @@ BLUE = "/World/DynamicPayloads/Payload_Blue"
 ORANGE = "/World/DynamicPayloads/Payload_Orange"
 BELT = "/World/ConveyorSystem/Belt"
 MATERIALS = "/World/Materials"
+CRATE = "/World/Crate"
 LOCAL = ProviderConfig(ProviderKind.OPENAI_COMPAT, "http://127.0.0.1:9/v1")
 
 
@@ -53,6 +54,10 @@ def attribute(path: str, name: str, value: float | list[float]) -> JsonObject:
 
 def create(path: str, prim_type: str) -> JsonObject:
     return {"op": "create_prim", "path": path, "prim_type": prim_type}
+
+
+def bind(path: str, material: str) -> JsonObject:
+    return {"op": "bind_material", "path": path, "material_path": f"{MATERIALS}/{material}"}
 
 
 def solutions() -> dict[str, Rounds]:
@@ -120,7 +125,11 @@ def solutions() -> dict[str, Rounds]:
         ],
         "audit_missing_assets": [
             tool_round(("a", "audit_missing_assets", "{}")),
-            text_round("Missing: ./props/pallet_v3.usda and ./textures/label_front.png"),
+            text_round("Missing: ./props/pallet_v3.usda and ./textures/label_front.png\nmissing=2"),
+        ],
+        "create_place_bind": [
+            apply(create(CRATE, "Cube"), move(CRATE, 1, 2, 0.5), bind(CRATE, "AlertOrange")),
+            text_round("Added."),
         ],
     }
 

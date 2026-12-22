@@ -32,6 +32,7 @@ from evals.cassette import (
     stable_ids,
 )
 from evals.pricing import FREE, CostBudget, Price
+from evals.report import RunInfo, write_reports
 from evals.runner import (
     CUT_ANSWER,
     WITHHELD,
@@ -44,6 +45,7 @@ from evals.runner import (
     run_live,
 )
 from evals.scenario import load_scenarios
+from orlandodorival.lm_chat.agent import _retry
 from orlandodorival.lm_chat.domain import JsonObject, JsonValue, Message, ProviderErrorKind, StreamError
 from orlandodorival.lm_chat.providers import ChatRequest, ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.providers.presets import create_provider
@@ -168,6 +170,47 @@ async def test_ids_made_up_by_the_adapter_do_not_make_a_recording_stale(tmp_path
     assert (result.status, result.stale_requests) == (Status.PASS, 0)
 
 
+async def test_the_address_of_an_anonymous_layer_does_not_make_a_recording_stale(tmp_path: Path) -> None:
+    function = {"name": "get_layer_stack", "arguments": "{}"}
+    call = {"index": 0, "id": "c1", "type": "function", "function": function}
+    layers = [chunk({"tool_calls": [call]}), chunk({}, "tool_calls"), sse("[DONE]")]
+    await record(tmp_path, layers, move_call(), answer("Moved."))
+    (cassette,) = find_cassettes(tmp_path)
+    for interaction in cassette.interactions[1:]:  # as another process would have sent them
+        text, count = re.subn(r"anon:[0-9A-Fx]+", "anon:00000123456789AB", json.dumps(interaction.request))
+        assert count > 0
+        interaction.request = json.loads(text)
+    assert (await replay(cassette)).stale_requests == 0
+    assert stable_ids(["anon:0A1B:session"]) != stable_ids(["anon:0A1B:other"])
+
+
+async def test_split_and_half_emoji_are_recorded_and_reported(tmp_path: Path) -> None:
+    pieces = [chunk({"content": text}) for text in ("Ok ", "\ud83d", "\ude00", " half ", "\ud83d")]
+    (live,), _server = await record(tmp_path / "c", [*pieces, *move_call()], [*pieces, *answer(".")])
+    assert (live.status, live.notes) == (Status.PASS, [])
+    (cassette,) = find_cassettes(tmp_path / "c")
+    result = await replay(cassette)
+    assert (result.status, result.notes, result.stale_requests) == (Status.PASS, [], 0)
+    info = RunInfo("live", "lm_studio", MODEL, "2026-12-21", "c", 1, 1.0, 9, 1)
+    report = write_reports(info, [live], tmp_path / "r").with_suffix(".json")
+    assert "Ok \U0001f600 half \ufffd." in report.read_text(encoding="utf-8")
+
+
+def test_a_failed_write_leaves_the_old_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = SAMPLE.save(tmp_path)
+    before = path.read_text(encoding="utf-8")
+
+    def full(self: Path, *_args: object, **_kwargs: object) -> int:
+        self.touch()
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", full)
+    with pytest.raises(OSError, match="disk full"):
+        replace(SAMPLE, passed=False).save(tmp_path)
+    assert path.read_text(encoding="utf-8") == before
+    assert len(find_cassettes(tmp_path)) == 1  # the half-written file is not taken for a recording
+
+
 def test_only_made_up_ids_are_normalised_and_links_are_kept() -> None:
     def request(first: str, second: str, answered: str) -> JsonObject:
         calls: list[JsonValue] = [{"id": first}, {"id": second}]
@@ -205,6 +248,43 @@ async def test_provider_errors_are_not_recorded_and_a_bad_key_stops_the_run(
     assert [r.status for r in results] == [Status.ERROR]
     assert results[0].auth_failed
     assert find_cassettes(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("delta", "reason"),
+    [
+        (
+            {"stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber"}},
+            "refusal: the model declined this request (cyber)",
+        ),
+        (
+            {"stop_reason": "max_tokens"},
+            "output_limit: the response reached the output token limit (max_tokens) before any answer; "
+            "thinking counts too",
+        ),
+    ],
+)
+async def test_a_refusal_fails_the_scenario_and_the_run_stays_complete(
+    tmp_path: Path, upstream: FakeServer, delta: JsonObject, reason: str
+) -> None:
+    start: JsonObject = {"type": "message_start", "message": {"usage": {"input_tokens": 9}}}
+    stop: JsonObject = {"type": "message_delta", "delta": delta, "usage": {"output_tokens": 2}}
+    chunks = [sse(start), sse(stop), sse({"type": "message_stop"})]
+    upstream.script("POST", "/v1/messages", Script(chunks=chunks))
+    config = ProviderConfig(ProviderKind.ANTHROPIC, upstream.base_url, SENTINEL_KEY)
+    results = await run_live(
+        Target("anthropic", "claude-haiku-5-5", config),
+        load_scenarios(["single_edit", "ambiguous_request"]),
+        repeat=1,
+        budget=CostBudget(FREE, 1),
+        today=TODAY,
+        cassettes=tmp_path,
+    )
+    assert [(r.status, r.reasons) for r in results] == [(Status.FAIL, [reason])] * 2
+    assert [(m.input_tokens, m.output_tokens) for m in results[0].requests] == [(9, 2)]
+    for cassette in find_cassettes(tmp_path):
+        again = await replay(cassette)
+        assert (again.status, again.reasons, again.notes) == (Status.FAIL, [reason], [])
 
 
 async def test_the_cost_cap_aborts_the_run(tmp_path: Path) -> None:
@@ -249,6 +329,67 @@ async def test_a_run_against_a_server_without_the_usage_option_is_recorded_and_r
     again = await replay(cassette)
     assert (again.status, again.notes, again.stale_requests) == (Status.PASS, [], 0)
     assert again.requests == live.requests
+
+
+# --------------------------------------------------------------------------- temporary errors
+
+
+class BusyServer(SequenceServer):
+    """Answers the first request with a 429 and the second with an error inside a 200 stream."""
+
+    def __init__(self, *streams: list[bytes], retry_after: str = "0") -> None:
+        super().__init__([sse({"error": {"type": "overloaded_error", "message": "busy"}})], *streams)
+        self.retry_after = retry_after
+
+    async def _handle(self, request: web.Request) -> web.StreamResponse:
+        if not self.requests:
+            headers = {"Retry-After": self.retry_after}
+            self.script("POST", CHAT, Script(status=429, body='{"error": {}}', headers=headers))
+            return await FakeServer._handle(self, request)
+        return await super()._handle(request)
+
+
+async def _run_busy(server: BusyServer, folder: Path, budget: CostBudget) -> ScenarioResult:
+    await server.start()
+    try:
+        (result,) = await run_live(
+            target(server),
+            load_scenarios(["single_edit"]),
+            repeat=1,
+            budget=budget,
+            today=TODAY,
+            cassettes=folder,
+        )
+    finally:
+        await server.stop()
+    return result
+
+
+async def test_a_retried_request_is_charged_each_time_and_replays_without_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_retry, "RETRY_DELAYS_S", (0.0, 0.0))
+    server = BusyServer(move_call(), answer("Moved."))
+    budget = CostBudget(Price(1, 1), 1)
+    live = await _run_busy(server, tmp_path, budget)
+    assert (live.status, live.notes) == (Status.PASS, [])
+    assert (len(server.requests), len(live.requests)) == (4, 2)
+    assert live.cost_usd > sum(request.cost_usd for request in live.requests)
+
+    monkeypatch.undo()  # the replay does not wait, whatever the delays are
+    (cassette,) = find_cassettes(tmp_path)
+    assert [i.status for i in cassette.interactions] == [429, 200, 200, 200]
+    assert len(cassette.answered()) == 2
+    again = await asyncio.wait_for(replay(cassette), 5)
+    assert (again.status, again.notes, len(again.requests)) == (Status.PASS, [], 2)
+
+
+async def test_the_proxy_passes_on_the_wait_that_the_server_asks_for(tmp_path: Path) -> None:
+    server = BusyServer(retry_after="90")  # longer than the agent waits, so it is not sent again
+    result = await _run_busy(server, tmp_path, CostBudget(FREE, 1))
+    assert result.status is Status.ERROR
+    assert "HTTP 429 (retry after 90 s)" in result.reasons[0]
+    assert len(server.requests) == 1
 
 
 # --------------------------------------------------------------------------- lost connection
@@ -439,7 +580,18 @@ async def test_replay_reports_a_different_path() -> None:
 # --------------------------------------------------------------------------- files
 
 SAMPLE = Cassette(
-    "openai", "m", "single_edit", 1, "2026-12-21", "openai_compat", "https://api.openai.com/v1", 9, True, []
+    "openai",
+    "m",
+    "single_edit",
+    1,
+    "2026-12-21",
+    "openai_compat",
+    "https://api.openai.com/v1",
+    9,
+    True,
+    [],
+    "run",
+    1,
 )
 
 

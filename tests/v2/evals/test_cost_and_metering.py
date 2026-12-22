@@ -28,9 +28,13 @@ from orlandodorival.lm_chat.domain import (
     FinishReason,
     Message,
     ProviderErrorKind,
+    ReasoningBlock,
     StreamError,
     TextDelta,
+    ToolCall,
+    ToolEffect,
     ToolResult,
+    ToolSpec,
     Usage,
 )
 from orlandodorival.lm_chat.providers import ChatRequest, ProviderConfig, ProviderKind
@@ -85,6 +89,40 @@ def test_long_prompts_use_the_long_tier() -> None:
     assert luna.cost(272_001, 1_000_000) == pytest.approx(0.0544002 + 0.75)
 
 
+def test_cached_tokens_have_their_own_price() -> None:
+    day, million = date(2026, 12, 21), 1_000_000
+    opus = find_price("anthropic", "claude-opus-5-6", day)
+    assert opus.cost(3 * million, million, million, million) == pytest.approx(4 + 0.2 + 5 + 20)
+    sonnet = find_price("anthropic", "claude-sonnet-5-6", day)
+    assert sonnet.cost(3 * million, million, million, million) == pytest.approx(2 + 0.1 + 2.5 + 10)
+    # Cached tokens count for the length of the prompt, which sets Haiku's tier.
+    haiku = find_price("anthropic", "claude-haiku-5-5", day)
+    assert haiku.cost(100_000, 0, 90_000, 10_000) == pytest.approx(0.0009 + 0.00125)
+    assert haiku.cost(100_001, 0, 90_000, 10_001) == pytest.approx(0.0045 + 0.006250625)
+    # No cache price: a write is charged high, not at the input rate.
+    assert Price(1, 1).cost(million, 0, 0, million) == 2
+
+
+def test_the_prompt_estimate_is_above_what_any_tokenizer_gives() -> None:
+    call = ToolCall("toolu_1", "get", '{"path": "/World/\u00e1"}')
+    request = ChatRequest(
+        "m",
+        (
+            Message.user("\u6f22" * 100),
+            Message.assistant(tool_calls=(call,), reasoning=(ReasoningBlock("", "short"),)),
+            Message.tool(ToolResult("toolu_1", "get", "0123456789" * 50)),
+        ),
+    )
+    assert estimate_tokens(request) > 300 + 500 + 286
+    # Thinking is billed in full, and only the output that was reported tells its length.
+    assert estimate_tokens(request, 4000) == estimate_tokens(request) + 4000
+    # The final request of a turn still pays for the tools that it declares as closed.
+    tool = ToolSpec("get", "d" * 900, '{"type": "object"}', ToolEffect.READ)
+    closed = replace(request, closed_tools=(tool,))
+    assert estimate_tokens(closed) == estimate_tokens(replace(request, tools=(tool,)))
+    assert estimate_tokens(closed) > estimate_tokens(request) + 900
+
+
 def test_budget_refuses_the_worst_case_and_stays_exceeded() -> None:
     budget = CostBudget(DOLLAR_PER_TOKEN, 10)
     assert budget.allows(4, 6)
@@ -95,6 +133,46 @@ def test_budget_refuses_the_worst_case_and_stays_exceeded() -> None:
 
 
 # --------------------------------------------------------------------------- metering
+
+
+async def test_the_cap_counts_earlier_output_that_goes_back_as_thinking() -> None:
+    first, base = answer(Usage(100, 4000)), estimate_tokens(REQUEST)
+    cap = 4100 + base + 4000 + 10
+    exact, _ = metered(CostBudget(DOLLAR_PER_TOKEN, cap), first, answer(None))
+    short, inner = metered(CostBudget(DOLLAR_PER_TOKEN, cap - 1), first, answer(None))
+    for provider in (exact, short):
+        await collect(provider, REQUEST)
+        await collect(provider, REQUEST)
+    assert len(exact.requests) == 2
+    assert len(inner.requests) == 1  # the second one could go over the cap
+
+
+async def test_only_a_reported_global_region_avoids_the_us_price() -> None:
+    price = replace(DOLLAR_PER_TOKEN, us_inference=1.1)
+    base = estimate_tokens(REQUEST)
+    assert not CostBudget(price, base + 10).allows(base, 10)
+
+    def used(geo: str | None) -> Script:
+        return answer(Usage(100, 0, inference_geo=geo))
+
+    budget = CostBudget(price, math.inf)
+    provider, _ = metered(budget, used(None), used("global"), used(None), used("us"), used("global"))
+    for _ in range(5):
+        await collect(provider, REQUEST)
+    assert [r.cost_usd for r in provider.requests] == pytest.approx([110, 100, 110, 110, 110])
+
+    # After "global", the next request is still checked, and a lost one charged, at the US price.
+    both = 100 + 1.1 * (base + 10)
+    for cap, sent, spent in ((both + 0.01, 2, both), (both - 0.01, 1, 100)):
+        budget = CostBudget(price, cap)
+        provider, inner = metered(budget, used("global"), error_round())
+        await collect(provider, REQUEST)
+        await collect(provider, REQUEST)
+        assert len(inner.requests) == sent
+        assert budget.spent == pytest.approx(spent)
+    for model in ("claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"):
+        assert find_price("anthropic", model, date(2026, 12, 21)).us_inference == 1.1
+    assert find_price("openai", "gpt-6-luna", date(2026, 12, 21)).us_inference == 1
 
 
 async def test_metering_records_latency_tokens_and_cost() -> None:
@@ -109,6 +187,17 @@ async def test_metering_records_latency_tokens_and_cost() -> None:
     assert inner.requests[0].max_output_tokens == 64
 
 
+async def test_cached_tokens_are_charged_at_their_price() -> None:
+    price = replace(DOLLAR_PER_TOKEN, cache_read=100_000, cache_write=2_000_000)
+    budget = CostBudget(price, math.inf)
+    provider, _ = metered(budget, answer(Usage(100, 7, 50, 20)), answer(Usage(100, None)))
+    await collect(provider, REQUEST)
+    await collect(provider, REQUEST)
+    first, second = provider.requests
+    assert (first.input_tokens, first.cost_usd) == (100, pytest.approx(30 + 5 + 40 + 7))
+    assert second.cost_usd == pytest.approx(100 + 10)  # no output count: the cap is charged
+
+
 async def test_missing_usage_is_unknown_and_charged_at_the_worst_case() -> None:
     budget = CostBudget(DOLLAR_PER_TOKEN, math.inf)
     provider, _ = metered(budget, answer(None))
@@ -116,6 +205,31 @@ async def test_missing_usage_is_unknown_and_charged_at_the_worst_case() -> None:
     assert provider.requests[0].input_tokens is None
     assert provider.requests[0].output_tokens is None
     assert budget.spent == estimate_tokens(REQUEST) + 10
+
+
+async def test_the_worst_case_writes_the_whole_prompt_to_the_cache() -> None:
+    price = replace(DOLLAR_PER_TOKEN, cache_read=100_000, cache_write=1_250_000)
+    worst = estimate_tokens(REQUEST) * 1.25 + 10
+    assert not CostBudget(price, worst - 1).allows(estimate_tokens(REQUEST), 10)
+    failed = [failure(ProviderErrorKind.SERVER, 529)]
+    for script in (answer(None), failed):
+        budget = CostBudget(price, worst)
+        provider, inner = metered(budget, script)
+        await collect(provider, REQUEST)
+        assert len(inner.requests) == 1
+        assert budget.spent == pytest.approx(worst)
+    haiku = find_price("anthropic", "claude-haiku-5-5", date(2026, 12, 21))
+    assert haiku.worst_cost(1_000_000, 0) == pytest.approx(0.625)
+    assert Price(1, 1).worst_cost(1_000_000, 0) == 1
+
+
+async def test_a_refusal_is_charged_what_it_reported() -> None:
+    budget = CostBudget(DOLLAR_PER_TOKEN, math.inf)
+    refusal = StreamError(ProviderErrorKind.REFUSAL, "no", usage=Usage(100, 3))
+    provider, _ = metered(budget, [refusal])
+    await collect(provider, REQUEST)
+    assert [(r.input_tokens, r.output_tokens) for r in provider.requests] == [(100, 3)]
+    assert budget.spent == 103
 
 
 async def test_a_request_over_the_cap_is_never_sent() -> None:

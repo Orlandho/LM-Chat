@@ -636,6 +636,23 @@ async def test_finish_reason_mapping(server: FakeServer, wire: str, expected: Fi
     assert done.message.content == "partial"
 
 
+async def test_thinking_that_uses_up_the_output_limit_is_an_error(server: FakeServer) -> None:
+    usage: JsonObject = {"promptTokenCount": 9, "thoughtsTokenCount": 64}
+    thought: JsonObject = {"text": "hmm", "thought": True}
+    chunks = [chunk(thought), chunk({"text": ""}, finish="MAX_TOKENS", usage=usage)]
+    server.script("POST", PATH, Script(chunks=chunks))
+    error = terminal_of(await collect(make(server), request()))
+    assert isinstance(error, StreamError)
+    assert (error.kind, error.retryable) == (ProviderErrorKind.OUTPUT_LIMIT, False)
+    assert error.usage == Usage(9, 64)  # billed all the same
+
+
+async def test_a_call_before_the_output_limit_is_not_an_error(server: FakeServer) -> None:
+    done = await done_of(server, chunk(call_part("get_weather", {}), finish="MAX_TOKENS"))
+    assert done.finish_reason is FinishReason.LENGTH
+    assert len(done.message.tool_calls) == 1
+
+
 @pytest.mark.parametrize(
     ("wire", "kind"),
     [
@@ -668,7 +685,7 @@ async def test_blocked_prompt_is_a_clear_error(server: FakeServer) -> None:
     events = await collect(make(server), request())
     error = terminal_of(events)
     assert isinstance(error, StreamError)
-    assert (error.kind, error.retryable) == (ProviderErrorKind.BAD_REQUEST, False)
+    assert (error.kind, error.retryable) == (ProviderErrorKind.REFUSAL, False)
     assert error.message == "Gemini blocked the prompt (SAFETY)"
     assert events == [error]
 

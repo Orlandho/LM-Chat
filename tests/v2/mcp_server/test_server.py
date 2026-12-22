@@ -261,6 +261,26 @@ async def test_writes_are_refused_without_allow_writes(file: Path) -> None:
         assert await paths(client, "Crate") == []
 
 
+async def test_a_move_names_the_layers_that_still_point_to_the_old_path(tmp_path: Path) -> None:
+    (tmp_path / "sub.usda").write_text(
+        '#usda 1.0\nover "User"\n{\n    rel link = </Old>\n}\n', encoding="utf-8"
+    )
+    stage = tmp_path / "root.usda"
+    stage.write_text(
+        '#usda 1.0\n(\n    subLayers = [@./sub.usda@]\n)\ndef Scope "Old"\n{\n}\ndef Scope "User"\n{\n}\n',
+        encoding="utf-8",
+    )
+    async with connect(stage, allow_writes=True) as client:
+        await client.list_tools()
+        move = {"op": "move_prim", "path": "/Old", "new_path": "/New"}
+        data = data_of(await client.call_tool("apply_scene_ops", {"ops": [move]}))
+        assert data["created_paths"] == ["/New"]
+        assert len(data["stale_layers"]) == 1
+        assert data["stale_layers"][0].endswith("sub.usda")
+        assert data_of(await client.call_tool("undo_last")) == {"undone": True, "remaining_steps": 0}
+        assert await paths(client, "Old") == ["/Old"]
+
+
 async def test_each_write_is_one_undo_step(file: Path) -> None:
     async with connect(file, allow_writes=True) as client:
         await client.list_tools()

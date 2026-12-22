@@ -242,6 +242,27 @@ async def test_finish_reason_mapping(server: FakeServer, wire: str, expected: Fi
     assert done.finish_reason is expected
 
 
+@pytest.mark.parametrize("ending", [(sse("[DONE]"),), ()], ids=["done", "closed"])
+async def test_thinking_that_uses_up_the_output_limit_is_an_error(
+    server: FakeServer, ending: tuple[bytes, ...]
+) -> None:
+    usage = sse({"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 64}})
+    chunks = [chunk({"reasoning_content": "hmm"}), chunk({"content": ""}, "length"), usage, *ending]
+    server.script("POST", PATH, Script(chunks=chunks))
+    error = terminal_of(await collect(make(server), request()))
+    assert isinstance(error, StreamError)
+    assert (error.kind, error.retryable) == (ProviderErrorKind.OUTPUT_LIMIT, False)
+    assert error.usage == Usage(9, 64)  # billed all the same
+
+
+async def test_a_call_cut_by_the_output_limit_is_not_an_error(server: FakeServer) -> None:
+    call = {"index": 0, "id": "c1", "function": {"name": "get_weather", "arguments": '{"ci'}}
+    server.script("POST", PATH, Script(chunks=[chunk({"tool_calls": [call]}, "length"), sse("[DONE]")]))
+    done = terminal_of(await collect(make(server), request(tools=(TOOL,))))
+    assert isinstance(done, Done)
+    assert done.finish_reason is FinishReason.LENGTH
+
+
 async def test_close_without_done_is_accepted_after_finish_reason(server: FakeServer) -> None:
     server.script("POST", PATH, Script(chunks=[chunk({"content": "x"}, "stop")]))
     done = terminal_of(await collect(make(server), request()))
