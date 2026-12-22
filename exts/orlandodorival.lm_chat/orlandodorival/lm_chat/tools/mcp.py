@@ -46,6 +46,7 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from ..domain.errors import ToolExecutionError
 from ..domain.tools import ToolEffect, ToolSpec
@@ -57,6 +58,7 @@ from ._mcp_rpc import (
     StdioConnection,
     kill_all_now,
     kill_connections_now,
+    wait_to_the_end,
 )
 from ._mcp_session import McpSession, RemoteTool
 from ._text import quote_line, reveal_hidden
@@ -257,8 +259,8 @@ class McpHub:
     Timeouts are plain attributes so the composition root (and tests) can tune them:
     ``probe_timeout_s`` for the ``server/discover`` probe alone, before ``initialize`` is
     tried too (a slow server is not given up then), ``start_timeout_s`` for the whole start
-    of a server (its process, once more if it exits, the protocol version and the list of
-    tools; stopping a server that failed comes after it), ``request_timeout_s`` for each
+    of a server (its process, launched up to three times if it exits, the protocol version
+    and the list of tools; stopping a server that failed comes after it), ``request_timeout_s`` for each
     listing request, ``call_timeout_s`` as an upper bound for one tool call (the agent's
     ``tool_timeout_s`` usually cancels earlier), and ``shutdown_grace_s`` for each shutdown
     step.
@@ -278,20 +280,22 @@ class McpHub:
     async def start(self) -> tuple[Tool, ...]:
         """Start enabled servers and return their tools, named ``mcp__<server>__<tool>``.
 
-        A server that fails to start is skipped and logged; it does not fail the others.
+        A server that fails to start is skipped and logged; it does not fail the others. A
+        cancellation takes effect once every server has stopped.
         """
         if self._started or self.closed:
             raise RuntimeError("McpHub.start may be called once, before aclose")
         self._started = True
         enabled = [config for config in self._servers if config.enabled]
         servers = [_Server(self, config) for config in enabled]
+        starting = [asyncio.ensure_future(self._start_one(server)) for server in servers]
         try:
-            listed = await asyncio.gather(*(self._start_one(server) for server in servers))
-        except BaseException:  # cancelled: servers that had finished starting run too
-            await asyncio.gather(*(server.aclose() for server in servers))
+            listed = await asyncio.gather(*starting)
+        except BaseException:  # cancelled: some servers run, and others are still stopping
+            await self._stop(servers, starting)
             raise
         if self.closed:  # aclose ran while servers were starting: stop what came up
-            await asyncio.gather(*(server.aclose() for server in servers))
+            await self._stop(servers)
             return ()
         taken: set[str] = set()
         tools: list[Tool] = []
@@ -333,11 +337,30 @@ class McpHub:
         return None
 
     async def aclose(self) -> None:
-        """Stop every server process. Idempotent."""
+        """Stop every server process. Idempotent.
+
+        A cancellation takes effect once they have stopped.
+        """
         if self.closed:
             return
         self.closed = True
         servers, self._live = self._live, []
+        await self._stop(servers)
+
+    async def _stop(self, servers: Sequence[_Server], starting: Sequence[asyncio.Future[Any]] = ()) -> None:
+        """Stop ``servers``, after cancelling ``starting``. Runs to the end if cancelled."""
+        stopping = asyncio.ensure_future(self._stop_all(servers, starting))
+        cancelled = await wait_to_the_end(stopping)
+        if stopping.cancelled():  # the loop ends: nothing can wait any more
+            _kill(servers, 10.0)
+        stopping.result()
+        if cancelled is not None:
+            raise cancelled
+
+    async def _stop_all(self, servers: Sequence[_Server], starting: Sequence[asyncio.Future[Any]]) -> None:
+        for start in starting:
+            start.cancel()
+        await asyncio.gather(*starting, return_exceptions=True)
         results = await asyncio.gather(*(server.aclose() for server in servers), return_exceptions=True)
         for server, result in zip(servers, results, strict=True):
             if isinstance(result, BaseException):
@@ -352,13 +375,17 @@ class McpHub:
         """
         self.closed = True
         servers, self._live = self._live, []
-        connections: list[StdioConnection] = []
-        for server in servers:
-            session, server.session = server.session, None
-            if session is not None:
-                connections.append(session.connection)
-        # One shared deadline: all kills start, then the wait is bounded once.
-        kill_connections_now(connections, self.shutdown_grace_s if timeout_s is None else timeout_s)
+        _kill(servers, self.shutdown_grace_s if timeout_s is None else timeout_s)
+
+
+def _kill(servers: Sequence[_Server], timeout_s: float) -> None:
+    connections: list[StdioConnection] = []
+    for server in servers:
+        session, server.session = server.session, None
+        if session is not None:
+            connections.append(session.connection)
+    # One shared deadline: all kills start, then the wait is bounded once.
+    kill_connections_now(connections, timeout_s)
 
 
 __all__ = ["McpHub", "McpServerConfig", "kill_all_now", "mcp_tool_name"]

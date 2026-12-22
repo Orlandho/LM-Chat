@@ -16,12 +16,13 @@ import subprocess
 import sys
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import cast
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
 from orlandodorival.lm_chat.domain import ToolEffect, ToolExecutionError
-from orlandodorival.lm_chat.tools import _mcp_session
+from orlandodorival.lm_chat.tools import _mcp_rpc, _mcp_session
 from orlandodorival.lm_chat.tools._mcp_rpc import (
     INHERITED_ENV_VARS,
     McpConnectionClosed,
@@ -283,7 +284,7 @@ async def test_listing_the_tools_does_not_start_the_limit_again(
     assert "did not list its tools in time" in caplog.text
 
 
-async def _cancelled(task: asyncio.Task[tuple[Tool, ...]], times: int) -> None:
+async def _cancelled(task: asyncio.Task[Any], times: int) -> None:
     for _ in range(times):
         task.cancel()
         await asyncio.sleep(0)
@@ -327,6 +328,122 @@ async def test_cancelling_while_a_failed_server_is_stopped_stops_it(
     assert not _pid_alive(_pid("bad", tmp_path))
     assert kill_all_now() == 0
     await hub.aclose()
+
+
+async def test_a_cancelled_start_waits_for_every_server_to_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_mcp_session, "_FAILED_GRACE_S", 3.0)  # "stubborn" is still there after "held"
+    (tmp_path / "held.pid.hold").touch()  # it does not answer, and ends with its input
+    listing = asyncio.Event()
+
+    async def list_for_ever(_self: McpSession, _timeout_s: float) -> tuple[RemoteTool, ...]:
+        listing.set()
+        return await asyncio.get_running_loop().create_future()
+
+    monkeypatch.setattr(McpSession, "list_tools", list_for_ever)
+    hub = McpHub([_config("held", "modern", tmp_path), _config("stubborn", "modern+stubborn", tmp_path)])
+    hub.shutdown_grace_s = 3.0
+    start = asyncio.create_task(hub.start())
+    await listing.wait()
+    await _until((tmp_path / "held.pid.env").exists)
+    await _cancelled(start, 1)
+    assert kill_all_now() == 0
+    assert not _pid_alive(_pid("stubborn", tmp_path))
+    assert not _pid_alive(_pid("held", tmp_path))
+
+
+async def test_a_cancel_before_the_cleanup_begins_leaves_no_server(tmp_path: Path) -> None:
+    started = await _start(_config("one", "modern", tmp_path), _config("two", "modern", tmp_path))
+    close = asyncio.create_task(started.hub.aclose())
+    await asyncio.sleep(0)  # aclose has run up to its first wait, and what it started has not run
+    await _cancelled(close, 1)
+    await started.hub.aclose()
+    assert kill_all_now() == 0
+    for name in ("one", "two"):
+        assert not _pid_alive(_pid(name, tmp_path))
+
+
+async def test_cancelling_the_start_at_every_step_leaves_no_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed = asyncio.Event()
+    list_tools = McpSession.list_tools
+
+    async def list_and_tell(self: McpSession, timeout_s: float) -> tuple[RemoteTool, ...]:
+        tools = await list_tools(self, timeout_s)
+        listed.set()
+        return tools
+
+    monkeypatch.setattr(McpSession, "list_tools", list_and_tell)
+    (tmp_path / "held.pid.hold").touch()
+    hub = McpHub([_config("ready", "modern", tmp_path), _config("held", "modern", tmp_path)])
+    start = asyncio.create_task(hub.start())
+    await listed.wait()
+    await _until((tmp_path / "held.pid.env").exists)
+    while not start.done():  # so one cancellation lands before the clean-up begins
+        start.cancel()
+        await asyncio.sleep(0)
+    assert start.cancelled()
+    assert kill_all_now() == 0
+    for name in ("ready", "held"):
+        assert not _pid_alive(_pid(name, tmp_path))
+
+
+async def test_cancelling_while_the_process_is_created_stops_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spawn = _mcp_rpc._spawn  # pyright: ignore[reportPrivateUsage]
+    created, go_on = asyncio.Event(), asyncio.Event()
+
+    async def slow_spawn(
+        executable: str, args: tuple[str, ...], env: dict[str, str]
+    ) -> asyncio.subprocess.Process:
+        process = await spawn(executable, args, env)
+        created.set()
+        await go_on.wait()
+        return process
+
+    monkeypatch.setattr(_mcp_rpc, "_spawn", slow_spawn)
+    hub = McpHub([_config("new", "modern+stubborn", tmp_path)])
+    start = asyncio.create_task(hub.start())
+    await created.wait()
+    await _until((tmp_path / "new.pid.env").exists)
+    start.cancel()
+    await asyncio.sleep(0)
+    go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await start
+    assert not _pid_alive(_pid("new", tmp_path))
+    assert kill_all_now() == 0
+
+
+async def test_a_taskkill_that_hangs_does_not_block_the_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    create = asyncio.create_subprocess_exec
+    config = _config("stubborn", "modern+stubborn", tmp_path)
+    connection = await StdioConnection.start(config.name, config.command, config.args, {})
+    await _until((tmp_path / "stubborn.pid.env").exists)
+    killers: list[asyncio.subprocess.Process] = []
+
+    async def hanging(*_command: str, **_options: object) -> asyncio.subprocess.Process:
+        killers.append(await create(sys.executable, "-I", "-c", "import time; time.sleep(600)"))
+        return killers[-1]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", hanging)
+    monkeypatch.setattr(_mcp_rpc, "sys", SimpleNamespace(platform="win32"))  # taskkill is for Windows
+    monkeypatch.setattr(_mcp_rpc, "_TASKKILL_TIMEOUT_S", 0.1, raising=False)
+    close = asyncio.create_task(connection.aclose(0.1))
+    done, _ = await asyncio.wait({close}, timeout=30)  # the limit only ends a broken test
+    if not done:
+        killers[0].kill()
+        await close
+    assert done
+    [killer] = killers
+    assert await killer.wait() != 0
+    assert not connection.is_running
+    kill_all_now()
 
 
 async def test_aclose_during_a_restart_leaves_no_child_process(tmp_path: Path) -> None:
