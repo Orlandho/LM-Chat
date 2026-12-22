@@ -20,11 +20,21 @@ Startup:
     with ``DefaultServiceFactory(settings=..., provider_factory=...)`` and a scripted
     provider.
 
+    3. Chat history (setting ``/exts/orlandodorival.lm_chat/saveHistory``, default
+       true): a ``SessionManager`` over ``HistoryStore()`` (``$LM_CHAT_STORAGE_PATH``,
+       else ``~/.lm_chat/sessions``). Right after step 1, the window shows the newest
+       saved session; the controller saves the session after each finished turn. A bad file
+       never stops startup: a corrupt one is moved to the quarantine folder, and the
+       window shows a notice. The Kit tests turn the setting off, and the history tests
+       turn it on with ``LM_CHAT_STORAGE_PATH`` set to a temporary folder.
+
 Shutdown (extension disabled): cancel the running turn, deny any open approval prompt,
 close the window, then await ``McpHub.aclose`` and ``ChatProvider.aclose`` in a task on
 Kit's loop (``LMChatExtension.closing``), and unregister the Kit command of
 ``kit.scene_gateway``. No undo group can be open at that point: ``atomic_undo_group``
 opens and closes its group within one synchronous call, with no ``await`` in between.
+Chat history needs no step here: every finished turn was saved when it finished, and a
+cancelled turn changes nothing.
 
 Application exit: Kit stops updating its loop, and ``omni.kit.async_engine`` cancels
 every task left when it shuts down, which would cut ``aclose`` short and could leave MCP
@@ -63,6 +73,8 @@ from ..app.compose import (
     build_services,
     close_resources,
 )
+from ..app.history import HistoryStore
+from ..app.sessions import SessionManager
 from ..app.settings import AppSettings, SettingsStore, default_settings_path
 from ..domain.errors import LMChatError
 from ..providers.presets import create_provider
@@ -75,6 +87,7 @@ from .window import ChatController, ChatWindow
 __all__ = [
     "CONNECT_ON_STARTUP_SETTING",
     "EXIT_CLOSE_TIMEOUT_S",
+    "SAVE_HISTORY_SETTING",
     "SYSTEM_PROMPT",
     "AsyncClosable",
     "DefaultServiceFactory",
@@ -89,6 +102,7 @@ __all__ = [
 _LOG = logging.getLogger(__name__)
 
 CONNECT_ON_STARTUP_SETTING = "/exts/orlandodorival.lm_chat/connectOnStartup"
+SAVE_HISTORY_SETTING = "/exts/orlandodorival.lm_chat/saveHistory"
 
 # How long application exit waits for the graceful release before killing MCP servers,
 # and the one deadline shared by all kills: exit takes at most about 3 + 2 seconds,
@@ -145,8 +159,9 @@ class DefaultServiceFactory(ServiceFactory):
         )
 
 
-def _connect_on_startup() -> bool:
-    value = cast(object, carb.settings.get_settings().get(CONNECT_ON_STARTUP_SETTING))
+def _flag(path: str) -> bool:
+    """A boolean Kit setting; true when unset."""
+    value = cast(object, carb.settings.get_settings().get(path))
     return True if value is None else bool(value)
 
 
@@ -200,8 +215,10 @@ class LMChatExtension(omni.ext.IExt):
         self._quitting = False
         self._exit_done = False
         self._approval = KitApprovalGate()
-        self._controller = ChatController()
+        sessions = SessionManager(HistoryStore()) if _flag(SAVE_HISTORY_SETTING) else None
+        self._controller = ChatController(sessions)
         self._window = ChatWindow(self._controller)
+        self._controller.restore_latest()
         dispatcher = get_eventdispatcher()
         self._quit_sub: object | None = dispatcher.observe_event(
             order=0,
@@ -216,7 +233,7 @@ class LMChatExtension(omni.ext.IExt):
             observer_name="orlandodorival.lm_chat pre shutdown",
         )
         _running.append(self)
-        if _connect_on_startup():
+        if _flag(CONNECT_ON_STARTUP_SETTING):
             self.connect(DefaultServiceFactory())
 
     def on_shutdown(self) -> None:

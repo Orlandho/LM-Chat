@@ -42,6 +42,9 @@ _LEAKS = re.compile(
     r"|[\\/]Users[\\/]+\w|/home/\w",
     re.IGNORECASE,
 )
+# As made by ``_id_prefix`` in the OpenAI-compatible and Gemini adapters.
+_GENERATED_ID = re.compile(r"(?:gemini_)?call_[0-9a-f]{12}_\d+")
+_ID_KEYS = frozenset({"id", "tool_call_id"})
 
 
 class CassetteError(ValueError):
@@ -82,6 +85,26 @@ def reassemble(stream: str) -> list[str]:
             with contextlib.suppress(ValueError):  # "[DONE]" and the like
                 collect(json.loads(line.removeprefix("data:")), "")
     return ["".join(pieces) for pieces in texts.values()]
+
+
+def stable_ids(request: JsonValue) -> JsonValue:
+    """``request`` with the tool-call ids that an adapter made up numbered in order of appearance.
+
+    A server that sends no id gets a random one from the adapter, different in each run.
+    Numbering keeps which result belongs to which call. Ids of the server stay as they are.
+    """
+    numbers: dict[str, str] = {}
+
+    def clean(value: JsonValue, key: str = "") -> JsonValue:
+        if isinstance(value, dict):
+            return {name: clean(item, name) for name, item in value.items()}
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        if isinstance(value, str) and key in _ID_KEYS and _GENERATED_ID.fullmatch(value):
+            return numbers.setdefault(value, f"generated-{len(numbers)}")
+        return value
+
+    return clean(request)
 
 
 def model_slug(model: str) -> str:
@@ -255,7 +278,7 @@ class ReplayServer(LocalServer):
         recorded = self._interactions[index]
         if request.path != recorded.path:
             self.problems.append(f"request {index}: path differs from the recording")
-        if (json.loads(raw) if raw else None) != recorded.request:
+        if stable_ids(json.loads(raw) if raw else None) != stable_ids(recorded.request):
             self.stale += 1
         response = web.StreamResponse(
             status=recorded.status, headers={"Content-Type": recorded.content_type or "text/event-stream"}

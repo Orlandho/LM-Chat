@@ -105,11 +105,35 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   `apply_scene_ops` and `undo_last`, and `--save-to` adds `save_stage`, which never writes
   a file the stage uses. Results carry text and structured content. (LMCHAT-40)
 - Evaluation harness, `python -m evals`: eleven scenarios on USD stages, scored on the
-  final stage without an LLM judge; an independent check that no write skipped approval;
+  final stage, and on a fixed last line where the answer matters, without an LLM judge; an
+  independent check that no write skipped approval;
   tool-call validity, latency, tokens and cost; a cost cap per run; live runs recorded as
   cassettes that CI replays without network or keys. No live results yet. The
   OpenAI-compatible adapter takes `upstream_url`, so that a proxy in front of the server
   does not change the request dialect. (LMCHAT-41)
+- Saved chats in the Kit window (LMCHAT-22): each turn that ends without a provider error
+  is saved, the newest chat comes back when the extension starts again, and a "Saved
+  chats" list opens, filters (by title), refreshes and deletes chats (two clicks: Delete,
+  then Confirm); New chat starts an empty one. A turn that a provider error ended is saved
+  with the next good turn, or when the user leaves the chat. Kit setting
+  `/exts/orlandodorival.lm_chat/saveHistory` (default true). Headless logic in `app/sessions.py` (`SessionManager`).
+
+### Fixed
+
+- A chat history file that is not valid JSON (whichever version wrote it), or a v2 file
+  that is not a valid session, is moved unchanged to `<history folder>/quarantine/`,
+  instead of being skipped or stopping the window. A file that cannot be used for another
+  reason (an I/O error, a newer `schema_version`, a v1 file that is valid JSON but not a
+  valid session) is left in place. The notice in the window names the files. (LMCHAT-22)
+- The content of v1 chat files is never changed: going on with a v1 chat saves it as a new chat.
+  Saved chats have no size limit; the 10 MB limit is for `import_json` only. (LMCHAT-22)
+- Text with a lone surrogate no longer raises `TypeError` in the window or the approval
+  prompt; it is shown as a `\u` escape. (LMCHAT-22)
+- On Windows, a history or settings file that another process holds for a moment is
+  tried again; temporary files of interrupted writes are deleted at startup. (LMCHAT-22)
+- Saving text with a lone surrogate (half of a UTF-16 pair, which models and MCP servers
+  can send) no longer fails with `UnicodeEncodeError`; it is written as a `\u` escape
+  and read back unchanged. (LMCHAT-22)
 
 ### Changed
 

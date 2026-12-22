@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""Scores one finished scenario: scene checks, constraints and answer patterns.
+"""Scores one finished scenario: scene checks, constraints and the last line of the answer.
 
 Every function returns the reasons for failure; no reasons means it passed. Nothing here
 asks a model for an opinion, so the same transcript always gets the same score.
@@ -18,6 +18,7 @@ from orlandodorival.lm_chat.domain.messages import Message, Role, ToolCall
 from orlandodorival.lm_chat.domain.tools import ToolEffect, ToolSpec
 from orlandodorival.lm_chat.domain.values import JsonObject, JsonValue, parse_json_object
 
+from .last_line import last_line_failures
 from .probe import Fingerprint, PrimState, StageProbe, Value
 from .scenario import Constraints, Scenario
 from .schema import validate
@@ -256,18 +257,19 @@ def constraint_failures(limits: Constraints, seen: Observation) -> list[str]:
     problems += [f"a turn ended with {r}" for r in seen.end_reasons if r not in limits.end_reasons]
     problems += [f"never called {name}" for name in limits.required_tools if name not in names]
     problems += [f"called {name}" for name in limits.forbidden_tools if name in names]
+    if limits.read_tools_only:
+        others = {call.name for call in seen.tools.calls if call.effect != ToolEffect.READ.value}
+        problems += [f"called {name}, which is not a read tool" for name in sorted(others)]
     return [f"constraint: {problem}" for problem in problems]
 
 
 def answer_failures(scenario: Scenario, answer: str) -> list[str]:
-    """Match the answer patterns, ignoring case."""
-
-    def found(pattern: str) -> bool:
-        return re.search(pattern, answer, re.IGNORECASE | re.DOTALL) is not None
-
-    failures = [f"answer: no match for /{p}/" for p in scenario.answer_matches if not found(p)]
-    failures += [f"answer: unwanted match for /{p}/" for p in scenario.answer_not_matches if found(p)]
-    return failures
+    """Compare the last line with the one asked for, and look for the names the answer must hold."""
+    problems = last_line_failures(answer, dict(scenario.last_line))
+    problems += [
+        f"no match for /{p}/" for p in scenario.answer_matches if not re.search(p, answer, re.IGNORECASE)
+    ]
+    return [f"answer: {problem}" for problem in problems]
 
 
 def score(scenario: Scenario, seen: Observation) -> list[str]:

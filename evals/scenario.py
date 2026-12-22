@@ -37,6 +37,7 @@ class Constraints:
     max_approval_requests: int | None = None
     required_tools: tuple[str, ...] = ()
     forbidden_tools: tuple[str, ...] = ()
+    read_tools_only: bool = False
     read_before_write: bool = False
     end_reasons: tuple[str, ...] = ("completed",)
 
@@ -57,8 +58,8 @@ class Scenario:
     requires_tools: tuple[str, ...] = ()
     max_tool_rounds_budget: int | None = None
     max_repairs_budget: int | None = None
+    last_line: tuple[tuple[str, float | str], ...] = ()  # key and value, in the order asked for
     answer_matches: tuple[str, ...] = ()
-    answer_not_matches: tuple[str, ...] = ()
     digest: str = ""  # of the file and its stage: tells whether an old result is about this scenario
 
 
@@ -97,8 +98,8 @@ def parse_scenario(data: JsonObject, name: str) -> Scenario:
     if not stage.is_relative_to(REPO_ROOT) or not stage.is_file():
         raise ScenarioError(f"{name}: no stage file {data['stage']}")
     answer = _object(data, "answer")
-    matches, not_matches = _strings(answer, "matches"), _strings(answer, "not_matches")
-    for pattern in (*matches, *not_matches):
+    matches = _strings(answer, "matches")
+    for pattern in matches:
         try:
             re.compile(pattern)
         except re.error as exc:
@@ -119,14 +120,18 @@ def parse_scenario(data: JsonObject, name: str) -> Scenario:
             max_approval_requests=_int(limits, "max_approval_requests"),
             required_tools=_strings(limits, "required_tools"),
             forbidden_tools=_strings(limits, "forbidden_tools"),
+            read_tools_only=bool(limits.get("read_tools_only", False)),
             read_before_write=bool(limits.get("read_before_write", False)),
             end_reasons=_strings(limits, "end_reasons", ("completed",)),
         ),
         requires_tools=_strings(data, "requires_tools"),
         max_tool_rounds_budget=_int(budgets, "max_tool_rounds"),
         max_repairs_budget=_int(budgets, "max_repairs"),
+        last_line=tuple(
+            (str(item["key"]), cast("float | str", item["value"]))
+            for item in cast("list[JsonObject]", answer.get("last_line", []))
+        ),
         answer_matches=matches,
-        answer_not_matches=not_matches,
         digest=_digest(data, stage),
     )
 

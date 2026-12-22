@@ -32,12 +32,18 @@ name = "orlandodorival.lm_chat.kit"
 [settings]
 # Build the agent from the user's settings when the extension starts.
 exts."orlandodorival.lm_chat".connectOnStartup = true
+# Save each chat session and restore the newest one at startup (app/history.py).
+exts."orlandodorival.lm_chat".saveHistory = true
 
-# Kit tests never read the user's settings or start MCP servers: they connect fakes.
+# Kit tests never read the user's settings or chat history, nor start MCP servers: they
+# connect fakes, and the history tests use a temporary folder.
 # Run them with scripts/run_kit_tests.ps1.
 [[test]]
 name = "startup"
-args = ["--/exts/orlandodorival.lm_chat/connectOnStartup=false"]
+args = [
+    "--/exts/orlandodorival.lm_chat/connectOnStartup=false",
+    "--/exts/orlandodorival.lm_chat/saveHistory=false",
+]
 
 [[test]]
 args = [
@@ -45,5 +51,6 @@ args = [
     "--/app/window/dpiScaleOverride=1.0",
     "--/app/window/scaleToMonitor=false",
     "--/exts/orlandodorival.lm_chat/connectOnStartup=false",
+    "--/exts/orlandodorival.lm_chat/saveHistory=false",
 ]
 dependencies = ["omni.kit.ui_test"]

@@ -346,6 +346,18 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
         roles = [message.role for message in extension.controller.history[-4:]]
         self.assertEqual(roles, [Role.USER, Role.ASSISTANT, Role.TOOL, Role.ASSISTANT])
 
+    async def test_the_prompt_shows_arguments_with_a_lone_surrogate(self) -> None:
+        """omni.ui refuses half a surrogate pair; the prompt opens and the user can answer."""
+        call = ToolCall("call-6", "run_python", '{"code": "\\ud83d"}')
+        provider = ScriptedProvider([_tool_round(call), _text_round("Fine.")])
+        tool = RecordingTool("run_python", ToolEffect.EXTERNAL)
+        extension = await self._connect(provider, tools=(tool,))
+        turn = await self._submit(extension, "Run it")
+        await self._wait_for_prompt(extension)
+        await ui_test.find(_APPROVE).click()
+        await asyncio.wait_for(turn, timeout=10)
+        self.assertEqual(len(tool.runs), 1)
+
     # Approval gate rules and rendering.
     async def test_closing_the_prompt_denies_the_call(self) -> None:
         """Closing the prompt window counts as DENIED and the tool never runs."""

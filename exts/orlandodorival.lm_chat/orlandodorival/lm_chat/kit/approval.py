@@ -23,6 +23,7 @@ from omni import ui
 
 from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest
 from ..domain.tools import ToolEffect
+from ._display import displayable
 
 PROMPT_TITLE = "LM-Chat: approve tool call"
 
@@ -74,7 +75,7 @@ class _Prompt:
         request = self.request
         allow_remember = request.effect == ToolEffect.WRITE
         with ui.VStack(spacing=6, height=0, style=_STYLE):
-            ui.Label(request.tool_name, name="title", height=0)
+            ui.Label(displayable(request.tool_name), name="title", height=0)
             ui.Label(
                 f"Effect: {request.effect.value.upper()}. {_EFFECT_NOTES[request.effect]}",
                 name=f"effect_{request.effect.value}",
@@ -82,10 +83,10 @@ class _Prompt:
                 height=0,
             )
             with ui.ScrollingFrame(height=ui.Pixel(180)):
-                ui.Label(request.summary, word_wrap=True, identifier="lm_chat_approval_summary")
+                ui.Label(displayable(request.summary), word_wrap=True, identifier="lm_chat_approval_summary")
             with ui.CollapsableFrame("Arguments", collapsed=True, height=0):
                 ui.StringField(
-                    ui.SimpleStringModel(_pretty_arguments(request.arguments_json)),
+                    ui.SimpleStringModel(displayable(_pretty_arguments(request.arguments_json))),
                     multiline=True,
                     read_only=True,
                     height=ui.Pixel(140),
