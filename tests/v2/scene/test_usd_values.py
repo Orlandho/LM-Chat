@@ -128,6 +128,39 @@ def test_coerce_rejects_bad_values(usd: UsdApi, name: str, value: AttrValue) -> 
         usd.values.coerce_attribute_value(stage, "/World/Cube", name, value)
 
 
+@pytest.mark.parametrize(
+    ("type_name", "largest", "too_large"),
+    [
+        ("half", 65504.0, 1e10),
+        ("half3", (65504.0, 2.0, 3.0), (1e10, 2.0, 3.0)),
+        ("color3h", (1.0, 2.0, -65504.0), (1.0, 2.0, -1e10)),
+        ("quath", (1.0, 0.0, 0.0, 65504.0), (1.0, 0.0, 0.0, 65520.0)),
+        ("half[]", (1.0, 65504.0), (1.0, 1e10)),
+        ("half3[]", (1.0, 2.0, 3.0, 4.0, 5.0, 65504.0), (1.0, 2.0, 3.0, 4.0, 5.0, 1e10)),
+        ("float", 3.4e38, 1e39),
+        ("float3", (3.4e38, 2.0, 3.0), (1e39, 2.0, 3.0)),
+        ("point3f[]", (1.0, 2.0, 3.4e38), (1.0, 2.0, 1e39)),
+        ("quatf", (1.0, 0.0, 0.0, 3.4e38), (1.0, 0.0, 0.0, 1e39)),
+    ],
+)
+def test_a_value_too_large_for_the_type_is_refused(
+    usd: UsdApi, type_name: str, largest: AttrValue, too_large: AttrValue
+) -> None:
+    stage = usd.new_world()
+    attribute = stage.GetPrimAtPath("/World/Cube").CreateAttribute(
+        "lm:narrow", usd.Sdf.ValueTypeNames.Find(type_name)
+    )
+    assert attribute.Set(usd.values.coerce_attribute_value(stage, "/World/Cube", "lm:narrow", largest))
+    assert "inf" not in str(attribute.Get())
+    with pytest.raises(ValueError, match=r"does not fit in \w+: the largest (half|float) is \d"):
+        usd.values.coerce_attribute_value(stage, "/World/Cube", "lm:narrow", too_large)
+
+
+def test_a_double_takes_values_beyond_a_float(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    assert usd.values.coerce_attribute_value(stage, "/World/Cube", "size", 1e300) == 1e300
+
+
 def test_coerce_on_missing_prim(usd: UsdApi) -> None:
     with pytest.raises(PrimNotFoundError):
         usd.values.coerce_attribute_value(usd.new_world(), "/World/Nope", "size", 1.0)

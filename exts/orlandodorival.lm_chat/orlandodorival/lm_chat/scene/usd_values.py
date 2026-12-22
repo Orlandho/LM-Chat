@@ -77,6 +77,30 @@ def set_common_ops(
     return True
 
 
+def check_transform_fits(
+    prim: Usd.Prim, translate: Vec3 | None, rotate_xyz: Vec3 | None, scale: Vec3 | None
+) -> None:
+    """Raise ValueError if a value is too large for the type of the op ``prim`` already has for it."""
+    for name, value in (("translate", translate), ("rotateXYZ", rotate_xyz), ("scale", scale)):
+        attribute = prim.GetAttribute(f"xformOp:{name}")
+        if value is not None and attribute:
+            _check_fits(attribute.GetTypeName(), value)
+
+
+def _check_fits(type_name: Sdf.ValueTypeName, numbers: tuple[float, ...]) -> None:
+    """Raise ValueError if a finite number is too large for the type: pxr would store infinity."""
+    key = str(type_name)  # such as half, half3, color3h, quath; float, float3, point3f, quatf
+    if key.startswith("half") or key.endswith("h"):
+        narrow, kind, largest = Gf.Vec2h, "half", "65504"
+    elif key.startswith("float") or key.endswith("f"):
+        narrow, kind, largest = Gf.Vec2f, "float", "3.4e+38"
+    else:
+        return
+    for number in numbers:
+        if math.isfinite(number) and not math.isfinite(narrow(number, 0)[0]):
+            raise ValueError(f"{number:g} does not fit in {key}: the largest {kind} is {largest}")
+
+
 def coerce_attribute_value(stage: Usd.Stage, path: str, name: str, value: AttrValue) -> object:
     """Convert ``value`` to the Python/pxr type of attribute ``path.name``.
 
@@ -89,7 +113,8 @@ def coerce_attribute_value(stage: Usd.Stage, path: str, name: str, value: AttrVa
 
     Raises:
         PrimNotFoundError: the prim does not exist.
-        ValueError: the attribute does not exist or ``value`` cannot be converted.
+        ValueError: the attribute does not exist, or ``value`` cannot be converted or is
+            too large for the type.
     """
     prim = stage.GetPrimAtPath(path)
     if not prim:
@@ -117,6 +142,7 @@ def _convert_scalar(type_name: Sdf.ValueTypeName, value: AttrValue) -> object:
             return number
     elif key in _FLOAT_TYPES:
         if isinstance(value, int | float) and not isinstance(value, bool):
+            _check_fits(type_name, (value,))
             return float(value)
     elif key in _TEXT_TYPES:
         if isinstance(value, str):
@@ -134,6 +160,7 @@ def _convert_gf(type_name: Sdf.ValueTypeName, value: AttrValue) -> object:
     if python_class is None:
         raise ValueError(f"attribute type {type_name} is not supported")
     numbers = _numbers(type_name, value)
+    _check_fits(type_name, numbers)
     try:
         return python_class(*numbers)
     except (TypeError, ValueError) as error:  # Boost.Python.ArgumentError is a TypeError
