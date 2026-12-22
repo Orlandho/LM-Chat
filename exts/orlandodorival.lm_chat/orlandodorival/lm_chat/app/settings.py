@@ -454,7 +454,10 @@ def _from_v2(data: JsonObject) -> AppSettings:
 
 def _v1_kind(name: str, raw: JsonObject) -> ProviderKind:
     provider_key = _str(raw.get("provider_key")).lower()
-    host = (urlsplit(_str(raw.get("base_url"))).hostname or "").lower()
+    try:
+        host = (urlsplit(_str(raw.get("base_url"))).hostname or "").lower()
+    except ValueError:  # its text can quote the URL, which may hold a password; this one is logged
+        raise ValueError("base_url is not a valid URL") from None
     if provider_key in ("claude", "anthropic") or host == "api.anthropic.com" or name == "Claude API":
         return ProviderKind.ANTHROPIC
     return ProviderKind.OPENAI_COMPAT

@@ -273,6 +273,8 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Settings: an MCP server whose `args`, `env` or `enabled` has the wrong type is skipped, with
   a warning that names the server and the field. `"enabled": "false"` started the server, and
   numbers in `args` or `env` disappeared. A skipped server stays in the file. (LMCHAT-25)
+- Settings: the warning about a v1 provider whose URL cannot be parsed no longer shows the user
+  name and password in that URL. (LMCHAT-25)
 - `scripts/release.py` prints the release steps of `AGENTS.md` instead of a direct push to
   `main`. (LMCHAT-25)
 - `docs/LM_Chat_Product_Specification.docx`, which described v1 as the current product, is

@@ -120,6 +120,22 @@ def test_v1_file_is_read(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> No
     assert "'Broken'" in caplog.text
 
 
+@pytest.mark.parametrize(
+    "url", [f"http://user:{PLACEHOLDER}@host\u2100.example/v1", f"http://[{PLACEHOLDER}]/v1"]
+)
+def test_v1_url_that_cannot_be_parsed_is_not_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, url: str
+) -> None:
+    path = tmp_path / "settings.json"
+    good = {"base_url": "http://localhost:1234/v1"}
+    _write(path, {"providers": {"Bad": {"base_url": url}, "Good": good}})
+    with caplog.at_level(logging.DEBUG):
+        settings = SettingsStore(path).load()
+    assert [profile.name for profile in settings.profiles] == ["Good"]
+    assert "provider profile 'Bad' skipped: base_url is not a valid URL" in caplog.text
+    assert PLACEHOLDER not in caplog.text
+
+
 def test_v1_file_is_rewritten_as_v2_on_save(tmp_path: Path) -> None:
     path = tmp_path / "settings.json"
     _write(path, V1_FILE)
