@@ -1,9 +1,11 @@
 # Ruff configuration (see docs/architecture/ADR-006-core-v2.md).
-# Linted: the extension package and the tests. scripts/ (release tooling) is not.
+# Linted: the extension package, the evaluation harness and the tests. scripts/ (release
+# tooling) is not.
 target-version = "py311"
 line-length = 110
 include = [
     "exts/orlandodorival.lm_chat/**/*.py",
+    "evals/**/*.py",
     "tests/**/*.py",
 ]
 

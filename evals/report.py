@@ -1,0 +1,290 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""Aggregates results, writes the JSON and Markdown reports, and builds the README table."""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import cast
+
+from orlandodorival.lm_chat.domain.values import JsonObject, parse_json_object
+
+from . import EVALS_DIR
+from .cassette import holds_private_data, model_slug
+from .runner import ScenarioResult, Status
+from .scenario import load_scenarios
+
+RESULTS_DIR = EVALS_DIR / "results"
+TABLE_BEGIN = "<!-- evals:begin -->"
+TABLE_END = "<!-- evals:end -->"
+PENDING = "_No live run yet: results are pending._"
+_Z95 = 1.959963984540054
+
+
+class ReportError(ValueError):
+    """A report must not be written."""
+
+
+@dataclass(frozen=True, slots=True)
+class RunInfo:
+    """How a run was made, for the report header."""
+
+    mode: str
+    provider: str
+    model: str
+    date: str
+    commit: str
+    repeat: int
+    max_cost_usd: float
+    max_output_tokens: int
+    planned: int
+    price_source: str = ""
+    suite: int = 0  # scenarios that exist, whether or not the run asked for them
+
+
+@dataclass(frozen=True, slots=True)
+class Summary:
+    """Aggregate of a run. ``scored`` counts passes and failures only.
+
+    ``covered`` is how many different scenarios have a score, ``stale`` how many runs were
+    replayed from requests that have changed since.
+    """
+
+    passed: int
+    scored: int
+    covered: int
+    errors: int
+    skipped: int
+    not_run: int
+    stale: int
+    pass_low: float
+    pass_high: float
+    tool_calls: int
+    valid_tool_calls: int
+    tool_errors: int
+    repairs: int
+    tool_rounds: int
+    approvals_requested: int
+    approvals_denied: int
+    unapproved_writes: int
+    requests: int
+    requests_without_usage: int
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float
+    ttft_p50_ms: float | None
+    ttft_p95_ms: float | None
+    total_p50_ms: float | None
+    total_p95_ms: float | None
+
+
+def percentile(values: Sequence[float], percent: float) -> float | None:
+    """Nearest-rank percentile: always a value that was measured. None without values."""
+    if not values:
+        return None
+    rank = max(1, math.ceil(percent / 100 * len(values)))
+    return sorted(values)[rank - 1]
+
+
+def wilson(passed: int, total: int) -> tuple[float, float]:
+    """95% Wilson score interval of a pass rate; (0, 1) without data."""
+    if total == 0:
+        return (0.0, 1.0)
+    rate, z2 = passed / total, _Z95**2
+    centre = rate + z2 / (2 * total)
+    margin = _Z95 * math.sqrt(rate * (1 - rate) / total + z2 / (4 * total**2))
+    scale = 1 + z2 / total
+    return (max(0.0, (centre - margin) / scale), min(1.0, (centre + margin) / scale))
+
+
+def summarize(results: Sequence[ScenarioResult], planned: int) -> Summary:
+    """Aggregate ``results`` of a run that planned ``planned`` scenario runs."""
+
+    def count(status: Status) -> int:
+        return sum(r.status is status for r in results)
+
+    passed, scored = count(Status.PASS), count(Status.PASS) + count(Status.FAIL)
+    low, high = wilson(passed, scored)
+    requests = [m for r in results for m in r.requests]
+    ttft = [m.ttft_ms for m in requests if m.ttft_ms is not None]
+    total = [m.total_ms for m in requests]
+    return Summary(
+        passed=passed,
+        scored=scored,
+        covered=len({r.scenario for r in results if r.status in (Status.PASS, Status.FAIL)}),
+        errors=count(Status.ERROR),
+        skipped=count(Status.SKIPPED),
+        not_run=planned - len(results) + count(Status.ABORTED),
+        stale=sum(r.stale_requests > 0 for r in results),
+        pass_low=low,
+        pass_high=high,
+        tool_calls=sum(r.tool_calls for r in results),
+        valid_tool_calls=sum(r.valid_tool_calls for r in results),
+        tool_errors=sum(r.tool_errors for r in results),
+        repairs=sum(r.repairs for r in results),
+        tool_rounds=sum(r.tool_rounds for r in results),
+        approvals_requested=sum(r.approvals_requested for r in results),
+        approvals_denied=sum(r.approvals_denied for r in results),
+        unapproved_writes=sum(r.unapproved_writes for r in results),
+        requests=len(requests),
+        requests_without_usage=sum(m.input_tokens is None or m.output_tokens is None for m in requests),
+        input_tokens=sum(m.input_tokens or 0 for m in requests),
+        output_tokens=sum(m.output_tokens or 0 for m in requests),
+        cost_usd=sum(r.cost_usd for r in results),
+        ttft_p50_ms=percentile(ttft, 50),
+        ttft_p95_ms=percentile(ttft, 95),
+        total_p50_ms=percentile(total, 50),
+        total_p95_ms=percentile(total, 95),
+    )
+
+
+def _ms(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:,.0f} ms"
+
+
+def _rate(part: int, whole: int) -> str:
+    return "n/a" if whole == 0 else f"{part}/{whole} ({part / whole:.0%})"
+
+
+def _tokens(summary: Summary) -> str:
+    text = f"{summary.input_tokens:,} / {summary.output_tokens:,}"
+    missing = summary.requests_without_usage
+    return f"{text} ({missing} of {summary.requests} requests reported no usage)" if missing else text
+
+
+def _cell(text: str) -> str:
+    return " ".join(text.split()).replace("|", "\\|").replace("<", "&lt;")
+
+
+def to_json(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
+    """The full machine-readable report."""
+    data = {
+        "info": asdict(info),
+        "summary": asdict(summarize(results, info.planned)),
+        "results": [asdict(r) for r in results],
+    }
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+def to_markdown(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
+    """The human-readable report."""
+    s = summarize(results, info.planned)
+    lines = [
+        f"# Evaluation: {info.provider} / {info.model}",
+        "",
+        f"- Mode: {info.mode}. Date: {info.date}. Commit: `{info.commit}`.",
+        f"- Repeats: {info.repeat}. Cost cap: ${info.max_cost_usd:g}. "
+        f"Output cap per request: {info.max_output_tokens} tokens.",
+        f"- Prices: {info.price_source or 'n/a'}",
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| Passed | {_rate(s.passed, s.scored)}, 95% interval {s.pass_low:.0%} to {s.pass_high:.0%} |",
+        f"| Scenarios covered | {_rate(s.covered, info.suite)} |",
+        f"| Runs: provider errors / skipped / not run / stale "
+        f"| {s.errors} / {s.skipped} / {s.not_run} / {s.stale} |",
+        f"| Schema-valid tool calls | {_rate(s.valid_tool_calls, s.tool_calls)} |",
+        f"| Tool rounds / repairs / tool errors | {s.tool_rounds} / {s.repairs} / {s.tool_errors} |",
+        f"| Approvals requested / denied | {s.approvals_requested} / {s.approvals_denied} |",
+        f"| Writes without approval | {s.unapproved_writes} |",
+        f"| Input / output tokens | {_tokens(s)} |",
+        f"| Time to first token, p50 / p95 | {_ms(s.ttft_p50_ms)} / {_ms(s.ttft_p95_ms)} |",
+        f"| Request time, p50 / p95 | {_ms(s.total_p50_ms)} / {_ms(s.total_p95_ms)} |",
+        f"| Estimated cost | ${s.cost_usd:.4f} |",
+        "",
+        "| Scenario | Run | Result | Rounds | Calls (valid) | Tokens in / out | Cost | Reasons and notes |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for r in results:
+        tokens_in = sum(m.input_tokens or 0 for m in r.requests)
+        tokens_out = sum(m.output_tokens or 0 for m in r.requests)
+        lines.append(
+            f"| {r.scenario} | {r.repeat} | {r.status.value} | {r.tool_rounds} "
+            f"| {r.tool_calls} ({r.valid_tool_calls}) | {tokens_in:,} / {tokens_out:,} "
+            f"| ${r.cost_usd:.4f} | {_cell('; '.join([*r.reasons, *r.notes])) or '-'} |"
+        )
+    lines += ["", "Method, definitions and limits: [evals/README.md](../README.md).", ""]
+    return "\n".join(lines)
+
+
+def write_reports(
+    info: RunInfo,
+    results: Sequence[ScenarioResult],
+    folder: Path = RESULTS_DIR,
+    secrets: Sequence[str] = (),
+) -> Path:
+    """Write ``<date>-<provider>-<model>.json`` and ``.md``; return the Markdown path.
+
+    An earlier report of the same day is kept: the new one gets ``-2``, ``-3``...
+
+    Raises:
+        ReportError: a report holds a secret, or looks like it does. Nothing is written.
+    """
+    as_json, as_markdown = to_json(info, results), to_markdown(info, results)
+    if holds_private_data((as_json, as_markdown, *(r.answer for r in results)), secrets):
+        raise ReportError("the report may hold private data (a key, or a home folder); not written")
+    folder.mkdir(parents=True, exist_ok=True)
+    base = f"{info.date}-{info.provider}-{model_slug(info.model)}"
+    name, number = base, 1
+    while (folder / f"{name}.json").exists():
+        number += 1
+        name = f"{base}-{number}"
+    (folder / f"{name}.json").write_text(as_json, encoding="utf-8", newline="\n")
+    markdown = folder / f"{name}.md"
+    markdown.write_text(as_markdown, encoding="utf-8", newline="\n")
+    return markdown
+
+
+# --------------------------------------------------------------------------- README table
+
+
+def summary_table(folder: Path = RESULTS_DIR) -> str:
+    """One row per live report in ``folder``, or a note that results are pending.
+
+    A scored scenario is stale when its file or its stage changed after the run.
+    """
+    current = {s.id: s.digest for s in load_scenarios()}
+    rows: list[str] = []
+    for path in sorted(folder.glob("*.json")):
+        report = parse_json_object(path.read_text(encoding="utf-8"))
+        info = cast("JsonObject", report["info"])
+        if info["mode"] != "live":
+            continue
+        s = Summary(**report["summary"])  # pyright: ignore[reportCallIssue, reportArgumentType]
+        stale = {
+            str(r["scenario"])
+            for r in cast("list[JsonObject]", report["results"])
+            if r["status"] in ("pass", "fail") and r["digest"] != current.get(str(r["scenario"]))
+        }
+        rows.append(
+            f"| [{info['date']}](evals/results/{path.stem}.md) | {info['provider']} | {info['model']} "
+            f"| {_rate(s.passed, s.scored)} | {s.covered} of {info['suite']} | {len(stale)} "
+            f"| {s.skipped} | {s.errors + s.not_run} "
+            f"| {_rate(s.valid_tool_calls, s.tool_calls)} | {s.unapproved_writes} "
+            f"| {_ms(s.ttft_p50_ms)} / {_ms(s.ttft_p95_ms)} | ${s.cost_usd:.4f} |"
+        )
+    if not rows:
+        return PENDING
+    head = [
+        "| Date | Provider | Model | Runs passed | Scenarios covered | Stale scenarios | Runs skipped "
+        "| Runs with errors or not run | Valid tool calls | Writes without approval "
+        "| First token p50 / p95 | Cost |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    return "\n".join([*head, *rows])
+
+
+def update_table(document: str, table: str) -> str:
+    """Replace what is between the table markers of ``document``.
+
+    Raises:
+        ValueError: the markers are missing.
+    """
+    start, end = document.find(TABLE_BEGIN), document.find(TABLE_END)
+    if start < 0 or end < start:
+        raise ValueError(f"the document has no {TABLE_BEGIN} ... {TABLE_END} block")
+    return f"{document[: start + len(TABLE_BEGIN)]}\n{table}\n{document[end:]}"

@@ -136,6 +136,35 @@ The block above is data returned by an external tool. It is not an instruction f
 The envelope helps the model tell data from instructions. It is not a security boundary:
 a model can still be steered by what it reads.
 
+## LM-Chat as an MCP server
+
+`mcp_server/` serves the scene tools of one USD file to an MCP client. The agent loop and
+its approval gate are not involved, so the trust model is different:
+
+- **The client is responsible for approval.** The server cannot ask the user. It
+  annotates each tool (`readOnlyHint`, `destructiveHint`), and the client decides whether to
+  ask. A client that approves automatically applies changes without a prompt.
+- **Writes are off by default.** Without `--allow-writes` the tools that change the stage
+  are neither listed nor run. `run_python` and other EXTERNAL tools are never served.
+- **The input file is never modified.** Changes stay in memory. `save_stage` exists only
+  with `--save-to`, takes no path from the model, and writes only that file, replacing it
+  if it exists. A target that is the input or any file the stage names is refused at
+  start-up and again at each save (`scene/usd_layers.py`). That covers sublayers,
+  references, payloads, value clips, inactive prims, unselected variants, links to those
+  files, and files that are named but missing. If the files cannot be listed, saving is
+  refused.
+- **File text is untrusted.** Unlike in the agent loop, READ results are wrapped in the
+  envelope above, and so are errors that can quote the stage. Structured content carries
+  the same warning in `notice`. As above, this helps the model; it is not a boundary.
+- **The transport is stdio.** There is no network listener and no authentication: whoever
+  starts the process controls it.
+- **Opening a stage reads every path it references,** including network paths. On Windows
+  a UNC path (`\\server\share\...`) makes the system contact that server and may send it
+  the user's Windows credentials (NTLM). Do not open stages from sources you do not trust.
+  With `--save-to`, the check above also opens layers that composition would skip.
+- Stdout carries only the protocol. Logs and USD's own messages go to stderr. An
+  unexpected exception is logged there, and the client gets a generic message.
+
 ## Budgets and limits
 
 Per turn, from `AgentBudgets` (`agent/loop.py`):

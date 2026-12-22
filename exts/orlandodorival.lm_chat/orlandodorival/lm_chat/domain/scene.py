@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 from typing import TypeAlias
 
@@ -15,6 +16,17 @@ AttrValue: TypeAlias = bool | int | float | str | tuple[float, ...]
 def _check_prim_path(path: str) -> None:
     if not path.startswith("/") or path == "/" or path.endswith("/"):
         raise ValueError(f"not an absolute prim path: {path!r}")
+    if has_control_characters(path):
+        raise ValueError(f"control characters are not allowed in a prim path: {path!r}")
+
+
+def has_control_characters(path: str) -> bool:
+    """True if ``path`` has a control character, such as a newline.
+
+    USD ignores everything after a newline in a path, so the text a caller passed and
+    the prim USD used would differ.
+    """
+    return any(unicodedata.category(character) == "Cc" for character in path)
 
 
 def _check_paths(paths: tuple[str, ...]) -> None:
