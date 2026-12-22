@@ -105,6 +105,9 @@ async def test_stdio_process_end_to_end(tmp_path: Path, mode: str) -> None:
             names = [tool.name for tool in (await client.list_tools()).tools]
             applied = await client.call_tool("apply_scene_ops", {"ops": [CREATE_CRATE]})
             saved = await client.call_tool("save_stage")
+            for _ in range(10):  # a busy machine can need more than one wait for the list of files
+                if saved.is_error:
+                    saved = await client.call_tool("save_stage")
 
     assert names[-3:] == ["apply_scene_ops", "undo_last", "save_stage"]
     assert applied.structured_content["data"]["created_paths"] == [CRATE]
@@ -138,6 +141,31 @@ def test_a_client_that_closes_stdout_has_disconnected(process: subprocess.Popen[
     send(process, LIST_TOOLS)
     assert process.wait(timeout=20) == 0  # with stdin still open
     assert "Traceback" not in (tmp_path / "server.log").read_text(encoding="utf-8")
+
+
+TAKE_STDOUT = """
+import os, sys
+from orlandodorival.lm_chat.mcp_server.main import _take_stdout
+for descriptor in map(int, sys.argv[1:]):
+    os.close(descriptor)
+client = _take_stdout()
+os.write(2, b"log")
+os.write(1, b"print")
+os.write(client, str(client).encode())
+"""
+
+
+@pytest.mark.parametrize("closed", [[], ["0"], ["2"], ["0", "2"]])
+def test_the_protocol_never_takes_a_standard_descriptor(closed: list[str]) -> None:
+    done = subprocess.run(
+        [sys.executable, "-c", TAKE_STDOUT, *closed],
+        cwd=EXTENSION_ROOT,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert int(done.stdout) > 2  # and nothing else reached the client
 
 
 @pytest.mark.usefixtures("stdout_restored")

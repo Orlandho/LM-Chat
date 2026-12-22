@@ -35,6 +35,9 @@ from ._text import hidden_chars, reveal_hidden
 from .base import Tool
 
 MAX_CODE_CHARS = 100_000
+MAX_HIDDEN_LINES = 20
+"""Lines with hidden characters that ``lint`` lists; the rest are only counted."""
+_MAX_HIDDEN_NAMES = 10  # different hidden characters named for one line
 # One source line with its line break, as Python's tokenizer splits lines.
 _PYTHON_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 
@@ -150,15 +153,23 @@ def lint(code: str, process: str = "Kit") -> tuple[str, ...]:
     """Return warnings about ``code`` (syntax errors, risky calls) for the dialog.
 
     A usability aid, not a security control: an empty result does not mean the code
-    is safe. Each warning starts with ``line N:``, with lines counted as Python counts
-    them (a lone carriage return ends a line). ``process`` names the process the code
-    runs in.
+    is safe. Risky calls come first. Then come the lines with hidden characters: the
+    first ``MAX_HIDDEN_LINES``, and how many more there are. A warning about a line starts
+    with ``line N:``, with lines counted as Python counts them (a lone carriage return
+    ends a line). Hidden characters in the warnings are shown as escapes. ``process``
+    names the process the code runs in.
     """
-    warnings: list[str] = _hidden_char_warnings(code)
+    warnings = (*_risk_warnings(code, process), *_hidden_char_warnings(code))
+    return tuple(dict.fromkeys(map(reveal_hidden, warnings)))
+
+
+def _risk_warnings(code: str, process: str) -> list[str]:
+    """Warnings about the syntax tree of ``code``, or its syntax error."""
+    warnings: list[str] = []
     try:
         tree = ast.parse(code, "<run_python>", "exec")
     except SyntaxError as exc:
-        return (*warnings, f"line {exc.lineno or 0}: syntax error: {exc.msg}")
+        return [f"line {exc.lineno or 0}: syntax error: {exc.msg}"]
     for node in ast.walk(tree):
         line = getattr(node, "lineno", 0)
         message: str | None = None
@@ -180,22 +191,35 @@ def lint(code: str, process: str = "Kit") -> tuple[str, ...]:
             message = "global state persists only for this run"
         if message:
             warnings.append(f"line {line}: {message.replace('{process}', process)}")
-    return tuple(dict.fromkeys(warnings))
+    return warnings
 
 
 def _hidden_char_warnings(code: str) -> list[str]:
-    """One warning per line that holds hidden characters (LMCHAT-20, "Trojan Source").
+    """The lines that hold hidden characters (LMCHAT-20, "Trojan Source"), up to a limit.
 
     Lines are counted as Python counts them, so the numbers match the other warnings:
     a line ends at a line feed, a carriage return and line feed, or a lone carriage
     return. A lone carriage return is itself hidden and is reported on the line it ends.
     """
-    return [
-        f"line {number}: hidden characters {', '.join(found)}: the code may not run as it looks; "
-        "they are shown as escapes above"
-        for number, line in enumerate(_PYTHON_LINE.findall(code), start=1)
-        if (found := hidden_chars(line))
-    ]
+    warnings: list[str] = []
+    more = 0
+    for number, line in enumerate(_PYTHON_LINE.findall(code), start=1):
+        found = hidden_chars(line)
+        if not found:
+            continue
+        if len(warnings) == MAX_HIDDEN_LINES:
+            more += 1
+            continue
+        names = ", ".join(found[:_MAX_HIDDEN_NAMES])
+        if len(found) > _MAX_HIDDEN_NAMES:
+            names += f" and {len(found) - _MAX_HIDDEN_NAMES} more"
+        warnings.append(
+            f"line {number}: hidden characters {names}: the code may not run as it looks; "
+            "they are shown as escapes above"
+        )
+    if more:
+        warnings.append(f"and {more} more line(s) with hidden characters")
+    return warnings
 
 
 def _is_constant_true(node: ast.expr) -> bool:

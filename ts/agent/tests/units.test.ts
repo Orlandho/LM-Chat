@@ -155,6 +155,15 @@ describe('approval policy', () => {
     expect(await answer).toBe('');
     expect(await ask?.('Allow? ', signal)).toBe('');
   });
+
+  it.each([undefined, new Error('EIO')])('denies when the input is destroyed (%s), and on every later question', async (error) => {
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    const ask = terminalAsk(input, new PassThrough());
+    const answer = ask?.('Allow? ', signal);
+    input.destroy(error);
+    expect(await answer).toBe('');
+    expect(await ask?.('Allow? ', signal)).toBe('');
+  });
 });
 
 describe('terminal text', () => {

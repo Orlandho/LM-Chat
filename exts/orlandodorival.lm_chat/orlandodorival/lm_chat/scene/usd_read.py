@@ -202,8 +202,13 @@ def audit_missing_assets(
     of payloads that are not loaded are not scanned. In each layer it checks the unmuted
     sublayer paths, then every prim spec, parents first and unselected variants too:
     references and payloads with an asset path, and ``asset``/``asset[]`` attribute
-    values, default and time samples. Value clips and asset paths in metadata (such as
-    ``customData``) are not read.
+    values, default and time samples.
+
+    What it leaves out is counted where that is cheap: muted layers (``layers_muted``),
+    files that a sublayer, reference or payload names and the stage has not opened, such
+    as one behind an unselected variant (``layers_not_open``), and prim specs with value
+    clips (``prims_with_clips``). Asset paths in metadata (such as ``customData``) are
+    neither read nor counted: any spec can have them, in nested dictionaries.
 
     Three kinds of path are counted and not looked up:
 
@@ -247,6 +252,9 @@ def audit_missing_assets(
         network_unchecked=audit.unchecked[UncheckedReason.NETWORK],
         expressions_unchecked=audit.unchecked[UncheckedReason.EXPRESSION],
         unchecked_examples=tuple(audit.unchecked_examples),
+        layers_muted=len(stage.GetMutedLayers()),
+        layers_not_open=len(audit.not_open),
+        prims_with_clips=audit.prims_with_clips,
     )
 
 
@@ -683,9 +691,12 @@ class _AssetAudit:
         self._network = NetworkPaths(stage, search_paths)
         self._variables = _expression_variables(stage)
         self._stack = {str(layer.identifier) for layer in stage.GetLayerStack(includeSessionLayers=True)}
+        self._in_use = self._stack | {str(layer.identifier) for layer in stage.GetUsedLayers()}
         self._resolved: dict[str, bool] = {}
         self._seen: set[MissingAsset] = set()
         self.modules: set[str] = set()
+        self.not_open: set[str] = set()
+        self.prims_with_clips = 0
         self.missing: list[MissingAsset] = []
         self.unchecked = dict.fromkeys(UncheckedReason, 0)
         self.unchecked_examples: list[UncheckedAsset] = []
@@ -766,16 +777,16 @@ class _AssetAudit:
         if authored.kind is AssetRefKind.SUBLAYER and self._network.is_muted(layer, path):
             return True
         if not self._network.leads_to_host(layer, path):
-            return self._look_up(layer, path)
+            return self._look_up(layer, path, authored.kind)
         if self._network.open_layer(layer, path):
             return True
         if self._network.is_on_host(layer, path) or layer.anonymous:
             return UncheckedReason.NETWORK
         # A bare path that is also searched for on a host: only the file next to the layer is local.
-        beside = self._look_up(layer, f"./{path}")
+        beside = self._look_up(layer, f"./{path}", authored.kind)
         return UncheckedReason.NETWORK if beside is False else beside
 
-    def _look_up(self, layer: Sdf.Layer, path: str) -> _Outcome | None:
+    def _look_up(self, layer: Sdf.Layer, path: str, kind: AssetRefKind) -> _Outcome | None:
         identifier = str(layer.ComputeAbsolutePath(path))
         if names_host(identifier):  # the resolver itself maps the path to a host
             return self._network.open_layer(layer, identifier) is not None or UncheckedReason.NETWORK
@@ -785,7 +796,23 @@ class _AssetAudit:
                 self.stopped = AuditStop.MAX_PATHS
                 return None
             known = self._resolved[identifier] = _resolves(layer, path, identifier)
+        if known and kind is not AssetRefKind.ATTRIBUTE:
+            self._note_if_not_open(layer, path, identifier)
         return known
+
+    def _note_if_not_open(self, layer: Sdf.Layer, path: str, identifier: str) -> None:
+        """Count a layer file that exists but is not in use, so its own paths are not scanned.
+
+        Muted layers are left to ``layers_muted``. ``FindRelativeToLayer`` opens nothing;
+        a layer it finds may be open for another stage only.
+        """
+        if identifier in self._in_use or identifier in self.not_open:
+            return
+        found = Sdf.Layer.FindRelativeToLayer(layer, path)
+        if found and str(found.identifier) in self._in_use:
+            return
+        if not self._network.is_muted(layer, path):
+            self.not_open.add(identifier)
 
     def _authored_paths(self, layer: Sdf.Layer) -> Iterator[_Authored]:
         """Yield the asset paths ``layer`` authors, empty ones too, until a bound.
@@ -812,6 +839,8 @@ class _AssetAudit:
 
     def _prim_asset_paths(self, layer: Sdf.Layer, prim: Sdf.PrimSpec, path: Sdf.Path) -> Iterator[_Authored]:
         spec_path = str(path)
+        if prim.HasInfo("clips"):
+            self.prims_with_clips += 1
         if prim.hasReferences:
             for reference in prim.referenceList.GetAddedOrExplicitItems():
                 yield _Authored(AssetRefKind.REFERENCE, str(reference.assetPath), spec_path)

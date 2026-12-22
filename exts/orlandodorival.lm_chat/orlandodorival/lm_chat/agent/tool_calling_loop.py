@@ -120,6 +120,7 @@ _TAG_CANDIDATE = re.compile(
     rf"[{_LESS_THAN}]{_TAG_GAP}(?P<slash>[{_SOLIDUS}]){_TAG_GAP}"
     rf"(?P<word>(?:[^\s{_LESS_THAN}{HIDDEN_CLASS}][{HIDDEN_CLASS}]*){{12,14}})"
 )
+_MAX_TAG_EXPANSION = 2
 _HIDDEN_CHAR = re.compile(f"[{HIDDEN_CLASS}]")
 _UNSAFE_ID_CHARS = re.compile(r"[^A-Za-z0-9_.:-]")
 _SNAPSHOT_HEADER = (
@@ -138,8 +139,21 @@ def wrap_untrusted(tool_name: str, call_id: str, content: str) -> str:
 
 
 def _escape_closing_tag(match: re.Match[str]) -> str:
-    """``match`` with a backslash before its slash if its word folds to ``untrusted-data``."""
-    word = _HIDDEN_CHAR.sub("", unicodedata.normalize("NFKC", match["word"]))
+    """``match`` with a backslash before its slash if its word folds to ``untrusted-data``.
+
+    The word is read up to and including the first character that NFKC turns into more
+    than ``_MAX_TAG_EXPANSION``. Such a character cannot be inside the tag, but it can
+    follow it or supply its last letter (U+2100 becomes "a/c"), so nothing after it
+    matters. This avoids normalizing runs of them (U+FDFA becomes 18 characters; LMCHAT-47).
+    """
+    word = match["word"]
+    if not word.isascii():
+        for char in _HIDDEN_CHAR.sub("", word):
+            if len(unicodedata.normalize("NFKC", char)) > _MAX_TAG_EXPANSION:
+                word = word[: word.index(char) + 1]
+                break
+        word = unicodedata.normalize("NFKC", word)
+    word = _HIDDEN_CHAR.sub("", word)
     if not word.casefold().startswith(UNTRUSTED_TAG):
         return match[0]
     cut = match.start("slash") - match.start()

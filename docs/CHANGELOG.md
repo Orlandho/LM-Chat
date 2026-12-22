@@ -91,7 +91,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   that do not resolve, with the authoring layer and prim, capped) and `get_layer_stack`
   (layers in strength order with anonymous, dirty, muted and missing flags and the edit
   target), on both scene gateways. Neither contacts another machine: the audit counts
-  network paths, and variable expressions it cannot evaluate, as not checked. (LMCHAT-17)
+  network paths, and variable expressions it cannot evaluate, as not checked. It also
+  counts muted layers, files the stage has not opened and prims with value clips, and does
+  not call itself complete when there are any. (LMCHAT-17)
 - Command-line host, `python -m orlandodorival.lm_chat.cli --stage <file.usda>`: the same
   agent loop on a USD file with usd-core, without Omniverse. y/N approval prompts in the
   terminal (denied when stdin is not a terminal; `--approve-writes` covers WRITE only),
@@ -108,7 +110,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   tools on a USD file for any MCP client, over stdio, on the official MCP Python SDK
   (optional extra `mcp-server`). Read-only by default; `--allow-writes` adds
   `apply_scene_ops` and `undo_last`, and `--save-to` adds `save_stage`, which never writes
-  a file the stage uses. Results carry text and structured content. (LMCHAT-40)
+  a file the stage uses. Those files are listed once, by a background process, so network
+  shares that do not answer delay neither start-up nor each save. Results carry text and
+  structured content. (LMCHAT-40)
 - Evaluation harness, `python -m evals`: eleven scenarios on USD stages, scored on the
   final stage, and on a fixed last line where the answer matters, without an LLM judge; an
   independent check that no write skipped approval;
@@ -182,6 +186,12 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Approval prompts for `run_python` and MCP calls show hidden characters (bidirectional
   overrides, zero-width, tag, filler and control characters, and a lone carriage return)
   as escapes, and `run_python`'s lint names the lines that hold them. (#167)
+- An MCP server can no longer fake its own approval prompt through a tool name: the name is
+  quoted on one line, escaped and cut to 120 characters. MCP arguments are never cut in the
+  prompt; a call that takes more than 20,000 characters to show is refused. (LMCHAT-47)
+- `apply_scene_ops` previews and lint warnings show hidden characters as escapes, one op per
+  line. The lint lists risky calls first and at most 20 lines with hidden characters.
+  (LMCHAT-47)
 - Provider error text is redacted before it is cut to its length limit, so a key at the
   cut is no longer partly shown. (#167)
 
