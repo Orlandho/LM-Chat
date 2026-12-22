@@ -205,6 +205,13 @@ def to_json(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
+def _rescored_line(commit: str) -> str:
+    line = f"- Scored again from the recordings at `{commit}`"
+    if commit.endswith("-dirty"):  # as ``git describe`` marks it
+        line += ", with changes that were not committed yet: see the commit that updated this report"
+    return f"{line}."
+
+
 def to_markdown(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
     """The human-readable report."""
     s = summarize(results, info.planned, info.spent_usd)
@@ -214,8 +221,8 @@ def to_markdown(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
         "",
         *([f"**{_cell(partial_note(info, results, s))}**", ""] if partial else []),
         f"- Mode: {info.mode}. Date: {info.date}. Commit: `{info.commit}`.",
-        *([f"- Scored again from the recordings at `{info.rescored_at}`."] if info.rescored_at else []),
-        f"- Repeats: {info.repeat}.Cost cap: ${info.max_cost_usd:g}. "
+        *([_rescored_line(info.rescored_at)] if info.rescored_at else []),
+        f"- Repeats: {info.repeat}. Cost cap: ${info.max_cost_usd:g}. "
         f"Output cap per request: {info.max_output_tokens} tokens.",
         f"- Prices: {info.price_source or 'n/a'}",
         "",

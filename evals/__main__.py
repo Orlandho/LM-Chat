@@ -290,7 +290,7 @@ async def _rescore(args: argparse.Namespace) -> int:
     if not cassettes:
         print("Nothing was scored again: no recorded run matches.", file=sys.stderr)
         return 1
-    status = 0
+    status, commit = 0, _commit()  # before the recordings change, which would mark it as dirty too
     scores: dict[str, dict[tuple[str, int], ScenarioResult]] = {}
     for cassette in cassettes:
         name = f"{cassette.scenario} #{cassette.repeat}"
@@ -308,7 +308,7 @@ async def _rescore(args: argparse.Namespace) -> int:
             print(f"changed  {name}  {was.value} -> {result.status.value}")
             replace(cassette, passed=passed).save(args.cassettes)
     for run_id, results in scores.items():
-        path = rescore_report(run_id, results, _commit(), args.results)
+        path = rescore_report(run_id, results, commit, args.results)
         print(f"Report: {path or f'none for run {run_id}'}")
     print("Read the diff, then refresh the README with: python -m evals table --write README.md")
     return status

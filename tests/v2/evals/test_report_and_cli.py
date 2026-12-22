@@ -98,6 +98,12 @@ def test_summary_scores_only_passes_and_failures() -> None:
 def test_markdown_report() -> None:
     text = to_markdown(INFO, [*RESULTS, ScenarioResult("a", 2, Status.PASS, stale_requests=3)])
     assert "| Passed | 2/3 (67%), 95% interval 21% to 94% |" in text
+    assert "- Repeats: 1. Cost cap: $1. Output cap per request: 4096 tokens." in text
+    assert "Scored again" not in text
+    assert "at `abc`.\n" in to_markdown(replace(INFO, rescored_at="abc"), RESULTS)
+    assert "at `abc-dirty`, with changes that were not" in to_markdown(
+        replace(INFO, rescored_at="abc-dirty"), RESULTS
+    )
     assert "| Scenarios covered | 2/11 (18%) |" in text
     assert "| Runs: provider errors / skipped / not run / stale | 1 / 1 / 1 / 1 |" in text
     assert "| Schema-valid tool calls | 2/3 (67%) |" in text
