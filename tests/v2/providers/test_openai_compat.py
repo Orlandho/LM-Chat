@@ -447,21 +447,21 @@ async def test_usage_chunk_with_empty_choices(server: FakeServer) -> None:
     assert done.usage == Usage(7, 3)
 
 
-@pytest.mark.parametrize(
-    ("reports", "expected"),
-    [
-        ([], None),
-        ([None], None),
-        ([{}], None),
-        ([{"prompt_tokens": None, "completion_tokens": None}], None),
-        ([{"prompt_tokens": 7}], Usage(7, None)),
-        (
-            [{"prompt_tokens": 7, "completion_tokens": 1}, {"prompt_tokens": 7, "completion_tokens": 3}],
-            Usage(7, 3),
-        ),
-        ([{"prompt_tokens": 7, "completion_tokens": 3}, None, {}], Usage(7, 3)),
-    ],
-)
+USAGE_REPORTS: list[tuple[list[object], Usage | None]] = [
+    ([], None),
+    ([None], None),
+    ([{}], None),
+    ([{"prompt_tokens": None, "completion_tokens": None}], None),
+    ([{"prompt_tokens": 7}], Usage(7, None)),
+    (
+        [{"prompt_tokens": 7, "completion_tokens": 1}, {"prompt_tokens": 7, "completion_tokens": 3}],
+        Usage(7, 3),
+    ),
+    ([{"prompt_tokens": 7, "completion_tokens": 3}, None, {}], Usage(7, 3)),
+]
+
+
+@pytest.mark.parametrize(("reports", "expected"), USAGE_REPORTS)
 async def test_usage_that_does_not_arrive_is_unknown(
     server: FakeServer, reports: list[object], expected: Usage | None
 ) -> None:
