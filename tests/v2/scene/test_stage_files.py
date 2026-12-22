@@ -11,10 +11,8 @@ from __future__ import annotations
 import json
 import os
 import re
-import sys
 import threading
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,32 +24,11 @@ from orlandodorival.lm_chat.scene.list_stage_files import is_remote, list_files,
 from orlandodorival.lm_chat.scene.usd_file import UsdFileStage
 from orlandodorival.lm_chat.scene.usd_layers import StageFiles
 
-from ..cli.helpers import pxr
+from ..cli.helpers import pxr, unreadable
 
 SHARE = "//files.example.invalid/share"
 EMPTY = b'{"keys": [], "ids": [], "missing": []}'
 LAYER = '#usda 1.0\n(defaultPrim = "P")\ndef "P" {}\n'
-
-
-@contextmanager
-def unreadable(path: Path) -> Generator[None]:
-    """``path`` exists but cannot be opened: locked on Windows, without permissions elsewhere."""
-    if sys.platform == "win32":
-        import _winapi  # noqa: PLC0415 - Windows only
-
-        handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
-        try:
-            yield
-        finally:
-            _winapi.CloseHandle(handle)
-    else:
-        path.chmod(0)
-        try:
-            if os.access(path, os.R_OK):
-                pytest.skip("this user can read every file")
-            yield
-        finally:
-            path.chmod(0o644)
 
 
 @pytest.fixture
@@ -217,7 +194,31 @@ def test_saving_is_refused_if_an_open_layer_was_missing_from_the_list(nested: Pa
     files.listing.result(timeout=240)
     (tmp_path / "away.usda").rename(part)
     # The list does not know that part.usda names deep.usda.
-    with pytest.raises(SceneError, match=r"part\.usda was missing when they were listed"):
+    with pytest.raises(SceneError, match=r"part\.usda, which was missing when they were listed"):
+        files.contains(tmp_path / "out.usda")
+
+    assert files.outdated
+    files.start()
+    files.listing.result(timeout=240)
+    assert not files.outdated
+    assert not files.contains(tmp_path / "out.usda")
+    assert files.contains(tmp_path / "deep.usda")
+
+
+def test_a_new_list_never_protects_less_than_the_earlier_one(nested: Path, tmp_path: Path) -> None:
+    files = StageFiles(UsdFileStage.open(nested).usd_stage)
+    part, away = tmp_path / "part.usda", tmp_path / "away.usda"
+    part.rename(away)
+    files.start()
+    files.listing.result(timeout=240)
+    # The root file on disk no longer names what the stage in memory does.
+    nested.write_text('#usda 1.0\ndef "A" {}\n', encoding="utf-8")
+    away.rename(part)
+    files.start()
+    files.listing.result(timeout=240)
+    assert files.contains(tmp_path / "gone.usda")
+    assert files.contains(tmp_path / "image.png")
+    with pytest.raises(SceneError, match=r"part\.usda, which was missing"):  # still not read
         files.contains(tmp_path / "out.usda")
 
 
@@ -357,7 +358,7 @@ def test_a_layer_opened_after_the_listing_counts(
 
 def test_no_answer_before_the_listing_ends(file: Path, tmp_path: Path) -> None:
     files = StageFiles(UsdFileStage.open(file).usd_stage)
-    with pytest.raises(SceneError, match="still listing"):
+    with pytest.raises(SceneError, match="still running"):
         files.contains(tmp_path / "out.usda")
 
 

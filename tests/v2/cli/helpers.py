@@ -10,10 +10,16 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import shutil
+import sys
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+
+import pytest
 
 from orlandodorival.lm_chat.app.compose import ProviderFactory
 from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
@@ -35,6 +41,27 @@ CREATE_LID: JsonObject = {"op": "create_prim", "path": LID, "prim_type": "Cube"}
 def pxr(module: str) -> ModuleType:
     """``pxr.<module>``; pxr has no type stubs, so its members are ``Any`` to the type checker."""
     return importlib.import_module(f"pxr.{module}")
+
+
+@contextmanager
+def unreadable(path: Path) -> Generator[None]:
+    """``path`` exists but cannot be opened: locked on Windows, without permissions elsewhere."""
+    if sys.platform == "win32":
+        import _winapi  # noqa: PLC0415 - Windows only
+
+        handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+        try:
+            yield
+        finally:
+            _winapi.CloseHandle(handle)
+    else:
+        path.chmod(0)
+        try:
+            if os.access(path, os.R_OK):
+                pytest.skip("this user can read every file")
+            yield
+        finally:
+            path.chmod(0o644)
 
 
 def usd_stage(stage: EditableStage) -> Any:  # noqa: ANN401 - a pxr Usd.Stage; pxr has no stubs

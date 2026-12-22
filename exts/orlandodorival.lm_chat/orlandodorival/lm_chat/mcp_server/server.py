@@ -28,8 +28,10 @@ Undo and saving
     ``save_stage`` writes them to ``save_to``, which is never the input file or
     another file the stage uses.
 
-    The files the stage uses are listed once, in the background (``scene.usd_layers``).
-    ``save_stage`` waits a little for that list, and refuses to save without it.
+    The files the stage uses are listed at start-up, in the background
+    (``scene.usd_layers``). ``save_stage`` waits a little for that list, and refuses to save
+    without it. When it could not be made, or a layer it lacked is now open, ``save_stage``
+    has it made again first.
 
 Apart from that wait, which comes before the save touches the stage, a call runs start to
 finish without awaiting anything, so concurrent requests cannot interleave on the stage.
@@ -92,6 +94,10 @@ UNTRUSTED_NOTICE = (
 WRITES_OFF = (
     "This server is read-only. To change the stage, the user must restart it with --allow-writes. "
     "Do not retry."
+)
+SAVING_OFF = (
+    "Saving is off: no --save-to was given. To save, the user must restart the server with it, and a "
+    "restart loses the changes made so far. Do not retry."
 )
 
 _NO_ARGUMENTS: JsonObject = {"type": "object", "properties": {}, "additionalProperties": False}
@@ -253,9 +259,7 @@ class StageServer:
         arguments: JsonObject = params.arguments or {}
         if name not in self.tool_names:
             if name in self._tools or name in (UNDO_TOOL, SAVE_TOOL):
-                return _error(
-                    WRITES_OFF if not self._allow_writes else "Saving is off: no --save-to was given."
-                )
+                return _error(WRITES_OFF if not self._allow_writes else SAVING_OFF)
             raise MCPError(INVALID_PARAMS, f"Unknown tool: {name}")
         try:
             if name in self._tools:
@@ -301,18 +305,27 @@ class StageServer:
     async def _save(self) -> CallToolResult:
         if self._save_to is None or self._files is None:
             raise ConfigError("no --save-to was given")
-        await asyncio.wait({asyncio.wrap_future(self._files.listing)}, timeout=SAVE_WAIT_SECONDS)
+        deadline = asyncio.get_running_loop().time() + SAVE_WAIT_SECONDS
+        await self._wait_for_list(self._files, deadline)
+        if self._files.outdated:
+            self._files.start()
+        await self._wait_for_list(self._files, deadline)  # also when another save started it
         # Nothing is awaited from here on. The target is checked again because it may have
         # become a link to one of the stage's files since start-up.
         target = check_save_target(self._stage, self._files, self._save_to)
         try:
             used = self._files.contains(target)
         except SceneError as error:
-            raise SceneError(f"{SAVE_TOOL} is not available: {error}") from error
+            raise SceneError(f"Nothing was saved, and the changes are still in memory: {error}") from error
         if used:
             raise ConfigError(f"--save-to must not be a file the stage uses: {target}")
         path = self._stage.export(target)
         return _result(f"Saved the stage to {path}", {"path": str(path)}, "")
+
+    @staticmethod
+    async def _wait_for_list(files: StageFiles, deadline: float) -> None:
+        left = max(0.0, deadline - asyncio.get_running_loop().time())
+        await asyncio.wait({asyncio.wrap_future(files.listing)}, timeout=left)
 
 
 def _mcp_tool(name: str, description: str, schema: JsonObject, effect: ToolEffect) -> McpTool:

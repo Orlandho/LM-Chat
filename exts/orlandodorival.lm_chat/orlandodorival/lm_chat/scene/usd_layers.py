@@ -26,9 +26,9 @@ class StageFiles:
     """The files an open stage names, whether or not it uses them now.
 
     Combines the layers the stage has open with a list of everything its root file names,
-    made once by another process (``list_stage_files``) from the file as it is on disk.
-    The list is not updated: if a file that is not open changes later, or appears, the
-    files it then names are not known.
+    made by another process (``list_stage_files``) from the file as it is on disk. The list
+    is made again only when it is ``outdated``: if a file that is not open changes later, or
+    appears, the files it then names are not known.
     """
 
     def __init__(self, stage: object) -> None:
@@ -42,15 +42,30 @@ class StageFiles:
         self._stage = stage
         self.listing: Future[StageListing | SceneError] = Future()
         """Done when the listing ends: with the list, or the error that says why there is none."""
+        self._known: StageListing | None = None  # the last list that could be made
         self._lock = threading.Lock()  # so that ``stop`` cannot miss a process that is starting
         self._process: subprocess.Popen[bytes] | None = None
         self._stopped = False
 
     def start(self) -> None:
-        """Begin listing in the background. Call it once, and ``stop`` before the program ends."""
+        """Begin listing in the background. ``stop`` must be called before the program ends.
+
+        Call it again only when ``outdated``. ``listing`` is then a new future. What the
+        earlier lists named stays in the new one, so it never protects less than they did.
+        """
+        if self.listing.done():
+            self.listing = Future()
         root = self._stage.GetRootLayer().realPath
         self.listing.set_running_or_notify_cancel()
         threading.Thread(target=self._run, args=(root,), name="list-stage-files", daemon=True).start()
+
+    @property
+    def outdated(self) -> bool:
+        """Whether listing again could help: there is no list, or it lacks an open layer's files."""
+        if not self.listing.done():
+            return False
+        listed = self.listing.result()
+        return isinstance(listed, SceneError) or self._missing_layer(listed) is not None
 
     def stop(self) -> None:
         """End the process that lists the files, if it runs: it would outlive this one."""
@@ -66,11 +81,13 @@ class StageFiles:
                     raise SceneError("the server is stopping")
                 self._process = _start_process(root)
             output, _ = self._process.communicate()
-            self.listing.set_result(_read_listing(root, self._process.returncode, output))
+            listed = _read_listing(root, self._process.returncode, output)
+            self._known = listed if self._known is None else _merged(self._known, listed)
+            self.listing.set_result(self._known)
         except Exception as error:  # nobody else would see it, and a save must learn of it
             reason = error if isinstance(error, SceneError) else SceneError(f"cannot run the check: {error}")
             if not self._stopped:
-                _LOG.warning("saving is off: %s", reason)
+                _LOG.warning("cannot save yet, the next save checks again: %s", reason)
             self.listing.set_result(reason)
 
     def opened(self, target: Path) -> bool:
@@ -91,22 +108,22 @@ class StageFiles:
         """
         if not self.listing.done():
             raise SceneError(
-                "still listing the files the stage uses (a network share that does not answer makes "
-                "this slow); nothing was saved, try again in a moment"
+                "the check of which files the stage uses is still running (many files, or a network "
+                "share that does not answer, make it slow). Try again in a moment"
             )
         listed = self.listing.result()
         if isinstance(listed, SceneError):
-            raise SceneError(f"{listed}. Restart the server to check again") from listed
+            raise SceneError(f"{listed}. Once that is solved, try again: each save checks again") from listed
         open_layers = self._open_layers()
         key = path_key(str(target))
         if key in listed.keys or key in open_layers:
             return True
-        for name, path in open_layers.items():
-            if name in listed.missing:
-                raise SceneError(
-                    f"cannot list the files the stage depends on: {path} was missing when they were "
-                    "listed. Restart the server to check again"
-                )
+        missing = self._missing_layer(listed)
+        if missing is not None:
+            raise SceneError(
+                f"cannot list the files the stage depends on: it uses {missing}, which was missing "
+                "when they were listed. Once the file is there, try again: each save checks again"
+            )
         identity = _identity(str(target))
         if identity is not None and identity in listed.ids:
             return True
@@ -119,9 +136,23 @@ class StageFiles:
             for path in new
         )
 
+    def _missing_layer(self, listed: StageListing) -> str | None:
+        """An open layer that was missing from disk when ``listed`` was made, if there is one."""
+        return next((path for name, path in self._open_layers().items() if name in listed.missing), None)
+
     def _open_layers(self) -> dict[str, str]:
         paths = [layer.realPath for layer in self._stage.GetUsedLayers(includeClipLayers=True)]
         return {path_key(path): path for path in paths if path}
+
+
+def _merged(old: StageListing, new: StageListing) -> StageListing:
+    """Everything either list names. A file is missing until a list has found it.
+
+    The root file can change on disk between the two, and then name fewer files than the
+    stage in memory still does.
+    """
+    found = new.keys - new.missing
+    return StageListing(old.keys | new.keys, old.ids | new.ids, (old.missing - found) | new.missing)
 
 
 def _identity(path: str) -> tuple[int, int] | None:

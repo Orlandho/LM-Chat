@@ -160,13 +160,16 @@ its approval gate are not involved, so the trust model is different:
   save (`scene/usd_layers.py`); the input and the layers already open are also refused at
   start-up. That covers sublayers, references, payloads, value clips, inactive prims,
   unselected variants, links to those files, and files that are named but missing. A
-  separate process lists them once, from the root file as it is on disk at start-up, and
-  ends with the server (within 5 minutes if the server itself is killed). While the list
-  is not ready, or if it cannot be made, saving is refused; that includes a layer that
-  exists but cannot be opened (locked, damaged, no permission), and an open layer that was
-  missing while the list was made. **The list is not updated:** if a layer that is not open
-  or is missing changes on disk after start-up, the files it then names are not noticed.
-  Restart the server after such a change.
+  separate process lists them at start-up, from the root file as it is on disk, and ends
+  with the server (within 5 minutes if the server itself is killed). While the list is not
+  ready, or if it cannot be made, saving is refused; that includes a layer that exists but
+  cannot be opened (locked, damaged, no permission), and an open layer that was missing
+  while the list was made. In those cases the changes stay in memory and each save makes
+  the list again first. A new list only adds to the earlier one: a file that was ever
+  listed stays refused. **Nothing else updates the list:** if a layer that is not open
+  changes or appears on disk after start-up, the files it then names are not noticed.
+  Restart the server after such a change; a restart loses the unsaved changes, so save
+  first.
 - **File text is untrusted.** Unlike in the agent loop, READ results are wrapped in the
   envelope above, and so are errors that can quote the stage. Structured content carries
   the same warning in `notice`. As above, this helps the model; it is not a boundary.
@@ -175,7 +178,7 @@ its approval gate are not involved, so the trust model is different:
 - **Opening a stage reads every path it references,** including network paths. On Windows
   a UNC path (`\\server\share\...`) makes the system contact that server and may send it
   the user's Windows credentials (NTLM). Do not open stages from sources you do not trust.
-  With `--save-to`, the list above also opens layers that composition would skip, once.
+  With `--save-to`, making the list above also opens layers that composition would skip.
   Comparing the target with the list contacts no host, so a file on a share that did not
   answer is known only by the name the stage gives it.
 - Stdout carries only the protocol. Logs and USD's own messages go to stderr. An

@@ -93,6 +93,7 @@ def list_files(root: str) -> StageListing:
     ids: set[tuple[int, int]] = set()
     names = dict.fromkeys([*(layer.realPath for layer in layers), *assets], True)
     names |= dict.fromkeys((name for name in missing if name not in names), False)
+    real_folders: dict[str, str] = {}
     for name, found in names.items():
         if not name:
             continue
@@ -101,7 +102,7 @@ def list_files(root: str) -> StageListing:
         keys.add(path_key(path))
         if not found and is_remote(path):
             continue  # looking for links would contact the host again
-        keys.add(path_key(os.path.realpath(path)))
+        keys.add(path_key(_real_path(path, real_folders)))
         try:
             status = os.stat(path)
         except OSError:
@@ -114,6 +115,20 @@ def list_files(root: str) -> StageListing:
             raise ValueError(f"{name} (named in {layer}) could not be opened")
     not_found = {path_key(str(folder / name)) for name, found in names.items() if name and not found}
     return StageListing(keys, ids, not_found)
+
+
+def _real_path(path: str, folders: dict[str, str]) -> str:
+    """``path`` with links followed. ``folders`` keeps those already resolved.
+
+    ``os.path.realpath`` is slow on Windows, and a scene can have thousands of textures in
+    a few folders.
+    """
+    folder, name = os.path.split(path)
+    if name in ("", ".", "..") or os.path.islink(path):
+        return os.path.realpath(path)
+    if folder not in folders:
+        folders[folder] = os.path.realpath(folder)
+    return os.path.join(folders[folder], name)
 
 
 def _is_listed(folder: Path, name: str, listed: set[str]) -> bool:
