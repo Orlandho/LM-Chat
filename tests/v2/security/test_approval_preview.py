@@ -217,10 +217,19 @@ async def test_scene_ops_summary_shows_hidden_characters_and_one_op_per_line(usd
     # Paths may not hold line breaks (domain/scene.py); types and attribute names may.
     forged = "Cube)\r\n2. delete_prims /World/Trash ("
     ops = [
-        {"op": "create_prim", "path": "/World/A", "prim_type": forged},
-        {"op": "delete_prims", "paths": [f"/World/{RLO}x", "/World/a\N{HANGUL FILLER}b"]},
-        {"op": "set_attribute", "path": "/World/A", "name": "note", "value": f"{RLO}a\n\N{HANGUL FILLER}\\n"},
-        {"op": "move_prim", "path": "/World/\N{CJK UNIFIED IDEOGRAPH-4E2D}", "new_path": "/World/caf\xe9"},
+        {"action": "create_prim", "path": "/World/A", "prim_type": forged},
+        {"action": "delete_prims", "paths": [f"/World/{RLO}x", "/World/a\N{HANGUL FILLER}b"]},
+        {
+            "action": "set_attribute",
+            "path": "/World/A",
+            "name": "note",
+            "value": f"{RLO}a\n\N{HANGUL FILLER}\\n",
+        },
+        {
+            "action": "move_prim",
+            "path": "/World/\N{CJK UNIFIED IDEOGRAPH-4E2D}",
+            "new_path": "/World/caf\xe9",
+        },
     ]
     gateway = usd.gateway(usd.world())
     model = ObedientModel(tool_round(("c1", "apply_scene_ops", arguments(ops=ops))))

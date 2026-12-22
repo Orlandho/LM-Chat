@@ -82,6 +82,12 @@ MAX_FIND_LIMIT = 500
 MAX_AUDIT_RESULTS = 500
 MAX_FILE_TEXT = 300
 _VEC3_LEN = 3
+# Field names of an op that the schema, the parser and the error texts share. The name of
+# the operation must sort before every required field: some chat templates (gemma) sort the
+# fields by name, and the model then skipped the ones that came before it.
+_ACTION = "action"
+_OLD_ACTION = "op"  # its name in old saved chats, which can teach it to the model
+_ATTRIBUTE = "name"
 _OP_NAMES = (
     "create_prim",
     "delete_prims",
@@ -152,14 +158,14 @@ _APPLY_SCHEMA: JsonObject = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "op": {"type": "string", "enum": list(_OP_NAMES)},
+                    _ACTION: {"type": "string", "enum": list(_OP_NAMES)},
                     "path": {"type": "string"},
                     "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1},
                     "prim_type": {"type": "string"},
                     "translate": _VEC3_SCHEMA,
                     "rotate_xyz_deg": _VEC3_SCHEMA,
                     "scale": _VEC3_SCHEMA,
-                    "name": {"type": "string"},
+                    _ATTRIBUTE: {"type": "string"},
                     "value": {
                         "description": "bool, number, string or array of numbers",
                         "type": ["boolean", "number", "string", "array"],
@@ -168,7 +174,7 @@ _APPLY_SCHEMA: JsonObject = {
                     "material_path": {"type": "string"},
                     "new_path": {"type": "string"},
                 },
-                "required": ["op"],
+                "required": [_ACTION],
             },
         }
     },
@@ -181,7 +187,8 @@ _APPLY_DESCRIPTION = (
     "nothing, as one undo step. The user approves each batch. Operations: "
     "create_prim {path, prim_type}; delete_prims {paths}; "
     "set_transform {path, translate?, rotate_xyz_deg?, scale?} (local, XYZ Euler degrees); "
-    "set_attribute {path, name, value}; bind_material {path, material_path}; "
+    f"set_attribute {{path, {_ATTRIBUTE}, value}}; "
+    "bind_material {path, material_path}; "
     "group_prims {paths} (new Xform group); move_prim {path, new_path}. "
     "Paths are absolute, e.g. /World/Cube."
 )
@@ -541,12 +548,12 @@ def _attr_value(obj: JsonObject, where: str) -> AttrValue:
     raise ToolArgumentError(f"{where}: 'value' must be a bool, number, string or non-empty number array")
 
 
-# The fields of each op besides "op": the required ones, then the optional ones.
+# The fields of each op besides _ACTION: the required ones, then the optional ones.
 _OP_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "create_prim": (("path", "prim_type"), ()),
     "delete_prims": (("paths",), ()),
     "set_transform": (("path",), ("translate", "rotate_xyz_deg", "scale")),
-    "set_attribute": (("path", "name", "value"), ()),
+    "set_attribute": (("path", _ATTRIBUTE, "value"), ()),
     "bind_material": (("path", "material_path"), ()),
     "group_prims": (("paths",), ()),
     "move_prim": (("path", "new_path"), ()),
@@ -562,7 +569,7 @@ _OP_BUILDERS: dict[str, Callable[[JsonObject, str], SceneOp]] = {
         scale=_opt_vec3(o, "scale", w),
     ),
     "set_attribute": lambda o, w: SetAttribute(
-        _req_str(o, "path", w), _req_str(o, "name", w), _attr_value(o, w)
+        _req_str(o, "path", w), _req_str(o, _ATTRIBUTE, w), _attr_value(o, w)
     ),
     "bind_material": lambda o, w: BindMaterial(_req_str(o, "path", w), _req_str(o, "material_path", w)),
     "group_prims": lambda o, w: GroupPrims(_paths(o, w)),
@@ -574,7 +581,7 @@ def _check_op_fields(raw: JsonObject, kind: str, where: str) -> None:
     """Raise with the fields ``kind`` accepts and which are missing or unknown in ``raw``."""
     required, optional = _OP_FIELDS[kind]
     missing = [key for key in required if key not in raw]
-    unknown = sorted(set(raw) - {"op", *required, *optional})
+    unknown = sorted(set(raw) - {_ACTION, *required, *optional})
     if not missing and not unknown:
         return
     parts = [f"{where} accepts {', '.join([*required, *(f'{key}?' for key in optional)])}"]
@@ -585,13 +592,27 @@ def _check_op_fields(raw: JsonObject, kind: str, where: str) -> None:
     raise ToolArgumentError("; ".join(parts))
 
 
+def _old_action_fault(raw: JsonObject, index: int, where: str) -> str:
+    """The fault of an op that sends ``_OLD_ACTION``, followed by the error it would get with ``_ACTION``."""
+    fault = f"{where}: use '{_ACTION}' instead of '{_OLD_ACTION}'"
+    renamed = {_ACTION: raw[_OLD_ACTION], **raw}  # an _ACTION that was sent too wins
+    del renamed[_OLD_ACTION]
+    try:
+        _parse_op(renamed, index)
+    except ToolArgumentError as exc:
+        return f"{fault}. {exc}"
+    return fault
+
+
 def _parse_op(raw: JsonValue, index: int) -> SceneOp:
     where = f"ops[{index}]"
     if not isinstance(raw, dict):
         raise ToolArgumentError(f"{where}: must be an object")
-    kind = raw.get("op")
+    if _OLD_ACTION in raw:
+        raise ToolArgumentError(_old_action_fault(raw, index, where))
+    kind = raw.get(_ACTION)
     if not isinstance(kind, str) or kind not in _OP_BUILDERS:
-        raise ToolArgumentError(f"{where}: 'op' must be one of {', '.join(_OP_NAMES)}")
+        raise ToolArgumentError(f"{where}: '{_ACTION}' must be one of {', '.join(_OP_NAMES)}")
     where = f"{where} ({kind})"
     _check_op_fields(raw, kind, where)
     try:
@@ -601,7 +622,7 @@ def _parse_op(raw: JsonValue, index: int) -> SceneOp:
 
 
 def parse_scene_ops(arguments: JsonObject) -> tuple[SceneOp, ...]:
-    """Map ``{"ops": [{"op": ...}, ...]}`` to validated ``SceneOp`` values.
+    """Map ``{"ops": [{"action": ...}, ...]}`` to validated ``SceneOp`` values.
 
     Raises:
         ToolArgumentError: a field is missing, unknown, of the wrong type, or
@@ -820,7 +841,7 @@ class _ApplySceneOpsTool(_SceneTool):
             text += _name_some(layers, result.stale_layer_count)
         if result.followers:
             text += "; WARNING: these prims reference a moved prim and may have moved with it: "
-            text += _name_some(result.followers, result.follower_count)
+            text += _json_escaped(_name_some(result.followers, result.follower_count))
         return text
 
 

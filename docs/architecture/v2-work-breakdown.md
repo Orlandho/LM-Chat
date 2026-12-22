@@ -283,7 +283,7 @@ While porting:
   - `asyncio.CancelledError` always propagates.
 - **Scene tools.**
   - The READ tools are `scene_snapshot`, `describe_prim` and `find_prims`.
-  - The WRITE tool is `apply_scene_ops`, with `{"ops": [{"op": "create_prim", ...}, ...]}`
+  - The WRITE tool is `apply_scene_ops`, with `{"ops": [{"action": "create_prim", ...}, ...]}`
     mapped to `SceneOp`s.
   - `SceneApplyError` becomes a `ToolExecutionError` naming the failed index and
     whether it was rolled back.

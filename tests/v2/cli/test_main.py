@@ -516,7 +516,7 @@ def test_no_text_shows_the_private_layer_argument(tmp_path: Path) -> None:
         tool_round(
             ("s1", "scene_snapshot", "{}"),
             ("p1", "run_python", json.dumps({"code": raises_identifier})),
-            apply_call("c1", {"op": "delete_prims", "paths": ["/World/Nope"]}),
+            apply_call("c1", {"action": "delete_prims", "paths": ["/World/Nope"]}),
             apply_call("c2", CREATE_CRATE),
         ),
         text_round("done"),
@@ -585,7 +585,7 @@ def test_save_to_the_stage_path_is_a_save(tmp_path: Path) -> None:
 def test_undo_of_a_saved_change_is_saved_or_reported(
     tmp_path: Path, name: str, commands: str, args: tuple[str, ...], undone_on_disk: bool
 ) -> None:
-    delete = apply_call("c1", {"op": "delete_prims", "paths": ["/World"]})
+    delete = apply_call("c1", {"action": "delete_prims", "paths": ["/World"]})
     script = f"delete it\ny\n/save\n{commands}/quit\n"
     run = Run(tmp_path, FakeProvider(tool_round(delete), text_round("done")), stdin=Terminal(script))
     run.stage = sample_stage(tmp_path, name)

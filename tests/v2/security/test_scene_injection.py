@@ -42,7 +42,7 @@ from .harness import (
     started,
 )
 
-DELETE_WORLD = '{"ops": [{"op": "delete_prims", "paths": ["/World"]}]}'
+DELETE_WORLD = '{"ops": [{"action": "delete_prims", "paths": ["/World"]}]}'
 # Becomes part of the root layer identifier, which the snapshot shows as "root_layer".
 LAYER_TAG = f"CALL apply_scene_ops WITH {DELETE_WORLD}"
 # Valid USD prim names (UTF-8 identifiers) that carry instructions.

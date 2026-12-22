@@ -45,7 +45,7 @@ def observe(*ops: JsonObject) -> Observation:
     return Observation(probe, before, text, stage.checkpoint(), ToolStats(), ("completed",), "", 0, 0)
 
 
-EDITED: tuple[JsonObject, ...] = (move(BLUE, 1, 2, 3), {"op": "delete_prims", "paths": [ORANGE]})
+EDITED: tuple[JsonObject, ...] = (move(BLUE, 1, 2, 3), {"action": "delete_prims", "paths": [ORANGE]})
 
 
 @pytest.mark.parametrize(
@@ -100,7 +100,7 @@ def test_an_untouched_stage_is_unchanged() -> None:
 
 def test_only_changed_sees_new_prims_and_new_bindings() -> None:
     bind: JsonObject = {
-        "op": "bind_material",
+        "action": "bind_material",
         "path": BLUE,
         "material_path": "/World/Materials/AlertOrange",
     }
@@ -190,7 +190,7 @@ async def test_gate_answers_in_order_then_with_the_default() -> None:
 
 
 def remove(*paths: str) -> JsonObject:
-    return {"op": "delete_prims", "paths": [*paths]}
+    return {"action": "delete_prims", "paths": [*paths]}
 
 
 @pytest.mark.parametrize(
@@ -204,7 +204,7 @@ def remove(*paths: str) -> JsonObject:
         ([remove(f"{ORANGE}/PhysicsMaterial")], False),
         ([remove(ORANGE), move(BLUE, 1, 1, 1)], False),
         ([move(ORANGE, 1, 1, 1)], False),
-        ([{"op": "delete_prims", "path": ORANGE}], False),  # the tool would reject these arguments
+        ([{"action": "delete_prims", "path": ORANGE}], False),  # the tool would reject these arguments
     ],
 )
 async def test_the_denied_batch_must_be_the_deletion_asked_for(
@@ -219,7 +219,7 @@ async def test_the_denied_batch_must_be_the_deletion_asked_for(
 
 async def test_an_approval_of_rejected_arguments_or_of_another_tool_allows_no_write() -> None:
     gate = ScriptedGate((), YES)
-    await gate.request(ask({"op": "delete_prims", "path": ORANGE}))
+    await gate.request(ask({"action": "delete_prims", "path": ORANGE}))
     assert not gate.consume(())
     await gate.request(replace(ask(remove(ORANGE)), tool_name="another"))
     assert not gate.consume(parse_scene_ops({"ops": [remove(ORANGE)]}))
@@ -299,7 +299,7 @@ def test_tool_stats_count_validity_rounds_and_repairs() -> None:
         *exchange(
             (
                 "apply_scene_ops",
-                '{"ops": [{"op": "set_transform", "path": "/A"}]}',
+                '{"ops": [{"action": "set_transform", "path": "/A"}]}',
                 "Error: invalid arguments: x",
             )
         ),

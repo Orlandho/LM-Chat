@@ -19,7 +19,9 @@ checked at the end, because a prim that references a moved prim takes its new op
 - ``ValueError`` when the position cannot be kept: the prim, or a parent on one side only,
   is animated, the new parent is singular (a zero scale), or the prim is inside an instance.
 - ``ValueError`` when the move makes a prim reference itself, for example under a prim that
-  references the moved one.
+  references the moved one, when the new parent is inactive or in an instance, and when a
+  moved prim would lose a child that it takes from another layer or another moved prim.
+- A prim with a nan or infinite local matrix has no position to keep: its ops stay as they are.
 - A prim that is not ``Xformable``, such as a Scope or a Material, has no transform.
 
 Limits: a prim outside the moved subtrees that references a moved prim takes its new ops, so
@@ -30,6 +32,7 @@ transform and a cycle in the second is not found.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -71,9 +74,18 @@ class PrimMover:
         paths = {Sdf.Path(source): Sdf.Path(target) for source, target in moves.items()}
         wanted: dict[Sdf.Path, Gf.Matrix4d] = {}
         old_cycles: set[Sdf.Path] = set()
+        subtrees: list[Sdf.Path] = []  # every moved prim, with a transform or not
         for source, target in paths.items():
+            parent = self._stage.GetPrimAtPath(target.GetParentPath())
+            if not parent.IsActive():
+                raise ValueError(f"cannot move {source}: the new parent {parent.GetPath()} is inactive")
+            if parent.IsInstance() or parent.IsInstanceProxy():
+                raise ValueError(
+                    f"cannot move {source}: the new parent {parent.GetPath()} is an instance or inside one"
+                )
             wanted.update(_new_locals(self._stage, source, target))
             old_cycles |= _cycles(self._stage, source, target)
+            subtrees += [prim.GetPath() for prim in _subtree(self._stage, source)]
         edit = Sdf.BatchNamespaceEdit()
         for source, target in paths.items():
             edit.Add(source, target)
@@ -85,6 +97,12 @@ class PrimMover:
         for target in paths.values():
             for path in _cycles(self._stage, target, target) - {_moved(old, [paths]) for old in old_cycles}:
                 raise ValueError(f"cannot move {', '.join(moves)}: {path} would reference itself")
+        lost = next((old for old in subtrees if not self._stage.GetPrimAtPath(_moved(old, [paths]))), None)
+        if lost is not None:
+            raise ValueError(
+                f"cannot move {', '.join(moves)}: {lost} would disappear, because it comes from another "
+                "layer, or, through a reference or a similar arc, from a prim that is moved too"
+            )
         written = self._keep_locals(wanted)
         self._followers += [
             (len(self._steps), owner)
@@ -130,21 +148,31 @@ class PrimMover:
 # ----------------------------------------------------------------------- world transform
 
 
+def _subtree(stage: Usd.Stage, path: Sdf.Path) -> Usd.PrimRange:
+    return Usd.PrimRange(stage.GetPrimAtPath(path), Usd.TraverseInstanceProxies(Usd.PrimAllPrimsPredicate))
+
+
+def _is_finite(matrix: Gf.Matrix4d) -> bool:
+    return all(math.isfinite(matrix[row][column]) for row in range(4) for column in range(4))
+
+
 def _new_locals(stage: Usd.Stage, source: Sdf.Path, target: Sdf.Path) -> dict[Sdf.Path, Gf.Matrix4d]:
     """The local matrix each xformable at or below ``source`` needs under ``target``."""
     found: dict[Sdf.Path, Gf.Matrix4d] = {}
     topmost = Sdf.Path.emptyPath
-    everything = Usd.TraverseInstanceProxies(Usd.PrimAllPrimsPredicate)
-    for prim in Usd.PrimRange(stage.GetPrimAtPath(source), everything):
+    for prim in _subtree(stage, source):
         xformable = UsdGeom.Xformable(prim)
         if not xformable:
             continue
         path = prim.GetPath()
-        found[path.ReplacePrefix(source, target)] = xformable.GetLocalTransformation(_NOW)
+        current = xformable.GetLocalTransformation(_NOW)
+        finite = _is_finite(current)
+        if finite:
+            found[path.ReplacePrefix(source, target)] = current
         if path.HasPrefix(topmost):
             continue
         topmost = path
-        if xformable.GetResetXformStack():
+        if not finite or xformable.GetResetXformStack():
             continue
         # Prims between ``path`` and ``source`` are not xformable: they add nothing.
         old, new = _parent_matrices(stage, source.GetParentPath(), target.GetParentPath())
@@ -154,12 +182,14 @@ def _new_locals(stage: Usd.Stage, source: Sdf.Path, target: Sdf.Path) -> dict[Sd
             raise ValueError(f"cannot keep the world position of {path}: it is inside an instance")
         if _is_animated(xformable):
             raise ValueError(f"cannot keep the world position of {path}: its transform is animated")
-        world = xformable.GetLocalTransformation(_NOW) * old
+        world = current * old
         local = world * new.GetInverse()
         if not _is_close(local * new, world, _CLOSE):
             raise ValueError(
                 f"cannot keep the world position of {path}: a parent of {target} has a singular "
                 "transform, such as a zero scale"
+                if _is_finite(world)
+                else f"{path} has no world position to keep: a parent of it has a nan or infinite transform"
             )
         found[path.ReplacePrefix(source, target)] = local
     return found

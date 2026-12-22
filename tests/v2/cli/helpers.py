@@ -34,8 +34,8 @@ EXAMPLE_STAGE = REPO_ROOT / "examples" / "stages" / "gemini_industrial_cell.usda
 
 CRATE = "/World/Crate"
 LID = "/World/Lid"
-CREATE_CRATE: JsonObject = {"op": "create_prim", "path": CRATE, "prim_type": "Cube"}
-CREATE_LID: JsonObject = {"op": "create_prim", "path": LID, "prim_type": "Cube"}
+CREATE_CRATE: JsonObject = {"action": "create_prim", "path": CRATE, "prim_type": "Cube"}
+CREATE_LID: JsonObject = {"action": "create_prim", "path": LID, "prim_type": "Cube"}
 
 
 def pxr(module: str) -> ModuleType:

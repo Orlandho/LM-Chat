@@ -358,7 +358,7 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
     # 4. A WRITE call opens the approval prompt.
     async def test_write_call_opens_the_approval_prompt(self) -> None:
         """Nothing runs until the user clicks Approve; WRITE prompts offer "remember"."""
-        arguments = '{"ops": [{"op": "create_prim", "path": "/World/Cube"}]}'
+        arguments = '{"ops": [{"action": "create_prim", "path": "/World/Cube"}]}'
         call = ToolCall("call-1", "apply_scene_ops", arguments)
         provider = ScriptedProvider([_tool_round(call), _text_round("Created the cube.")])
         tool = RecordingTool("apply_scene_ops", ToolEffect.WRITE)
