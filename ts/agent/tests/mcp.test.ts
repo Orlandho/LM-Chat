@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { McpToolbox, mcpToolName, renderToolResult, splitCommandLine } from '../src/mcp.ts';
+import { McpToolbox, mcpToolName, mergeEnvironment, renderToolResult, splitCommandLine } from '../src/mcp.ts';
 import { ODD_SERVER, STDIO_SERVER, inMemoryToolbox } from './helpers/mcp.ts';
 
 const open: McpToolbox[] = [];
@@ -125,6 +125,13 @@ describe('McpToolbox (stdio subprocess)', () => {
     );
     const report = await toolbox.call('mcp__scene__env_report', {}, { signal, timeoutMs: 10_000 });
     expect(JSON.parse(report.text)).toMatchObject({ LMCHAT_TEST_SECRET: true });
+  });
+
+  it('merges variables without case on Windows only, and the last value wins', () => {
+    const base = { PATH: 'system', HOME: 'h' };
+    expect(mergeEnvironment(base, { Path: 'mine' }, 'win32')).toEqual({ PATH: 'mine', HOME: 'h' });
+    expect(mergeEnvironment({}, { Path: 'a', PATH: 'b' }, 'win32')).toEqual({ Path: 'b' });
+    expect(mergeEnvironment(base, { Path: 'mine' }, 'linux')).toEqual({ ...base, Path: 'mine' });
   });
 
   it('fails clearly when the command cannot start', async () => {

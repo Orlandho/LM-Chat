@@ -72,13 +72,33 @@ export type Message = UserMessage | AssistantMessage | ToolResultMessage;
 export type StopReason = 'end_turn' | 'tool_use' | 'max_tokens' | 'refusal' | 'content_filter' | 'other';
 
 export interface Usage {
+  /** The whole prompt, including the tokens read from and written to a prompt cache. */
   readonly inputTokens: number;
+  /** Everything billed as output, including reasoning. */
   readonly outputTokens: number;
-  /** Input tokens served from a prompt cache, when the provider reports them. */
+  /** The part of `inputTokens` read from a prompt cache, when the provider reports it. */
   readonly cachedInputTokens?: number;
+  /** The part of `inputTokens` written to a prompt cache, when the provider reports it. */
+  readonly cacheWriteInputTokens?: number;
   /** Reasoning or thinking tokens, when the provider reports them separately. */
   readonly reasoningTokens?: number;
+  /** True when the provider sent no final count: `outputTokens` is then a lower bound. */
+  readonly partial?: true;
 }
+
+/**
+ * Output limit per request for the vendors' own APIs. Reasoning counts toward the limit at
+ * all three, and a limit that is too low cuts off a tool call or leaves no answer. OpenAI
+ * advises at least 25,000 (https://developers.openai.com/api/docs/guides/reasoning). The
+ * default models allow more: 128,000 at OpenAI and Anthropic, 65,536 at Gemini.
+ */
+export const CLOUD_MAX_OUTPUT_TOKENS = 32_000;
+
+/**
+ * Output limit per request for any other server, such as LM Studio. A local model's context
+ * is often 16,384 tokens or less, and the prompt has to fit in it too.
+ */
+export const LOCAL_MAX_OUTPUT_TOKENS = 8192;
 
 export type ProviderErrorKind =
   | 'auth'
@@ -115,7 +135,13 @@ export type StreamEvent =
       readonly argumentsJson: string;
     }
   | { readonly type: 'usage'; readonly usage: Usage }
-  | { readonly type: 'stop'; readonly reason: StopReason; readonly message: AssistantMessage }
+  | {
+      readonly type: 'stop';
+      readonly reason: StopReason;
+      readonly message: AssistantMessage;
+      /** Why it stopped, for display, when `reason` alone does not say it. */
+      readonly detail?: string;
+    }
   | { readonly type: 'error'; readonly error: ProviderErrorInfo };
 
 export type TerminalEvent = Extract<StreamEvent, { type: 'stop' | 'error' }>;
@@ -146,6 +172,8 @@ export interface ProviderOptions {
 export interface ChatProvider {
   readonly name: ProviderName;
   readonly model: string;
+  /** The output limit it sends when the request does not set one. */
+  readonly defaultMaxOutputTokens: number;
   /** Streams one model response. Never throws; the last event is `stop` or `error`. */
   stream(request: ChatRequest, signal?: AbortSignal): AsyncIterable<StreamEvent>;
 }

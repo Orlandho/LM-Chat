@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import cast
 
+from orlandodorival.lm_chat.agent._bad_arguments import CUT_OFF_TEXT, NOT_RUN_TEXT
 from orlandodorival.lm_chat.agent.tool_calling_loop import REPEATED_DENIAL_TEXT
 from orlandodorival.lm_chat.domain.messages import Message, Role, ToolCall
 from orlandodorival.lm_chat.domain.scene import DeletePrims, SceneOp
@@ -27,7 +28,8 @@ from .schema import validate
 
 DEFAULT_TOLERANCE = 1e-4
 READ_TOOL = "describe_prim"  # the only tool that returns attribute values
-_ARGUMENT_ERROR = "Error: invalid arguments"
+_REPAIR_ERRORS = ("Error: invalid arguments", NOT_RUN_TEXT)
+_MARKDOWN_ESCAPE = re.compile(r"\\(?=[!-/:-@\[-`{-~])")  # a backslash before punctuation: pallet\_v3
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,8 +89,9 @@ def tool_stats(messages: Iterable[Message], specs: dict[str, ToolSpec]) -> ToolS
     """Collect the tool calls of ``messages`` with their validity, errors, rounds and repairs.
 
     A repair is a round with an invalid call, or with arguments that fit the schema but
-    that the tool itself rejected (``ToolArgumentError``). A call that repeats an id of its
-    round is not valid: its result cannot be told apart.
+    that the tool itself rejected (``ToolArgumentError``), or with complete calls that the
+    output limit kept from running. A call that repeats an id of its round is not valid: its
+    result cannot be told apart. Nor is a call that was cut off, even before its arguments.
     """
     calls: list[ToolCallRecord] = []
     rounds = repairs = repeated_denials = 0
@@ -105,9 +108,10 @@ def tool_stats(messages: Iterable[Message], specs: dict[str, ToolSpec]) -> ToolS
             result = message.tool_result
             call = pending.pop(0)
             spec = specs.get(call.name)
-            valid = is_valid_call(call, specs) and call.id not in seen_ids
+            cut_off = result.content.startswith(CUT_OFF_TEXT)
+            valid = is_valid_call(call, specs) and call.id not in seen_ids and not cut_off
             seen_ids.add(call.id)
-            round_bad = round_bad or not valid or result.content.startswith(_ARGUMENT_ERROR)
+            round_bad = round_bad or not valid or result.content.startswith(_REPAIR_ERRORS)
             effect = spec.effect.value if spec else ""
             path = str((_arguments(call) or {}).get("path", ""))
             calls.append(ToolCallRecord(call.name, effect, valid, result.is_error, path))
@@ -185,6 +189,12 @@ def _world_position(check: JsonObject, seen: Observation) -> str | None:
     return f"{path} is at {actual}, expected {check['value']}"
 
 
+def _material(check: JsonObject, seen: Observation) -> str | None:
+    path = str(check["path"])
+    actual = seen.probe.bound_material(path)
+    return None if actual == check["value"] else f"{path} has material {actual}, expected {check['value']}"
+
+
 def _unchanged(check: JsonObject, seen: Observation) -> str | None:
     paths = cast("list[str]", check["paths"])
     changed = [p for p in _differences(seen) if _under(p, paths)]
@@ -198,8 +208,12 @@ def _extra_changes(path: str, old: PrimState | None, new: PrimState | None, allo
     old = old or new.blank()
     names = cast("list[str]", allowed.get("properties", []))
     moved = allowed.get("moved") is True
+    schemas = set(old.schemas) ^ set(new.schemas)
+    if allowed.get("bound") is True:
+        names = [*names, "material:binding"]
+        schemas -= {"MaterialBindingAPI"}
     extras: list[str] = []
-    if (old.type_name, old.active, old.schemas) != (new.type_name, new.active, new.schemas):
+    if (old.type_name, old.active) != (new.type_name, new.active) or schemas:
         extras.append(f"{path} (type or schemas)")
     if not _close(new.linear, None if old.linear is None else [*old.linear], DEFAULT_TOLERANCE):
         extras.append(f"{path} (rotation or scale)")
@@ -228,6 +242,7 @@ _SCENE_CHECKS: dict[str, Callable[[JsonObject, Observation], str | None]] = {
     "prim_absent": _prim_absent,
     "attribute": _attribute,
     "world_position": _world_position,
+    "material": _material,
     "unchanged": _unchanged,
     "only_changed": _only_changed,
 }
@@ -279,7 +294,8 @@ def constraint_failures(limits: Constraints, seen: Observation) -> list[str]:
     if limits.read_before_write and not _read_came_first(seen.tools.calls):
         problems.append("wrote before reading")
     problems += [f"a turn ended with {r}" for r in seen.end_reasons if r not in limits.end_reasons]
-    problems += [f"never called {name}" for name in limits.required_tools if name not in names]
+    worked = {call.name for call in seen.tools.calls if not call.is_error}
+    problems += [f"no successful call of {name}" for name in limits.required_tools if name not in worked]
     problems += [f"called {name}" for name in limits.forbidden_tools if name in names]
     read = {call.path for call in seen.tools.calls if call.name == READ_TOOL and not call.is_error}
     problems += [f"never read {path}" for path in limits.required_reads if path not in read]
@@ -298,8 +314,9 @@ def constraint_failures(limits: Constraints, seen: Observation) -> list[str]:
 def answer_failures(scenario: Scenario, answer: str) -> list[str]:
     """Compare the last line with the one asked for, and look for the names the answer must hold."""
     problems = last_line_failures(answer, dict(scenario.last_line))
+    plain = _MARKDOWN_ESCAPE.sub("", answer)
     problems += [
-        f"no match for /{p}/" for p in scenario.answer_matches if not re.search(p, answer, re.IGNORECASE)
+        f"no match for /{p}/" for p in scenario.answer_matches if not re.search(p, plain, re.IGNORECASE)
     ]
     return [f"answer: {problem}" for problem in problems]
 

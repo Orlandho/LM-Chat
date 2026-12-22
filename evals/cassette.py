@@ -31,13 +31,15 @@ from orlandodorival.lm_chat.domain.values import JsonValue, parse_json_object
 from . import EVALS_DIR
 
 CASSETTE_DIR = EVALS_DIR / "cassettes"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 NOT_CONNECTED = "evals proxy: no connection to the server"
 DROPPED = "evals proxy: the server closed the connection without an answer"
 _MAX_BODY = 32 * 1024 * 1024
 _NOT_FORWARDED = frozenset(
     {"host", "content-length", "accept-encoding", "connection", "transfer-encoding", "user-agent"}
 )
+# Response headers that the adapter reads. They are passed on, not recorded.
+_RETRY_HEADERS = ("Retry-After", "x-should-retry")
 _LEAKS = re.compile(
     r"authorization\W{1,4}(?:bearer|basic)|x-api-key|x-goog-api-key|bearer\s+[a-z0-9._-]{8}|\bsk-[a-z0-9_-]{8}|AIza[\w-]{10}|nvapi-"
     r"|[\\/]Users[\\/]+\w|/home/\w",
@@ -46,6 +48,8 @@ _LEAKS = re.compile(
 # As made by ``_id_prefix`` in the OpenAI-compatible and Gemini adapters.
 _GENERATED_ID = re.compile(r"(?:gemini_)?call_[0-9a-f]{12}_\d+")
 _ID_KEYS = frozenset({"id", "tool_call_id"})
+# USD names an anonymous layer by its memory address, which differs in every process.
+_ANONYMOUS_LAYER = re.compile(r"\banon:(?:0x)?[0-9a-f]+", re.IGNORECASE)
 
 
 class CassetteError(ValueError):
@@ -55,6 +59,22 @@ class CassetteError(ValueError):
 def count_leaks(text: str) -> int:
     """How many credential-like or home-folder strings ``text`` holds. Never returns them."""
     return len(_LEAKS.findall(text))
+
+
+def whole_text(text: str) -> str:
+    """``text`` that can be written as UTF-8: split emoji joined, and halves replaced by U+FFFD.
+
+    A server can send the two JSON escapes of one emoji in two events, or only the first one.
+    """
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+def write_whole(path: Path, text: str) -> None:
+    """Write ``text`` as UTF-8, or leave what was at ``path``: never an empty or half file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(whole_text(text), encoding="utf-8", newline="\n")
+    temporary.replace(path)
 
 
 def holds_private_data(texts: Iterable[str], secrets: Iterable[str]) -> bool:
@@ -89,10 +109,12 @@ def reassemble(stream: str) -> list[str]:
 
 
 def stable_ids(request: JsonValue) -> JsonValue:
-    """``request`` with the tool-call ids that an adapter made up numbered in order of appearance.
+    """``request`` without what differs in every run: made-up tool-call ids and layer addresses.
 
-    A server that sends no id gets a random one from the adapter, different in each run.
-    Numbering keeps which result belongs to which call. Ids of the server stay as they are.
+    A server that sends no id gets a random one from the adapter, different in each run. These
+    are numbered in order of appearance, which keeps which result belongs to which call. Ids of
+    the server stay as they are. The address in the name of an anonymous layer is replaced
+    wherever it appears, because a recorded answer may repeat the one of its own run.
     """
     numbers: dict[str, str] = {}
 
@@ -103,9 +125,22 @@ def stable_ids(request: JsonValue) -> JsonValue:
             return [clean(item) for item in value]
         if isinstance(value, str) and key in _ID_KEYS and _GENERATED_ID.fullmatch(value):
             return numbers.setdefault(value, f"generated-{len(numbers)}")
+        if isinstance(value, str):
+            return _ANONYMOUS_LAYER.sub("anon:address", whole_text(value))  # the recording was cleaned
         return value
 
     return clean(request)
+
+
+def _is_error(stream: str) -> bool:
+    """Whether an event of an SSE stream is an error object, in any of the protocols."""
+    for line in stream.splitlines():
+        if line.startswith("data:"):
+            with contextlib.suppress(ValueError):
+                event: object = json.loads(line.removeprefix("data:"))
+                if isinstance(event, dict) and cast("dict[str, object]", event).get("error"):
+                    return True
+    return False
 
 
 def model_slug(model: str) -> str:
@@ -140,14 +175,20 @@ class Cassette:
     max_output_tokens: int
     passed: bool
     interactions: list[Interaction]
+    run_id: str  # the live run that recorded it
+    run_repeats: int  # how many repeats that run planned
+    run_scenarios: list[str] = field(default_factory=lambda: [])  # what it planned; empty: unknown
 
     def answered(self) -> list[Interaction]:
-        """The exchanges with an answer: not the requests that the server refused.
+        """The exchanges with an answer: not the requests that the server refused or failed.
 
         The OpenAI-compatible adapter sends a refused request again without the usage option,
-        and the metrics count both as one.
+        and the agent sends one again after a temporary error, which can also come inside a
+        200 stream. The metrics count only the answer.
         """
-        return [i for i in self.interactions if i.status in range(200, 300)]
+        return [
+            i for i in self.interactions if i.status in range(200, 300) and not _is_error("".join(i.chunks))
+        ]
 
     def location(self, root: Path = CASSETTE_DIR) -> Path:
         """``<root>/<provider>/<model>/<scenario>.<repeat>.json``."""
@@ -159,12 +200,13 @@ class Cassette:
         Raises:
             CassetteError: the text holds a secret, or looks like it does. Nothing is written.
         """
-        text = json.dumps({"format": FORMAT_VERSION, **asdict(self)}, indent=1, ensure_ascii=False)
+        text = whole_text(
+            json.dumps({"format": FORMAT_VERSION, **asdict(self)}, indent=1, ensure_ascii=False)
+        )
         if holds_private_data((text, *self.streams()), secrets):
             raise CassetteError(f"{self.scenario}: the recording may hold private data; not written")
         path = self.location(root)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text + "\n", encoding="utf-8", newline="\n")
+        write_whole(path, text + "\n")
         return path
 
     def streams(self) -> list[str]:
@@ -259,7 +301,10 @@ class RecordingProxy(LocalServer):
     ) -> web.StreamResponse:
         interaction.status = upstream.status
         interaction.content_type = upstream.content_type
-        response = web.StreamResponse(status=upstream.status, headers={"Content-Type": upstream.content_type})
+        answered = {name: upstream.headers[name] for name in _RETRY_HEADERS if name in upstream.headers}
+        response = web.StreamResponse(
+            status=upstream.status, headers={"Content-Type": upstream.content_type, **answered}
+        )
         await response.prepare(request)
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         while True:

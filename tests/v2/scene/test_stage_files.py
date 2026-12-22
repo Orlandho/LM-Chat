@@ -8,9 +8,13 @@ the ``disk`` fixture fails the test if our code then looks at a network path.
 
 from __future__ import annotations
 
+import json
 import os
-import subprocess
-from collections.abc import Callable
+import re
+import sys
+import threading
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,12 +22,36 @@ import pytest
 
 from orlandodorival.lm_chat.domain.errors import SceneError
 from orlandodorival.lm_chat.scene import list_stage_files, usd_file, usd_layers
-from orlandodorival.lm_chat.scene.list_stage_files import list_files, path_key
+from orlandodorival.lm_chat.scene.list_stage_files import is_remote, list_files, path_key
 from orlandodorival.lm_chat.scene.usd_file import UsdFileStage
 from orlandodorival.lm_chat.scene.usd_layers import StageFiles
 
+from ..cli.helpers import pxr
+
 SHARE = "//files.example.invalid/share"
-EMPTY = b'{"keys": [], "ids": []}'
+EMPTY = b'{"keys": [], "ids": [], "missing": []}'
+LAYER = '#usda 1.0\n(defaultPrim = "P")\ndef "P" {}\n'
+
+
+@contextmanager
+def unreadable(path: Path) -> Generator[None]:
+    """``path`` exists but cannot be opened: locked on Windows, without permissions elsewhere."""
+    if sys.platform == "win32":
+        import _winapi  # noqa: PLC0415 - Windows only
+
+        handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+        try:
+            yield
+        finally:
+            _winapi.CloseHandle(handle)
+    else:
+        path.chmod(0)
+        try:
+            if os.access(path, os.R_OK):
+                pytest.skip("this user can read every file")
+            yield
+        finally:
+            path.chmod(0o644)
 
 
 @pytest.fixture
@@ -58,10 +86,10 @@ def disk(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def finished(file: Path, monkeypatch: pytest.MonkeyPatch, output: bytes = EMPTY) -> StageFiles:
-    def run(command: list[str], **_options: object) -> subprocess.CompletedProcess[bytes]:
-        return subprocess.CompletedProcess(command, 0, stdout=output)
+    def ended(_root: str) -> object:
+        return SimpleNamespace(communicate=lambda: (output, None), returncode=0)
 
-    monkeypatch.setattr(usd_layers.subprocess, "run", run)
+    monkeypatch.setattr(usd_layers, "_start_process", ended)
     files = StageFiles(UsdFileStage.open(file).usd_stage)
     files.start()
     files.listing.result(timeout=30)
@@ -71,11 +99,19 @@ def finished(file: Path, monkeypatch: pytest.MonkeyPatch, output: bytes = EMPTY)
 def test_missing_files_on_a_share_are_listed_without_contacting_it(
     file: Path, monkeypatch: pytest.MonkeyPatch, disk: list[str]
 ) -> None:
-    def dependencies(_root: str) -> tuple[list[object], list[str], list[str]]:
-        return [SimpleNamespace(realPath=str(file))], [], [f"{SHARE}/a.png", f"{SHARE}/b.usda"]
+    layer = SimpleNamespace(realPath=str(file), ComputeAbsolutePath=str)
+    names = [f"{SHARE}/a.png", f"{SHARE}/b.usda"]
+
+    def dependencies(
+        _root: str, note: Callable[[object, object], object]
+    ) -> tuple[list[object], list[str], list[str]]:
+        for name in names:
+            note(layer, SimpleNamespace(assetPath=name, dependencies=[]))
+        return [layer], [], names
 
     monkeypatch.setattr(list_stage_files.UsdUtils, "ComputeAllDependencies", dependencies)
-    keys, ids = list_files(str(file))
+    keys, ids, missing = list_files(str(file))
+    assert missing == {path_key(name) for name in names}
     assert {path_key(f"{SHARE}/a.png"), path_key(f"{SHARE}/b.usda"), path_key(str(file))} <= keys
     assert len(ids) == 1
     assert disk
@@ -89,8 +125,190 @@ def test_a_link_is_listed_as_itself_and_as_its_target(tmp_path: Path) -> None:
         pytest.skip("this user may not create symbolic links")
     file = tmp_path / "scene.usda"
     file.write_text('#usda 1.0\ndef "A" (references = @./link.usda@) {}\n', encoding="utf-8")
-    keys, _ids = list_files(str(file))
+    keys = list_files(str(file)).keys
     assert {path_key(str(tmp_path / name)) for name in ("link.usda", "real.usda")} <= keys
+
+
+NESTED = """#usda 1.0
+def "A" (
+    references = [@./part.usda@, @./gone.usda@, @./part.usda:SDF_FORMAT_ARGS:x=1@, @bare.usda@]
+    clips = {
+        dictionary default = {
+            string primPath = "/P"
+            string templateAssetPath = "./clip.#.usda"
+            double templateStartTime = 1
+            double templateEndTime = 2
+            double templateStride = 1
+        }
+    }
+)
+{
+    asset found = @./image.png@
+    asset lost = @./lost.png@
+    asset tiles = @./tile.<UDIM>.png@
+    asset lost_tiles = @./lost.<UDIM>.png@
+    asset material = @OmniPBR.mdl@
+    asset web = @https://example.invalid/a.png@
+    asset folder = @./textures@
+}
+"""
+
+
+@pytest.fixture
+def nested(tmp_path: Path) -> Path:
+    """A scene with ordinary missing files. ``part.usda`` references ``deep.usda``."""
+    (tmp_path / "textures").mkdir()
+    for name in ("deep.usda", "bare.usda", "clip.1.usda", "clip.2.usda"):
+        (tmp_path / name).write_text(LAYER, encoding="utf-8")
+    for name in ("image.png", "tile.1001.png"):
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    part = LAYER.replace('"P" {}', '"P" (references = @./deep.usda@) {}')
+    (tmp_path / "part.usda").write_text(part, encoding="utf-8")
+    file = tmp_path / "scene.usda"
+    file.write_text(NESTED, encoding="utf-8")
+    return file
+
+
+def test_missing_files_do_not_make_a_list_incomplete(nested: Path, tmp_path: Path) -> None:
+    listed = list_files(str(nested))
+    names = ("part.usda", "deep.usda", "bare.usda", "clip.2.usda", "gone.usda", "tile.1001.png", "lost.png")
+    assert {path_key(str(tmp_path / name)) for name in names} <= listed.keys
+    assert path_key(str(tmp_path / "gone.usda")) in listed.missing
+    assert path_key(str(tmp_path / "part.usda")) not in listed.missing
+    with unreadable(tmp_path / "image.png"):  # it names no other file
+        assert list_files(str(nested)).keys == listed.keys
+
+
+def test_a_package_is_listed_or_refused(tmp_path: Path) -> None:
+    (tmp_path / "image.png").write_text("x", encoding="utf-8")
+    inner = tmp_path / "inner.usda"
+    inner.write_text(LAYER.replace("{}", "{ asset a = @./image.png@\n}"), encoding="utf-8")
+    package = tmp_path / "pack.usdz"
+    assert pxr("UsdUtils").CreateNewUsdzPackage(str(inner), str(package))
+    file = tmp_path / "scene.usda"
+    file.write_text(
+        '#usda 1.0\ndef "A" (references = @./pack.usdz@) { asset a = @./pack.usdz[0/image.png]@\n}\n',
+        encoding="utf-8",
+    )
+    assert path_key(str(package)) in list_files(str(file)).keys
+    with unreadable(package), pytest.raises(ValueError, match=r"pack\.usdz .*could not be opened"):
+        list_files(str(file))
+
+
+@pytest.mark.parametrize("name", ["scene.usda", "part.usda", "deep.usda", "bare.usda", "clip.2.usda"])
+def test_a_layer_that_cannot_be_opened_makes_the_list_fail(nested: Path, tmp_path: Path, name: str) -> None:
+    with (
+        unreadable(tmp_path / name),
+        pytest.raises(ValueError, match=rf"{re.escape(name)} .*could not be opened"),
+    ):
+        list_files(str(nested))
+
+
+def test_a_missing_root_makes_the_list_fail(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="could not be opened"):
+        list_files(str(tmp_path / "scene.usda"))
+
+
+def test_saving_is_refused_if_an_open_layer_was_missing_from_the_list(nested: Path, tmp_path: Path) -> None:
+    files = StageFiles(UsdFileStage.open(nested).usd_stage)  # opens part.usda
+    part = tmp_path / "part.usda"
+    part.rename(tmp_path / "away.usda")
+    files.start()
+    files.listing.result(timeout=240)
+    (tmp_path / "away.usda").rename(part)
+    # The list does not know that part.usda names deep.usda.
+    with pytest.raises(SceneError, match=r"part\.usda was missing when they were listed"):
+        files.contains(tmp_path / "out.usda")
+
+
+def test_a_device_prefix_does_not_make_a_local_path_remote() -> None:
+    for path in ("//?/C:/a/b.usda", r"\\?\C:\a\b.usda", r"\\.\C:\a\b.usda", r"\\?\Volume{1b-2}\b.usda"):
+        assert not is_remote(path), path
+    for path in (r"\\?\C:\a\b.usda", "//?/C:/a/b.usda", r"\\.\C:\a\b.usda"):
+        assert path_key(path) == path_key(path[4:]), path
+    if os.name == "nt":
+        for path in (f"{SHARE}/a", r"\\?\UNC\host\share\a", "//?/C:/../UNC/host/share"):
+            assert is_remote(path), path
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows has this prefix")
+def test_a_layer_open_with_a_device_prefix_is_not_overwritten(tmp_path: Path) -> None:
+    part = tmp_path / "part.usda"
+    part.write_text(LAYER, encoding="utf-8")
+    file = tmp_path / "scene.usda"
+    prefix = f"//?/{tmp_path.as_posix()}"
+    file.write_text(
+        f'#usda 1.0\ndef "A" (references = [@{prefix}/part.usda@, @{prefix}/gone.usda@]) {{}}\n',
+        encoding="utf-8",
+    )
+    stage = UsdFileStage.open(file)
+    with pytest.raises(SceneError, match="uses that file"):
+        stage.export(part)
+    assert part.read_text(encoding="utf-8") == LAYER
+    files = StageFiles(stage.usd_stage)
+    assert files.opened(part)
+    files.start()
+    files.listing.result(timeout=240)
+    assert files.contains(part)
+    assert files.contains(tmp_path / "gone.usda")
+    assert not files.contains(tmp_path / "out.usda")
+
+
+def test_a_target_on_a_share_is_compared_with_layers_on_shares(
+    file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two hard links stand for one file under two network names.
+    layer, target = tmp_path / "layer.usda", tmp_path / "target.usda"
+    layer.write_text(LAYER, encoding="utf-8")
+    os.link(layer, target)
+
+    def remote(_path: str) -> bool:
+        return True
+
+    for module in (usd_layers, usd_file):
+        monkeypatch.setattr(module, "is_remote", remote)
+
+    def used(**_options: bool) -> list[object]:
+        return [SimpleNamespace(realPath=str(layer))]
+
+    fake = SimpleNamespace(GetUsedLayers=used)
+    stage = UsdFileStage.open(file)
+    monkeypatch.setattr(stage, "_stage", fake)
+    with pytest.raises(SceneError, match="uses that file"):
+        stage.export(target)
+    files = finished(file, monkeypatch)
+    monkeypatch.setattr(files, "_stage", fake)
+    assert files.contains(target)
+    assert target.read_text(encoding="utf-8") == LAYER
+
+
+def test_stop_ends_the_process_and_prevents_a_new_one(
+    file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    started, killed, runs = threading.Event(), threading.Event(), list[str]()
+
+    def communicate() -> tuple[bytes, None]:
+        started.set()
+        assert killed.wait(30)
+        return b"", None
+
+    def start(root: str) -> object:
+        runs.append(root)
+        return SimpleNamespace(communicate=communicate, returncode=1, kill=killed.set)
+
+    monkeypatch.setattr(usd_layers, "_start_process", start)
+    running, late = (StageFiles(UsdFileStage.open(file).usd_stage) for _ in range(2))
+    running.start()
+    assert started.wait(30)
+    running.stop()
+    late.stop()  # before its thread could start the process
+    late.start()
+    for files in (running, late):
+        files.listing.result(timeout=30)
+        with pytest.raises(SceneError):
+            files.contains(tmp_path / "out.usda")
+    assert len(runs) == 1
+    assert caplog.records == []
 
 
 def test_comparing_does_not_look_at_each_file(
@@ -98,7 +316,7 @@ def test_comparing_does_not_look_at_each_file(
 ) -> None:
     keys = [path_key(str(tmp_path / f"{number}.png")) for number in range(3000)]
     keys.append(path_key(f"{SHARE}/a.png"))
-    output = usd_layers.json.dumps({"keys": keys, "ids": []}).encode()
+    output = json.dumps({"keys": keys, "ids": [], "missing": []}).encode()
     files = finished(file, monkeypatch, output)
     disk.clear()
     assert files.contains(tmp_path / "2999.png")
