@@ -46,6 +46,7 @@ from ..domain.scene import (
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject, JsonValue, Vec3
 from ..scene.gateway import SceneGateway
+from ._text import one_line
 from .base import Tool
 
 MAX_OPS_PER_BATCH = 64
@@ -200,8 +201,16 @@ def _format_vec(vec: Sequence[float]) -> str:
     return "(" + ", ".join(f"{v:g}" for v in vec) + ")"
 
 
-def describe_op(op: SceneOp) -> str:  # noqa: PLR0911 - one return per SceneOp kind
-    """Return a one-line, human-readable form of ``op`` for the approval dialog."""
+def describe_op(op: SceneOp) -> str:
+    """Return a one-line, human-readable form of ``op`` for the approval dialog.
+
+    Hidden characters and line breaks in paths, names and values are shown as escapes, so
+    an op cannot pass for another op of the list (LMCHAT-47).
+    """
+    return one_line(_op_text(op))
+
+
+def _op_text(op: SceneOp) -> str:  # noqa: PLR0911 - one return per SceneOp kind
     match op:
         case CreatePrim():
             return f"create_prim {op.path} ({op.prim_type})"

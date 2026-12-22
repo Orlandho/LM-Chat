@@ -16,7 +16,7 @@ from typing import cast
 
 import pytest
 
-from orlandodorival.lm_chat.domain import ToolEffect, ToolExecutionError
+from orlandodorival.lm_chat.domain import ToolArgumentError, ToolEffect, ToolExecutionError
 from orlandodorival.lm_chat.tools._mcp_rpc import (
     INHERITED_ENV_VARS,
     StdioConnection,
@@ -24,7 +24,13 @@ from orlandodorival.lm_chat.tools._mcp_rpc import (
     server_environment,
 )
 from orlandodorival.lm_chat.tools.base import Tool
-from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig, kill_all_now, mcp_tool_name
+from orlandodorival.lm_chat.tools.mcp import (
+    MAX_PREVIEW_ARGS_CHARS,
+    McpHub,
+    McpServerConfig,
+    kill_all_now,
+    mcp_tool_name,
+)
 
 SERVER = str(Path(__file__).with_name("mcp_fake_server.py"))
 
@@ -205,8 +211,20 @@ async def test_content_blocks_are_flattened(modern: Started) -> None:
 
 async def test_preview_shows_server_tool_and_arguments(modern: Started) -> None:
     text = modern.tools["mcp__modern__echo"].preview({"path": "/data/x"})
-    assert "tool 'echo' on the MCP server 'modern'" in text
+    assert "tool \"echo\" on the MCP server 'modern'" in text
     assert '"path": "/data/x"' in text
+
+
+async def test_preview_never_cuts_the_arguments(modern: Started) -> None:
+    preview = modern.tools["mcp__modern__echo"].preview
+    around = len(json.dumps({"q": ""}, indent=2))
+    longest = "x" * (MAX_PREVIEW_ARGS_CHARS - around)
+    assert longest in preview({"q": longest})
+    with pytest.raises(ToolArgumentError, match="too long for the user to review"):
+        preview({"q": longest + "x"})
+    # The limit is on what is shown: each hidden character is shown as six.
+    with pytest.raises(ToolArgumentError, match="Send a shorter call"):
+        preview({"q": "\N{ZERO WIDTH SPACE}" * (MAX_PREVIEW_ARGS_CHARS // 6)})
 
 
 async def test_crash_gives_tool_execution_error_then_restarts(modern: Started, tmp_path: Path) -> None:
