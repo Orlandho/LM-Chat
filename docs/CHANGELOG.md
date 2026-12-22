@@ -134,6 +134,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Saving text with a lone surrogate (half of a UTF-16 pair, which models and MCP servers
   can send) no longer fails with `UnicodeEncodeError`; it is written as a `\u` escape
   and read back unchanged. (LMCHAT-22)
+- An MCP server that needs over 5 s to start (a first `npx` download, an antivirus scan)
+  no longer loses its tools: its late answer to the version probe is used. A server that
+  answers nothing within 60 s is skipped with a message that says so. (LMCHAT-45)
 
 ### Changed
 

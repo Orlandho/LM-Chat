@@ -167,8 +167,8 @@ Other limits:
 
 - Tool results longer than 60,000 characters are truncated (`MAX_RESULT_CHARS`).
 - `apply_scene_ops` takes at most 64 ops per batch (`MAX_OPS_PER_BATCH`).
-- MCP (`McpHub`): 5 s probe, 60 s start per server, 30 s per handshake or listing
-  request, 600 s upper bound per call, at most 3 restarts of a crashed server.
+- MCP (`McpHub`): 5 s for the version probe before `initialize` is tried too, 60 s for a
+  started server to agree on a version, 60 s to list its tools (30 s per request), 600 s upper bound per call, at most 3 restarts of a crashed server.
 - Provider HTTP (`ProviderConfig`, `providers/_http.py`): 10 s to connect; while
   streaming, at most 120 s without data (`request_timeout_s`); 120 s in total for the
   model list.
