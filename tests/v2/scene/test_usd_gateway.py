@@ -55,6 +55,33 @@ def test_set_transform(usd: UsdApi) -> None:
     assert tuple(prim.GetAttribute("xformOp:scale").Get()) == (2.0, 2.0, 2.0)
 
 
+@pytest.mark.parametrize("kind", ["double3", "float3", "half3"])
+def test_set_transform_writes_each_op_in_its_own_type(usd: UsdApi, kind: str) -> None:
+    """Kit writes double3 for the three ops; ``XformCommonAPI`` only sets double3, float3, float3."""
+    stage = usd.new_world()
+    prim = stage.DefinePrim("/World/Kit", "Cube")
+    names = ("xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale")
+    for name in names:
+        prim.CreateAttribute(name, usd.Sdf.ValueTypeNames.Find(kind), custom=False)
+    prim.CreateAttribute("xformOpOrder", usd.Sdf.ValueTypeNames.TokenArray, custom=False).Set(names)
+    op = SetTransform(
+        "/World/Kit", translate=(1.0, 2.0, 3.0), rotate_xyz_deg=(0.0, 90.0, 0.0), scale=(2.0, 4.0, 2.0)
+    )
+    usd.gateway.UsdSceneGateway(stage).apply([op])
+    attributes = [prim.GetAttribute(name) for name in names]
+    assert [str(attribute.GetTypeName()) for attribute in attributes] == [kind] * 3
+    assert [tuple(attribute.Get()) for attribute in attributes] == [(1, 2, 3), (0, 90, 0), (2, 4, 2)]
+
+
+def test_set_transform_refuses_a_value_that_does_not_fit(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    prim = stage.DefinePrim("/World/Half", "Cube")
+    usd.UsdGeom.Xformable(prim).AddTranslateOp(usd.UsdGeom.XformOp.PrecisionHalf).Set((1, 2, 3))
+    with pytest.raises(SceneApplyError, match="could not set the transform"):
+        usd.gateway.UsdSceneGateway(stage).apply([SetTransform("/World/Half", translate=(1e6, 0.0, 0.0))])
+    assert tuple(prim.GetAttribute("xformOp:translate").Get()) == (1, 2, 3)
+
+
 def test_set_transform_keeps_unset_components(usd: UsdApi) -> None:
     stage = usd.new_world()
     usd.gateway.UsdSceneGateway(stage).apply([SetTransform("/World/Cube", scale=(3.0, 3.0, 3.0))])
