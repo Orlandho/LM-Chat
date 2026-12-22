@@ -23,13 +23,12 @@
  */
 import { redact } from './providers/errors.ts';
 import { sliceText } from './terminal.ts';
-import { DEFAULT_MAX_OUTPUT_TOKENS } from './types.ts';
 import type {
-  AssistantMessage,
   ChatProvider,
   Message,
   ProviderErrorInfo,
   StopReason,
+  StreamEvent,
   ToolCall,
   ToolResultMessage,
   ToolSpec,
@@ -183,6 +182,8 @@ export type AgentEvent =
       /** Messages to append to the caller's history (empty when aborted). */
       readonly messages: readonly Message[];
       readonly stopReason?: StopReason;
+      /** The provider's explanation of `stopReason`, for display (a refusal's, for example). */
+      readonly stopDetail?: string;
       readonly error?: ProviderErrorInfo;
     };
 
@@ -195,6 +196,7 @@ export interface RunAgentOptions {
   readonly system?: string;
   readonly budgets?: Partial<AgentBudgets>;
   readonly signal?: AbortSignal;
+  /** Per request; the default depends on the provider. */
   readonly maxOutputTokens?: number;
 }
 
@@ -211,12 +213,15 @@ interface Rejected {
 
 function addUsage(total: Usage, usage: Usage): Usage {
   const cached = (total.cachedInputTokens ?? 0) + (usage.cachedInputTokens ?? 0);
+  const written = (total.cacheWriteInputTokens ?? 0) + (usage.cacheWriteInputTokens ?? 0);
   const reasoning = (total.reasoningTokens ?? 0) + (usage.reasoningTokens ?? 0);
   return {
     inputTokens: total.inputTokens + usage.inputTokens,
     outputTokens: total.outputTokens + usage.outputTokens,
     ...(cached > 0 ? { cachedInputTokens: cached } : {}),
+    ...(written > 0 ? { cacheWriteInputTokens: written } : {}),
     ...(reasoning > 0 ? { reasoningTokens: reasoning } : {}),
+    ...(total.partial === true || usage.partial === true ? { partial: true } : {}),
   };
 }
 
@@ -273,7 +278,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const history: Message[] = [...(options.history ?? []), { role: 'user', content: options.prompt }];
   const turn: Message[] = [history[history.length - 1] as Message];
-  const outputLimit = options.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
+  const outputLimit = options.maxOutputTokens ?? options.provider.defaultMaxOutputTokens;
   // Calls the user denied, for this turn only. Approvals are never remembered.
   const denied = new Set<string>();
   let usage: Usage = { inputTokens: 0, outputTokens: 0 };
@@ -284,7 +289,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
 
   const end = (
     reason: TurnEndReason,
-    extra: { stopReason?: StopReason; error?: ProviderErrorInfo } = {},
+    extra: { stopReason?: StopReason; stopDetail?: string; error?: ProviderErrorInfo } = {},
   ): AgentEvent => ({
     type: 'turn_end',
     reason,
@@ -304,7 +309,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
     const ids = new Map<number, string>();
     const openCalls = new Set<number>();
     let roundOutputTokens = 0;
-    let terminal: { reason: StopReason; message: AssistantMessage } | { error: ProviderErrorInfo } | undefined;
+    let terminal: Omit<Extract<StreamEvent, { type: 'stop' }>, 'type'> | { error: ProviderErrorInfo } | undefined;
     try {
       const stream = options.provider.stream(
         {
@@ -334,7 +339,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
           roundOutputTokens += event.usage.outputTokens;
           yield { type: 'usage', round, usage: event.usage };
         } else if (event.type === 'stop') {
-          terminal = { reason: event.reason, message: event.message };
+          terminal = event;
           break;
         } else {
           terminal = { error: event.error };
@@ -364,6 +369,10 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
     }
 
     let message = terminal.message;
+    const stopped = {
+      stopReason: terminal.reason,
+      ...(terminal.detail === undefined ? {} : { stopDetail: terminal.detail }),
+    };
     // Calls run only after a normal tool stop. A cut-off response still gets a tool round,
     // which answers its calls with an error. After any other stop (refusal, safety filter,
     // pause) or on the final request, never run or store them (nor their native items).
@@ -374,17 +383,17 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
     if (finalSynthesis) {
       history.push(message);
       turn.push(message);
-      yield end(exhausted ?? 'completed', { stopReason: terminal.reason });
+      yield end(exhausted ?? 'completed', stopped);
       return;
     }
     history.push(message);
     turn.push(message);
     if (terminal.reason === 'refusal') {
-      yield end('refusal', { stopReason: terminal.reason });
+      yield end('refusal', stopped);
       return;
     }
     if (message.toolCalls.length === 0) {
-      yield end('completed', { stopReason: terminal.reason });
+      yield end('completed', stopped);
       return;
     }
 

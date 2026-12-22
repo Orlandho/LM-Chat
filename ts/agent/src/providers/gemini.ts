@@ -40,7 +40,7 @@ import type {
   ToolResultMessage,
   Usage,
 } from '../types.ts';
-import { DEFAULT_MAX_OUTPUT_TOKENS } from '../types.ts';
+import { CLOUD_MAX_OUTPUT_TOKENS } from '../types.ts';
 import { endedEarly, toProviderError } from './errors.ts';
 
 /** Prefix of call ids made up by this adapter; such ids are never sent to the API. */
@@ -49,6 +49,7 @@ export const SYNTHETIC_ID_PREFIX = 'lmchat-gemini-';
 export class GeminiProvider implements ChatProvider {
   readonly name = 'gemini' as const;
   readonly model: string;
+  readonly defaultMaxOutputTokens = CLOUD_MAX_OUTPUT_TOKENS;
   readonly #client: GoogleGenAI;
   readonly #apiKey: string;
 
@@ -100,7 +101,7 @@ export function buildGeminiRequest(model: string, request: ChatRequest, signal?:
               },
             },
           }),
-      maxOutputTokens: request.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+      maxOutputTokens: request.maxOutputTokens ?? CLOUD_MAX_OUTPUT_TOKENS,
       ...(signal === undefined ? {} : { abortSignal: signal }),
     },
   };

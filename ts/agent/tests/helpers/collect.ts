@@ -43,6 +43,7 @@ export const REQUEST: ChatRequest = {
 export class ScriptedProvider implements ChatProvider {
   readonly name = 'openai' as const;
   readonly model = 'scripted';
+  readonly defaultMaxOutputTokens = 8192;
   readonly requests: ChatRequest[] = [];
   readonly #script: (readonly StreamEvent[])[];
 

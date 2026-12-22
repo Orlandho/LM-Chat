@@ -118,6 +118,37 @@ untested: no live call to a cloud provider has succeeded yet.
 - If a server's first start is slow (an `npx` download, for example), raise the 30 s limit
   with `--mcp-timeout 300`.
 
+## What limits the cost of a run
+
+One run is one user turn. **No option limits it in dollars.** These limits hold:
+
+- **Requests:** at most `--max-tool-rounds` + 1, so 9 by default. `--max-retries` (2) can
+  repeat each one after an error.
+- **Output of each request:** `--max-output-tokens`, with reasoning included. The default is
+  32,000, because reasoning uses the same limit and a low one cuts off tool calls. On a server
+  set with `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL`, such as LM Studio, it is 8,192, so that
+  the prompt also fits in a small context.
+
+With the defaults, output is at most 9 × 32,000 = 288,000 tokens without retries. At the
+[prices](https://platform.claude.com/docs/en/about-claude/pricing) of 2026-12-21 that is $0.14
+with `claude-haiku-5-5` ($0.50 per million; five times that for prompts over 100,000 tokens),
+$2.88 with `claude-sonnet-5-6` ($10) and $5.76 with `claude-opus-5-6` ($20).
+
+These do not limit it:
+
+- **Input tokens.** Every request sends the whole conversation again, with each tool result (up
+  to 60,000 characters) and earlier reasoning. The agent does not ask for prompt caching.
+- **The token summary.** It only reports. A request that fails or is interrupted midway can be
+  billed without being counted, and "at least" means that the provider sent no final count. For
+  Anthropic, the input count includes what was read from and written to a cache; `--json` also
+  gives those parts, which have other prices.
+- **Refusals and discarded answers.** Anthropic can bill both.
+
+For a real cap, set a monthly
+[spend limit](https://platform.claude.com/spending/spend-limits) for the key's workspace, or
+the equivalent of your provider. For a cheap first run, use
+`--max-tool-rounds 2 --max-retries 0 --max-output-tokens 8000`.
+
 ## Architecture
 
 ```text
@@ -133,7 +164,8 @@ cli.ts ── loop.ts ──┬── providers/ (openai, anthropic, gemini) ─
 - `loop.ts`: the turn. Defaults: 8 tool rounds, 2 repair rounds, 8 calls per round, 120 s
   per call and 60,000 characters per result. When a budget runs out, it makes one last
   request with tool calls disabled, so there is still an answer. Tools run only when the model
-  stopped to call them, not after a safety filter or a stream that was cut off.
+  stopped to call them, not after a refusal, a safety filter, a paused turn, an unknown stop
+  reason or a stream that was cut off.
 - `mcp.ts`: starts the servers (30 s limit per startup request, `--mcp-timeout`), names tools
   `mcp__<server>__<tool>` and calls them. `stdio.ts` ends a server's process tree on Windows.
 - `schema.ts`: maps an MCP input schema to each provider's tool format.
@@ -231,5 +263,7 @@ repository, because it contains local paths.
 ## Differences from the Python core
 
 - Python asks for approval for every MCP tool; this agent trusts `readOnlyHint: true`.
+- When the output limit cuts off a tool call from Claude, Python ends the turn. This agent
+  answers the call with an error, so the model can send a shorter one.
 - Python's last request sends no tools. This one keeps the definitions and forbids calls, so
   the conversation that produced signed thinking blocks does not change.

@@ -13,7 +13,7 @@ import {
   type Approver,
   type ToolExecutor,
 } from '../src/loop.ts';
-import { DEFAULT_MAX_OUTPUT_TOKENS } from '../src/types.ts';
+import { LOCAL_MAX_OUTPUT_TOKENS } from '../src/types.ts';
 import type { ChatProvider, StreamEvent, ToolResultMessage } from '../src/types.ts';
 import { NOTE_TOOL, ScriptedProvider, WEATHER_TOOL, collect, lastOf, ofType, textResponse, toolResponse } from './helpers/collect.ts';
 
@@ -156,7 +156,7 @@ describe('runAgent', () => {
         'turn_end',
       ).error;
     const raw = 'Unexpected end of JSON input';
-    expect(await errorOf(failure(raw, DEFAULT_MAX_OUTPUT_TOKENS), executor())).toEqual({
+    expect(await errorOf(failure(raw, LOCAL_MAX_OUTPUT_TOKENS), executor())).toEqual({
       kind: 'protocol',
       message: `The output limit of 8192 tokens was reached inside a tool call, so its arguments were cut off. The provider reported: ${raw}`,
     });
@@ -167,7 +167,7 @@ describe('runAgent', () => {
     const hint = '(This can mean that the arguments of a tool call were cut off or were not valid JSON.)';
     const config = 'Failed to load model config: "x" is not valid JSON';
     for (const [message, before] of [[raw, []], [config, []], [raw, [start, done]]] as [string, StreamEvent[]][]) {
-      expect(await errorOf(failure(message, DEFAULT_MAX_OUTPUT_TOKENS, before), executor())).toEqual({
+      expect(await errorOf(failure(message, LOCAL_MAX_OUTPUT_TOKENS, before), executor())).toEqual({
         kind: 'unknown',
         message: `${message} ${hint}`,
       });
@@ -377,6 +377,7 @@ describe('runAgent', () => {
     const throwing: ChatProvider = {
       name: 'openai',
       model: 'broken',
+      defaultMaxOutputTokens: 8192,
       // eslint-disable-next-line require-yield -- the point is a stream that throws first
       stream: async function* () {
         await Promise.resolve();
@@ -388,7 +389,7 @@ describe('runAgent', () => {
     expect(end.reason).toBe('provider_error');
     expect(end.error?.message).toBe('boom [REDACTED]');
 
-    const silent: ChatProvider = { name: 'openai', model: 'silent', stream: async function* () {} };
+    const silent: ChatProvider = { name: 'openai', model: 'silent', defaultMaxOutputTokens: 8192, stream: async function* () {} };
     const silentEnd = lastOf(await collect(runAgent({ provider: silent, approver: approveAll, prompt: 'x' })), 'turn_end');
     expect(silentEnd.error?.kind).toBe('protocol');
   });
@@ -441,6 +442,7 @@ describe('runAgent', () => {
     const provider: ChatProvider = {
       name: 'openai',
       model: 'm',
+      defaultMaxOutputTokens: 8192,
       stream: async function* (): AsyncGenerator<StreamEvent> {
         yield { type: 'text_delta', text: 'Hel' };
         controller.abort();

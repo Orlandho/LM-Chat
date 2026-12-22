@@ -9,6 +9,7 @@
  * depend on message text, which the providers may change.
  */
 import { sliceText } from '../terminal.ts';
+import { CLOUD_MAX_OUTPUT_TOKENS, LOCAL_MAX_OUTPUT_TOKENS } from '../types.ts';
 import type { ProviderErrorInfo, ProviderErrorKind, StreamEvent } from '../types.ts';
 
 /**
@@ -18,6 +19,12 @@ import type { ProviderErrorInfo, ProviderErrorKind, StreamEvent } from '../types
 export function endedEarly(signal: AbortSignal | undefined, message: string): StreamEvent {
   if (signal?.aborted === true) return { type: 'error', error: { kind: 'aborted', message: 'The request was aborted.' } };
   return { type: 'error', error: { kind: 'protocol', message } };
+}
+
+/** The default output limit for a server: `domain` is the vendor's own, anything else counts as local. */
+export function outputLimitFor(baseURL: string, domain: string): number {
+  const host = URL.canParse(baseURL) ? new URL(baseURL).hostname : '';
+  return host === domain || host.endsWith(`.${domain}`) ? CLOUD_MAX_OUTPUT_TOKENS : LOCAL_MAX_OUTPUT_TOKENS;
 }
 
 const MAX_MESSAGE_CHARS = 500;
