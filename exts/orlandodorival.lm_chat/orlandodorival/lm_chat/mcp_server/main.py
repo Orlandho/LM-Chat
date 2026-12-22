@@ -85,14 +85,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _take_stdout() -> int:
-    """Point file descriptor 1 at stderr and return a private one for the real stdout."""
+    """Point file descriptor 1 at stderr and return a private one for the real stdout.
+
+    The private one is always above 2. ``os.dup`` returns the lowest free number, so in a
+    process started without a stdin or stderr it would take their place, and anything
+    written to file descriptor 2 would reach the client.
+    """
+    stderr = 2
+    while (null := os.open(os.devnull, os.O_RDWR)) <= stderr:
+        pass  # fills a standard descriptor that was closed
+    os.close(null)
     client = os.dup(1)
-    try:
-        os.dup2(2, 1)
-    except OSError:  # started without a stderr
-        null = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(null, 1)
-        os.close(null)
+    os.dup2(stderr, 1)
     return client
 
 

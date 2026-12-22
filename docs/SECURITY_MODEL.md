@@ -149,11 +149,12 @@ its approval gate are not involved, so the trust model is different:
   are neither listed nor run. `run_python` and other EXTERNAL tools are never served.
 - **The input file is never modified.** Changes stay in memory. `save_stage` exists only
   with `--save-to`, takes no path from the model, and writes only that file, replacing it
-  if it exists. A target that is the input or any file the stage names is refused at
-  start-up and again at each save (`scene/usd_layers.py`). That covers sublayers,
-  references, payloads, value clips, inactive prims, unselected variants, links to those
-  files, and files that are named but missing. If the files cannot be listed, saving is
-  refused.
+  if it exists. A target that is the input or any file the stage names is refused at each
+  save (`scene/usd_layers.py`); the input and the layers already open are also refused at
+  start-up. That covers sublayers, references, payloads, value clips, inactive prims,
+  unselected variants, links to those files, and files that are named but missing. A
+  separate process lists them once, from the root file as it is on disk at start-up. While
+  the list is not ready, or if it cannot be made, saving is refused.
 - **File text is untrusted.** Unlike in the agent loop, READ results are wrapped in the
   envelope above, and so are errors that can quote the stage. Structured content carries
   the same warning in `notice`. As above, this helps the model; it is not a boundary.
@@ -162,7 +163,9 @@ its approval gate are not involved, so the trust model is different:
 - **Opening a stage reads every path it references,** including network paths. On Windows
   a UNC path (`\\server\share\...`) makes the system contact that server and may send it
   the user's Windows credentials (NTLM). Do not open stages from sources you do not trust.
-  With `--save-to`, the check above also opens layers that composition would skip.
+  With `--save-to`, the list above also opens layers that composition would skip, once.
+  Comparing the target with the list contacts no host, so a file on a share that did not
+  answer is known only by the name the stage gives it.
 - Stdout carries only the protocol. Logs and USD's own messages go to stderr. An
   unexpected exception is logged there, and the client gets a generic message.
 

@@ -108,7 +108,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   tools on a USD file for any MCP client, over stdio, on the official MCP Python SDK
   (optional extra `mcp-server`). Read-only by default; `--allow-writes` adds
   `apply_scene_ops` and `undo_last`, and `--save-to` adds `save_stage`, which never writes
-  a file the stage uses. Results carry text and structured content. (LMCHAT-40)
+  a file the stage uses. Those files are listed once, by a background process, so network
+  shares that do not answer delay neither start-up nor each save. Results carry text and
+  structured content. (LMCHAT-40)
 - Evaluation harness, `python -m evals`: eleven scenarios on USD stages, scored on the
   final stage, and on a fixed last line where the answer matters, without an LLM judge; an
   independent check that no write skipped approval;
