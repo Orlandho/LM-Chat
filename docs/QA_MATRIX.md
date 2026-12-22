@@ -1,7 +1,7 @@
 # QA matrix (v2)
 
 What is tested, where it runs and how far it is done. Checked against `develop` at
-50e3012 (2026-12-22). Paths are relative to the repository root.
+5b080a2 (2026-12-22), the code of 2.0.0. Paths are relative to the repository root.
 
 Where it runs:
 
@@ -22,7 +22,7 @@ Where it runs:
 | Scene gateway in Kit | Kit | `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/tests/test_scene_gateway.py` (14 tests) | Done, passes locally; not in CI |
 | Scene editing in Kit (TC-EDT-001, TC-EDT-003, TC-EDT-004) | Kit | `.../kit/tests/test_editing.py` (5 tests), through the `apply_scene_ops` tool, each batch one undo step: create five kinds of light and change every intensity without moving or adding any; move prims from a transformed parent to a Scope, and group them, with the same world transform; edit 10 objects and undo them at once; `set_transform` is local to the parent | Done, passes locally; not in CI |
 | Python executor in Kit | Kit | `.../kit/tests/test_python_executor.py` (5 tests) | Done, passes locally; not in CI |
-| MCP client | CI | `tests/v2/tools/test_mcp.py` (stdio fake server: handshake, tools, child environment allowlist, one time limit for the whole start, shutdown and kill by PID, cancelled start; no real MCP server, not run inside Kit) | Done |
+| MCP client | CI | `tests/v2/tools/test_mcp.py` (stdio fake server: handshake, tools, child environment allowlist, one time limit for the whole start, shutdown and kill by PID, cancelled start). Inside Kit, one run with LM-Chat's own MCP server: [acceptance/kit-lm-studio.md](acceptance/kit-lm-studio.md) | Done. Not tried with other people's servers |
 | Storage (settings, chat history, atomic files) | CI | `tests/v2/app/test_settings.py` (v1 and v2 files, API key from the environment first), `test_history.py` (quarantine, scan), `test_sessions.py` (save, restore, open, new, delete, corrupt and unreadable files, v1 files never changed, no size limit, no API keys in files; the save at exit or before leaving a chat when the file is unchanged, changed, rewritten with the same size and time, deleted, locked or damaged), `test_files.py` (atomic writes, lone surrogates, locked files, abandoned temporary files) | Done |
 | Saved chats in the window | Kit | `.../kit/tests/test_history.py` (24 tests, temporary history folder: save and restore after a reload, list, open, filter, new chat, delete with confirm, refused while a turn runs, quarantine notice, no API key in the file, lone surrogates, failed render, provider error not saved by itself and not lost when leaving the chat or closing, leaving or closing after another app changed, deleted or quarantined the chat, no folder path in a failed write, failed save: a double-click never discards, the separate button does, any other action withdraws it) | Done, passes locally; not in CI |
 | Composition (`build_services`) | CI | `tests/v2/app/test_compose.py` (scripted provider, fake scene) | Done |
@@ -32,23 +32,30 @@ Where it runs:
 | TypeScript agent with LM-Chat's MCP server | CI | `ts/agent/tests/lm-chat-server.e2e.ts`: the built agent and the Python server as processes, with a scripted model in each provider's format; approved, denied and undone edits, and the saved USD file read with `usd-core` | Done |
 | UI smoke (window, approval prompt, stop, shutdown) | Kit | `.../kit/tests/test_smoke.py` (12 tests; real loop, scripted provider, recording tools) | Done, passes locally; not in CI |
 | End-to-end acceptance with a scripted provider | Kit | `.../kit/tests/test_acceptance.py` (4 tests): `DefaultServiceFactory` builds the real graph (`ToolCallingAgentLoop`, `KitSceneGateway`, `KitPythonExecutor`, `KitApprovalGate`) with a scripted provider; approved and denied `apply_scene_ops` and `run_python`, each approved call one undo step | Done, passes locally; not in CI |
-| Evaluation harness (`evals/`) | CI | `tests/v2/evals/` (scripted models, real `usd-core` and loop, record and replay over local HTTP, wrong runs that must fail and other correct runs that must pass, credential scan of cassettes and reports), then a replay of the committed cassettes (skipped while there are none) | Harness done. No cassettes or results are committed yet (LMCHAT-41) |
-| Live runs with real models, outside Kit | Manual | CLI with a local model: [acceptance/cli-lm-studio.md](acceptance/cli-lm-studio.md). TypeScript agent with Claude and a local model, through the MCP server: [ts/agent/README.md](../ts/agent/README.md#live-edit-runs) | Partly done. No successful call to OpenAI or Gemini. Final evaluation runs pending (LMCHAT-41) |
-| Live runs with real models in Kit | Manual | none | Pending (LMCHAT-24 / LMCHAT-27) |
-| Release ZIP install in a clean Kit | Manual | none | Pending (LMCHAT-24 / LMCHAT-27) <!-- PENDING(release ZIP): replace with the result on Kit 107.3.7. --> |
-
-<!-- PENDING(final Kit run): replace this paragraph, and the status of the UI smoke row, with the run of the whole suite on the release commit. -->
+| Evaluation harness (`evals/`) | CI | `tests/v2/evals/` (scripted models, real `usd-core` and loop, record and replay over local HTTP, wrong runs that must fail and other correct runs that must pass, credential scan of cassettes and reports), then a replay of the committed cassettes | Done: 144 cassettes, four models (LMCHAT-41) |
+| Live runs with real models, outside Kit | Manual | CLI with a local model: [acceptance/cli-lm-studio.md](acceptance/cli-lm-studio.md). TypeScript agent with Claude and a local model, through the MCP server: [ts/agent/README.md](../ts/agent/README.md#live-edit-runs). Evaluation harness with Claude and a local model: [results](../README.md#evaluation-results) | Partly done. No successful call to OpenAI or Gemini |
+| Live runs with real models in Kit | Manual | The window with a local model, eleven scenarios with scripted input: [acceptance/kit-lm-studio.md](acceptance/kit-lm-studio.md) | Partly done: ten of ten functional scenarios; frame time passes only in part. No second real model |
+| Release ZIP install in a clean Kit | Manual | See below | Done on the bare Kit SDK 107.3.7. Not tried in a full Kit app |
 
 Kit suite: 64 tests (saved chats 24, scene gateway 14, smoke 12, scene editing 5, Python
 executor 5, acceptance 4). On Kit 107.3.7, on the maintainer's machine, all 64 passed at commit
-f7c14fb (2026-12-22). Kit 110: the extension loads (maintainer check); the suite has not been run
+5b080a2 (2026-12-22). Kit 110: the extension loads (maintainer check); the suite has not been run
 on it.
 
-<!-- PENDING(final counts): replace this paragraph with the CI run of the release commit. -->
+Release ZIP: built from 5b080a2 with the steps of `release.yml` (104 entries, one root folder) and used in
+Kit SDK 107.3.7 with a new portable root and no other copy of the extension. Two starts, a chat with a
+scripted server, an approved edit and its undo, disable and enable twice, and a hot reload gave no
+errors. The window was not visible (`--no-window`), and `omni.kit.uiapp`, which that SDK does not
+include, came from a local cache and not from NVIDIA's registry. That ZIP had the README and changelog
+of 5b080a2, so its SHA-256 is not the one of the published ZIP.
 
-[CI at 50e3012](https://github.com/Orlandho/LM-Chat/actions/runs/51029792816): 2,359 pytest tests
+[CI at 5b080a2](https://github.com/Orlandho/LM-Chat/actions/runs/51033961744): 2,359 pytest tests
 passed and 1 was skipped, with 96.0% coverage; 178 vitest tests passed and 1 was skipped, with
 96.7% of lines; 26 end-to-end tests passed.
+
+On Windows at 5b080a2, on the maintainer's machine: 2,357 pytest tests passed and 3 were skipped
+(POSIX file permissions). `test_mcp.py`, whose tests start and stop real processes, passed 50 times
+in a row.
 
 ## Coverage and reports
 

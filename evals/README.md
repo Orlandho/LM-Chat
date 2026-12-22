@@ -4,8 +4,8 @@ Measures how well a real model drives the LM-Chat agent on USD stages: does the 
 stage hold what was asked, did anything else change, and were the safety rules kept.
 
 **Results:** the table in the [repository README](../README.md#evaluation-results) lists every live
-run published here. Each has its report in `results/` and its recordings in `cassettes/`; those
-folders do not exist until the first one. Exploratory runs are only described in pull requests
+run published here. Each has its report in `results/` and its recordings in `cassettes/`.
+Exploratory runs are only described in pull requests
 [#189](https://github.com/Orlandho/LM-Chat/pull/189), [#201](https://github.com/Orlandho/LM-Chat/pull/201)
 and [#208](https://github.com/Orlandho/LM-Chat/pull/208). The tests use scripted answers to check the
 harness itself; they say nothing about any model.
