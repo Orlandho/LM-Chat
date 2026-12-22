@@ -299,6 +299,7 @@ class _AnthropicParser(StreamParser):
         self._counts = {"tool": 0, "thinking": 0}
         self._stop = ""  # the raw ``stop_reason``
         self._stop_details: JsonObject = {}
+        self._geo: str | None = None
         self._tokens: dict[str, int] = {}  # the last value of each ``usage`` field
 
     def feed(self, event: SseEvent) -> Iterable[StreamEvent]:
@@ -336,13 +337,14 @@ class _AnthropicParser(StreamParser):
             count = as_int(usage.get(name))
             if count is not None:
                 self._tokens[name] = count
+        self._geo = _str(usage.get("inference_geo")) or self._geo
 
     def _total_usage(self) -> Usage:
         uncached = self._tokens.get("input_tokens")
         read = self._tokens.get("cache_read_input_tokens", 0)
         written = self._tokens.get("cache_creation_input_tokens", 0)
         total = None if uncached is None else uncached + read + written
-        return Usage(total, self._tokens.get("output_tokens"), read, written)
+        return Usage(total, self._tokens.get("output_tokens"), read, written, self._geo)
 
     def _block_start(self, payload: JsonObject) -> list[StreamEvent]:
         index = as_int(payload.get("index"))

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
+from dataclasses import replace
 
 import pytest
 
@@ -340,12 +341,17 @@ async def test_usage_counts_the_cached_prompt(server: FakeServer) -> None:
         "cache_creation_input_tokens": 2000,
         "cache_read_input_tokens": 100_000,
         "output_tokens": 1,
+        "inference_geo": "us",
     }
     start = ev({"type": "message_start", "message": {"id": "m", "content": [], "usage": usage}})
     server.script("POST", PATH, Script(chunks=[start, message_delta("end_turn", 503), STOP]))
     done = terminal_of(await collect(make(server), request()))
     assert isinstance(done, Done)
-    assert done.usage == Usage(102_050, 503, cache_read_tokens=100_000, cache_write_tokens=2000)
+    assert done.usage is not None
+    assert done.usage.inference_geo == "us"
+    assert replace(done.usage, inference_geo=None) == Usage(
+        102_050, 503, cache_read_tokens=100_000, cache_write_tokens=2000
+    )
 
 
 async def test_the_first_output_count_is_not_taken_for_the_final_one(server: FakeServer) -> None:

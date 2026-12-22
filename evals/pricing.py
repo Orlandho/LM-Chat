@@ -27,7 +27,9 @@ class Price:
     """USD per million tokens. The long tier applies when a prompt exceeds ``long_prompt_over`` tokens.
 
     Without a cache price, a cache read costs the input rate and a cache write twice that,
-    the highest rate any listed provider charges for one.
+    the highest rate any listed provider charges for one. ``us_inference`` multiplies every
+    rate when the request runs in the US region
+    (https://platform.claude.com/docs/en/manage-claude/data-residency).
     """
 
     input: float
@@ -41,6 +43,7 @@ class Price:
     cache_write: float | None = None
     long_cache_read: float | None = None
     long_cache_write: float | None = None
+    us_inference: float = 1.0
 
     def cost(
         self, input_tokens: int, output_tokens: int, cache_read_tokens: int = 0, cache_write_tokens: int = 0
@@ -93,6 +96,7 @@ def find_price(provider: str, model: str, on: date, path: Path = PRICES_PATH) ->
                 cache_write=_rate(entry, "cache_write"),
                 long_cache_read=_rate(entry, "long_cache_read"),
                 long_cache_write=_rate(entry, "long_cache_write"),
+                us_inference=_rate(entry, "us_inference") or 1.0,
             )
     raise PriceError(f"no price for {provider}/{model} on {day}; add it to {path.name} with its source")
 
@@ -105,10 +109,16 @@ class CostBudget:
         self.max_usd = max_usd
         self.spent = 0.0
         self.exceeded = False
+        self._factor = max(1.0, price.us_inference)  # until an answer names its region
+
+    def see_region(self, inference_geo: str | None) -> None:
+        """Take the price factor of the region that an answer reports; None changes nothing."""
+        if inference_geo is not None:
+            self._factor = self.price.us_inference if inference_geo == "us" else 1.0
 
     def allows(self, input_tokens: int, max_output_tokens: int) -> bool:
         """Whether the worst case of the next request fits; a refusal marks the run as over budget."""
-        if self.spent + self.price.cost(input_tokens, max_output_tokens) > self.max_usd:
+        if self.spent + self._factor * self.price.cost(input_tokens, max_output_tokens) > self.max_usd:
             self.exceeded = True
         return not self.exceeded
 
@@ -116,6 +126,8 @@ class CostBudget:
         self, input_tokens: int, output_tokens: int, cache_read_tokens: int = 0, cache_write_tokens: int = 0
     ) -> float:
         """Record a finished request and return its cost."""
-        cost = self.price.cost(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+        cost = self._factor * self.price.cost(
+            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+        )
         self.spent += cost
         return cost

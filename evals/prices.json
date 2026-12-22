@@ -1,5 +1,5 @@
 {
-  "note": "USD per million tokens, standard tier, text. cache_write is the 5-minute rate. Checked by hand on checked_on. Local servers cost 0 and are not listed.",
+  "note": "USD per million tokens, standard tier, text. cache_write is the 5-minute rate. us_inference multiplies every rate in the US region.Checked by hand on checked_on. Local servers cost 0 and are not listed.",
   "models": [
     {
       "provider": "anthropic",
@@ -13,6 +13,7 @@
       "long_output": 2.5,
       "long_cache_read": 0.05,
       "long_cache_write": 0.625,
+      "us_inference": 1.1,
       "source": "https://platform.claude.com/docs/en/about-claude/pricing",
       "checked_on": "2026-12-21"
     },
@@ -23,6 +24,7 @@
       "output": 10.0,
       "cache_read": 0.1,
       "cache_write": 2.5,
+      "us_inference": 1.1,
       "source": "https://platform.claude.com/docs/en/about-claude/pricing",
       "checked_on": "2026-12-21"
     },
@@ -33,6 +35,7 @@
       "output": 20.0,
       "cache_read": 0.2,
       "cache_write": 5.0,
+      "us_inference": 1.1,
       "source": "https://platform.claude.com/docs/en/about-claude/pricing",
       "checked_on": "2026-12-21"
     },
