@@ -251,10 +251,13 @@ class StdioConnection:
         """True until the server exits or the connection is closed."""
         return self._closed_reason is None and self._process.returncode is None
 
-    async def request(self, method: str, params: JsonObject, timeout_s: float) -> JsonObject:
+    async def request(
+        self, method: str, params: JsonObject, timeout_s: float | None, *, tell_server: bool = True
+    ) -> JsonObject:
         """Send a request and return its ``result`` object.
 
-        On timeout or cancellation, a ``notifications/cancelled`` is sent for it.
+        On timeout or cancellation, a ``notifications/cancelled`` is sent for it, unless
+        ``tell_server`` is false. ``timeout_s`` None: the caller sets the limit.
 
         Raises:
             McpRpcError: the server answered with an error object.
@@ -274,7 +277,7 @@ class StdioConnection:
         except (TimeoutError, asyncio.CancelledError):
             # Best effort and without awaiting the pipe: a server that does not read its
             # stdin must not hold up the timeout or the cancellation.
-            if self.is_running:
+            if tell_server and self.is_running:
                 self._write_nowait(
                     {
                         "jsonrpc": "2.0",
