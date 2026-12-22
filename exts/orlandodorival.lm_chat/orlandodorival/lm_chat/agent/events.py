@@ -88,6 +88,19 @@ NO_ANSWER_TEXT = (
     "The model gave no answer: its last message was empty, or only a tool call written as text, "
     "which was not run."
 )
+SILENT_END_TEXT = "The model ended the turn without a final answer."
+
+
+def answer_notice(event: TurnFinished) -> str | None:
+    """What a host shows when the turn has no answer; None when it has one, or an error.
+
+    A model may end a turn with an empty message, usually after a tool result. The turn is
+    COMPLETED and ``no_answer`` stays False, but the user would see nothing.
+    """
+    if event.no_answer:
+        return NO_ANSWER_TEXT
+    silent = event.reason is TurnEndReason.COMPLETED and not event.new_messages[-1].content.strip()
+    return SILENT_END_TEXT if silent else None
 
 
 AgentEvent: TypeAlias = (

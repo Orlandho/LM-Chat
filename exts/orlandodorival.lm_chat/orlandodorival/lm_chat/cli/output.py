@@ -23,7 +23,8 @@ script can follow a turn. Every object has a ``type``:
   text the model sent); only for calls that passed validation and approval;
 - ``tool_call_finished``: ``call_id``, ``tool``, ``is_error``, ``trusted``, ``content``;
   for every call, denied and invalid ones included;
-- ``turn_finished``: ``reason``, ``answer`` (the last assistant text), ``raw_answer``
+- ``turn_finished``: ``reason``, ``answer`` (the last assistant text; blank with the reason
+  ``completed`` when the model ended the turn without a final answer), ``raw_answer``
   (null; when the model gave no answer, the text it ended with, and then ``answer`` is
   empty), ``error`` (null, or ``kind``, ``message``, ``status``);
 - notices: ``cancelled``, ``undo``, ``saved``, ``not_saved``, ``error``, ``info``,
@@ -39,7 +40,6 @@ from typing import Protocol, TextIO
 
 from ..agent.approval import ApprovalDecision, ApprovalRequest
 from ..agent.events import (
-    NO_ANSWER_TEXT,
     AgentEvent,
     RetryScheduled,
     RoundStarted,
@@ -47,6 +47,7 @@ from ..agent.events import (
     ToolCallStarted,
     TurnEndReason,
     TurnFinished,
+    answer_notice,
     retry_text,
 )
 from ..domain.events import ReasoningDelta, StreamError, TextDelta
@@ -130,8 +131,8 @@ class TextOutput(EventSink):
 
     def _finish(self, event: TurnFinished) -> None:
         self._end_line()
-        if event.no_answer:
-            self._line(f"[{NO_ANSWER_TEXT}]")
+        if missing := answer_notice(event):
+            self._line(f"[{missing}]")
         note = _END_NOTES.get(event.reason)
         if note is not None:
             self._line(note)

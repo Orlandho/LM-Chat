@@ -14,6 +14,7 @@ import io
 import json
 import signal
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -332,6 +333,14 @@ def test_a_retry_in_json(tmp_path: Path) -> None:
 RAW_CALL = '<|tool_call>call:describe_prim{path:<|"|>/World<|"|>}<tool_call|>'
 NO_ANSWER = "[The model gave no answer: "
 LOOK = ("r1", "describe_prim", '{"path": "/World"}')
+
+
+def test_an_empty_answer_after_a_tool_result_is_said_and_succeeds(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider(tool_round(LOOK), text_round("")))
+
+    assert run("--prompt", "Look") == EXIT_OK
+
+    assert run.out.getvalue().endswith("[The model ended the turn without a final answer.]\n")
 
 
 def test_a_budget_stop_exits_with_3_even_with_an_answer(tmp_path: Path) -> None:
@@ -697,6 +706,22 @@ def test_sigint_cancels_the_turn_and_saves_nothing(tmp_path: Path) -> None:
     assert run.untouched
     assert len(provider.requests) == 2  # the second prompt never ran
     assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_sigint_during_the_wait_before_a_retry_cancels_the_turn(tmp_path: Path) -> None:
+    async def busy() -> AsyncIterator[StreamEvent]:
+        # Arrives during the 60 s that the provider asks for, or the test would never end.
+        asyncio.get_running_loop().call_later(0.2, signal.raise_signal, signal.SIGINT)
+        yield replace(BUSY, retry_after_s=60.0)
+
+    provider = FakeProvider(busy, text_round("not reached"))
+    run = Run(tmp_path, provider)
+
+    assert run("--prompt", "hi") == EXIT_INTERRUPTED
+
+    assert "Trying again in 60 s (1 of 2)" in run.err.getvalue()
+    assert "turn cancelled" in run.err.getvalue()
+    assert len(provider.requests) == 1
 
 
 def test_sigint_twice_in_the_repl_with_save_does_not_write_half_a_turn(tmp_path: Path) -> None:
