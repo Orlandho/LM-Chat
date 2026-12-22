@@ -75,7 +75,7 @@ class StageFiles:
 
     @property
     def outdated(self) -> bool:
-        """Whether listing again could help: there is no list, or it lacks an open layer's files."""
+        """Whether listing again could help: there is no list, or an open layer was missing from disk."""
         return self.listing.done() and (self._known is None or self._missing_layer(self._known) is not None)
 
     def note_open_layers(self, since: int) -> None:

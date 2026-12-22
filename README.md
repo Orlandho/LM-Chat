@@ -353,8 +353,9 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
 - The server lists those files in the background, so a slow network share does not delay
   start-up. Until the list is ready `save_stage` answers that the check is still running,
   and it refuses to save if the list cannot be made (a damaged or locked layer, over 5
-  minutes) or lacks a layer that the stage has opened since. The other tools work, the changes stay
-  in memory, and each `save_stage` makes the list again: solve the cause and save again.
+  minutes), or if a layer that the stage has open was missing when the list was made. The
+  other tools work and the changes stay in memory. In those cases each `save_stage` makes the
+  list again first: solve the cause and save again.
 - That recovery needs the layers the stage has open to be on disk as they were when it
   opened them. If another program has saved one since, saving stays off while the stage has
   that layer open.

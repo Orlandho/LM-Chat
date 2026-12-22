@@ -30,8 +30,8 @@ Undo and saving
 
     The files the stage uses are listed at start-up, in the background
     (``scene.usd_layers``). ``save_stage`` waits a little for that list, and refuses to save
-    without it. When it could not be made, or a layer it lacked is now open, ``save_stage``
-    has it made again first.
+    without it. When it could not be made, or a layer that was missing then is now open,
+    ``save_stage`` has it made again first.
 
 Apart from that wait, which comes before the save touches the stage, a call runs start to
 finish without awaiting anything, so concurrent requests cannot interleave on the stage.
