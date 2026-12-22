@@ -8,12 +8,36 @@ The only part of ``evals`` that imports ``pxr`` (usd-core ships no type stubs, s
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TypeAlias
 
 from pxr import Usd, UsdGeom
 
 Value: TypeAlias = "bool | float | str | tuple[float, ...] | None"
-Fingerprint: TypeAlias = "dict[str, tuple[str, tuple[tuple[str, str], ...]]]"
+_IDENTITY = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+
+
+@dataclass(frozen=True, slots=True)
+class PrimState:
+    """What the scenarios compare of a prim.
+
+    ``properties`` maps each authored attribute and relationship to a text form of its
+    type, value and targets. ``linear`` is the 3x3 rotation and scale part of the local
+    transform, row by row; None when the prim cannot have a transform.
+    """
+
+    type_name: str
+    active: bool
+    schemas: tuple[str, ...]
+    properties: dict[str, str]
+    linear: tuple[float, ...] | None
+
+    def blank(self) -> PrimState:
+        """A new prim of the same type, with nothing authored on it."""
+        return PrimState(self.type_name, True, (), {}, None if self.linear is None else _IDENTITY)
+
+
+Fingerprint: TypeAlias = "dict[str, PrimState]"
 
 
 class StageProbe:
@@ -52,17 +76,20 @@ class StageProbe:
         return tuple(float(v) for v in matrix.ExtractTranslation())
 
     def fingerprint(self) -> Fingerprint:
-        """Type and authored properties of every prim, by path, to compare two states."""
-        state: Fingerprint = {}
-        for prim in self._stage.TraverseAll():
-            properties = [
-                (str(a.GetName()), f"{a.GetTypeName()} {a.Get()!r} {a.GetConnections()!r}")
-                for a in prim.GetAuthoredAttributes()
-            ]
-            properties += [
-                (str(r.GetName()), repr([str(t) for t in r.GetTargets()]))
-                for r in prim.GetAuthoredRelationships()
-            ]
-            properties.append(("", f"active={prim.IsActive()} schemas={prim.GetAppliedSchemas()!r}"))
-            state[str(prim.GetPath())] = (str(prim.GetTypeName()), tuple(sorted(properties)))
-        return state
+        """The state of every prim, by path, to compare two moments."""
+        return {str(prim.GetPath()): _state(prim) for prim in self._stage.TraverseAll()}
+
+
+def _state(prim: Usd.Prim) -> PrimState:
+    properties = {
+        str(a.GetName()): f"{a.GetTypeName()} {a.Get()!r} {a.GetConnections()!r}"
+        for a in prim.GetAuthoredAttributes()
+    }
+    for relationship in prim.GetAuthoredRelationships():
+        properties[str(relationship.GetName())] = repr(relationship.GetTargets())
+    linear = None
+    if prim.IsA(UsdGeom.Xformable):
+        matrix = UsdGeom.Xformable(prim).GetLocalTransformation(Usd.TimeCode.Default())
+        linear = tuple(float(matrix[row][column]) for row in range(3) for column in range(3))
+    schemas = tuple(str(name) for name in prim.GetAppliedSchemas())
+    return PrimState(str(prim.GetTypeName()), bool(prim.IsActive()), schemas, properties, linear)

@@ -15,6 +15,7 @@ import re
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from dataclasses import dataclass, replace
+from http import HTTPStatus
 from pathlib import Path
 
 from orlandodorival.lm_chat.domain.errors import ProviderErrorKind
@@ -23,9 +24,11 @@ from orlandodorival.lm_chat.domain.messages import Message, Role
 from orlandodorival.lm_chat.domain.tools import ToolSpec
 from orlandodorival.lm_chat.providers.base import ChatProvider, ChatRequest, ModelInfo
 
+from .cassette import NOT_CONNECTED
 from .pricing import CostBudget
 
 COST_CAP_MESSAGE = "evaluation cost cap reached; the request was not sent"
+EMPTY_ANSWER_MESSAGE = "the stream ended with no text, tool call or usage"
 # Low on purpose (real text is nearer 4), so that the estimate behind the cap is high.
 _CHARS_PER_TOKEN = 3
 _SESSION_ARGUMENT = re.compile(r":SDF_FORMAT_ARGS:lmchat_session=[0-9a-f]+")
@@ -59,6 +62,24 @@ def estimate_tokens(request: ChatRequest) -> int:
         reasoning = sum(len(b.text) + len(b.signature or "") for b in message.reasoning)
         chars += len(message.content) + len(result) + len(calls) + reasoning
     return chars // _CHARS_PER_TOKEN + 1
+
+
+def _never_generated(error: StreamError) -> bool:
+    """Whether the request surely produced no output tokens: refused, or never delivered.
+
+    408 is left out: the server may have started before it gave up.
+    """
+    if error.status is None:
+        return False
+    if error.status == HTTPStatus.BAD_GATEWAY:
+        return NOT_CONNECTED in error.message
+    return error.status in range(400, 500) and error.status != HTTPStatus.REQUEST_TIMEOUT
+
+
+def _is_empty(done: Done) -> bool:
+    """Whether a "complete" stream held nothing at all, not even a usage report."""
+    message = done.message
+    return not (message.content or message.tool_calls or message.reasoning or done.usage)
 
 
 class MeteredProvider(ChatProvider):
@@ -96,20 +117,26 @@ class MeteredProvider(ChatProvider):
         start = self._clock()
         first: float | None = None
         settled = False
+        worst_output = self._max_output
         events = self._inner.stream(request)
         try:
             async for event in events:
                 now = self._clock()
+                if isinstance(event, Done) and _is_empty(event):
+                    event = StreamError(ProviderErrorKind.PROTOCOL, EMPTY_ANSWER_MESSAGE)  # noqa: PLW2901
                 if isinstance(event, Done):
                     settled = True
                     ttft_ms = None if first is None else (first - start) * 1000
                     self._settle(event, estimate, ttft_ms, (now - start) * 1000)
-                elif first is None and not isinstance(event, StreamError):
+                elif isinstance(event, StreamError):
+                    if first is None and _never_generated(event):
+                        worst_output = 0
+                elif first is None:
                     first = now
                 yield event
         finally:
             if not settled:  # failed or cancelled: the server may still bill what it did
-                self._budget.add(estimate, 0 if first is None else self._max_output)
+                self._budget.add(estimate, worst_output)
             if isinstance(events, AsyncGenerator):
                 await events.aclose()
 

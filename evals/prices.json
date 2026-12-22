@@ -25,6 +25,9 @@
       "model": "gpt-6-luna",
       "input": 0.1,
       "output": 0.5,
+      "long_prompt_over": 272000,
+      "long_input": 0.2,
+      "long_output": 0.75,
       "source": "https://developers.openai.com/api/docs/pricing",
       "checked_on": "2026-12-21"
     },

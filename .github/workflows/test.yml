@@ -61,8 +61,9 @@ jobs:
           --junitxml=junit.xml
 
       # Replays the recorded model runs of evals/cassettes: no network, no keys, no cost.
-      # Without cassettes it says so and passes. See evals/README.md.
+      # Shown as skipped until a live run is recorded: with no cassettes the command fails.
       - name: Replay the recorded evaluations
+        if: ${{ hashFiles('evals/cassettes/**/*.json') != '' }}
         run: python -m evals run --mode replay
 
       # Kept even when a step above failed, so a red run still has its report. The name

@@ -64,8 +64,8 @@ class ScriptedGate(ApprovalGate):
 
     @property
     def denied(self) -> int:
-        """Number of denied requests."""
-        return sum(r.decision == ApprovalDecision.DENIED.value for r in self.log)
+        """Number of requests that were not approved: DENIED or AUTO_DENIED."""
+        return sum(r.decision != ApprovalDecision.APPROVED.value for r in self.log)
 
 
 class _AuditedGateway:

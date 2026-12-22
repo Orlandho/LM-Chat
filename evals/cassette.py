@@ -14,9 +14,10 @@ of the run or something that looks like a credential or a home folder.
 from __future__ import annotations
 
 import codecs
+import contextlib
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from types import TracebackType
@@ -31,6 +32,7 @@ from . import EVALS_DIR
 
 CASSETTE_DIR = EVALS_DIR / "cassettes"
 FORMAT_VERSION = 1
+NOT_CONNECTED = "evals proxy: no connection to the server"
 _MAX_BODY = 32 * 1024 * 1024
 _NOT_FORWARDED = frozenset(
     {"host", "content-length", "accept-encoding", "connection", "transfer-encoding", "user-agent"}
@@ -49,6 +51,37 @@ class CassetteError(ValueError):
 def count_leaks(text: str) -> int:
     """How many credential-like or home-folder strings ``text`` holds. Never returns them."""
     return len(_LEAKS.findall(text))
+
+
+def holds_private_data(texts: Iterable[str], secrets: Iterable[str]) -> bool:
+    """Whether a text holds one of ``secrets``, or something shaped like a credential or home folder."""
+    known = [secret for secret in secrets if secret]
+    return any(count_leaks(text) or any(secret in text for secret in known) for text in texts)
+
+
+def reassemble(stream: str) -> list[str]:
+    """The strings that an SSE stream delivers in pieces, each one joined.
+
+    Works for any protocol: strings at the same place of successive JSON events (such as
+    ``choices.0.delta.content``) are pieces of one text.
+    """
+    texts: dict[str, list[str]] = {}
+
+    def collect(value: object, place: str) -> None:
+        if isinstance(value, str):
+            texts.setdefault(place, []).append(value)
+        elif isinstance(value, dict):
+            for key, item in cast("dict[str, object]", value).items():
+                collect(item, f"{place}.{key}")
+        elif isinstance(value, list):
+            for index, item in enumerate(cast("list[object]", value)):
+                collect(item, f"{place}.{index}")
+
+    for line in stream.splitlines():
+        if line.startswith("data:"):
+            with contextlib.suppress(ValueError):  # "[DONE]" and the like
+                collect(json.loads(line.removeprefix("data:")), "")
+    return ["".join(pieces) for pieces in texts.values()]
 
 
 def model_slug(model: str) -> str:
@@ -95,15 +128,17 @@ class Cassette:
             CassetteError: the text holds a secret, or looks like it does. Nothing is written.
         """
         text = json.dumps({"format": FORMAT_VERSION, **asdict(self)}, indent=1, ensure_ascii=False)
-        # Chunk borders can split a secret, so look at the joined streams too.
-        joined = "\n".join("".join(i.chunks) for i in self.interactions)
-        for view in (text, joined):
-            if any(secret and secret in view for secret in secrets) or count_leaks(view):
-                raise CassetteError(f"{self.scenario}: the recording may hold private data; not written")
+        if holds_private_data((text, *self.streams()), secrets):
+            raise CassetteError(f"{self.scenario}: the recording may hold private data; not written")
         path = self.location(root)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text + "\n", encoding="utf-8", newline="\n")
         return path
+
+    def streams(self) -> list[str]:
+        """The response texts, raw and put together, where a secret split in pieces is whole again."""
+        raw = ["".join(i.chunks) for i in self.interactions]
+        return [*raw, *(text for stream in raw for text in reassemble(stream))]
 
     @classmethod
     def load(cls, path: Path) -> Cassette:
@@ -190,7 +225,7 @@ class RecordingProxy(LocalServer):
         except aiohttp.ClientConnectorError as exc:
             interaction.status = 502
             return web.json_response(
-                {"error": {"message": f"cannot connect: {type(exc).__name__}"}}, status=502
+                {"error": {"message": f"{NOT_CONNECTED}: {type(exc).__name__}"}}, status=502
             )
 
 

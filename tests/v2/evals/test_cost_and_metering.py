@@ -7,13 +7,22 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import AsyncGenerator, Callable, Iterator
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
 import pytest
 
-from evals.metering import COST_CAP_MESSAGE, MeteredProvider, estimate_tokens, path_scrubber
+from evals.cassette import NOT_CONNECTED, RecordingProxy
+from evals.metering import (
+    COST_CAP_MESSAGE,
+    EMPTY_ANSWER_MESSAGE,
+    MeteredProvider,
+    estimate_tokens,
+    path_scrubber,
+)
 from evals.pricing import FREE, PRICES_PATH, CostBudget, Price, PriceError, find_price
+from evals.runner import local_adapter
 from orlandodorival.lm_chat.domain import (
     Done,
     FinishReason,
@@ -24,7 +33,7 @@ from orlandodorival.lm_chat.domain import (
     ToolResult,
     Usage,
 )
-from orlandodorival.lm_chat.providers import ChatRequest
+from orlandodorival.lm_chat.providers import ChatRequest, ProviderConfig, ProviderKind
 
 from ..agent.fakes import FakeProvider, Script, error_round, text_round
 from ..providers.fake_server import collect
@@ -71,6 +80,9 @@ def test_long_prompts_use_the_long_tier() -> None:
     price = find_price("anthropic", "claude-haiku-5-5", date(2026, 12, 21))
     assert price.cost(100_000, 1_000_000) == pytest.approx(0.01 + 0.5)
     assert price.cost(100_001, 1_000_000) == pytest.approx(0.0500005 + 2.5)
+    luna = find_price("openai", "gpt-6-luna", date(2026, 12, 21))
+    assert luna.cost(272_000, 1_000_000) == pytest.approx(0.0272 + 0.5)
+    assert luna.cost(272_001, 1_000_000) == pytest.approx(0.0544002 + 0.75)
 
 
 def test_budget_refuses_the_worst_case_and_stays_exceeded() -> None:
@@ -112,12 +124,54 @@ async def test_a_request_over_the_cap_is_never_sent() -> None:
     assert inner.requests == []
 
 
-async def test_failed_requests_count_against_the_cap_but_not_as_measurements() -> None:
+def failure(kind: ProviderErrorKind, status: int | None = None, message: str = "x") -> StreamError:
+    return StreamError(kind, message, status=status)
+
+
+@pytest.mark.parametrize(
+    ("script", "output"),
+    [
+        (error_round(), 10),
+        ([failure(ProviderErrorKind.TIMEOUT)], 10),  # before any event: it may have been generating
+        ([failure(ProviderErrorKind.NETWORK)], 10),
+        ([failure(ProviderErrorKind.SERVER, 500)], 10),
+        ([failure(ProviderErrorKind.SERVER, 502)], 10),
+        ([failure(ProviderErrorKind.TIMEOUT, 408)], 10),
+        ([failure(ProviderErrorKind.BAD_REQUEST)], 10),  # an error inside a 200 stream
+        ([TextDelta("hi"), failure(ProviderErrorKind.RATE_LIMIT, 429)], 10),
+        ([failure(ProviderErrorKind.RATE_LIMIT, 429)], 0),
+        ([failure(ProviderErrorKind.AUTH, 401)], 0),
+        ([failure(ProviderErrorKind.SERVER, 502, f"HTTP 502: {NOT_CONNECTED}")], 0),
+    ],
+)
+async def test_failed_requests_are_charged_the_worst_case_unless_nothing_was_generated(
+    script: Script, output: int
+) -> None:
     budget = CostBudget(DOLLAR_PER_TOKEN, math.inf)
-    provider, _ = metered(budget, error_round())
+    provider, _ = metered(budget, script)
     await collect(provider, REQUEST)
     assert provider.requests == []
+    assert budget.spent == estimate_tokens(REQUEST) + output
+
+
+async def test_a_refused_connection_costs_no_output() -> None:
+    budget = CostBudget(DOLLAR_PER_TOKEN, math.inf)
+    proxy = RecordingProxy("http://127.0.0.1:9/v1")
+    async with proxy:
+        inner = local_adapter("http://x/v1")(ProviderConfig(ProviderKind.OPENAI_COMPAT, proxy.base_url))
+        provider = MeteredProvider(inner, budget, max_output_tokens=10, scrub=str)
+        await collect(provider, REQUEST)
+        await provider.aclose()
+    assert budget.spent == estimate_tokens(REQUEST)
+
+
+async def test_an_empty_stream_is_a_provider_error() -> None:
+    nothing = Done(Message.assistant(""), FinishReason.STOP, None)
+    budget = CostBudget(DOLLAR_PER_TOKEN, math.inf)
+    provider, _ = metered(budget, [nothing], [replace(nothing, usage=Usage(5, 0))])
+    assert await collect(provider, REQUEST) == [StreamError(ProviderErrorKind.PROTOCOL, EMPTY_ANSWER_MESSAGE)]
     assert budget.spent == estimate_tokens(REQUEST) + 10
+    assert len(await collect(provider, REQUEST)) == len(provider.requests) == 1  # said nothing, but answered
 
 
 async def test_closing_early_closes_the_real_stream() -> None:

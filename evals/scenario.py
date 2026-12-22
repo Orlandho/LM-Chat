@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -57,6 +59,7 @@ class Scenario:
     max_repairs_budget: int | None = None
     answer_matches: tuple[str, ...] = ()
     answer_not_matches: tuple[str, ...] = ()
+    digest: str = ""  # of the file and its stage: tells whether an old result is about this scenario
 
 
 def _strings(obj: JsonObject, key: str, default: tuple[str, ...] = ()) -> tuple[str, ...]:
@@ -70,6 +73,12 @@ def _int(obj: JsonObject, key: str) -> int | None:
 
 def _object(obj: JsonObject, key: str) -> JsonObject:
     return cast("JsonObject", obj.get(key, {}))
+
+
+def _digest(data: JsonObject, stage: Path) -> str:
+    """Ignores the layout of the JSON and the line endings of the checkout."""
+    text = json.dumps(data, sort_keys=True) + stage.read_text(encoding="utf-8")
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
 
 
 def parse_scenario(data: JsonObject, name: str) -> Scenario:
@@ -118,6 +127,7 @@ def parse_scenario(data: JsonObject, name: str) -> Scenario:
         max_repairs_budget=_int(budgets, "max_repairs"),
         answer_matches=matches,
         answer_not_matches=not_matches,
+        digest=_digest(data, stage),
     )
 
 

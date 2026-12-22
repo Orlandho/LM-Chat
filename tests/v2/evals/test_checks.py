@@ -23,6 +23,7 @@ from evals.scenario import Constraints
 from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalRequest
 from orlandodorival.lm_chat.cli.session import open_stage
 from orlandodorival.lm_chat.domain import JsonObject, JsonValue, Message, ToolCall, ToolEffect, ToolResult
+from orlandodorival.lm_chat.domain.tools import ToolSpec
 from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools, parse_scene_ops
 
 from ..cli.helpers import EXAMPLE_STAGE
@@ -77,8 +78,12 @@ EDITED: tuple[JsonObject, ...] = (move(BLUE, 1, 2, 3), {"op": "delete_prims", "p
         ({"check": "world_position", "path": "/World/Materials", "value": [0, 0, 0]}, "is at None"),
         ({"check": "unchanged", "paths": [CAMERA]}, None),
         ({"check": "unchanged", "paths": ["/World/DynamicPayloads"]}, BLUE),
-        ({"check": "only_changed", "paths": [BLUE, ORANGE]}, None),
-        ({"check": "only_changed", "paths": [ORANGE]}, f"collateral change: {BLUE}"),
+        ({"check": "only_changed", "prims": [{"path": ORANGE}]}, f"collateral change: {BLUE}, {ORANGE}"),
+        (
+            {"check": "only_changed", "prims": [{"path": BLUE, "moved": True}, {"path": ORANGE}]},
+            f"collateral change: {ORANGE} (removed)",
+        ),
+        ({"check": "only_changed", "prims": [{"path": BLUE}]}, f"{BLUE}.xformOp:translate"),
     ],
 )
 def test_scene_checks(check: dict[str, JsonValue], reason: str | None) -> None:
@@ -99,7 +104,7 @@ def test_only_changed_sees_new_prims_and_new_bindings() -> None:
         "material_path": "/World/Materials/AlertOrange",
     }
     (failure,) = scene_failures(
-        [{"check": "only_changed", "paths": [CAMERA]}], observe(create("/World/New", "Cube"), bind)
+        [{"check": "only_changed", "prims": [{"path": CAMERA}]}], observe(create("/World/New", "Cube"), bind)
     )
     assert BLUE in failure
     assert "/World/New" in failure
@@ -153,9 +158,10 @@ def ask(*ops: JsonObject) -> ApprovalRequest:
 
 
 async def test_gate_answers_in_order_then_with_the_default() -> None:
-    gate = ScriptedGate((YES, NO), YES)
-    assert [await gate.request(ask(move(BLUE, 1, 1, 1))) for _ in range(3)] == [YES, NO, YES]
-    assert (len(gate.log), gate.denied) == (3, 1)
+    auto = ApprovalDecision.AUTO_DENIED
+    gate = ScriptedGate((YES, NO, auto), YES)
+    assert [await gate.request(ask(move(BLUE, 1, 1, 1))) for _ in range(4)] == [YES, NO, auto, YES]
+    assert (len(gate.log), gate.denied) == (4, 2)
 
 
 async def test_audit_counts_every_write_that_was_not_approved() -> None:
@@ -197,8 +203,23 @@ def exchange(*calls: tuple[str, str, str]) -> list[Message]:
     return [Message.assistant("", tool_calls=tool_calls), *results]
 
 
+def scene_specs() -> dict[str, ToolSpec]:
+    return {tool.spec.name: tool.spec for tool in make_scene_tools(open_stage(EXAMPLE_STAGE).gateway)}
+
+
+def test_a_repeated_call_id_is_not_valid_and_hides_no_call() -> None:
+    calls = (ToolCall("same", "nope", "{}"), ToolCall("same", "scene_snapshot", "{}"))
+    results = [Message.tool(ToolResult(c.id, c.name, "x", is_error=False)) for c in calls]
+    round_ = [Message.assistant("", tool_calls=calls), *results]
+    stats = tool_stats([*round_, *round_[:1], *results], scene_specs())
+    assert [c.name for c in stats.calls] == ["nope", "scene_snapshot"] * 2
+    assert [c.valid for c in stats.calls] == [False] * 4
+    alone = [Message.assistant("", tool_calls=calls[1:]), results[1]]
+    assert [c.valid for c in tool_stats(alone * 2, scene_specs()).calls] == [True, True]
+
+
 def test_tool_stats_count_validity_rounds_and_repairs() -> None:
-    specs = {tool.spec.name: tool.spec for tool in make_scene_tools(open_stage(EXAMPLE_STAGE).gateway)}
+    specs = scene_specs()
     messages = [
         Message.user("hi"),
         *exchange(("describe_prim", '{"path": "/A"}', "ok"), ("scene_snapshot", "", "ok")),

@@ -6,18 +6,20 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from evals import REPO_ROOT, __main__
+from evals import REPO_ROOT, __main__, runner
 from evals.metering import RequestMetrics
 from evals.report import (
     PENDING,
     TABLE_BEGIN,
     TABLE_END,
+    ReportError,
     RunInfo,
     percentile,
     summarize,
@@ -28,11 +30,15 @@ from evals.report import (
     write_reports,
 )
 from evals.runner import ScenarioResult, Status, find_cassettes
+from evals.scenario import Scenario, load_scenarios
 from orlandodorival.lm_chat.providers import ProviderConfig
 
-from ..providers.fake_server import FakeServer, Script, sse
+from ..providers.fake_server import SENTINEL_KEY, FakeServer, Script, sse
+from .helpers import written
 
-INFO = RunInfo("live", "openai", "vendor/m", "2026-12-21", "abc1234", 1, 1.0, 4096, 6, "https://x (checked)")
+INFO = RunInfo(
+    "live", "openai", "vendor/m", "2026-12-21", "abc1234", 1, 1.0, 4096, 6, "https://x (checked)", 11
+)
 RESULTS = [
     ScenarioResult(
         "a",
@@ -85,9 +91,10 @@ def test_summary_scores_only_passes_and_failures() -> None:
 
 
 def test_markdown_report() -> None:
-    text = to_markdown(INFO, RESULTS)
-    assert "| Passed | 1/2 (50%), 95% interval 9% to 91% |" in text
-    assert "| Provider errors / skipped / not run | 1 / 1 / 2 |" in text
+    text = to_markdown(INFO, [*RESULTS, ScenarioResult("a", 2, Status.PASS, stale_requests=3)])
+    assert "| Passed | 2/3 (67%), 95% interval 21% to 94% |" in text
+    assert "| Scenarios covered | 2/11 (18%) |" in text
+    assert "| Runs: provider errors / skipped / not run / stale | 1 / 1 / 1 / 1 |" in text
     assert "| Schema-valid tool calls | 2/3 (67%) |" in text
     assert "30 / 10 (1 of 3 requests reported no usage)" in text
     assert "scene: x \\| y &lt;z> |" in text
@@ -117,7 +124,26 @@ def test_summary_table_lists_live_runs_only(tmp_path: Path) -> None:
     write_reports(INFO, RESULTS, tmp_path)
     *_, row = summary_table(tmp_path).splitlines()
     assert row.startswith("| [2026-12-21](evals/results/2026-12-21-openai-vendor--m.md) | openai | vendor/m ")
-    assert "| 1/2 (50%) | 3 | 2/3 (67%) | 0 |" in row
+    # "a" and "b" are not scenarios of today, so both scores are stale.
+    assert "| 1/2 (50%) | 2 of 11 | 2 | 1 | 3 | 2/3 (67%) | 0 |" in row
+
+
+def test_the_table_marks_scores_of_a_changed_scenario_as_stale(tmp_path: Path) -> None:
+    (scenario,) = load_scenarios(["single_edit"])
+    fresh = ScenarioResult("single_edit", 1, Status.PASS, digest=scenario.digest)
+    write_reports(INFO, [fresh], tmp_path / "fresh")
+    write_reports(INFO, [replace(fresh, digest="before")], tmp_path / "old")
+    assert "| 1 of 11 | 0 |" in summary_table(tmp_path / "fresh")
+    assert "| 1 of 11 | 1 |" in summary_table(tmp_path / "old")
+
+
+@pytest.mark.parametrize("answer", ["the key is my-private-value", "see sk-abcdefgh1234", "/home/someone/x"])
+def test_a_report_with_private_data_is_never_written(tmp_path: Path, answer: str) -> None:
+    results = [ScenarioResult("a", 1, Status.PASS, answer=answer)]
+    with pytest.raises(ReportError, match="not written") as caught:
+        write_reports(INFO, results, tmp_path, ("", "my-private-value"))
+    assert answer not in str(caught.value)
+    assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
 
 
 def test_update_table_replaces_only_the_block() -> None:
@@ -162,45 +188,116 @@ def test_usage_errors(argv: list[str], message: str, capsys: pytest.CaptureFixtu
     assert message in capsys.readouterr().err
 
 
-def test_replay_without_cassettes_says_so(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert __main__.main(["run", "--mode", "replay", "--cassettes", str(tmp_path)]) == 0
-    assert "no live run has been recorded yet" in capsys.readouterr().out
+def test_a_replay_of_nothing_is_not_a_success(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert __main__.main(["run", "--mode", "replay", "--cassettes", str(tmp_path)]) == 1
+    assert "Nothing was replayed" in capsys.readouterr().err
 
 
-async def test_live_run_then_replay_from_the_command_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+@pytest.fixture
+async def lm_studio(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[FakeServer]:
+    """A scripted local server that the ``lm_studio`` preset points at, with a key."""
     server = FakeServer()
     await server.start()
-    config = replace(__main__.resolve_config("lm_studio", {}), base_url=server.base_url)
+    config = replace(__main__.resolve_config("lm_studio", {}), base_url=server.base_url, api_key=SENTINEL_KEY)
 
     def resolved(_provider: str, _environ: Mapping[str, str]) -> ProviderConfig:
         return config
 
     monkeypatch.setattr(__main__, "resolve_config", resolved)
-    folders = ["--cassettes", str(tmp_path / "c"), "--results", str(tmp_path / "r")]
-    live = ["run", "--provider", "lm_studio", "--scenarios", "ambiguous_request", *folders]
     server.script("GET", "/v1/models", Script(body='{"data": [{"id": "gemma-4-12b"}]}'))
-    delta = {"choices": [{"index": 0, "delta": {"content": "Which prim?"}, "finish_reason": "stop"}]}
-    server.script("POST", "/v1/chat/completions", Script(chunks=[sse(delta), sse("[DONE]")]))
-    try:  # main() starts its own event loop, so it needs another thread
-        assert await asyncio.to_thread(__main__.main, live, {}) == 0
-        assert "Passed 1/1, estimated cost $0.0000" in capsys.readouterr().out
-        assert "| 1/1 (100%) |" in summary_table(tmp_path / "r")
+    yield server
+    await server.stop()
 
-        server.script("POST", "/v1/chat/completions", Script(status=500, body="{}"))
-        assert await asyncio.to_thread(__main__.main, [*live, "--no-record"], {}) == 1
-    finally:
-        await server.stop()
 
-    again = ["run", "--mode", "replay", *folders]
-    assert await asyncio.to_thread(__main__.main, again) == 0
-    assert "Mode: replay (latency and tokens as recorded)" in capsys.readouterr().out
+def says(text: str) -> Script:
+    delta = {"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": "stop"}]}
+    return Script(chunks=[sse(delta), sse("[DONE]")])
+
+
+def live_command(tmp_path: Path, *scenarios: str) -> list[str]:
+    folders = ["--cassettes", str(tmp_path / "c"), "--results", str(tmp_path / "r")]
+    return ["run", "--provider", "lm_studio", "--scenarios", *scenarios, *folders]
+
+
+async def run_main(argv: list[str]) -> int:
+    """``main`` starts its own event loop, so it needs another thread."""
+    return await asyncio.to_thread(__main__.main, argv, {})
+
+
+async def test_live_run_then_replay_from_the_command_line(
+    tmp_path: Path, lm_studio: FakeServer, capsys: pytest.CaptureFixture[str]
+) -> None:
+    live = live_command(tmp_path, "ambiguous_request")
+    lm_studio.script("POST", "/v1/chat/completions", says("Which prim?"))
+    assert await run_main(live) == 0
+    assert "Passed 1/1, covered 1 of 11 scenarios, skipped 0" in capsys.readouterr().out
+    assert "| 1/1 (100%) | 1 of 11 | 0 |" in summary_table(tmp_path / "r")
+
+    lm_studio.script("POST", "/v1/chat/completions", Script(status=500, body="{}"))
+    assert await run_main([*live, "--no-record"]) == 1
+
+    again = ["run", "--mode", "replay", "--cassettes", str(tmp_path / "c")]
+    assert await run_main(again) == 0
+    out = capsys.readouterr().out
+    assert "Mode: replay (latency and tokens as recorded)" in out
+    assert "Not recorded for lm_studio/gemma-4-12b: audit_missing_assets, " in out
+    assert "skipped / not run / stale | 0 / 0 / 10 / 0 |" in out
+
+    assert await run_main([*again, "--scenarios", "ambiguous_request", "single_edit"]) == 1
+    assert await run_main([*again, "--provider", "openai"]) == 1
 
     (cassette,) = find_cassettes(tmp_path / "c")
     cassette.passed = False
     cassette.save(tmp_path / "c")
-    assert await asyncio.to_thread(__main__.main, again) == 1
+    assert await run_main(again) == 1
+
+
+async def test_a_live_run_where_everything_is_skipped_is_not_complete(
+    tmp_path: Path,
+    lm_studio: FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (scenario,) = load_scenarios(["ambiguous_request"])
+    needy = replace(scenario, requires_tools=("no_such_tool",))
+
+    def only_needy(_ids: Sequence[str] = ()) -> tuple[Scenario, ...]:
+        return (needy,)
+
+    monkeypatch.setattr(__main__, "load_scenarios", only_needy)
+    assert await run_main(live_command(tmp_path, needy.id)) == 1
+    assert "Passed 0/0, covered 0 of 1 scenarios, skipped 1" in capsys.readouterr().out
+    assert [r.method for r in lm_studio.requests] == ["GET"]
+
+
+async def test_an_echoed_key_reaches_no_file(
+    tmp_path: Path, lm_studio: FakeServer, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lm_studio.script("POST", "/v1/chat/completions", says(f"Which prim? Your key is {SENTINEL_KEY}"))
+    assert await run_main(live_command(tmp_path, "ambiguous_request")) == 1
+    captured = capsys.readouterr()
+    assert "the report may hold private data" in captured.err
+    assert SENTINEL_KEY not in captured.out + captured.err
+    assert written(tmp_path) == []
+
+
+async def test_an_interrupted_run_still_reports_what_was_paid_for(
+    tmp_path: Path, lm_studio: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lm_studio.script("POST", "/v1/chat/completions", says("Which prim?"))
+    real = runner.run_scenario
+
+    async def breaks_later(scenario: Scenario, **kwargs: Any) -> ScenarioResult:  # noqa: ANN401
+        if scenario.id == "single_edit":
+            raise RuntimeError("bug")
+        return await real(scenario, **kwargs)
+
+    monkeypatch.setattr(runner, "run_scenario", breaks_later)
+    with pytest.raises(RuntimeError, match="bug"):
+        await run_main(live_command(tmp_path, "ambiguous_request", "single_edit"))
+    (report,) = written(tmp_path / "r")
+    assert json.loads(report)["summary"]["not_run"] == 1
+    assert json.loads(report)["summary"]["passed"] == 1
 
 
 async def test_a_local_default_model_is_matched_by_name() -> None:

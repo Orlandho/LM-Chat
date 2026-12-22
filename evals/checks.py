@@ -18,7 +18,7 @@ from orlandodorival.lm_chat.domain.messages import Message, Role, ToolCall
 from orlandodorival.lm_chat.domain.tools import ToolEffect, ToolSpec
 from orlandodorival.lm_chat.domain.values import JsonObject, JsonValue, parse_json_object
 
-from .probe import Fingerprint, StageProbe, Value
+from .probe import Fingerprint, PrimState, StageProbe, Value
 from .scenario import Constraints, Scenario
 from .schema import validate
 
@@ -76,23 +76,26 @@ def tool_stats(messages: Iterable[Message], specs: dict[str, ToolSpec]) -> ToolS
     """Collect the tool calls of ``messages`` with their validity, errors, rounds and repairs.
 
     A repair is a round with an invalid call, or with arguments that fit the schema but
-    that the tool itself rejected (``ToolArgumentError``).
+    that the tool itself rejected (``ToolArgumentError``). A call that repeats an id of its
+    round is not valid: its result cannot be told apart.
     """
     calls: list[ToolCallRecord] = []
     rounds = repairs = 0
-    round_calls: dict[str, ToolCall] = {}
+    pending: list[ToolCall] = []  # the loop answers the calls of a round in order
+    seen_ids: set[str] = set()
     round_bad = False
     for message in messages:
         if message.role is Role.ASSISTANT:
             repairs += round_bad
             round_bad = False
-            round_calls = {c.id: c for c in message.tool_calls}
+            pending, seen_ids = list(message.tool_calls), set()
             rounds += bool(message.tool_calls)
         elif message.tool_result is not None:
             result = message.tool_result
-            call = round_calls[result.call_id]
+            call = pending.pop(0)
             spec = specs.get(call.name)
-            valid = is_valid_call(call, specs)
+            valid = is_valid_call(call, specs) and call.id not in seen_ids
+            seen_ids.add(call.id)
             round_bad = round_bad or not valid or result.content.startswith(_ARGUMENT_ERROR)
             effect = spec.effect.value if spec else ""
             calls.append(ToolCallRecord(call.name, effect, valid, result.is_error))
@@ -175,10 +178,35 @@ def _unchanged(check: JsonObject, seen: Observation) -> str | None:
     return f"changed but should not: {', '.join(changed)}" if changed else None
 
 
+def _extra_changes(path: str, old: PrimState | None, new: PrimState | None, allowed: JsonObject) -> list[str]:
+    """What changed on a listed prim beyond ``allowed``. A new prim is compared with a blank one."""
+    if new is None:
+        return [f"{path} (removed)"]
+    old = old or new.blank()
+    names = cast("list[str]", allowed.get("properties", []))
+    moved = allowed.get("moved") is True
+    extras: list[str] = []
+    if (old.type_name, old.active, old.schemas) != (new.type_name, new.active, new.schemas):
+        extras.append(f"{path} (type or schemas)")
+    if not _close(new.linear, None if old.linear is None else [*old.linear], DEFAULT_TOLERANCE):
+        extras.append(f"{path} (rotation or scale)")
+    for name in sorted(old.properties.keys() | new.properties.keys()):
+        expected = name in names or (moved and name.startswith("xformOp"))
+        if not expected and old.properties.get(name) != new.properties.get(name):
+            extras.append(f"{path}.{name}")
+    return extras
+
+
 def _only_changed(check: JsonObject, seen: Observation) -> str | None:
-    paths = cast("list[str]", check["paths"])
-    changed = [p for p in _differences(seen) if not _under(p, paths)]
-    return f"collateral change: {', '.join(changed)}" if changed else None
+    allowed = {str(entry["path"]): entry for entry in cast("list[JsonObject]", check["prims"])}
+    after = seen.probe.fingerprint()
+    extras: list[str] = []
+    for path in _differences(seen):
+        if path in allowed:
+            extras += _extra_changes(path, seen.before.get(path), after.get(path), allowed[path])
+        else:
+            extras.append(path)
+    return f"collateral change: {', '.join(extras)}" if extras else None
 
 
 _SCENE_CHECKS: dict[str, Callable[[JsonObject, Observation], str | None]] = {

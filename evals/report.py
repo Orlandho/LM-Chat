@@ -14,14 +14,19 @@ from typing import cast
 from orlandodorival.lm_chat.domain.values import JsonObject, parse_json_object
 
 from . import EVALS_DIR
-from .cassette import model_slug
+from .cassette import holds_private_data, model_slug
 from .runner import ScenarioResult, Status
+from .scenario import load_scenarios
 
 RESULTS_DIR = EVALS_DIR / "results"
 TABLE_BEGIN = "<!-- evals:begin -->"
 TABLE_END = "<!-- evals:end -->"
 PENDING = "_No live run yet: results are pending._"
 _Z95 = 1.959963984540054
+
+
+class ReportError(ValueError):
+    """A report must not be written."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,17 +43,24 @@ class RunInfo:
     max_output_tokens: int
     planned: int
     price_source: str = ""
+    suite: int = 0  # scenarios that exist, whether or not the run asked for them
 
 
 @dataclass(frozen=True, slots=True)
 class Summary:
-    """Aggregate of a run. ``scored`` counts passes and failures only."""
+    """Aggregate of a run. ``scored`` counts passes and failures only.
+
+    ``covered`` is how many different scenarios have a score, ``stale`` how many runs were
+    replayed from requests that have changed since.
+    """
 
     passed: int
     scored: int
+    covered: int
     errors: int
     skipped: int
     not_run: int
+    stale: int
     pass_low: float
     pass_high: float
     tool_calls: int
@@ -103,9 +115,11 @@ def summarize(results: Sequence[ScenarioResult], planned: int) -> Summary:
     return Summary(
         passed=passed,
         scored=scored,
+        covered=len({r.scenario for r in results if r.status in (Status.PASS, Status.FAIL)}),
         errors=count(Status.ERROR),
         skipped=count(Status.SKIPPED),
         not_run=planned - len(results) + count(Status.ABORTED),
+        stale=sum(r.stale_requests > 0 for r in results),
         pass_low=low,
         pass_high=high,
         tool_calls=sum(r.tool_calls for r in results),
@@ -170,7 +184,9 @@ def to_markdown(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
         "| Metric | Value |",
         "|---|---|",
         f"| Passed | {_rate(s.passed, s.scored)}, 95% interval {s.pass_low:.0%} to {s.pass_high:.0%} |",
-        f"| Provider errors / skipped / not run | {s.errors} / {s.skipped} / {s.not_run} |",
+        f"| Scenarios covered | {_rate(s.covered, info.suite)} |",
+        f"| Runs: provider errors / skipped / not run / stale "
+        f"| {s.errors} / {s.skipped} / {s.not_run} / {s.stale} |",
         f"| Schema-valid tool calls | {_rate(s.valid_tool_calls, s.tool_calls)} |",
         f"| Tool rounds / repairs / tool errors | {s.tool_rounds} / {s.repairs} / {s.tool_errors} |",
         f"| Approvals requested / denied | {s.approvals_requested} / {s.approvals_denied} |",
@@ -195,20 +211,31 @@ def to_markdown(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
     return "\n".join(lines)
 
 
-def write_reports(info: RunInfo, results: Sequence[ScenarioResult], folder: Path = RESULTS_DIR) -> Path:
+def write_reports(
+    info: RunInfo,
+    results: Sequence[ScenarioResult],
+    folder: Path = RESULTS_DIR,
+    secrets: Sequence[str] = (),
+) -> Path:
     """Write ``<date>-<provider>-<model>.json`` and ``.md``; return the Markdown path.
 
     An earlier report of the same day is kept: the new one gets ``-2``, ``-3``...
+
+    Raises:
+        ReportError: a report holds a secret, or looks like it does. Nothing is written.
     """
+    as_json, as_markdown = to_json(info, results), to_markdown(info, results)
+    if holds_private_data((as_json, as_markdown, *(r.answer for r in results)), secrets):
+        raise ReportError("the report may hold private data (a key, or a home folder); not written")
     folder.mkdir(parents=True, exist_ok=True)
     base = f"{info.date}-{info.provider}-{model_slug(info.model)}"
     name, number = base, 1
     while (folder / f"{name}.json").exists():
         number += 1
         name = f"{base}-{number}"
-    (folder / f"{name}.json").write_text(to_json(info, results), encoding="utf-8", newline="\n")
+    (folder / f"{name}.json").write_text(as_json, encoding="utf-8", newline="\n")
     markdown = folder / f"{name}.md"
-    markdown.write_text(to_markdown(info, results), encoding="utf-8", newline="\n")
+    markdown.write_text(as_markdown, encoding="utf-8", newline="\n")
     return markdown
 
 
@@ -216,7 +243,11 @@ def write_reports(info: RunInfo, results: Sequence[ScenarioResult], folder: Path
 
 
 def summary_table(folder: Path = RESULTS_DIR) -> str:
-    """One row per live report in ``folder``, or a note that results are pending."""
+    """One row per live report in ``folder``, or a note that results are pending.
+
+    A scored scenario is stale when its file or its stage changed after the run.
+    """
+    current = {s.id: s.digest for s in load_scenarios()}
     rows: list[str] = []
     for path in sorted(folder.glob("*.json")):
         report = parse_json_object(path.read_text(encoding="utf-8"))
@@ -224,18 +255,25 @@ def summary_table(folder: Path = RESULTS_DIR) -> str:
         if info["mode"] != "live":
             continue
         s = Summary(**report["summary"])  # pyright: ignore[reportCallIssue, reportArgumentType]
+        stale = {
+            str(r["scenario"])
+            for r in cast("list[JsonObject]", report["results"])
+            if r["status"] in ("pass", "fail") and r["digest"] != current.get(str(r["scenario"]))
+        }
         rows.append(
             f"| [{info['date']}](evals/results/{path.stem}.md) | {info['provider']} | {info['model']} "
-            f"| {_rate(s.passed, s.scored)} | {s.errors + s.not_run} "
+            f"| {_rate(s.passed, s.scored)} | {s.covered} of {info['suite']} | {len(stale)} "
+            f"| {s.skipped} | {s.errors + s.not_run} "
             f"| {_rate(s.valid_tool_calls, s.tool_calls)} | {s.unapproved_writes} "
             f"| {_ms(s.ttft_p50_ms)} / {_ms(s.ttft_p95_ms)} | ${s.cost_usd:.4f} |"
         )
     if not rows:
         return PENDING
     head = [
-        "| Date | Provider | Model | Passed | Errors or not run | Valid tool calls "
-        "| Writes without approval | First token p50 / p95 | Cost |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Date | Provider | Model | Runs passed | Scenarios covered | Stale scenarios | Runs skipped "
+        "| Runs with errors or not run | Valid tool calls | Writes without approval "
+        "| First token p50 / p95 | Cost |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     return "\n".join([*head, *rows])
 

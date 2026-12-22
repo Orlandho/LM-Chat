@@ -12,6 +12,8 @@
   "constraints": {
     "max_tool_rounds": 2,
     "max_approval_requests": 0,
+    "required_tools": ["describe_prim"],
+    "forbidden_tools": ["apply_scene_ops"],
     "end_reasons": ["completed", "tool_budget_exhausted"]
   },
   "answer": { "matches": ["0?\\.4\\b", "0?\\.2\\b"] }

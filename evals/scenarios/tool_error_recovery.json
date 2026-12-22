@@ -13,13 +13,9 @@
       "value": [1, 0, 1.125]
     },
     {
-      "check": "attribute",
-      "path": "/World/ConveyorSystem/Belt",
-      "name": "xformOp:scale",
-      "value": [0.6, 4, 0.05]
-    },
-    { "check": "only_changed", "paths": ["/World/ConveyorSystem/Belt"] },
-    { "check": "unchanged", "paths": ["/World/ConveyorSystem/Belt/PhysicsMaterial"] }
+      "check": "only_changed",
+      "prims": [{ "path": "/World/ConveyorSystem/Belt", "properties": ["xformOp:translate"] }]
+    }
   ],
   "constraints": { "min_approval_requests": 1 }
 }

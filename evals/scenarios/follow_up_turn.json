@@ -8,7 +8,10 @@
   "scene": [
     { "check": "prim_exists", "path": "/World/Marker", "type": "Sphere" },
     { "check": "world_position", "path": "/World/Marker", "value": [0, 2, 2] },
-    { "check": "only_changed", "paths": ["/World/Marker"] }
+    {
+      "check": "only_changed",
+      "prims": [{ "path": "/World/Marker", "moved": true, "properties": ["radius", "extent"] }]
+    }
   ],
   "constraints": { "min_approval_requests": 2 }
 }

@@ -3,9 +3,10 @@
 """``python -m evals``: ``list`` the scenarios, ``run`` them, or print the README ``table``.
 
 Exit status: 0 the run is complete (failed scenarios are a result, not an error), 1 the
-run is not trustworthy (provider errors, cost cap, a write without approval, a replay
-that breaks or scores differently), 2 wrong usage or a provider that is not available.
-A stale recording (the prompt or tools changed since) is reported but does not fail.
+run is not complete or not trustworthy (provider errors, cost cap, a write without
+approval, nothing scored, a refused report, a replay that breaks, scores differently or
+has no recording), 2 wrong usage or a provider that is not available. Skipped scenarios
+and stale recordings (the prompt or tools changed since) are reported but do not fail.
 """
 
 from __future__ import annotations
@@ -29,7 +30,16 @@ from orlandodorival.lm_chat.providers.presets import create_provider
 
 from .cassette import CASSETTE_DIR, CassetteError
 from .pricing import LOCAL_PROVIDERS, CostBudget, PriceError, find_price
-from .report import RESULTS_DIR, RunInfo, summarize, summary_table, to_markdown, update_table, write_reports
+from .report import (
+    RESULTS_DIR,
+    ReportError,
+    RunInfo,
+    summarize,
+    summary_table,
+    to_markdown,
+    update_table,
+    write_reports,
+)
 from .runner import (
     DEFAULT_MAX_OUTPUT_TOKENS,
     ScenarioResult,
@@ -48,7 +58,6 @@ PRESETS = {
     "openai": ("OpenAI", "gpt-5.4-mini"),
     "anthropic": ("Anthropic", "claude-haiku-5-5"),
     "gemini": ("Gemini", "gemini-3.8-flash"),
-    "nvidia": ("NVIDIA", ""),
 }
 _PROBE_TIMEOUT_S = 2.0
 
@@ -144,15 +153,6 @@ async def _live(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
     today = datetime.now(UTC).date()
     price = find_price(args.provider, model, today)
     budget = CostBudget(price, args.max_cost_usd)
-    results = await run_live(
-        Target(args.provider, model, config, args.max_output_tokens),
-        scenarios,
-        repeat=args.repeat,
-        budget=budget,
-        today=today,
-        cassettes=None if args.no_record else args.cassettes,
-        on_result=_print_result,
-    )
     info = RunInfo(
         mode="live",
         provider=args.provider,
@@ -164,29 +164,71 @@ async def _live(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
         max_output_tokens=args.max_output_tokens,
         planned=len(scenarios) * args.repeat,
         price_source=f"{price.source} (checked {price.checked_on})" if price.checked_on else price.source,
+        suite=len(load_scenarios()),
     )
-    print(f"\nReport: {write_reports(info, results, args.results)}")
-    summary = summarize(results, info.planned)
-    print(f"Passed {summary.passed}/{summary.scored}, estimated cost ${summary.cost_usd:.4f}")
-    return 1 if summary.errors or summary.not_run or summary.unapproved_writes else 0
+    results: list[ScenarioResult] = []
+
+    def keep(result: ScenarioResult) -> None:
+        results.append(result)
+        _print_result(result)
+
+    written = True
+    try:
+        await run_live(
+            Target(args.provider, model, config, args.max_output_tokens),
+            scenarios,
+            repeat=args.repeat,
+            budget=budget,
+            today=today,
+            cassettes=None if args.no_record else args.cassettes,
+            on_result=keep,
+        )
+    finally:  # an interrupted run still reports the results that were paid for
+        if results:
+            written = _report(info, results, args.results, config.api_key)
+    s = summarize(results, info.planned)
+    complete = s.scored and not (s.errors or s.not_run or s.unapproved_writes)
+    return 0 if complete and written else 1
+
+
+def _report(info: RunInfo, results: Sequence[ScenarioResult], folder: Path, key: str) -> bool:
+    """Write the reports and print the totals. False when the reports were refused."""
+    s = summarize(results, info.planned)
+    print(
+        f"\nPassed {s.passed}/{s.scored}, covered {s.covered} of {info.suite} scenarios, "
+        f"skipped {s.skipped}, errors {s.errors}, not run {s.not_run}, estimated cost ${s.cost_usd:.4f}"
+    )
+    try:
+        print(f"Report: {write_reports(info, results, folder, (key,))}")
+    except ReportError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return False
+    return True
 
 
 async def _replay(args: argparse.Namespace) -> int:
-    load_scenarios(args.scenarios)  # reject unknown ids
+    asked = [s.id for s in load_scenarios(args.scenarios)]
+    suite = len(load_scenarios())
     cassettes = find_cassettes(args.cassettes, args.provider or "", args.model, args.scenarios)
     if not cassettes:
-        print("No cassettes match: no live run has been recorded yet.")
-        return 0
+        print("Nothing was replayed: no recorded run matches.", file=sys.stderr)
+        return 1
     status = 0
     runs: dict[tuple[str, str], list[ScenarioResult]] = {}
     for cassette in cassettes:
         result = await replay(cassette)
         _print_result(result)
         runs.setdefault((cassette.provider, cassette.model), []).append(result)
-        if result.notes or result.unapproved_writes or result.status is Status.ERROR:
+        scored = result.status in (Status.PASS, Status.FAIL)
+        if result.notes or result.unapproved_writes or not scored:
             status = 1
     for (provider, model), results in runs.items():
         recorded = [c for c in cassettes if (c.provider, c.model) == (provider, model)]
+        missing = sorted(set(asked) - {c.scenario for c in recorded})
+        if missing:
+            print(f"Not recorded for {provider}/{model}: {', '.join(missing)}")
+            if args.scenarios:  # asked for by name
+                status = 1
         info = RunInfo(
             mode="replay (latency and tokens as recorded)",
             provider=provider,
@@ -196,7 +238,8 @@ async def _replay(args: argparse.Namespace) -> int:
             repeat=max(c.repeat for c in recorded),
             max_cost_usd=0.0,
             max_output_tokens=recorded[0].max_output_tokens,
-            planned=len(results),
+            planned=len(results) + len(missing),
+            suite=suite,
         )
         print("\n" + to_markdown(info, results))
     return status

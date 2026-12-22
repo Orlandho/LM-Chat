@@ -39,11 +39,11 @@ from evals.runner import (
     run_live,
 )
 from evals.scenario import load_scenarios
-from orlandodorival.lm_chat.domain import Message, ProviderErrorKind, StreamError
+from orlandodorival.lm_chat.domain import JsonObject, Message, ProviderErrorKind, StreamError
 from orlandodorival.lm_chat.providers import ChatRequest, ProviderConfig, ProviderKind
 
 from ..providers.fake_server import SENTINEL_KEY, FakeServer, Script, collect, sse, terminal_of
-from .helpers import BLUE
+from .helpers import BLUE, written
 
 TODAY = date(2026, 12, 21)
 CHAT = "/v1/chat/completions"
@@ -72,11 +72,6 @@ def move_call() -> list[bytes]:
     function = {"name": "apply_scene_ops", "arguments": json.dumps({"ops": ops})}
     call = {"index": 0, "id": "c1", "type": "function", "function": function}
     return [chunk({"tool_calls": [call]}), chunk({}, "tool_calls"), sse("[DONE]")]
-
-
-def written(folder: Path) -> list[str]:
-    """The text of every cassette under ``folder``."""
-    return [path.read_text(encoding="utf-8") for path in folder.glob("**/*.json")]
 
 
 class SequenceServer(FakeServer):
@@ -295,6 +290,46 @@ def test_private_data_is_never_written(tmp_path: Path, chunks: list[str]) -> Non
     assert written(tmp_path) == []
 
 
+@pytest.mark.parametrize(
+    "events",
+    [
+        [{"choices": [{"delta": {"content": piece}}]} for piece in ("key: my-pri", "vate-value")],
+        [{"delta": {"type": "text_delta", "text": piece}} for piece in ("my-pri", "vate-value")],
+        [{"delta": {"partial_json": piece}} for piece in ('{"a": "my-pri', 'vate-value"}')],
+        [{"candidates": [{"content": {"parts": [{"text": p}]}}]} for p in ("my-pri", "vate-value")],
+        [{"choices": [{"delta": {"content": piece}}]} for piece in ("sk-ab", "cdefgh1234")],
+    ],
+)
+def test_a_key_split_over_two_deltas_is_never_written(tmp_path: Path, events: list[JsonObject]) -> None:
+    chunks = [sse(event).decode() for event in events]
+    cassette = replace(SAMPLE, interactions=[Interaction("/x", None, 200, "", chunks)])
+    with pytest.raises(CassetteError, match="not written"):
+        cassette.save(tmp_path, secrets=("my-private-value",))
+    assert written(tmp_path) == []
+
+
+async def test_a_server_that_echoes_the_key_in_pieces_is_not_recorded(tmp_path: Path) -> None:
+    pieces = [chunk({"content": SENTINEL_KEY[:9]}), chunk({"content": SENTINEL_KEY[9:]})]
+    (result,), _ = await record(tmp_path, move_call(), [*pieces, *answer("")[1:]])
+    assert SENTINEL_KEY in result.answer
+    assert "not written" in result.notes[0]
+    assert written(tmp_path) == []
+
+
+async def test_a_stream_with_only_done_is_an_error_and_not_a_failure(tmp_path: Path) -> None:
+    (result,), _ = await record(tmp_path, [sse("[DONE]")])
+    assert result.status is Status.ERROR
+    assert written(tmp_path) == []
+
+
+async def test_a_recording_that_cannot_be_written_does_not_lose_the_result(tmp_path: Path) -> None:
+    blocked = tmp_path / "file"
+    blocked.write_text("", encoding="utf-8")
+    (result,), _ = await record(blocked, move_call(), answer("Moved."))
+    assert result.status is Status.PASS
+    assert "the recording was not written" in result.notes[0]
+
+
 def test_ordinary_text_is_not_a_leak() -> None:
     assert count_leaks("The task-based approach needs your authorization. Users / home. ask-me") == 0
 
@@ -323,5 +358,5 @@ def test_committed_cassettes_hold_no_credentials() -> None:
     for path in COMMITTED:
         cassette = Cassette.load(path)
         assert path == cassette.location()
-        streams = "\n".join("".join(i.chunks) for i in cassette.interactions)
-        assert count_leaks(path.read_text(encoding="utf-8")) + count_leaks(streams) == 0, path.name
+        texts = [path.read_text(encoding="utf-8"), *cassette.streams()]
+        assert sum(count_leaks(text) for text in texts) == 0, path.name

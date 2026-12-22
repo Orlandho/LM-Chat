@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 
 from evals.pricing import FREE, CostBudget
 from evals.runner import ScenarioResult, run_scenario
@@ -118,7 +119,12 @@ def solutions() -> dict[str, Rounds]:
     }
 
 
-async def play(scenario_id: str, rounds: Rounds) -> ScenarioResult:
+def written(folder: Path) -> list[str]:
+    """The text of every JSON file under ``folder``."""
+    return [path.read_text(encoding="utf-8") for path in folder.glob("**/*.json")]
+
+
+async def play(scenario_id: str, model: Rounds | FakeProvider) -> ScenarioResult:
     """Run a scenario file with a scripted model."""
     (scenario,) = load_scenarios([scenario_id])
     return await run_scenario(
@@ -126,6 +132,6 @@ async def play(scenario_id: str, rounds: Rounds) -> ScenarioResult:
         repeat=1,
         model="scripted",
         config=LOCAL,
-        adapter=factory_for(FakeProvider(*rounds)),
+        adapter=factory_for(model if isinstance(model, FakeProvider) else FakeProvider(*model)),
         budget=CostBudget(FREE, math.inf),
     )

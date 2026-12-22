@@ -127,10 +127,27 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["check", "paths"],
+          "required": ["check", "prims"],
+          "description": "Every prim that may change or be created, and what may change on it. Anything else is a failure: another prim (children included), property, type, schema, rotation or scale.",
           "properties": {
             "check": { "const": "only_changed" },
-            "paths": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/path" } }
+            "prims": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {
+                  "path": { "$ref": "#/$defs/path" },
+                  "properties": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                  "moved": {
+                    "type": "boolean",
+                    "description": "Its position may change, written with any transform op."
+                  }
+                }
+              }
+            }
           }
         }
       ]

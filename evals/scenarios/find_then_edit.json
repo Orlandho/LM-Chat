@@ -22,7 +22,10 @@
     },
     {
       "check": "only_changed",
-      "paths": ["/World/Materials/AerospaceAluminum/PBRShader", "/World/Materials/AnodizedBlue/PBRShader"]
+      "prims": [
+        { "path": "/World/Materials/AerospaceAluminum/PBRShader", "properties": ["inputs:roughness"] },
+        { "path": "/World/Materials/AnodizedBlue/PBRShader", "properties": ["inputs:roughness"] }
+      ]
     }
   ],
   "constraints": { "min_approval_requests": 1, "read_before_write": true }

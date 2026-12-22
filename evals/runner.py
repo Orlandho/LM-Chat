@@ -81,6 +81,7 @@ class ScenarioResult:
     answer: str = ""
     auth_failed: bool = False
     stale_requests: int = 0  # replay only: requests that differ from the recorded ones
+    digest: str = ""  # ``Scenario.digest`` at the time of the run
 
 
 def local_adapter(upstream: str) -> ProviderFactory:
@@ -141,7 +142,7 @@ async def run_scenario(
         missing = [name for name in scenario.requires_tools if name not in session.tool_names]
         if missing:
             reason = f"needs the tool {', '.join(missing)}"
-            return ScenarioResult(scenario.id, repeat, Status.SKIPPED, [reason])
+            return ScenarioResult(scenario.id, repeat, Status.SKIPPED, [reason], digest=scenario.digest)
         turns = await _ask_all(session, scenario.prompts)
     messages: list[Message] = [m for turn in turns for m in turn.new_messages]
     stats = tool_stats(messages, metered[0].tools)
@@ -162,6 +163,7 @@ async def run_scenario(
         requests=metered[0].requests,
         cost_usd=budget.spent - spent,
         answer=answer_text(turns[-1]),
+        digest=scenario.digest,
     )
     error = turns[-1].error
     if error is not None:
@@ -256,6 +258,8 @@ def _record(target: Target, result: ScenarioResult, proxy: RecordingProxy, today
         cassette.save(folder, secrets=(target.config.api_key,))
     except CassetteError as exc:
         result.notes.append(str(exc))
+    except OSError as exc:  # a full disk must not lose a result that was paid for
+        result.notes.append(f"the recording was not written ({type(exc).__name__})")
 
 
 # --------------------------------------------------------------------------- replay
