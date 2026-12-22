@@ -96,7 +96,8 @@ rewrite. This page is the short path through it. Package paths are relative to
 
 ## Not done yet for 2.0.0
 
-- Final evaluation runs, and a successful live call to OpenAI and to Gemini.
-- Runs with a real model in Kit.
-- <!-- PENDING(release ZIP): remove this item when the install is checked. -->
-  Install from the release ZIP in a clean Kit app.
+- A successful live call to OpenAI and to Gemini.
+- Install from the release ZIP in a full Kit app. It was checked in a clean Kit SDK.
+- A second real model in Kit, and a person at the keyboard: the runs in Kit used one local model and
+  scripted input.
+- The frame-time target in the viewport: [measurements](acceptance/kit-lm-studio.md#11-frame-time).

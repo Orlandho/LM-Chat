@@ -1,0 +1,1313 @@
+{
+ "phases": [
+  {
+   "phase": "idle before lmchat",
+   "limiter": "default",
+   "frames": 227,
+   "seconds": 1.99,
+   "p50": 8.67,
+   "p95": 9.44,
+   "max": 9.87,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 199,
+    "seconds": 1.99,
+    "p50": 8.68,
+    "p95": 17.5,
+    "max": 18.42,
+    "over_16_6": 28
+   },
+   "viewport": {
+    "fps": 114.2,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "lmchat",
+   "limiter": "default",
+   "prompt": "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8).",
+   "whole_turn": {
+    "frames": 125,
+    "seconds": 1.1,
+    "p50": 8.65,
+    "p95": 9.78,
+    "max": 20.17,
+    "over_16_6": 1,
+    "viewport_frames": {
+     "frames": 85,
+     "seconds": 1.1,
+     "p50": 9.25,
+     "p95": 17.97,
+     "max": 35.53,
+     "over_16_6": 36
+    }
+   },
+   "viewport": {
+    "fps": 81.6,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "transcript": [
+    [
+     "role",
+     "You"
+    ],
+    [
+     "user",
+     "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8)."
+    ],
+    [
+     "tool",
+     "Tool call: apply_scene_ops (write)"
+    ],
+    [
+     "tool_result",
+     "apply_scene_ops: applied 1 op(s) as one undo step"
+    ],
+    [
+     "role",
+     "Assistant"
+    ],
+    [
+     "assistant",
+     "word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word22 word23 word24 word25 word26 word27 word28 word29 word30 word31 word32 word33 word34 word35 word36 word37 word38 word39 "
+    ]
+   ],
+   "applied": true,
+   "one_second_after_approve": {
+    "frames": 113,
+    "seconds": 1.0,
+    "p50": 8.67,
+    "p95": 9.82,
+    "max": 20.17,
+    "over_16_6": 1,
+    "viewport_frames": {
+     "frames": 74,
+     "seconds": 1.0,
+     "p50": 11.68,
+     "p95": 19.46,
+     "max": 35.53,
+     "over_16_6": 34
+    }
+   },
+   "moved_to": [
+    1.0,
+    2.0,
+    0.8
+   ]
+  },
+  {
+   "phase": "idle before plain_open",
+   "limiter": "default",
+   "frames": 227,
+   "seconds": 1.99,
+   "p50": 8.67,
+   "p95": 9.39,
+   "max": 18.04,
+   "over_16_6": 1,
+   "viewport_frames": {
+    "frames": 166,
+    "seconds": 1.99,
+    "p50": 8.9,
+    "p95": 17.9,
+    "max": 26.52,
+    "over_16_6": 60
+   },
+   "viewport": {
+    "fps": 85.6,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "plain_open",
+   "limiter": "default",
+   "frames": 113,
+   "seconds": 0.99,
+   "p50": 8.63,
+   "p95": 9.69,
+   "max": 10.08,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 82,
+    "seconds": 0.99,
+    "p50": 9.09,
+    "p95": 17.87,
+    "max": 18.33,
+    "over_16_6": 31
+   },
+   "viewport": {
+    "fps": 82.6,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "idle before plain_disabled",
+   "limiter": "default",
+   "frames": 228,
+   "seconds": 1.99,
+   "p50": 8.64,
+   "p95": 9.37,
+   "max": 10.37,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 178,
+    "seconds": 1.99,
+    "p50": 8.72,
+    "p95": 17.79,
+    "max": 18.62,
+    "over_16_6": 50
+   },
+   "viewport": {
+    "fps": 89.5,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "plain_disabled",
+   "limiter": "default",
+   "frames": 113,
+   "seconds": 0.99,
+   "p50": 8.62,
+   "p95": 9.72,
+   "max": 10.36,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 84,
+    "seconds": 0.99,
+    "p50": 8.72,
+    "p95": 17.89,
+    "max": 18.73,
+    "over_16_6": 28
+   },
+   "viewport": {
+    "fps": 90.8,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "idle before plain_disabled",
+   "limiter": "default",
+   "frames": 228,
+   "seconds": 2.0,
+   "p50": 8.62,
+   "p95": 9.68,
+   "max": 11.43,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 160,
+    "seconds": 2.0,
+    "p50": 9.11,
+    "p95": 17.89,
+    "max": 18.68,
+    "over_16_6": 67
+   },
+   "viewport": {
+    "fps": 78.9,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "plain_disabled",
+   "limiter": "default",
+   "frames": 113,
+   "seconds": 0.99,
+   "p50": 8.63,
+   "p95": 9.77,
+   "max": 10.39,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 79,
+    "seconds": 0.99,
+    "p50": 9.03,
+    "p95": 17.89,
+    "max": 18.26,
+    "over_16_6": 32
+   },
+   "viewport": {
+    "fps": 81.0,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "idle before plain_open",
+   "limiter": "default",
+   "frames": 226,
+   "seconds": 1.98,
+   "p50": 8.64,
+   "p95": 9.73,
+   "max": 10.22,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 157,
+    "seconds": 1.98,
+    "p50": 9.15,
+    "p95": 17.97,
+    "max": 18.41,
+    "over_16_6": 69
+   },
+   "viewport": {
+    "fps": 79.6,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "plain_open",
+   "limiter": "default",
+   "frames": 112,
+   "seconds": 0.98,
+   "p50": 8.65,
+   "p95": 9.77,
+   "max": 11.91,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 79,
+    "seconds": 0.98,
+    "p50": 9.18,
+    "p95": 17.91,
+    "max": 20.3,
+    "over_16_6": 33
+   },
+   "viewport": {
+    "fps": 79.9,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "idle before lmchat",
+   "limiter": "default",
+   "frames": 227,
+   "seconds": 1.99,
+   "p50": 8.72,
+   "p95": 9.64,
+   "max": 10.07,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 171,
+    "seconds": 1.99,
+    "p50": 9.01,
+    "p95": 17.89,
+    "max": 18.67,
+    "over_16_6": 56
+   },
+   "viewport": {
+    "fps": 83.9,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "lmchat",
+   "limiter": "default",
+   "prompt": "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8).",
+   "whole_turn": {
+    "frames": 125,
+    "seconds": 1.1,
+    "p50": 8.69,
+    "p95": 9.42,
+    "max": 11.8,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 96,
+     "seconds": 1.1,
+     "p50": 8.99,
+     "p95": 17.84,
+     "max": 18.26,
+     "over_16_6": 29
+    }
+   },
+   "viewport": {
+    "fps": 88.6,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "transcript": [
+    [
+     "role",
+     "You"
+    ],
+    [
+     "user",
+     "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8)."
+    ],
+    [
+     "tool",
+     "Tool call: apply_scene_ops (write)"
+    ],
+    [
+     "tool_result",
+     "apply_scene_ops: applied 1 op(s) as one undo step"
+    ],
+    [
+     "role",
+     "Assistant"
+    ],
+    [
+     "assistant",
+     "word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word22 word23 word24 word25 word26 word27 word28 word29 word30 word31 word32 word33 word34 word35 word36 word37 word38 word39 "
+    ]
+   ],
+   "applied": true,
+   "one_second_after_approve": {
+    "frames": 113,
+    "seconds": 1.0,
+    "p50": 8.68,
+    "p95": 9.65,
+    "max": 11.8,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 87,
+     "seconds": 1.0,
+     "p50": 8.96,
+     "p95": 17.86,
+     "max": 18.26,
+     "over_16_6": 26
+    }
+   },
+   "moved_to": [
+    1.0,
+    2.0,
+    0.8
+   ]
+  },
+  {
+   "phase": "idle before plain_open",
+   "limiter": "default",
+   "frames": 228,
+   "seconds": 1.99,
+   "p50": 8.67,
+   "p95": 9.68,
+   "max": 12.88,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 170,
+    "seconds": 1.99,
+    "p50": 8.92,
+    "p95": 18.03,
+    "max": 19.85,
+    "over_16_6": 58
+   },
+   "viewport": {
+    "fps": 86.8,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "plain_open",
+   "limiter": "default",
+   "frames": 113,
+   "seconds": 0.99,
+   "p50": 8.65,
+   "p95": 9.39,
+   "max": 9.8,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 84,
+    "seconds": 0.99,
+    "p50": 8.87,
+    "p95": 17.68,
+    "max": 18.25,
+    "over_16_6": 29
+   },
+   "viewport": {
+    "fps": 84.6,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "idle before lmchat",
+   "limiter": "default",
+   "frames": 227,
+   "seconds": 1.98,
+   "p50": 8.67,
+   "p95": 9.3,
+   "max": 9.84,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 174,
+    "seconds": 1.98,
+    "p50": 8.94,
+    "p95": 17.82,
+    "max": 17.99,
+    "over_16_6": 53
+   },
+   "viewport": {
+    "fps": 88.7,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "lmchat",
+   "limiter": "default",
+   "prompt": "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8).",
+   "whole_turn": {
+    "frames": 125,
+    "seconds": 1.1,
+    "p50": 8.67,
+    "p95": 9.58,
+    "max": 13.32,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 92,
+     "seconds": 1.1,
+     "p50": 8.81,
+     "p95": 18.05,
+     "max": 18.44,
+     "over_16_6": 33
+    }
+   },
+   "viewport": {
+    "fps": 81.9,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "transcript": [
+    [
+     "role",
+     "You"
+    ],
+    [
+     "user",
+     "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8)."
+    ],
+    [
+     "tool",
+     "Tool call: apply_scene_ops (write)"
+    ],
+    [
+     "tool_result",
+     "apply_scene_ops: applied 1 op(s) as one undo step"
+    ],
+    [
+     "role",
+     "Assistant"
+    ],
+    [
+     "assistant",
+     "word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word22 word23 word24 word25 word26 word27 word28 word29 word30 word31 word32 word33 word34 word35 word36 word37 word38 word39 "
+    ]
+   ],
+   "applied": true,
+   "one_second_after_approve": {
+    "frames": 114,
+    "seconds": 1.0,
+    "p50": 8.66,
+    "p95": 9.71,
+    "max": 13.32,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 85,
+     "seconds": 1.0,
+     "p50": 8.81,
+     "p95": 17.83,
+     "max": 18.44,
+     "over_16_6": 28
+    }
+   },
+   "moved_to": [
+    1.0,
+    2.0,
+    0.8
+   ]
+  },
+  {
+   "phase": "idle before plain_disabled",
+   "limiter": "default",
+   "frames": 226,
+   "seconds": 1.99,
+   "p50": 8.64,
+   "p95": 10.21,
+   "max": 22.98,
+   "over_16_6": 1,
+   "viewport_frames": {
+    "frames": 167,
+    "seconds": 1.99,
+    "p50": 8.85,
+    "p95": 18.59,
+    "max": 26.18,
+    "over_16_6": 56
+   },
+   "viewport": {
+    "fps": 84.9,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "plain_disabled",
+   "limiter": "default",
+   "frames": 114,
+   "seconds": 0.99,
+   "p50": 8.6,
+   "p95": 9.37,
+   "max": 11.77,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 85,
+    "seconds": 0.99,
+    "p50": 8.75,
+    "p95": 17.67,
+    "max": 18.45,
+    "over_16_6": 29
+   },
+   "viewport": {
+    "fps": 84.8,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "idle before lmchat",
+   "limiter": "off",
+   "frames": 881,
+   "seconds": 1.99,
+   "p50": 1.92,
+   "p95": 4.32,
+   "max": 14.56,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 170,
+    "seconds": 1.99,
+    "p50": 11.47,
+    "p95": 18.49,
+    "max": 23.59,
+    "over_16_6": 12
+   },
+   "viewport": {
+    "fps": 86.5,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "lmchat",
+   "limiter": "off",
+   "prompt": "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8).",
+   "whole_turn": {
+    "frames": 425,
+    "seconds": 0.95,
+    "p50": 2.03,
+    "p95": 3.46,
+    "max": 14.18,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 80,
+     "seconds": 0.95,
+     "p50": 11.76,
+     "p95": 14.19,
+     "max": 23.29,
+     "over_16_6": 1
+    }
+   },
+   "viewport": {
+    "fps": 84.4,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "transcript": [
+    [
+     "role",
+     "You"
+    ],
+    [
+     "user",
+     "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8)."
+    ],
+    [
+     "tool",
+     "Tool call: apply_scene_ops (write)"
+    ],
+    [
+     "tool_result",
+     "apply_scene_ops: applied 1 op(s) as one undo step"
+    ],
+    [
+     "role",
+     "Assistant"
+    ],
+    [
+     "assistant",
+     "word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word22 word23 word24 word25 word26 word27 word28 word29 word30 word31 word32 word33 word34 word35 word36 word37 word38 word39 "
+    ]
+   ],
+   "applied": true,
+   "one_second_after_approve": {
+    "frames": 435,
+    "seconds": 1.0,
+    "p50": 2.02,
+    "p95": 3.67,
+    "max": 14.18,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 84,
+     "seconds": 1.0,
+     "p50": 11.76,
+     "p95": 14.53,
+     "max": 24.98,
+     "over_16_6": 3
+    }
+   },
+   "moved_to": [
+    1.0,
+    2.0,
+    0.8
+   ]
+  },
+  {
+   "phase": "idle before plain_open",
+   "limiter": "off",
+   "frames": 797,
+   "seconds": 1.99,
+   "p50": 1.95,
+   "p95": 7.25,
+   "max": 12.16,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 171,
+    "seconds": 1.99,
+    "p50": 11.45,
+    "p95": 13.34,
+    "max": 21.08,
+    "over_16_6": 8
+   },
+   "viewport": {
+    "fps": 88.0,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "plain_open",
+   "limiter": "off",
+   "frames": 465,
+   "seconds": 0.98,
+   "p50": 1.96,
+   "p95": 3.23,
+   "max": 9.66,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 80,
+    "seconds": 0.98,
+    "p50": 12.11,
+    "p95": 16.63,
+    "max": 19.9,
+    "over_16_6": 5
+   },
+   "viewport": {
+    "fps": 81.5,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "idle before plain_disabled",
+   "limiter": "off",
+   "frames": 921,
+   "seconds": 1.97,
+   "p50": 1.68,
+   "p95": 3.37,
+   "max": 35.59,
+   "over_16_6": 1,
+   "viewport_frames": {
+    "frames": 161,
+    "seconds": 1.97,
+    "p50": 11.82,
+    "p95": 19.93,
+    "max": 36.78,
+    "over_16_6": 12
+   },
+   "viewport": {
+    "fps": 84.0,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "plain_disabled",
+   "limiter": "off",
+   "frames": 480,
+   "seconds": 0.98,
+   "p50": 1.76,
+   "p95": 3.44,
+   "max": 10.99,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 84,
+    "seconds": 0.98,
+    "p50": 11.51,
+    "p95": 15.52,
+    "max": 19.75,
+    "over_16_6": 2
+   },
+   "viewport": {
+    "fps": 81.6,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "idle before plain_disabled",
+   "limiter": "off",
+   "frames": 870,
+   "seconds": 1.98,
+   "p50": 1.78,
+   "p95": 5.93,
+   "max": 23.04,
+   "over_16_6": 2,
+   "viewport_frames": {
+    "frames": 147,
+    "seconds": 1.98,
+    "p50": 12.53,
+    "p95": 19.88,
+    "max": 47.52,
+    "over_16_6": 18
+   },
+   "viewport": {
+    "fps": 77.3,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "plain_disabled",
+   "limiter": "off",
+   "frames": 477,
+   "seconds": 0.98,
+   "p50": 1.59,
+   "p95": 3.38,
+   "max": 11.32,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 70,
+    "seconds": 0.98,
+    "p50": 13.96,
+    "p95": 19.65,
+    "max": 24.32,
+    "over_16_6": 14
+   },
+   "viewport": {
+    "fps": 66.9,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "idle before plain_open",
+   "limiter": "off",
+   "frames": 916,
+   "seconds": 1.99,
+   "p50": 1.77,
+   "p95": 3.91,
+   "max": 18.05,
+   "over_16_6": 1,
+   "viewport_frames": {
+    "frames": 171,
+    "seconds": 1.99,
+    "p50": 11.74,
+    "p95": 15.72,
+    "max": 28.56,
+    "over_16_6": 6
+   },
+   "viewport": {
+    "fps": 86.9,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "plain_open",
+   "limiter": "off",
+   "frames": 329,
+   "seconds": 0.98,
+   "p50": 2.02,
+   "p95": 9.34,
+   "max": 11.44,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 76,
+    "seconds": 0.98,
+    "p50": 13.04,
+    "p95": 20.14,
+    "max": 27.95,
+    "over_16_6": 11
+   },
+   "viewport": {
+    "fps": 82.8,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "idle before lmchat",
+   "limiter": "off",
+   "frames": 751,
+   "seconds": 1.99,
+   "p50": 2.01,
+   "p95": 8.22,
+   "max": 10.96,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 169,
+    "seconds": 1.99,
+    "p50": 11.71,
+    "p95": 13.01,
+    "max": 20.01,
+    "over_16_6": 3
+   },
+   "viewport": {
+    "fps": 85.8,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "lmchat",
+   "limiter": "off",
+   "prompt": "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8).",
+   "whole_turn": {
+    "frames": 408,
+    "seconds": 0.98,
+    "p50": 2.03,
+    "p95": 4.7,
+    "max": 11.85,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 83,
+     "seconds": 0.98,
+     "p50": 11.37,
+     "p95": 14.86,
+     "max": 29.43,
+     "over_16_6": 3
+    }
+   },
+   "viewport": {
+    "fps": 83.1,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "transcript": [
+    [
+     "role",
+     "You"
+    ],
+    [
+     "user",
+     "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8)."
+    ],
+    [
+     "tool",
+     "Tool call: apply_scene_ops (write)"
+    ],
+    [
+     "tool_result",
+     "apply_scene_ops: applied 1 op(s) as one undo step"
+    ],
+    [
+     "role",
+     "Assistant"
+    ],
+    [
+     "assistant",
+     "word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word22 word23 word24 word25 word26 word27 word28 word29 word30 word31 word32 word33 word34 word35 word36 word37 word38 word39 "
+    ]
+   ],
+   "applied": true,
+   "one_second_after_approve": {
+    "frames": 429,
+    "seconds": 1.0,
+    "p50": 2.01,
+    "p95": 3.96,
+    "max": 11.85,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 84,
+     "seconds": 1.0,
+     "p50": 11.43,
+     "p95": 14.86,
+     "max": 29.43,
+     "over_16_6": 3
+    }
+   },
+   "moved_to": [
+    1.0,
+    2.0,
+    0.8
+   ]
+  },
+  {
+   "phase": "idle before plain_open",
+   "limiter": "off",
+   "frames": 774,
+   "seconds": 1.99,
+   "p50": 1.98,
+   "p95": 7.22,
+   "max": 19.19,
+   "over_16_6": 2,
+   "viewport_frames": {
+    "frames": 165,
+    "seconds": 1.99,
+    "p50": 11.69,
+    "p95": 18.43,
+    "max": 27.43,
+    "over_16_6": 13
+   },
+   "viewport": {
+    "fps": 82.6,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "plain_open",
+   "limiter": "off",
+   "frames": 292,
+   "seconds": 1.0,
+   "p50": 2.03,
+   "p95": 9.11,
+   "max": 10.52,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 87,
+    "seconds": 1.0,
+    "p50": 11.5,
+    "p95": 15.47,
+    "max": 20.44,
+    "over_16_6": 5
+   },
+   "viewport": {
+    "fps": 85.7,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "idle before lmchat",
+   "limiter": "off",
+   "frames": 1015,
+   "seconds": 1.97,
+   "p50": 1.63,
+   "p95": 2.83,
+   "max": 12.81,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 169,
+    "seconds": 1.97,
+    "p50": 11.68,
+    "p95": 14.21,
+    "max": 24.0,
+    "over_16_6": 3
+   },
+   "viewport": {
+    "fps": 85.6,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "lmchat",
+   "limiter": "off",
+   "prompt": "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8).",
+   "whole_turn": {
+    "frames": 430,
+    "seconds": 0.95,
+    "p50": 1.98,
+    "p95": 3.33,
+    "max": 20.42,
+    "over_16_6": 1,
+    "viewport_frames": {
+     "frames": 81,
+     "seconds": 0.95,
+     "p50": 11.67,
+     "p95": 13.73,
+     "max": 28.74,
+     "over_16_6": 3
+    }
+   },
+   "viewport": {
+    "fps": 85.7,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "transcript": [
+    [
+     "role",
+     "You"
+    ],
+    [
+     "user",
+     "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8)."
+    ],
+    [
+     "tool",
+     "Tool call: apply_scene_ops (write)"
+    ],
+    [
+     "tool_result",
+     "apply_scene_ops: applied 1 op(s) as one undo step"
+    ],
+    [
+     "role",
+     "Assistant"
+    ],
+    [
+     "assistant",
+     "word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word22 word23 word24 word25 word26 word27 word28 word29 word30 word31 word32 word33 word34 word35 word36 word37 word38 word39 "
+    ]
+   ],
+   "applied": true,
+   "one_second_after_approve": {
+    "frames": 433,
+    "seconds": 1.0,
+    "p50": 2.01,
+    "p95": 3.91,
+    "max": 20.42,
+    "over_16_6": 1,
+    "viewport_frames": {
+     "frames": 84,
+     "seconds": 1.0,
+     "p50": 11.74,
+     "p95": 13.98,
+     "max": 28.74,
+     "over_16_6": 5
+    }
+   },
+   "moved_to": [
+    1.0,
+    2.0,
+    0.8
+   ]
+  },
+  {
+   "phase": "idle before plain_disabled",
+   "limiter": "off",
+   "frames": 816,
+   "seconds": 1.98,
+   "p50": 1.82,
+   "p95": 8.12,
+   "max": 12.09,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 172,
+    "seconds": 1.98,
+    "p50": 11.57,
+    "p95": 16.46,
+    "max": 21.06,
+    "over_16_6": 9
+   },
+   "viewport": {
+    "fps": 86.4,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "plain_disabled",
+   "limiter": "off",
+   "frames": 431,
+   "seconds": 1.0,
+   "p50": 1.65,
+   "p95": 6.27,
+   "max": 18.76,
+   "over_16_6": 2,
+   "viewport_frames": {
+    "frames": 68,
+    "seconds": 1.0,
+    "p50": 11.7,
+    "p95": 35.64,
+    "max": 51.35,
+    "over_16_6": 14
+   },
+   "viewport": {
+    "fps": 86.4,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  }
+ ],
+ "viewport_found": true,
+ "viewport_ready_s": 2.2,
+ "settings": {
+  "/app/vsync": false,
+  "/app/runLoops/main/rateLimitEnabled": true,
+  "/app/runLoops/main/rateLimitFrequency": 120,
+  "/app/runLoopsGlobal/syncToPresent": false,
+  "/app/asyncRendering": true,
+  "/app/hydraEngine/waitIdle": false,
+  "/renderer/active": "rtx",
+  "/app/window/width": 1280,
+  "/app/window/height": 720,
+  "/rtx/post/dlss/execMode": 3,
+  "/rtx/rendermode": "RaytracedLighting"
+ },
+ "kit": "107.3.7+production.285824.9f6d3f04.gl",
+ "status": "Ready. Model: fake-model",
+ "settings_off": {
+  "/app/vsync": false,
+  "/app/runLoops/main/rateLimitEnabled": false,
+  "/app/runLoops/main/rateLimitFrequency": 120,
+  "/app/runLoopsGlobal/syncToPresent": false,
+  "/app/asyncRendering": true,
+  "/app/hydraEngine/waitIdle": false,
+  "/renderer/active": "rtx",
+  "/app/window/width": 1280,
+  "/app/window/height": 720,
+  "/rtx/post/dlss/execMode": 3,
+  "/rtx/rendermode": "RaytracedLighting"
+ },
+ "done": true
+}

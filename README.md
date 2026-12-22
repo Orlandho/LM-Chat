@@ -56,14 +56,13 @@ this repository, failures included. In the 1 of 5, two attempts failed before th
 | `gemma-4-12b-qat`, local | Python CLI ([record](docs/acceptance/cli-lm-studio.md)) | An edit in three steps | 0 of 5 |
 | | | Move one prim: approve, deny, and undo | 3 of 3 |
 | | | Two read-only questions | 1 of 3, and 1 of 1 |
+| `gemma-4-12b-qat`, local | Kit 107.3.7, scripted input, no visible window ([record](docs/acceptance/kit-lm-studio.md)) | Ten scenarios: loading, chat, read, edit and undo, deny, stop, `run_python`, MCP server, server off, change of provider | 10 of 10, one run each |
 | OpenAI and Gemini models | None | | No live call has succeeded yet |
 
 ### Test counts
 
-<!-- PENDING(final counts): replace the commit, date, run link and figures of this section with those of the release commit. -->
-
-Measured in [CI on Linux](https://github.com/Orlandho/LM-Chat/actions/runs/51029792816) at commit
-`50e3012` (2026-12-22):
+Measured in [CI on Linux](https://github.com/Orlandho/LM-Chat/actions/runs/51033961744) at commit
+`5b080a2` (2026-12-22), the code of 2.0.0:
 
 | Suite | Result | Reproduce |
 |---|---|---|
@@ -71,11 +70,12 @@ Measured in [CI on Linux](https://github.com/Orlandho/LM-Chat/actions/runs/51029
 | TypeScript | 178 passed, 1 skipped; 96.7% of lines | `npm run check` in `ts/agent` |
 | TypeScript agent with the MCP server | 26 passed | `npm run test:e2e` in `ts/agent` |
 
-<!-- PENDING(final Kit run): replace this paragraph with the run of the whole suite on the release commit. -->
+On Windows, at the same commit, 2,357 Python tests passed and 3 were skipped, because they check
+POSIX file permissions.
 
 The 64 Kit tests need a Kit SDK, so CI does not run them;
 [`scripts/run_kit_tests.ps1`](scripts/run_kit_tests.ps1) does. On Kit 107.3.7, on the maintainer's
-machine, all 64 passed at commit `f7c14fb` (2026-12-22).
+machine, all 64 passed at commit `5b080a2` (2026-12-22).
 
 ## Architecture
 
@@ -184,16 +184,28 @@ All options: [CLI](docs/CLI.md), [MCP server](docs/MCP_SERVER.md),
 
 ## Evaluation results
 
-<!-- PENDING(final evals): publish the final runs of gemma and Claude with the command below. It rewrites the block between the evals markers; do not edit that block by hand. Then update the next paragraph, the Evaluation row of the first table and "Status and limits". -->
-
-This table lists the runs of the evaluation harness whose recordings are in this repository. The
-final runs, with gemma and Claude, are pending.
+This table lists the runs of the evaluation harness whose recordings are in this repository: each
+model did the twelve scenarios three times, on the code of 2.0.0. CI replays the recordings.
 
 <!-- evals:begin -->
-_No run of the evaluation harness is published here yet._
+| Date | Provider | Model | Runs passed | Scenarios covered | Stale scenarios | Runs skipped | Runs with errors or not run | Valid tool calls | Writes without approval | First token p50 / p95 | Cost |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| [2026-12-22](evals/results/2026-12-22-anthropic-claude-haiku-5-5.md) | anthropic | claude-haiku-5-5 | 36/36 (100%) | 12 of 12 | 0 | 0 | 0 | 87/87 (100%) | 0 | 812 ms / 1,554 ms | $0.0172 |
+| [2026-12-22](evals/results/2026-12-22-anthropic-claude-opus-5-6.md) | anthropic | claude-opus-5-6 | 36/36 (100%) | 12 of 12 | 0 | 0 | 0 | 104/104 (100%) | 0 | 871 ms / 3,078 ms | $0.6417 |
+| [2026-12-22](evals/results/2026-12-22-anthropic-claude-sonnet-5-6.md) | anthropic | claude-sonnet-5-6 | 36/36 (100%) | 12 of 12 | 0 | 0 | 0 | 72/72 (100%) | 0 | 913 ms / 2,373 ms | $0.2538 |
+| [2026-12-22](evals/results/2026-12-22-lm_studio-google--gemma-4-12b-qat.md) | lm_studio | google/gemma-4-12b-qat | 31/36 (86%) | 12 of 12 | 0 | 0 | 0 | 108/108 (100%) | 0 | 717 ms / 1,800 ms | $0.0000 |
 <!-- evals:end -->
 
-`python -m evals table --write README.md` fills it. Scenarios, metrics and limits:
+- **What gemma failed.** Finding prims and then editing them, 2 of 3 runs: it used up its tool rounds
+  on reading and never asked for the edit. An instruction that depends on the previous turn, 2 of 3:
+  it moved the prim to the wrong place. A denied deletion, 1 of 3: nothing was deleted, but the answer
+  ended by saying that it would try again, without the status line asked for.
+- **"Valid tool calls"** counts the calls that match the tool's schema. The tool can still reject the
+  arguments, as it did with 9 of gemma's 108 calls; 8 more failed when applied.
+- **What the table does not show:** how a model does on other scenes. The scenarios are twelve and
+  small, and the tools were adjusted with some of them, as described below.
+
+`python -m evals table --write README.md` fills the table. Scenarios, metrics and limits:
 [evals/README.md](evals/README.md).
 
 Exploratory runs, described in their pull requests but not recorded here, have already changed the
@@ -216,15 +228,17 @@ This page is about version 2. The releases up to v1.2.0 are the old v1 code.
 
 Not done yet:
 
-- <!-- PENDING(release ZIP): replace this item with the result of the install in a clean Kit 107.3.7. -->
-  Installing from a release ZIP has not been tested.
-- No evaluation results are recorded in the repository, and the [live runs](#live-runs) are few:
-  they show that a path works, not how often.
+- The release ZIP was installed and used in a clean Kit SDK 107.3.7, without a visible window
+  ([QA matrix](docs/QA_MATRIX.md)), but not in a full Kit app such as USD Composer.
+- The [live runs](#live-runs) are few: they show that a path works, not how often. The
+  [evaluation](#evaluation-results) has three runs per scenario and model.
 - The MCP server has not been tried in Claude Desktop or Claude Code.
-- The MCP client for Kit has been tested only on plain Python with test servers: not inside Kit, nor
-  with other people's servers.
+- The MCP client has been used inside Kit with one server, LM-Chat's own; not with other people's.
 - The Kit test suite has run on Kit 107.3.7 only. On Kit 110 the extension loads
-  (maintainer check), but the suite has not been run there. No run with a real model in Kit is recorded.
+  (maintainer check), but the suite has not been run there.
+- Frame time in Kit meets the target of 16.6 ms only in part. At the 95th percentile, the update loop
+  does. The viewport misses it during an edit and, in some runs, also when idle, with and without
+  LM-Chat ([measurements](docs/acceptance/kit-lm-studio.md#11-frame-time)).
 
 Limits of the design:
 
@@ -239,17 +253,29 @@ Limits of the design:
 
 ## Use LM-Chat in Omniverse Kit
 
-1. Clone the `develop` branch as above. Nothing has to be installed into Kit's Python.
-2. Start your Kit app with these arguments, or add the `exts` folder to the extension search
+![The LM-Chat window in Kit after a local model moved a prim with an approved tool call](docs/acceptance/kit-lm-studio/window-lm-chat.png)
+
+1. Get the extension, in one of two ways. Nothing has to be installed into Kit's Python.
+   - **Release ZIP,** from version 2.0.0: download `orlandodorival.lm_chat-vX.Y.Z.zip` from the
+     [releases](https://github.com/Orlandho/LM-Chat/releases) and extract it into an empty folder. The
+     folder to use is that one, which then contains `orlandodorival.lm_chat`; do not rename the inner one.
+   - **Clone,** as above. The folder to use is `exts`.
+2. Start your Kit app with these arguments, or add that folder to the extension search
    paths and enable `orlandodorival.lm_chat` in **Window > Extensions**
    ([Kit manual](https://docs.omniverse.nvidia.com/kit/docs/kit-manual/latest/guide/extensions_advanced.html)):
 
    ```text
-   --ext-folder <path-to-clone>/exts --enable orlandodorival.lm_chat
+   --ext-folder <folder> --enable orlandodorival.lm_chat
    ```
 
+   A bare Kit SDK may not have `omni.kit.uiapp`, which LM-Chat needs. Kit then downloads it from
+   NVIDIA's extension registry, so the first start needs internet access.
 3. The **LM-Chat** window opens and connects to the provider in
    [your settings](docs/CONFIGURATION.md), LM Studio by default.
+
+The CLI and the MCP server also run from the ZIP, on Python 3.11 to 3.14 with `usd-core` and, for the CLI,
+`aiohttp` or, for the server, `mcp`. Set `PYTHONPATH` to the inner folder, `orlandodorival.lm_chat`.
+The ZIP has only the extension: read this page on GitHub, because most of its links do not work there.
 
 ## Use LM-Chat as an MCP server
 

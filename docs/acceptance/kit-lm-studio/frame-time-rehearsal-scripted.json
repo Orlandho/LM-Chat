@@ -1,0 +1,637 @@
+{
+ "phases": [
+  {
+   "phase": "extension disabled",
+   "limiter": "default",
+   "frames": 571,
+   "seconds": 5.0,
+   "p50": 8.67,
+   "p95": 9.25,
+   "max": 9.62,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 571,
+    "seconds": 5.0,
+    "p50": 8.67,
+    "p95": 9.23,
+    "max": 9.57,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 114.4,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "window closed",
+   "limiter": "default",
+   "frames": 570,
+   "seconds": 4.98,
+   "p50": 8.67,
+   "p95": 9.25,
+   "max": 9.89,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 564,
+    "seconds": 4.98,
+    "p50": 8.66,
+    "p95": 9.25,
+    "max": 17.97,
+    "over_16_6": 6
+   },
+   "viewport": {
+    "fps": 114.3,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "window open",
+   "limiter": "default",
+   "frames": 570,
+   "seconds": 4.99,
+   "p50": 8.68,
+   "p95": 9.25,
+   "max": 9.71,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 570,
+    "seconds": 4.99,
+    "p50": 8.67,
+    "p95": 9.23,
+    "max": 9.6,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 114.0,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "streaming",
+   "limiter": "default",
+   "prompt": "In about 200 words, explain what a USD stage is. Do not use any tool.",
+   "whole_turn": {
+    "frames": 98,
+    "seconds": 0.86,
+    "p50": 8.67,
+    "p95": 9.38,
+    "max": 10.34,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 98,
+     "seconds": 0.86,
+     "p50": 8.68,
+     "p95": 9.31,
+     "max": 10.31,
+     "over_16_6": 0
+    }
+   },
+   "viewport": {
+    "fps": 113.9,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "transcript": [
+    [
+     "role",
+     "You"
+    ],
+    [
+     "user",
+     "In about 200 words, explain what a USD stage is. Do not use any tool."
+    ],
+    [
+     "role",
+     "Assistant"
+    ],
+    [
+     "assistant",
+     "word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word22 word23 word24 word25 word26 word27 word28 word29 word30 word31 word32 word33 word34 word35 word36 word37 word38 word39 "
+    ]
+   ],
+   "streaming": {
+    "frames": 95,
+    "seconds": 0.84,
+    "p50": 8.67,
+    "p95": 9.38,
+    "max": 10.34,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 95,
+     "seconds": 0.84,
+     "p50": 8.68,
+     "p95": 9.31,
+     "max": 10.31,
+     "over_16_6": 0
+    }
+   }
+  },
+  {
+   "phase": "edit",
+   "limiter": "default",
+   "prompt": "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8).",
+   "whole_turn": {
+    "frames": 125,
+    "seconds": 1.1,
+    "p50": 8.67,
+    "p95": 9.38,
+    "max": 12.8,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 96,
+     "seconds": 1.1,
+     "p50": 8.8,
+     "p95": 17.83,
+     "max": 26.72,
+     "over_16_6": 27
+    }
+   },
+   "viewport": {
+    "fps": 98.4,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "transcript": [
+    [
+     "role",
+     "You"
+    ],
+    [
+     "user",
+     "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8)."
+    ],
+    [
+     "tool",
+     "Tool call: apply_scene_ops (write)"
+    ],
+    [
+     "tool_result",
+     "apply_scene_ops: applied 1 op(s) as one undo step"
+    ],
+    [
+     "role",
+     "Assistant"
+    ],
+    [
+     "assistant",
+     "word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word22 word23 word24 word25 word26 word27 word28 word29 word30 word31 word32 word33 word34 word35 word36 word37 word38 word39 "
+    ]
+   ],
+   "applied": true,
+   "one_second_after_approve": {
+    "frames": 113,
+    "seconds": 1.0,
+    "p50": 8.71,
+    "p95": 9.38,
+    "max": 12.8,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 81,
+     "seconds": 1.0,
+     "p50": 9.11,
+     "p95": 17.91,
+     "max": 26.72,
+     "over_16_6": 31
+    }
+   },
+   "moved_to": [
+    1.0,
+    2.0,
+    0.8
+   ]
+  },
+  {
+   "phase": "edit",
+   "limiter": "default",
+   "prompt": "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8).",
+   "whole_turn": {
+    "frames": 125,
+    "seconds": 1.09,
+    "p50": 8.63,
+    "p95": 9.72,
+    "max": 12.37,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 96,
+     "seconds": 1.09,
+     "p50": 8.77,
+     "p95": 17.82,
+     "max": 20.8,
+     "over_16_6": 29
+    }
+   },
+   "viewport": {
+    "fps": 87.5,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "transcript": [
+    [
+     "role",
+     "You"
+    ],
+    [
+     "user",
+     "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8)."
+    ],
+    [
+     "tool",
+     "Tool call: apply_scene_ops (write)"
+    ],
+    [
+     "tool_result",
+     "apply_scene_ops: applied 1 op(s) as one undo step"
+    ],
+    [
+     "role",
+     "Assistant"
+    ],
+    [
+     "assistant",
+     "word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word22 word23 word24 word25 word26 word27 word28 word29 word30 word31 word32 word33 word34 word35 word36 word37 word38 word39 "
+    ]
+   ],
+   "applied": true,
+   "one_second_after_approve": {
+    "frames": 114,
+    "seconds": 1.0,
+    "p50": 8.65,
+    "p95": 9.72,
+    "max": 12.37,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 88,
+     "seconds": 1.0,
+     "p50": 8.77,
+     "p95": 17.82,
+     "max": 20.8,
+     "over_16_6": 27
+    }
+   },
+   "moved_to": [
+    1.0,
+    2.0,
+    0.8
+   ]
+  },
+  {
+   "phase": "extension disabled",
+   "limiter": "off",
+   "frames": 2369,
+   "seconds": 4.98,
+   "p50": 2.02,
+   "p95": 2.97,
+   "max": 3.92,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 435,
+    "seconds": 4.98,
+    "p50": 11.56,
+    "p95": 13.11,
+    "max": 14.36,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 86.9,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "window closed",
+   "limiter": "off",
+   "frames": 2357,
+   "seconds": 4.98,
+   "p50": 2.03,
+   "p95": 2.98,
+   "max": 3.62,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 563,
+    "seconds": 4.98,
+    "p50": 8.87,
+    "p95": 10.81,
+    "max": 13.71,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 114.7,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "window open",
+   "limiter": "off",
+   "frames": 2221,
+   "seconds": 4.98,
+   "p50": 2.1,
+   "p95": 3.04,
+   "max": 3.47,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 568,
+    "seconds": 4.98,
+    "p50": 8.97,
+    "p95": 10.27,
+    "max": 11.95,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 114.1,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   }
+  },
+  {
+   "phase": "streaming",
+   "limiter": "off",
+   "prompt": "In about 200 words, explain what a USD stage is. Do not use any tool.",
+   "whole_turn": {
+    "frames": 396,
+    "seconds": 0.86,
+    "p50": 2.1,
+    "p95": 2.93,
+    "max": 9.68,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 97,
+     "seconds": 0.86,
+     "p50": 8.7,
+     "p95": 10.93,
+     "max": 12.2,
+     "over_16_6": 0
+    }
+   },
+   "viewport": {
+    "fps": 113.9,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "transcript": [
+    [
+     "role",
+     "You"
+    ],
+    [
+     "user",
+     "In about 200 words, explain what a USD stage is. Do not use any tool."
+    ],
+    [
+     "role",
+     "Assistant"
+    ],
+    [
+     "assistant",
+     "word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word22 word23 word24 word25 word26 word27 word28 word29 word30 word31 word32 word33 word34 word35 word36 word37 word38 word39 "
+    ]
+   ],
+   "streaming": {
+    "frames": 393,
+    "seconds": 0.84,
+    "p50": 2.09,
+    "p95": 2.92,
+    "max": 9.68,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 95,
+     "seconds": 0.84,
+     "p50": 8.7,
+     "p95": 10.93,
+     "max": 12.2,
+     "over_16_6": 0
+    }
+   }
+  },
+  {
+   "phase": "edit",
+   "limiter": "off",
+   "prompt": "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8).",
+   "whole_turn": {
+    "frames": 410,
+    "seconds": 0.96,
+    "p50": 2.22,
+    "p95": 3.12,
+    "max": 11.82,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 79,
+     "seconds": 0.96,
+     "p50": 11.58,
+     "p95": 16.19,
+     "max": 30.55,
+     "over_16_6": 4
+    }
+   },
+   "viewport": {
+    "fps": 91.3,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "transcript": [
+    [
+     "role",
+     "You"
+    ],
+    [
+     "user",
+     "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8)."
+    ],
+    [
+     "tool",
+     "Tool call: apply_scene_ops (write)"
+    ],
+    [
+     "tool_result",
+     "apply_scene_ops: applied 1 op(s) as one undo step"
+    ],
+    [
+     "role",
+     "Assistant"
+    ],
+    [
+     "assistant",
+     "word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word22 word23 word24 word25 word26 word27 word28 word29 word30 word31 word32 word33 word34 word35 word36 word37 word38 word39 "
+    ]
+   ],
+   "applied": true,
+   "one_second_after_approve": {
+    "frames": 431,
+    "seconds": 1.0,
+    "p50": 2.17,
+    "p95": 3.07,
+    "max": 11.82,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 80,
+     "seconds": 1.0,
+     "p50": 11.63,
+     "p95": 16.67,
+     "max": 30.55,
+     "over_16_6": 5
+    }
+   },
+   "moved_to": [
+    1.0,
+    2.0,
+    0.8
+   ]
+  },
+  {
+   "phase": "edit",
+   "limiter": "off",
+   "prompt": "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8).",
+   "whole_turn": {
+    "frames": 445,
+    "seconds": 0.95,
+    "p50": 2.02,
+    "p95": 3.06,
+    "max": 10.41,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 83,
+     "seconds": 0.95,
+     "p50": 11.53,
+     "p95": 13.53,
+     "max": 17.99,
+     "over_16_6": 1
+    }
+   },
+   "viewport": {
+    "fps": 87.8,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "transcript": [
+    [
+     "role",
+     "You"
+    ],
+    [
+     "user",
+     "Move /World/DynamicPayloads/Payload_Blue to translate (1, 2, 0.8)."
+    ],
+    [
+     "tool",
+     "Tool call: apply_scene_ops (write)"
+    ],
+    [
+     "tool_result",
+     "apply_scene_ops: applied 1 op(s) as one undo step"
+    ],
+    [
+     "role",
+     "Assistant"
+    ],
+    [
+     "assistant",
+     "word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word22 word23 word24 word25 word26 word27 word28 word29 word30 word31 word32 word33 word34 word35 word36 word37 word38 word39 "
+    ]
+   ],
+   "applied": true,
+   "one_second_after_approve": {
+    "frames": 462,
+    "seconds": 1.0,
+    "p50": 2.0,
+    "p95": 3.04,
+    "max": 10.41,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 86,
+     "seconds": 1.0,
+     "p50": 11.48,
+     "p95": 13.53,
+     "max": 17.99,
+     "over_16_6": 1
+    }
+   },
+   "moved_to": [
+    1.0,
+    2.0,
+    0.8
+   ]
+  }
+ ],
+ "viewport_found": true,
+ "viewport_ready_s": 2.4,
+ "settings": {
+  "/app/vsync": false,
+  "/app/runLoops/main/rateLimitEnabled": true,
+  "/app/runLoops/main/rateLimitFrequency": 120,
+  "/app/runLoopsGlobal/syncToPresent": false,
+  "/app/asyncRendering": true,
+  "/app/hydraEngine/waitIdle": false,
+  "/renderer/active": "rtx",
+  "/app/window/width": 1280,
+  "/app/window/height": 720,
+  "/rtx/post/dlss/execMode": 3,
+  "/rtx/rendermode": "RaytracedLighting"
+ },
+ "kit": "107.3.7+production.285824.9f6d3f04.gl",
+ "status": "Ready. Model: fake-model",
+ "settings_off": {
+  "/app/vsync": false,
+  "/app/runLoops/main/rateLimitEnabled": false,
+  "/app/runLoops/main/rateLimitFrequency": 120,
+  "/app/runLoopsGlobal/syncToPresent": false,
+  "/app/asyncRendering": true,
+  "/app/hydraEngine/waitIdle": false,
+  "/renderer/active": "rtx",
+  "/app/window/width": 1280,
+  "/app/window/height": 720,
+  "/rtx/post/dlss/execMode": 3,
+  "/rtx/rendermode": "RaytracedLighting"
+ },
+ "done": true
+}
