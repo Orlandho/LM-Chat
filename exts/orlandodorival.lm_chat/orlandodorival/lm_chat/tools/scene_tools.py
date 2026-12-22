@@ -820,7 +820,7 @@ class _ApplySceneOpsTool(_SceneTool):
             text += _name_some(layers, result.stale_layer_count)
         if result.followers:
             text += "; WARNING: these prims reference a moved prim and may have moved with it: "
-            text += one_line(_name_some(result.followers, result.follower_count))
+            text += _json_escaped(_name_some(result.followers, result.follower_count))
         return text
 
 
