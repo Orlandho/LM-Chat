@@ -146,7 +146,7 @@ _APPLY_SCHEMA: JsonObject = {
                     "translate": _VEC3_SCHEMA,
                     "rotate_xyz_deg": _VEC3_SCHEMA,
                     "scale": _VEC3_SCHEMA,
-                    "name": {"type": "string"},
+                    "property": {"type": "string"},
                     "value": {
                         "description": "bool, number, string or array of numbers",
                         "type": ["boolean", "number", "string", "array"],
@@ -168,7 +168,7 @@ _APPLY_DESCRIPTION = (
     "nothing, as one undo step. The user approves each batch. Operations: "
     "create_prim {path, prim_type}; delete_prims {paths}; "
     "set_transform {path, translate?, rotate_xyz_deg?, scale?} (local, XYZ Euler degrees); "
-    "set_attribute {path, name, value}; bind_material {path, material_path}; "
+    "set_attribute {path, property, value}; bind_material {path, material_path}; "
     "group_prims {paths} (new Xform group); move_prim {path, new_path}. "
     "Paths are absolute, e.g. /World/Cube."
 )
@@ -488,7 +488,7 @@ _OP_FIELDS: dict[str, frozenset[str]] = {
     "create_prim": frozenset({"action", "path", "prim_type"}),
     "delete_prims": frozenset({"action", "paths"}),
     "set_transform": frozenset({"action", "path", "translate", "rotate_xyz_deg", "scale"}),
-    "set_attribute": frozenset({"action", "path", "name", "value"}),
+    "set_attribute": frozenset({"action", "path", "property", "value"}),
     "bind_material": frozenset({"action", "path", "material_path"}),
     "group_prims": frozenset({"action", "paths"}),
     "move_prim": frozenset({"action", "path", "new_path"}),
@@ -504,7 +504,7 @@ _OP_BUILDERS: dict[str, Callable[[JsonObject, str], SceneOp]] = {
         scale=_opt_vec3(o, "scale", w),
     ),
     "set_attribute": lambda o, w: SetAttribute(
-        _req_str(o, "path", w), _req_str(o, "name", w), _attr_value(o, w)
+        _req_str(o, "path", w), _req_str(o, "property", w), _attr_value(o, w)
     ),
     "bind_material": lambda o, w: BindMaterial(_req_str(o, "path", w), _req_str(o, "material_path", w)),
     "group_prims": lambda o, w: GroupPrims(_paths(o, w)),
