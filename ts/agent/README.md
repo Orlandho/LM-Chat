@@ -45,6 +45,68 @@ Use `--model` for another one, and `--help` for every option. Text goes to stdou
 activity to stderr; `--json` writes each event to stdout as one JSON line. Exit codes: 0
 finished, 1 provider error, 2 usage or setup error, 130 aborted.
 
+## Edit a USD stage with LM-Chat's MCP server
+
+The agent can drive [LM-Chat's own MCP server](../../README.md#use-lm-chat-as-an-mcp-server),
+which reads and edits one USD file. These commands run both on an example stage with a
+**scripted fake provider**: no model, no key and no network. They need Python 3.11 or later.
+
+Run from the repository root. First, once:
+
+```bash
+# bash (Linux, macOS)
+python3 -m venv .venv
+.venv/bin/python -m pip install mcp==2.4.0 usd-core==26.11
+npm --prefix ts/agent ci --ignore-scripts
+npm --prefix ts/agent run build
+```
+
+```powershell
+# PowerShell (Windows)
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install mcp==2.4.0 usd-core==26.11
+npm --prefix ts/agent ci --ignore-scripts
+npm --prefix ts/agent run build
+```
+
+Start the fake provider in a second terminal, also at the repository root:
+
+```bash
+node ts/agent/tests/helpers/fake-provider.ts 8787
+```
+
+Then run the agent. It asks before the edit and before the save; answer `y` to both.
+
+```bash
+# bash
+export GEMINI_API_KEY=fake GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8787
+node ts/agent/dist/bin.js --provider gemini \
+  --mcp-env "PYTHONPATH=$PWD/exts/orlandodorival.lm_chat" \
+  --mcp ".venv/bin/python -m orlandodorival.lm_chat.mcp_server --stage examples/stages/gemini_industrial_cell.usda --allow-writes --save-to cell-edited.usda" \
+  "Put an orange crate next to the conveyor and save the stage"
+```
+
+```powershell
+# PowerShell
+$env:GEMINI_API_KEY = "fake"; $env:GOOGLE_GEMINI_BASE_URL = "http://127.0.0.1:8787"
+node ts/agent/dist/bin.js --provider gemini `
+  --mcp-env "PYTHONPATH=$PWD\exts\orlandodorival.lm_chat" `
+  --mcp ".venv\Scripts\python.exe -m orlandodorival.lm_chat.mcp_server --stage examples/stages/gemini_industrial_cell.usda --allow-writes --save-to cell-edited.usda" `
+  "Put an orange crate next to the conveyor and save the stage"
+```
+
+The result is `cell-edited.usda`, with a cube at `/World/Crate`; the example is not changed.
+Without `--allow-writes` and `--save-to`, the server offers only its three read tools.
+
+To use a real model, set a real key and remove `GOOGLE_GEMINI_BASE_URL`. That path is
+untested: no live call has succeeded yet.
+
+- Quote a path with spaces inside `--mcp`: `--mcp "'C:\my venv\python.exe' -m ..."`.
+- `--mcp-env` is needed because servers do not inherit your variables. Do not pass secrets
+  in it: other processes can read a command line.
+- If a server's first start is slow (an `npx` download, for example), raise the 30 s limit
+  with `--mcp-timeout 300`.
+
 ## Architecture
 
 ```text
@@ -61,7 +123,7 @@ cli.ts ── loop.ts ──┬── providers/ (openai, anthropic, gemini) ─
   per call and 60,000 characters per result. When a budget runs out, it makes one last
   request with tool calls disabled, so there is still an answer. Tools run only when the model
   stopped to call them, not after a safety filter or a stream that was cut off.
-- `mcp.ts`: starts the servers (30 s limit per startup request), names tools
+- `mcp.ts`: starts the servers (30 s limit per startup request, `--mcp-timeout`), names tools
   `mcp__<server>__<tool>` and calls them. `stdio.ts` ends a server's process tree on Windows.
 - `schema.ts`: maps an MCP input schema to each provider's tool format.
 
@@ -90,6 +152,15 @@ npm run check   # eslint, tsc and vitest with coverage
 ```
 
 The tests need no network and no keys. The coverage gate is 85% of lines.
+
+```bash
+npm run test:e2e   # builds, then runs dist/bin.js against LM-Chat's Python MCP server
+```
+
+These end-to-end tests script the model over local HTTP in each provider's format, answer
+the approval questions and check the saved USD file with usd-core. They use the Python in
+`LMCHAT_PYTHON`, else the repository's `.venv`, else `python`. If it lacks `mcp` or
+`usd-core`, they are skipped with a message; in CI they fail.
 
 The fixtures in `tests/fixtures/` are written by hand from each API's documented stream
 format; they are not captures of live calls.
