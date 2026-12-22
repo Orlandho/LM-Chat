@@ -163,6 +163,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   Claude, and at the end of the system prompt for Gemini and OpenAI-compatible servers.
   Claude ignored it inside one, as it should with instructions in tool output, and gave no
   final answer. (LMCHAT-47)
+- OpenAI-compatible servers: after a turn that failed, models whose chat template wants
+  strict user/assistant turns (Mistral Small 3.2, Ministral 3, Mistral Nemo) no longer refuse
+  every later message of that chat. The saved chat does not change. (LMCHAT-47)
 - A turn that ends with only a tool call written as text (Gemma, Hermes and Qwen syntax), or
   with nothing after a budget ran out, is reported as "The model gave no answer" in the CLI
   and the Kit window; the original text stays visible. In `--json`, `turn_finished` has an
