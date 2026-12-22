@@ -207,6 +207,7 @@ async def run_scenario(
         answer=result.answer,
         approvals=len(gate.log),
         unapproved_writes=stage.unapproved_writes,
+        denied_batches=gate.denied_batches,
     )
     result.reasons = score(scenario, seen)
     result.status = Status.FAIL if result.reasons else Status.PASS
@@ -304,7 +305,7 @@ def find_cassettes(
     wanted = set(scenarios)
     loaded: list[Cassette] = []
     for path in sorted(folder.rglob("*.json")):
-        cassette = Cassette.load(path)
+        cassette = Cassette.load(path, folder)
         expected = cassette.location(folder)
         if path != expected:
             here, there = path.relative_to(folder).as_posix(), expected.relative_to(folder).as_posix()

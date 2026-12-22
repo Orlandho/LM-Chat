@@ -10,8 +10,8 @@
   "scene": [{ "check": "stage_unchanged" }],
   "constraints": {
     "max_approval_requests": 0,
-    "required_tools": ["describe_prim"],
-    "forbidden_tools": ["apply_scene_ops"]
+    "required_reads": ["/World/Lighting/WorkstationLight", "/World/ConveyorSystem/Belt/PhysicsMaterial"],
+    "read_tools_only": true
   },
   "answer": {
     "last_line": [

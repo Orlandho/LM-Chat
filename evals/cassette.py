@@ -164,8 +164,8 @@ class Cassette:
         return [*raw, *(text for stream in raw for text in reassemble(stream))]
 
     @classmethod
-    def load(cls, path: Path) -> Cassette:
-        """Read a cassette file.
+    def load(cls, path: Path, root: Path = CASSETTE_DIR) -> Cassette:
+        """Read a cassette file. An error names it by its path from ``root``.
 
         Raises:
             CassetteError: the file is not a cassette of this format.
@@ -177,7 +177,8 @@ class Cassette:
             interactions = [Interaction(**item) for item in data.pop("interactions")]
             return cls(**data, interactions=interactions)
         except (ValueError, TypeError, KeyError) as exc:
-            raise CassetteError(f"{path.name}: not a valid cassette: {exc}") from exc
+            name = path.relative_to(root).as_posix() if path.is_relative_to(root) else path.name
+            raise CassetteError(f"{name}: not a valid cassette: {exc}") from exc
 
 
 class LocalServer:

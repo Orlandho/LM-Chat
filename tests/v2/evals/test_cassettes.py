@@ -367,8 +367,10 @@ def test_broken_cassettes_are_errors(tmp_path: Path) -> None:
     assert Cassette.load(path) == SAMPLE
     for text in ("[]", "{}", '{"format": 2}', '{"format": 1, "interactions": []}'):
         path.write_text(text, encoding="utf-8")
-        with pytest.raises(CassetteError, match="not a valid cassette"):
+        with pytest.raises(CassetteError, match=r"^single_edit\.1\.json: not a valid cassette"):
             Cassette.load(path)
+        with pytest.raises(CassetteError, match=r"^openai/m/single_edit\.1\.json: not a valid cassette"):
+            find_cassettes(tmp_path)
 
 
 def test_cassette_filters_and_slugs(tmp_path: Path) -> None:
