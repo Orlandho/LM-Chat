@@ -50,18 +50,19 @@ class SceneGateway(Protocol):
     def audit_missing_assets(self, limits: AssetAuditLimits) -> MissingAssetsReport:
         """Return the authored asset paths that do not resolve, with where each is authored.
 
-        Scans every layer the stage uses (not muted layers, and not the layers of
-        payloads that are not loaded) for sublayers, references, payloads and
+        Scans every layer the stage uses for sublayers, references, payloads and
         ``asset``/``asset[]`` attribute values (default and time samples), including
-        specs inside unselected variants. Value clips and asset paths in metadata are not
-        audited. Each path is resolved the way the stage resolves it: its variable
-        expression evaluated, anchored to its layer, in the stage's resolver context.
-        Opens no layer and changes nothing.
+        specs inside unselected variants. Each path is resolved the way the stage resolves
+        it: its variable expression evaluated, anchored to its layer, in the stage's
+        resolver context. Opens no layer and changes nothing, so what is inside muted
+        layers, files the stage has not opened (unselected variants, unloaded payloads,
+        prims below an inactive one) and value clips is not audited, only counted. Asset paths in
+        metadata are neither audited nor counted.
 
         Never contacts another machine: a path that leads to one is counted in
         ``network_unchecked`` unless the stage has its layer open. Expressions that cannot
-        be evaluated and the renderer's material modules are counted too, so nothing is
-        missing only when ``missing`` is empty and ``complete`` is True.
+        be evaluated and the renderer's material modules are counted too. Nothing (outside
+        metadata) is missing only when ``missing`` is empty and ``complete`` is True.
 
         Stops at the first bound of ``limits`` it reaches (missing entries, specs read,
         paths resolved, seconds) and names it in ``stopped``.

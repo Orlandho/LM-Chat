@@ -153,7 +153,100 @@ def test_audit_finds_every_kind_of_missing_asset(usd: UsdApi, project: Project) 
     # root 14 (sublayers 2, references 4, payload 1, textures 7), sub_ok 2, ref_ok 1
     assert report.paths_checked == 17
     assert report.unchecked == 0
+    assert (report.layers_muted, report.layers_not_open, report.prims_with_clips) == (1, 0, 0)
+    assert report.complete is False  # sub_muted.usda
+
+
+# --------------------------------------------------------------------------- what the audit leaves out
+
+
+def _open_with(usd: UsdApi, folder: Path, body: str, *, load: bool = True) -> Any:  # noqa: ANN401 - a pxr Usd.Stage
+    """A stage on ``root.usda`` with ``body``, next to ``inner.usda``, which has a missing texture."""
+    (folder / "inner.usda").write_text(
+        '#usda 1.0\n(\n    defaultPrim = "A"\n)\ndef "A"\n{\n    asset inputs:f = @./gone.png@\n}\n',
+        encoding="utf-8",
+    )
+    (folder / "root.usda").write_text(f"#usda 1.0\n{body}\n", encoding="utf-8")
+    stage_type = usd.Usd.Stage
+    return stage_type.Open(str(folder / "root.usda"), stage_type.LoadAll if load else stage_type.LoadNone)
+
+
+_PAYLOAD = 'def "P" (\n    payload = @./inner.usda@\n)\n{\n}'
+# USD still opens what the inactive prim itself references, but composes nothing below it.
+_INACTIVE = 'def "P" (\n    active = false\n)\n{\n    def "C" (references = @./inner.usda@)\n    {\n    }\n}'
+_VARIANT = """\
+def "V" (
+    variants = {
+        string x = "on"
+    }
+    prepend variantSets = "x"
+)
+{
+    variantSet "x" = {
+        "on" {
+        }
+        "off" (
+            references = [@./inner.usda@, @./inner.usda@</A>]
+        ) {
+        }
+    }
+}"""
+
+
+@pytest.mark.parametrize("body", [_PAYLOAD, _INACTIVE, _VARIANT], ids=["payload", "inactive", "variant"])
+def test_a_file_the_stage_has_not_opened_makes_the_audit_incomplete(
+    usd: UsdApi, tmp_path: Path, body: str
+) -> None:
+    stage = _open_with(usd, tmp_path, body, load=False)
+    inner = str(stage.GetRootLayer().ComputeAbsolutePath("./inner.usda"))
+
+    report = usd.read.audit_missing_assets(stage, _LIMITS)
+
+    assert (report.missing, report.unchecked) == ((), 0)
+    assert report.layers_not_open == 1  # one file, however often it is named
+    assert report.complete is False
+    assert usd.Sdf.Layer.Find(inner) is None  # not opened to find out
+
+    other = usd.Sdf.Layer.FindOrOpen(inner)  # open, but not for this stage: still not scanned
+    assert other
+    assert usd.read.audit_missing_assets(stage, _LIMITS).layers_not_open == 1
+
+
+def test_a_loaded_payload_is_scanned(usd: UsdApi, tmp_path: Path) -> None:
+    report = usd.read.audit_missing_assets(_open_with(usd, tmp_path, _PAYLOAD), _LIMITS)
+    assert [entry.asset_path for entry in report.missing] == ["./gone.png"]
+    assert report.layers_not_open == 0
     assert report.complete is True
+
+
+@pytest.mark.parametrize(
+    "body", ["(\n    subLayers = [@./inner.usda@]\n)", _PAYLOAD], ids=["sublayer", "payload"]
+)
+def test_a_muted_layer_makes_the_audit_incomplete(usd: UsdApi, tmp_path: Path, body: str) -> None:
+    stage = _open_with(usd, tmp_path, body)
+    stage.MuteLayer(str(stage.GetRootLayer().ComputeAbsolutePath("./inner.usda")))
+
+    report = usd.read.audit_missing_assets(stage, _LIMITS)
+
+    assert report.missing == ()
+    assert (report.layers_muted, report.layers_not_open) == (1, 0)  # counted once
+    assert report.complete is False
+
+
+def test_value_clips_make_the_audit_incomplete_and_metadata_does_not(usd: UsdApi, tmp_path: Path) -> None:
+    metadata = "    customData = {\n        asset t = @./gone.png@\n    }\n"
+    clips = (
+        "    clips = {\n        dictionary default = {\n"
+        '            asset[] assetPaths = [@./gone_clip.usd@]\n            string primPath = "/V"\n'
+        "        }\n    }\n"
+    )
+    report = usd.read.audit_missing_assets(_open_with(usd, tmp_path, f'def "V" (\n{clips})\n{{\n}}'), _LIMITS)
+    assert (report.missing, report.prims_with_clips, report.complete) == ((), 1, False)
+
+    (tmp_path / "meta").mkdir()
+    stage = _open_with(usd, tmp_path / "meta", f'def "V" (\n{metadata})\n{{\n}}')
+    report = usd.read.audit_missing_assets(stage, _LIMITS)
+    assert (report.missing, report.prims_with_clips, report.complete) == ((), 0, True)  # documented limit
 
 
 def test_audit_lists_the_layer_stack_before_other_layers(usd: UsdApi, project: Project) -> None:
@@ -694,6 +787,30 @@ def test_layer_stack_never_looks_up_a_network_path(
         LayerInfo("//host.invalid/dir/gone.usda", 1, missing=True),
         LayerInfo("//host.invalid/dir/bare.usda", 1, missing=True),
     ]
+
+
+def test_an_open_network_sublayer_is_found_whatever_the_order_of_its_arguments(
+    usd: UsdApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, looked_up: list[str]
+) -> None:
+    _new_layer(usd, tmp_path / "sub.usda").Save()
+    root = _new_layer(usd, tmp_path / "root.usda")
+    root.subLayerPaths.append("./sub.usda:SDF_FORMAT_ARGS:b=1&a=2")
+    stage = usd.Usd.Stage.Open(root)
+    sub = stage.GetLayerStack()[-1]
+    opened = "//host.invalid/dir/sub.usda:SDF_FORMAT_ARGS:a=2&b=1"  # USD sorts them
+    names = usd.network._layer_names
+
+    def layer_names(layer: Any) -> tuple[str, ...]:  # noqa: ANN401 - a pxr Sdf.Layer
+        if layer == sub:
+            return (opened,)
+        return ("//host.invalid/dir/root.usda",) if layer == root else names(layer)
+
+    monkeypatch.setattr(usd.network, "_layer_names", layer_names)
+    looked_up.clear()
+
+    assert usd.read.layer_stack(stage).layers[-1] == LayerInfo(str(sub.identifier), 1)
+    assert usd.read.audit_missing_assets(stage, _LIMITS).network_unchecked == 0
+    assert looked_up == []
 
 
 def test_a_muted_network_sublayer_is_not_reported(

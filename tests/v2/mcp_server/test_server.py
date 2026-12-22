@@ -153,6 +153,7 @@ async def test_the_layer_tools_return_text_and_structured_data(tmp_path: Path) -
         {"kind": "sublayer", "asset_path": "./gone.usda", "layer": root, "spec_path": ""}
     ]
     assert (data["network_unchecked"], data["complete"], data["stopped"]) == (1, False, None)
+    assert (data["layers_muted"], data["layers_not_open"], data["prims_with_clips"]) == (0, 0, 0)
     assert data["unchecked_examples"][0]["asset_path"] == "//host.invalid/share/a.png"
     assert data_of(stack)["edit_target"] == root
     assert [(layer["identifier"], layer["missing"]) for layer in data_of(stack)["layers"][1:]] == [
