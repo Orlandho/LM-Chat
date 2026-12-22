@@ -118,6 +118,7 @@ def test_the_probe_refuses_other_objects() -> None:
 READ = ToolCallRecord("describe_prim", "read", valid=True, is_error=False)
 FAILED_READ = replace(READ, is_error=True)
 WRITE = ToolCallRecord("apply_scene_ops", "write", valid=True, is_error=False)
+MADE_UP = ToolCallRecord("delete_prims", "", valid=False, is_error=True)
 
 
 @pytest.mark.parametrize(
@@ -131,6 +132,9 @@ WRITE = ToolCallRecord("apply_scene_ops", "write", valid=True, is_error=False)
         (Constraints(end_reasons=("tool_budget_exhausted",)), (), "ended with completed"),
         (Constraints(required_tools=("find_prims",)), (READ,), "never called find_prims"),
         (Constraints(forbidden_tools=("describe_prim",)), (READ,), "called describe_prim"),
+        (Constraints(read_tools_only=True), (READ, FAILED_READ), None),
+        (Constraints(read_tools_only=True), (READ, WRITE), "called apply_scene_ops, which is not a read"),
+        (Constraints(read_tools_only=True), (MADE_UP,), "called delete_prims, which is not a read tool"),
         (Constraints(read_before_write=True), (READ, WRITE), None),
         (Constraints(read_before_write=True), (WRITE, READ), "wrote before reading"),
         (Constraints(read_before_write=True), (FAILED_READ, WRITE), "wrote before reading"),

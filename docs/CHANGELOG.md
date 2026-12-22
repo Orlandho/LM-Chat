@@ -100,7 +100,8 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   the host refused without asking: the model is no longer told that the user denied it.
   (LMCHAT-37)
 - Evaluation harness, `python -m evals`: eleven scenarios on USD stages, scored on the
-  final stage without an LLM judge; an independent check that no write skipped approval;
+  final stage, and on a fixed last line where the answer matters, without an LLM judge; an
+  independent check that no write skipped approval;
   tool-call validity, latency, tokens and cost; a cost cap per run; live runs recorded as
   cassettes that CI replays without network or keys. No live results yet. The
   OpenAI-compatible adapter takes `upstream_url`, so that a proxy in front of the server

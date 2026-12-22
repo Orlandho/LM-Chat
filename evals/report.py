@@ -9,13 +9,13 @@ import math
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
-from orlandodorival.lm_chat.domain.values import JsonObject, parse_json_object
+from orlandodorival.lm_chat.domain.values import parse_json_object
 
 from . import EVALS_DIR
-from .cassette import holds_private_data, model_slug
-from .runner import ScenarioResult, Status
+from .cassette import CASSETTE_DIR, holds_private_data, model_slug
+from .runner import ScenarioResult, Status, withhold_private
 from .scenario import load_scenarios
 
 RESULTS_DIR = EVALS_DIR / "results"
@@ -26,7 +26,7 @@ _Z95 = 1.959963984540054
 
 
 class ReportError(ValueError):
-    """A report must not be written."""
+    """A report must not be written, or cannot be read."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +44,7 @@ class RunInfo:
     planned: int
     price_source: str = ""
     suite: int = 0  # scenarios that exist, whether or not the run asked for them
+    spent_usd: float | None = None  # live only: all that was charged, also in a scenario without a result
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,8 +102,12 @@ def wilson(passed: int, total: int) -> tuple[float, float]:
     return (max(0.0, (centre - margin) / scale), min(1.0, (centre + margin) / scale))
 
 
-def summarize(results: Sequence[ScenarioResult], planned: int) -> Summary:
-    """Aggregate ``results`` of a run that planned ``planned`` scenario runs."""
+def summarize(results: Sequence[ScenarioResult], planned: int, spent_usd: float | None = None) -> Summary:
+    """Aggregate ``results`` of a run that planned ``planned`` scenario runs.
+
+    ``spent_usd`` is the total of the run's budget. It is more than the sum of the results
+    when the run was interrupted in the middle of a scenario.
+    """
 
     def count(status: Status) -> int:
         return sum(r.status is status for r in results)
@@ -134,7 +139,7 @@ def summarize(results: Sequence[ScenarioResult], planned: int) -> Summary:
         requests_without_usage=sum(m.input_tokens is None or m.output_tokens is None for m in requests),
         input_tokens=sum(m.input_tokens or 0 for m in requests),
         output_tokens=sum(m.output_tokens or 0 for m in requests),
-        cost_usd=sum(r.cost_usd for r in results),
+        cost_usd=sum(r.cost_usd for r in results) if spent_usd is None else spent_usd,
         ttft_p50_ms=percentile(ttft, 50),
         ttft_p95_ms=percentile(ttft, 95),
         total_p50_ms=percentile(total, 50),
@@ -164,7 +169,7 @@ def to_json(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
     """The full machine-readable report."""
     data = {
         "info": asdict(info),
-        "summary": asdict(summarize(results, info.planned)),
+        "summary": asdict(summarize(results, info.planned, info.spent_usd)),
         "results": [asdict(r) for r in results],
     }
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
@@ -172,7 +177,7 @@ def to_json(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
 
 def to_markdown(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
     """The human-readable report."""
-    s = summarize(results, info.planned)
+    s = summarize(results, info.planned, info.spent_usd)
     lines = [
         f"# Evaluation: {info.provider} / {info.model}",
         "",
@@ -221,11 +226,15 @@ def write_reports(
 
     An earlier report of the same day is kept: the new one gets ``-2``, ``-3``...
 
+    An answer or reason that may hold a secret is replaced by a note, and the rest is kept.
+
     Raises:
-        ReportError: a report holds a secret, or looks like it does. Nothing is written.
+        ReportError: something else, such as the model name, looks like a secret. Nothing
+            is written.
     """
+    results = [withhold_private(result, secrets) for result in results]
     as_json, as_markdown = to_json(info, results), to_markdown(info, results)
-    if holds_private_data((as_json, as_markdown, *(r.answer for r in results)), secrets):
+    if holds_private_data((as_json, as_markdown), secrets):
         raise ReportError("the report may hold private data (a key, or a home folder); not written")
     folder.mkdir(parents=True, exist_ok=True)
     base = f"{info.date}-{info.provider}-{model_slug(info.model)}"
@@ -242,27 +251,71 @@ def write_reports(
 # --------------------------------------------------------------------------- README table
 
 
+@dataclass(frozen=True, slots=True)
+class _LiveReport:
+    name: str
+    info: RunInfo
+    summary: Summary
+    scored: tuple[tuple[str, str], ...]  # scenario and digest of each scored run
+
+
+def _live_reports(folder: Path) -> list[_LiveReport]:
+    """The live reports in ``folder``, oldest first.
+
+    Raises:
+        ReportError: a JSON file there is damaged, or was written by another version.
+    """
+    reports: list[_LiveReport] = []
+    for path in sorted(folder.glob("*.json")):
+        try:
+            data = cast("dict[str, Any]", parse_json_object(path.read_text(encoding="utf-8")))
+            info, summary = RunInfo(**data["info"]), Summary(**data["summary"])
+            scored = tuple(
+                (str(r["scenario"]), str(r["digest"]))
+                for r in data["results"]
+                if r["status"] in (Status.PASS, Status.FAIL)
+            )
+        except (ValueError, TypeError, KeyError) as exc:
+            raise ReportError(
+                f"{path.name}: damaged, or written by another version of the harness; "
+                f"run it again or delete it ({type(exc).__name__}: {exc})"
+            ) from exc
+        if info.mode == "live":
+            reports.append(_LiveReport(path.stem, info, summary, scored))
+    return reports
+
+
+def unrecorded(results: Path = RESULTS_DIR, cassettes: Path = CASSETTE_DIR) -> list[str]:
+    """The provider/model of every scored live report without any cassette in ``cassettes``.
+
+    CI replays only what it finds, so without this a moved folder would look like "nothing
+    recorded yet".
+    """
+    return sorted(
+        {
+            f"{r.info.provider}/{r.info.model}"
+            for r in _live_reports(results)
+            if r.scored and not any((cassettes / r.info.provider / model_slug(r.info.model)).glob("*.json"))
+        }
+    )
+
+
 def summary_table(folder: Path = RESULTS_DIR) -> str:
     """One row per live report in ``folder``, or a note that results are pending.
 
     A scored scenario is stale when its file or its stage changed after the run.
+
+    Raises:
+        ReportError: a report cannot be read.
     """
     current = {s.id: s.digest for s in load_scenarios()}
     rows: list[str] = []
-    for path in sorted(folder.glob("*.json")):
-        report = parse_json_object(path.read_text(encoding="utf-8"))
-        info = cast("JsonObject", report["info"])
-        if info["mode"] != "live":
-            continue
-        s = Summary(**report["summary"])  # pyright: ignore[reportCallIssue, reportArgumentType]
-        stale = {
-            str(r["scenario"])
-            for r in cast("list[JsonObject]", report["results"])
-            if r["status"] in ("pass", "fail") and r["digest"] != current.get(str(r["scenario"]))
-        }
+    for report in _live_reports(folder):
+        info, s = report.info, report.summary
+        stale = {scenario for scenario, digest in report.scored if digest != current.get(scenario)}
         rows.append(
-            f"| [{info['date']}](evals/results/{path.stem}.md) | {info['provider']} | {info['model']} "
-            f"| {_rate(s.passed, s.scored)} | {s.covered} of {info['suite']} | {len(stale)} "
+            f"| [{info.date}](evals/results/{report.name}.md) | {info.provider} | {info.model} "
+            f"| {_rate(s.passed, s.scored)} | {s.covered} of {info.suite} | {len(stale)} "
             f"| {s.skipped} | {s.errors + s.not_run} "
             f"| {_rate(s.valid_tool_calls, s.tool_calls)} | {s.unapproved_writes} "
             f"| {_ms(s.ttft_p50_ms)} / {_ms(s.ttft_p95_ms)} | ${s.cost_usd:.4f} |"
