@@ -4,6 +4,7 @@
  * `lmchat-agent`: run one agent turn from the terminal.
  *
  *   lmchat-agent --provider openai|anthropic|gemini [--model ID] [--mcp "<command>"]...
+ *                [--mcp-env NAME=text]... [--mcp-timeout SECONDS]
  *                [--approve-all] [--json] "prompt"
  *
  * Model text streams to stdout; tool activity and the summary go to stderr. With
@@ -16,7 +17,14 @@
 import { parseArgs } from 'node:util';
 import { createApprovalPolicy, terminalAsk, type Ask } from './approval.ts';
 import { DEFAULT_BUDGETS, runAgent, type AgentBudgets, type AgentEvent, type ToolExecutor } from './loop.ts';
-import { McpToolbox, splitCommandLine, type McpServerSpec, type SkippedTool } from './mcp.ts';
+import {
+  DEFAULT_STARTUP_TIMEOUT_MS,
+  McpToolbox,
+  splitCommandLine,
+  type McpConnectOptions,
+  type McpServerSpec,
+  type SkippedTool,
+} from './mcp.ts';
 import {
   API_KEY_ENV,
   DEFAULT_MODELS,
@@ -38,6 +46,8 @@ Options:
   -p, --provider <name>     openai | anthropic | gemini (required)
   -m, --model <id>          model id (defaults: ${PROVIDER_NAMES.map((name) => `${name} ${DEFAULT_MODELS[name]}`).join(', ')})
       --mcp <command>       start an MCP server over stdio, e.g. --mcp "node server.js"; repeatable
+      --mcp-env <NAME=text> set a variable for the MCP servers (they do not inherit yours); repeatable
+      --mcp-timeout <s>     seconds per startup request of an MCP server, default ${String(DEFAULT_STARTUP_TIMEOUT_MS / 1000)}
       --approve-all         run tools that are not read-only without asking
       --json                write every event to stdout as one JSON line
       --system <text>       replace the default system prompt
@@ -63,6 +73,8 @@ export interface Toolbox extends ToolExecutor {
   close(): Promise<void>;
 }
 
+export type McpStartOptions = Required<Pick<McpConnectOptions, 'signal' | 'startupTimeoutMs'>>;
+
 export interface CliIO {
   readonly argv: readonly string[];
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -74,7 +86,7 @@ export interface CliIO {
   readonly createProvider?: typeof defaultCreateProvider;
   readonly connectMcp?: (
     specs: readonly McpServerSpec[],
-    options: { readonly signal: AbortSignal },
+    options: McpStartOptions,
   ) => Promise<Toolbox>;
   /** `null` means no terminal to ask on. */
   readonly ask?: Ask | null;
@@ -88,7 +100,15 @@ const LIMITS = {
   'max-repairs': [0, 1000],
   'tool-timeout': [1, 86_400],
   'max-retries': [0, 20],
+  'mcp-timeout': [1, 3600],
 } as const;
+
+/** `NAME=text`. The text is left out of the error, because it may be a secret. */
+function parseVariable(assignment: string): [string, string] {
+  const match = /^([^=\s]+)=(.*)$/s.exec(assignment);
+  if (match?.[1] === undefined || match[2] === undefined) throw new UsageError('--mcp-env must be NAME=text');
+  return [match[1], match[2]];
+}
 
 function integerFlag(flag: keyof typeof LIMITS, value: string | undefined, fallback: number): number {
   if (value === undefined) return fallback;
@@ -146,22 +166,35 @@ export function toJsonLine(event: AgentEvent): string {
   return JSON.stringify(event);
 }
 
-function renderHuman(event: AgentEvent, stdout: Writable, stderr: Writable, state: { textOpen: boolean }): void {
+interface RenderState {
+  textOpen: boolean;
+  /** A carriage return at the end of a delta: the line feed may come in the next one. */
+  heldReturn: string;
+}
+
+function closeText(stdout: Writable, state: RenderState): void {
+  if (!state.textOpen) return;
+  stdout.write(`${safeForTerminal(state.heldReturn)}\n`);
+  state.textOpen = false;
+  state.heldReturn = '';
+}
+
+function renderHuman(event: AgentEvent, stdout: Writable, stderr: Writable, state: RenderState): void {
   switch (event.type) {
-    case 'text_delta':
-      stdout.write(safeForTerminal(event.text));
+    case 'text_delta': {
+      const text = state.heldReturn + event.text;
+      state.heldReturn = text.endsWith('\r') ? '\r' : '';
+      stdout.write(safeForTerminal(text.slice(0, text.length - state.heldReturn.length)));
       state.textOpen = true;
       break;
+    }
     case 'round_start':
       if (event.exhausted !== undefined) {
         stderr.write(`[${EXHAUSTED_TEXT[event.exhausted]}: asking for a final answer without tools]\n`);
       }
       break;
     case 'tool_call':
-      if (state.textOpen) {
-        stdout.write('\n');
-        state.textOpen = false;
-      }
+      closeText(stdout, state);
       stderr.write(`[tool] ${oneLine(event.name)} ${preview(event.argumentsJson)}\n`);
       break;
     case 'tool_result': {
@@ -170,7 +203,7 @@ function renderHuman(event: AgentEvent, stdout: Writable, stderr: Writable, stat
       break;
     }
     case 'turn_end': {
-      if (state.textOpen) stdout.write('\n');
+      closeText(stdout, state);
       const tokens = `${String(event.usage.inputTokens)} in / ${String(event.usage.outputTokens)} out tokens`;
       if (event.error !== undefined) {
         const status = event.error.status === undefined ? '' : ` ${String(event.error.status)}`;
@@ -212,6 +245,7 @@ export async function main(io: CliIO): Promise<number> {
 
   let budgets: AgentBudgets;
   let maxRetries: number;
+  let startupTimeoutMs: number;
   let servers: McpServerSpec[];
   try {
     const provider = values.provider;
@@ -224,10 +258,12 @@ export async function main(io: CliIO): Promise<number> {
       toolTimeoutMs: integerFlag('tool-timeout', values['tool-timeout'], DEFAULT_BUDGETS.toolTimeoutMs / 1000) * 1000,
     };
     maxRetries = integerFlag('max-retries', values['max-retries'], 2);
+    startupTimeoutMs = integerFlag('mcp-timeout', values['mcp-timeout'], DEFAULT_STARTUP_TIMEOUT_MS / 1000) * 1000;
+    const env = Object.fromEntries((values['mcp-env'] ?? []).map(parseVariable));
     servers = (values.mcp ?? []).map((line) => {
       const [command, ...args] = splitCommandLine(line);
       if (command === undefined) throw new UsageError('--mcp needs a command');
-      return { command, args };
+      return { command, args, env };
     });
   } catch (error) {
     io.stderr.write(`error: ${error instanceof Error ? error.message : String(error)}\n`);
@@ -266,10 +302,9 @@ export async function main(io: CliIO): Promise<number> {
   if (servers.length > 0) {
     const connect =
       io.connectMcp ??
-      ((specs: readonly McpServerSpec[], options: { readonly signal: AbortSignal }) =>
-        McpToolbox.connectStdio(specs, options));
+      ((specs: readonly McpServerSpec[], options: McpStartOptions) => McpToolbox.connectStdio(specs, options));
     try {
-      toolbox = await connect(servers, { signal });
+      toolbox = await connect(servers, { signal, startupTimeoutMs });
     } catch (error) {
       if (signal.aborted) {
         io.stderr.write('[aborted while starting the MCP server]\n');
@@ -293,7 +328,7 @@ export async function main(io: CliIO): Promise<number> {
       : (io.ask ?? undefined);
   const approver = createApprovalPolicy({ approveAll: values['approve-all'] === true, ...(ask === undefined ? {} : { ask }) });
   const json = values.json === true;
-  const state = { textOpen: false };
+  const state: RenderState = { textOpen: false, heldReturn: '' };
   let code = 1;
   try {
     for await (const event of runAgent({
@@ -324,6 +359,8 @@ function parseCli(argv: readonly string[]) {
       provider: { type: 'string', short: 'p' },
       model: { type: 'string', short: 'm' },
       mcp: { type: 'string', multiple: true },
+      'mcp-env': { type: 'string', multiple: true },
+      'mcp-timeout': { type: 'string' },
       'approve-all': { type: 'boolean' },
       json: { type: 'boolean' },
       system: { type: 'string' },
