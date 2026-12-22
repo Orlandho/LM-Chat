@@ -42,6 +42,7 @@ from orlandodorival.lm_chat.tools.scene_tools import (
     MAX_AUDIT_RESULTS,
     MAX_FILE_TEXT,
     MAX_OPS_PER_BATCH,
+    MAX_REPORTED_OPS,
     format_layer_stack,
     format_missing_assets,
     make_scene_tools,
@@ -116,16 +117,24 @@ _INVALID_OPS: list[tuple[JsonObject, str]] = [
     ({"ops": [], "extra": 1}, "unknown field(s) extra"),
     ({"ops": ["x"]}, "ops[0]: must be an object"),
     ({"ops": [{"op": "explode"}]}, "ops[0]: 'op' must be one of"),
-    ({"ops": [{"op": "create_prim", "path": "/A"}]}, "ops[0]: 'prim_type'"),
+    (
+        {"ops": [{"op": "create_prim", "path": "/A"}]},
+        "ops[0] (create_prim) accepts path, prim_type; missing prim_type.",
+    ),
+    ({"ops": [{"op": "create_prim", "path": "/A", "prim_type": 3}]}, "ops[0] (create_prim): 'prim_type'"),
     ({"ops": [{"op": "create_prim", "path": "A", "prim_type": "Cube"}]}, "ops[0] (create_prim)"),
     (
         {"ops": [{"op": "create_prim", "path": "/A", "prim_type": "Cube", "color": 1}]},
-        "unknown field(s) color",
+        "ops[0] (create_prim) accepts path, prim_type; unknown color.",
+    ),
+    (
+        {"ops": [{"op": "set_transform", "position": [1, 2, 3]}]},
+        "accepts path, translate?, rotate_xyz_deg?, scale?; missing path; unknown position.",
     ),
     ({"ops": [{"op": "set_transform", "path": "/A"}]}, "ops[0] (set_transform)"),
     ({"ops": [{"op": "set_transform", "path": "/A", "translate": [1, 2]}]}, "array of 3 numbers"),
     ({"ops": [{"op": "set_transform", "path": "/A", "translate": [1, True, 3]}]}, "finite number"),
-    ({"ops": [{"op": "set_attribute", "path": "/A", "name": "x"}]}, "'value' is required"),
+    ({"ops": [{"op": "set_attribute", "path": "/A", "name": "x"}]}, "missing value."),
     ({"ops": [{"op": "set_attribute", "path": "/A", "name": "x", "value": None}]}, "'value' must be"),
     ({"ops": [{"op": "set_attribute", "path": "/A", "name": "x", "value": {"a": 1}}]}, "'value' must be"),
     ({"ops": [{"op": "delete_prims", "paths": []}]}, "'paths' must be"),
@@ -137,9 +146,10 @@ _INVALID_OPS: list[tuple[JsonObject, str]] = [
                 {"op": "move_prim", "path": "/A"},
             ]
         },
-        "ops[1]: 'new_path'",
+        "ops[1] (move_prim) accepts path, new_path; missing new_path.",
     ),
 ]
+_NOTHING_APPLIED = " Nothing in this batch was applied: fix it and send the whole batch again."
 
 
 @pytest.mark.parametrize(("arguments", "fragment"), _INVALID_OPS)
@@ -147,6 +157,39 @@ def test_invalid_ops_raise_tool_argument_error(arguments: JsonObject, fragment: 
     with pytest.raises(ToolArgumentError) as info:
         parse_scene_ops(arguments)
     assert fragment in str(info.value)
+
+
+def test_the_error_names_every_faulty_op_and_says_nothing_was_applied() -> None:
+    """The batch gemma-4-12B sent in the live runs, with one more fault of another kind."""
+    ops: list[JsonValue] = [
+        {"op": "create_prim", "path": "/World/Crate", "prim_type": "Cube"},
+        {"op": "set_transform", "path": "/World/Crate", "translate": [3, 0]},
+        {
+            "op": "bind_material",
+            "path": "/World/Crate",
+            "translate": [3, 0, 0.5],
+            "value": "/World/Materials/AlertOrange",
+        },
+    ]
+    with pytest.raises(ToolArgumentError) as info:
+        parse_scene_ops({"ops": ops})
+    assert str(info.value) == (
+        "ops[1] (set_transform): 'translate' must be an array of 3 numbers.\n"
+        "ops[2] (bind_material) accepts path, material_path; missing material_path; "
+        "unknown translate, value." + _NOTHING_APPLIED
+    )
+
+
+def test_the_error_is_bounded() -> None:
+    bad: JsonValue = {"op": "delete_prims", **{f"{'k' * 60}\n{i}": 1 for i in range(20)}}
+    ops: list[JsonValue] = [bad] * MAX_OPS_PER_BATCH
+    with pytest.raises(ToolArgumentError) as info:
+        parse_scene_ops({"ops": ops})
+    lines = str(info.value).split("\n")
+    assert len(lines) == MAX_REPORTED_OPS + 1
+    assert lines[0].endswith(f"{'k' * 40} and 12 more.")
+    assert lines[-1] == "56 more faulty op(s) not listed." + _NOTHING_APPLIED
+    assert len(str(info.value)) < 5000
 
 
 def test_batch_size_is_limited() -> None:
