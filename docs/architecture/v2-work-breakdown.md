@@ -165,7 +165,8 @@ messages, logs or `repr`.
 ## (b) Scene
 
 **Owns:**
-- `pkg/scene/usd_read.py`, `pkg/scene/usd_values.py`, `pkg/scene/usd_gateway.py`
+- `pkg/scene/usd_read.py`, `pkg/scene/usd_network.py`, `pkg/scene/usd_values.py`,
+  `pkg/scene/usd_gateway.py`
 - `pkg/kit/scene_gateway.py`, `pkg/kit/undo.py`
 - `tests/v2/scene/**`, `pkg/kit/tests/test_scene_gateway.py`
 

@@ -57,6 +57,7 @@ import threading
 from collections.abc import Sequence, Sized
 from typing import Protocol, cast
 
+import omni.client
 import omni.kit.commands
 import omni.kit.undo
 import omni.usd
@@ -152,6 +153,11 @@ class _OpFailedError(Exception):
         self.reason = reason
 
 
+def _search_paths() -> list[str]:
+    """The folders Kit's asset resolver searches for bare paths; some may be on a server."""
+    return [str(path) for path in cast("list[object]", omni.client.get_default_search_paths())]
+
+
 class KitSceneGateway(SceneGateway):
     """Kit adapter. Main thread only."""
 
@@ -176,11 +182,11 @@ class KitSceneGateway(SceneGateway):
 
     def audit_missing_assets(self, limits: AssetAuditLimits) -> MissingAssetsReport:
         """See ``SceneGateway.audit_missing_assets``. Paths resolve with Kit's resolver."""
-        return usd_read.audit_missing_assets(self._stage(), limits)
+        return usd_read.audit_missing_assets(self._stage(), limits, search_paths=_search_paths())
 
     def layer_stack(self) -> LayerStackReport:
         """See ``SceneGateway.layer_stack``."""
-        return usd_read.layer_stack(self._stage())
+        return usd_read.layer_stack(self._stage(), search_paths=_search_paths())
 
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
         """See ``SceneGateway.apply``.

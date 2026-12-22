@@ -8,6 +8,7 @@ import math
 
 import pytest
 
+from orlandodorival.lm_chat.agent.tool_calling_loop import MAX_RESULT_CHARS
 from orlandodorival.lm_chat.domain import (
     AssetAuditLimits,
     AssetRefKind,
@@ -32,6 +33,8 @@ from orlandodorival.lm_chat.domain import (
     ToolArgumentError,
     ToolEffect,
     ToolExecutionError,
+    UncheckedAsset,
+    UncheckedReason,
 )
 from orlandodorival.lm_chat.tools.base import Tool
 from orlandodorival.lm_chat.tools.scene_tools import (
@@ -251,14 +254,14 @@ async def test_audit_missing_assets_groups_by_layer(scene: FakeScene) -> None:
     text = await tool.run({})
     assert scene.audit_limits == [AssetAuditLimits()]
     assert text.splitlines() == [
-        "scanned 3 of 3 layer(s), 40 spec(s), 9 distinct asset path(s); 3 do not resolve",
+        "scanned 3 of 3 layer(s), 40 spec(s), 9 distinct asset path(s); 3 do not resolve, 2 not checked",
+        "[2 material module path(s) (info:*:sourceAsset search paths such as OmniPBR.mdl) not checked: "
+        "the renderer finds them on its own module search paths.]",
         'layer "C:/proj/scene.usda":',
         '  sublayer "./gone.usda"',
         '  reference "./car.usd" at "/World/Car"',
         'layer "C:/proj/looks.usda":',
         '  attribute "./tex/albedo.png" at "/Looks/Mat/Tex.inputs:file"',
-        "[2 material module path(s) (info:*:sourceAsset search paths such as OmniPBR.mdl) not checked: "
-        "the renderer finds them on its own module search paths.]",
     ]
     await tool.run({"max_results": 5})
     assert scene.audit_limits[-1] == AssetAuditLimits(5)
@@ -305,9 +308,9 @@ def test_audit_report_empty() -> None:
     ("stopped", "where", "advice"),
     [
         (AuditStop.MAX_MISSING, "after 1 missing paths (max_missing)", "larger max_results (up to 500)"),
-        (AuditStop.MAX_SPECS, "after reading 7 specs (max_specs)", "too large to audit in one call"),
-        (AuditStop.MAX_PATHS, "after resolving 4 distinct paths (max_paths)", "too large"),
-        (AuditStop.TIME_BUDGET, "at its time budget (time_budget)", "too large"),
+        (AuditStop.MAX_SPECS, "after reading 7 specs (max_specs)", "calling again gives the same result"),
+        (AuditStop.MAX_PATHS, "after resolving 4 distinct paths (max_paths)", "fixed work limit"),
+        (AuditStop.TIME_BUDGET, "at its time budget (time_budget)", "or its files slow to look up"),
     ],
 )
 def test_audit_report_says_why_it_stopped(stopped: AuditStop, where: str, advice: str) -> None:
@@ -316,9 +319,63 @@ def test_audit_report_says_why_it_stopped(stopped: AuditStop, where: str, advice
     assert report.truncated is True
     lines = format_missing_assets(report).splitlines()
     assert lines[0] == "scanned 1 of 4 layer(s), 7 spec(s), 4 distinct asset path(s); 1+ do not resolve"
-    assert lines[2] == '  payload "big.usd" at "/World/Big"'
-    assert lines[3].startswith(f"[truncated: the audit stopped {where}; the last layer")
-    assert advice in lines[3]
+    assert lines[1].startswith(f"[truncated: the audit stopped {where}; the last layer")
+    assert advice in lines[1]
+    assert lines[3] == '  payload "big.usd" at "/World/Big"'
+
+
+def test_audit_report_with_unchecked_paths_does_not_read_as_clean() -> None:
+    network, expression, kind = UncheckedReason.NETWORK, UncheckedReason.EXPRESSION, AssetRefKind.REFERENCE
+    report = MissingAssetsReport(
+        (),
+        layers_scanned=1,
+        layers_total=1,
+        specs_checked=7,
+        paths_checked=4,
+        network_unchecked=5,
+        expressions_unchecked=1,
+        unchecked_examples=(
+            UncheckedAsset(network, kind, "//nas/a.usd", "root.usda", "/A"),
+            UncheckedAsset(expression, AssetRefKind.SUBLAYER, "`bad(`", "root.usda"),
+            UncheckedAsset(network, kind, "https://cdn/b\n.usd", "root.usda", "/B"),
+        ),
+    )
+    assert report.complete is False
+    assert format_missing_assets(report).splitlines() == [
+        "scanned 1 of 1 layer(s), 7 spec(s), 4 distinct asset path(s); 0 do not resolve, 6 not checked",
+        "[incomplete: no missing path was found, but not every path was checked.]",
+        "[5 path(s) not checked (network): they lead to another machine, which this tool never contacts, "
+        "so they may or may not exist. Examples:",
+        '  reference "//nas/a.usd" at "/A" in layer "root.usda"',
+        '  reference "https://cdn/b\\n.usd" at "/B" in layer "root.usda"]',
+        "[1 variable expression(s) not checked: they cannot be evaluated here, so the files they name may "
+        "or may not exist. Examples:",
+        '  sublayer "`bad(`" in layer "root.usda"]',
+    ]
+
+
+def test_audit_notes_survive_the_cut_of_a_long_result() -> None:
+    missing = tuple(
+        MissingAsset(AssetRefKind.ATTRIBUTE, f"./{'x' * 200}{index}.png", "root.usda", f"/World/M{index}.f")
+        for index in range(MAX_AUDIT_RESULTS)
+    )
+    report = MissingAssetsReport(
+        missing,
+        layers_scanned=1,
+        layers_total=2,
+        specs_checked=7,
+        paths_checked=4,
+        modules_skipped=1,
+        stopped=AuditStop.MAX_MISSING,
+        network_unchecked=1,
+        unchecked_examples=(
+            UncheckedAsset(UncheckedReason.NETWORK, AssetRefKind.PAYLOAD, "//nas/a.usd", "root.usda", "/A"),
+        ),
+    )
+    text = format_missing_assets(report)
+    assert len(text) > MAX_RESULT_CHARS  # the agent loop cuts this result
+    for note in ("[truncated:", "not checked (network)", "material module path(s)"):
+        assert text.index(note) < 2_000
 
 
 def test_file_text_cannot_add_lines_and_is_cut() -> None:
@@ -378,7 +435,13 @@ async def test_get_layer_stack_lists_layers_with_flags(scene: FakeScene) -> None
 
 def test_layer_stack_truncated() -> None:
     report = LayerStackReport((LayerInfo("root.usda", 0, edit_target=True),), "root.usda", truncated=True)
-    assert format_layer_stack(report).endswith("[truncated: only the first 1 layers are listed]")
+    lines = format_layer_stack(report).splitlines()
+    assert lines[1] == "[truncated: only the first 1 layers are listed]"  # before the list, which may be cut
+
+
+def test_layer_stack_without_an_edit_target() -> None:
+    text = format_layer_stack(LayerStackReport((LayerInfo("root.usda", 0),), None))
+    assert text.splitlines()[0] == "edit_target: none (the layer that was the edit target is no longer open)"
 
 
 @pytest.mark.parametrize("name", ["audit_missing_assets", "get_layer_stack"])

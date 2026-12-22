@@ -245,6 +245,31 @@ class MissingAsset:
     spec_path: str = ""
 
 
+class UncheckedReason(StrEnum):
+    """Why an asset audit did not look an asset path up.
+
+    NETWORK: the lookup could contact another machine (a UNC path, any ``scheme://``
+    path, or a path relative to a layer or searched in a folder on one). The audit never
+    does that, so it cannot tell whether the file exists.
+    EXPRESSION: an Sdf variable expression that could not be evaluated: it is invalid, or
+    a referenced layer authors it and its value depends on variables of that layer.
+    """
+
+    NETWORK = "network"
+    EXPRESSION = "expression"
+
+
+@dataclass(frozen=True, slots=True)
+class UncheckedAsset:
+    """An authored asset path an audit did not look up. The fields are as in ``MissingAsset``."""
+
+    reason: UncheckedReason
+    kind: AssetRefKind
+    asset_path: str
+    layer: str
+    spec_path: str = ""
+
+
 class AuditStop(StrEnum):
     """Which ``AssetAuditLimits`` bound stopped an asset audit before it scanned everything.
 
@@ -293,8 +318,13 @@ class MissingAssetsReport:
     counts prim and property specs read and ``paths_checked`` the distinct paths
     resolved. ``modules_skipped`` counts distinct material modules that were not
     checked: ``info:*:sourceAsset`` search paths such as ``OmniPBR.mdl``, which the
-    renderer finds on its own module search paths, not through ``Ar``. ``stopped`` names
-    the bound that cut the audit, or is None when everything was scanned.
+    renderer finds on its own module search paths, not through ``Ar``.
+
+    ``network_unchecked`` and ``expressions_unchecked`` count the paths that were not
+    looked up for each ``UncheckedReason``, once per layer that authors them.
+    ``unchecked_examples`` holds the first few of each. ``stopped`` names the bound that
+    cut the audit, or is None when everything was scanned. An empty ``missing`` means
+    that nothing is missing only when ``complete`` is True.
     """
 
     missing: tuple[MissingAsset, ...]
@@ -304,11 +334,24 @@ class MissingAssetsReport:
     paths_checked: int
     modules_skipped: int = 0
     stopped: AuditStop | None = None
+    network_unchecked: int = 0
+    expressions_unchecked: int = 0
+    unchecked_examples: tuple[UncheckedAsset, ...] = ()
 
     @property
     def truncated(self) -> bool:
         """True when a bound stopped the audit, so more paths may be missing."""
         return self.stopped is not None
+
+    @property
+    def unchecked(self) -> int:
+        """How many paths were read but not looked up, material modules included."""
+        return self.network_unchecked + self.expressions_unchecked + self.modules_skipped
+
+    @property
+    def complete(self) -> bool:
+        """True when every authored path was looked up."""
+        return not self.truncated and not self.unchecked
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,10 +382,11 @@ class LayerStackReport:
 
     ``layers`` are in strength order, strongest first: the session layer and its
     sublayers, then the root layer and its sublayers, each sublayer tree depth-first.
-    ``edit_target`` is the identifier of the layer that receives edits. ``truncated``
-    is True when the stack had more layers than were listed.
+    ``edit_target`` is the identifier of the layer that receives edits, or None when that
+    layer is no longer open. ``truncated`` is True when the stack had more layers than
+    were listed.
     """
 
     layers: tuple[LayerInfo, ...]
-    edit_target: str
+    edit_target: str | None
     truncated: bool = False

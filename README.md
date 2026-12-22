@@ -51,8 +51,9 @@ Implemented on `develop` and covered by pytest or the Kit tests:
   - READ: `scene_snapshot`, `describe_prim` (including the prim's world-space bounding
     box, `PrimDetail.world_bbox`), `find_prims`, `audit_missing_assets` (sublayers,
     references, payloads and asset attributes such as textures that do not resolve, with
-    the layer and prim that author each) and `get_layer_stack` (layers in strength order,
-    with anonymous, dirty, muted and missing flags and the edit target);
+    the layer and prim that author each; network paths are counted, never contacted) and
+    `get_layer_stack` (layers in strength order, with anonymous, dirty, muted and missing
+    flags and the edit target);
   - WRITE: `apply_scene_ops`, a batch of up to 64 ops (`create_prim`, `delete_prims`,
     `set_transform`, `set_attribute`, `bind_material`, `group_prims`, `move_prim`)
     applied all or nothing.

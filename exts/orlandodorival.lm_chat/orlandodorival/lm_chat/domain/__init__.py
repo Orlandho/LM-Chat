@@ -51,6 +51,8 @@ from .scene import (
     SetAttribute,
     SetTransform,
     SnapshotLimits,
+    UncheckedAsset,
+    UncheckedReason,
 )
 from .tools import ToolChoice, ToolChoiceMode, ToolEffect, ToolSpec
 from .values import JsonObject, JsonValue, Vec3, parse_json_object
@@ -111,6 +113,8 @@ __all__ = [
     "ToolExecutionError",
     "ToolResult",
     "ToolSpec",
+    "UncheckedAsset",
+    "UncheckedReason",
     "Usage",
     "Vec3",
     "parse_json_object",

@@ -53,16 +53,27 @@ class SceneGateway(Protocol):
         Scans every layer the stage uses (not muted layers, and not the layers of
         payloads that are not loaded) for sublayers, references, payloads and
         ``asset``/``asset[]`` attribute values (default and time samples), including
-        specs inside unselected variants. Each path is resolved the way the stage
-        resolves it: anchored to its layer, in the stage's resolver context. Opens no
-        layer and changes nothing. At most ``limits.max_missing`` entries.
+        specs inside unselected variants. Value clips and asset paths in metadata are not
+        audited. Each path is resolved the way the stage resolves it: its variable
+        expression evaluated, anchored to its layer, in the stage's resolver context.
+        Opens no layer and changes nothing.
+
+        Never contacts another machine: a path that leads to one is counted in
+        ``network_unchecked`` unless the stage has its layer open. Expressions that cannot
+        be evaluated and the renderer's material modules are counted too, so nothing is
+        missing only when ``missing`` is empty and ``complete`` is True.
+
+        Stops at the first bound of ``limits`` it reaches (missing entries, specs read,
+        paths resolved, seconds) and names it in ``stopped``.
         """
         ...
 
     def layer_stack(self) -> LayerStackReport:
         """Return the stage's layer stack in strength order, with flags and the edit target.
 
-        Lists muted and missing sublayers too. Opens no layer and changes nothing.
+        Lists muted and missing sublayers too, up to a fixed number of layers
+        (``truncated``). ``edit_target`` is None when its layer is no longer open. Opens no
+        layer, contacts no other machine and changes nothing.
         """
         ...
 

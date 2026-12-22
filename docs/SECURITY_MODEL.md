@@ -216,6 +216,14 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
   line breaks and the hidden characters of `tools/_text.py` escaped. That text cannot
   add lines of its own, but it still reaches the model. The control is approval of
   WRITE and EXTERNAL calls, so users must read what they approve.
+- **Network paths in scene files.** `audit_missing_assets` and `get_layer_stack` run
+  without approval, so they never look up a path that leads to another machine: UNC paths
+  (`\\host`, `//host`), any `scheme://` (`omniverse://`, `https://`), paths relative to a
+  layer on one, and bare paths when a search folder is on one (`scene/usd_network.py`).
+  The audit counts those paths as "not checked (network)", with examples; it also counts
+  the variable expressions it cannot evaluate. A drive letter mapped to a share, or a
+  local link to one, is not recognised and is looked up. Opening a stage is different:
+  USD itself contacts the hosts its layers name.
 - **Data sent to the provider.** Each turn sends a scene snapshot (up to 200 prims, depth
   6 by default), the conversation and tool results to the configured endpoint. With a
   cloud provider, that data leaves the machine.

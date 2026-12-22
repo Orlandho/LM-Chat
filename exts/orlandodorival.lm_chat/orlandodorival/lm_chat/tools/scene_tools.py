@@ -53,6 +53,8 @@ from ..domain.scene import (
     SetAttribute,
     SetTransform,
     SnapshotLimits,
+    UncheckedAsset,
+    UncheckedReason,
 )
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject, JsonValue, Vec3
@@ -246,53 +248,96 @@ _STOP_TEXT = {
 }
 
 
+_STOP_ADVICE = {
+    AuditStop.MAX_MISSING: f"Call again with a larger max_results (up to {MAX_AUDIT_RESULTS}).",
+    AuditStop.MAX_SPECS: "This is a fixed work limit, so calling again gives the same result.",
+    AuditStop.MAX_PATHS: "This is a fixed work limit, so calling again gives the same result.",
+    AuditStop.TIME_BUDGET: "The stage may be large, or its files slow to look up.",
+}
+
+_UNCHECKED_TEXT = {
+    UncheckedReason.NETWORK: (
+        "path(s) not checked (network): they lead to another machine, which this tool never contacts, "
+        "so they may or may not exist"
+    ),
+    UncheckedReason.EXPRESSION: (
+        "variable expression(s) not checked: they cannot be evaluated here, so the files they name may or "
+        "may not exist"
+    ),
+}
+
+
 def format_missing_assets(report: MissingAssetsReport) -> str:
-    """Render an asset audit for the model, grouped by the layer that authors each path."""
+    """Render an asset audit for the model, grouped by the layer that authors each path.
+
+    The notes on what was not checked come before the list, because the callers cut long
+    results at the end.
+    """
     count = f"{len(report.missing)}{'+' if report.truncated else ''}"
     lines = [
         f"scanned {report.layers_scanned} of {report.layers_total} layer(s), {report.specs_checked} "
         f"spec(s), {report.paths_checked} distinct asset path(s); {count} do not resolve"
+        + (f", {report.unchecked} not checked" if report.unchecked else "")
     ]
+    if not report.missing and not report.complete:
+        lines.append("[incomplete: no missing path was found, but not every path was checked.]")
+    lines.extend(_audit_notes(report))
     by_layer: dict[str, list[MissingAsset]] = {}
     for missing in report.missing:
         by_layer.setdefault(missing.layer, []).append(missing)
     for layer, entries in by_layer.items():
         lines.append(f"layer {quote_file_text(layer)}:")
-        lines.extend(
-            f"  {entry.kind} {quote_file_text(entry.asset_path)}"
-            + (f" at {quote_file_text(entry.spec_path)}" if entry.spec_path else "")
-            for entry in entries
-        )
-    if report.modules_skipped:
-        lines.append(
-            f"[{report.modules_skipped} material module path(s) (info:*:sourceAsset search paths such "
-            "as OmniPBR.mdl) not checked: the renderer finds them on its own module search paths.]"
-        )
+        lines.extend(f"  {_format_asset(entry)}" for entry in entries)
+    return "\n".join(lines)
+
+
+def _audit_notes(report: MissingAssetsReport) -> list[str]:
+    """What the audit did not check, and why, with a few examples of each kind."""
+    notes: list[str] = []
     if report.stopped is not None:
         where = _STOP_TEXT[report.stopped].format(
             missing=len(report.missing), specs=report.specs_checked, paths=report.paths_checked
         )
-        advice = (
-            f"Call again with a larger max_results (up to {MAX_AUDIT_RESULTS})."
-            if report.stopped is AuditStop.MAX_MISSING
-            else "The stage is too large to audit in one call; the rest was not checked."
-        )
-        lines.append(
+        notes.append(
             f"[truncated: the audit stopped {where} ({report.stopped}); the last layer was scanned "
-            f"only in part and later layers not at all. {advice}]"
+            f"only in part and later layers not at all. {_STOP_ADVICE[report.stopped]}]"
         )
-    return "\n".join(lines)
+    for reason, count in (
+        (UncheckedReason.NETWORK, report.network_unchecked),
+        (UncheckedReason.EXPRESSION, report.expressions_unchecked),
+    ):
+        if count:
+            notes.append(f"[{count} {_UNCHECKED_TEXT[reason]}. Examples:")
+            notes.extend(
+                f"  {_format_asset(example)} in layer {quote_file_text(example.layer)}"
+                for example in report.unchecked_examples
+                if example.reason is reason
+            )
+            notes[-1] += "]"
+    if report.modules_skipped:
+        notes.append(
+            f"[{report.modules_skipped} material module path(s) (info:*:sourceAsset search paths such "
+            "as OmniPBR.mdl) not checked: the renderer finds them on its own module search paths.]"
+        )
+    return notes
+
+
+def _format_asset(asset: MissingAsset | UncheckedAsset) -> str:
+    where = f" at {quote_file_text(asset.spec_path)}" if asset.spec_path else ""
+    return f"{asset.kind} {quote_file_text(asset.asset_path)}{where}"
 
 
 def format_layer_stack(report: LayerStackReport) -> str:
     """Render a layer stack for the model, strongest layer first, sublayers indented."""
-    lines = [
-        f"edit_target: {quote_file_text(report.edit_target)}",
-        "layers, strongest first (* = edit target; sublayers indented under their parent):",
-    ]
-    lines.extend(_format_layer(layer) for layer in report.layers)
+    if report.edit_target is None:
+        target = "none (the layer that was the edit target is no longer open)"
+    else:
+        target = quote_file_text(report.edit_target)
+    lines = [f"edit_target: {target}"]
     if report.truncated:
         lines.append(f"[truncated: only the first {len(report.layers)} layers are listed]")
+    lines.append("layers, strongest first (* = edit target; sublayers indented under their parent):")
+    lines.extend(_format_layer(layer) for layer in report.layers)
     return "\n".join(lines)
 
 
@@ -591,10 +636,14 @@ class _AuditMissingAssetsTool(_SceneTool):
         "List asset paths in the open USD stage that do not resolve: sublayers, references, "
         "payloads and asset-valued attributes such as textures, each with the layer and the prim "
         "or attribute that authors it. Scans every layer the stage uses, unselected variants "
-        "included; muted layers and payloads that are not loaded are not scanned. Material "
-        "modules found on the renderer's search paths (info:*:sourceAsset such as OmniPBR.mdl) "
-        "are not checked. The audit has a small time and work budget, so on a large stage it "
-        "covers only part of it and says so. Read-only.",
+        "included; muted layers, payloads that are not loaded, value clips and asset paths in "
+        "metadata are not scanned. Counted as not checked, with a few examples: paths that lead "
+        "to another machine (UNC paths, any scheme:// such as omniverse:// or https://, and paths "
+        "relative to a layer there), because this tool never contacts one, and variable "
+        "expressions it cannot evaluate. Material modules found on the renderer's search paths "
+        "(info:*:sourceAsset such as OmniPBR.mdl) are only counted. The audit has a small time "
+        "and work budget and says when it stopped early. Nothing is missing only if the report "
+        "has no missing path and no note. Read-only.",
         _AUDIT_SCHEMA,
         ToolEffect.READ,
     )
@@ -613,7 +662,7 @@ class _LayerStackTool(_SceneTool):
         "Return the layer stack of the open USD stage in strength order (strongest first): the "
         "session layer and its sublayers, then the root layer and its sublayers, with anonymous, "
         "dirty (unsaved), muted and missing flags, and which layer is the edit target (where "
-        "changes are written). Read-only.",
+        "changes are written). Opens no layer and contacts no other machine. Read-only.",
         _NO_ARGUMENTS_SCHEMA,
         ToolEffect.READ,
     )

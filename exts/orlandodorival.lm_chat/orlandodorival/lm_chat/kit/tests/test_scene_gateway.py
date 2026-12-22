@@ -42,6 +42,7 @@ from orlandodorival.lm_chat.domain.scene import (
 )
 from orlandodorival.lm_chat.kit.scene_gateway import KitSceneGateway
 from orlandodorival.lm_chat.kit.undo import atomic_undo_group
+from orlandodorival.lm_chat.scene import usd_read
 
 _ROOT = "/Test"
 _CUBE = f"{_ROOT}/Cube"
@@ -264,6 +265,28 @@ def Xform "Asset"
     }
 }
 """
+# No variant is selected, so Kit never opens these references itself.
+_NETWORK_LAYER_TEXT = """#usda 1.0
+(
+    defaultPrim = "Asset"
+)
+
+def Xform "Asset" (
+    prepend variantSets = "lod"
+)
+{
+    variantSet "lod" = {
+        "off" (
+            prepend references = [
+                @omniverse://host.invalid/a.usd@,
+                @https://host.invalid/a.usd@,
+                @//host.invalid/share/a.usd@
+            ]
+        ) {
+        }
+    }
+}
+"""
 # The real clock must not stop these audits on a loaded machine.
 _LIMITS = AssetAuditLimits(time_budget_s=3600.0)
 
@@ -310,6 +333,21 @@ class TestKitSceneGatewayLayers(omni.kit.test.AsyncTestCase):
         # Kit's own material module is counted, not reported as a missing file.
         self.assertNotIn("OmniPBR.mdl", [entry.asset_path for entry in report.missing])
         self.assertEqual(report.modules_skipped, 1)
+
+    async def test_audit_never_looks_up_a_network_path(self) -> None:
+        """Network paths in an unselected variant are counted, and never reach Kit's resolver."""
+        layer = Path(self._folder.name) / "network.usda"
+        layer.write_text(_NETWORK_LAYER_TEXT, encoding="utf-8")
+        self._stage.GetPrimAtPath(_CUBE).GetReferences().AddReference(layer.as_posix())
+
+        with mock.patch.object(usd_read, "_resolves", return_value=True) as look_up:
+            report = self._gateway.audit_missing_assets(_LIMITS)
+
+        # Only the reference to network.usda itself is looked up.
+        self.assertEqual([call.args[1] for call in look_up.call_args_list], [layer.as_posix()])
+        self.assertEqual(report.network_unchecked, 3)
+        self.assertEqual(report.missing, ())
+        self.assertFalse(report.complete)
 
     async def test_audit_stops_at_a_work_bound(self) -> None:
         """The audit stops inside a layer once it has read ``max_specs`` specs."""

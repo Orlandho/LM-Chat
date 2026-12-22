@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import itertools
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -17,6 +18,8 @@ from orlandodorival.lm_chat.domain.scene import (
     AuditStop,
     LayerInfo,
     MissingAsset,
+    UncheckedAsset,
+    UncheckedReason,
 )
 
 from .conftest import UsdApi
@@ -131,6 +134,8 @@ def _expected_missing(project: Project) -> set[MissingAsset]:
         MissingAsset(attr, "./tex/missing2.png", root, "/World/Tex.inputs:arr"),
         MissingAsset(attr, "./tex/none.<UDIM>.png", root, "/World/Tex.inputs:udim_missing"),
         MissingAsset(attr, "./tex/t1_missing.png", root, "/World/Tex.inputs:timed"),
+        # COLOR is not defined, so the stage looks for a file named "${COLOR}.png"
+        MissingAsset(attr, '`"./tex/${COLOR}.png"`', root, "/World/Tex.inputs:expr"),
         MissingAsset(attr, "./tex/missing_sub.png", sub_ok, "/World/SubTex.inputs:file"),
         MissingAsset(attr, "./tex/missing_in_ref.png", ref_ok, "/Asset.inputs:file"),
     }
@@ -145,9 +150,10 @@ def test_audit_finds_every_kind_of_missing_asset(usd: UsdApi, project: Project) 
     assert report.stopped is None
     # session, root, sub_ok and nested (the layer stack), then ref_ok
     assert report.layers_scanned == report.layers_total == 5
-    # root 13 (sublayers 2, references 4, payload 1, textures 6), sub_ok 2, ref_ok 1
-    assert report.paths_checked == 16
-    assert report.modules_skipped == 0
+    # root 14 (sublayers 2, references 4, payload 1, textures 7), sub_ok 2, ref_ok 1
+    assert report.paths_checked == 17
+    assert report.unchecked == 0
+    assert report.complete is True
 
 
 def test_audit_lists_the_layer_stack_before_other_layers(usd: UsdApi, project: Project) -> None:
@@ -160,7 +166,6 @@ def test_audit_skips_what_the_stage_does_not_use(usd: UsdApi, project: Project) 
     paths = {entry.asset_path for entry in usd.read.audit_missing_assets(project.stage, _LIMITS).missing}
     assert "./muted_ref.usda" not in paths  # authored only in the muted layer
     assert "./sub_muted.usda" not in paths
-    assert not any(path.startswith("`") for path in paths)  # variable expressions are skipped
     assert not {"./tex/ok.png", "./tex/udim.<UDIM>.png", "./ref_ok.usda", "./sub_ok.usda"} & paths
 
 
@@ -420,3 +425,385 @@ def test_layer_stack_is_bounded(usd: UsdApi, project: Project) -> None:
     report = usd.read.layer_stack(project.stage, max_layers=2)
     assert len(report.layers) == 2
     assert report.truncated is True
+
+
+def test_layer_stack_exactly_at_the_limit_is_not_truncated(usd: UsdApi, project: Project) -> None:
+    assert usd.read.layer_stack(project.stage, max_layers=6).truncated is False
+
+
+def test_layer_stack_skips_an_expression_without_a_value(usd: UsdApi) -> None:
+    stage = usd.Usd.Stage.CreateInMemory()
+    stage.GetRootLayer().expressionVariables = {"V": "A"}
+    for path in ('`if(eq(${V}, "Z"), "./x.usda")`', "`None`"):
+        stage.GetRootLayer().subLayerPaths.append(path)
+    assert stage.GetCompositionErrors() == []
+    assert [layer.depth for layer in usd.read.layer_stack(stage).layers] == [0, 0]
+
+
+def test_layer_stack_with_an_expired_edit_target(usd: UsdApi, tmp_path: Path) -> None:
+    root, sub = _new_layer(usd, tmp_path / "root.usda"), _new_layer(usd, tmp_path / "sub.usda")
+    root.subLayerPaths.append("./sub.usda")
+    stage = usd.Usd.Stage.Open(root)
+    stage.SetEditTarget(sub)
+    root.subLayerPaths.clear()
+    del sub
+    assert not stage.GetEditTarget().GetLayer()
+
+    report = usd.read.layer_stack(stage)
+
+    assert report.edit_target is None
+    assert not any(layer.edit_target for layer in report.layers)
+
+
+@pytest.mark.parametrize(
+    ("paths", "listed", "paths_read"),
+    [
+        # session, root and 254 sublayers; one more is read to know that the list was cut
+        ([f"C:/nope/x{index}.usda" for index in range(400)], 256, 255),
+        # these name no layer, so only the number of paths read bounds them
+        ([f"`if(False, {index})`" for index in range(3_000)], 2, 1_024),
+    ],
+    ids=["missing", "no_value"],
+)
+def test_layer_stack_reads_a_bounded_number_of_sublayer_paths(
+    usd: UsdApi, monkeypatch: pytest.MonkeyPatch, paths: list[str], listed: int, paths_read: int
+) -> None:
+    stage = usd.Usd.Stage.CreateInMemory()
+    stage.GetRootLayer().subLayerPaths = paths
+    read: list[str] = []
+    evaluate = usd.read._evaluate
+
+    def counted(authored: str, variables: dict[str, Any]) -> Any:  # noqa: ANN401 - the wrapped result
+        read.append(authored)
+        return evaluate(authored, variables)
+
+    monkeypatch.setattr(usd.read, "_evaluate", counted)
+    report = usd.read.layer_stack(stage)
+
+    assert report.truncated is True
+    assert len(report.layers) == listed
+    assert len(read) == paths_read
+
+
+# --------------------------------------------------------------------------- network paths
+
+_HOST_PATHS = [
+    r"\\host.invalid\share\a.png",
+    "//host.invalid/share/a.png",
+    r"\/host.invalid/share/a.png",
+    r"/\host.invalid\share\a.png",
+    r"\\?\UNC\host.invalid\share\a.png",
+    r"\??\UNC\host.invalid\share\a.png",
+    "omniverse://host.invalid/a.png",
+    "https://host.invalid/a.png",
+    "HTTP:/host.invalid/a.png",
+    "file://host.invalid/share/a.png",
+    "//host.invalid/share/a.<UDIM>.png",
+    "//host.invalid/share/a.usda:SDF_FORMAT_ARGS:x=1",
+]
+_LOCAL_PATHS = [
+    "./a.png",
+    "a.png",
+    "tex/a.png",
+    "/a/b.png",
+    "C:/a.png",
+    r"C:\a.png",
+    "file:C:/a.png",
+    "file:/C:/a.png",
+    "a.usda:SDF_FORMAT_ARGS:x=1",
+    "anon:0000000000000000:a.usda",
+]
+
+
+@pytest.fixture
+def looked_up(usd: UsdApi, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every path that reaches the resolver, which is replaced: no lookup leaves this process.
+
+    ``Resolve`` and the UDIM expansion find nothing. Anchoring and the two layer lookups,
+    which may call the resolver inside pxr, are recorded and then run only for local paths.
+    """
+    seen: list[str] = []
+
+    class Resolver:
+        def Resolve(self, path: str) -> str:
+            seen.append(path)
+            return ""
+
+    def resolve_udim(path: str, _layer: object) -> str:
+        seen.append(path)
+        return ""
+
+    def recorded(method: Any, index: int) -> Any:  # noqa: ANN401 - wraps pxr methods
+        def call(*args: Any) -> Any:  # noqa: ANN401
+            seen.append(str(args[index]))
+            assert "host.invalid" not in str(args[index])
+            return method(*args)
+
+        return call
+
+    monkeypatch.setattr(usd.read.Ar, "GetResolver", Resolver)
+    monkeypatch.setattr(usd.UsdShade.UdimUtils, "ResolveUdimPath", resolve_udim)
+    layer_type = usd.Sdf.Layer
+    monkeypatch.setattr(layer_type, "ComputeAbsolutePath", recorded(layer_type.ComputeAbsolutePath, 1))
+    find = staticmethod(recorded(layer_type.FindRelativeToLayer, 1))
+    monkeypatch.setattr(layer_type, "FindRelativeToLayer", find)
+    return seen
+
+
+def _on_host(usd: UsdApi, monkeypatch: pytest.MonkeyPatch, *layers: Any) -> None:  # noqa: ANN401
+    """Make ``layers`` look as if they were read from ``//host.invalid/dir/<name>``."""
+    names = usd.network._layer_names
+    moved = {str(layer.identifier): f"//host.invalid/dir/{Path(layer.realPath).name}" for layer in layers}
+
+    def layer_names(layer: Any) -> tuple[str, ...]:  # noqa: ANN401 - a pxr Sdf.Layer
+        name = moved.get(str(layer.identifier))
+        return (name,) if name else names(layer)
+
+    monkeypatch.setattr(usd.network, "_layer_names", layer_names)
+
+
+def test_names_host(usd: UsdApi) -> None:
+    assert [path for path in _HOST_PATHS if not usd.network.names_host(path)] == []
+    assert [path for path in _LOCAL_PATHS if usd.network.names_host(path)] == []
+
+
+def test_audit_never_looks_up_a_network_path(usd: UsdApi, looked_up: list[str]) -> None:
+    stage = usd.Usd.Stage.CreateInMemory()
+    root = stage.GetRootLayer()
+    for index, path in enumerate(_HOST_PATHS):
+        _asset_attribute(usd, _define(usd, root, f"/T{index}"), "inputs:file", path)
+    # An unselected variant, which the stage never composes.
+    variant_set = usd.Sdf.VariantSetSpec(_define(usd, root, "/V"), "lod")
+    variant = usd.Sdf.VariantSpec(variant_set, "off")
+    variant.primSpec.referenceList.Prepend(usd.Sdf.Reference(_HOST_PATHS[0]))
+
+    report = usd.read.audit_missing_assets(stage, _LIMITS)
+
+    assert looked_up == []
+    assert report.missing == ()
+    assert report.paths_checked == 0
+    assert report.network_unchecked == len(_HOST_PATHS) + 1
+    assert report.complete is False
+    identifier = str(root.identifier)
+    assert report.unchecked_examples == tuple(
+        UncheckedAsset(
+            UncheckedReason.NETWORK, AssetRefKind.ATTRIBUTE, path, identifier, f"/T{index}.inputs:file"
+        )
+        for index, path in enumerate(_HOST_PATHS[:3])
+    )
+
+
+def test_audit_of_a_layer_on_a_network_location(
+    usd: UsdApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, looked_up: list[str]
+) -> None:
+    root = _new_layer(usd, tmp_path / "root.usda")
+    shader = _define(usd, root, "/T")
+    relative = ("./a.png", "../a.png", "tex/a.png", "/a.png", "./a.<UDIM>.png")
+    for index, path in enumerate((*relative, "C:/nope/a.png")):
+        _asset_attribute(usd, shader, f"inputs:f{index}", path)
+    stage = usd.Usd.Stage.Open(root)
+    _on_host(usd, monkeypatch, root)
+
+    report = usd.read.audit_missing_assets(stage, _LIMITS)
+
+    assert set(looked_up) == {"C:/nope/a.png"}
+    assert [entry.asset_path for entry in report.missing] == ["C:/nope/a.png"]
+    assert report.network_unchecked == len(relative)
+
+
+def test_a_network_layer_the_stage_has_open_is_found(
+    usd: UsdApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sub, root = _new_layer(usd, tmp_path / "sub.usda"), _new_layer(usd, tmp_path / "root.usda")
+    root.subLayerPaths.append("./sub.usda")
+    stage = usd.Usd.Stage.Open(root)
+    for index, path in enumerate(("//host.invalid/dir/sub.usda", r"\\host.invalid\dir\x\..\sub.usda")):
+        _asset_attribute(usd, _define(usd, root, f"/T{index}"), "inputs:file", path)
+    _asset_attribute(usd, _define(usd, root, "/Gone"), "inputs:file", "//host.invalid/dir/gone.usda")
+    _on_host(usd, monkeypatch, root, sub)
+
+    report = usd.read.audit_missing_assets(stage, _LIMITS)
+
+    assert report.missing == ()
+    assert [entry.asset_path for entry in report.unchecked_examples] == ["//host.invalid/dir/gone.usda"]
+    assert report.network_unchecked == 1
+
+
+@pytest.mark.parametrize("source", ["context", "argument", "environment"])
+def test_audit_of_a_bare_path_with_a_network_search_folder(
+    usd: UsdApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    (tmp_path / "here.png").write_bytes(b"")
+    root = _new_layer(usd, tmp_path / "root.usda")
+    for name in ("here.png", "gone.png"):
+        _asset_attribute(usd, _define(usd, root, f"/{name[:4]}"), "inputs:file", name)
+    folder = "//host.invalid/lib"
+    if source == "context":
+        stage = usd.Usd.Stage.Open(root, usd.Ar.DefaultResolverContext([folder]))
+    else:
+        stage = usd.Usd.Stage.Open(root)
+    if source == "environment":
+        monkeypatch.setenv("PXR_AR_DEFAULT_SEARCH_PATH", folder)
+    seen: list[str] = []
+    resolver = usd.Ar.GetResolver()
+
+    class Resolver:
+        def Resolve(self, path: str) -> str:
+            seen.append(path)
+            return str(resolver.Resolve(path))
+
+    monkeypatch.setattr(usd.read.Ar, "GetResolver", Resolver)
+
+    report = usd.read.audit_missing_assets(
+        stage, _LIMITS, search_paths=[folder] if source == "argument" else []
+    )
+
+    # Only the files next to the layer, by absolute path: a bare path would search the host.
+    assert seen == [(tmp_path / name).as_posix() for name in ("here.png", "gone.png")]
+    assert report.missing == ()
+    assert [entry.asset_path for entry in report.unchecked_examples] == ["gone.png"]
+
+
+def test_a_resolver_context_without_a_python_type_is_ignored(usd: UsdApi) -> None:
+    class Context:
+        def Get(self) -> list[object]:
+            raise TypeError("No to_python (by-value) converter found")  # as Kit's context does
+
+    class Stage:
+        def GetPathResolverContext(self) -> Context:
+            return Context()
+
+    assert usd.network._context_search_paths(Stage()) == []
+
+
+def test_layer_stack_never_looks_up_a_network_path(
+    usd: UsdApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, looked_up: list[str]
+) -> None:
+    root, sub = _new_layer(usd, tmp_path / "root.usda"), _new_layer(usd, tmp_path / "sub.usda")
+    for path in ("./sub.usda", "./gone.usda", "bare.usda"):
+        root.subLayerPaths.append(path)
+    stage = usd.Usd.Stage.Open(root)
+    _on_host(usd, monkeypatch, root, sub)
+    looked_up.clear()
+
+    layers = [layer for layer in usd.read.layer_stack(stage).layers if not layer.session]
+
+    assert looked_up == []
+    assert layers[1:] == [
+        LayerInfo(str(sub.identifier), 1),
+        LayerInfo("//host.invalid/dir/gone.usda", 1, missing=True),
+        LayerInfo("//host.invalid/dir/bare.usda", 1, missing=True),
+    ]
+
+
+def test_a_muted_network_sublayer_is_not_reported(
+    usd: UsdApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _new_layer(usd, tmp_path / "root.usda")
+    root.subLayerPaths.append("./muted.usda")
+    stage = usd.Usd.Stage.Open(root)
+    _on_host(usd, monkeypatch, root)
+    network = usd.network.NetworkPaths
+    build = network.__init__
+
+    def with_muted(self: Any, *args: Any) -> None:  # noqa: ANN401 - wraps NetworkPaths.__init__
+        build(self, *args)
+        self._muted = {"//host.invalid/dir/muted.usda"}
+
+    monkeypatch.setattr(network, "__init__", with_muted)
+
+    assert usd.read.audit_missing_assets(stage, _LIMITS).complete is True
+    assert usd.read.layer_stack(stage).layers[-1] == LayerInfo("//host.invalid/dir/muted.usda", 1, muted=True)
+
+
+# --------------------------------------------------------------------------- expressions
+
+
+def test_audit_evaluates_variable_expressions(usd: UsdApi, tmp_path: Path) -> None:
+    (tmp_path / "ok.png").write_bytes(b"")
+    root = _new_layer(usd, tmp_path / "root.usda")
+    root.expressionVariables = {"FOUND": "ok", "V": "gone"}
+    root.subLayerPaths.append('`"./${V}_sub.usda"`')
+    _define(usd, root, "/A").referenceList.Prepend(usd.Sdf.Reference('`"./${V}.usda"`'))
+    _define(usd, root, "/B").payloadList.Prepend(usd.Sdf.Payload('`"./${V}_p.usda"`'))
+    shader = _define(usd, root, "/T")
+    for name, path in (
+        ("found", '`"./${FOUND}.png"`'),
+        ("gone", '`"./${V}.png"`'),
+        ("none", '`if(eq(${V}, "Z"), "./x.png")`'),
+        ("broken", '`"./${V"`'),
+        ("host", '`"//host.invalid/${V}.png"`'),
+    ):
+        _asset_attribute(usd, shader, f"inputs:{name}", path)
+    _asset_attribute(usd, shader, "info:mdl:sourceAsset", '`"${V}.mdl"`')
+    stage = usd.Usd.Stage.Open(root)
+
+    report = usd.read.audit_missing_assets(stage, _LIMITS)
+
+    assert [entry.asset_path for entry in report.missing] == [
+        '`"./${V}_sub.usda"`',
+        '`"./${V}.usda"`',
+        '`"./${V}_p.usda"`',
+        '`"./${V}.png"`',
+    ]
+    assert (report.network_unchecked, report.expressions_unchecked, report.modules_skipped) == (1, 1, 1)
+    assert {(entry.reason, entry.asset_path) for entry in report.unchecked_examples} == {
+        (UncheckedReason.NETWORK, '`"//host.invalid/${V}.png"`'),
+        (UncheckedReason.EXPRESSION, '`"./${V"`'),
+    }
+
+
+def test_expressions_of_a_referenced_layer_use_the_variables_of_the_stage(
+    usd: UsdApi, tmp_path: Path
+) -> None:
+    for name in ("s_A", "s_B"):
+        _new_layer(usd, tmp_path / f"{name}.usda").Save()
+    asset = _new_layer(usd, tmp_path / "asset.usda")
+    asset.expressionVariables = {"V": "gone", "OWN": "B"}
+    asset.subLayerPaths.append('`"./s_${V}.usda"`')  # the stage's V wins: s_A.usda
+    asset.subLayerPaths.append('`"./s_${OWN}.usda"`')  # a variable the stage does not have
+    asset.subLayerPaths.append('`if(defined("OWN"), "./s_B.usda", "./gone.usda")`')
+    _define(usd, asset, "/P")
+    asset.defaultPrim = "P"
+    asset.Save()
+    root = _new_layer(usd, tmp_path / "root.usda")
+    root.expressionVariables = {"V": "A"}
+    _define(usd, root, "/R").referenceList.Prepend(usd.Sdf.Reference("./asset.usda"))
+    stage = usd.Usd.Stage.Open(root)
+    used = {Path(layer.identifier).name for layer in stage.GetUsedLayers()}
+    assert {"s_A.usda", "s_B.usda"} <= used
+
+    report = usd.read.audit_missing_assets(stage, _LIMITS)
+
+    assert report.missing == ()
+    assert report.expressions_unchecked == 2
+    assert report.complete is False
+
+
+# --------------------------------------------------------------------------- work between two clock readings
+
+
+def _array(usd: UsdApi, path: str, count: int) -> Any:  # noqa: ANN401 - a pxr Usd.Stage
+    stage = usd.Usd.Stage.CreateInMemory()
+    spec = _define(usd, stage.GetRootLayer(), "/T")
+    attribute = usd.Sdf.AttributeSpec(spec, "info:x:sourceAsset", usd.Sdf.ValueTypeNames.AssetArray)
+    attribute.default = usd.Sdf.AssetPathArray([usd.Sdf.AssetPath(path)] * count)
+    return stage
+
+
+@pytest.mark.parametrize("path", ["", "OmniPBR.mdl", "`bad(`", "//host.invalid/a.mdl"])
+def test_audit_reads_the_clock_for_every_array_value(usd: UsdApi, path: str) -> None:
+    readings = itertools.count()
+    limits = replace(_LIMITS, time_budget_s=10.0)
+    report = usd.read.audit_missing_assets(_array(usd, path, 1_000), limits, lambda: float(next(readings)))
+    assert report.stopped is AuditStop.TIME_BUDGET
+    assert next(readings) == 12  # the start, then 1 .. 11: the first one past 10 stops it
+
+
+def test_child_prims_are_read_one_by_one(usd: UsdApi) -> None:
+    layer = usd.Sdf.Layer.CreateAnonymous()
+    for name in ("A", "B"):
+        _define(usd, layer, f"/{name}")
+    children = usd.read._child_prim_paths(layer.pseudoRoot, usd.Sdf.Path.absoluteRootPath)
+    assert iter(children) is children  # lazy: the caller stops between two siblings
+    assert [str(path) for path in children] == ["/A", "/B"]
