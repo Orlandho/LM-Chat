@@ -149,7 +149,7 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   material bindings, shader connections, inherits, and internal references and payloads, in
   every variant. A move that cannot keep the position (an animated transform, a parent with
   a zero scale, content inside an instance), or that puts a prim under one that references
-  it, fails and changes nothing. Other layers are not
+  it, or under an inactive prim, fails and changes nothing. Other layers are not
   edited; the result names those that still point to the old path, and the prims that
   reference a moved prim and may have moved with it. (LMCHAT-17)
 - CLI and MCP server: `set_transform` works on prims whose ops are not double3 translate and
