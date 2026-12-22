@@ -121,10 +121,10 @@ def _real_path(path: str, folders: dict[str, str]) -> str:
     """``path`` with links followed. ``folders`` keeps those already resolved.
 
     ``os.path.realpath`` is slow on Windows, and a scene can have thousands of textures in
-    a few folders.
+    a few folders. A name with ``~`` may be the short form of another (``LONGNA~1.USD``).
     """
     folder, name = os.path.split(path)
-    if name in ("", ".", "..") or os.path.islink(path):
+    if name in ("", ".", "..") or "~" in name or os.path.islink(path):
         return os.path.realpath(path)
     if folder not in folders:
         folders[folder] = os.path.realpath(folder)
