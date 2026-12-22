@@ -103,7 +103,7 @@ async def test_no_provider_gets_the_notice_inside_a_tool_result(tool: str) -> No
 
     block = anthropic.build_body(requests[-1])["messages"][-1]["content"][0]
     part = gemini.build_body(requests[-1])["contents"][-1]["parts"][0]
-    message = openai_compat.build_body(requests[-1])["messages"][-2]
+    message = openai_compat.build_body(requests[-1])["messages"][-1]
     assert (block["type"], block["content"]) == ("tool_result", result.content)
     assert block.get("is_error", False) is (tool == "failing")
     key = "error" if tool == "failing" else "output"
@@ -112,18 +112,37 @@ async def test_no_provider_gets_the_notice_inside_a_tool_result(tool: str) -> No
     assert FINAL_ROUND_NOTICE not in result.content
 
 
-async def test_openai_compatible_final_request_answers_every_call_and_ends_with_the_notice() -> None:
+async def test_openai_compatible_final_request_adds_no_message_and_answers_every_call() -> None:
     _, requests = await _run(TWO_CALLS, text_round("ok"))
     body = openai_compat.build_body(requests[-1])
 
     messages: list[dict[str, Any]] = body["messages"]
     assert [m["role"] for m in messages] == [
-        "system", "user", "assistant", "user", "assistant", "tool", "tool", "user",
+        "system", "user", "assistant", "user", "assistant", "tool", "tool",
     ]  # fmt: skip
-    assert [call["id"] for call in messages[4]["tool_calls"]] == [m["tool_call_id"] for m in messages[5:7]]
-    assert [m["content"] for m in messages[5:]] == ["mass = 0.5", "mass = 0.5", FINAL_ROUND_NOTICE]
-    assert FINAL_ROUND_NOTICE not in repr(messages[:-1])
+    assert [call["id"] for call in messages[4]["tool_calls"]] == [m["tool_call_id"] for m in messages[5:]]
+    assert [m["content"] for m in messages[5:]] == ["mass = 0.5", "mass = 0.5"]
+    first = openai_compat.build_body(requests[0])["messages"][0]["content"]
+    assert messages[0]["content"] == f"{first}\n\n{FINAL_ROUND_NOTICE}"
+    assert repr(messages).count(FINAL_ROUND_NOTICE) == 1
     assert "tools" not in body
+
+
+async def test_openai_compatible_final_request_keeps_the_strict_order_of_roles() -> None:
+    """The rule of Mistral's templates: tool calls and results aside, user and assistant alternate."""
+    _, requests = await _run(TWO_CALLS, text_round("ok"))
+    messages: list[dict[str, Any]] = openai_compat.build_body(requests[-1])["messages"]
+    turns = [m["role"] for m in messages[1:] if m["role"] != "tool" and "tool_calls" not in m]
+    assert turns == ["user", "assistant", "user"]
+    assert "system" not in [m["role"] for m in messages[1:]]
+
+
+async def test_openai_compatible_final_request_without_a_system_message_gets_one() -> None:
+    _, requests = await _run(TWO_CALLS, text_round("ok"))
+    final = replace(requests[-1], messages=requests[-1].messages[1:])
+    messages: list[dict[str, Any]] = openai_compat.build_body(final)["messages"]
+    assert messages[0] == {"role": "system", "content": FINAL_ROUND_NOTICE}
+    assert [m["role"] for m in messages[1:]] == [m.role.value for m in final.messages]
 
 
 async def test_anthropic_final_request_alternates_roles_and_answers_every_call() -> None:

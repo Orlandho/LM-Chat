@@ -54,10 +54,12 @@ Deliberate choices:
       "none", "required" or ``{"type": "function", "function": {"name": ...}}``
       (https://developers.openai.com/api/reference/resources/chat). Local servers may
       ignore it.
-    - ``ChatRequest.closing_note`` is a ``user`` message after the tool results. A second
-      ``system`` message is refused by some chat templates. Gemma 4's template (LM Studio)
-      closes the model's turn after the results and opens a normal user turn. A template
-      that wants strict user/assistant turns, tool messages aside, could refuse it.
+    - ``ChatRequest.closing_note`` goes at the end of the first ``system`` message, which is
+      created if there is none. A message of its own is not safe: the chat templates of some
+      local models (Mistral Small 3.2, Ministral 3, Mistral Nemo) want strict user/assistant
+      turns, tool messages aside, and refuse a ``user`` message after the tool results; others
+      refuse a second ``system`` message. Nemo's template leaves out the system prompt while a
+      tool loop runs, so that model does not see the note; it still gets no tools.
 """
 
 from __future__ import annotations
@@ -160,11 +162,12 @@ def build_body(request: ChatRequest, dialect: _Dialect | None = None) -> dict[st
     dialect = dialect or _Dialect()
     body: dict[str, Any] = {
         "model": request.model,
-        "messages": [_wire_message(m, dialect.send_thought_signatures) for m in request.messages],
+        "messages": [
+            _wire_message(m, dialect.send_thought_signatures)
+            for m in _with_note(request.messages, request.closing_note)
+        ],
         "stream": True,
     }
-    if request.closing_note:
-        body["messages"].append({"role": "user", "content": request.closing_note})
     if dialect.include_usage:
         body["stream_options"] = {"include_usage": True}
     if request.tools:
@@ -182,6 +185,16 @@ def build_body(request: ChatRequest, dialect: _Dialect | None = None) -> dict[st
     if request.max_output_tokens is not None:
         body[dialect.max_tokens_field] = request.max_output_tokens
     return body
+
+
+def _with_note(messages: tuple[Message, ...], note: str) -> tuple[Message, ...]:
+    """``messages`` with ``note`` at the end of the system message, the only first one there can be."""
+    if not note:
+        return messages
+    if messages[0].role != Role.SYSTEM:
+        return (Message.system(note), *messages)
+    system = "\n\n".join(text for text in (messages[0].content, note) if text)
+    return (Message.system(system), *messages[1:])
 
 
 def _tool_choice(choice: ToolChoice) -> str | dict[str, Any]:
