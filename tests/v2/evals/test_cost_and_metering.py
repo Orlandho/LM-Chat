@@ -28,8 +28,10 @@ from orlandodorival.lm_chat.domain import (
     FinishReason,
     Message,
     ProviderErrorKind,
+    ReasoningBlock,
     StreamError,
     TextDelta,
+    ToolCall,
     ToolResult,
     Usage,
 )
@@ -85,6 +87,34 @@ def test_long_prompts_use_the_long_tier() -> None:
     assert luna.cost(272_001, 1_000_000) == pytest.approx(0.0544002 + 0.75)
 
 
+def test_cached_tokens_have_their_own_price() -> None:
+    day, million = date(2026, 12, 21), 1_000_000
+    opus = find_price("anthropic", "claude-opus-5-6", day)
+    assert opus.cost(3 * million, million, million, million) == pytest.approx(4 + 0.2 + 5 + 20)
+    sonnet = find_price("anthropic", "claude-sonnet-5-6", day)
+    assert sonnet.cost(3 * million, million, million, million) == pytest.approx(2 + 0.1 + 2.5 + 10)
+    # Cached tokens count for the length of the prompt, which sets Haiku's tier.
+    haiku = find_price("anthropic", "claude-haiku-5-5", day)
+    assert haiku.cost(100_000, 0, 90_000, 10_000) == pytest.approx(0.0009 + 0.00125)
+    assert haiku.cost(100_001, 0, 90_000, 10_001) == pytest.approx(0.0045 + 0.006250625)
+    # No cache price: a write is charged high, not at the input rate.
+    assert Price(1, 1).cost(million, 0, 0, million) == 2
+
+
+def test_the_prompt_estimate_is_above_what_any_tokenizer_gives() -> None:
+    signature = "s" * 4000  # thinking is billed in full, but only its signature has its length
+    call = ToolCall("toolu_1", "get", '{"path": "/World/\u00e1"}')
+    request = ChatRequest(
+        "m",
+        (
+            Message.user("\u6f22" * 100),
+            Message.assistant(tool_calls=(call,), reasoning=(ReasoningBlock("", signature),)),
+            Message.tool(ToolResult("toolu_1", "get", "0123456789" * 50)),
+        ),
+    )
+    assert estimate_tokens(request) > 300 + 4000 + 500 + 286
+
+
 def test_budget_refuses_the_worst_case_and_stays_exceeded() -> None:
     budget = CostBudget(DOLLAR_PER_TOKEN, 10)
     assert budget.allows(4, 6)
@@ -109,6 +139,17 @@ async def test_metering_records_latency_tokens_and_cost() -> None:
     assert inner.requests[0].max_output_tokens == 64
 
 
+async def test_cached_tokens_are_charged_at_their_price() -> None:
+    price = replace(DOLLAR_PER_TOKEN, cache_read=100_000, cache_write=2_000_000)
+    budget = CostBudget(price, math.inf)
+    provider, _ = metered(budget, answer(Usage(100, 7, 50, 20)), answer(Usage(100, None)))
+    await collect(provider, REQUEST)
+    await collect(provider, REQUEST)
+    first, second = provider.requests
+    assert (first.input_tokens, first.cost_usd) == (100, pytest.approx(30 + 5 + 40 + 7))
+    assert second.cost_usd == pytest.approx(100 + 10)  # no output count: the cap is charged
+
+
 async def test_missing_usage_is_unknown_and_charged_at_the_worst_case() -> None:
     budget = CostBudget(DOLLAR_PER_TOKEN, math.inf)
     provider, _ = metered(budget, answer(None))
@@ -116,6 +157,15 @@ async def test_missing_usage_is_unknown_and_charged_at_the_worst_case() -> None:
     assert provider.requests[0].input_tokens is None
     assert provider.requests[0].output_tokens is None
     assert budget.spent == estimate_tokens(REQUEST) + 10
+
+
+async def test_a_refusal_is_charged_what_it_reported() -> None:
+    budget = CostBudget(DOLLAR_PER_TOKEN, math.inf)
+    refusal = StreamError(ProviderErrorKind.REFUSAL, "no", usage=Usage(100, 3))
+    provider, _ = metered(budget, [refusal])
+    await collect(provider, REQUEST)
+    assert [(r.input_tokens, r.output_tokens) for r in provider.requests] == [(100, 3)]
+    assert budget.spent == 103
 
 
 async def test_a_request_over_the_cap_is_never_sent() -> None:
