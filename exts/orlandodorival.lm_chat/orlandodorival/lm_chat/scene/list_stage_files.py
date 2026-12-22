@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -64,57 +65,131 @@ class StageListing(NamedTuple):
     """The path keys of those that were not found, so the files they name are unknown."""
 
 
-def list_files(root: str) -> StageListing:
-    """Every file ``root`` names.
+def list_files(root: str, in_memory: Mapping[str, Iterable[str]] | None = None) -> StageListing:
+    """Every file ``root`` names, and every file that the layers ``in_memory`` name.
 
     Includes what composition does not open: value clips and their manifests, inactive
     prims, variants that are not selected, unloaded payloads, other assets such as
     textures, and files that are missing. A link counts as itself and as what it points to.
+
+    Args:
+        root: the file, read from disk.
+        in_memory: the paths of the layers a stage has open, each with the names in it as
+            they are in memory. The file on disk may have changed and name others now.
 
     Raises:
         ValueError: a layer exists but could not be opened (another program has it locked, or
             it is not readable), so the files it names are unknown.
         Exception: whatever USD raises for a layer it cannot parse.
     """
+    listing = StageListing(set(), set(), set())
+    folders: dict[str, str] = {}
+    _add_layer(listing, root, folders)
+    for layer, names in (in_memory or {}).items():
+        paths = [Ar.SplitPackageRelativePathOuter(layer)[0]]
+        for name in names:
+            paths += _paths_named(layer, name)
+        for path in paths:
+            if path_key(path) in listing.keys:
+                continue
+            exists = os.path.exists(path)
+            if exists and _is_layer(path):
+                _add_layer(listing, path, folders)
+            else:
+                _add_file(listing, path, exists, folders)
+    return listing
+
+
+def _paths_named(layer: str, name: str) -> list[str]:
+    """The files that ``name``, as written in ``layer``, can stand for."""
+    asset = Sdf.Layer.SplitIdentifier(name)[0]  # without file format arguments
+    path = _beside(layer, asset)
+    if path is None:
+        return []
+    paths = [path]
+    folder, last = os.path.split(path)
+    if "#" in last and _is_layer(path) and os.path.isdir(folder):  # a template of value clips
+        pattern = re.compile(r"-?\d+".join(map(re.escape, re.split("#+", last))), re.IGNORECASE)
+        paths += [os.path.join(folder, file) for file in os.listdir(folder) if pattern.fullmatch(file)]
+    if _is_bare(asset) and not os.path.exists(path):
+        found = str(Ar.GetResolver().Resolve(asset))  # in a search folder
+        paths += [Ar.SplitPackageRelativePathOuter(found)[0]] if found else []
+    return paths
+
+
+def _beside(layer: str, name: str) -> str | None:
+    """The path of the file ``name`` seen from the folder of ``layer``. Reads no disk.
+
+    None if it is not a file on disk: a URL, or a file inside the package ``layer``.
+    """
+    name = Ar.SplitPackageRelativePathOuter(name)[0]
+    if not name or "://" in name:
+        return None
+    in_package = Ar.IsPackageRelativePath(layer) or os.path.splitext(layer)[1].lower() == ".usdz"
+    if in_package and not os.path.isabs(name):
+        return None
+    return os.path.join(os.path.dirname(layer), name)
+
+
+def _is_bare(name: str) -> bool:
+    """Whether USD looks for ``name`` beside the layer and then in its search folders."""
+    return not os.path.isabs(name) and not name.startswith(("./", "../", ".\\", "..\\")) and "://" not in name
+
+
+def _is_layer(path: str) -> bool:
+    return Sdf.FileFormat.FindByExtension(path) is not None
+
+
+def _add_file(listing: StageListing, path: str, found: bool, folders: dict[str, str]) -> None:
+    """Add ``path``. ``folders`` is for ``_real_path``."""
+    listing.keys.add(path_key(path))
+    if not found:
+        listing.missing.add(path_key(path))
+        if is_remote(path):
+            return  # looking for links would contact the host again
+    listing.keys.add(path_key(_real_path(path, folders)))
+    try:
+        status = os.stat(path)
+    except OSError:
+        return
+    if status.st_ino:  # 0 on file systems without file numbers
+        listing.ids.add((status.st_dev, status.st_ino))
+
+
+def _add_layer(listing: StageListing, root: str, folders: dict[str, str]) -> None:
+    """Add ``root`` and every file it names, directly or not, as they are on disk."""
     named: list[tuple[str, str]] = []
+    bare: set[str] = set()
 
     def note(layer: Sdf.Layer, info: UsdUtils.DependencyInfo) -> UsdUtils.DependencyInfo:
         # The dependencies are the files a pattern stands for (UDIM tiles, clip templates).
         for path in info.dependencies or [info.assetPath]:
             asset = Sdf.Layer.SplitIdentifier(path)[0]  # without file format arguments
-            named.append((layer.realPath, layer.ComputeAbsolutePath(asset)))
+            name = layer.ComputeAbsolutePath(asset)
+            named.append((layer.realPath, name))
+            # A bare name that is not beside its layer now may be there later.
+            if name and _is_bare(name) and (beside := _beside(layer.realPath, name)):
+                bare.add(beside)
         return info
 
     layers, assets, missing = UsdUtils.ComputeAllDependencies(root, note)
     if path_key(root) not in {path_key(layer.realPath) for layer in layers}:
         raise ValueError(f"{root} could not be opened")
     folder = Path(root).parent
-    keys: set[str] = set()
-    ids: set[tuple[int, int]] = set()
     names = dict.fromkeys([*(layer.realPath for layer in layers), *assets], True)
     names |= dict.fromkeys((name for name in missing if name not in names), False)
-    real_folders: dict[str, str] = {}
     for name, found in names.items():
-        if not name:
-            continue
-        # "scene.usdz[inner.usda]" is the file scene.usdz.
-        path = str(folder / Ar.SplitPackageRelativePathOuter(name)[0])
-        keys.add(path_key(path))
-        if not found and is_remote(path):
-            continue  # looking for links would contact the host again
-        keys.add(path_key(_real_path(path, real_folders)))
-        try:
-            status = os.stat(path)
-        except OSError:
-            continue
-        if status.st_ino:  # 0 on file systems without file numbers
-            ids.add((status.st_dev, status.st_ino))
+        if name:
+            # "scene.usdz[inner.usda]" is the file scene.usdz.
+            path = str(folder / Ar.SplitPackageRelativePathOuter(name)[0])
+            _add_file(listing, path, found, folders)
     listed = {path_key(str(folder / name)) for name in names if name}
     for layer, name in named:
         if name and not _is_listed(folder, name, listed):
             raise ValueError(f"{name} (named in {layer}) could not be opened")
-    not_found = {path_key(str(folder / name)) for name, found in names.items() if name and not found}
-    return StageListing(keys, ids, not_found)
+    for path in bare:
+        if path_key(path) not in listing.keys:
+            _add_file(listing, path, False, folders)
 
 
 def _real_path(path: str, folders: dict[str, str]) -> str:
@@ -146,14 +221,17 @@ def _is_listed(folder: Path, name: str, listed: set[str]) -> bool:
 
 
 def main() -> None:
-    """Print the ``StageListing``, or ``{"error"}``, for the file named on the command line."""
+    """Print the ``StageListing``, or ``{"error"}``, for the file named on the command line.
+
+    Reads ``in_memory`` of ``list_files`` from stdin, as JSON.
+    """
     # Ends the process even while USD is blocked on a host, which no Python code could do.
     faulthandler.dump_traceback_later(DEADLINE_SECONDS, exit=True)
     # USD can print to stdout too, so keep the real one for the result.
     output = os.dup(1)
     os.dup2(2, 1)
     try:
-        files = list_files(sys.argv[1])
+        files = list_files(sys.argv[1], json.load(sys.stdin))
         result: dict[str, object] = {name: sorted(values) for name, values in files._asdict().items()}
     except Exception as error:  # pxr raises Tf.ErrorException for a layer it cannot parse
         result = {"error": " ".join(str(error).split())}

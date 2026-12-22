@@ -357,7 +357,8 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
   `save_stage` makes the list again, so solve the cause and save again.
 - Other changes on disk are not noticed: if a file that the stage names but does not have
   open changes or appears, restart the server. **A restart loses the unsaved changes**, so
-  save first.
+  save first, and restart with the saved file as `--stage` and another `--save-to`. With
+  the old `--stage`, the next save would replace the file you just saved.
 - As with the CLI, only the root layer is saved, and a relative reference breaks if
   `--save-to` is in another folder.
 

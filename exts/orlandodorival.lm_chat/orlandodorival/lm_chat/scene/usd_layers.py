@@ -13,7 +13,7 @@ import threading
 from concurrent.futures import Future
 from pathlib import Path
 
-from pxr import Usd
+from pxr import Sdf, Usd, UsdUtils
 
 from ..domain.errors import SceneError
 from . import list_stage_files
@@ -25,10 +25,10 @@ _LOG = logging.getLogger(__name__)
 class StageFiles:
     """The files an open stage names, whether or not it uses them now.
 
-    Combines the layers the stage has open with a list of everything its root file names,
-    made by another process (``list_stage_files``) from the file as it is on disk. The list
-    is made again only when it is ``outdated``: if a file that is not open changes later, or
-    appears, the files it then names are not known.
+    Combines the layers the stage has open with a list of everything that its root file, as
+    it is on disk, and its open layers, as they are in memory, name. Another process makes
+    the list (``list_stage_files``). It is made again only when it is ``outdated``: if a file
+    that is not open changes later, or appears, the files it then names are not known.
     """
 
     def __init__(self, stage: object) -> None:
@@ -43,6 +43,7 @@ class StageFiles:
         self.listing: Future[StageListing | SceneError] = Future()
         """Done when the listing ends: with the list, or the error that says why there is none."""
         self._known: StageListing | None = None  # the last list that could be made
+        self._in_memory: dict[str, set[str]] = {}  # each layer ever open, and the names in it
         self._lock = threading.Lock()  # so that ``stop`` cannot miss a process that is starting
         self._process: subprocess.Popen[bytes] | None = None
         self._stopped = False
@@ -50,14 +51,21 @@ class StageFiles:
     def start(self) -> None:
         """Begin listing in the background. ``stop`` must be called before the program ends.
 
-        Call it again only when ``outdated``. ``listing`` is then a new future. What the
-        earlier lists named stays in the new one, so it never protects less than they did.
+        Call it again only when ``outdated``, in the thread that edits the stage. ``listing``
+        is then a new future. What the earlier lists named stays in the new one, so it never
+        protects less than they did.
         """
         if self.listing.done():
             self.listing = Future()
+        for layer in self._stage.GetUsedLayers(includeClipLayers=True):
+            if layer.realPath:
+                self._in_memory.setdefault(layer.realPath, set()).update(_names_in(layer))
+        in_memory = json.dumps({path: list(names) for path, names in self._in_memory.items()}).encode()
         root = self._stage.GetRootLayer().realPath
         self.listing.set_running_or_notify_cancel()
-        threading.Thread(target=self._run, args=(root,), name="list-stage-files", daemon=True).start()
+        threading.Thread(
+            target=self._run, args=(root, in_memory), name="list-stage-files", daemon=True
+        ).start()
 
     @property
     def outdated(self) -> bool:
@@ -74,13 +82,13 @@ class StageFiles:
             if self._process is not None:
                 self._process.kill()  # does nothing if it has ended
 
-    def _run(self, root: str) -> None:
+    def _run(self, root: str, in_memory: bytes) -> None:
         try:
             with self._lock:
                 if self._stopped:
                     raise SceneError("the server is stopping")
                 self._process = _start_process(root)
-            output, _ = self._process.communicate()
+            output, _ = self._process.communicate(in_memory)
             listed = _read_listing(root, self._process.returncode, output)
             self._known = listed if self._known is None else _merged(self._known, listed)
             self.listing.set_result(self._known)
@@ -145,12 +153,22 @@ class StageFiles:
         return {path_key(path): path for path in paths if path}
 
 
-def _merged(old: StageListing, new: StageListing) -> StageListing:
-    """Everything either list names. A file is missing until a list has found it.
+def _names_in(layer: Sdf.Layer) -> set[str]:
+    """Every file name written in ``layer`` as it is in memory. Reads no disk or network."""
+    names: set[str] = set()
 
-    The root file can change on disk between the two, and then name fewer files than the
-    stage in memory still does.
-    """
+    def note(name: str) -> str:
+        names.add(name)
+        return name
+
+    copy = Sdf.Layer.CreateAnonymous(".usda")  # ``ModifyAssetPaths`` writes what ``note`` returns
+    copy.TransferContent(layer)
+    UsdUtils.ModifyAssetPaths(copy, note)
+    return names
+
+
+def _merged(old: StageListing, new: StageListing) -> StageListing:
+    """Everything either list names. A file is missing until a list has found it."""
     found = new.keys - new.missing
     return StageListing(old.keys | new.keys, old.ids | new.ids, (old.missing - found) | new.missing)
 
@@ -167,7 +185,7 @@ def _start_process(root: str) -> subprocess.Popen[bytes]:
     return subprocess.Popen(  # noqa: S603 - this interpreter and our own script; root is one argument
         # -P: do not import modules from the folder of the script.
         [sys.executable, "-P", list_stage_files.__file__, root],
-        stdin=subprocess.DEVNULL,  # not the client's pipe
+        stdin=subprocess.PIPE,  # for what is in memory
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

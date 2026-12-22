@@ -160,16 +160,18 @@ its approval gate are not involved, so the trust model is different:
   save (`scene/usd_layers.py`); the input and the layers already open are also refused at
   start-up. That covers sublayers, references, payloads, value clips, inactive prims,
   unselected variants, links to those files, and files that are named but missing. A
-  separate process lists them at start-up, from the root file as it is on disk, and ends
-  with the server (within 5 minutes if the server itself is killed). While the list is not
+  separate process lists them at start-up, from the root file as it is on disk and from the
+  open layers as they are in memory (another program may have saved those files since), and
+  follows the files they name, as they are on disk. It ends with the server (within 5 minutes if the server itself is killed). While the list is not
   ready, or if it cannot be made, saving is refused; that includes a layer that exists but
   cannot be opened (locked, damaged, no permission), and an open layer that was missing
   while the list was made. In those cases the changes stay in memory and each save makes
   the list again first. A new list only adds to the earlier one: a file that was ever
   listed stays refused. **Nothing else updates the list:** if a layer that is not open
   changes or appears on disk after start-up, the files it then names are not noticed.
-  Restart the server after such a change; a restart loses the unsaved changes, so save
-  first.
+  Restart the server after such a change. A restart loses the unsaved changes, so save
+  first, and restart with the saved file as `--stage` and another `--save-to`: with the old
+  `--stage`, the next save would replace the file just saved.
 - **File text is untrusted.** Unlike in the agent loop, READ results are wrapped in the
   envelope above, and so are errors that can quote the stage. Structured content carries
   the same warning in `notice`. As above, this helps the model; it is not a boundary.
