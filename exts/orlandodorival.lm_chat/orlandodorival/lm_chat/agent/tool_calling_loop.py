@@ -111,7 +111,7 @@ AUTO_DENIED_TEXT = (
 # The TypeScript agent (ts/agent/src/loop.ts) uses the same text.
 REPEATED_DENIAL_TEXT = (
     "Denied automatically: the user already denied this same call in this turn, and was not asked "
-    "again. The tool call was not executed. Do not retry it."
+    "again. The tool call was not executed. Do not retry it unless the user asks."
 )
 FINAL_ROUND_NOTICE = (
     "[LM-Chat] No more tools can be used in this turn. Answer now with what is already known, and "

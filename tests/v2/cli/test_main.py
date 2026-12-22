@@ -167,7 +167,7 @@ def test_a_repeat_of_a_denied_call_is_not_shown_as_a_new_decision(tmp_path: Path
     assert text.err.getvalue().count("[denied]") == 1
     assert text.out.getvalue().count("<- apply_scene_ops error: Denied by the user") == 1
     assert text.out.getvalue().count(f"<- apply_scene_ops error: {refusal}") == 2
-    assert text.out.getvalue().count("Do not retry it.\n") == 2  # the refusal is not cut
+    assert text.out.getvalue().count("The tool call was not executed.") == 2  # only its end is cut
 
     as_json = Run(tmp_path, FakeProvider(*repeats, text_round("Not added.")), stdin=Terminal("n\n"))
     assert as_json("--prompt", "Add", "--json") == EXIT_OK
