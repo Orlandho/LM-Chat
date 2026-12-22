@@ -62,6 +62,10 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   out. (#159)
 - Typed scene tools: `scene_snapshot`, `describe_prim`, `find_prims` (READ) and
   `apply_scene_ops` (WRITE). (#159)
+- When `apply_scene_ops` gets faulty arguments, the error lists every faulty op (at most 8)
+  with the fields it accepts, the missing and the unknown ones, and says that nothing in
+  the batch was applied. What it quotes from the call is cut, with hidden characters and `<`
+  shown as escapes. An operation sent without the `ops` list is told to use it. (LMCHAT-41)
 - `run_python` (EXTERNAL), with a lint preview in the approval prompt, run by
   `KitPythonExecutor` as one undo step. (#159)
 - In-house MCP stdio client that speaks the 2026-07-28 revision and falls back to the
@@ -144,7 +148,8 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   world, as in Kit, and update what points to them in the edited file: relationships such as
   material bindings, shader connections, inherits, and internal references and payloads, in
   every variant. A move that cannot keep the position (an animated transform, a parent with
-  a zero scale, content inside an instance) fails and changes nothing. Other layers are not
+  a zero scale, content inside an instance), or that puts a prim under one that references
+  it, fails and changes nothing. Other layers are not
   edited; the result names those that still point to the old path, and the prims that
   reference a moved prim and may have moved with it. (LMCHAT-17)
 - CLI and MCP server: `set_transform` works on prims whose ops are not double3 translate and

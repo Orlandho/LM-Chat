@@ -13,6 +13,10 @@
  * - Stateless use (`store: false`) with reasoning items replayed through
  *   `include: ["reasoning.encrypted_content"]`:
  *   https://developers.openai.com/api/docs/guides/reasoning
+ * - `instructions` apply only to the request that has them, so the notice goes there. A
+ *   `developer` item after the tool outputs would also work at OpenAI, but the chat
+ *   templates of local models may reject one in the middle of a conversation:
+ *   https://developers.openai.com/api/docs/guides/conversation-state
  *
  * Every output item of a response is kept in `native` and sent back unchanged on the
  * next request, so reasoning carries across tool rounds without server-side state.
@@ -41,6 +45,7 @@ import type {
 } from '../types.ts';
 import { CLOUD_MAX_OUTPUT_TOKENS } from '../types.ts';
 import { endedEarly, outputLimitFor, redact, toProviderError } from './errors.ts';
+import { systemWithNotice } from './notice.ts';
 
 export class OpenAIProvider implements ChatProvider {
   readonly name = 'openai' as const;
@@ -79,10 +84,11 @@ export function buildOpenAIRequest(
   request: ChatRequest,
   defaultLimit = CLOUD_MAX_OUTPUT_TOKENS,
 ): ResponseCreateParamsStreaming {
+  const instructions = systemWithNotice(request);
   return {
     model,
     input: toOpenAIInput(request.messages),
-    ...(request.system === undefined ? {} : { instructions: request.system }),
+    ...(instructions === undefined ? {} : { instructions }),
     ...(request.tools.length === 0
       ? {}
       : { tools: request.tools.map(toOpenAITool), tool_choice: request.toolChoice }),
@@ -212,7 +218,12 @@ export async function* translateOpenAIStream(
           toolCalls,
           native: { provider: 'openai', items: output },
         };
-        yield { type: 'stop', reason, message };
+        yield {
+          type: 'stop',
+          reason,
+          message,
+          ...(reason === 'refusal' ? { detail: redact(`the model declined this request: ${refusal}`, secret) } : {}),
+        };
         return;
       }
       case 'response.failed': {
