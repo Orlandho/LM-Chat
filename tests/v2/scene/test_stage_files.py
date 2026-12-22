@@ -63,8 +63,11 @@ def disk(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def finished(file: Path, monkeypatch: pytest.MonkeyPatch, output: bytes = EMPTY) -> StageFiles:
+    def communicate(_in_memory: bytes) -> tuple[bytes, None]:
+        return output, None
+
     def ended(_root: str) -> object:
-        return SimpleNamespace(communicate=lambda _in_memory: (output, None), returncode=0)
+        return SimpleNamespace(communicate=communicate, returncode=0)
 
     monkeypatch.setattr(usd_layers, "_start_process", ended)
     files = StageFiles(UsdFileStage.open(file).usd_stage)

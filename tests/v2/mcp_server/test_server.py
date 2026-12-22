@@ -600,8 +600,11 @@ async def test_a_slow_listing_delays_only_saving_and_runs_once(
 async def test_a_listing_that_is_stopped_turns_saving_off(
     file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    def communicate(_in_memory: bytes) -> tuple[bytes, None]:
+        return b"", None
+
     def stopped(_root: str) -> object:
-        return SimpleNamespace(communicate=lambda _in_memory: (b"", None), returncode=1)
+        return SimpleNamespace(communicate=communicate, returncode=1)
 
     monkeypatch.setattr(usd_layers, "_start_process", stopped)
     out = tmp_path / "out.usda"
