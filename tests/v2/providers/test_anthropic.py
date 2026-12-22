@@ -473,12 +473,17 @@ async def test_request_body_and_headers(server: FakeServer) -> None:
     body = sent.body
     assert body is not None
     assert body["system"] == [{"type": "text", "text": "be brief", "cache_control": {"type": "ephemeral"}}]
-    assert json.dumps(body).count("cache_control") == 1
+    assert json.dumps(body).count("cache_control") == 2  # the last tool and the system block
     assert body["stream"] is True
     assert "temperature" not in body  # rejected by API version 2026-10-21
     assert body["max_tokens"] == DEFAULT_MAX_TOKENS
     assert body["tools"] == [
-        {"name": "get_weather", "description": "Weather.", "input_schema": TOOL.parameters()}
+        {
+            "name": "get_weather",
+            "description": "Weather.",
+            "input_schema": TOOL.parameters(),
+            "cache_control": {"type": "ephemeral"},
+        }
     ]
     assert "tool_choice" not in body
     tool_blocks: list[object] = [
@@ -514,6 +519,18 @@ async def test_request_body_and_headers(server: FakeServer) -> None:
         {"role": "assistant", "content": [signed, *tool_blocks]},
         results,
     ]
+
+
+def test_a_new_scene_snapshot_keeps_the_cached_tools() -> None:
+    tools = (replace(TOOL, name="first"), replace(TOOL, name="last"))
+    before, after = (
+        build_body(ChatRequest("claude", (Message.system(text), Message.user("hi")), tools=tools))
+        for text in ("snapshot 1", "snapshot 2")
+    )
+    # The cache is written at a breakpoint only, and its prefix starts with the tools.
+    assert before["tools"] == after["tools"]
+    assert ["cache_control" in tool for tool in before["tools"]] == [False, True]
+    assert before["system"] != after["system"]
 
 
 async def test_max_tokens_always_sent_and_temperature_omitted(server: FakeServer) -> None:

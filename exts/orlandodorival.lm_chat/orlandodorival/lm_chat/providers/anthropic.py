@@ -55,11 +55,14 @@ Deliberate choices:
       with empty text whose ``signature`` is ``"redacted_thinking:" + data``, an encoding
       private to this adapter, and is sent back as the original block. Server-tool blocks
       are not representable in the domain model and are dropped.
-    - The ``system`` block has the one ``cache_control`` of the request, so the 5-minute
-      cache holds ``tools`` and ``system``, which are the same in every request of a turn.
-      Writing it costs 1.25 times the input price and reading it a tenth or less, so a turn
-      with one tool round already costs less. A prefix below the model's minimum length is
-      not cached, without an error.
+    - Two of the four ``cache_control`` breakpoints that a request may have are used: the last
+      tool and the ``system`` block. The cached prefix follows the order ``tools``,
+      ``system``, ``messages``. Within a turn both parts are the same, so the 5-minute cache
+      serves them; on a new user turn the fresh scene snapshot changes ``system`` only, and
+      the tools are still read. Writing costs 1.25 times the input price and reading a tenth
+      or less, so a turn with one tool round already costs less; a breakpoint itself is free.
+      A prefix below the model's minimum length is not cached, without an error:
+      https://platform.claude.com/docs/en/build-with-claude/prompt-caching
     - ``ChatRequest.closed_tools`` (the agent's final request, after its tool budget) are
       declared exactly as before with ``tool_choice: none``, so the thinking of the turn
       stays valid and is sent, and a cached ``tools`` and ``system`` prefix is still read.
@@ -221,9 +224,11 @@ def build_body(request: ChatRequest) -> dict[str, Any]:
     if system:
         body["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
     if declared:
-        body["tools"] = [
+        tools: list[dict[str, Any]] = [
             {"name": t.name, "description": t.description, "input_schema": t.parameters()} for t in declared
         ]
+        tools[-1]["cache_control"] = {"type": "ephemeral"}
+        body["tools"] = tools
         if request.closed_tools:
             body["tool_choice"] = {"type": "none"}
         elif request.tool_choice is not None:

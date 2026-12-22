@@ -202,7 +202,8 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - The CLI and the window say so when the model ends a turn without a final answer.
   (LMCHAT-43)
 - Anthropic: the tools and the system prompt are cached between the requests of a turn, so
-  a turn that uses tools costs less. (LMCHAT-43)
+  a turn that uses tools costs less. The tools stay cached when the scene changes between
+  turns. (LMCHAT-43)
 - The cost cap of the evals counts the thinking that goes back to the model from the output
   tokens reported, the cache-write price, and the higher price of the US region. (LMCHAT-43)
 
