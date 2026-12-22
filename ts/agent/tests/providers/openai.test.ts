@@ -107,6 +107,15 @@ describe('OpenAIProvider', () => {
     });
   });
 
+  it('reports the tokens of a failed response, which show whether the limit was reached', async () => {
+    const usage = { input_tokens: 9, input_tokens_details: { cached_tokens: 0 }, output_tokens: 8192, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 8201 };
+    const response = { id: 'r', object: 'response', status: 'failed', error: { code: 'server_error', message: 'Unexpected end of JSON input' }, output: [], usage };
+    const text = `event: response.failed\ndata: ${JSON.stringify({ type: 'response.failed', sequence_number: 1, response })}\n\n`;
+    const events = await collect(provider(new FakeFetch([{ kind: 'sse', text }])).stream(REQUEST));
+    expect(lastOf(events, 'usage').usage).toMatchObject({ inputTokens: 9, outputTokens: 8192 });
+    expect(events.at(-1)?.type).toBe('error');
+  });
+
   it('reports an in-stream error event', async () => {
     const events = await collect(provider(new FakeFetch([sse('openai/error-event.sse')])).stream(REQUEST));
     const last = events.at(-1) as Extract<StreamEvent, { type: 'error' }>;
