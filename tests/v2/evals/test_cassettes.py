@@ -32,6 +32,7 @@ from evals.cassette import (
     stable_ids,
 )
 from evals.pricing import FREE, CostBudget, Price
+from evals.report import RunInfo, write_reports
 from evals.runner import (
     CUT_ANSWER,
     WITHHELD,
@@ -167,6 +168,47 @@ async def test_ids_made_up_by_the_adapter_do_not_make_a_recording_stale(tmp_path
     assert re.search(r'"tool_call_id": "call_[0-9a-f]{12}_0"', written(tmp_path)[0])
     result = await replay(cassette)
     assert (result.status, result.stale_requests) == (Status.PASS, 0)
+
+
+async def test_the_address_of_an_anonymous_layer_does_not_make_a_recording_stale(tmp_path: Path) -> None:
+    function = {"name": "get_layer_stack", "arguments": "{}"}
+    call = {"index": 0, "id": "c1", "type": "function", "function": function}
+    layers = [chunk({"tool_calls": [call]}), chunk({}, "tool_calls"), sse("[DONE]")]
+    await record(tmp_path, layers, move_call(), answer("Moved."))
+    (cassette,) = find_cassettes(tmp_path)
+    for interaction in cassette.interactions[1:]:  # as another process would have sent them
+        text, count = re.subn(r"anon:[0-9A-Fx]+", "anon:00000123456789AB", json.dumps(interaction.request))
+        assert count > 0
+        interaction.request = json.loads(text)
+    assert (await replay(cassette)).stale_requests == 0
+    assert stable_ids(["anon:0A1B:session"]) != stable_ids(["anon:0A1B:other"])
+
+
+async def test_split_and_half_emoji_are_recorded_and_reported(tmp_path: Path) -> None:
+    pieces = [chunk({"content": text}) for text in ("Ok ", "\ud83d", "\ude00", " half ", "\ud83d")]
+    (live,), _server = await record(tmp_path / "c", [*pieces, *move_call()], [*pieces, *answer(".")])
+    assert (live.status, live.notes) == (Status.PASS, [])
+    (cassette,) = find_cassettes(tmp_path / "c")
+    result = await replay(cassette)
+    assert (result.status, result.notes, result.stale_requests) == (Status.PASS, [], 0)
+    info = RunInfo("live", "lm_studio", MODEL, "2026-12-21", "c", 1, 1.0, 9, 1)
+    report = write_reports(info, [live], tmp_path / "r").with_suffix(".json")
+    assert "Ok \U0001f600 half \ufffd." in report.read_text(encoding="utf-8")
+
+
+def test_a_failed_write_leaves_the_old_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = SAMPLE.save(tmp_path)
+    before = path.read_text(encoding="utf-8")
+
+    def full(self: Path, *_args: object, **_kwargs: object) -> int:
+        self.touch()
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", full)
+    with pytest.raises(OSError, match="disk full"):
+        replace(SAMPLE, passed=False).save(tmp_path)
+    assert path.read_text(encoding="utf-8") == before
+    assert len(find_cassettes(tmp_path)) == 1  # the half-written file is not taken for a recording
 
 
 def test_only_made_up_ids_are_normalised_and_links_are_kept() -> None:
@@ -538,7 +580,18 @@ async def test_replay_reports_a_different_path() -> None:
 # --------------------------------------------------------------------------- files
 
 SAMPLE = Cassette(
-    "openai", "m", "single_edit", 1, "2026-12-21", "openai_compat", "https://api.openai.com/v1", 9, True, []
+    "openai",
+    "m",
+    "single_edit",
+    1,
+    "2026-12-21",
+    "openai_compat",
+    "https://api.openai.com/v1",
+    9,
+    True,
+    [],
+    "run",
+    1,
 )
 
 

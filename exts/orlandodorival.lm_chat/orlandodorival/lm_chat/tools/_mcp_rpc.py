@@ -207,6 +207,7 @@ class StdioConnection:
     """
 
     def __init__(self, name: str, process: asyncio.subprocess.Process) -> None:
+        self.answered = False  # whether the server has answered any request
         self._name = name
         self._process = process
         self._next_id = 0
@@ -364,6 +365,7 @@ class StdioConnection:
         future = self._pending.get(message_id)
         if future is None or future.done():
             return  # late answer to a cancelled or timed-out request
+        self.answered = True
         error = message.get("error")
         if isinstance(error, dict):
             code = error.get("code")
@@ -410,8 +412,28 @@ class StdioConnection:
     async def aclose(self, grace_s: float = 2.0) -> None:
         """Stop the server: close stdin, wait ``grace_s``, then terminate the process tree.
 
-        Idempotent. Never raises for an already-exited process.
+        Idempotent. Never raises for an already-exited process. A cancellation takes effect
+        once the server has stopped, so a cancelled close leaves no process either.
         """
+        stopping = asyncio.ensure_future(self._stop_or_kill(grace_s))
+        cancelled: asyncio.CancelledError | None = None
+        while not stopping.done():
+            try:
+                await asyncio.wait({stopping})
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        stopping.result()
+        if cancelled is not None:
+            raise cancelled
+
+    async def _stop_or_kill(self, grace_s: float) -> None:
+        try:
+            await self._stop(grace_s)
+        except asyncio.CancelledError:  # only when the loop ends: nothing can wait any more
+            self.kill_now(timeout_s=10.0)
+            raise
+
+    async def _stop(self, grace_s: float) -> None:
         self._mark_closed(f"the connection to {self._name!r} was closed")
         stdin = self._process.stdin
         if stdin is not None and not stdin.is_closing():

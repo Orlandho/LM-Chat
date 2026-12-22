@@ -113,14 +113,16 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   a file the stage uses. Those files are listed once, by a background process, so network
   shares that do not answer delay neither start-up nor each save. Results carry text and
   structured content. (LMCHAT-40)
-- Evaluation harness, `python -m evals`: eleven scenarios on USD stages, scored on the
+- Evaluation harness, `python -m evals`: twelve scenarios on USD stages, scored on the
   final stage, and on a fixed last line where the answer matters, without an LLM judge; an
   independent check that no write skipped approval;
   tool-call validity, latency, tokens and cost; a cost cap per run; live runs recorded as
   cassettes that CI replays without network or keys. No live results yet. The
   OpenAI-compatible adapter takes `upstream_url`, so that a proxy in front of the server
   does not change the request dialect. A live run stops at the first lost connection, and a
-  run with missing results is reported as partial. (LMCHAT-41)
+  run with missing results, or a replay of recordings of several runs, is reported as
+  partial. `python -m evals rescore` updates recordings and reports after a change to the
+  checks. (LMCHAT-41)
 - The OpenAI-compatible adapter asks every server for token usage while streaming
   (`stream_options.include_usage`), LM Studio and Ollama included. A server that refuses the
   option gets the request again without it, and is not asked again. (LMCHAT-41)
@@ -192,7 +194,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   text. (LMCHAT-47)
 - An MCP server that needs over 5 s to start (a first `npx` download, an antivirus scan)
   no longer loses its tools: its late answer to the version probe is used. A server that
-  answers nothing within 60 s is skipped with a message that says so. (LMCHAT-45)
+  answers nothing within 60 s is skipped with a message that says so. The 60 s are for the
+  whole start, listing its tools included. (LMCHAT-45)
+- Cancelling the connection while MCP servers start leaves none of them running. (LMCHAT-45)
 - Anthropic: tool calls run only when the response stopped to use tools. A refusal, output
   that never matched a schema, an output limit reached before any text or call, and a full
   context window now end the turn with an error that says so, instead of a blank answer.
