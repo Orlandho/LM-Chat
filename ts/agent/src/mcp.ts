@@ -165,6 +165,23 @@ export function renderToolResult(result: CallToolResult): string {
   return parts.join('\n');
 }
 
+/**
+ * `base` with `extra` on top; the last value of a name wins. Windows ignores the case of
+ * names and Node passes only one spelling on, so there an existing spelling is reused.
+ */
+export function mergeEnvironment(
+  base: Readonly<Record<string, string>>,
+  extra: Readonly<Record<string, string>>,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  const merged = new Map(Object.entries(base));
+  for (const [name, value] of Object.entries(extra)) {
+    const same = (existing: string): boolean => existing.toUpperCase() === name.toUpperCase();
+    merged.set((platform === 'win32' ? [...merged.keys()].find(same) : undefined) ?? name, value);
+  }
+  return Object.fromEntries(merged);
+}
+
 /** The tools of the connected MCP servers, callable by their exposed names. */
 export class McpToolbox implements ToolExecutor {
   readonly #connections: readonly Connection[];
@@ -257,7 +274,7 @@ export class McpToolbox implements ToolExecutor {
         transport: createStdioTransport({
           command: spec.command,
           args: [...(spec.args ?? [])],
-          env: { ...getDefaultEnvironment(), ...spec.env },
+          env: mergeEnvironment(getDefaultEnvironment(), spec.env ?? {}),
           stderr: options.stderr ?? 'inherit',
           ...(spec.cwd === undefined ? {} : { cwd: spec.cwd }),
         }),

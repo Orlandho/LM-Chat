@@ -10,7 +10,7 @@
  * a developer's machine and fail in CI.
  */
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,14 +62,25 @@ function findPython(): string | undefined {
 
 const python = findPython();
 
-type Prims = Record<string, { type: string; translate: number[] | null; material: string }>;
+/** Everything authored in a USD file, as `read_stage.py` prints it. */
+interface Stage {
+  stage: Record<string, unknown>;
+  prims: Record<string, { type: string; properties: Record<string, { value?: string; targets?: string[] }> }>;
+}
 
-function readStage(file: string): Prims {
-  return JSON.parse(execFileSync(python ?? '', [local('./fixtures/read_stage.py'), file], { encoding: 'utf8' })) as Prims;
+function readStage(file: string): Stage {
+  return JSON.parse(execFileSync(python ?? '', [local('./fixtures/read_stage.py'), file], { encoding: 'utf8' })) as Stage;
+}
+
+/** The new crate apart from the rest, which must equal the original. */
+function splitCrate(file: string): { crate: Stage['prims'][string] | undefined; rest: Stage } {
+  const { stage, prims } = readStage(file);
+  const { [CRATE]: crate, ...others } = prims;
+  return { crate, rest: { stage, prims: others } };
 }
 
 /** What the example holds. Every scenario starts from a copy of it. */
-const original = python === undefined ? {} : readStage(EXAMPLE);
+const original: Stage = python === undefined ? { stage: {}, prims: {} } : readStage(EXAMPLE);
 
 type ToolResult =Extract<AgentEvent, { type: 'tool_result' }>;
 
@@ -179,7 +190,7 @@ describe.skipIf(python === undefined).each(['openai', 'anthropic', 'gemini'] as 
       expect(outcomes(run)).toEqual([`${FIND} ok`]);
       // The paths the model gets are the cubes that usd-core finds in the file.
       const found = run.results[0]?.content.match(/^\/World\S*$/gm);
-      const cubes = Object.entries(original).filter(([, prim]) => prim.type === 'Cube');
+      const cubes = Object.entries(original.prims).filter(([, prim]) => prim.type === 'Cube');
       expect(cubes.length).toBeGreaterThan(0);
       expect(found).toEqual(cubes.map(([path]) => path));
       // The second request carries that result back to the provider.
@@ -193,12 +204,14 @@ describe.skipIf(python === undefined).each(['openai', 'anthropic', 'gemini'] as 
       expect(run.stderr).toContain('"material_path":"/World/Materials/AlertOrange"');
       expect(run.questions).toBe(2);
       expect(outcomes(run)).toEqual([`${APPLY} ok`, `${SAVE} ok`]);
-      const { [CRATE]: crate, ...rest } = readStage(output);
-      expect(crate).toEqual({ type: 'Cube', translate: [2, 1, 0.5], material: '/World/Materials/AlertOrange' });
+      const { crate, rest } = splitCrate(output);
+      expect(crate?.type).toBe('Cube');
+      expect(crate?.properties['xformOp:translate']?.value).toBe('Gf.Vec3d(2.0, 1.0, 0.5)');
+      expect(crate?.properties['material:binding']?.targets).toEqual(['/World/Materials/AlertOrange']);
       expect(rest).toEqual(original);
     });
 
-    it('leaves no file when the edit and the save are denied', async () => {
+    it('leaves no file when the edit and the save are denied',async () => {
       const run = await runAgent([EDIT, { tool: SAVE, args: {} }, DONE], ['--allow-writes', '--save-to', output], ['n', 'n']);
       expect(run.code).toBe(0);
       expect(run.questions).toBe(2);
@@ -234,9 +247,30 @@ describe.skipIf(python === undefined).each(['openai', 'anthropic', 'gemini'] as 
       const run = await runAgent(steps, ['--allow-writes', '--save-to', output], ['y', 'y', 'y', 'y']);
       expect(outcomes(run)).toEqual([`${APPLY} ok`, `${APPLY} ok`, `${UNDO} ok`, `${SAVE} ok`]);
       // Only the last change is gone: the conveyor is back and the crate is still there.
-      const { [CRATE]: crate, ...rest } = readStage(output);
+      const { crate, rest } = splitCrate(output);
       expect(crate?.type).toBe('Cube');
       expect(rest).toEqual(original);
     });
   },
 );
+
+describe.skipIf(python === undefined)('read_stage.py', () => {
+  it.each([
+    ['a size', 'double size = 0.12', 'double size = 0.13'],
+    ['the units', 'metersPerUnit = 1', 'metersPerUnit = 0.01'],
+    ['the up axis', 'upAxis = "Z"', 'upAxis = "Y"'],
+    ['the default prim', 'defaultPrim = "World"', 'defaultPrim = "Other"'],
+    ['an API schema', '"PhysicsMaterialAPI"', '"PhysicsMassAPI"'],
+  ])('notices a change of %s', (_name, before, after) => {
+    const text = readFileSync(EXAMPLE, 'utf8');
+    expect(text).toContain(before);
+    const folder = mkdtempSync(join(tmpdir(), 'lmchat-e2e-'));
+    try {
+      const file = join(folder, 'changed.usda');
+      writeFileSync(file, text.replace(before, after));
+      expect(readStage(file)).not.toEqual(original);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});

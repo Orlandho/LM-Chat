@@ -51,7 +51,8 @@ node src/bin.ts --provider gemini \
 
 Use `--model` for another one, and `--help` for every option. Text goes to stdout and tool
 activity to stderr; `--json` writes each event to stdout as one JSON line. Exit codes: 0
-finished, 1 provider error, 2 usage or setup error, 130 aborted.
+finished, 1 provider error, 2 usage or setup error, 3 a tool or repair budget ran out (the
+partial answer is still printed), 130 aborted.
 
 ## Edit a USD stage with LM-Chat's MCP server
 
@@ -90,7 +91,7 @@ Then run the agent. It asks before the edit and before the save; answer `y` to b
 export GEMINI_API_KEY=fake GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8787
 node ts/agent/dist/bin.js --provider gemini \
   --mcp-env "PYTHONPATH=$PWD/exts/orlandodorival.lm_chat" \
-  --mcp ".venv/bin/python -m orlandodorival.lm_chat.mcp_server --stage examples/stages/gemini_industrial_cell.usda --allow-writes --save-to cell-edited.usda" \
+  --mcp ".venv/bin/python -m orlandodorival.lm_chat.mcp_server --stage examples/stages/gemini_industrial_cell.usda --allow-writes --save-to ${TMPDIR:-/tmp}/cell-edited.usda" \
   "Put an orange crate next to the conveyor and save the stage"
 ```
 
@@ -99,11 +100,12 @@ node ts/agent/dist/bin.js --provider gemini \
 $env:GEMINI_API_KEY = "fake"; $env:GOOGLE_GEMINI_BASE_URL = "http://127.0.0.1:8787"
 node ts/agent/dist/bin.js --provider gemini `
   --mcp-env "PYTHONPATH=$PWD\exts\orlandodorival.lm_chat" `
-  --mcp ".venv\Scripts\python.exe -m orlandodorival.lm_chat.mcp_server --stage examples/stages/gemini_industrial_cell.usda --allow-writes --save-to cell-edited.usda" `
+  --mcp ".venv\Scripts\python.exe -m orlandodorival.lm_chat.mcp_server --stage examples/stages/gemini_industrial_cell.usda --allow-writes --save-to '$env:TEMP\cell-edited.usda'" `
   "Put an orange crate next to the conveyor and save the stage"
 ```
 
-The result is `cell-edited.usda`, with a cube at `/World/Crate`; the example is not changed.
+The result is `cell-edited.usda` in the system's temporary folder, with a cube at
+`/World/Crate`; the example is not changed.
 Without `--allow-writes` and `--save-to`, the server offers only its three read tools.
 
 To use a cloud model, set a real key and remove `GOOGLE_GEMINI_BASE_URL`. That path is
@@ -141,6 +143,10 @@ cli.ts ── loop.ts ──┬── providers/ (openai, anthropic, gemini) ─
   tool, including one with no hint, asks on an interactive terminal and is denied elsewhere,
   unless `--approve-all` is given. The hint comes from the server, so only start servers you
   trust.
+- After you deny a call, the same call (same tool and arguments, whatever the key order) is
+  denied for the rest of the turn without asking again. A different call still asks, and so
+  does the next turn. An approval is never remembered: each call that needs one asks.
+- If the terminal input ends or fails, every later call that needs approval is denied.
 - Tool output is data: it is truncated and wrapped in an `<untrusted-data>` envelope that it
   cannot close. This lowers the risk of prompt injection; it does not remove it.
 - Keys are read only from the environment. MCP servers do not inherit them.
