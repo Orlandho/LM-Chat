@@ -20,9 +20,12 @@ def parse_json_object(text: str) -> JsonObject:
     """Parse ``text`` as a JSON object.
 
     Raises:
-        ValueError: ``text`` is not valid JSON or is not a JSON object.
+        ValueError: ``text`` is not valid JSON, is nested too deeply or is not a JSON object.
     """
-    value = json.loads(text)
+    try:
+        value = json.loads(text)
+    except RecursionError:  # json.loads raises it for a few thousand nested levels
+        raise ValueError("the JSON is nested too deeply") from None
     if not isinstance(value, dict):
         raise ValueError("expected a JSON object")
     return cast("JsonObject", value)

@@ -156,6 +156,10 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Saving text with a lone surrogate (half of a UTF-16 pair, which models and MCP servers
   can send) no longer fails with `UnicodeEncodeError`; it is written as a `\u` escape
   and read back unchanged. (LMCHAT-22)
+- JSON nested thousands of levels deep, which Python cannot decode, no longer raises out of
+  the turn. In tool arguments it is an invalid call, which the model may repair; in a
+  provider's answer, a protocol error; from an MCP server, an ignored line, as is a number
+  with too many digits. (LMCHAT-47)
 
 ### Changed
 

@@ -43,10 +43,10 @@ _STYLE = {
 
 
 def _pretty_arguments(arguments_json: str) -> str:
-    """Indent the arguments for reading; invalid JSON is shown as received."""
+    """Indent the arguments for reading; invalid or too deeply nested JSON is shown as received."""
     try:
         return json.dumps(json.loads(arguments_json), indent=2, ensure_ascii=False)
-    except ValueError:
+    except (ValueError, RecursionError):
         return arguments_json
 
 

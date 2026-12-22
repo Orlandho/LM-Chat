@@ -47,7 +47,7 @@ from .harness import (
     run_turn,
     started,
 )
-from .wire import ADAPTERS, Adapter, bodies
+from .wire import ADAPTERS, Adapter, Replay, bodies
 
 
 class LoopingModel(ChatProvider):
@@ -144,6 +144,7 @@ INVALID_CALLS = {
     "unknown_tool": ("delete_everything", "{}"),
     "arguments_not_json": ("run_python", '{"code": "import os"'),
     "arguments_not_an_object": ("run_python", '["import os"]'),
+    "arguments_nested_too_deeply": ("run_python", '{"code": ' + "[" * 100_000 + "]" * 100_000 + "}"),
     "invalid_arguments": ("run_python", arguments(code="")),  # ToolArgumentError from preview
 }
 
@@ -163,6 +164,26 @@ async def test_a_model_that_keeps_sending_invalid_calls_is_cut_off(
     assert_cut_off(model, events, max_repairs + 1, TurnEndReason.REPAIR_BUDGET_EXHAUSTED)
     assert gate.asked == []  # an invalid call never reaches the user
     assert started(events) == []
+    assert executor.codes == []
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS, ids=lambda adapter: adapter.name)
+async def test_too_deeply_nested_arguments_are_repaired_through_a_real_adapter(
+    adapter: Adapter, server: FakeServer
+) -> None:
+    """The rejected call stays in the history, so the next request must still be built from it."""
+    _, too_deep = INVALID_CALLS["arguments_nested_too_deeply"]
+    streams = [adapter.call("c1", "run_python", too_deep), adapter.text("Sorry.")]
+    model = Replay(adapter, server, streams)
+    executor = CanaryExecutor()
+
+    events = await run_turn(make_loop(model, [RunPythonTool(executor)], RecordingGate()))
+    await model.aclose()
+
+    (result,) = results(events)
+    assert result.is_error and "nested too deeply" in result.content
+    assert finished(events).reason is TurnEndReason.COMPLETED
+    assert len(bodies(server)) == 2
     assert executor.codes == []
 
 

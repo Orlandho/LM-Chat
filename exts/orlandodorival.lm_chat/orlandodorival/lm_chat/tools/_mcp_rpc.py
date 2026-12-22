@@ -341,8 +341,8 @@ class StdioConnection:
             return
         try:
             decoded: object = json.loads(text)
-        except json.JSONDecodeError:
-            _log.warning("MCP server %r wrote a non-JSON line to stdout; ignored", self._name)
+        except (ValueError, RecursionError):  # also an integer over the digit limit, deep nesting
+            _log.warning("MCP server %r wrote a line that cannot be read as JSON; ignored", self._name)
             return
         messages = cast("list[object]", decoded) if isinstance(decoded, list) else [decoded]
         for message in messages:
