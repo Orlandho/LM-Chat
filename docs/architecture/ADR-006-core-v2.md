@@ -39,8 +39,8 @@ functions:
 ### Structure
 
 The extension stays a single Kit extension with one Python package,
-`orlandodorival.lm_chat`. Its v2 code is split into seven layers (`app` was added in
-#163). Each layer may only import the layers listed for it:
+`orlandodorival.lm_chat`. Its v2 code is split into eight layers (`app` was added in
+#163, `cli` in LMCHAT-37). Each layer may only import the layers listed for it:
 
 | Layer | Purpose | May import |
 |---|---|---|
@@ -50,7 +50,8 @@ The extension stays a single Kit extension with one Python package,
 | `tools` | The `Tool` port, typed scene tools, `run_python` and the MCP client. | `domain`, `scene` |
 | `agent` | The `AgentLoop` port and its implementation, the `ApprovalGate` port, UI events. | `domain`, `providers`, `scene`, `tools` |
 | `app` | Settings and history stores and the Kit-free composition of the agent graph (`build_services`). Never imports `omni`, `carb` or `pxr`. Added in #163. | `domain`, `providers`, `scene`, `tools`, `agent` |
-| `kit` | The single `IExt` and Kit-side wiring, the omni.ui window, Kit adapters. Until #163 it also held the settings and history stores. | everything |
+| `cli` | A second host of `build_services`: the agent on a USD file with usd-core, a terminal approval gate, and a headless session API for scripts. Never imports `omni` or `carb`; reaches `pxr` only through `scene`. `kit` does not import it. Added in LMCHAT-37. | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
+| `kit` | The single `IExt` and Kit-side wiring, the omni.ui window, Kit adapters. Until #163 it also held the settings and history stores. | everything except `cli` |
 
 Two hard rules apply on top of the layering:
 
