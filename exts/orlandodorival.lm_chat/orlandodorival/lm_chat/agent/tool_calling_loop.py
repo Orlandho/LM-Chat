@@ -16,10 +16,18 @@ Budgets (``AgentBudgets``) are counted separately. A tool round is a response th
 requests tools. A repair is a tool round with at least one invalid call: unknown
 tool, arguments that are not a JSON object, or ``ToolArgumentError`` from
 ``preview`` or ``run``. When ``max_tool_rounds`` is reached, or repairs exceed
-``max_repairs``, the loop makes one final request with no tools, so the user always
-gets an answer, and ends with the matching ``TurnEndReason``. If both run out in
+``max_repairs``, the loop makes one final request with no tools, so the user can still
+get an answer, and ends with the matching ``TurnEndReason``. If both run out in
 the same round, the repair budget is reported. Tool calls in that final response
 are dropped: they are neither run nor stored.
+
+The final request says that no more tools can be used (``FINAL_ROUND_NOTICE``), after the
+content of the last tool result. Every provider accepts that: it adds no message, so the
+order of roles and the pairing of calls and results stay as they were, and nothing looks
+written by the user. Only the request carries it, never ``TurnFinished.new_messages``.
+
+A turn whose last message is only tool calls written as text (``_raw_calls``), or is empty
+after a budget ran out, ends with ``TurnFinished.no_answer``.
 
 Untrusted-data envelope
     Content produced by running an EXTERNAL tool (its output, or the text of the
@@ -65,7 +73,7 @@ import logging
 import re
 import unicodedata
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..domain.errors import ProviderErrorKind, SceneUnavailableError, ToolArgumentError, ToolError
 from ..domain.events import Done, ReasoningDelta, StreamError, StreamEvent, TextDelta
@@ -77,6 +85,7 @@ from ..scene.gateway import SceneGateway
 from ..tools._text import HIDDEN_CLASS
 from ..tools.base import Tool
 from ..tools.scene_tools import format_snapshot
+from ._raw_calls import is_only_raw_calls
 from .approval import ApprovalDecision, ApprovalGate, ApprovalRequest
 from .events import AgentEvent, RoundStarted, ToolCallFinished, ToolCallStarted, TurnEndReason, TurnFinished
 from .loop import AgentBudgets, AgentLoop, AgentSettings
@@ -94,6 +103,10 @@ AUTO_DENIED_TEXT = (
     "Denied automatically: this session does not allow the call, and the user was not asked. "
     "The tool call was not executed. Do not retry it."
 )
+FINAL_ROUND_NOTICE = (
+    "[LM-Chat] No more tools can be used in this turn. Answer now with what is already known, and "
+    "say what could not be checked."
+)
 # A closing-tag candidate: "<", then "/", then the word, with whitespace or hidden
 # characters between the parts and hidden characters between the word's letters. The
 # small and fullwidth signs are the only characters NFKC folds to "<" or "/". The word
@@ -107,6 +120,7 @@ _TAG_CANDIDATE = re.compile(
     rf"[{_LESS_THAN}]{_TAG_GAP}(?P<slash>[{_SOLIDUS}]){_TAG_GAP}"
     rf"(?P<word>(?:[^\s{_LESS_THAN}{HIDDEN_CLASS}][{HIDDEN_CLASS}]*){{12,14}})"
 )
+_MAX_TAG_EXPANSION = 2
 _HIDDEN_CHAR = re.compile(f"[{HIDDEN_CLASS}]")
 _UNSAFE_ID_CHARS = re.compile(r"[^A-Za-z0-9_.:-]")
 _SNAPSHOT_HEADER = (
@@ -125,8 +139,21 @@ def wrap_untrusted(tool_name: str, call_id: str, content: str) -> str:
 
 
 def _escape_closing_tag(match: re.Match[str]) -> str:
-    """``match`` with a backslash before its slash if its word folds to ``untrusted-data``."""
-    word = _HIDDEN_CHAR.sub("", unicodedata.normalize("NFKC", match["word"]))
+    """``match`` with a backslash before its slash if its word folds to ``untrusted-data``.
+
+    The word is read up to and including the first character that NFKC turns into more
+    than ``_MAX_TAG_EXPANSION``. Such a character cannot be inside the tag, but it can
+    follow it or supply its last letter (U+2100 becomes "a/c"), so nothing after it
+    matters. This avoids normalizing runs of them (U+FDFA becomes 18 characters; LMCHAT-47).
+    """
+    word = match["word"]
+    if not word.isascii():
+        for char in _HIDDEN_CHAR.sub("", word):
+            if len(unicodedata.normalize("NFKC", char)) > _MAX_TAG_EXPANSION:
+                word = word[: word.index(char) + 1]
+                break
+        word = unicodedata.normalize("NFKC", word)
+    word = _HIDDEN_CHAR.sub("", word)
     if not word.casefold().startswith(UNTRUSTED_TAG):
         return match[0]
     cut = match.start("slash") - match.start()
@@ -137,6 +164,15 @@ def _truncate(text: str) -> str:
     if len(text) <= MAX_RESULT_CHARS:
         return text
     return text[:MAX_RESULT_CHARS] + f"\n[... {len(text) - MAX_RESULT_CHARS} more characters truncated]"
+
+
+def _with_final_notice(messages: Sequence[Message]) -> tuple[Message, ...]:
+    """``messages`` with ``FINAL_ROUND_NOTICE`` after the last one, a tool result."""
+    result = messages[-1].tool_result
+    if result is None:
+        raise ValueError("the last message is not a tool result")
+    noted = replace(result, content=f"{result.content}\n\n{FINAL_ROUND_NOTICE}")
+    return (*messages[:-1], Message.tool(noted))
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,9 +211,11 @@ class _TurnState:
         elif self.tool_rounds >= self.budgets.max_tool_rounds:
             self.exhausted = TurnEndReason.TOOL_BUDGET_EXHAUSTED
 
-    def finished(self, reason: TurnEndReason, error: StreamError | None = None) -> TurnFinished:
+    def finished(
+        self, reason: TurnEndReason, error: StreamError | None = None, *, no_answer: bool = False
+    ) -> TurnFinished:
         """Build the closing event from the messages so far."""
-        return TurnFinished(reason, tuple(self.messages), error=error)
+        return TurnFinished(reason, tuple(self.messages), error=error, no_answer=no_answer)
 
 
 class _RoundTally:
@@ -236,9 +274,10 @@ class ToolCallingAgentLoop(AgentLoop):
         while True:
             final = state.exhausted is not None
             yield RoundStarted(round_index, final_synthesis=final)
+            turn = _with_final_notice(state.messages) if final else state.messages
             request = ChatRequest(
                 model=self._settings.model,
-                messages=(system, *history, *state.messages),
+                messages=(system, *history, *turn),
                 tools=() if final else specs,
                 temperature=self._settings.temperature,
             )
@@ -271,11 +310,15 @@ class ToolCallingAgentLoop(AgentLoop):
                 _log.warning("final synthesis requested %d tool call(s); dropped", len(message.tool_calls))
                 message = Message.assistant(message.content, reasoning=message.reasoning)
             state.messages.append(message)
-            return state.finished(state.exhausted)
+            empty = not message.content.strip()
+            return state.finished(state.exhausted, no_answer=empty or self._only_raw_calls(message))
         state.messages.append(message)
         if not message.tool_calls:
-            return state.finished(TurnEndReason.COMPLETED)
+            return state.finished(TurnEndReason.COMPLETED, no_answer=self._only_raw_calls(message))
         return None
+
+    def _only_raw_calls(self, message: Message) -> bool:
+        return is_only_raw_calls(message.content, self._by_name)
 
     async def _run_calls(self, state: _TurnState, tally: _RoundTally) -> AsyncGenerator[AgentEvent, None]:
         """Run the calls of the last assistant message in order, appending their results."""

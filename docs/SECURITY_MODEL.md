@@ -21,7 +21,7 @@ Every tool declares one effect in its `ToolSpec` (`domain/tools.py`, `ToolEffect
 
 | Effect | Meaning | Tools | Approval |
 |---|---|---|---|
-| `READ` | Reads the stage or app state. | `scene_snapshot`, `describe_prim`, `find_prims` | Never asked. |
+| `READ` | Reads the stage or app state. | `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack` | Never asked. |
 | `WRITE` | Changes the open stage through `SceneGateway.apply`, as one undo step. | `apply_scene_ops` | Asked before each call. The prompt offers "Approve stage changes for the rest of this session", off by default. |
 | `EXTERNAL` | May act beyond the stage: files, network, processes, Kit settings. | `run_python`, every MCP tool (`mcp__<server>__<tool>`) | Asked before every call. Never remembered. |
 
@@ -58,8 +58,13 @@ Who enforces it:
     line break it is instead, and the `lint` warning still names it.
   - Not in the table, so shown as they are: lookalike letters (a Cyrillic `a`) and
     spaces other than U+0020.
+  - The same escapes are used in the `lint` warnings, the ops listed for
+    `apply_scene_ops` (where tabs and line breaks inside a path, name or value are
+    escaped too, so each op stays on its line) and MCP calls (below). The raw arguments
+    that Kit's prompt shows on demand are the exception: they are not escaped.
 - `lint` flags a fixed list of risky calls, modules and patterns (`os.system`,
-  `subprocess`, `shutil.rmtree`, `while True` without `break`, and others). It is a
+  `subprocess`, `shutil.rmtree`, `while True` without `break`, and others). These come
+  first; then the first 20 lines with hidden characters and how many more there are. It is a
   reading aid, not a security control: code can reach the same capabilities another way
   (`getattr`, `importlib`, the `omni` APIs). There is no import allowlist.
 - The code runs inside `atomic_undo_group`: the Kit commands it executes are one undo
@@ -82,6 +87,15 @@ out of scope for 2.0 (ADR-006, rejected alternative 6).
 - Every MCP tool is EXTERNAL. Its preview names the server, the local command and the
   exact arguments that will be sent, with hidden characters shown as escapes (as for
   `run_python`).
+  - The arguments are never cut. A call whose arguments take more than 20,000 characters
+    as shown, with indentation and escapes (`MAX_PREVIEW_ARGS_CHARS`), is refused without
+    asking, and the model is told to send a shorter one. Like a denial, the refusal is not
+    a repair, because the call is valid; `max_tool_rounds` still bounds the retries.
+  - The tool's name is the only text in the preview that the server chooses. It is shown
+    in double quotes on one line, with quotes, backslashes, line breaks and hidden
+    characters escaped, and cut to 120 characters, stating the cut. So a name cannot pass
+    for the arguments or push them out of view. The server's description and schema are
+    not in the preview.
 - The tool description the model sees says the server-provided text is untrusted. It is
   capped at 1,024 characters. A tool whose input schema is not an object or is over
   32 KiB is skipped.
@@ -158,7 +172,7 @@ Per turn, from `AgentBudgets` (`agent/loop.py`):
 
 | Budget | Default | Effect when reached |
 |---|---|---|
-| `max_tool_rounds` | 8 | Provider responses that request tools. When reached, one final request with no tools, then `TOOL_BUDGET_EXHAUSTED`. |
+| `max_tool_rounds` | 8 | Provider responses that request tools. When reached, one final request with no tools, which tells the model so, then `TOOL_BUDGET_EXHAUSTED`. |
 | `max_repairs` | 2 | Tool rounds with at least one invalid call (bad JSON, unknown tool, invalid arguments). When exceeded, one final request with no tools, then `REPAIR_BUDGET_EXHAUSTED`. Failures and denials are not repairs. |
 | `max_calls_per_round` | 8 | Calls beyond it get an error result without running. |
 | `tool_timeout_s` | 120.0 | Applies to tools that await (MCP). Synchronous tools (scene tools, `run_python`) cannot be interrupted. |
@@ -239,10 +253,21 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
   and the user profile paths) reach every server.
 - **Remembered WRITE approvals.** After the user opts in, `apply_scene_ops` runs without
   asking for the rest of the session. The changes stay undoable.
-- **Prompt injection.** Scene text (prim names, attribute values) and tool output can
-  steer the model. READ results, including scene text, are not wrapped in the envelope.
-  The control is approval of WRITE and EXTERNAL calls, so users must read what they
-  approve.
+- **Prompt injection.** Scene text (prim names, attribute values, asset paths, layer
+  identifiers) and tool output can steer the model. READ results, including scene text,
+  are not wrapped in the envelope. `audit_missing_assets` and `get_layer_stack` write
+  asset paths, layer identifiers and spec paths quoted, cut at 300 characters, with
+  line breaks and the hidden characters of `tools/_text.py` escaped. That text cannot
+  add lines of its own, but it still reaches the model. The control is approval of
+  WRITE and EXTERNAL calls, so users must read what they approve.
+- **Network paths in scene files.** `audit_missing_assets` and `get_layer_stack` run
+  without approval, so they never look up a path that leads to another machine: UNC paths
+  (`\\host`, `//host`), any `scheme://` (`omniverse://`, `https://`), paths relative to a
+  layer on one, and bare paths when a search folder is on one (`scene/usd_network.py`).
+  The audit counts those paths as "not checked (network)", with examples; it also counts
+  the variable expressions it cannot evaluate. A drive letter mapped to a share, or a
+  local link to one, is not recognised and is looked up. Opening a stage is different:
+  USD itself contacts the hosts its layers name.
 - **Data sent to the provider.** Each turn sends a scene snapshot (up to 200 prims, depth
   6 by default), the conversation and tool results to the configured endpoint. With a
   cloud provider, that data leaves the machine.

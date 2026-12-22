@@ -58,7 +58,7 @@ flowchart TD
     end
 
     subgraph TOOLS["tools/"]
-        ReadTools["READ: scene_snapshot, describe_prim, find_prims"]
+        ReadTools["READ: scene_snapshot, describe_prim, find_prims,<br/>audit_missing_assets, get_layer_stack"]
         ApplyOps["WRITE: apply_scene_ops"]
         RunPython["EXTERNAL: run_python"]
         McpTools["EXTERNAL: mcp__server__tool"]
@@ -160,7 +160,10 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 - Budgets (`AgentBudgets`) are counted separately: tool rounds, repairs (rounds with
   at least one invalid call) and calls per round. When `max_tool_rounds` or
   `max_repairs` runs out, the loop makes one final request with no tools and ends with
-  `TOOL_BUDGET_EXHAUSTED` or `REPAIR_BUDGET_EXHAUSTED`.
+  `TOOL_BUDGET_EXHAUSTED` or `REPAIR_BUDGET_EXHAUSTED`. That request tells the model that no
+  more tools can be used, after the last tool result; the notice is not stored.
+- `TurnFinished.no_answer` marks a turn whose last message is only tool calls written as
+  text, or is empty after a budget ran out. The message itself is kept.
 - A `StreamError` ends the turn with `PROVIDER_ERROR` and the messages so far.
 - The last event is always `TurnFinished`, unless the turn is cancelled. Then
   `CancelledError` propagates, no `TurnFinished` is sent, and the history does not

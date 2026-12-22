@@ -19,7 +19,13 @@ from pathlib import Path
 import pytest
 
 from orlandodorival.lm_chat.cli import main as cli_main
-from orlandodorival.lm_chat.cli.console import EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE
+from orlandodorival.lm_chat.cli.console import (
+    EXIT_ERROR,
+    EXIT_INCOMPLETE,
+    EXIT_INTERRUPTED,
+    EXIT_OK,
+    EXIT_USAGE,
+)
 from orlandodorival.lm_chat.cli.main import main
 from orlandodorival.lm_chat.domain import ConfigError, JsonObject, StreamEvent, TextDelta
 from orlandodorival.lm_chat.providers import ChatProvider, ModelInfo, ProviderConfig
@@ -231,7 +237,13 @@ def test_json_output_is_one_object_per_line(tmp_path: Path) -> None:
     for expected in ("round_started", "tool_call_started", "approval", "tool_call_finished", "text_delta"):
         assert expected in types
     finished = next(line for line in lines if line["type"] == "turn_finished")
-    assert finished == {"type": "turn_finished", "reason": "completed", "answer": "Added.", "error": None}
+    assert finished == {
+        "type": "turn_finished",
+        "reason": "completed",
+        "answer": "Added.",
+        "raw_answer": None,
+        "error": None,
+    }
     assert lines[-1] == {
         "type": "saved",
         "message": f"Saved the stage to {out.resolve()}",
@@ -257,6 +269,119 @@ def test_provider_error_in_json(tmp_path: Path) -> None:
     finished = next(line for line in run.json_lines() if line["type"] == "turn_finished")
     assert finished["reason"] == "provider_error"
     assert finished["error"] == {"kind": "server", "message": "boom", "status": 500}
+
+
+RAW_CALL = '<|tool_call>call:describe_prim{path:<|"|>/World<|"|>}<tool_call|>'
+NO_ANSWER = "[The model gave no answer: "
+LOOK = ("r1", "describe_prim", '{"path": "/World"}')
+
+
+def test_a_budget_stop_exits_with_3_even_with_an_answer(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider(tool_round(LOOK), text_round("Only /World was checked.")))
+
+    assert run("--prompt", "Describe it all", "--max-rounds", "1") == EXIT_INCOMPLETE == 3
+
+    text = run.out.getvalue()
+    assert "Only /World was checked.\n[turn ended: tool round budget reached (--max-rounds)]" in text
+    assert NO_ANSWER not in text
+
+
+def test_a_repair_budget_stop_exits_with_3(tmp_path: Path) -> None:
+    bad = [tool_round((f"b{n}", "no_such_tool", "{}")) for n in range(3)]
+    run = Run(tmp_path, FakeProvider(*bad, text_round("Sorry.")))
+
+    assert run("--prompt", "hi") == EXIT_INCOMPLETE
+
+    assert "[turn ended: too many invalid tool calls]" in run.out.getvalue()
+
+
+def test_a_raw_call_as_the_final_answer_is_reported_and_kept(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider(tool_round(LOOK), text_round(RAW_CALL)))
+
+    assert run("--prompt", "Describe it all", "--max-rounds", "1") == EXIT_INCOMPLETE
+
+    text = run.out.getvalue()
+    assert f"{RAW_CALL}\n{NO_ANSWER}" in text
+    assert text.index(NO_ANSWER) < text.index("[turn ended: tool round budget reached")
+
+
+def test_a_raw_call_as_the_final_answer_in_json(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider(tool_round(LOOK), text_round(RAW_CALL)))
+
+    assert run("--prompt", "Describe it all", "--max-rounds", "1", "--json") == EXIT_INCOMPLETE
+
+    finished = next(line for line in run.json_lines() if line["type"] == "turn_finished")
+    assert (finished["answer"], finished["raw_answer"]) == ("", RAW_CALL)
+    assert finished["reason"] == "tool_budget_exhausted"
+
+
+def test_a_raw_call_within_the_budget_exits_with_3(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider(text_round(RAW_CALL)))
+
+    assert run("--prompt", "hi") == EXIT_INCOMPLETE
+
+    assert NO_ANSWER in run.out.getvalue()
+    assert "[turn ended" not in run.out.getvalue()
+
+
+def test_an_incomplete_turn_lets_the_next_prompt_run_and_still_exits_with_3(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider(tool_round(LOOK), text_round("Part one."), text_round("Part two.")))
+
+    assert run("--prompt", "one", "--prompt", "two", "--max-rounds", "1") == EXIT_INCOMPLETE
+
+    assert "Part two." in run.out.getvalue()
+
+
+def test_an_error_after_an_incomplete_turn_exits_with_1(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider(tool_round(LOOK), text_round("Part one."), error_round("boom")))
+
+    assert run("--prompt", "one", "--prompt", "two", "--max-rounds", "1") == EXIT_ERROR
+
+
+@pytest.mark.parametrize("option", ["--save", "--save-as"])
+def test_an_incomplete_run_saves_the_approved_changes(tmp_path: Path, option: str) -> None:
+    run = Run(tmp_path, _crate_turn("Ran out of rounds."))
+    out = tmp_path / "out.usda"
+    save = [option, str(out)] if option == "--save-as" else [option]
+
+    code = run("--prompt", "Add a crate", "--approve-writes", "--max-rounds", "1", *save)
+
+    assert code == EXIT_INCOMPLETE
+    saved = out if option == "--save-as" else run.stage
+    assert CRATE_DEF in saved.read_text(encoding="utf-8")
+    assert "Saved the stage to" in run.err.getvalue()
+
+
+def test_an_incomplete_run_without_changes_or_without_a_save_option_exits_with_3(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider(tool_round(LOOK), text_round("x")))
+    assert run("--prompt", "look", "--max-rounds", "1", "--save") == EXIT_INCOMPLETE
+    assert "No unsaved changes" in run.err.getvalue()
+
+    run = Run(tmp_path, _crate_turn())
+    assert run("--prompt", "Add a crate", "--approve-writes", "--max-rounds", "1") == EXIT_INCOMPLETE
+    assert "The changes were not saved" in run.err.getvalue()
+    assert run.untouched
+
+
+def test_a_failed_save_after_an_incomplete_turn_exits_with_1(tmp_path: Path) -> None:
+    provider = FakeProvider(
+        tool_round(("p1", "run_python", json.dumps({"code": EDIT_SUBLAYER}))), text_round("ok")
+    )
+    run = Run(tmp_path, provider, stdin=Terminal("y\n"))
+    run.stage = layered_stage(tmp_path)
+
+    code = run("--prompt", "resize", "--enable-run-python", "--save", "--max-rounds", "1")
+
+    assert code == EXIT_ERROR
+
+
+def test_a_budget_stop_in_the_repl_still_exits_with_0(tmp_path: Path) -> None:
+    provider = FakeProvider(tool_round(LOOK), text_round(RAW_CALL))
+    run = Run(tmp_path, provider, stdin=Terminal("look\n/quit\n"))
+
+    assert run("--max-rounds", "1") == EXIT_OK
+
+    assert NO_ANSWER in run.out.getvalue()
 
 
 def test_start_failure_exits_with_1(tmp_path: Path) -> None:

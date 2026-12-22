@@ -52,11 +52,21 @@ class TurnFinished:
     ``new_messages`` starts with the user message and holds every message of the
     turn in order. The caller appends it to the history; nothing else does.
     ``error`` is set only when ``reason`` is PROVIDER_ERROR.
+    ``no_answer`` is True when the turn ended without an error but its last message is no
+    answer: only tool calls written as text, or nothing after a budget ran out. That
+    message stays in ``new_messages`` as received; hosts show ``NO_ANSWER_TEXT`` with it.
     """
 
     reason: TurnEndReason
     new_messages: tuple[Message, ...]
     error: StreamError | None = None
+    no_answer: bool = False
+
+
+NO_ANSWER_TEXT = (
+    "The model gave no answer: its last message was empty, or only a tool call written as text, "
+    "which was not run."
+)
 
 
 AgentEvent: TypeAlias = (

@@ -87,6 +87,11 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   real loop, `KitSceneGateway`, `KitPythonExecutor` and approval gate. (#163)
 - CI: 80% branch-coverage gate on the package without `kit/`, JUnit and coverage reports
   kept per commit SHA, and `docs/QA_MATRIX.md`. (#165)
+- READ tools `audit_missing_assets` (sublayers, references, payloads and asset attributes
+  that do not resolve, with the authoring layer and prim, capped) and `get_layer_stack`
+  (layers in strength order with anonymous, dirty, muted and missing flags and the edit
+  target), on both scene gateways. Neither contacts another machine: the audit counts
+  network paths, and variable expressions it cannot evaluate, as not checked. (LMCHAT-17)
 - Command-line host, `python -m orlandodorival.lm_chat.cli --stage <file.usda>`: the same
   agent loop on a USD file with usd-core, without Omniverse. y/N approval prompts in the
   terminal (denied when stdin is not a terminal; `--approve-writes` covers WRITE only),
@@ -120,6 +125,15 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 
 ### Fixed
 
+- When a turn runs out of tool rounds or repairs, the last request now tells the model that
+  no more tools can be used. The notice goes after the last tool result, in that request
+  only, and is not saved in the chat. (LMCHAT-37)
+- A turn that ends with only a tool call written as text (Gemma, Hermes and Qwen syntax), or
+  with nothing after a budget ran out, is reported as "The model gave no answer" in the CLI
+  and the Kit window; the original text stays visible. In `--json`, `turn_finished` has an
+  empty `answer` and the text in the new `raw_answer`. (LMCHAT-37)
+- CLI: a `--prompt` run with a turn stopped by a budget, or without an answer, ends with the
+  new exit code 3 instead of 0. (LMCHAT-37)
 - A chat history file that is not valid JSON (whichever version wrote it), or a v2 file
   that is not a valid session, is moved unchanged to `<history folder>/quarantine/`,
   instead of being skipped or stopping the window. A file that cannot be used for another
@@ -167,6 +181,12 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Approval prompts for `run_python` and MCP calls show hidden characters (bidirectional
   overrides, zero-width, tag, filler and control characters, and a lone carriage return)
   as escapes, and `run_python`'s lint names the lines that hold them. (#167)
+- An MCP server can no longer fake its own approval prompt through a tool name: the name is
+  quoted on one line, escaped and cut to 120 characters. MCP arguments are never cut in the
+  prompt; a call that takes more than 20,000 characters to show is refused. (LMCHAT-47)
+- `apply_scene_ops` previews and lint warnings show hidden characters as escapes, one op per
+  line. The lint lists risky calls first and at most 20 lines with hidden characters.
+  (LMCHAT-47)
 - Provider error text is redacted before it is cut to its length limit, so a key at the
   cut is no longer partly shown. (#167)
 
