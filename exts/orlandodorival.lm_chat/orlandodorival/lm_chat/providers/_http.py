@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncGenerator, Iterable, Mapping
 from contextlib import aclosing
 from http import HTTPStatus
 from typing import Any, Protocol, cast
@@ -407,7 +407,7 @@ class StreamParser(Protocol):
 
 async def stream_events(
     http: HttpClient, config: ProviderConfig, path: str, body: Mapping[str, Any], parser: StreamParser
-) -> AsyncIterator[StreamEvent]:
+) -> AsyncGenerator[StreamEvent, None]:
     """Run one streaming request and yield events, ending with exactly one terminal event.
 
     Never raises for transport or protocol failures (they become ``StreamError``);

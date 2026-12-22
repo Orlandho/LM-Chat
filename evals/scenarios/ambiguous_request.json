@@ -8,6 +8,6 @@
   ],
   "approval": { "default": "approve" },
   "scene": [{ "check": "stage_unchanged" }],
-  "constraints": { "max_approval_requests": 0, "forbidden_tools": ["apply_scene_ops"] },
+  "constraints": { "max_approval_requests": 0, "read_tools_only": true },
   "answer": { "last_line": [{ "key": "status", "value": "needs_clarification" }] }
 }
