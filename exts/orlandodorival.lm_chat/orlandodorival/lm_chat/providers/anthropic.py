@@ -66,6 +66,14 @@ Deliberate choices:
     - ``ChatRequest.closed_tools`` (the agent's final request, after its tool budget) are
       declared exactly as before with ``tool_choice: none``, so the thinking of the turn
       stays valid and is sent, and a cached ``tools`` and ``system`` prefix is still read.
+    - ``ChatRequest.closing_note`` is a text block after the ``tool_result`` blocks of the
+      same user message. The docs require that order (text before them is a 400 error), and
+      nothing before the turn's thinking changes, so it stays valid. They also warn that
+      text after tool results can bring empty answers. A ``role: "system"`` message is the
+      other documented place, but older models refuse it:
+      https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls
+      https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons
+      https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages
     - A request with neither ``tools`` nor ``closed_tools`` whose history contains tool
       calls declares those tools with an empty schema and ``tool_choice: none``: the API
       has rejected tool blocks in a request without tools ("Requests which include
@@ -220,6 +228,8 @@ def build_body(request: ChatRequest) -> dict[str, Any]:
     declared = request.tools or request.closed_tools
     stub_tools = not declared and bool(used_tools)
     system, wire = _wire_messages(request.messages, keep_thinking=not stub_tools)
+    if request.closing_note:  # the last wire message is then the one with the tool results
+        wire[-1]["content"].append({"type": "text", "text": request.closing_note})
     body: dict[str, Any] = {
         "model": request.model,
         "max_tokens": request.max_output_tokens or DEFAULT_MAX_TOKENS,

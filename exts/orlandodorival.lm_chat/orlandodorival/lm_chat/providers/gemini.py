@@ -51,6 +51,11 @@ Deliberate choices:
     - Tool results go back as ``functionResponse`` with ``response: {"output": ...}``,
       or ``{"error": ...}`` when the tool failed. Consecutive user-role turns (tool
       results, then user text) are merged into one ``user`` content.
+    - ``ChatRequest.closing_note`` goes at the end of ``systemInstruction``. The docs advise
+      against instructions in parts after a function response (unexpected behavior, such as
+      thought leakage). They suggest the end of the response text instead, but there the
+      app's words would pass for tool output:
+      https://aistudio.google.com/docs/whats-new-gemini-3.5 ("Inline instructions")
     - Tool schemas are converted to the ``Schema`` subset (``to_gemini_schema``).
       Keywords that only narrow what is valid are left out: the tool validates its
       arguments again. A schema the subset cannot express goes unchanged as
@@ -422,6 +427,7 @@ def function_declaration(spec: ToolSpec) -> JsonObject:
 def build_body(request: ChatRequest) -> dict[str, Any]:
     """Build the JSON body of a ``streamGenerateContent`` request."""
     system, contents = _contents(request.messages)
+    system = "\n\n".join(text for text in (system, request.closing_note) if text)
     body: dict[str, Any] = {"contents": contents}
     if system:
         body["systemInstruction"] = {"parts": [{"text": system}]}
