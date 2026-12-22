@@ -1,0 +1,87 @@
+name: Bug report
+description: Something fails, or does not do what the documentation says.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. Puedes escribir en español.
+
+        A security problem goes in a [private report](https://github.com/Orlandho/LM-Chat/security/advisories/new) instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce it
+      description: From the start, with your message to the model or the command. If it depends on a scene, use a small one or the example in `examples/stages`.
+      placeholder: |
+        1. Open ...
+        2. Write "..."
+        3. Approve ...
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where does it happen?
+      options:
+        - Window in Omniverse
+        - Command line
+        - MCP server
+        - TypeScript agent
+        - Installation
+        - Somewhere else
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: LM Chat version
+      description: In Omniverse, it is in Window > Extensions. In a clone, use the output of `git rev-parse --short HEAD`. Of a release ZIP, it is in the name of the file.
+      placeholder: 2.0.0, or a commit
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Omniverse app and Kit version, or MCP client
+      description: For the MCP server, write the MCP client and its version. Write "none" if you use neither.
+      placeholder: Kit SDK 107.3.7, or USD Composer and its version
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system
+      description: Without Omniverse, add the version of Python, or of Node for the TypeScript agent.
+      placeholder: Windows 11, Python 3.11
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Provider and model
+      description: Write "none" if it fails without a model.
+      placeholder: LM Studio, google/gemma-4-12b-qat
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log or error text
+      description: |
+        Remove API keys, user names, private paths and private scene content first.
+        Kit apps normally keep their logs in `%USERPROFILE%\.nvidia-omniverse\logs\Kit` on Windows, and in `~/.nvidia-omniverse/logs/Kit` on Linux, in a folder for each app and version. Paste only the lines around the error. The command line prints errors in the terminal.
+      render: text
+  - type: checkboxes
+    id: clean
+    attributes:
+      label: Before you send it
+      options:
+        - label: I removed API keys and private data from everything above.
+          required: true
