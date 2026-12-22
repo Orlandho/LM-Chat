@@ -2,14 +2,66 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
 import { AnthropicProvider, toAnthropicMessages } from '../../src/providers/anthropic.ts';
+import { runAgent, type AgentEvent, type ToolExecutor } from '../../src/loop.ts';
 import type { ChatRequest, StreamEvent } from '../../src/types.ts';
-import { REQUEST, WEATHER_TOOL, collect, lastOf, ofType } from '../helpers/collect.ts';
-import { FakeFetch, jsonReply, sse } from '../helpers/fake-fetch.ts';
+import { NOTE_TOOL, REQUEST, WEATHER_TOOL, collect, lastOf, ofType } from '../helpers/collect.ts';
+import { FakeFetch, jsonReply, sse, type Reply } from '../helpers/fake-fetch.ts';
 
 const KEY = 'sk-ant-test-0000000000000000';
 
 function provider(fetch: FakeFetch, maxRetries = 0): AnthropicProvider {
   return new AnthropicProvider({ apiKey: KEY, model: 'claude-haiku-5-5', fetch: fetch.fetch, maxRetries });
+}
+
+/** A stream in the documented format: a signed thinking block, a call or text, then the stop. */
+function reply(options: {
+  stop: unknown;
+  call?: boolean;
+  text?: string;
+  start?: Record<string, unknown>;
+  usage?: Record<string, unknown> | null;
+}): Reply {
+  const { stop, call = false, text, start = {}, usage = { output_tokens: 40 } } = options;
+  const signature = `sig-${String(stop)}`;
+  const event = (type: string, data: object): string => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+  const block = (index: number, content_block: object, delta: object): string =>
+    event('content_block_start', { index, content_block }) +
+    event('content_block_delta', { index, delta }) +
+    event('content_block_stop', { index });
+  const message = {
+    id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-sonnet-5-6', content: [], stop_reason: null, stop_sequence: null,
+    usage: { input_tokens: 100, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 1, ...start },
+  };
+  const delta = typeof stop === 'object' && stop !== null ? stop : { stop_reason: stop, stop_sequence: null, stop_details: null };
+  return {
+    kind: 'sse',
+    text:
+      event('message_start', { message }) +
+      event('ping', {}) +
+      block(0, { type: 'thinking', thinking: '', signature: '' }, { type: 'signature_delta', signature }) +
+      (text === undefined ? '' : block(1, { type: 'text', text: '' }, { type: 'text_delta', text })) +
+      (call
+        ? block(2, { type: 'tool_use', id: 'toolu_1', name: NOTE_TOOL.name, input: {} }, { type: 'input_json_delta', partial_json: '{"text":"a"}' })
+        : '') +
+      event('message_delta', { delta, ...(usage === null ? {} : { usage }) }) +
+      event('message_stop', {}),
+  };
+}
+
+async function runTurn(replies: Reply[], maxToolRounds = 8) {
+  const fetch = new FakeFetch(replies);
+  const calls: string[] = [];
+  const executor: ToolExecutor = {
+    tools: [WEATHER_TOOL, NOTE_TOOL],
+    call: (name) => {
+      calls.push(name);
+      return Promise.resolve({ text: 'saved', isError: false });
+    },
+  };
+  const events: AgentEvent[] = await collect(
+    runAgent({ provider: provider(fetch), executor, approver: () => Promise.resolve(true), prompt: 'x', budgets: { maxToolRounds } }),
+  );
+  return { calls, bodies: fetch.requests.map((request) => request.body), end: lastOf(events, 'turn_end') };
 }
 
 describe('AnthropicProvider', () => {
@@ -28,6 +80,7 @@ describe('AnthropicProvider', () => {
     expect(request?.headers.get('anthropic-version')).toBe('2026-10-21');
     expect(request?.body).toMatchObject({
       model: 'claude-haiku-5-5',
+      max_tokens: 32_000,
       stream: true,
       system: 'Be brief.',
       tool_choice: { type: 'auto' },
@@ -56,7 +109,8 @@ describe('AnthropicProvider', () => {
       { id: 'toolu_01', name: 'mcp__lmchat-test__get_weather', argumentsJson: '{"city": "Paris"}' },
     ]);
     expect(lastOf(events, 'usage').usage).toEqual({
-      inputTokens: 310,
+      // 310 uncached and 200 read from the cache.
+      inputTokens: 510,
       outputTokens: 48,
       cachedInputTokens: 200,
       reasoningTokens: 20,
@@ -168,5 +222,90 @@ describe('AnthropicProvider', () => {
         ],
       },
     ]);
+  });
+
+  it('counts cache reads and writes in the input, and takes the last cumulative counts', async () => {
+    const usageOf = async (options: Parameters<typeof reply>[0]) =>
+      lastOf(await collect(provider(new FakeFetch([reply(options)])).stream(REQUEST)), 'usage').usage;
+    const start = { input_tokens: 50, cache_creation_input_tokens: 1200, cache_read_input_tokens: 3000 };
+    expect(await usageOf({ stop: 'end_turn', text: 'Hi', start })).toEqual({
+      inputTokens: 4250,
+      outputTokens: 40,
+      cachedInputTokens: 3000,
+      cacheWriteInputTokens: 1200,
+    });
+    const usage = { input_tokens: 60, cache_creation_input_tokens: null, cache_read_input_tokens: 3100, output_tokens: 7 };
+    expect(await usageOf({ stop: 'end_turn', text: 'Hi', start, usage })).toEqual({
+      inputTokens: 4360,
+      outputTokens: 7,
+      cachedInputTokens: 3100,
+      cacheWriteInputTokens: 1200,
+    });
+  });
+
+  it('survives a message_delta without usage and marks the count as partial', async () => {
+    const { end } = await runTurn([reply({ stop: 'end_turn', text: 'Hi', usage: null })]);
+    expect(end).toMatchObject({ reason: 'completed', usage: { inputTokens: 100, outputTokens: 1, partial: true } });
+    expect(end.messages.at(-1)).toMatchObject({ content: 'Hi' });
+  });
+
+  it('shows the category and explanation of a refusal, and drops its partial output and calls', async () => {
+    const cases: [object | null, string][] = [
+      [{ type: 'refusal', category: 'cyber', explanation: `Not allowed. ${KEY}` }, 'the model declined this request (cyber): Not allowed. [REDACTED]'],
+      [{ type: 'refusal', category: 'a_new_one', explanation: null }, 'the model declined this request (a_new_one)'],
+      [{ type: 'refusal', category: null, explanation: null }, 'the model declined this request'],
+      [null, 'the model declined this request'],
+    ];
+    for (const [stop_details, stopDetail] of cases) {
+      const { calls, end } = await runTurn([reply({ stop: { stop_reason: 'refusal', stop_details }, text: 'Partial', call: true })]);
+      expect(end).toMatchObject({ reason: 'refusal', stopReason: 'refusal', stopDetail });
+      expect(end.messages.at(-1)).toEqual({ role: 'assistant', content: '', toolCalls: [] });
+      expect(calls).toEqual([]);
+    }
+  });
+
+  it.each([
+    ['schema_enforcement_failed', 'protocol', 'never matched a tool or output schema (schema_enforcement_failed)'],
+    ['pause_turn', 'protocol', "stopped with stop reason 'pause_turn' after requesting tools; no call was run"],
+    ['brand_new_reason', 'protocol', "stopped with stop reason 'brand_new_reason' after requesting tools"],
+    [null, 'protocol', 'stopped with no stop reason after requesting tools'],
+    ['model_context_window_exceeded', 'bad_request', "filled the model's context window inside a tool call"],
+  ] as const)('never runs the calls of a response that stopped with %s', async (stop, kind, message) => {
+    const { calls, end } = await runTurn([reply({ stop, call: true })]);
+    expect(end.reason).toBe('provider_error');
+    expect(end.error?.kind).toBe(kind);
+    expect(end.error?.message).toContain(message);
+    // It was billed, so it is counted.
+    expect(end.usage).toEqual({ inputTokens: 100, outputTokens: 40 });
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['pause_turn', 'other', 'the provider paused the turn before it was finished (pause_turn)'],
+    ['brand_new_reason', 'other', "the answer may be incomplete: the model stopped with stop reason 'brand_new_reason'"],
+    ['model_context_window_exceeded', 'max_tokens', "the answer was cut off because it filled the model's context window"],
+  ] as const)('keeps the text of a response that stopped with %s and says why', async (stop, stopReason, stopDetail) => {
+    const { end } = await runTurn([reply({ stop, text: 'Part' })]);
+    expect(end).toMatchObject({ reason: 'completed', stopReason, stopDetail });
+    expect(end.messages.at(-1)).toMatchObject({ content: 'Part' });
+  });
+
+  it('keeps tools, system and signed thinking on the last request, and only forbids calls', async () => {
+    const { bodies, calls, end } = await runTurn([reply({ stop: 'tool_use', call: true }), reply({ stop: 'end_turn', text: 'Done' })], 1);
+    expect(end.reason).toBe('tool_budget_exhausted');
+    expect(calls).toEqual([NOTE_TOOL.name]);
+    const [first, last] = bodies;
+    expect(first?.['tool_choice']).toEqual({ type: 'auto' });
+    expect(last?.['tool_choice']).toEqual({ type: 'none' });
+    for (const key of ['tools', 'system', 'model', 'max_tokens']) expect(last?.[key]).toEqual(first?.[key]);
+    const messages = last?.['messages'] as { role: string; content: unknown }[];
+    expect(messages[0]).toEqual((first?.['messages'] as unknown[])[0]);
+    expect(messages[1]).toEqual({
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: '', signature: 'sig-tool_use' },
+        { type: 'tool_use', id: 'toolu_1', name: NOTE_TOOL.name, input: { text: 'a' } },
+      ],
+    });
   });
 });

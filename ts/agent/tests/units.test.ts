@@ -4,10 +4,11 @@ import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { MAX_REVIEW_CHARS, NOT_ASKED_TEXT, createApprovalPolicy, formatApprovalQuestion, terminalAsk, type Ask } from '../src/approval.ts';
 import { kindForStatus, redact, toProviderError } from '../src/providers/errors.ts';
-import { API_KEY_ENV, DEFAULT_MODELS, apiKeyFromEnv, createProvider, isProviderName } from '../src/providers/index.ts';
+import { API_KEY_ENV, DEFAULT_MODELS, PROVIDER_NAMES, apiKeyFromEnv, createProvider, isProviderName } from '../src/providers/index.ts';
 import { normalizeInputSchema, toAnthropicTool, toGeminiDeclaration, toOpenAITool } from '../src/schema.ts';
 import { revealHidden, safeForTerminal } from '../src/terminal.ts';
 import type { ApprovalRequest } from '../src/loop.ts';
+import type { ProviderName } from '../src/types.ts';
 import { NOTE_TOOL, WEATHER_TOOL } from './helpers/collect.ts';
 import { Capture } from './helpers/io.ts';
 
@@ -56,6 +57,24 @@ describe('schema mapping', () => {
       description: tool.description,
       parametersJsonSchema: tool.inputSchema,
     });
+  });
+
+  it('passes nested anyOf, enum and additionalProperties to every provider unchanged', () => {
+    const op = (name: string, field: string) => ({
+      type: 'object',
+      properties: { op: { type: 'string', enum: [name] }, [field]: { type: 'string' } },
+      required: ['op', field],
+      additionalProperties: false,
+    });
+    const batch = {
+      type: 'object',
+      properties: { ops: { type: 'array', items: { anyOf: [op('create_prim', 'path'), op('bind_material', 'material_path')] } } },
+      required: ['ops'],
+    };
+    const tool = { ...WEATHER_TOOL, inputSchema: normalizeInputSchema(batch) ?? {} };
+    expect(toOpenAITool(tool).parameters).toEqual(batch);
+    expect(toAnthropicTool(tool).input_schema).toEqual(batch);
+    expect(toGeminiDeclaration(tool).parametersJsonSchema).toEqual(batch);
   });
 });
 
@@ -279,6 +298,25 @@ describe('provider factory', () => {
       model: 'claude-sonnet-5-5',
     });
     expect(createProvider('gemini', { apiKey: 'k', maxRetries: 2 }).name).toBe('gemini');
+  });
+});
+
+describe('output limit', () => {
+  it('is high for the vendors and fits a local context for any other server', () => {
+    const limit = (name: ProviderName, baseURL?: string): number =>
+      createProvider(name, { apiKey: 'k', ...(baseURL === undefined ? {} : { baseURL }) }).defaultMaxOutputTokens;
+    vi.stubEnv('OPENAI_BASE_URL', undefined);
+    vi.stubEnv('ANTHROPIC_BASE_URL', undefined);
+    try {
+      for (const name of PROVIDER_NAMES) expect(limit(name)).toBe(32_000);
+      expect(limit('openai', 'https://eu.api.openai.com/v1')).toBe(32_000);
+      for (const url of ['http://localhost:1234/v1', 'https://notopenai.com/v1', 'nonsense']) expect(limit('openai', url)).toBe(8192);
+      vi.stubEnv('OPENAI_BASE_URL', 'http://localhost:1234/v1');
+      vi.stubEnv('ANTHROPIC_BASE_URL', 'http://localhost:1234');
+      expect([limit('openai'), limit('anthropic'), limit('gemini')]).toEqual([8192, 8192, 32_000]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

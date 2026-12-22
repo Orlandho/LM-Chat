@@ -8,16 +8,18 @@ tools, real usd-core), the real provider adapter over HTTP, a scripted approval 
 
 from __future__ import annotations
 
+import asyncio
 import math
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from enum import StrEnum
 from pathlib import Path
+from uuid import uuid4
 
 from orlandodorival.lm_chat.agent.events import TurnFinished
 from orlandodorival.lm_chat.agent.loop import AgentBudgets
-from orlandodorival.lm_chat.app.compose import ProviderFactory
+from orlandodorival.lm_chat.app.compose import ProviderFactory, Sleep
 from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
 from orlandodorival.lm_chat.cli.session import StageSession, answer_text, open_session, open_stage
 from orlandodorival.lm_chat.domain.errors import ProviderErrorKind
@@ -148,8 +150,12 @@ async def run_scenario(
     adapter: ProviderFactory,
     budget: CostBudget,
     max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+    sleep: Sleep = asyncio.sleep,
 ) -> ScenarioResult:
-    """Run one scenario once on a fresh in-memory stage and score it."""
+    """Run one scenario once on a fresh in-memory stage and score it.
+
+    ``sleep`` waits before the agent sends a request again after a temporary error.
+    """
     gate = ScriptedGate(scenario.decisions, scenario.default_decision)
     stage = AuditedStage(open_stage(scenario.stage), gate)
     probe = StageProbe(stage.usd_stage)
@@ -165,7 +171,9 @@ async def run_scenario(
 
     spent = budget.spent
     settings = _settings(scenario, model, config)
-    session = await open_session(stage, settings, approval=gate, provider_factory=factory, environ={})
+    session = await open_session(
+        stage, settings, approval=gate, provider_factory=factory, environ={}, sleep=sleep
+    )
     async with session:
         missing = [name for name in scenario.requires_tools if name not in session.tool_names]
         if missing:
@@ -232,6 +240,11 @@ async def _ask_all(session: StageSession, prompts: Sequence[str]) -> list[TurnFi
 # --------------------------------------------------------------------------- live
 
 
+def new_run_id() -> str:
+    """A random name for one live run: it says nothing about the machine."""
+    return uuid4().hex[:12]
+
+
 async def run_live(
     target: Target,
     scenarios: Sequence[Scenario],
@@ -239,6 +252,7 @@ async def run_live(
     repeat: int,
     budget: CostBudget,
     today: date,
+    run_id: str = "",
     cassettes: Path | None = CASSETTE_DIR,
     on_result: Callable[[ScenarioResult], None] = lambda _result: None,
 ) -> list[ScenarioResult]:
@@ -247,8 +261,11 @@ async def run_live(
     All scenarios run once before any runs twice, so a run cut short by the cost cap still
     covers as many scenarios as it can. Stops at the cost cap, at a rejected key and at the
     first lost connection: what follows would say nothing about the model.
-    ``cassettes=None`` records nothing. Runs with a provider error are never recorded.
+    ``cassettes=None`` records nothing. Runs with a provider error are never recorded. Each
+    recording holds ``run_id`` (a new one by default) and ``repeat``, so that a replay sees
+    gaps and mixed runs.
     """
+    run_id = run_id or new_run_id()
     results: list[ScenarioResult] = []
     for index in range(1, repeat + 1):
         for scenario in scenarios:
@@ -266,7 +283,22 @@ async def run_live(
             if result.status is Status.ERROR:
                 _name_the_server(result, proxy, target.config.base_url)
             if cassettes is not None and result.status in (Status.PASS, Status.FAIL):
-                _record(target, result, proxy, today, cassettes)
+                cassette = Cassette(
+                    provider=target.provider,
+                    model=target.model,
+                    scenario=result.scenario,
+                    repeat=index,
+                    recorded_on=today.isoformat(),
+                    kind=target.config.kind.value,
+                    base_url=redact_url(target.config.base_url),
+                    max_output_tokens=target.max_output_tokens,
+                    passed=result.status is Status.PASS,
+                    interactions=proxy.interactions,
+                    run_id=run_id,
+                    run_repeats=repeat,
+                    run_scenarios=[s.id for s in scenarios],
+                )
+                _save(cassette, result, cassettes, target.config.api_key)
             result = withhold_private(result, (target.config.api_key,))
             results.append(result)
             on_result(result)
@@ -292,24 +324,12 @@ def _name_the_server(result: ScenarioResult, proxy: RecordingProxy, upstream: st
         result.reasons = [reason.replace(address, server) for reason in result.reasons]
 
 
-def _record(target: Target, result: ScenarioResult, proxy: RecordingProxy, today: date, folder: Path) -> None:
-    cassette = Cassette(
-        provider=target.provider,
-        model=target.model,
-        scenario=result.scenario,
-        repeat=result.repeat,
-        recorded_on=today.isoformat(),
-        kind=target.config.kind.value,
-        base_url=redact_url(target.config.base_url),
-        max_output_tokens=target.max_output_tokens,
-        passed=result.status is Status.PASS,
-        interactions=proxy.interactions,
-    )
+def _save(cassette: Cassette, result: ScenarioResult, folder: Path, key: str) -> None:
     for interaction, metrics in zip(cassette.answered(), result.requests, strict=True):
         interaction.ttft_ms = metrics.ttft_ms
         interaction.total_ms = metrics.total_ms
     try:
-        cassette.save(folder, secrets=(target.config.api_key,))
+        cassette.save(folder, secrets=(key,))
     except CassetteError as exc:
         result.notes.append(str(exc))
     except OSError as exc:  # a full disk must not lose a result that was paid for
@@ -344,6 +364,10 @@ def find_cassettes(
     ]
 
 
+async def _no_wait(_seconds: float) -> None:
+    """The ``sleep`` of a replay: the server that asked for a wait is a recording."""
+
+
 async def replay(cassette: Cassette) -> ScenarioResult:
     """Run the agent again on the recorded responses, with no network and no key.
 
@@ -352,6 +376,15 @@ async def replay(cassette: Cassette) -> ScenarioResult:
     the recording (prompt, tools or stage): the loop is still exercised, but the recorded
     answers were given to another question, so the model has to be run live again.
     """
+    result = await play_back(cassette)
+    if (result.status is Status.PASS) != cassette.passed:
+        recorded_as = Status.PASS if cassette.passed else Status.FAIL
+        result.notes.append(f"recorded as {recorded_as.value}, replayed as {result.status.value}")
+    return result
+
+
+async def play_back(cassette: Cassette) -> ScenarioResult:
+    """``replay`` without the comparison with the recorded score. Notes say what broke."""
     (scenario,) = load_scenarios([cassette.scenario])
     price = find_price(cassette.provider, cassette.model, date.fromisoformat(cassette.recorded_on))
     server = ReplayServer(cassette.interactions)
@@ -364,6 +397,7 @@ async def replay(cassette: Cassette) -> ScenarioResult:
             adapter=local_adapter(cassette.base_url),
             budget=CostBudget(price, math.inf),
             max_output_tokens=cassette.max_output_tokens,
+            sleep=_no_wait,
         )
     result.requests = [
         replace(metrics, ttft_ms=recorded.ttft_ms, total_ms=recorded.total_ms)
@@ -373,7 +407,4 @@ async def replay(cassette: Cassette) -> ScenarioResult:
     result.stale_requests = server.stale
     if server.served < len(cassette.interactions):
         result.notes.append(f"only {server.served} of {len(cassette.interactions)} requests were replayed")
-    if (result.status is Status.PASS) != cassette.passed:
-        recorded_as = Status.PASS if cassette.passed else Status.FAIL
-        result.notes.append(f"recorded as {recorded_as.value}, replayed as {result.status.value}")
     return result

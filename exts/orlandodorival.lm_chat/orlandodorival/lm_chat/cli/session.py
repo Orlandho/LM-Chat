@@ -32,6 +32,7 @@ only: ``unsaved_sublayers`` names the other layers with edits.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -42,7 +43,7 @@ from typing import Protocol, runtime_checkable
 from ..agent.approval import ApprovalGate
 from ..agent.events import AgentEvent, TurnFinished
 from ..agent.loop import AgentLoop
-from ..app.compose import AsyncClosable, ProviderFactory, build_services, close_resources
+from ..app.compose import AsyncClosable, ProviderFactory, Sleep, build_services, close_resources
 from ..app.settings import AppSettings
 from ..domain.errors import LMChatError
 from ..domain.messages import Message, Role
@@ -326,12 +327,13 @@ async def open_session(
     provider_factory: ProviderFactory = create_provider,
     environ: Mapping[str, str] | None = None,
     system_prompt: str | None = None,
+    sleep: Sleep = asyncio.sleep,
 ) -> StageSession:
     """Build the agent for ``stage`` from ``settings`` and return a session.
 
     ``run_python`` is offered only with ``enable_python``; it runs in this process
-    (``StagePythonExecutor``). ``provider_factory`` and ``environ`` are the same seams
-    as in ``build_services``: a test passes a scripted provider and no real keys.
+    (``StagePythonExecutor``). ``provider_factory``, ``environ`` and ``sleep`` are the same
+    seams as in ``build_services``: a test passes a scripted provider and no real keys.
 
     Raises:
         ConfigError: the active profile is missing or names no usable model.
@@ -349,6 +351,7 @@ async def open_session(
         environ=environ,
         system_prompt=system_prompt or headless_system_prompt(python=enable_python),
         extra_tools=extra,
+        sleep=sleep,
     )
     return StageSession(
         services.loop,

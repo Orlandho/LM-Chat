@@ -62,9 +62,11 @@ Deliberate choices:
       the port defines; leave it unset for Gemini 3.6 and later.
     - The stream ends with ``Done`` once it closes after a ``finishReason``, so a usage
       chunk after the finish is still counted. ``STOP`` is ``TOOL_CALLS`` when the
-      response has calls; ``MAX_TOKENS`` and ``CONTINUATION`` are ``LENGTH``; safety and
-      policy reasons are ``REFUSAL``. ``Done`` has no field for ``finishMessage``, so it
-      is logged (redacted) when the reason is not ``STOP``. Reasons that mean the
+      response has calls; ``MAX_TOKENS`` and ``CONTINUATION`` are ``LENGTH``, or a
+      ``StreamError`` of kind OUTPUT_LIMIT when no text or call came before the limit
+      (thoughts count towards it); safety and policy reasons are ``REFUSAL``. ``Done`` has
+      no field for ``finishMessage``, so it is logged (redacted) when the reason is not
+      ``STOP``. Reasons that mean the
       response is unusable (a malformed or unexpected call, a missing thought signature)
       end it with a ``StreamError``, as does a blocked prompt.
 """
@@ -100,7 +102,7 @@ from ..domain.messages import (
     ToolResult,
 )
 from ..domain.tools import ToolChoice, ToolChoiceMode, ToolSpec
-from ..domain.values import JsonObject, JsonValue, parse_json_object
+from ..domain.values import JsonObject, JsonValue
 from ._http import (
     HttpClient,
     HttpFailure,
@@ -110,6 +112,7 @@ from ._http import (
     as_list,
     failure_from_error_payload,
     failure_from_status,
+    output_limit_failure,
     parse_event_json,
     protocol_failure,
     redact,
@@ -117,6 +120,7 @@ from ._http import (
     stream_events,
     to_provider_error,
 )
+from ._replay import replay_arguments
 from ._sse import SseEvent
 from .base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig
 
@@ -510,20 +514,13 @@ def _model_parts(message: Message) -> list[dict[str, Any]]:
 
 
 def _call_part(call: ToolCall) -> dict[str, Any]:
-    function: dict[str, Any] = {"name": call.name, "args": _arguments(call)}
+    function: dict[str, Any] = {"name": call.name, "args": replay_arguments(call)}
     if _sent_id(call.id):
         function["id"] = call.id
     part: dict[str, Any] = {"functionCall": function}
     if call.signature:
         part["thoughtSignature"] = call.signature
     return part
-
-
-def _arguments(call: ToolCall) -> JsonObject:
-    try:
-        return parse_json_object(call.arguments_json or "{}")
-    except ValueError:
-        return {}
 
 
 def stream_path(model: str) -> str:
@@ -696,7 +693,10 @@ class _GeminiParser(StreamParser):
         finish = _FINISH_REASONS.get(reason, FinishReason.OTHER)
         if finish == FinishReason.STOP and self._calls:
             finish = FinishReason.TOOL_CALLS
-        return Done(message, finish, Usage(self._input_tokens, self._output_tokens))
+        usage = Usage(self._input_tokens, self._output_tokens)
+        if finish == FinishReason.LENGTH and not (message.content or message.tool_calls):
+            raise output_limit_failure(usage)
+        return Done(message, finish, usage)
 
 
 # --- Provider ---------------------------------------------------------------------------

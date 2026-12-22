@@ -24,8 +24,9 @@ If any step fails, whatever was already built is closed before the error propaga
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -53,6 +54,7 @@ SYSTEM_PROMPT = (
 )
 
 ProviderFactory = Callable[[ProviderConfig], ChatProvider]
+Sleep = Callable[[float], Awaitable[None]]
 
 
 class AsyncClosable(Protocol):
@@ -137,11 +139,13 @@ async def build_services(
     environ: Mapping[str, str] | None = None,
     system_prompt: str = SYSTEM_PROMPT,
     extra_tools: Sequence[Tool] = (),
+    sleep: Sleep = asyncio.sleep,
 ) -> Services:
     """Build the agent graph from ``settings`` (see the module docstring for the order).
 
     ``extra_tools`` are host-specific tools offered after the scene tools and
-    ``run_python`` (the CLI passes its own ``run_python`` this way).
+    ``run_python`` (the CLI passes its own ``run_python`` this way). ``sleep`` waits before
+    the agent retries a request.
 
     Raises:
         ConfigError: the active profile is missing or names no usable model.
@@ -157,7 +161,7 @@ async def build_services(
             resources.append(hub)
         model = await choose_model(provider, profile)
         agent_settings = AgentSettings(model=model, system_prompt=system_prompt, budgets=settings.budgets)
-        loop = ToolCallingAgentLoop(provider, tools, approval, scene, agent_settings)
+        loop = ToolCallingAgentLoop(provider, tools, approval, scene, agent_settings, sleep=sleep)
     except BaseException:
         await close_resources(reversed(resources))
         raise

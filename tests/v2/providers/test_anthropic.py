@@ -5,8 +5,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import socket
+from dataclasses import replace
 
 import pytest
 
@@ -33,6 +35,7 @@ from orlandodorival.lm_chat.providers.anthropic import (
     ANTHROPIC_VERSION,
     DEFAULT_MAX_TOKENS,
     AnthropicProvider,
+    build_body,
 )
 
 from .fake_server import SENTINEL_HEADER, SENTINEL_KEY, FakeServer, Script, collect, sse, terminal_of, track
@@ -287,7 +290,6 @@ async def test_a_refusal_is_an_error_with_its_explanation(server: FakeServer) ->
 @pytest.mark.parametrize(
     ("reason", "kind"),
     [
-        ("max_tokens", ProviderErrorKind.OUTPUT_LIMIT),
         ("model_context_window_exceeded", ProviderErrorKind.CONTEXT_LENGTH),
         ("schema_enforcement_failed", ProviderErrorKind.PROTOCOL),
         ("pause_turn", ProviderErrorKind.PROTOCOL),
@@ -316,6 +318,37 @@ async def test_tool_calls_never_run_after_another_stop_reason(
     assert (error.kind, error.retryable) == (kind, False)
 
 
+async def test_a_call_cut_by_max_tokens_goes_back_empty_after_its_thinking(server: FakeServer) -> None:
+    chunks = [
+        START,
+        block_start(0, {"type": "thinking", "thinking": "", "signature": ""}),
+        block_delta(0, {"type": "signature_delta", "signature": "sig"}),
+        block_stop(0),
+        block_start(1, {"type": "tool_use", "id": "t1", "name": "get_weather", "input": {}}),
+        block_delta(1, {"type": "input_json_delta", "partial_json": '{"city": "Paris"}'}),
+        block_stop(1),
+        block_start(2, {"type": "tool_use", "id": "t2", "name": "get_weather", "input": {}}),
+        block_delta(2, {"type": "input_json_delta", "partial_json": '{"city": "Li'}),
+        message_delta("max_tokens"),
+        STOP,
+    ]
+    server.script("POST", PATH, Script(chunks=chunks))
+    done = terminal_of(await collect(make(server), request(tools=(TOOL,))))
+    assert isinstance(done, Done)
+    assert done.finish_reason is FinishReason.LENGTH  # the agent runs no call of it
+    assert [c.arguments_json for c in done.message.tool_calls] == ['{"city": "Paris"}', '{"city": "Li']
+
+    results = [
+        Message.tool(ToolResult(c.id, c.name, "Error", is_error=True)) for c in done.message.tool_calls
+    ]
+    body = build_body(request(Message.user("hi"), done.message, *results, tools=(TOOL,)))
+    assert body["messages"][1]["content"] == [
+        {"type": "thinking", "thinking": "", "signature": "sig"},
+        {"type": "tool_use", "id": "t1", "name": "get_weather", "input": {"city": "Paris"}},
+        {"type": "tool_use", "id": "t2", "name": "get_weather", "input": {}},
+    ]
+
+
 async def test_thinking_that_uses_up_max_tokens_is_an_error(server: FakeServer) -> None:
     chunks = [
         START,
@@ -340,12 +373,17 @@ async def test_usage_counts_the_cached_prompt(server: FakeServer) -> None:
         "cache_creation_input_tokens": 2000,
         "cache_read_input_tokens": 100_000,
         "output_tokens": 1,
+        "inference_geo": "us",
     }
     start = ev({"type": "message_start", "message": {"id": "m", "content": [], "usage": usage}})
     server.script("POST", PATH, Script(chunks=[start, message_delta("end_turn", 503), STOP]))
     done = terminal_of(await collect(make(server), request()))
     assert isinstance(done, Done)
-    assert done.usage == Usage(102_050, 503, cache_read_tokens=100_000, cache_write_tokens=2000)
+    assert done.usage is not None
+    assert done.usage.inference_geo == "us"
+    assert replace(done.usage, inference_geo=None) == Usage(
+        102_050, 503, cache_read_tokens=100_000, cache_write_tokens=2000
+    )
 
 
 async def test_the_first_output_count_is_not_taken_for_the_final_one(server: FakeServer) -> None:
@@ -362,8 +400,16 @@ async def test_a_rate_limit_shows_the_wait_and_a_spend_cap_is_not_retryable(serv
     server.script("POST", PATH, Script(status=429, body=body, headers={"Retry-After": "37"}))
     error = terminal_of(await collect(make(server), request()))
     assert error == StreamError(
-        ProviderErrorKind.RATE_LIMIT, "HTTP 429 (retry after 37 s): Slow down", 429, retryable=True
+        ProviderErrorKind.RATE_LIMIT,
+        "HTTP 429 (retry after 37 s): Slow down",
+        429,
+        retryable=True,
+        retry_after_s=37.0,
     )
+    server.script("POST", PATH, Script(status=500, body="{}", headers={"x-should-retry": "false"}))
+    error = terminal_of(await collect(make(server), request()))
+    assert isinstance(error, StreamError)
+    assert (error.kind, error.retryable) == (ProviderErrorKind.SERVER, False)
     capped = (
         '{"type": "error", "error": {"type": "rate_limit_error", "message": "Spend limit",'
         ' "details": {"error_code": "enforced_spend_limit_reached"}}}'
@@ -426,12 +472,18 @@ async def test_request_body_and_headers(server: FakeServer) -> None:
     assert "Authorization" not in sent.headers
     body = sent.body
     assert body is not None
-    assert body["system"] == "be brief"
+    assert body["system"] == [{"type": "text", "text": "be brief", "cache_control": {"type": "ephemeral"}}]
+    assert json.dumps(body).count("cache_control") == 2  # the last tool and the system block
     assert body["stream"] is True
     assert "temperature" not in body  # rejected by API version 2026-10-21
     assert body["max_tokens"] == DEFAULT_MAX_TOKENS
     assert body["tools"] == [
-        {"name": "get_weather", "description": "Weather.", "input_schema": TOOL.parameters()}
+        {
+            "name": "get_weather",
+            "description": "Weather.",
+            "input_schema": TOOL.parameters(),
+            "cache_control": {"type": "ephemeral"},
+        }
     ]
     assert "tool_choice" not in body
     tool_blocks: list[object] = [
@@ -467,6 +519,18 @@ async def test_request_body_and_headers(server: FakeServer) -> None:
         {"role": "assistant", "content": [signed, *tool_blocks]},
         results,
     ]
+
+
+def test_a_new_scene_snapshot_keeps_the_cached_tools() -> None:
+    tools = (replace(TOOL, name="first"), replace(TOOL, name="last"))
+    before, after = (
+        build_body(ChatRequest("claude", (Message.system(text), Message.user("hi")), tools=tools))
+        for text in ("snapshot 1", "snapshot 2")
+    )
+    # The cache is written at a breakpoint only, and its prefix starts with the tools.
+    assert before["tools"] == after["tools"]
+    assert ["cache_control" in tool for tool in before["tools"]] == [False, True]
+    assert before["system"] != after["system"]
 
 
 async def test_max_tokens_always_sent_and_temperature_omitted(server: FakeServer) -> None:
