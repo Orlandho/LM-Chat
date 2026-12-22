@@ -11,8 +11,8 @@
  * `--json`, every agent event is written to stdout as one JSON line instead.
  * API keys are read only from the environment.
  *
- * Exit codes: 0 the turn finished (including a budget stop or a refusal), 1 provider
- * error, 2 usage or setup error, 130 aborted.
+ * Exit codes: 0 the turn finished (including a refusal), 1 provider error, 2 usage or
+ * setup error, 3 a budget ran out (the partial answer is still printed), 130 aborted.
  */
 import { parseArgs } from 'node:util';
 import { createApprovalPolicy, terminalAsk, type Ask } from './approval.ts';
@@ -62,6 +62,9 @@ Keys come only from the environment: ${PROVIDER_NAMES.map((name) => API_KEY_ENV[
 Tools not declared read-only (readOnlyHint) need approval: asked on an interactive
 terminal, denied otherwise unless --approve-all is given.
 The prompt can also be piped on stdin.
+
+Exit codes: 0 finished, 1 provider error, 2 usage or setup error,
+3 a tool or repair budget ran out, 130 aborted.
 `;
 
 export interface Writable {
@@ -222,6 +225,7 @@ function renderHuman(event: AgentEvent, stdout: Writable, stderr: Writable, stat
 function exitCode(event: Extract<AgentEvent, { type: 'turn_end' }>): number {
   if (event.reason === 'aborted') return 130;
   if (event.reason === 'provider_error') return 1;
+  if (event.reason === 'tool_budget_exhausted' || event.reason === 'repair_budget_exhausted') return 3;
   return 0;
 }
 
@@ -298,6 +302,14 @@ export async function main(io: CliIO): Promise<number> {
   const controller = new AbortController();
   const signal = io.signal === undefined ? controller.signal : AbortSignal.any([io.signal, controller.signal]);
 
+  // Before the servers start, so an input error in the meantime is handled too.
+  const ask =
+    io.ask === undefined
+      ? terminalAsk(io.stdin, io.stderr, () => {
+          controller.abort();
+        })
+      : (io.ask ?? undefined);
+
   let toolbox: Toolbox | undefined;
   if (servers.length > 0) {
     const connect =
@@ -320,12 +332,6 @@ export async function main(io: CliIO): Promise<number> {
     }
   }
 
-  const ask =
-    io.ask === undefined
-      ? terminalAsk(io.stdin, io.stderr, () => {
-          controller.abort();
-        })
-      : (io.ask ?? undefined);
   const approver = createApprovalPolicy({ approveAll: values['approve-all'] === true, ...(ask === undefined ? {} : { ask }) });
   const json = values.json === true;
   const state: RenderState = { textOpen: false, heldReturn: '' };

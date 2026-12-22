@@ -555,6 +555,28 @@ def test_undo_of_a_saved_change_is_saved_or_reported(
     assert (on_disk(run.stage) == original) is undone_on_disk
 
 
+@pytest.mark.parametrize(
+    ("commands", "args", "code"), [("/save\n", (), EXIT_OK), ("", ("--save",), EXIT_ERROR)]
+)
+def test_a_save_that_fails_because_the_file_is_in_use_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, commands: str, args: tuple[str, ...], code: int
+) -> None:
+    def in_use(_self: Path, _target: Path) -> Path:
+        raise PermissionError(13, "The file is in use")
+
+    monkeypatch.setattr(Path, "replace", in_use)
+    run = Run(tmp_path, _crate_turn(), stdin=Terminal(f"Add a crate\ny\n{commands}/quit\n"))
+
+    assert run(*args) == code
+
+    err = run.err.getvalue()
+    assert "lmchat: error: could not write" in err
+    assert "The file is in use" in err
+    assert "Saved the stage to" not in err
+    assert ("The changes were not saved" in err) is (code == EXIT_OK)  # at the end of the session
+    assert run.untouched
+
+
 def test_save_as_does_not_replace_an_existing_file_without_overwrite(tmp_path: Path) -> None:
     out = tmp_path / "out.usda"
     out.write_text("mine", encoding="utf-8")

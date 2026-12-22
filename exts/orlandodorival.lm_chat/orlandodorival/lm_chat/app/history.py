@@ -55,12 +55,12 @@ from typing import cast
 from ..domain.errors import ConfigError
 from ..domain.messages import BlockKind, ContentBlock, Message, ReasoningBlock, Role, ToolCall, ToolResult
 from ..domain.values import JsonObject, JsonValue
+from ..scene.file_lock import retry_while_locked
 from ._files import (
     CorruptFileError,
     ensure_private_dir,
     read_json_object,
     remove_stale_temp_files,
-    retry_while_locked,
     write_json_atomic,
 )
 

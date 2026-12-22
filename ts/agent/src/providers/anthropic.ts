@@ -37,9 +37,8 @@ import type {
   StreamEvent,
   ToolCall,
 } from '../types.ts';
+import { DEFAULT_MAX_OUTPUT_TOKENS } from '../types.ts';
 import { endedEarly, toProviderError } from './errors.ts';
-
-const DEFAULT_MAX_TOKENS = 8192;
 
 export class AnthropicProvider implements ChatProvider {
   readonly name = 'anthropic' as const;
@@ -74,7 +73,7 @@ export class AnthropicProvider implements ChatProvider {
 export function buildAnthropicRequest(model: string, request: ChatRequest): MessageCreateParamsStreaming {
   return {
     model,
-    max_tokens: request.maxOutputTokens ?? DEFAULT_MAX_TOKENS,
+    max_tokens: request.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
     messages: toAnthropicMessages(request.messages),
     ...(request.system === undefined ? {} : { system: request.system }),
     ...(request.tools.length === 0
