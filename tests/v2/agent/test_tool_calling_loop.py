@@ -25,6 +25,7 @@ from orlandodorival.lm_chat.agent import (
 from orlandodorival.lm_chat.agent.tool_calling_loop import (
     AUTO_DENIED_TEXT,
     DENIED_TEXT,
+    REPEATED_DENIAL_TEXT,
     UNTRUSTED_FOOTER,
     wrap_untrusted,
 )
@@ -297,7 +298,87 @@ async def test_failing_gate_counts_as_denied(caplog: pytest.LogCaptureFixture) -
     assert "approval gate failed" in caplog.text
 
 
-# 6 ---------------------------------------------------------------------------------------
+@pytest.mark.parametrize("effect", [ToolEffect.WRITE, ToolEffect.EXTERNAL])
+async def test_an_identical_call_after_a_denial_is_refused_without_asking(effect: ToolEffect) -> None:
+    write = FakeTool("write", effect)
+    gate = FakeGate(ApprovalDecision.DENIED)
+    provider = FakeProvider(
+        # In the same round, and in the next one with other spacing and key order.
+        tool_round(
+            ("c1", "write", '{"a": 1, "b": {"x": 1, "y": 2}}'),
+            ("c2", "write", '{"a": 1, "b": {"x": 1, "y": 2}}'),
+        ),
+        tool_round(("c3", "write", '{"b":{"y":2,"x":1},"a":1}')),
+        text_round("ok"),
+    )
+    events = await _collect(_loop(provider, [write], gate, budgets=AgentBudgets(max_repairs=0)))
+    assert [r.call_id for r in gate.requests] == ["c1"]
+    assert _tool_results(events) == [
+        ToolResult("c1", "write", DENIED_TEXT, is_error=True),
+        ToolResult("c2", "write", REPEATED_DENIAL_TEXT, is_error=True),
+        ToolResult("c3", "write", REPEATED_DENIAL_TEXT, is_error=True),
+    ]
+    assert write.calls == []
+    assert not any(isinstance(e, ToolCallStarted) for e in events)
+    assert _finished(events).reason is TurnEndReason.COMPLETED  # and not a repair
+
+
+async def test_a_different_call_after_a_denial_still_asks() -> None:
+    tools = [FakeTool("write", ToolEffect.WRITE), FakeTool("other", ToolEffect.WRITE)]
+    gate = FakeGate(ApprovalDecision.DENIED)
+    calls = [
+        ("write", '{"a": [1, 2]}'),
+        ("other", '{"a": [1, 2]}'),
+        ("write", '{"a": [2, 1]}'),
+        ("write", '{"a": [1, 2.0]}'),
+        ("write", '{"a": [true, 2]}'),
+        ("write", '{"a": [1, 2], "b": null}'),
+        ("write", "{}"),
+    ]
+    provider = FakeProvider(
+        tool_round(*[(f"c{i}", name, args) for i, (name, args) in enumerate(calls)]), text_round("ok")
+    )
+    events = await _collect(_loop(provider, tools, gate))
+    assert len(gate.requests) == len(calls)
+    assert all(r.content == DENIED_TEXT for r in _tool_results(events))
+
+
+async def test_a_denial_is_forgotten_when_the_turn_ends() -> None:
+    write = FakeTool("write", ToolEffect.WRITE)
+    gate = FakeGate(ApprovalDecision.DENIED)
+    provider = FakeProvider(
+        tool_round(("c1", "write", "{}")),
+        text_round("ok"),
+        tool_round(("c2", "write", "{}")),
+        text_round("done"),
+    )
+    loop = _loop(provider, [write], gate)
+    first = await _collect(loop)
+    gate.decision = ApprovalDecision.APPROVED
+    second = [e async for e in loop.run_turn(_finished(first).new_messages, Message.user("do it"))]
+    assert [r.call_id for r in gate.requests] == ["c1", "c2"]
+    assert len(write.calls) == 1
+    assert _tool_results(second)[0].is_error is False
+
+
+async def test_only_a_denial_by_the_user_is_remembered() -> None:
+    """An approval, an automatic denial and a failed gate all ask again."""
+    write = FakeTool("write", ToolEffect.WRITE)
+    same = tool_round(("c1", "write", "{}"), ("c2", "write", "{}"))
+    for decision, fails in (
+        (ApprovalDecision.APPROVED, False),
+        (ApprovalDecision.AUTO_DENIED, False),
+        (ApprovalDecision.DENIED, True),
+    ):
+        gate = FakeGate(decision)
+        gate.raise_error = fails
+        events = await _collect(_loop(FakeProvider(same, text_round("ok")), [write], gate))
+        assert len(gate.requests) == 2, (decision, fails)
+        assert all(r.content != REPEATED_DENIAL_TEXT for r in _tool_results(events))
+    assert len(write.calls) == 2
+
+
+# 6---------------------------------------------------------------------------------------
 
 
 async def test_stream_error_ends_with_provider_error_and_partial_messages() -> None:

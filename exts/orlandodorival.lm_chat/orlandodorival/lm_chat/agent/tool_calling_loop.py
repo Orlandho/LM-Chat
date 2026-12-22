@@ -11,6 +11,10 @@ into the next round. The loop, not the tools, enforces the effect rules:
   APPROVED. A denial (or a failing gate, which counts as a denial) becomes an error
   result that tells the model the user said no, or that the host refused without
   asking (AUTO_DENIED). A denial is not a repair.
+- After the gate returns DENIED, an identical call (same tool, same arguments as parsed
+  JSON) in the same turn gets ``REPEATED_DENIAL_TEXT`` without asking again (LMCHAT-47).
+  A different call still asks. The next turn starts with nothing remembered, and
+  approvals, AUTO_DENIED and gate failures are never remembered.
 
 Budgets (``AgentBudgets``) are counted separately. A tool round is a response that
 requests tools. A repair is a tool round with at least one invalid call: unknown
@@ -69,6 +73,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
 import unicodedata
@@ -102,6 +107,11 @@ DENIED_TEXT = "Denied by the user: the tool call was not executed. Do not retry 
 AUTO_DENIED_TEXT = (
     "Denied automatically: this session does not allow the call, and the user was not asked. "
     "The tool call was not executed. Do not retry it."
+)
+# The TypeScript agent (ts/agent/src/loop.ts) uses the same text.
+REPEATED_DENIAL_TEXT = (
+    "Denied automatically: the user already denied this same call in this turn, and was not asked "
+    "again. The tool call was not executed. Do not retry it."
 )
 FINAL_ROUND_NOTICE = (
     "[LM-Chat] No more tools can be used in this turn. Answer now with what is already known, and "
@@ -192,7 +202,7 @@ class _Ready:
 
 
 class _TurnState:
-    """Mutable bookkeeping of one turn: its messages and both budget counters."""
+    """Mutable bookkeeping of one turn: its messages, both budget counters and the denied calls."""
 
     def __init__(self, user_message: Message, budgets: AgentBudgets) -> None:
         self.messages: list[Message] = [user_message]
@@ -200,6 +210,7 @@ class _TurnState:
         self.tool_rounds = 0
         self.repairs = 0
         self.exhausted: TurnEndReason | None = None
+        self.denied: set[tuple[str, str]] = set()  # _call_key of each call the user denied
 
     def end_tool_round(self, *, invalid: bool) -> None:
         """Count a finished tool round and decide whether the next request is the last."""
@@ -331,7 +342,7 @@ class ToolCallingAgentLoop(AgentLoop):
                 )
                 result = ToolResult(call.id, call.name, text, is_error=True)
             else:
-                prepared = await self._prepare(call)
+                prepared = await self._prepare(call, state.denied)
                 if isinstance(prepared, _Rejected):
                     result, invalid = prepared.result, prepared.invalid
                 else:
@@ -380,12 +391,12 @@ class ToolCallingAgentLoop(AgentLoop):
 
     # ------------------------------------------------------------------ calls
 
-    async def _prepare(self, call: ToolCall) -> _Ready | _Rejected:
+    async def _prepare(self, call: ToolCall, denied: set[tuple[str, str]]) -> _Ready | _Rejected:
         """Validate a call and, for WRITE and EXTERNAL tools, ask for approval."""
         resolved = self._resolve(call)
         if isinstance(resolved, _Rejected) or resolved.tool.spec.effect is ToolEffect.READ:
             return resolved
-        return await self._approve(call, resolved)
+        return await self._approve(call, resolved, denied)
 
     def _resolve(self, call: ToolCall) -> _Ready | _Rejected:
         tool = self._by_name.get(call.name)
@@ -398,10 +409,38 @@ class ToolCallingAgentLoop(AgentLoop):
         except ToolArgumentError as exc:
             return _reject(call, f"Error: {exc}. Send the arguments as one JSON object.", invalid=True)
 
-    async def _approve(self, call: ToolCall, ready: _Ready) -> _Ready | _Rejected:
+    async def _approve(
+        self, call: ToolCall, ready: _Ready, denied: set[tuple[str, str]]
+    ) -> _Ready | _Rejected:
+        """Ask the gate, unless the user already denied this same call (its key is in ``denied``)."""
+        prepared = self._preview(call, ready, denied)
+        if isinstance(prepared, _Rejected):
+            return prepared
+        key, summary = prepared
         effect = ready.tool.spec.effect
+        request = ApprovalRequest(call.id, call.name, effect, summary, call.arguments_json)
         try:
-            summary = ready.tool.preview(ready.arguments)
+            decision = await self._approval.request(request)
+        except Exception:
+            # Not added to ``denied``: the user did not answer.
+            _log.exception("approval gate failed for %s; treated as denied", call.name)
+            return _reject(call, DENIED_TEXT, invalid=False)
+        if decision is ApprovalDecision.APPROVED:
+            return ready
+        if decision is ApprovalDecision.AUTO_DENIED:
+            return _reject(call, AUTO_DENIED_TEXT, invalid=False)
+        denied.add(key)
+        return _reject(call, DENIED_TEXT, invalid=False)
+
+    def _preview(
+        self, call: ToolCall, ready: _Ready, denied: set[tuple[str, str]]
+    ) -> tuple[tuple[str, str], str] | _Rejected:
+        """The key and the approval summary of a call, or why the user is not asked about it."""
+        try:
+            key = _call_key(call.name, ready.arguments)
+            if key in denied:
+                return _reject(call, REPEATED_DENIAL_TEXT, invalid=False)
+            return key, ready.tool.preview(ready.arguments)
         except ToolArgumentError as exc:
             return _reject(call, f"Error: invalid arguments: {exc}", invalid=True)
         except ToolError as exc:
@@ -410,16 +449,6 @@ class ToolCallingAgentLoop(AgentLoop):
             _log.exception("preview of %s failed", call.name)
             text = f"Error: the call could not be prepared ({type(exc).__name__})."
             return _reject(call, text, invalid=False)
-        request = ApprovalRequest(call.id, call.name, effect, summary, call.arguments_json)
-        try:
-            decision = await self._approval.request(request)
-        except Exception:
-            _log.exception("approval gate failed for %s; treated as denied", call.name)
-            decision = ApprovalDecision.DENIED
-        if decision is not ApprovalDecision.APPROVED:
-            automatic = decision is ApprovalDecision.AUTO_DENIED
-            return _reject(call, AUTO_DENIED_TEXT if automatic else DENIED_TEXT, invalid=False)
-        return ready
 
     async def _execute(self, call: ToolCall, ready: _Ready) -> tuple[ToolResult, bool]:
         """Run an approved call. Returns the result and whether it was an invalid call."""
@@ -453,6 +482,11 @@ async def _aclose(iterator: AsyncIterator[StreamEvent]) -> None:
     """Close ``iterator`` if it supports it (async generators do; the port only promises iteration)."""
     if isinstance(iterator, AsyncGenerator):
         await iterator.aclose()
+
+
+def _call_key(name: str, arguments: JsonObject) -> tuple[str, str]:
+    """Equal only for the same tool and the same JSON arguments; key order does not count."""
+    return name, json.dumps(arguments, sort_keys=True)
 
 
 def _reject(call: ToolCall, text: str, *, invalid: bool) -> _Rejected:

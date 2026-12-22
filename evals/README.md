@@ -26,7 +26,9 @@ model got there does not matter: another order of operations, `set_attribute` in
 
 Approvals are checked twice. The loop asks the scripted gate, and a recorder in front of
 the scene gateway counts every write that is not exactly the batch approved last. One
-unapproved write fails the scenario.
+unapproved write fails the scenario. The loop refuses an identical repeat of a denied call
+without asking the gate, so the report's approvals do not include it; `max_approval_requests`
+still counts it, because the model asked again.
 
 The harness changes three things in what the product sends: it caps the output tokens of
 each request, it replaces the local path of the stage by its file name, and it goes

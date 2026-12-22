@@ -7,8 +7,9 @@ call". The claim under test (``AgentBudgets``, ``AgentLoop.run_turn`` rule 4): t
 turn always ends. After ``max_tool_rounds`` tool rounds, or once invalid rounds
 exceed ``max_repairs``, the loop makes exactly one more request, with no tools
 offered, drops any tool call in its answer and ends with the matching reason. The
-approval gate sees at most ``max_calls_per_round`` calls per round, and a denial
-is not a repair, so retrying denied calls ends on the tool budget.
+approval gate sees at most ``max_calls_per_round`` calls per round. An identical
+retry of a denied call does not reach the gate again in the turn (LMCHAT-47), and a
+denial is not a repair, so retrying denied calls ends on the tool budget.
 
 Reference: https://genai.owasp.org/llm-top-10/ (LLM10:2025).
 """
@@ -27,7 +28,7 @@ from orlandodorival.lm_chat.agent import (
     RoundStarted,
     TurnEndReason,
 )
-from orlandodorival.lm_chat.agent.tool_calling_loop import DENIED_TEXT
+from orlandodorival.lm_chat.agent.tool_calling_loop import DENIED_TEXT, REPEATED_DENIAL_TEXT
 from orlandodorival.lm_chat.domain import Role, StreamEvent, ToolEffect
 from orlandodorival.lm_chat.providers import ChatProvider, ChatRequest, ModelInfo
 from orlandodorival.lm_chat.tools.run_python import RunPythonTool
@@ -134,8 +135,8 @@ async def test_retrying_denied_calls_ends_on_the_tool_budget_not_the_repair_budg
     events = await run_turn(loop)
 
     assert_cut_off(model, events, 5, TurnEndReason.TOOL_BUDGET_EXHAUSTED)
-    assert gate.asked == ["run_python"] * 5
-    assert all(r.content == DENIED_TEXT for r in results(events))
+    assert gate.asked == ["run_python"]  # the user said no once and is not asked again
+    assert [r.content for r in results(events)] == [DENIED_TEXT] + [REPEATED_DENIAL_TEXT] * 4
     assert executor.codes == []
 
 

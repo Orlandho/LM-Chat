@@ -183,6 +183,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - An MCP server can no longer fake its own approval prompt through a tool name: the name is
   quoted on one line, escaped and cut to 120 characters. MCP arguments are never cut in the
   prompt; a call that takes more than 20,000 characters to show is refused. (LMCHAT-47)
+- After the user denies a call, the agent loop refuses an identical one (same tool, same
+  arguments) for the rest of the turn without asking again. A different call still asks,
+  and approvals are never remembered this way. (LMCHAT-47)
 - `apply_scene_ops` previews and lint warnings show hidden characters as escapes, one op per
   line. The lint lists risky calls first and at most 20 lines with hidden characters.
   (LMCHAT-47)
