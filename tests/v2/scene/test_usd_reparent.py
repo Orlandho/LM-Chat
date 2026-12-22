@@ -530,7 +530,7 @@ def test_hidden_characters_of_followers_are_shown(usd: UsdApi) -> None:
     stage = _scene(usd)
     stage.DefinePrim("/World/Copy\u3164\U000e0100", "Xform").GetReferences().AddInternalReference(_CHAIR)
     tool = {t.spec.name: t for t in make_scene_tools(usd.gateway.UsdSceneGateway(stage))}["apply_scene_ops"]
-    move: JsonObject = {"op": "move_prim", "path": _CHAIR, "new_path": _NEW_CHAIR}
+    move: JsonObject = {"action": "move_prim", "path": _CHAIR, "new_path": _NEW_CHAIR}
     text = asyncio.run(tool.run({"ops": [move]}))
     assert text.endswith(r"may have moved with it: /World/Copy\u3164\udb40\udd00")
 

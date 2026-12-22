@@ -593,7 +593,7 @@ def _check_op_fields(raw: JsonObject, kind: str, where: str) -> None:
 
 
 def _old_action_fault(raw: JsonObject, index: int, where: str) -> str:
-    """The fault of an op that sends ``_OLD_ACTION``, with its other faults: one repair fixes them all."""
+    """The fault of an op that sends ``_OLD_ACTION``, followed by the error it would get with ``_ACTION``."""
     fault = f"{where}: use '{_ACTION}' instead of '{_OLD_ACTION}'"
     renamed = {_ACTION: raw[_OLD_ACTION], **raw}  # an _ACTION that was sent too wins
     del renamed[_OLD_ACTION]

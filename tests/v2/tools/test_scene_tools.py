@@ -254,7 +254,11 @@ def test_the_text_of_ordinary_op_errors_is_fixed(op: JsonValue, line: str) -> No
     ("op", "rest"),
     [
         ({"op": "create_prim", "path": "/A", "prim_type": "Cube"}, ""),
-        ({"op": "create_prim", "action": "create_prim", "path": "/A", "prim_type": "Cube"}, ""),
+        ({"op": "explode", "action": "create_prim", "path": "/A", "prim_type": "Cube"}, ""),
+        (
+            {"op": "create_prim", "action": "move_prim", "path": "/A", "prim_type": "Cube"},
+            ". ops[0] (move_prim) accepts path, new_path; missing new_path; unknown prim_type",
+        ),
         (
             {"op": "bind_material", "path": "/A", "value": "/M"},
             ". ops[0] (bind_material) accepts path, material_path; missing material_path; unknown value",
@@ -269,10 +273,10 @@ def test_the_text_of_ordinary_op_errors_is_fixed(op: JsonValue, line: str) -> No
             "bind_material, group_prims, move_prim",
         ),
     ],
-    ids=["alone", "both", "fields", "value", "unknown_action"],
+    ids=["alone", "both_action_wins", "both_action_faulty", "fields", "value", "unknown_action"],
 )
-def test_the_old_field_op_gets_an_error_that_one_repair_can_fix(op: JsonValue, rest: str) -> None:
-    """Chats saved before the rename can teach the model ``op``: the error names every fault at once."""
+def test_the_old_field_op_is_told_to_be_action_with_the_next_error(op: JsonValue, rest: str) -> None:
+    """Chats saved before the rename can teach the model ``op``. If both are sent, ``action`` wins."""
     line = f"ops[0]: use 'action' instead of 'op'{rest}."
     expected = f"{line}\n{line.replace('ops[0]', 'ops[1]')}{_NOTHING_APPLIED}"
     assert _error({"ops": [op, op]}) == expected
