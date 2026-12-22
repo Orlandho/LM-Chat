@@ -181,21 +181,18 @@ _No live run yet: results are pending._
 [#189](https://github.com/Orlandho/LM-Chat/pull/189), 180 runs with a local model showed no
 measurable gain from a separate schema for each operation, so that change was taken out.
 
-## Demo
-
-_Video pending._
-
 ## Status and limits
 
 Not done yet:
 
-- v2.0.0 is not released. The latest release, v1.2.0, is the old v1 code. Installing from a
-  release ZIP has not been tested.
+- v2.0.0 is not released. The latest release, v1.2.0, is the old v1 code.
+- <!-- PENDING(release ZIP): replace this item with the result of the install in a clean Kit 107.3.7. -->
+  Installing from a release ZIP has not been tested.
 - There are no published evaluation results, and the [live runs](#live-runs) are few: they show
   that a path works, not how often.
 - The MCP server has not been tried in Claude Desktop or Claude Code.
-- The Kit test suite has run on Kit 107.3.7 only. On Kit 110 the extension loads, but the
-  suite has not been run. No run with a real model in Kit is recorded.
+- The Kit test suite has run on Kit 107.3.7 only. On Kit 110 the extension loads
+  (maintainer check), but the suite has not been run there. No run with a real model in Kit is recorded.
 
 Limits of the design:
 

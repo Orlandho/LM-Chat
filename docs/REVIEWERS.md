@@ -7,12 +7,6 @@ rewrite. This page is the short path through it. Package paths are relative to
 `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/`, unless they start with `tests/`, `ts/`,
 `evals/` or `scripts/`.
 
-## Demo
-
-> Placeholder: a short recording in real Kit (load the extension, chat with a local
-> model, approve a scene change, undo it) will be added here. It has not been recorded
-> yet.
-
 ## 1. Read (2 minutes)
 
 1. [README](../README.md): each capability with its code and its proof, the
@@ -103,5 +97,6 @@ rewrite. This page is the short path through it. Package paths are relative to
 ## Not done yet for 2.0.0
 
 - Final evaluation runs, and a successful live call to OpenAI and to Gemini.
-- Runs with a real model in Kit, and the demo above.
-- Install from the release ZIP in a clean Kit app.
+- Runs with a real model in Kit.
+- <!-- PENDING(release ZIP): remove this item when the install is checked. -->
+  Install from the release ZIP in a clean Kit app.

@@ -188,10 +188,16 @@ Per turn, from `AgentBudgets` (`agent/loop.py`):
 
 | Budget | Default | Effect when reached |
 |---|---|---|
-| `max_tool_rounds` | 8 | Provider responses that request tools. When reached, one final request with no tools, which tells the model so, then `TOOL_BUDGET_EXHAUSTED`. |
-| `max_repairs` | 2 | Tool rounds with at least one invalid call (bad JSON, unknown tool, invalid arguments). When exceeded, one final request with no tools, then `REPAIR_BUDGET_EXHAUSTED`. Failures and denials are not repairs. |
+| `max_tool_rounds` | 8 | Provider responses that request tools. When reached, one final request (see below), then `TOOL_BUDGET_EXHAUSTED`. |
+| `max_repairs` | 2 | Tool rounds with at least one invalid call (bad JSON, unknown tool, invalid arguments, or an answer cut by the output limit). When exceeded, one final request (see below), then `REPAIR_BUDGET_EXHAUSTED`. Failures and denials are not repairs. |
 | `max_calls_per_round` | 8 | Calls beyond it get an error result without running. |
 | `tool_timeout_s` | 120.0 | Applies to tools that await (MCP). Synchronous tools (scene tools, `run_python`) cannot be interrupted. |
+
+In the final request no tool can be called, and any call in its answer is dropped. Claude still
+gets the tool list, with `tool_choice: none`, because its signed thinking is only valid with the
+same list; the other providers get no tools. The request tells the model so, outside every tool
+result: after the results for Claude, and at the end of the system prompt for Gemini and
+OpenAI-compatible servers.
 
 Other limits:
 

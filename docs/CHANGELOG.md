@@ -58,8 +58,8 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Scene gateways: `KitSceneGateway` (Kit commands for each op inside one undo group, with
   rollback on failure) and `UsdSceneGateway` on usd-core for tests. (#160)
 - `ToolCallingAgentLoop` with separate budgets for tool rounds, repairs and calls per
-  round, and a final request without tools when the tool-round or repair budget runs
-  out. (#159)
+  round, and a final request, in which no tool can be called, when the tool-round or repair
+  budget runs out. (#159)
 - Typed scene tools: `scene_snapshot`, `describe_prim`, `find_prims` (READ) and
   `apply_scene_ops` (WRITE). (#159)
 - When `apply_scene_ops` gets faulty arguments, the error lists every faulty op (at most 8)

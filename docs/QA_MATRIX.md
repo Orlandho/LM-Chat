@@ -35,14 +35,14 @@ Where it runs:
 | Evaluation harness (`evals/`) | CI | `tests/v2/evals/` (scripted models, real `usd-core` and loop, record and replay over local HTTP, wrong runs that must fail and other correct runs that must pass, credential scan of cassettes and reports), then a replay of the committed cassettes (skipped while there are none) | Harness done. No cassettes or results are committed yet (LMCHAT-41) |
 | Live runs with real models, outside Kit | Manual | CLI with a local model: [acceptance/cli-lm-studio.md](acceptance/cli-lm-studio.md). TypeScript agent with Claude and a local model, through the MCP server: [ts/agent/README.md](../ts/agent/README.md#live-edit-runs) | Partly done. No successful call to OpenAI or Gemini. Final evaluation runs pending (LMCHAT-41) |
 | Live runs with real models in Kit | Manual | none | Pending (LMCHAT-24 / LMCHAT-27) |
-| Release ZIP install in a clean Kit | Manual | none | Pending (LMCHAT-24 / LMCHAT-27) |
+| Release ZIP install in a clean Kit | Manual | none | Pending (LMCHAT-24 / LMCHAT-27) <!-- PENDING(release ZIP): replace with the result on Kit 107.3.7. --> |
 
 <!-- PENDING(final Kit run): replace this paragraph, and the status of the UI smoke row, with the run of the whole suite on the release commit. -->
 
 Kit suite: 64 tests (saved chats 24, scene gateway 14, smoke 12, scene editing 5, Python
 executor 5, acceptance 4). On Kit 107.3.7, the 62 that existed at 5f1aa80 passed on that commit
 (2026-12-22, [#200](https://github.com/Orlandho/LM-Chat/pull/200)). Kit 110: the extension
-loads; the suite has not been run on it.
+loads (maintainer check); the suite has not been run on it.
 
 <!-- PENDING(final counts): replace this paragraph with the CI run of the release commit. -->
 

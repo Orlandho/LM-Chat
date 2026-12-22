@@ -329,7 +329,8 @@ repository, because it contains local paths.
 ## Differences from the Python core
 
 - Python asks for approval for every MCP tool; this agent trusts `readOnlyHint: true`.
-- When the output limit cuts off a tool call from Claude, Python ends the turn. This agent
-  answers the call with an error, so the model can send a shorter one.
-- Python's last request sends no tools. This one keeps the definitions and forbids calls, so
-  the conversation that produced signed thinking blocks does not change.
+- When a budget runs out, the last request of this agent keeps the tool definitions and forbids
+  calls, with every provider. Python does that only with Claude, whose signed thinking needs it
+  (`tool_choice: none`), and sends the others no tools.
+- Claude gets the notice of that request in a system message from this agent, and in a text
+  block after the tool results from Python. Neither puts it inside a tool result.
