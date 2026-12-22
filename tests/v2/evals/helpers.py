@@ -56,7 +56,7 @@ def create(path: str, prim_type: str) -> JsonObject:
 
 
 def solutions() -> dict[str, Rounds]:
-    """One correct run per scenario that develop can run today."""
+    """One correct run per scenario."""
     crate_a, crate_b = "/World/Storage/Crate_A", "/World/Storage/Crate_B"
     shaders = [
         f"{MATERIALS}/{name}/PBRShader"
@@ -117,6 +117,10 @@ def solutions() -> dict[str, Rounds]:
             text_round("Created."),
             apply(move("/World/Marker", 0, 2, 2)),
             text_round("Moved."),
+        ],
+        "audit_missing_assets": [
+            tool_round(("a", "audit_missing_assets", "{}")),
+            text_round("Missing: ./props/pallet_v3.usda and ./textures/label_front.png"),
         ],
     }
 

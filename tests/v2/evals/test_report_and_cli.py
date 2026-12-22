@@ -102,6 +102,34 @@ def test_markdown_report() -> None:
     assert "| Schema-valid tool calls | 2/3 (67%) |" in text
     assert "30 / 10 (1 of 3 requests reported no usage)" in text
     assert "scene: x \\| y &lt;z> |" in text
+    assert "| b | 1 | fail | 0 | 0 (0) | n/a / n/a (1 of 1 requests reported no usage) |" in text
+
+
+def test_tokens_nobody_reported_are_unknown_and_not_zero() -> None:
+    silent = [ScenarioResult("a", 1, Status.PASS, requests=[RequestMetrics(1, 2, None, None, 0)])]
+    s = summarize(silent, planned=1)
+    assert (s.input_tokens, s.output_tokens, s.requests_without_usage) == (None, None, 1)
+    assert "| Input / output tokens | n/a / n/a (1 of 1 requests reported no usage) |" in to_markdown(
+        INFO, silent
+    )
+
+
+def test_a_partial_live_run_says_so_everywhere(tmp_path: Path) -> None:
+    lost = ScenarioResult("b", 1, Status.ERROR, ["lost the connection to http://x (E)"], connection_lost=True)
+    skipped = ScenarioResult("c", 1, Status.SKIPPED)
+    path = write_reports(INFO, [RESULTS[0], skipped, lost], tmp_path)
+    assert path.stem == "2026-12-21-openai-vendor--m-partial"
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("# Partial evaluation: openai / vendor/m\n")
+    assert "not a complete evaluation: 2 of 6 planned runs have a result. First problem: b #1: lost" in text
+    assert "| **Partial run:** 1/1 (100%) |" in summary_table(tmp_path)
+
+
+@pytest.mark.parametrize("mode", ["live", "replay"])
+def test_a_complete_run_is_not_called_partial(tmp_path: Path, mode: str) -> None:
+    done = [RESULTS[0], RESULTS[1], RESULTS[2]]
+    path = write_reports(replace(INFO, mode=mode, planned=3), done, tmp_path)
+    assert "artial" not in path.name + path.read_text(encoding="utf-8") + summary_table(tmp_path)
 
 
 def test_a_report_without_data_says_so() -> None:
@@ -111,7 +139,8 @@ def test_a_report_without_data_says_so() -> None:
 
 
 def test_reports_never_overwrite_each_other(tmp_path: Path) -> None:
-    first, second = write_reports(INFO, RESULTS, tmp_path), write_reports(INFO, [], tmp_path)
+    info = replace(INFO, planned=1)
+    first, second = write_reports(info, RESULTS[:1], tmp_path), write_reports(info, RESULTS[1:2], tmp_path)
     assert (first.name, second.name) == (
         "2026-12-21-openai-vendor--m.md",
         "2026-12-21-openai-vendor--m-2.md",
@@ -127,9 +156,11 @@ def test_summary_table_lists_live_runs_only(tmp_path: Path) -> None:
     assert summary_table(tmp_path) == PENDING
     write_reports(INFO, RESULTS, tmp_path)
     *_, row = summary_table(tmp_path).splitlines()
-    assert row.startswith("| [2026-12-21](evals/results/2026-12-21-openai-vendor--m.md) | openai | vendor/m ")
+    assert row.startswith(
+        "| [2026-12-21](evals/results/2026-12-21-openai-vendor--m-partial.md) | openai | vendor/m "
+    )
     # "a" and "b" are not scenarios of today, so both scores are stale.
-    assert "| 1/2 (50%) | 2 of 11 | 2 | 1 | 3 | 2/3 (67%) | 0 |" in row
+    assert "| **Partial run:** 1/2 (50%) | 2 of 11 | 2 | 1 | 3 | 2/3 (67%) | 0 |" in row
 
 
 def test_the_table_marks_scores_of_a_changed_scenario_as_stale(tmp_path: Path) -> None:
@@ -332,6 +363,20 @@ async def test_live_run_then_replay_from_the_command_line(
     cassette.location(tmp_path / "c").rename(tmp_path / "c" / "lost.json")
     assert await run_main(again) == 2
     assert "lost.json should be lm_studio/gemma-4-12b/ambiguous_request.1.json" in capsys.readouterr().err
+
+
+async def test_a_lost_connection_leaves_a_partial_run(
+    tmp_path: Path, lm_studio: FakeServer, capsys: pytest.CaptureFixture[str]
+) -> None:
+    half = sse({"choices": [{"index": 0, "delta": {"content": "Which"}}]})
+    lm_studio.script("POST", "/v1/chat/completions", Script(chunks=[half]))
+    assert await run_main(live_command(tmp_path, "ambiguous_request", "single_edit")) == 1
+    out = capsys.readouterr().out
+    assert f"lost the connection to {lm_studio.base_url} (" in out
+    assert "The run stopped there: the connection to the server was lost." in out
+    assert "Partial run, not a complete evaluation: 0 of 2 planned runs have a result." in out
+    assert "-partial.md" in out
+    assert written(tmp_path / "c") == []
 
 
 async def test_a_live_run_where_everything_is_skipped_is_not_complete(

@@ -4,38 +4,133 @@
 
 from __future__ import annotations
 
+import json
+import logging
+import os
+import subprocess
+import sys
+import threading
+from concurrent.futures import Future
 from pathlib import Path
+from typing import NamedTuple
 
-from pxr import Ar, Usd, UsdUtils
+from pxr import Usd
 
 from ..domain.errors import SceneError
+from . import list_stage_files
+from .list_stage_files import DEADLINE_SECONDS, is_remote, path_key
+
+_LOG = logging.getLogger(__name__)
 
 
-def stage_files(stage: object) -> tuple[Path, ...]:
-    """Every file ``stage`` names, as absolute paths, whether or not it is in use now.
+class _Listing(NamedTuple):
+    keys: frozenset[str]
+    ids: frozenset[tuple[int, int]]
 
-    Combines the layers the open stage uses with ``UsdUtils.ComputeAllDependencies`` of
-    its root file. The second also finds what composition has not opened: value clips and
-    their manifests, inactive prims, variants that are not selected, unloaded payloads,
-    and other assets such as textures. Files that are named but missing are included.
 
-    This opens every layer it finds, and reads the root file as it is on disk.
+class StageFiles:
+    """The files an open stage names, whether or not it uses them now.
 
-    Raises:
-        TypeError: ``stage`` is not a ``pxr.Usd.Stage``.
-        SceneError: the files cannot be listed (for example, a layer is damaged).
+    Combines the layers the stage has open with a list of everything its root file names,
+    made once by another process (``list_stage_files``) from the file as it is on disk.
+    The list is not updated if the files change later.
     """
-    if not isinstance(stage, Usd.Stage):
-        raise TypeError(f"expected a Usd.Stage, got {type(stage).__name__}")
-    root = stage.GetRootLayer().realPath
-    used = [layer.realPath for layer in stage.GetUsedLayers(includeClipLayers=True)]
+
+    def __init__(self, stage: object) -> None:
+        """Remember ``stage``; ``start`` begins the listing.
+
+        Raises:
+            TypeError: ``stage`` is not a ``pxr.Usd.Stage``.
+        """
+        if not isinstance(stage, Usd.Stage):
+            raise TypeError(f"expected a Usd.Stage, got {type(stage).__name__}")
+        self._stage = stage
+        self.listing: Future[_Listing | SceneError] = Future()
+        """Done when the listing ends: with the list, or the error that says why there is none."""
+
+    def start(self) -> None:
+        """Begin listing in the background. Call it once."""
+        root = self._stage.GetRootLayer().realPath
+        self.listing.set_running_or_notify_cancel()
+        threading.Thread(target=self._run, args=(root,), name="list-stage-files", daemon=True).start()
+
+    def _run(self, root: str) -> None:
+        try:
+            self.listing.set_result(_list(root))
+        except Exception as error:  # nobody else would see it, and a save must learn of it
+            reason = error if isinstance(error, SceneError) else SceneError(f"cannot run the check: {error}")
+            _LOG.warning("saving is off: %s", reason)
+            self.listing.set_result(reason)
+
+    def opened(self, target: Path) -> bool:
+        """Whether ``target`` is the name of a layer the stage has open. Reads no file."""
+        return path_key(str(target)) in self._open_layers()
+
+    def contains(self, target: Path) -> bool:
+        """Whether the stage names ``target``, also through a link.
+
+        Compares with the finished list, so a network host is never contacted here,
+        unless ``target`` itself is on it.
+
+        Args:
+            target: an absolute path without links.
+
+        Raises:
+            SceneError: the list is not ready, or could not be made.
+        """
+        if not self.listing.done():
+            raise SceneError(
+                "still listing the files the stage uses (a network share that does not answer makes "
+                "this slow); nothing was saved, try again in a moment"
+            )
+        listed = self.listing.result()
+        if isinstance(listed, SceneError):
+            raise SceneError(f"{listed}. Restart the server to check again") from listed
+        open_layers = self._open_layers()
+        key = path_key(str(target))
+        if key in listed.keys or key in open_layers:
+            return True
+        identity = _identity(str(target))
+        if identity is not None and identity in listed.ids:
+            return True
+        # Layers opened since the list was made: normally none.
+        new = [path for name, path in open_layers.items() if name not in listed.keys and not is_remote(path)]
+        return any(
+            path_key(os.path.realpath(path)) == key or (identity is not None and _identity(path) == identity)
+            for path in new
+        )
+
+    def _open_layers(self) -> dict[str, str]:
+        paths = [layer.realPath for layer in self._stage.GetUsedLayers(includeClipLayers=True)]
+        return {path_key(path): path for path in paths if path}
+
+
+def _identity(path: str) -> tuple[int, int] | None:
     try:
-        layers, assets, unresolved = UsdUtils.ComputeAllDependencies(root)
-    except Exception as error:  # pxr raises Tf.ErrorException for a layer it cannot parse
-        reason = " ".join(str(error).split())
-        raise SceneError(f"cannot list the files {root} depends on: {reason}") from error
-    names = [*used, *(layer.realPath for layer in layers), *assets, *unresolved]
-    folder = Path(root).parent
-    # "scene.usdz[inner.usda]" is the file scene.usdz.
-    files = (Ar.SplitPackageRelativePathOuter(name)[0] for name in names if name)
-    return tuple(dict.fromkeys((folder / file).resolve() for file in files))
+        status = os.stat(path)
+    except OSError:
+        return None
+    return (status.st_dev, status.st_ino) if status.st_ino else None
+
+
+def _list(root: str) -> _Listing:
+    done = subprocess.run(  # noqa: S603 - this interpreter and our own script; root is one argument
+        # -P: do not import modules from the folder of the script.
+        [sys.executable, "-P", list_stage_files.__file__, root],
+        stdin=subprocess.DEVNULL,  # not the client's pipe
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        check=False,
+    )
+    if done.returncode != 0:
+        raise SceneError(
+            f"cannot list the files {root} depends on: the process that lists them failed or was "
+            f"stopped after {DEADLINE_SECONDS} seconds (exit code {done.returncode})"
+        )
+    result = json.loads(done.stdout)
+    if "error" in result:
+        raise SceneError(f"cannot list the files {root} depends on: {result['error']}")
+    return _Listing(
+        frozenset(result["keys"]), frozenset((device, number) for device, number in result["ids"])
+    )

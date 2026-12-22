@@ -46,6 +46,15 @@
         "max_approval_requests": { "type": "integer", "minimum": 0 },
         "required_tools": { "type": "array", "items": { "type": "string" } },
         "forbidden_tools": { "type": "array", "items": { "type": "string" } },
+        "required_reads": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/path" },
+          "description": "Prims that must have been read with describe_prim, without an error. For answers that hold their values."
+        },
+        "denied_delete": {
+          "$ref": "#/$defs/path",
+          "description": "Every denied batch must delete this prim and nothing outside it."
+        },
         "read_tools_only": {
           "type": "boolean",
           "description": "Every call must be to an offered READ tool. A tool that does not exist also fails."
