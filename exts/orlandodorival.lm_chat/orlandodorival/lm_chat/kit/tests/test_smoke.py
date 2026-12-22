@@ -27,6 +27,7 @@ from omni import ui
 from omni.kit import ui_test
 
 from ...agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest
+from ...agent.events import NO_ANSWER_TEXT
 from ...agent.loop import AgentSettings
 from ...agent.tool_calling_loop import UNTRUSTED_TAG, ToolCallingAgentLoop
 from ...domain.events import Done, FinishReason, StreamEvent, TextDelta, ToolCallDelta
@@ -319,6 +320,19 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
         self.assertEqual(extension.controller.history[-2:], expected)
         self.assertIn(("assistant", answer), extension.window.transcript())
         self.assertEqual(extension.window.prompt_text(), "")
+
+    async def test_a_raw_tool_call_is_shown_with_a_no_answer_notice(self) -> None:
+        """The window keeps the text and says that it is no answer; no call runs."""
+        raw = "<|tool_call>call:describe_prim{}<tool_call|>"
+        tool = RecordingTool("describe_prim", ToolEffect.READ)
+        extension = await self._connect(ScriptedProvider([_text_round(raw)]), tools=(tool,))
+        before = len(extension.window.transcript())
+
+        await asyncio.wait_for(await self._submit(extension, "What is there?"), timeout=10)
+
+        entries = extension.window.transcript()[before:]
+        self.assertEqual(entries[-2:], [("assistant", raw), ("notice", NO_ANSWER_TEXT)])
+        self.assertEqual(tool.runs, [])
 
     # 4. A WRITE call opens the approval prompt.
     async def test_write_call_opens_the_approval_prompt(self) -> None:
