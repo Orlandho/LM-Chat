@@ -77,6 +77,9 @@ One Kit process without a window (`--no-window`) and without a viewport. Scenari
 
 ## 11. Frame time
 
+The verdict on the target comes from later runs with Claude, on a quiet PC and without a local model on the GPU:
+[kit-claude.md](kit-claude.md).
+
 There were three runs with a viewport: a rehearsal with a scripted server and no visible window, the run with gemma,
 and a second run of the edits without a model. The last two had a visible window.
 
