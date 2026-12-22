@@ -41,7 +41,7 @@ approve. The file is opened in memory and written only when you save."""
 
 EPILOG = """\
 approvals:
-  Reads (scene_snapshot, describe_prim, find_prims) never ask. Each stage change
+  Reads (such as scene_snapshot or audit_missing_assets) never ask. Each stage change
   (apply_scene_ops, WRITE) and each run_python or MCP call (EXTERNAL) shows the tool,
   its effect and a preview, then asks y/N. When stdin is not a terminal there is nobody
   to ask, so those calls are DENIED. --approve-writes approves stage changes without
