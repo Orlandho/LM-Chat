@@ -6,7 +6,7 @@ y este proyecto se adhiere a [Semantic Versioning (SemVer 2.0.0)](https://semver
 
 ---
 
-## [2.0.0] - unreleased
+## [2.0.0] - 2026-12-24
 
 A rewrite of the extension core. Design and rationale: `docs/architecture/ADR-006-core-v2.md`.
 The entries below 2.0.0 describe the v1 code, which this release removes.

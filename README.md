@@ -26,8 +26,8 @@ Approve? [y]es / [N]o / [a]ll stage changes this session: y
 Added /World/Crate, a 1 m cube at (0, 0, 0.5).
 ```
 
-Version 2 is in development on the `develop` branch. What has not been done yet is in
-[Status and limits](#status-and-limits).
+Version 2 is a rewrite. Work in progress is on the `develop` branch, and `main` has the latest
+release. What has not been done yet is in [Status and limits](#status-and-limits).
 
 ## Capabilities, code and proof
 
@@ -110,8 +110,8 @@ More detail: [architecture overview](docs/architecture/overview.md) and the deci
 
 ## Quick start without Omniverse
 
-You need Git and Python 3.11 to 3.14 (`usd-core` has no build for 3.15 yet). Version 2 is on
-`develop`, so clone that branch.
+You need Git and Python 3.11 to 3.14 (`usd-core` has no build for 3.15 yet). The commands clone
+`develop`, the branch this page describes.
 
 PowerShell:
 
@@ -212,9 +212,10 @@ design. The samples are small:
 
 ## Status and limits
 
+This page is about version 2. The releases up to v1.2.0 are the old v1 code.
+
 Not done yet:
 
-- v2.0.0 is not released. The latest release, v1.2.0, is the old v1 code.
 - <!-- PENDING(release ZIP): replace this item with the result of the install in a clean Kit 107.3.7. -->
   Installing from a release ZIP has not been tested.
 - No evaluation results are recorded in the repository, and the [live runs](#live-runs) are few:
