@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import AsyncIterator, Sequence
 
@@ -22,6 +23,7 @@ from orlandodorival.lm_chat.agent import (
     TurnEndReason,
     TurnFinished,
 )
+from orlandodorival.lm_chat.agent._bad_arguments import CUT_OFF_TEXT, NOT_RUN_TEXT
 from orlandodorival.lm_chat.agent.tool_calling_loop import (
     AUTO_DENIED_TEXT,
     DENIED_TEXT,
@@ -621,10 +623,63 @@ async def test_a_call_cut_off_before_its_arguments_does_not_run(arguments: str) 
     assert tool.calls == []
 
 
-async def test_only_the_last_call_of_a_limited_answer_is_cut_off() -> None:
+async def test_no_call_of_a_limited_answer_runs() -> None:
     results, tool = await _broken_call_results(FinishReason.LENGTH, "{}", '{"a": 1}', '{"a": ')
-    assert [r.is_error for r in results] == [False, False, True]
-    assert tool.calls == [{}, {"a": 1}]
+    assert [r.is_error for r in results] == [True, True, True]
+    assert [r.content for r in results[:2]] == [NOT_RUN_TEXT, NOT_RUN_TEXT]
+    assert results[2].content.startswith(CUT_OFF_TEXT)
+    assert tool.calls == []
+
+
+async def test_a_complete_last_call_of_a_limited_answer_is_not_called_cut_off() -> None:
+    (complete,), tool = await _broken_call_results(FinishReason.LENGTH, '{"a": 1}')
+    assert complete.content == NOT_RUN_TEXT
+    assert tool.calls == []
+    (invalid,), _ = await _broken_call_results(FinishReason.LENGTH, '{"a": 1,}')
+    assert "cut off" not in invalid.content
+    assert "Send the arguments as one JSON object." in invalid.content
+
+
+async def test_a_limited_answer_with_an_unknown_tool_names_the_tools() -> None:
+    call = ToolCall("c1", "nope", "{")
+    provider = FakeProvider(
+        [Done(Message.assistant("", tool_calls=(call,)), FinishReason.LENGTH)], text_round("ok")
+    )
+    (result,) = _tool_results(await _collect(_loop(provider, [FakeTool("read")])))
+    assert result.content == "Error: unknown tool 'nope'. Available tools: read."
+
+
+async def test_limited_answers_use_up_the_repair_budget() -> None:
+    call = ToolCall("c1", "read", '{"a": 1}')
+    limited = Done(Message.assistant("", tool_calls=(call,)), FinishReason.LENGTH)
+    provider = FakeProvider([limited], [limited], [limited], text_round("sorry"))
+    events = await _collect(_loop(provider, [FakeTool("read")], budgets=AgentBudgets(max_repairs=2)))
+    assert _finished(events).reason is TurnEndReason.REPAIR_BUDGET_EXHAUSTED
+    assert len(provider.requests) == 4
+
+
+@pytest.mark.parametrize(
+    "ending", ["", "1,", '"x', r'"\u', r'"\u00e', "-", "1.", "-1.", "2e", "1.5E+", "tr", "nul", "f", "[1"]
+)
+async def test_every_way_to_stop_early_is_named(ending: str) -> None:
+    (result,), _ = await _broken_call_results(FinishReason.TOOL_CALLS, '{"a": [' + ending)
+    assert "may have been cut off" in result.content
+
+
+@pytest.mark.parametrize("ending", [r'"\u00zz"', "1.x", "trux", "-x", ".", "e", "1 2", "x"])
+async def test_a_wrong_value_is_not_named_as_cut_off(ending: str) -> None:
+    (result,), _ = await _broken_call_results(FinishReason.TOOL_CALLS, '{"a": [' + ending)
+    assert "cut off" not in result.content
+
+
+@pytest.mark.parametrize(
+    ("fault", "shown"), [("9" * 5000, '"long": 9999'), ("[" * 50_000 + "]" * 50_000, "[[[[]]]]")]
+)
+async def test_the_error_quotes_a_fault_that_python_gives_no_position_for(fault: str, shown: str) -> None:
+    sent = '{"start": "' + "s" * 300 + '", "long": ' + fault + "}"
+    (result,), _ = await _broken_call_results(FinishReason.TOOL_CALLS, sent)
+    assert json.dumps(shown)[1:-1] in result.content
+    assert "start" not in result.content
 
 
 @pytest.mark.parametrize("arguments", ['{"a": 1, "b": ', '{"a": "unfinis', '{"a": 1'])
