@@ -89,7 +89,8 @@ contract text is in each docstring.
   - `list_models()` returns the model catalog.
   - `aclose()` releases the session.
 - **`SceneGateway`**
-  - Reads: `snapshot(limits)`, `describe_prim(path)`, `find_prims(query)`.
+  - Reads: `snapshot(limits)`, `describe_prim(path)`, `find_prims(query)`, and (added
+    by LMCHAT-17) `audit_missing_assets(limits)` and `layer_stack()`.
   - Writes: `apply(ops: Sequence[SceneOp]) -> ApplyResult`, all or nothing.
   - Every method is synchronous and runs on the main thread.
   - In Kit, a batch is one undo step. Each command runs inside the undo group with no
