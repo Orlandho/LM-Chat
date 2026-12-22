@@ -20,6 +20,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
+from io import TextIOWrapper
 from pathlib import Path
 
 from . import REPO_ROOT  # isort: skip - puts the extension on sys.path
@@ -49,6 +50,7 @@ from .runner import (
     Status,
     Target,
     find_cassettes,
+    new_run_id,
     replay,
     run_live,
 )
@@ -168,6 +170,7 @@ async def _live(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
         planned=len(scenarios) * args.repeat,
         price_source=f"{price.source} (checked {price.checked_on})" if price.checked_on else price.source,
         suite=len(load_scenarios()),
+        run_id=new_run_id(),
     )
     results: list[ScenarioResult] = []
 
@@ -183,6 +186,7 @@ async def _live(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             repeat=args.repeat,
             budget=budget,
             today=today,
+            run_id=info.run_id,
             cassettes=None if args.no_record else args.cassettes,
             on_result=keep,
         )
@@ -197,6 +201,11 @@ async def _live(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
 def _report(info: RunInfo, results: Sequence[ScenarioResult], folder: Path, key: str) -> bool:
     """Write the reports and print the totals. False when the reports were refused."""
     s = summarize(results, info.planned, info.spent_usd)
+    path, refused = None, ""
+    try:  # before any print: a console that fails must not lose a run that was paid for
+        path = write_reports(info, results, folder, (key,))
+    except ReportError as exc:
+        refused = str(exc)
     print(
         f"\nPassed {s.passed}/{s.scored}, covered {s.covered} of {info.suite} scenarios, "
         f"skipped {s.skipped}, errors {s.errors}, not run {s.not_run}, estimated cost ${s.cost_usd:.4f}"
@@ -205,11 +214,10 @@ def _report(info: RunInfo, results: Sequence[ScenarioResult], folder: Path, key:
         print("The run stopped there: the connection to the server was lost.")
     if is_partial(info, s):
         print(partial_note(info, results, s))
-    try:
-        print(f"Report: {write_reports(info, results, folder, (key,))}")
-    except ReportError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    if path is None:
+        print(f"error: {refused}", file=sys.stderr)
         return False
+    print(f"Report: {path}")
     return True
 
 
@@ -240,7 +248,7 @@ async def _replay(args: argparse.Namespace) -> int:
             status = 1
     for (provider, model), results in runs.items():
         recorded = [c for c in cassettes if (c.provider, c.model) == (provider, model)]
-        repeats = max(c.repeat for c in recorded)
+        repeats = max(max(c.repeat, c.run_repeats) for c in recorded)
         missing = _gaps(asked, repeats, {(c.scenario, c.repeat) for c in recorded})
         if missing:
             print(f"Not recorded for {provider}/{model}: {', '.join(missing)}")
@@ -257,6 +265,7 @@ async def _replay(args: argparse.Namespace) -> int:
             max_output_tokens=recorded[0].max_output_tokens,
             planned=len(asked) * repeats,
             suite=suite,
+            recorded_runs=len({c.run_id for c in recorded}),
         )
         print("\n" + to_markdown(info, results))
     return status
@@ -278,8 +287,16 @@ def _list() -> int:
     return 0
 
 
+def _tolerate_any_text() -> None:
+    """Escape what the console cannot show: Windows gives redirected output a narrow encoding."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
+
+
 def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = None) -> int:
     """Run the command line and return the exit status."""
+    _tolerate_any_text()
     args = _parser().parse_args(argv)
     try:
         if args.command == "list":

@@ -147,6 +147,16 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["check", "path", "value"],
+          "properties": {
+            "check": { "const": "material" },
+            "path": { "$ref": "#/$defs/path" },
+            "value": { "$ref": "#/$defs/path", "description": "The material it is drawn with, inherited or its own." }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
           "required": ["check", "paths"],
           "properties": {
             "check": { "const": "unchanged" },
@@ -170,6 +180,10 @@
                 "properties": {
                   "path": { "$ref": "#/$defs/path" },
                   "properties": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                  "bound": {
+                    "type": "boolean",
+                    "description": "Its material binding may change, with the schema that a binding adds."
+                  },
                   "moved": {
                     "type": "boolean",
                     "description": "Its position may change, written with any transform op."

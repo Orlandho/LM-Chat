@@ -45,6 +45,8 @@ class RunInfo:
     price_source: str = ""
     suite: int = 0  # scenarios that exist, whether or not the run asked for them
     spent_usd: float | None = None  # live only: all that was charged, also in a scenario without a result
+    run_id: str = ""  # live only: also in the recordings of the run
+    recorded_runs: int = 1  # replay only: how many live runs the recordings come from
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,8 +87,8 @@ class Summary:
 
 
 def is_partial(info: RunInfo, summary: Summary) -> bool:
-    """Whether a live run has planned runs without a result (a skipped one has a result)."""
-    return info.mode == "live" and summary.errors + summary.not_run > 0
+    """Whether planned runs have no result (a skipped one has), or come from several live runs."""
+    return summary.errors + summary.not_run > 0 or info.recorded_runs > 1
 
 
 def percentile(values: Sequence[float], percent: float) -> float | None:
@@ -178,8 +180,10 @@ def partial_note(info: RunInfo, results: Sequence[ScenarioResult], s: Summary) -
     done = s.scored + s.skipped
     first = next((r for r in results if r.status in (Status.ERROR, Status.ABORTED)), None)
     why = f" First problem: {first.scenario} #{first.repeat}: {'; '.join(first.reasons)}." if first else ""
+    mixed = f" The recordings come from {info.recorded_runs} live runs." if info.recorded_runs > 1 else ""
     return (
-        f"Partial run, not a complete evaluation: {done} of {info.planned} planned runs have a result.{why}"
+        f"Partial run, not a complete evaluation: {done} of {info.planned} planned runs have a result."
+        f"{mixed}{why}"
     )
 
 
@@ -189,9 +193,11 @@ def _cell(text: str) -> str:
 
 def to_json(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
     """The full machine-readable report."""
+    summary = summarize(results, info.planned, info.spent_usd)
     data = {
+        "partial": is_partial(info, summary),
         "info": asdict(info),
-        "summary": asdict(summarize(results, info.planned, info.spent_usd)),
+        "summary": asdict(summary),
         "results": [asdict(r) for r in results],
     }
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"

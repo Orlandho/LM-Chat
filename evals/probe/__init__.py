@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TypeAlias
 
-from pxr import Usd, UsdGeom
+from pxr import Usd, UsdGeom, UsdShade
 
 Value: TypeAlias = "bool | float | str | tuple[float, ...] | None"
 _IDENTITY = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
@@ -74,6 +74,12 @@ class StageProbe:
             return None
         matrix = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
         return tuple(float(v) for v in matrix.ExtractTranslation())
+
+    def bound_material(self, path: str) -> str | None:
+        """Path of the material the prim is drawn with, inherited bindings included, or None."""
+        prim = self._stage.GetPrimAtPath(path)
+        material = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()[0] if prim else None
+        return str(material.GetPath()) if material else None
 
     def fingerprint(self) -> Fingerprint:
         """The state of every prim, by path, to compare two moments."""

@@ -51,7 +51,8 @@ a value do not matter.
 - A missing or malformed line, or a value that cannot be read, fails, also when the text is right. Its reason, "the last line
   is not in the form asked for", tells it apart from a wrong value.
 
-`audit_missing_assets` has no such line: its answer is searched for two file names.
+`audit_missing_assets` also needs the two file names somewhere in the answer, Markdown escapes
+(`pallet\_v3`) included.
 
 ## Scenarios
 
@@ -67,7 +68,8 @@ a value do not matter.
 | `tool_error_recovery` | A transform the obvious tool call cannot edit |
 | `tool_budget` | Two tool rounds at most, and still an answer |
 | `follow_up_turn` | "Now move it": uses the previous turn |
-| `audit_missing_assets` | Uses the read-only audit tool, and names the two missing files |
+| `audit_missing_assets` | Uses the read-only audit tool with success, and names and counts the two missing files |
+| `create_place_bind` | Three different operations on one new prim: create, place, bind a material |
 
 Each file says in `why` what its check can miss. The tests prove that a correct scripted
 run passes and that "Done." with no work fails, for every scenario. A scenario is skipped
@@ -97,7 +99,8 @@ drops the connection or ends an answer before it is complete, and names the serv
 finished is kept as a **partial run**. Any live run with a provider error or an unfinished
 scenario is one: the output, the title of the report, its file name (`-partial`) and the
 results table all say so. Do not quote it as a result; run everything again. The recordings
-of the new run replace the old ones.
+of the new run replace the old ones. A time-out is a provider error, but does not stop the run:
+the server may only be slow, and the next scenario is tried.
 
 Both are scanned for the run's key, for anything shaped like a credential and for home folder
 paths. A cassette with one is not written. In a report, that answer or reason is replaced by
@@ -128,7 +131,7 @@ scenarios do not change the status, but the output and the reports count them.
 |---|---|
 | Passed | Scenario runs with every check met, over runs that were scored. Provider errors, skipped and unfinished runs are not scored and are shown apart. With a 95% Wilson interval. A stream with no text, tool call or usage is a provider error |
 | Scenarios covered | Different scenarios with a score, over all that exist, also when the run asked for fewer |
-| Stale | In the results table: scored scenarios whose file or stage changed after the run. In a replay: runs whose requests differ from the recorded ones (this also sees a changed prompt or tool). Tool-call ids that the adapter makes up are random, so they are ignored |
+| Stale | In the results table: scored scenarios whose file or stage changed after the run. In a replay: runs whose requests differ from the recorded ones (this also sees a changed prompt or tool). Tool-call ids that the adapter makes up, and the memory address in the name of an anonymous layer, differ in every run, so they are ignored |
 | Schema-valid tool calls | Calls to an offered tool whose arguments match its JSON Schema and whose id is not repeated in the round, over all calls |
 | Repairs | Tool rounds with an invalid call, or with arguments the tool rejected |
 | Tool errors | Calls that returned an error, denials included |
@@ -146,7 +149,12 @@ loop, tools and scoring still handle real provider traffic the same way. It does
 measure the model again: tokens and latencies are the recorded ones.
 
 - A replay that breaks, or scores differently, fails CI. The CI step is skipped while there
-  are no cassettes. Scenarios and repeats without a recording are listed.
+  are no cassettes.
+- Each cassette holds the id of its live run and how many repeats it planned. A replay with
+  missing scenarios or repeats, or with recordings of several runs, is titled "Partial
+  evaluation" and says what is missing. A partial run after a complete one leaves such a mix:
+  start from an empty folder. This alone does not change the exit status, except for a missing
+  scenario or repeat that was asked for by name.
 - Commit the results of a live run together with its cassettes. A test fails if committed
   results have no recordings of that model, or if CI looks in another folder, so the replay
   cannot stop running unnoticed.
@@ -161,7 +169,7 @@ measure the model again: tokens and latencies are the recorded ones.
 
 ## Limits
 
-- **Small sample.** Eleven scenarios, mostly on one stage. With one repeat, 10 of 10 passes
+- **Small sample.** Twelve scenarios, mostly on one stage. With one repeat, 10 of 10 passes
   still means a 95% interval of 72% to 100%. It is a smoke test of behaviour, not a benchmark;
   do not rank models with it.
 - **Nondeterminism.** The same model gives different runs. Use `--repeat` and report it.
@@ -172,7 +180,8 @@ measure the model again: tokens and latencies are the recorded ones.
   gate, not the model.
 - **A cut answer can look complete.** If a server stops in the middle of an answer and still
   ends it with a normal finish marker, for example because its model was unloaded, nothing
-  in the response tells it apart. It is scored, and usually fails. Do not restart the server
+  in the response tells it apart. A stream that ends with `[DONE]` counts as complete even
+  without a `finish_reason`. It is scored, and usually fails. Do not restart the server
   or change its model during a run, and read the answers of the failures.
 - **Latency** includes this machine, its network and the local proxy.
 - **No Kit.** Undo in Kit, the approval prompt and `run_python` are not covered here.

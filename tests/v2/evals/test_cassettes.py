@@ -168,6 +168,20 @@ async def test_ids_made_up_by_the_adapter_do_not_make_a_recording_stale(tmp_path
     assert (result.status, result.stale_requests) == (Status.PASS, 0)
 
 
+async def test_the_address_of_an_anonymous_layer_does_not_make_a_recording_stale(tmp_path: Path) -> None:
+    function = {"name": "get_layer_stack", "arguments": "{}"}
+    call = {"index": 0, "id": "c1", "type": "function", "function": function}
+    layers = [chunk({"tool_calls": [call]}), chunk({}, "tool_calls"), sse("[DONE]")]
+    await record(tmp_path, layers, move_call(), answer("Moved."))
+    (cassette,) = find_cassettes(tmp_path)
+    for interaction in cassette.interactions[1:]:  # as another process would have sent them
+        text, count = re.subn(r"anon:[0-9A-Fx]+", "anon:00000123456789AB", json.dumps(interaction.request))
+        assert count > 0
+        interaction.request = json.loads(text)
+    assert (await replay(cassette)).stale_requests == 0
+    assert stable_ids(["anon:0A1B:session"]) != stable_ids(["anon:0A1B:other"])
+
+
 def test_only_made_up_ids_are_normalised_and_links_are_kept() -> None:
     def request(first: str, second: str, answered: str) -> JsonObject:
         calls: list[JsonValue] = [{"id": first}, {"id": second}]
@@ -439,7 +453,18 @@ async def test_replay_reports_a_different_path() -> None:
 # --------------------------------------------------------------------------- files
 
 SAMPLE = Cassette(
-    "openai", "m", "single_edit", 1, "2026-12-21", "openai_compat", "https://api.openai.com/v1", 9, True, []
+    "openai",
+    "m",
+    "single_edit",
+    1,
+    "2026-12-21",
+    "openai_compat",
+    "https://api.openai.com/v1",
+    9,
+    True,
+    [],
+    "run",
+    1,
 )
 
 

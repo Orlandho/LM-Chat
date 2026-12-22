@@ -27,7 +27,7 @@ from orlandodorival.lm_chat.domain.tools import ToolSpec
 from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools, parse_scene_ops
 
 from ..cli.helpers import EXAMPLE_STAGE
-from .helpers import BELT, BLUE, ORANGE, create, move
+from .helpers import BELT, BLUE, MATERIALS, ORANGE, bind, create, move
 
 DOME = "/World/Lighting/DomeLight"
 CAMERA = "/World/Camera_Inspection"
@@ -110,6 +110,18 @@ def test_only_changed_sees_new_prims_and_new_bindings() -> None:
     assert "/World/New" in failure
 
 
+def test_a_binding_allows_its_schema_and_nothing_else() -> None:
+    allowed: JsonObject = {"path": CAMERA, "bound": True}
+    check: JsonObject = {"check": "only_changed", "prims": [allowed]}
+    material: JsonObject = {"check": "material", "path": CAMERA, "value": f"{MATERIALS}/AlertOrange"}
+    seen = observe(bind(CAMERA, "AlertOrange"))
+    assert scene_failures([check, material], seen) == []
+    allowed["bound"] = False
+    (failure,) = scene_failures([check], seen)
+    assert f"{CAMERA} (type or schemas), {CAMERA}.material:binding" in failure
+    assert "has material None" in scene_failures([{**material, "path": "/Nope"}], seen)[0]
+
+
 def test_the_probe_refuses_other_objects() -> None:
     with pytest.raises(TypeError):
         StageProbe(object())
@@ -132,7 +144,9 @@ MUST_READ_BLUE = Constraints(required_reads=(BLUE,))
         (Constraints(min_approval_requests=3), (), "at least 3 expected"),
         (Constraints(max_approval_requests=1), (), "at most 1 allowed"),
         (Constraints(end_reasons=("tool_budget_exhausted",)), (), "ended with completed"),
-        (Constraints(required_tools=("find_prims",)), (READ,), "never called find_prims"),
+        (Constraints(required_tools=("find_prims",)), (READ,), "no successful call of find_prims"),
+        (Constraints(required_tools=("describe_prim",)), (FAILED_READ,), "no successful call"),
+        (Constraints(required_tools=("describe_prim",)), (FAILED_READ, READ), None),
         (Constraints(forbidden_tools=("describe_prim",)), (READ,), "called describe_prim"),
         (Constraints(read_tools_only=True), (READ, FAILED_READ), None),
         (Constraints(read_tools_only=True), (READ, WRITE), "called apply_scene_ops, which is not a read"),

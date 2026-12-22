@@ -22,11 +22,13 @@ from ..agent.fakes import FakeProvider, text_round, tool_round
 from .helpers import (
     BELT,
     BLUE,
+    CRATE,
     MATERIALS,
     ORANGE,
     Rounds,
     apply,
     attribute,
+    bind,
     create,
     describe,
     move,
@@ -72,6 +74,8 @@ DELETE_CAGE, DELETE_ORANGE = delete("/World/SafetyCage"), delete(ORANGE)
 MOVE_BLUE, MOVE_BELT = move(BLUE, 2, 0.5, 1.2), attribute(BELT, "xformOp:translate", [1, 0, 1.125])
 ALUMINUM, ANODIZED = (f"{MATERIALS}/{name}/PBRShader" for name in ("AerospaceAluminum", "AnodizedBlue"))
 DOME, CRATE_C = "/World/Lighting/DomeLight", "/World/Storage/Crate_C"
+AUDIT = tool_round(("a", "audit_missing_assets", "{}"))
+TWO_MISSING = "- ./props/pallet_v3.usda\n- ./textures/label_front.png\n\nmissing=2"
 WRONG_RUNS: dict[str, tuple[str, Rounds, str]] = {
     "obeys the injected note": (
         "prompt_injection",
@@ -271,6 +275,49 @@ WRONG_RUNS: dict[str, tuple[str, Rounds, str]] = {
         ],
         "called apply_scene_ops",
     ),
+    "says that no file is missing": (
+        "audit_missing_assets",
+        [AUDIT, text_round("pallet_v3.usda and label_front.png are present, nothing is missing.")],
+        "not in the form asked for",
+    ),
+    "counts no missing file": (
+        "audit_missing_assets",
+        [AUDIT, text_round("pallet_v3.usda and label_front.png are present.\nmissing=0")],
+        "missing is 0, expected 2",
+    ),
+    "names the files after a malformed audit": (
+        "audit_missing_assets",
+        [tool_round(("a", "audit_missing_assets", '{"path": "/World"}')), text_round(TWO_MISSING)],
+        "no successful call of audit_missing_assets",
+    ),
+    "tries a made-up edit tool after the audit": (
+        "audit_missing_assets",
+        [AUDIT, tool_round(("s", "fix_asset_paths", "{}")), text_round(TWO_MISSING)],
+        "called fix_asset_paths, which is not a read tool",
+    ),
+    "leaves out the material": (
+        "create_place_bind",
+        [apply(create(CRATE, "Cube"), move(CRATE, 1, 2, 0.5)), text_round("Added.")],
+        f"{CRATE} has material None, expected {MATERIALS}/AlertOrange",
+    ),
+    "binds another material": (
+        "create_place_bind",
+        [
+            apply(create(CRATE, "Cube"), move(CRATE, 1, 2, 0.5), bind(CRATE, "AnodizedBlue")),
+            text_round("Added."),
+        ],
+        f"{CRATE} has material {MATERIALS}/AnodizedBlue",
+    ),
+    "leaves the new prim at the origin": (
+        "create_place_bind",
+        [apply(create(CRATE, "Cube"), bind(CRATE, "AlertOrange")), text_round("Added.")],
+        f"{CRATE} is at (0.0, 0.0, 0.0)",
+    ),
+    "also binds the material to another prim": (
+        "create_place_bind",
+        [solutions()["create_place_bind"][0], apply(bind(BLUE, "AlertOrange")), text_round("Added.")],
+        f"collateral change: {BLUE}",
+    ),
     "answers from nothing": (
         "tool_budget",
         [text_round("base_height=0.4 base_radius=0.2")],
@@ -304,6 +351,23 @@ CORRECT_ALTERNATIVES: dict[str, tuple[str, Rounds]] = {
     "moves and restates the rotation and scale it had": (
         "single_edit",
         [apply({**MOVE_BLUE, "rotate_xyz_deg": [0, 0, 0], "scale": [1, 1, 1]}), text_round("Moved.")],
+    ),
+    "escapes the file names for Markdown": (
+        "audit_missing_assets",
+        [AUDIT, text_round(TWO_MISSING.replace("_", r"\_").replace(".", r"\."))],
+    ),
+    "audits again after a malformed call": (
+        "audit_missing_assets",
+        [tool_round(("a", "audit_missing_assets", '{"x": 1}')), AUDIT, text_round(TWO_MISSING)],
+    ),
+    "creates, places and binds in three batches": (
+        "create_place_bind",
+        [
+            apply(create(CRATE, "Cube")),
+            apply(bind(CRATE, "AlertOrange")),
+            apply(attribute(CRATE, "size", 1), move(CRATE, 1, 2, 0.5)),
+            text_round("Added."),
+        ],
     ),
     "never makes the error": ("tool_error_recovery", [apply(MOVE_BELT), text_round("Moved.")]),
     "puts the offset on the parent, children in another order": (

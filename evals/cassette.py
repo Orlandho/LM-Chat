@@ -31,7 +31,7 @@ from orlandodorival.lm_chat.domain.values import JsonValue, parse_json_object
 from . import EVALS_DIR
 
 CASSETTE_DIR = EVALS_DIR / "cassettes"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 NOT_CONNECTED = "evals proxy: no connection to the server"
 DROPPED = "evals proxy: the server closed the connection without an answer"
 _MAX_BODY = 32 * 1024 * 1024
@@ -46,6 +46,8 @@ _LEAKS = re.compile(
 # As made by ``_id_prefix`` in the OpenAI-compatible and Gemini adapters.
 _GENERATED_ID = re.compile(r"(?:gemini_)?call_[0-9a-f]{12}_\d+")
 _ID_KEYS = frozenset({"id", "tool_call_id"})
+# USD names an anonymous layer by its memory address, which differs in every process.
+_ANONYMOUS_LAYER = re.compile(r"\banon:(?:0x)?[0-9a-f]+", re.IGNORECASE)
 
 
 class CassetteError(ValueError):
@@ -89,10 +91,12 @@ def reassemble(stream: str) -> list[str]:
 
 
 def stable_ids(request: JsonValue) -> JsonValue:
-    """``request`` with the tool-call ids that an adapter made up numbered in order of appearance.
+    """``request`` without what differs in every run: made-up tool-call ids and layer addresses.
 
-    A server that sends no id gets a random one from the adapter, different in each run.
-    Numbering keeps which result belongs to which call. Ids of the server stay as they are.
+    A server that sends no id gets a random one from the adapter, different in each run. These
+    are numbered in order of appearance, which keeps which result belongs to which call. Ids of
+    the server stay as they are. The address in the name of an anonymous layer is replaced
+    wherever it appears, because a recorded answer may repeat the one of its own run.
     """
     numbers: dict[str, str] = {}
 
@@ -103,6 +107,8 @@ def stable_ids(request: JsonValue) -> JsonValue:
             return [clean(item) for item in value]
         if isinstance(value, str) and key in _ID_KEYS and _GENERATED_ID.fullmatch(value):
             return numbers.setdefault(value, f"generated-{len(numbers)}")
+        if isinstance(value, str):
+            return _ANONYMOUS_LAYER.sub("anon:address", value)
         return value
 
     return clean(request)
@@ -140,6 +146,8 @@ class Cassette:
     max_output_tokens: int
     passed: bool
     interactions: list[Interaction]
+    run_id: str  # the live run that recorded it
+    run_repeats: int  # how many repeats that run planned
 
     def answered(self) -> list[Interaction]:
         """The exchanges with an answer: not the requests that the server refused.
