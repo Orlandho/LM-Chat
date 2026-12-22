@@ -94,6 +94,7 @@ from ._http import (
     stream_events,
     to_provider_error,
 )
+from ._replay import replay_arguments_json
 from ._sse import SseEvent
 from .base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig
 
@@ -199,7 +200,7 @@ def _wire_call(call: ToolCall, send_signature: bool) -> dict[str, Any]:
     wire: dict[str, Any] = {
         "id": call.id,
         "type": "function",
-        "function": {"name": call.name, "arguments": call.arguments_json},
+        "function": {"name": call.name, "arguments": replay_arguments_json(call)},
     }
     if send_signature and call.signature is not None:
         wire["extra_content"] = {"google": {"thought_signature": call.signature}}
