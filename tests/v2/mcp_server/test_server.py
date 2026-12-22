@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import inspect
 import os
-import subprocess
 import threading
 from collections.abc import Iterator, Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -462,12 +462,15 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[threading.Event, 
     """Replaces the process that lists the files: it "ends" at the event. Also records its runs."""
     finish, runs = threading.Event(), list[object]()
 
-    def run(command: list[str], **_options: object) -> subprocess.CompletedProcess[bytes]:
-        runs.append(command)
+    def communicate() -> tuple[bytes, None]:
         finish.wait(30)
-        return subprocess.CompletedProcess(command, 0, stdout=b'{"keys": [], "ids": []}')
+        return b'{"keys": [], "ids": [], "missing": []}', None
 
-    monkeypatch.setattr(usd_layers.subprocess, "run", run)
+    def start(root: str) -> object:
+        runs.append(root)
+        return SimpleNamespace(communicate=communicate, returncode=0)
+
+    monkeypatch.setattr(usd_layers, "_start_process", start)
     yield finish, runs
     finish.set()
 
@@ -496,10 +499,10 @@ async def test_a_slow_listing_delays_only_saving_and_runs_once(
 async def test_a_listing_that_is_stopped_turns_saving_off(
     file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def stopped(command: list[str], **_options: object) -> subprocess.CompletedProcess[bytes]:
-        return subprocess.CompletedProcess(command, 1, stdout=b"")
+    def stopped(_root: str) -> object:
+        return SimpleNamespace(communicate=lambda: (b"", None), returncode=1)
 
-    monkeypatch.setattr(usd_layers.subprocess, "run", stopped)
+    monkeypatch.setattr(usd_layers, "_start_process", stopped)
     out = tmp_path / "out.usda"
     async with connect(file, allow_writes=True, save_to=out) as client:
         result = await client.call_tool("save_stage")

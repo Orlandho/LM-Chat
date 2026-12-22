@@ -351,7 +351,8 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
   names, even one that is missing or not in use (an unselected variant, a value clip).
 - The server lists those files once, in the background, so a slow network share does not
   delay start-up. Until the list is ready `save_stage` answers "still listing", and if it
-  cannot be made (a damaged layer, over 5 minutes) saving stays off; the other tools work.
+  cannot be made (a damaged or locked layer, over 5 minutes) saving stays off; the other
+  tools work. The list is not updated: restart the server if other layers change on disk.
 - As with the CLI, only the root layer is saved, and a relative reference breaks if
   `--save-to` is in another folder.
 

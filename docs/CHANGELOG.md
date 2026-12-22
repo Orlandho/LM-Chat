@@ -127,6 +127,13 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 
 ### Fixed
 
+- MCP server: `save_stage` is refused when the list of the stage's files is incomplete,
+  because a layer could not be opened (for example, locked by another program) or an open
+  layer was missing while the list was made. The process that makes the list ends with the
+  server. (LMCHAT-40)
+- Saving a USD file no longer overwrites a layer that the stage opened under a `\\?\C:\`
+  name, or, for a target on a network share, under another name of that share. On Windows, a
+  save tries again for a moment when another program has the file open. (LMCHAT-40)
 - When a turn runs out of tool rounds or repairs, the last request now tells the model that
   no more tools can be used. The notice goes after the last tool result, in that request
   only, and is not saved in the chat. (LMCHAT-37)

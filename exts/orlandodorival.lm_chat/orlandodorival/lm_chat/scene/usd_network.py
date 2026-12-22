@@ -23,6 +23,8 @@ from typing import Any, cast
 
 from pxr import Sdf, Usd
 
+from .list_stage_files import on_local_device
+
 # \\host and //host with any mix of slashes, \??\UNC\host, and scheme:// (or scheme:/) for
 # any scheme of two letters or more. "file:C:/x" and "file:/C:/x" are local files.
 _NAMES_HOST = re.compile(
@@ -37,8 +39,11 @@ _FORMAT_ARGS = ":SDF_FORMAT_ARGS:"
 
 
 def names_host(path: str) -> bool:
-    """Whether ``path`` itself names another machine: a UNC path or any ``scheme://`` path."""
-    return _NAMES_HOST.match(path) is not None
+    r"""Whether ``path`` itself names another machine: a UNC path or any ``scheme://`` path.
+
+    ``\\?\C:\...`` is a local disk (``on_local_device``).
+    """
+    return _NAMES_HOST.match(path) is not None and not on_local_device(path.lstrip())
 
 
 def is_search_path(path: str) -> bool:
