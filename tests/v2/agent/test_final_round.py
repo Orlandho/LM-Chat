@@ -17,7 +17,7 @@ from orlandodorival.lm_chat.agent import (
     TurnFinished,
 )
 from orlandodorival.lm_chat.agent._raw_calls import is_only_raw_calls
-from orlandodorival.lm_chat.agent.tool_calling_loop import FINAL_ROUND_NOTICE, UNTRUSTED_FOOTER
+from orlandodorival.lm_chat.agent.tool_calling_loop import FINAL_ROUND_NOTICE
 from orlandodorival.lm_chat.domain import (
     Done,
     FinishReason,
@@ -73,12 +73,10 @@ async def test_only_the_last_request_has_the_notice_and_the_turn_does_not_keep_i
         budgets=AgentBudgets(max_tool_rounds=2),
     )
 
-    noted = [[FINAL_ROUND_NOTICE in repr(message) for message in r.messages] for r in requests]
-    assert not any(noted[0] + noted[1])
-    assert noted[2] == [False] * (len(requests[2].messages) - 1) + [True]
+    assert [r.closing_note for r in requests] == ["", "", FINAL_ROUND_NOTICE]
     assert requests[2].tools == ()
     assert FINAL_ROUND_NOTICE not in repr(end.new_messages)
-    assert [m.role for m in requests[2].messages[1:]] == [m.role for m in (*HISTORY, *end.new_messages[:-1])]
+    assert requests[2].messages[1:] == (*HISTORY, *end.new_messages[:-1])
     assert not end.no_answer
 
 
@@ -94,18 +92,27 @@ async def test_the_repair_budget_sends_the_notice_too() -> None:
         tool_round(("c1", "no_such_tool", "{}")), text_round("sorry"), budgets=AgentBudgets(max_repairs=0)
     )
     assert end.reason is TurnEndReason.REPAIR_BUDGET_EXHAUSTED
-    assert FINAL_ROUND_NOTICE in repr(requests[-1].messages[-1])
+    assert requests[-1].closing_note == FINAL_ROUND_NOTICE
 
 
-async def test_the_notice_is_outside_the_untrusted_envelope() -> None:
-    _, requests = await _run(tool_round(("c1", "fetch", "{}")), text_round("ok"))
+@pytest.mark.parametrize("tool", ["describe_prim", "failing", "fetch"])
+async def test_no_provider_gets_the_notice_inside_a_tool_result(tool: str) -> None:
+    _, requests = await _run(tool_round(("c1", tool, "{}")), text_round("ok"))
     result = requests[-1].messages[-1].tool_result
     assert result is not None
-    assert result.content.endswith(f"</untrusted-data>\n{UNTRUSTED_FOOTER}\n\n{FINAL_ROUND_NOTICE}")
-    assert result.trusted is False
+
+    block = anthropic.build_body(requests[-1])["messages"][-1]["content"][0]
+    part = gemini.build_body(requests[-1])["contents"][-1]["parts"][0]
+    message = openai_compat.build_body(requests[-1])["messages"][-1]
+    assert (block["type"], block["content"]) == ("tool_result", result.content)
+    assert block.get("is_error", False) is (tool == "failing")
+    key = "error" if tool == "failing" else "output"
+    assert part["functionResponse"]["response"] == {key: result.content}
+    assert message == {"role": "tool", "tool_call_id": "c1", "content": result.content}
+    assert FINAL_ROUND_NOTICE not in result.content
 
 
-async def test_openai_compatible_final_request_answers_every_call_and_adds_no_message() -> None:
+async def test_openai_compatible_final_request_adds_no_message_and_answers_every_call() -> None:
     _, requests = await _run(TWO_CALLS, text_round("ok"))
     body = openai_compat.build_body(requests[-1])
 
@@ -114,9 +121,28 @@ async def test_openai_compatible_final_request_answers_every_call_and_adds_no_me
         "system", "user", "assistant", "user", "assistant", "tool", "tool",
     ]  # fmt: skip
     assert [call["id"] for call in messages[4]["tool_calls"]] == [m["tool_call_id"] for m in messages[5:]]
-    assert messages[5]["content"] == "mass = 0.5"
-    assert messages[6]["content"] == f"mass = 0.5\n\n{FINAL_ROUND_NOTICE}"
+    assert [m["content"] for m in messages[5:]] == ["mass = 0.5", "mass = 0.5"]
+    first = openai_compat.build_body(requests[0])["messages"][0]["content"]
+    assert messages[0]["content"] == f"{first}\n\n{FINAL_ROUND_NOTICE}"
+    assert repr(messages).count(FINAL_ROUND_NOTICE) == 1
     assert "tools" not in body
+
+
+async def test_openai_compatible_final_request_keeps_the_strict_order_of_roles() -> None:
+    """The rule of Mistral's templates: tool calls and results aside, user and assistant alternate."""
+    _, requests = await _run(TWO_CALLS, text_round("ok"))
+    messages: list[dict[str, Any]] = openai_compat.build_body(requests[-1])["messages"]
+    turns = [m["role"] for m in messages[1:] if m["role"] != "tool" and "tool_calls" not in m]
+    assert turns == ["user", "assistant", "user"]
+    assert "system" not in [m["role"] for m in messages[1:]]
+
+
+async def test_openai_compatible_final_request_without_a_system_message_gets_one() -> None:
+    _, requests = await _run(TWO_CALLS, text_round("ok"))
+    final = replace(requests[-1], messages=requests[-1].messages[1:])
+    messages: list[dict[str, Any]] = openai_compat.build_body(final)["messages"]
+    assert messages[0] == {"role": "system", "content": FINAL_ROUND_NOTICE}
+    assert [m["role"] for m in messages[1:]] == [m.role.value for m in final.messages]
 
 
 async def test_anthropic_final_request_alternates_roles_and_answers_every_call() -> None:
@@ -126,11 +152,10 @@ async def test_anthropic_final_request_alternates_roles_and_answers_every_call()
     messages: list[dict[str, Any]] = body["messages"]
     assert [m["role"] for m in messages] == ["user", "assistant", "user", "assistant", "user"]
     blocks: list[dict[str, Any]] = messages[-1]["content"]
-    assert [b["type"] for b in blocks] == ["tool_result", "tool_result"]
-    assert [b["tool_use_id"] for b in blocks] == ["c1", "c2"]
-    assert FINAL_ROUND_NOTICE not in repr(blocks[0])
-    assert FINAL_ROUND_NOTICE in repr(blocks[1])
-    assert FINAL_ROUND_NOTICE not in repr(body["system"])
+    assert [b["type"] for b in blocks] == ["tool_result", "tool_result", "text"]
+    assert [b["tool_use_id"] for b in blocks[:2]] == ["c1", "c2"]
+    assert blocks[2] == {"type": "text", "text": FINAL_ROUND_NOTICE}
+    assert repr(body).count(FINAL_ROUND_NOTICE) == 1
     assert body["tool_choice"] == {"type": "none"}
 
 
@@ -142,6 +167,7 @@ async def test_anthropic_final_request_keeps_the_tools_and_the_thinking_of_the_t
 
     assert final["tools"] == first["tools"]
     assert final["system"] == first["system"]
+    assert final["messages"][: len(first["messages"])] == first["messages"]
     assert "tool_choice" not in first
     assert final["tool_choice"] == {"type": "none"}
     assert final["messages"][-2]["content"][0] == {"type": "thinking", "thinking": "", "signature": "sig-1"}
@@ -165,20 +191,10 @@ async def test_gemini_final_request_has_one_response_per_call_and_no_text_part()
     assert sum("functionCall" in part for part in contents[-2]["parts"]) == 2
     parts: list[dict[str, Any]] = contents[-1]["parts"]
     assert [list(part) for part in parts] == [["functionResponse"], ["functionResponse"]]
-    assert parts[0]["functionResponse"]["response"] == {"output": "mass = 0.5"}
-    assert parts[1]["functionResponse"]["response"] == {"output": f"mass = 0.5\n\n{FINAL_ROUND_NOTICE}"}
+    assert [part["functionResponse"]["response"] for part in parts] == [{"output": "mass = 0.5"}] * 2
     assert body["toolConfig"] == {"functionCallingConfig": {"mode": "NONE"}}
-
-
-async def test_the_notice_follows_a_failed_call_without_hiding_the_error() -> None:
-    _, requests = await _run(tool_round(("c1", "failing", "{}")), text_round("ok"))
-    content = f"Error: no such prim\n\n{FINAL_ROUND_NOTICE}"
-    assert openai_compat.build_body(requests[-1])["messages"][-1]["content"] == content
-    block = anthropic.build_body(requests[-1])["messages"][-1]["content"][0]
-    assert block["is_error"] is True
-    assert content in repr(block["content"]).replace("\\n", "\n")
-    part = gemini.build_body(requests[-1])["contents"][-1]["parts"][0]
-    assert part["functionResponse"]["response"] == {"error": content}
+    first = gemini.build_body(requests[0])["systemInstruction"]["parts"][0]["text"]
+    assert body["systemInstruction"] == {"parts": [{"text": f"{first}\n\n{FINAL_ROUND_NOTICE}"}]}
 
 
 # No answer -------------------------------------------------------------------------------

@@ -55,20 +55,23 @@ def test_set_transform(usd: UsdApi) -> None:
     assert tuple(prim.GetAttribute("xformOp:scale").Get()) == (2.0, 2.0, 2.0)
 
 
+@pytest.mark.parametrize("ordered", [True, False], ids=["in the op order", "not in the op order"])
 @pytest.mark.parametrize("kind", ["double3", "float3", "half3"])
-def test_set_transform_writes_each_op_in_its_own_type(usd: UsdApi, kind: str) -> None:
+def test_set_transform_writes_each_op_in_its_own_type(usd: UsdApi, kind: str, ordered: bool) -> None:
     """Kit writes double3 for the three ops; ``XformCommonAPI`` only sets double3, float3, float3."""
     stage = usd.new_world()
     prim = stage.DefinePrim("/World/Kit", "Cube")
     names = ("xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale")
     for name in names:
         prim.CreateAttribute(name, usd.Sdf.ValueTypeNames.Find(kind), custom=False)
-    prim.CreateAttribute("xformOpOrder", usd.Sdf.ValueTypeNames.TokenArray, custom=False).Set(names)
+    order = prim.CreateAttribute("xformOpOrder", usd.Sdf.ValueTypeNames.TokenArray, custom=False)
+    order.Set(names if ordered else ())
     op = SetTransform(
         "/World/Kit", translate=(1.0, 2.0, 3.0), rotate_xyz_deg=(0.0, 90.0, 0.0), scale=(2.0, 4.0, 2.0)
     )
     usd.gateway.UsdSceneGateway(stage).apply([op])
     attributes = [prim.GetAttribute(name) for name in names]
+    assert tuple(order.Get()) == names
     assert [str(attribute.GetTypeName()) for attribute in attributes] == [kind] * 3
     assert [tuple(attribute.Get()) for attribute in attributes] == [(1, 2, 3), (0, 90, 0), (2, 4, 2)]
 

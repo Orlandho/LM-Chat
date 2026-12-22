@@ -8,10 +8,11 @@ arguments. Owner: work piece (b), scene.
 
 from __future__ import annotations
 
+import contextlib
 import math
 from typing import Any, cast
 
-from pxr import Gf, Sdf, Usd, UsdGeom
+from pxr import Gf, Sdf, Tf, Usd, UsdGeom
 
 from ..domain.errors import PrimNotFoundError
 from ..domain.scene import AttrValue
@@ -68,6 +69,9 @@ def set_common_ops(
         if value is None:
             continue
         order = (common.RotationOrderXYZ,) if kind == common.OpRotate else ()
+        # USD raises when the attribute has another type and is not in the op order, but adds it.
+        with contextlib.suppress(Tf.ErrorException):
+            api.CreateXformOps(*order, kind)
         op = api.CreateXformOps(*order, kind)[index]
         if not op:
             return False
