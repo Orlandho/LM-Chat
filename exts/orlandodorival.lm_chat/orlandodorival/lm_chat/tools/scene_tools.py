@@ -139,7 +139,7 @@ _APPLY_SCHEMA: JsonObject = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "op": {"type": "string", "enum": list(_OP_NAMES)},
+                    "action": {"type": "string", "enum": list(_OP_NAMES)},
                     "path": {"type": "string"},
                     "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1},
                     "prim_type": {"type": "string"},
@@ -155,7 +155,7 @@ _APPLY_SCHEMA: JsonObject = {
                     "material_path": {"type": "string"},
                     "new_path": {"type": "string"},
                 },
-                "required": ["op"],
+                "required": ["action"],
             },
         }
     },
@@ -485,13 +485,13 @@ def _attr_value(obj: JsonObject, where: str) -> AttrValue:
 
 
 _OP_FIELDS: dict[str, frozenset[str]] = {
-    "create_prim": frozenset({"op", "path", "prim_type"}),
-    "delete_prims": frozenset({"op", "paths"}),
-    "set_transform": frozenset({"op", "path", "translate", "rotate_xyz_deg", "scale"}),
-    "set_attribute": frozenset({"op", "path", "name", "value"}),
-    "bind_material": frozenset({"op", "path", "material_path"}),
-    "group_prims": frozenset({"op", "paths"}),
-    "move_prim": frozenset({"op", "path", "new_path"}),
+    "create_prim": frozenset({"action", "path", "prim_type"}),
+    "delete_prims": frozenset({"action", "paths"}),
+    "set_transform": frozenset({"action", "path", "translate", "rotate_xyz_deg", "scale"}),
+    "set_attribute": frozenset({"action", "path", "name", "value"}),
+    "bind_material": frozenset({"action", "path", "material_path"}),
+    "group_prims": frozenset({"action", "paths"}),
+    "move_prim": frozenset({"action", "path", "new_path"}),
 }
 
 _OP_BUILDERS: dict[str, Callable[[JsonObject, str], SceneOp]] = {
@@ -513,7 +513,7 @@ _OP_BUILDERS: dict[str, Callable[[JsonObject, str], SceneOp]] = {
 
 
 def parse_scene_ops(arguments: JsonObject) -> tuple[SceneOp, ...]:
-    """Map ``{"ops": [{"op": ...}, ...]}`` to validated ``SceneOp`` values.
+    """Map ``{"ops": [{"action": ...}, ...]}`` to validated ``SceneOp`` values.
 
     Raises:
         ToolArgumentError: a field is missing, unknown, of the wrong type, or
@@ -530,9 +530,9 @@ def parse_scene_ops(arguments: JsonObject) -> tuple[SceneOp, ...]:
         where = f"ops[{index}]"
         if not isinstance(raw, dict):
             raise ToolArgumentError(f"{where}: must be an object")
-        kind = raw.get("op")
+        kind = raw.get("action")
         if not isinstance(kind, str) or kind not in _OP_BUILDERS:
-            raise ToolArgumentError(f"{where}: 'op' must be one of {', '.join(_OP_NAMES)}")
+            raise ToolArgumentError(f"{where}: 'action' must be one of {', '.join(_OP_NAMES)}")
         _check_keys(raw, _OP_FIELDS[kind], where)
         try:
             ops.append(_OP_BUILDERS[kind](raw, where))
