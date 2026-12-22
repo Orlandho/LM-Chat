@@ -60,6 +60,7 @@ def process(tmp_path: Path) -> Iterator[subprocess.Popen[str]]:
         subprocess.Popen(
             [sys.executable, "-m", MODULE, "--stage", str(copy_example(tmp_path))],
             cwd=EXTENSION_ROOT,
+            env={**os.environ, "TF_DEBUG": "SDF_LAYER"},  # USD writes its debug output to stdout
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=log,
@@ -113,21 +114,16 @@ async def test_stdio_process_end_to_end(tmp_path: Path, mode: str) -> None:
     assert "serving" in log_file.read_text(encoding="utf-8")  # logs go to stderr
 
 
-def test_stdout_carries_only_the_protocol_even_when_usd_prints(tmp_path: Path) -> None:
-    done = subprocess.run(
-        [sys.executable, "-m", MODULE, "--stage", str(copy_example(tmp_path))],
-        cwd=EXTENSION_ROOT,
-        env={**os.environ, "TF_DEBUG": "SDF_LAYER"},  # USD's debug output goes to its stdout
-        input=lines(INITIALIZE, INITIALIZED, LIST_TOOLS),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=60,
-        check=False,
-    )
-    assert done.returncode == 0, done.stderr
-    assert "SdfLayer" in done.stderr
-    assert [json.loads(line)["id"] for line in done.stdout.splitlines()] == [1, 2]
+def test_stdout_carries_only_the_protocol_even_when_usd_prints(
+    process: subprocess.Popen[str], tmp_path: Path
+) -> None:
+    # The fixture has already read the first line, written after the stage was opened.
+    send(process, LIST_TOOLS)
+    assert json.loads(pipe(process.stdout).readline())["id"] == 2
+    pipe(process.stdin).close()
+    assert pipe(process.stdout).read() == ""  # nor anything while the stage closes
+    assert process.wait(timeout=20) == 0
+    assert "SdfLayer" in (tmp_path / "server.log").read_text(encoding="utf-8")
 
 
 def test_an_idle_server_stops_when_interrupted(process: subprocess.Popen[str], tmp_path: Path) -> None:
