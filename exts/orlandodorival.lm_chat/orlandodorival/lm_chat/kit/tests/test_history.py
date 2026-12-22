@@ -12,11 +12,15 @@ written. The headless logic (``app.sessions``, ``app.history``) is covered by py
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import os
 import shutil
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TypeVar, cast
+from unittest.mock import patch
 
 import carb.settings
 import omni.kit.test
@@ -25,11 +29,12 @@ from omni.kit import ui_test
 
 from ...app.history import QUARANTINE_DIR, STORAGE_PATH_VARIABLE
 from ...app.settings import AppSettings, ProviderProfile
-from ...domain.events import Done, FinishReason, StreamEvent, TextDelta
+from ...domain.errors import ProviderErrorKind
+from ...domain.events import Done, FinishReason, StreamError, StreamEvent, TextDelta
 from ...domain.messages import Message
 from ...providers.base import ProviderConfig, ProviderKind
 from ..extension import SAVE_HISTORY_SETTING, DefaultServiceFactory, LMChatExtension, get_extension
-from ..window import WINDOW_TITLE
+from ..window import WINDOW_TITLE, ChatWindow
 from .test_smoke import FakeServiceFactory, ScriptedProvider
 
 _T = TypeVar("_T")
@@ -227,6 +232,75 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         self.assertFalse(self._extension.controller.open_session(broken.stem))
         self.assertIn("moved to", self._extension.window.transcript()[-1][1])
         self.assertEqual(self._extension.window.listed_sessions(), ())
+
+    async def test_a_lone_surrogate_never_stops_the_window(self) -> None:
+        """Half a surrogate pair in a saved chat is shown escaped at startup, and when streamed."""
+        half = "half \ud83d"
+        messages = [
+            {"role": "user", "content": half},
+            {"role": "assistant", "content": half, "tool_calls": [{"id": "c1", "name": half}]},
+            {
+                "role": "tool",
+                "content": "",
+                "tool_result": {"call_id": "c1", "tool_name": half, "content": half, "trusted": False},
+            },
+        ]
+        data = {"schema_version": 2, "title": half, "messages": messages}
+        (self._folder / "half.json").write_text(json.dumps(data), encoding="utf-8")
+        await _restart(self._extension)  # raised TypeError in on_startup before the fix
+
+        window = self._extension.window
+        for kind in ("user", "assistant", "untrusted"):
+            self.assertIn((kind, "half \\ud83d"), window.transcript())
+        await self._open_saved_chats()
+        await ui_test.find(_NEW).click()
+        self.assertEqual(window.transcript(), ())
+        row = ui_test.find(_button("open", "half"))
+        self.assertTrue(row.widget.text.startswith("half \\ud83d ("), row.widget.text)
+        await row.click()
+        self.assertEqual(self._extension.controller.history[0], Message.user(half))
+
+        # Two deltas bring the halves of one character; then one half stays alone.
+        answer = "\ud83d\ude00 \ud83d"
+        deltas = (TextDelta("\ud83d"), TextDelta("\ude00 "), TextDelta("\ud83d"))
+        done = Done(Message.assistant(answer), FinishReason.STOP)
+        await self._connect(ScriptedProvider([(*deltas, done)]))
+        await self._chat("Go on")
+        self.assertIn(("assistant", "\U0001f600 \\ud83d"), window.transcript())
+        self.assertEqual(self._extension.controller.history[-1], Message.assistant(answer))
+
+    async def test_a_chat_the_view_cannot_show_does_not_stop_startup(self) -> None:
+        """An error while the restored chat is rendered becomes a notice."""
+        text = '{"schema_version": 2, "title": "T", "messages": [{"role": "user", "content": "hi"}]}'
+        (self._folder / "one.json").write_text(text, encoding="utf-8")
+
+        # A function, not side_effect: a mock keeps the exception, whose traceback keeps the window.
+        def refuse(_view: ChatWindow, _messages: Sequence[Message]) -> None:
+            raise TypeError("refused")
+
+        logger = logging.getLogger(ChatWindow.__module__)
+        logger.disabled = True  # the traceback is expected; Kit fails tests that log errors
+        try:
+            with patch.object(ChatWindow, "show_messages", refuse):
+                await _restart(self._extension)
+        finally:
+            logger.disabled = False
+        kinds = dict(self._extension.window.transcript())
+        self.assertIn("could not be shown", kinds["notice"])
+        self.assertEqual(self._extension.window.listed_sessions(), ("one",))
+
+    async def test_a_turn_that_ends_with_a_provider_error_is_not_saved(self) -> None:
+        """It stays in the open chat; the next turn that ends well saves both."""
+        error = StreamError(ProviderErrorKind.SERVER, "Down.")
+        await self._connect(ScriptedProvider([(error,), _answer("Back.")]))
+        await self._chat("First try")
+        self.assertEqual(self._files(), [])
+        self.assertEqual(self._extension.controller.history, (Message.user("First try"),))
+        await self._chat("Second try")
+        self.assertEqual(len(self._files()), 1)
+        saved = self._files()[0].read_text(encoding="utf-8")
+        self.assertIn("First try", saved)
+        self.assertIn("Back.", saved)
 
     async def test_api_keys_are_never_written(self) -> None:
         """The real agent graph with an API key in its settings saves no trace of it."""

@@ -18,6 +18,9 @@ Rules:
     - A bad file never stops the host. A corrupt file is moved to the quarantine folder
       (``HistoryStore.quarantine``) and reported in a notice; a file that cannot be read
       for another reason is skipped and reported, and left where it is.
+    - A v1 file is never written: continuing its chat saves a copy (``record``).
+    - One host per history folder at a time. A second one restores the same newest chat,
+      and the last save of that chat wins; no file is damaged.
     - An operation the user asked for that fails (a save, opening or deleting a chat)
       raises ``ConfigError`` with a message the host shows as is. The current session
       is unchanged then.
@@ -143,8 +146,11 @@ class SessionManager:
     def restore_latest(self) -> str | None:
         """At startup: refresh, then make the newest saved session current (none: a new one).
 
-        Returns a notice for the user, or None. Never raises for a bad file or directory.
+        Temporary files that interrupted writes left behind are deleted first. Returns a
+        notice for the user, or None. Never raises for a bad file or directory.
         """
+        if removed := self._store.remove_stale_temp_files():
+            _LOG.info("history: %d abandoned temporary file(s) deleted", removed)
         try:
             notice = self.refresh()
         except ConfigError as exc:
@@ -210,13 +216,17 @@ class SessionManager:
     def record(self, messages: Sequence[Message]) -> None:
         """Set the messages of the current session and save it.
 
-        A new session is titled after its first user message.
+        A new session is titled after its first user message. A session read from a v1
+        file gets a new id first: the chat goes on in a new file, and the v1 file stays
+        as it was, still listed.
 
         Raises:
             ConfigError: the file could not be written. The current session keeps the
                 messages, so the next ``record`` writes them all.
         """
         session = self._current
+        if session.legacy:
+            session = replace(session, id=new_session_id(), legacy=False)
         now = self._clock()
         title = session.title if session.title != DEFAULT_TITLE else _title(messages)
         created = session.created_at if session.messages else now

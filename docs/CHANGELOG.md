@@ -87,7 +87,7 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   real loop, `KitSceneGateway`, `KitPythonExecutor` and approval gate. (#163)
 - CI: 80% branch-coverage gate on the package without `kit/`, JUnit and coverage reports
   kept per commit SHA, and `docs/QA_MATRIX.md`. (#165)
-- Saved chats in the Kit window (LMCHAT-22): each finished turn is saved, the newest chat
+- Saved chats in the Kit window (LMCHAT-22): each turn that ends without a provider error is saved, the newest chat
   comes back when the extension starts again, and a "Saved chats" list opens, filters (by
   title), refreshes and deletes chats (two clicks: Delete, then Confirm); New chat starts
   an empty one. Kit setting `/exts/orlandodorival.lm_chat/saveHistory` (default true).
@@ -97,8 +97,15 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 
 - A chat history file that is not valid JSON, or not a session, is moved to
   `<history folder>/quarantine/` with a notice in the window, instead of being skipped
-  or stopping the window. A file that cannot be read (I/O error, too large) is left in
-  place and named in the notice. (LMCHAT-22)
+  or stopping the window. A file that cannot be used for another reason (an I/O error, a
+  newer `schema_version`, a damaged v1 file) is left in place and named in the notice.
+  (LMCHAT-22)
+- v1 chat files are never changed: going on with a v1 chat saves it as a new chat.
+  Saved chats have no size limit; the 10 MB limit is for `import_json` only. (LMCHAT-22)
+- Text with a lone surrogate no longer raises `TypeError` in the window or the approval
+  prompt; it is shown as a `\u` escape. (LMCHAT-22)
+- On Windows, a history or settings file that another process holds for a moment is
+  tried again; temporary files of interrupted writes are deleted at startup. (LMCHAT-22)
 - Saving text with a lone surrogate (half of a UTF-16 pair, which models and MCP servers
   can send) no longer fails with `UnicodeEncodeError`; it is written as a `\u` escape
   and read back unchanged. (LMCHAT-22)

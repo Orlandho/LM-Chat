@@ -24,7 +24,7 @@ from orlandodorival.lm_chat.app.history import (
 )
 from orlandodorival.lm_chat.app.sessions import SessionManager, describe_session, filter_sessions
 from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
-from orlandodorival.lm_chat.domain import ConfigError, Message, ToolCall, ToolResult
+from orlandodorival.lm_chat.domain import ConfigError, JsonObject, Message, ToolCall, ToolResult
 from orlandodorival.lm_chat.providers import ChatProvider, ProviderConfig, ProviderKind
 
 from ..agent.fakes import FakeGate, FakeProvider, text_round, tool_round
@@ -205,11 +205,70 @@ def test_restore_with_only_corrupt_files_starts_a_new_chat(folder: Path) -> None
     assert manager.summaries() == ()
 
 
-def test_unreadable_files_are_skipped_and_left_in_place(
+def test_a_chat_over_the_import_limit_is_restored_and_continued(
     folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _manager(folder).record(FIRST)
-    monkeypatch.setattr(history, "MAX_IMPORT_BYTES", 10)  # every file is now too large
+    monkeypatch.setattr(history, "MAX_IMPORT_BYTES", 100)
+    before = _manager(folder)
+    before.record((Message.user("an older, small chat"),))
+    before.start_new()
+    before.record((Message.user("x" * 500),))
+    after = _manager(folder)
+    assert after.restore_latest() is None
+    assert after.current == before.current
+    after.record((*after.current.messages, Message.assistant("ok")))
+    assert len(_json_files(folder)) == 2  # the big chat went on in its own file
+
+
+def test_a_v1_chat_goes_on_in_a_new_file_and_its_own_never_changes(folder: Path) -> None:
+    v1: JsonObject = {
+        "session_id": "old_1",
+        "title": "Old chat",
+        "created_at": "2026-11-01T10:00:00+00:00",
+        "updated_at": "2026-11-01T10:05:00+00:00",
+        "messages": [
+            {"role": "system", "content": "sys", "metadata": {}},
+            {"role": "user", "content": "hello", "metadata": {}},
+            {"role": "assistant", "content": "hi", "metadata": {"model": "m"}},
+            {"role": "tool", "content": "orphan", "metadata": {}},
+        ],
+        "metadata": {"kept": True},
+    }
+    path = folder / "old_1.json"
+    path.write_text(json.dumps(v1), encoding="utf-8")
+    original = path.read_bytes()
+
+    manager = _manager(folder)
+    assert manager.restore_latest() is None
+    assert manager.current.id == "old_1"
+    assert _json_files(folder) == ["old_1.json"]  # opening writes nothing
+    messages = (*manager.current.messages, Message.user("more"), Message.assistant("ok"))
+    manager.record(messages)
+    copy = manager.current
+    manager.record((*messages, Message.user("and more")))
+
+    assert path.read_bytes() == original
+    assert copy.id != "old_1"
+    assert manager.current.id == copy.id  # one copy, not one per turn
+    assert _json_files(folder) == sorted([f"{copy.id}.json", "old_1.json"])
+    assert [s.id for s in manager.summaries()] == [copy.id, "old_1"]
+    again = _manager(folder)
+    again.restore_latest()
+    assert again.current == manager.current
+    assert again.current.title == "Old chat"
+    assert again.current.messages[:4] == messages
+
+
+def test_restore_deletes_abandoned_temporary_files(folder: Path) -> None:
+    stale = folder / ".abc.json.123.tmp"
+    stale.write_text("{", encoding="utf-8")
+    os.utime(stale, (0, 0))
+    assert _manager(folder).restore_latest() is None
+    assert list(folder.iterdir()) == []
+
+
+def test_unreadable_files_are_skipped_and_left_in_place(folder: Path) -> None:
+    (folder / "newer.json").write_text('{"schema_version": 3}', encoding="utf-8")
     manager = _manager(folder)
     notice = manager.restore_latest()
     name = _json_files(folder)[0]
@@ -328,17 +387,11 @@ def test_open_a_corrupt_session_quarantines_it(folder: Path) -> None:
     assert len(_quarantined(folder)) == 1
 
 
-def test_open_an_unreadable_session_raises_and_leaves_it(
-    folder: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    manager = _manager(folder)
-    manager.record(FIRST)
-    big = manager.current.id
-    manager.start_new()
-    monkeypatch.setattr(history, "MAX_IMPORT_BYTES", 10)
-    with pytest.raises(ConfigError, match="could not be opened"):
-        manager.open(big)
-    assert _json_files(folder) == [f"{big}.json"]
+def test_open_an_unreadable_session_raises_and_leaves_it(folder: Path) -> None:
+    (folder / "newer.json").write_text('{"schema_version": 3}', encoding="utf-8")
+    with pytest.raises(ConfigError, match=r"could not be opened: .*newer version of LM-Chat"):
+        _manager(folder).open("newer")
+    assert _json_files(folder) == ["newer.json"]
 
 
 def test_a_corrupt_session_that_cannot_be_moved_is_still_reported(folder: Path) -> None:

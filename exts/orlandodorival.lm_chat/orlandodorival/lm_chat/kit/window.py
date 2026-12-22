@@ -11,20 +11,24 @@ Threading and async (ADR-006, concurrency model):
     - Nothing here blocks: the loop streams events and the window renders each one.
 
 Saved chats (``app.sessions.SessionManager``, when chat history is on):
-    - The controller saves the session after every finished turn. A stopped or failed
-      turn changes nothing (ADR-006), so nothing is saved for it.
+    - The controller saves the session after every turn that ends without a provider
+      error. A stopped turn changes nothing (ADR-006), so nothing is saved for it. A
+      turn that a provider error ends stays in the open chat but is not saved by
+      itself: the next turn that ends well saves it too.
     - "Saved chats" lists past sessions, newest first, with a title filter, Refresh,
       Open and Delete (two clicks: Delete, then Confirm). "New chat" starts an empty
       session. None of them runs while a turn is running.
     - Storage problems (a corrupt file moved to quarantine, a failed save) become
-      notices in the transcript; they never raise into omni.ui.
+      notices in the transcript; they never raise into omni.ui. Neither does a chat that
+      omni.ui cannot show: text goes through ``displayable``, and any other error is
+      logged and reported in a notice (``ChatController._render``).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Protocol
 
@@ -44,6 +48,7 @@ from ..app.sessions import SessionManager, describe_session, filter_sessions
 from ..domain.errors import ConfigError
 from ..domain.events import ReasoningDelta, TextDelta
 from ..domain.messages import Message, Role, ToolResult
+from ._display import displayable
 
 _LOG = logging.getLogger(__name__)
 
@@ -165,8 +170,7 @@ class ChatController:
     def notify(self, text: str) -> None:
         """Show ``text`` as a notice in the transcript."""
         _LOG.info("LM-Chat: %s", text)
-        if self._view is not None:
-            self._view.show_notice(text)
+        self._render(lambda view: view.show_notice(text))
 
     def attach(self, loop: AgentLoop, description: str) -> None:
         """Use ``loop`` for the next turns."""
@@ -285,13 +289,29 @@ class ChatController:
         return True
 
     def _show_current(self) -> None:
-        if self._view is not None:
-            self._view.show_messages(tuple(self._history))
+        if not self._render(lambda view: view.show_messages(tuple(self._history))):
+            self.notify("Part of this chat could not be shown. See the log for details.")
         self._show_sessions()
 
     def _show_sessions(self) -> None:
-        if self._view is not None and self._sessions is not None:
-            self._view.show_sessions(self._sessions.summaries(), self._sessions.current.id)
+        sessions = self._sessions
+        if sessions is not None:
+            self._render(lambda view: view.show_sessions(sessions.summaries(), sessions.current.id))
+
+    def _render(self, show: Callable[[ChatView], None]) -> bool:
+        """Call ``show`` with the view, if there is one. False when it failed.
+
+        Boundary of the UI: content that omni.ui refuses must not stop the extension
+        from starting, or a click from finishing.
+        """
+        if self._view is None:
+            return True
+        try:
+            show(self._view)
+        except Exception:
+            _LOG.exception("LM-Chat could not update the window")
+            return False
+        return True
 
     def _save(self) -> None:
         """Save the current session; a failure becomes a notice."""
@@ -315,7 +335,7 @@ class ChatController:
                     self._history.extend(event.new_messages)
                 if self._view is not None:
                     self._view.show_event(event)
-                if finished:
+                if finished and event.reason != TurnEndReason.PROVIDER_ERROR:
                     self._save()
         except asyncio.CancelledError:
             if self._view is not None:
@@ -337,7 +357,8 @@ class TranscriptEntry:
 
     def __init__(self, kind: str, text: str, style_name: str) -> None:
         self.kind = kind
-        self.label = ui.Label(text, name=style_name, word_wrap=True, height=0)
+        self._raw = text  # kept as received: a surrogate pair can be split between two deltas
+        self.label = ui.Label(displayable(text), name=style_name, word_wrap=True, height=0)
 
     @property
     def text(self) -> str:
@@ -347,7 +368,8 @@ class TranscriptEntry:
 
     def append(self, text: str) -> None:
         """Append streamed ``text``."""
-        self.label.text = self.text + text
+        self._raw += text
+        self.label.text = displayable(self._raw)
 
 
 class ChatWindow(ChatView):
@@ -448,7 +470,7 @@ class ChatWindow(ChatView):
 
     def set_status(self, text: str) -> None:
         """See ``ChatView.set_status``."""
-        self._status.text = text
+        self._status.text = displayable(text)
 
     def turn_started(self, user_text: str) -> None:
         """See ``ChatView.turn_started``."""
@@ -532,7 +554,7 @@ class ChatWindow(ChatView):
             for summary in self._shown:
                 with ui.HStack(height=0, spacing=4):
                     ui.Button(
-                        describe_session(summary),
+                        displayable(describe_session(summary)),
                         name="current_session" if summary.id == self._current_id else "",
                         identifier=f"lm_chat_open_{summary.id}",
                         clicked_fn=partial(self._controller.open_session, summary.id),
