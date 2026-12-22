@@ -535,7 +535,7 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         deleted = _require(controller.sessions, "sessions").current.id
         (self._folder / f"{deleted}.json").unlink()
         self.assertTrue(controller.open_session(other))
-        notice = '"First" was deleted in another window, so it was saved as a new chat.'
+        notice = '"First" is no longer in the history folder, so it was saved as a new chat.'
         self.assertEqual(window.transcript()[-1], ("notice", notice))
         self.assertEqual(len(self._files()), 2)
         self.assertNotIn(deleted, window.listed_sessions())
@@ -587,6 +587,37 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         await _restart(self._extension)
         self.assertEqual(self._files(), [])
         self.assertEqual(self._extension.controller.history, ())
+
+    async def test_closing_saves_a_chat_another_app_quarantined(self) -> None:
+        """Its file was damaged, so this window may hold the only good version."""
+        messages = await self._fail_a_turn()
+        path = self._files()[0]
+        path.write_bytes(b"{damaged")
+        HistoryStore(self._folder).quarantine(path.name)
+        await _restart(self._extension)
+        self.assertEqual(len(self._files()), 1)
+        self.assertEqual(self._extension.controller.history, messages)
+
+    async def test_a_failed_write_never_shows_the_folder(self) -> None:
+        """The offer after a refused New chat, and the notice after a turn, name only the file."""
+        await self._fail_a_turn()
+        name = self._files()[0].name
+        controller, window = self._extension.controller, self._extension.window
+
+        def fail(_src: object, _dst: object) -> None:
+            raise OSError(28, "No space left on device")
+
+        self._files()[0].write_bytes(b"{}")  # changed, so a copy is needed
+        with patch("os.replace", fail):
+            self.assertFalse(controller.new_chat())
+            offer = window.discard_offer()
+            await self._connect(ScriptedProvider([_answer("Not saved.")]))
+            await self._chat("Once more")
+        self.assertIn(".json: No space left on device", offer)
+        notices = [text for kind, text in window.transcript() if kind == "notice"]
+        self.assertIn(f"Chat history not saved: cannot write {name}: No space left on device", notices)
+        for text in (offer, *notices):
+            self.assertNotIn(self._folder.name, text)
 
     async def test_a_failed_save_does_not_stop_the_shutdown(self) -> None:
         """What was saved before is still there after the restart."""

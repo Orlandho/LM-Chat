@@ -122,6 +122,35 @@ def test_a_read_waits_for_the_lock_only_when_asked(tmp_path: Path, monkeypatch: 
     assert read_json_object(path, wait_for_lock=True) == {"n": 1}
 
 
+@pytest.mark.parametrize("conditional", [False, True])
+@pytest.mark.parametrize("no_folder", [False, True])
+def test_a_failed_write_shows_the_name_and_logs_the_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    conditional: bool,
+    no_folder: bool,
+) -> None:
+    folder = tmp_path / "sessions"
+    if no_folder:
+        folder.write_text("a file where the folder should be", encoding="utf-8")
+    path = folder / "f.json"
+
+    def full(_fd: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(_files.os, "fsync", full)
+    with pytest.raises(ConfigError) as error:
+        if conditional:
+            replace_json_if_unchanged(path, {"n": 1}, None)
+        else:
+            write_json_atomic(path, {"n": 1})
+    text = str(error.value)
+    assert text.startswith("cannot create sessions: " if no_folder else "cannot write f.json: No space left")
+    assert tmp_path.name not in text
+    assert str(folder if no_folder else path) in caplog.text
+
+
 def test_the_content_is_checked_again_after_every_wait_for_a_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

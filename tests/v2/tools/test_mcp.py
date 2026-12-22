@@ -289,6 +289,10 @@ async def test_preview_never_cuts_the_arguments(modern: Started) -> None:
     # The limit is on what is shown: each hidden character is shown as six.
     with pytest.raises(ToolExecutionError, match="20000 characters as shown to the user"):
         preview({"q": "\N{ZERO WIDTH SPACE}" * (MAX_PREVIEW_ARGS_CHARS // 6)})
+    for doubled in ("\n", '"', "\\"):
+        assert preview({"q": doubled * ((MAX_PREVIEW_ARGS_CHARS - around) // 2)})
+        with pytest.raises(ToolExecutionError, match=r"line break, quote and backslash .* counts as 2"):
+            preview({"q": doubled * (MAX_PREVIEW_ARGS_CHARS // 2)})
 
 
 async def test_crash_gives_tool_execution_error_then_restarts(modern: Started, tmp_path: Path) -> None:

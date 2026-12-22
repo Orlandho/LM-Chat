@@ -16,9 +16,10 @@ Saved chats (``app.sessions.SessionManager``, when chat history is on):
       turn that a provider error ends stays in the open chat but is not saved by
       itself: the next turn that ends well, leaving the chat (Open, New chat), or
       closing the extension saves it too. Those last two saves never replace a file that
-      another Kit app changed: the chat is saved as a separate one. If it was deleted
-      there, leaving saves a new chat, and closing saves nothing. A notice says what
-      leaving saved. The save after a turn replaces the file in any case.
+      another Kit app changed: the chat is saved as a separate one. If its file is
+      gone, leaving saves a new chat, and closing saves nothing unless a damaged version
+      of it is in quarantine. A notice says what leaving saved. The save after a
+      turn replaces the file in any case.
     - If the save before Open or New chat fails, the chat stays open and the window
       offers "Discard and continue", a separate button, for that one action. Clicking
       the original control again only tries to save again, and any other action
@@ -421,7 +422,7 @@ class ChatController:
     def _leave(self, go: Callable[[], bool], *, then: str, again: str) -> bool:
         """Save what the open chat has unsaved, then ``go``; returns what ``go`` returns.
 
-        If another Kit app changed or deleted the chat, it is saved as a separate one and
+        If another Kit app changed the chat, or its file is gone, it is saved as a separate one and
         a notice says so. If the save fails, the chat stays open (False) and the window
         offers ``discard_and_continue`` for ``go``. ``then`` says what ``go`` does and
         ``again`` how to retry it.

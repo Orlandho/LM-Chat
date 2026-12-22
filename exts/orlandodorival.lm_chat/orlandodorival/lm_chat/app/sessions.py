@@ -137,9 +137,6 @@ class SessionManager:
             except ConfigError as exc:
                 _LOG.warning("history: %s could not be quarantined: %s", name, exc)
                 skipped.append(name)
-            else:
-                if name == f"{self._current.id}.json":  # moved here, so not deleted elsewhere
-                    self._current = replace(self._current, digest=None)
         self._index = {s.id: s for s in scan.sessions}
         notes: list[str] = []
         if moved:
@@ -243,15 +240,18 @@ class SessionManager:
 
         - unchanged: saved in the same file, like ``record``;
         - changed, or it cannot be checked: saved as another chat, under a new id;
-        - deleted: not saved, and the chat stays deleted.
+        - gone, but a damaged version of it is in quarantine: also saved under a new id,
+          because that version may be the only other one;
+        - gone otherwise: not saved, so a deleted chat stays deleted.
 
         Raises:
             ConfigError: nothing could be written; every existing file is unchanged.
         """
         session = self._with(messages)
+        old_id = self._current.id
         result = self._save_if_unchanged(session)
-        if result is NotReplaced.MISSING:
-            _LOG.warning("history: chat %s was deleted elsewhere; it is not saved again", self._current.id)
+        if result is NotReplaced.MISSING and not self._store.in_quarantine(old_id):
+            _LOG.warning("history: chat %s is no longer in the history folder; it is not saved", old_id)
         elif isinstance(result, NotReplaced):
             self._save_copy(session, result)
 
@@ -259,7 +259,7 @@ class SessionManager:
         """``record`` before the host shows another chat: the user asked only to leave.
 
         Like ``record_at_exit``, it never overwrites or restores what another host did.
-        If the file was changed or deleted there, the chat is saved under a new id. Returns
+        If the file was changed there, or is gone, the chat is saved under a new id. Returns
         a notice for the user then, else None.
 
         Raises:
@@ -277,7 +277,7 @@ class SessionManager:
         if result is NotReplaced.CHANGED:
             return f'"{session.title}" had changed in another window, so a separate copy was saved.'
         self._index.pop(old_id, None)
-        return f'"{session.title}" was deleted in another window, so it was saved as a new chat.'
+        return f'"{session.title}" is no longer in the history folder, so it was saved as a new chat.'
 
     def _save_if_unchanged(self, session: ChatSession) -> ChatSession | NotReplaced:
         """Save ``session``, the current one with new messages, unless another host touched its file."""

@@ -7,10 +7,12 @@ from __future__ import annotations
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import IO
 
@@ -54,11 +56,17 @@ def stdout_restored() -> Iterator[None]:
 @pytest.fixture
 def process(tmp_path: Path) -> Iterator[subprocess.Popen[str]]:
     """A server that has answered ``initialize`` and is now idle. Stderr goes to server.log."""
+    with idle_server(tmp_path, ["-m", MODULE, "--stage", str(copy_example(tmp_path))]) as child:
+        yield child
+
+
+@contextmanager
+def idle_server(tmp_path: Path, arguments: list[str]) -> Generator[subprocess.Popen[str]]:
     group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)  # so Ctrl-Break reaches only the child
     with (
         (tmp_path / "server.log").open("w", encoding="utf-8") as log,
         subprocess.Popen(
-            [sys.executable, "-m", MODULE, "--stage", str(copy_example(tmp_path))],
+            [sys.executable, *arguments],
             cwd=EXTENSION_ROOT,
             env={**os.environ, "TF_DEBUG": "SDF_LAYER"},  # USD writes its debug output to stdout
             stdin=subprocess.PIPE,
@@ -141,6 +149,46 @@ def test_a_client_that_closes_stdout_has_disconnected(process: subprocess.Popen[
     send(process, LIST_TOOLS)
     assert process.wait(timeout=20) == 0  # with stdin still open
     assert "Traceback" not in (tmp_path / "server.log").read_text(encoding="utf-8")
+
+
+SERVE_WITH_LISTING_SCRIPT = """
+import sys
+from orlandodorival.lm_chat.scene import list_stage_files
+list_stage_files.__file__ = sys.argv.pop(1)
+from orlandodorival.lm_chat.mcp_server.main import main
+sys.exit(main())
+"""
+ENDLESS_LISTING = """
+import socket
+with socket.create_connection(("127.0.0.1", {port})) as test:
+    test.sendall(b"up")
+    test.recv(1)  # until the test ends
+"""
+
+
+@pytest.mark.parametrize("how", ["stdin closed", "stdout closed", "interrupted"])
+def test_the_process_that_lists_the_files_ends_with_the_server(tmp_path: Path, how: str) -> None:
+    script = tmp_path / "listing.py"
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(60)
+        script.write_text(ENDLESS_LISTING.format(port=listener.getsockname()[1]), encoding="utf-8")
+        arguments = ["--stage", str(copy_example(tmp_path)), "--allow-writes"]
+        arguments += ["--save-to", str(tmp_path / "out.usda")]
+        with idle_server(tmp_path, ["-c", SERVE_WITH_LISTING_SCRIPT, str(script), *arguments]) as server:
+            listing, _ = listener.accept()
+            with listing:
+                listing.settimeout(60)
+                assert listing.recv(2) == b"up"
+                if how == "stdin closed":
+                    pipe(server.stdin).close()
+                elif how == "stdout closed":
+                    pipe(server.stdout).close()
+                    send(server, LIST_TOOLS)
+                else:
+                    server.send_signal(getattr(signal, "CTRL_BREAK_EVENT", signal.SIGINT))
+                assert server.wait(timeout=60) == (130 if how == "interrupted" else 0)
+                with suppress(ConnectionResetError):  # how Windows can report the same
+                    assert listing.recv(1) == b""  # its end closed the connection
 
 
 TAKE_STDOUT = """

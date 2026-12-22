@@ -120,7 +120,7 @@ describe('lmchat-agent CLI', () => {
     expect(result.code).toBe(0);
     expect(toolbox.calls).toEqual([]);
     expect(result.stderr).toContain('[tool] mcp__lmchat-test__write_note {"text":"x"}');
-    expect(result.stderr).toContain('→ denied (Denied by the user: the tool call was not executed.');
+    expect(result.stderr).toContain('→ denied (Denied automatically: this session does not allow the call, and the user was not asked.');
     expect(result.stdout).toBe('Not saved.\n');
   });
 
@@ -156,6 +156,20 @@ describe('lmchat-agent CLI', () => {
     expect(failed).toMatchObject({ code: 2, stderr: 'error: could not start the MCP server: spawn missing-server ENOENT\n' });
   });
 
+  it('explains a stream that failed on invalid JSON before announcing a call', async () => {
+    const text = `event: error\ndata: ${JSON.stringify({ type: 'error', error: { message: 'Unexpected end of JSON input' } })}\n\n`;
+    const fetch = new FakeFetch([{ kind: 'sse', text }]);
+    const result = await runCli(['-p', 'openai', '--max-retries', '0', '--mcp', 'srv', 'hi'], {
+      env: { OPENAI_API_KEY: 'k' },
+      createProvider: (name, options) => createProvider(name, { ...options, fetch: fetch.fetch }),
+      connectMcp: () => Promise.resolve(fakeToolbox()),
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(
+      'error: unknown: Unexpected end of JSON input (This can mean that the arguments of a tool call were cut off or were not valid JSON.)',
+    );
+  });
+
   it('exits 1 on a provider error and shows it on stderr', async () => {
     const provider = new ScriptedProvider([[{ type: 'error', error: { kind: 'auth', message: 'API key not valid.', status: 401 } }]]);
     const result = await runCli(['-p', 'gemini', 'hi'], { env: ENV, createProvider: scripted(provider) });
@@ -179,6 +193,8 @@ describe('lmchat-agent CLI', () => {
       createProvider: scripted(provider),
       connectMcp: () => Promise.resolve(fakeToolbox()),
     });
+    expect(budget.code).toBe(3);
+    expect(budget.stdout).toBe('Done.\n');
     expect(budget.stderr).toContain('[tool budget reached: asking for a final answer without tools]');
     expect(budget.stderr).toContain('[tool_budget_exhausted · 2 round(s)');
   });
@@ -186,6 +202,8 @@ describe('lmchat-agent CLI', () => {
   it('names the repair budget when that is the one that ran out', async () => {
     const provider = new ScriptedProvider([toolResponse([{ name: 'nope', args: '{}' }]), textResponse('Done.')]);
     const result = await runCli(['-p', 'gemini', '--max-repairs', '0', 'hi'], { env: ENV, createProvider: scripted(provider) });
+    expect(result.code).toBe(3);
+    expect(result.stdout).toBe('Done.\n');
     expect(result.stderr).toContain('[too many rounds with invalid tool calls: asking for a final answer without tools]');
     expect(result.stderr).not.toContain('tool budget reached');
   });

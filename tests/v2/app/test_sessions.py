@@ -291,12 +291,45 @@ def test_exit_never_overwrites_a_file_with_unreadable_content(folder: Path) -> N
     _assert_kept_as_a_copy(folder, ours, path)
 
 
-def test_exit_keeps_a_chat_whose_file_this_host_quarantined(folder: Path) -> None:
-    ours, _theirs, path = _two_hosts(folder)
+@pytest.mark.parametrize("leaving", [False, True])
+@pytest.mark.parametrize("by_us", [False, True])
+def test_a_chat_whose_file_was_quarantined_is_saved_again(folder: Path, by_us: bool, leaving: bool) -> None:
+    ours, theirs, path = _two_hosts(folder)
     path.write_bytes(b"{damaged")
-    assert ours.refresh() is not None
+    assert (ours if by_us else theirs).refresh() is not None
     assert _json_files(folder) == []
+    if leaving:
+        notice = ours.record_before_leaving(UNSAVED)
+        assert notice is not None
+        assert "is no longer in the history folder" in notice
+    else:
+        ours.record_at_exit(UNSAVED)
+    assert _json_files(folder) == [f"{ours.current.id}.json"]
+    assert HistoryStore(folder).load(ours.current.id).messages == UNSAVED
+    assert [p.read_bytes() for p in _quarantined(folder)] == [b"{damaged"]
+
+
+def test_exit_ignores_the_quarantined_file_of_another_chat(folder: Path) -> None:
+    ours, theirs, path = _two_hosts(folder)
+    (folder / f"{path.stem}x.json").write_bytes(b"{damaged")
+    assert theirs.refresh() is not None
+    assert theirs.delete(path.stem)
     ours.record_at_exit(UNSAVED)
+    assert _json_files(folder) == []
+
+
+def test_exit_saves_the_chat_if_the_quarantine_cannot_be_checked(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ours, theirs, path = _two_hosts(folder)
+    assert theirs.delete(path.stem)
+
+    def denied(_self: Path, _pattern: str) -> Iterator[Path]:
+        raise PermissionError(13, "Access is denied")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "glob", denied)
+        ours.record_at_exit(UNSAVED)
     assert HistoryStore(folder).load(ours.current.id).messages == UNSAVED
 
 
@@ -345,7 +378,7 @@ def test_leaving_saves_a_chat_deleted_elsewhere_as_a_new_one(folder: Path) -> No
     ours, theirs, path = _two_hosts(folder)
     assert theirs.delete(path.stem)
     notice = ours.record_before_leaving(UNSAVED)
-    assert notice == '"Make a red cube" was deleted in another window, so it was saved as a new chat.'
+    assert notice == '"Make a red cube" is no longer in the history folder, so it was saved as a new chat.'
     assert ours.current.id != path.stem
     assert _json_files(folder) == [f"{ours.current.id}.json"]
     assert HistoryStore(folder).load(ours.current.id).messages == UNSAVED

@@ -19,23 +19,21 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Generator
 from enum import Enum
 from pathlib import Path
-from typing import TypeVar, cast
+from typing import cast
 
 from ..domain.errors import ConfigError
 from ..domain.values import JsonObject
+from ..scene.file_lock import retry_while_locked
 
 _LOG = logging.getLogger(__name__)
 
 DIR_MODE = 0o700
 FILE_MODE = 0o600
 STALE_TEMP_AGE_S = 60.0  # a write takes milliseconds: an older temporary file was abandoned
-_LOCK_RETRY_DELAYS_S = (0.005, 0.01, 0.02)
 _TEMP_NAME = re.compile(r"\..+\.json\.\d+\.tmp")  # the names write_json_atomic uses
-
-_T = TypeVar("_T")
 
 
 class CorruptFileError(ConfigError):
@@ -63,32 +61,21 @@ def ensure_private_dir(directory: Path) -> None:
     try:
         directory.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
     except OSError as exc:
-        raise ConfigError(f"cannot create {directory}: {exc.strerror or exc}") from exc
+        raise _write_error("create", directory, exc) from exc
     for created in missing:  # mkdir's mode is reduced by the umask
         with contextlib.suppress(OSError):
             created.chmod(DIR_MODE)
 
 
-def retry_while_locked(action: Callable[[], _T]) -> _T:
-    """Run ``action``; on ``PermissionError`` try again a few times, about 35 ms in all.
-
-    On Windows a file that another process (a second Kit app, a virus scanner) has open
-    for a moment cannot be replaced, read or deleted: WinError 5 or 32. The waits are
-    this short because the callers run on Kit's main thread.
-
-    Raises:
-        PermissionError: the file was still locked at the last attempt.
-    """
-    for delay in _LOCK_RETRY_DELAYS_S:
-        try:
-            return action()
-        except PermissionError:
-            time.sleep(delay)
-    return action()
-
-
 def _digest(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
+
+
+def _write_error(action: str, path: Path, exc: OSError) -> ConfigError:
+    """The error of a failed write. Hosts show it, so only the log gets the full path."""
+    reason = exc.strerror or str(exc)
+    _LOG.warning("cannot %s %s: %s", action, path, reason)
+    return ConfigError(f"cannot {action} {path.name}: {reason}")
 
 
 def _encode(data: JsonObject) -> bytes:
@@ -133,7 +120,7 @@ def write_json_atomic(path: Path, data: JsonObject) -> str:
         with _temp_file(path, payload) as temp:
             retry_while_locked(lambda: os.replace(temp, path))
     except OSError as exc:
-        raise ConfigError(f"cannot write {path}: {exc.strerror or exc}") from exc
+        raise _write_error("write", path, exc) from exc
     with contextlib.suppress(OSError):
         path.chmod(FILE_MODE)
     return _digest(payload)
@@ -182,7 +169,7 @@ def replace_json_if_unchanged(path: Path, data: JsonObject, expected: str | None
                 _LOG.warning("%s could not be checked or replaced: %s", path.name, exc.strerror or exc)
                 return NotReplaced.UNAVAILABLE
     except OSError as exc:
-        raise ConfigError(f"cannot write {path}: {exc.strerror or exc}") from exc
+        raise _write_error("write", path, exc) from exc
 
 
 def remove_stale_temp_files(directory: Path) -> int:
