@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
-import { AnthropicProvider, toAnthropicMessages } from '../../src/providers/anthropic.ts';
-import { runAgent, type AgentEvent, type ToolExecutor } from '../../src/loop.ts';
+import { AnthropicProvider, buildAnthropicRequest, toAnthropicMessages } from '../../src/providers/anthropic.ts';
+import { FINAL_NOTICES, runAgent, type AgentEvent, type ToolExecutor } from '../../src/loop.ts';
 import type { ChatRequest, StreamEvent } from '../../src/types.ts';
 import { NOTE_TOOL, REQUEST, WEATHER_TOOL, collect, lastOf, ofType } from '../helpers/collect.ts';
 import { FakeFetch, jsonReply, sse, type Reply } from '../helpers/fake-fetch.ts';
@@ -176,6 +176,25 @@ describe('AnthropicProvider', () => {
   it('reports an in-stream overloaded_error', async () => {
     const events = await collect(provider(new FakeFetch([sse('anthropic/overloaded.sse')])).stream(REQUEST));
     expect(lastOf(events, 'error').error.kind).toBe('overloaded');
+    expect(events.map((event) => event.type)).toEqual(['usage', 'error']);
+    expect(lastOf(events, 'usage').usage).toEqual({ inputTokens: 25, outputTokens: 1, partial: true });
+  });
+
+  it.each([
+    ['after message_start', 'event: content_block_start', { inputTokens: 510, outputTokens: 3, cachedInputTokens: 200 }],
+    ['before message_stop', 'event: message_stop', { inputTokens: 510, outputTokens: 48, cachedInputTokens: 200, reasoningTokens: 20 }],
+  ])('reports the known counts as partial when the stream is cut off %s', async (_, end, usage) => {
+    const reply = sse('anthropic/tool-use.sse');
+    const text = reply.kind === 'sse' ? (reply.text.split(end)[0] ?? '') : '';
+    const events = await collect(provider(new FakeFetch([{ kind: 'sse', text }])).stream(REQUEST));
+    expect(events.slice(-2).map((event) => event.type)).toEqual(['usage', 'error']);
+    expect(ofType(events, 'usage')).toEqual([{ type: 'usage', usage: { ...usage, partial: true } }]);
+    expect(lastOf(events, 'error').error.kind).toBe('protocol');
+  });
+
+  it('reports no counts when the stream ends before message_start', async () => {
+    const events = await collect(provider(new FakeFetch([{ kind: 'sse', text: 'event: ping\ndata: {"type":"ping"}\n\n' }])).stream(REQUEST));
+    expect(events.map((event) => event.type)).toEqual(['error']);
   });
 
   it('maps a 429 to rate_limit with retry-after', async () => {
@@ -203,6 +222,7 @@ describe('AnthropicProvider', () => {
       if (event.type === 'text_delta') controller.abort();
     }
     expect(events.at(-1)).toEqual({ type: 'error', error: { kind: 'aborted', message: 'The request was aborted.' } });
+    expect(ofType(events, 'usage').map((event) => event.usage.partial)).toEqual([true]);
   });
 
   it('skips an assistant turn with no content and builds blocks for turns without native items', () => {
@@ -259,7 +279,7 @@ describe('AnthropicProvider', () => {
     for (const [stop_details, stopDetail] of cases) {
       const { calls, end } = await runTurn([reply({ stop: { stop_reason: 'refusal', stop_details }, text: 'Partial', call: true })]);
       expect(end).toMatchObject({ reason: 'refusal', stopReason: 'refusal', stopDetail });
-      expect(end.messages.at(-1)).toEqual({ role: 'assistant', content: '', toolCalls: [] });
+      expect(end.messages).toEqual([]);
       expect(calls).toEqual([]);
     }
   });
@@ -307,5 +327,44 @@ describe('AnthropicProvider', () => {
         { type: 'tool_use', id: 'toolu_1', name: NOTE_TOOL.name, input: { text: 'a' } },
       ],
     });
+    // The notice is a system message of its own, after the message with the tool results.
+    expect(messages).toHaveLength(4);
+    expect(messages[2]).toMatchObject({ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1' }] });
+    expect(messages[3]).toEqual({ role: 'system', content: FINAL_NOTICES.tool_budget_exhausted });
+    // Without its signed thinking, which would not be valid in a history without the notice.
+    expect(end.messages.at(-1)).toEqual({ role: 'assistant', content: 'Done', toolCalls: [] });
+  });
+
+  it.each([
+    ['claude-haiku-5-5', true],
+    ['claude-sonnet-5-6', true],
+    ['claude-opus-5-6', true],
+    ['claude-opus-5', true],
+    ['claude-opus-4-8', true],
+    ['claude-sonnet-5', false],
+    ['claude-opus-4-7', false],
+    ['some/local-model', false],
+  ])('sends the notice to %s as a system message: %s', (model, system) => {
+    const result = { type: 'tool_result', tool_use_id: 't1', content: 'Rain' };
+    const request: ChatRequest = {
+      ...REQUEST,
+      messages: [...REQUEST.messages, { role: 'tool', callId: 't1', name: WEATHER_TOOL.name, content: 'Rain', isError: false }],
+      notice: 'No more tools.',
+    };
+    expect(buildAnthropicRequest(model, request).messages.slice(1)).toEqual(
+      system
+        ? [{ role: 'user', content: [result] }, { role: 'system', content: 'No more tools.' }]
+        : [{ role: 'user', content: [result, { type: 'text', text: 'No more tools.' }] }],
+    );
+  });
+
+  it('keeps the notice valid after a text prompt, and after an assistant turn', () => {
+    const notice = 'No more tools.';
+    expect(buildAnthropicRequest('local', { ...REQUEST, notice }).messages).toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'Weather in Paris?' }, { type: 'text', text: notice }] },
+    ]);
+    const messages: ChatRequest['messages'] = [...REQUEST.messages, { role: 'assistant', content: 'Rain.', toolCalls: [] }];
+    // A system message is rejected there.
+    expect(buildAnthropicRequest('claude-opus-5-6', { ...REQUEST, messages, notice }).messages.at(-1)).toEqual({ role: 'user', content: notice });
   });
 });
