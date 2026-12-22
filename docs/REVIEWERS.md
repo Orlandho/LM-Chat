@@ -98,6 +98,7 @@ rewrite. This page is the short path through it. Package paths are relative to
 
 - A successful live call to OpenAI and to Gemini.
 - Install from the release ZIP in a full Kit app. It was checked in a clean Kit SDK.
-- A second real model in Kit, and a person at the keyboard: the runs in Kit used one local model and
-  scripted input.
-- The frame-time target in the viewport: [measurements](acceptance/kit-lm-studio.md#11-frame-time).
+- A person at the keyboard in Kit: all input was scripted. The ten functional scenarios ran with one
+  local model only; Claude has run in Kit only for the frame-time measurement.
+- The frame-time target in the viewport during an edit. At Kit's default limit, Kit alone misses it too:
+  [measurements](acceptance/kit-claude.md).

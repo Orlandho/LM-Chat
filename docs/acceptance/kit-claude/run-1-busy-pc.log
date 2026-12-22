@@ -1,0 +1,109 @@
+[Info] [carb] Logging to file: <work>/accept/vp_portable/logs/Kit/kit/107.3/kit_20261222_145909.log
+[0.647s] [ext: omni.kit.async_engine-0.0.3] startup
+[0.912s] [ext: omni.metrics.core-0.0.3] startup
+[0.935s] [ext: omni.client.lib-1.1.0] startup
+[0.999s] [ext: omni.blobkey-1.1.2] startup
+[1.019s] [ext: omni.stats-1.0.1] startup
+[1.041s] [ext: omni.datastore-0.0.0] startup
+[1.064s] [ext: omni.client-1.3.0] startup
+[1.105s] [ext: omni.ujitso.default-1.0.0] startup
+[1.141s] [ext: omni.hsscclient-1.1.2] startup
+[1.179s] [ext: omni.gpu_foundation.shadercache.d3d12-1.0.0] startup
+[1.223s] [ext: omni.assets.plugins-0.0.0] startup
+[1.254s] [ext: omni.gpu_foundation-0.0.0] startup
+[1.331s] [ext: carb.windowing.plugins-1.0.0] startup
+[1.422s] [ext: omni.kit.renderer.init-0.0.0] startup
+[1.431s] [ext: omni.kit.pipapi-0.0.0] startup
+2026-12-22T19:59:10Z [1,195ms] [Warning] [gpu.foundation.plugin] Failed to get AppData folder.
+[1.442s] [ext: omni.kit.pip_archive-0.0.0] startup
+[1.449s] [ext: omni.usd.config-1.0.6] startup
+2026-12-22T19:59:10Z [1,258ms] [Warning] [omni.usd_config.extension] Enable omni.materialx.libs extension to use MaterialX
+[1.506s] [ext: omni.gpucompute.plugins-0.0.0] startup
+[1.516s] [ext: omni.usd.libs-1.0.1] startup
+[1.731s] [ext: omni.mdl-56.0.3] startup
+[1.936s] [ext: omni.iray.libs-0.0.0] startup
+[1.996s] [ext: omni.mdl.neuraylib-0.2.14] startup
+[2.024s] [ext: omni.kit.usd.mdl-1.1.6] startup
+[2.408s] [ext: omni.kit.loop-default-0.2.2] startup
+[2.418s] [ext: omni.appwindow-1.2.2] startup
+[2.438s] [ext: omni.kit.renderer.core-1.1.2] startup
+[2.477s] [ext: omni.kit.renderer.capture-0.0.0] startup
+[2.500s] [ext: omni.kit.renderer.imgui-2.0.5] startup
+[2.540s] [ext: omni.ui-2.28.0] startup
+[2.569s] [ext: omni.kit.mainwindow-1.0.3] startup
+[2.582s] [ext: carb.audio-0.1.0] startup
+[2.591s] [ext: omni.uiaudio-1.0.0] startup
+[2.603s] [ext: omni.kit.uiapp-9c47f1d908b37db2-0.0.0] startup
+[2.612s] [ext: omni.usd.schema.audio-0.0.0] startup
+[2.641s] [ext: omni.usd.schema.geospatial-0.0.0] startup
+[2.667s] [ext: omni.kit.audiodeviceenum-1.0.2] startup
+[2.683s] [ext: omni.graph.exec-0.9.6] startup
+[2.692s] [ext: omni.index.libs-380600.8087.0] startup
+[2.700s] [ext: omni.kit.actions.core-1.0.0] startup
+[2.718s] [ext: omni.usd_resolver-1.0.0] startup
+[2.743s] [ext: omni.kit.exec.core-0.13.4] startup
+[2.761s] [ext: omni.index-1.0.1] startup
+[2.769s] [ext: omni.kit.commands-1.4.10] startup
+[2.797s] [ext: omni.usd.core-1.5.4] startup
+[2.806s] [ext: omni.volume-0.5.2] startup
+[2.823s] [ext: omni.kit.usd_undo-0.1.8] startup
+[2.832s] [ext: omni.timeline-1.0.14] startup
+[2.845s] [ext: omni.hydra.scene_delegate-0.3.4] startup
+[2.859s] [ext: omni.ujitso.client-0.0.0] startup
+[2.871s] [ext: omni.hydra.rtx.shadercache.d3d12-1.0.0] startup
+[2.886s] [ext: omni.usd-1.13.12] startup
+[3.036s] [ext: omni.hydra.rtx-1.0.0] startup
+2026-12-22T19:59:12Z [2,820ms] [Warning] [gpu.foundation.plugin] Skipping unsupported non-NVIDIA GPU: Intel(R) UHD Graphics 770
+2026-12-22T19:59:12Z [2,823ms] [Warning] [gpu.foundation.plugin] Skipping unsupported non-NVIDIA GPU: Intel(R) UHD Graphics 770
+[3.154s] [ext: omni.kit.hydra_texture-1.4.6] startup
+[3.197s] [ext: omni.kit.viewport.registry-104.0.6] startup
+[3.220s] [ext: omni.kit.widget.viewport-107.1.4] startup
+[3.254s] [ext: omni.kit.menu.core-1.1.2] startup
+[3.265s] [ext: omni.ui.scene-1.12.0] startup
+[3.283s] [ext: omni.kit.usd.layers-2.2.14] startup
+[3.317s] [ext: omni.kit.menu.utils-2.0.5] startup
+[3.353s] [ext: omni.kit.viewport.window-107.2.1] startup
+
+|---------------------------------------------------------------------------------------------|
+| Driver Version: 621.47        | Graphics API: D3D12
+|=============================================================================================|
+| GPU | Name                             | Active | LDA | GPU Memory | Vendor-ID | LUID       |
+|     |                                  |        |     |            | Device-ID | UUID       |
+|     |                                  |        |     |            | Bus-ID    |            |
+|---------------------------------------------------------------------------------------------|
+| 0   | NVIDIA GeForce RTX 5060 Ti       | Yes: 0 |     | 16050   MB | 10de      | 4d040100.. |
+|     |                                  |        |     |            | 2d04      | 0          |
+|     |                                  |        |     |            | 1         |            |
+|---------------------------------------------------------------------------------------------|
+| 1   | Intel(R) UHD Graphics 770        |        |     | 128     MB | 8086      | bc360100.. |
+|     |                                  |        |     |            | 4680      | 0          |
+|     |                                  |        |     |            | N/A       |            |
+|=============================================================================================|
+| OS: Windows 11 Education, Version: 10.0 (26H2), Build: 26300, Kernel: 10.0.26100.10248
+| Processor: 12th Gen Intel(R) Core(TM) i5-12600K
+| Cores: 10 | Logical Cores: 16
+|---------------------------------------------------------------------------------------------|
+| Total Memory (MB): 32465 | Free Memory: 12333
+| Total Page/Swap (MB): 50897 | Free Page/Swap: 19154
+|---------------------------------------------------------------------------------------------|
+2026-12-22T19:59:12Z [3,570ms] [Warning] [gpu.foundation.plugin] PCIe link width current (8) and maximum (16) for device 0 don't match.
+[4.232s] [ext: omni.kit.notification_manager-1.0.10] startup
+[4.242s] [ext: omni.kit.viewport.utility-1.1.2] startup
+[4.249s] [ext: omni.kit.selection-0.1.6] startup
+[4.256s] [ext: orlandodorival.lm_chat-2.0.0] startup
+[4.512s] [ext: omni.kit.menu.edit-2.0.5] startup
+[4.526s] [ext: omni.kit.hotkeys.core-1.3.10] startup
+[4.575s] app ready
+[30.735s] [ext: orlandodorival.lm_chat-2.0.0] shutdown
+[52.000s] [ext: orlandodorival.lm_chat-2.0.0] startup
+[82.966s] [ext: orlandodorival.lm_chat-2.0.0] shutdown
+[98.042s] [ext: orlandodorival.lm_chat-2.0.0] startup
+[128.066s] [ext: orlandodorival.lm_chat-2.0.0] shutdown
+[134.195s] [ext: orlandodorival.lm_chat-2.0.0] startup
+[164.101s] [ext: orlandodorival.lm_chat-2.0.0] shutdown
+[185.308s] [ext: orlandodorival.lm_chat-2.0.0] startup
+[200.457s] [ext: orlandodorival.lm_chat-2.0.0] shutdown
+[221.801s] [ext: orlandodorival.lm_chat-2.0.0] startup
+[250.191s] [ext: orlandodorival.lm_chat-2.0.0] shutdown
+[271.565s] [ext: orlandodorival.lm_chat-2.0.0] startup
+[324.899s] [ext: orlandodorival.lm_chat-2.0.0] shutdown

@@ -167,7 +167,7 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - CLI and MCP server: the default prim, path expressions (the members of a collection),
   relocates and the render settings prim follow a moved prim too. Before, a file that
   references the edited one by its default prim lost its content, and a collection its
-  members, without a warning. [CLI.md](CLI.md) names what a move does not update. The result
+  members, without a warning. `docs/CLI.md` names what a move does not update. The result
   warns when the default prim ends below another prim, where USD before 24.08 does not find
   it. (LMCHAT-17)
 - CLI and MCP server: `set_transform` works on prims whose ops are not double3 translate and
@@ -358,13 +358,15 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 
 ### Known gaps
 
-- No live call to OpenAI or Gemini has succeeded yet. Inside Kit, only one local model has been tried.
+- No live call to OpenAI or Gemini has succeeded yet. Inside Kit, the functional scenarios ran with one
+  local model, and Claude only answered and moved a prim in the frame-time runs.
 - The Python adapter for OpenAI uses Chat Completions: current models use tools there without
   reasoning, and models that take tools only in the Responses API do not work with it. The
   TypeScript agent uses the Responses API. (LMCHAT-23)
 - The release ZIP was checked in a clean Kit SDK 107.3.7, not in a full Kit app.
-- In Kit, the viewport misses 16.6 ms per frame at the 95th percentile during an edit and, in some
-  runs, also when idle, with and without LM-Chat. Figures: `docs/acceptance/kit-lm-studio.md`. (LMCHAT-24)
+- In Kit, the viewport misses 16.6 ms per frame at the 95th percentile during an edit and for some
+  seconds after it. At Kit's default limit that happens with and without LM-Chat: 18.0 and 18.1 ms,
+  with Claude as the provider. Figures: `docs/acceptance/kit-claude.md`. (LMCHAT-24)
 
 ## [1.1.0] - 2026-10-14
 

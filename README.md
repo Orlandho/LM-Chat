@@ -57,25 +57,26 @@ this repository, failures included. In the 1 of 5, two attempts failed before th
 | | | Move one prim: approve, deny, and undo | 3 of 3 |
 | | | Two read-only questions | 1 of 3, and 1 of 1 |
 | `gemma-4-12b-qat`, local | Kit 107.3.7, scripted input, no visible window ([record](docs/acceptance/kit-lm-studio.md)) | Ten scenarios: loading, chat, read, edit and undo, deny, stop, `run_python`, MCP server, server off, change of provider | 10 of 10, one run each |
+| Claude Haiku 5.5 | Kit 107.3.7, scripted input, visible window ([record](docs/acceptance/kit-claude.md)) | Frame-time runs: twelve approved moves of one prim, and twelve text answers | 12 of 12 moves; the answers were checked only for length |
 | OpenAI and Gemini models | None | | No live call has succeeded yet |
 
 ### Test counts
 
-Measured in [CI on Linux](https://github.com/Orlandho/LM-Chat/actions/runs/51033961744) at commit
-`5b080a2` (2026-12-22), the code of 2.0.0:
+Measured in [CI on Linux](https://github.com/Orlandho/LM-Chat/actions/runs/51163475396) at commit
+`585f409` (2026-12-22), the code of 2.0.0:
 
 | Suite | Result | Reproduce |
 |---|---|---|
-| Python | 2,359 passed, 1 skipped; 96.0% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
+| Python | 2,474 passed, 1 skipped; 96.3% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
 | TypeScript | 178 passed, 1 skipped; 96.7% of lines | `npm run check` in `ts/agent` |
 | TypeScript agent with the MCP server | 26 passed | `npm run test:e2e` in `ts/agent` |
 
-On Windows, at the same commit, 2,357 Python tests passed and 3 were skipped, because they check
+On Windows, at the same commit, 2,472 Python tests passed and 3 were skipped, because they check
 POSIX file permissions.
 
-The 64 Kit tests need a Kit SDK, so CI does not run them;
+The 66 Kit tests need a Kit SDK, so CI does not run them;
 [`scripts/run_kit_tests.ps1`](scripts/run_kit_tests.ps1) does. On Kit 107.3.7, on the maintainer's
-machine, all 64 passed at commit `5b080a2` (2026-12-22).
+machine, all 66 passed at commit `585f409` (2026-12-22).
 
 ## Architecture
 
@@ -237,9 +238,10 @@ Not done yet:
 - The MCP client has been used inside Kit with one server, LM-Chat's own; not with other people's.
 - The Kit test suite has run on Kit 107.3.7 only. On Kit 110 the extension loads
   (maintainer check), but the suite has not been run there.
-- Frame time in Kit meets the target of 16.6 ms only in part. At the 95th percentile, the update loop
-  does. The viewport misses it during an edit and, in some runs, also when idle, with and without
-  LM-Chat ([measurements](docs/acceptance/kit-lm-studio.md#11-frame-time)).
+- Frame time in Kit meets the target of 16.6 ms at the 95th percentile only in part. The update loop
+  does, and so does the viewport while idle or streaming, once an earlier edit has settled. During
+  an edit the viewport takes 18.0 ms at Kit's default limit, and 18.1 ms for the same edit without
+  LM-Chat ([measurements with Claude](docs/acceptance/kit-claude.md)).
 
 Limits of the design:
 
