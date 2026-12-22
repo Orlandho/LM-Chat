@@ -51,6 +51,7 @@ def test_the_wait_that_the_server_asks_for(header: str, body: str, wait: float |
         {"type": "rate_limit_error", "code": "api_key_spend_limit_exceeded"},
         {"type": "rate_limit_error", "code": "organization_usage_limit_exceeded"},
         {"status": "RESOURCE_EXHAUSTED", "message": "Your project has exceeded its monthly spending cap."},
+        {"status": "RESOURCE_EXHAUSTED", "message": "Your prepayment credits are depleted."},
         {"type": "rate_limit_error", "message": "Your credit balance is too low"},
     ],
 )

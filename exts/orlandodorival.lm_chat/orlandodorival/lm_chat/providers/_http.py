@@ -78,6 +78,7 @@ _MONEY_MARKERS = (
     "spending limit",
     "credit balance",
     "prepaid credits",
+    "prepayment credits",
 )
 _SECONDS = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,9})?")
 
