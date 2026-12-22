@@ -442,6 +442,18 @@ def _clean_fault(text: str) -> str:
     return shown
 
 
+def _clean_op(op: SceneOp) -> str:
+    """``op`` as in ``describe_op``, cleaned for an error message."""
+    if isinstance(op, BindMaterial):  # the arrow is ours: only the paths are escaped
+        return f"bind_material {_clean_fault(op.path)} <- {_clean_fault(op.material_path)}"
+    return _clean_fault(_op_text(op))
+
+
+def _json_escaped(text: str) -> str:
+    """``text`` with hidden characters as JSON escapes, so that the model can send a path back."""
+    return "".join(char if one_line(char) == char else json.dumps(char)[1:-1] for char in text)
+
+
 def _field_names(names: Sequence[str]) -> str:
     """Field names the model made up: at most ``_MAX_SHOWN_KEYS``, quoted unless plain identifiers."""
     shown = [
@@ -650,9 +662,9 @@ class _SceneTool(Tool):
         try:
             return self._run(arguments)
         except SceneUnavailableError as exc:
-            raise ToolExecutionError(f"no USD stage is available: {exc}") from exc
+            raise ToolExecutionError(_clean_fault(f"no USD stage is available: {exc}")) from exc
         except PrimNotFoundError as exc:
-            raise ToolExecutionError(str(exc)) from exc
+            raise ToolExecutionError(_clean_fault(str(exc))) from exc
 
     def _run(self, arguments: JsonObject) -> str:
         raise NotImplementedError
@@ -680,7 +692,7 @@ class _SnapshotTool(_SceneTool):
                 or defaults.max_depth,
             )
         except ValueError as exc:
-            raise ToolArgumentError(f"{where}: {exc}") from exc
+            raise ToolArgumentError(_clean_fault(f"{where}: {exc}")) from exc
         return format_snapshot(self._scene.snapshot(limits))
 
 
@@ -697,7 +709,7 @@ class _DescribePrimTool(_SceneTool):
         _check_keys(arguments, frozenset({"path"}), "describe_prim")
         path = _req_str(arguments, "path", "describe_prim")
         if not path.startswith("/"):
-            raise ToolArgumentError(f"describe_prim: not an absolute prim path: {path!r}")
+            raise ToolArgumentError(_clean_fault(f"describe_prim: not an absolute prim path: {path!r}"))
         return _format_prim_detail(self._scene.describe_prim(path))
 
 
@@ -721,7 +733,7 @@ class _FindPrimsTool(_SceneTool):
                 limit=_opt_int(arguments, "limit", where, 1, MAX_FIND_LIMIT) or defaults.limit,
             )
         except ValueError as exc:
-            raise ToolArgumentError(f"{where}: {exc}") from exc
+            raise ToolArgumentError(_clean_fault(f"{where}: {exc}")) from exc
         paths = self._scene.find_prims(query)
         if not paths:
             return "no matching prims"
@@ -790,17 +802,18 @@ class _ApplySceneOpsTool(_SceneTool):
             result = self._scene.apply(ops)
         except SceneApplyError as exc:
             in_range = 0 <= exc.failed_index < len(ops)
-            label = describe_op(ops[exc.failed_index]) if in_range else "unknown op"
+            # Cleaned apart, so that a long op cannot push out the reason or the state.
+            label = _clean_op(ops[exc.failed_index]) if in_range else "unknown op"
+            reason = _clean_fault(exc.reason)
             if exc.rolled_back:
                 state = "the ops before it were rolled back, so the stage is unchanged"
             else:
                 state = "the rollback FAILED, so the stage may be partly changed; ask the user to check it"
-            raise ToolExecutionError(
-                f"op #{exc.failed_index} ({label}) failed: {exc.reason}; {state}"
-            ) from exc
+            raise ToolExecutionError(f"op #{exc.failed_index} ({label}) failed: {reason}; {state}") from exc
         text = f"applied {result.applied} op(s) as one undo step"
         if result.created_paths:
-            text += "; created: " + ", ".join(result.created_paths)
+            # A prim name can hold hidden characters, such as a Hangul filler, but no "<".
+            text += "; created: " + _json_escaped(", ".join(result.created_paths))
         if result.stale_layers:
             layers = [quote_file_text(layer) for layer in result.stale_layers]
             text += "; WARNING: these layers were not edited and still point to an old path: "
