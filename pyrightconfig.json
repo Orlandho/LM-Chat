@@ -1,6 +1,7 @@
 {
   "include": [
     "exts/orlandodorival.lm_chat/orlandodorival/lm_chat",
+    "evals",
     "tests"
   ],
   "extraPaths": ["exts/orlandodorival.lm_chat"],
@@ -29,6 +30,19 @@
     {
       "root": "exts/orlandodorival.lm_chat/orlandodorival/lm_chat",
       "extraPaths": ["exts/orlandodorival.lm_chat"]
+    },
+    {
+      "root": "evals/probe",
+      "extraPaths": ["exts/orlandodorival.lm_chat", "."],
+      "reportAttributeAccessIssue": "none",
+      "reportUnknownMemberType": "none",
+      "reportUnknownParameterType": "none",
+      "reportUnknownArgumentType": "none",
+      "reportUnknownVariableType": "none"
+    },
+    {
+      "root": "evals",
+      "extraPaths": ["exts/orlandodorival.lm_chat", "."]
     },
     {
       "root": "tests",
