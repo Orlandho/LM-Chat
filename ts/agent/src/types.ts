@@ -80,6 +80,9 @@ export interface Usage {
   readonly reasoningTokens?: number;
 }
 
+/** The output limit that every provider sends when the request does not set one. */
+export const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
+
 export type ProviderErrorKind =
   | 'auth'
   | 'permission'

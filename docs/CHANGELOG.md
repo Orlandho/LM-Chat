@@ -133,6 +133,13 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 
 ### Fixed
 
+- MCP server: `save_stage` is refused when the list of the stage's files is incomplete,
+  because a layer could not be opened (for example, locked by another program) or an open
+  layer was missing while the list was made. The process that makes the list ends with the
+  server. (LMCHAT-40)
+- Saving a USD file no longer overwrites a layer that the stage opened under a `\\?\C:\`
+  name, or, for a target on a network share, under another name of that share. On Windows, a
+  save tries again for a moment when another program has the file open. (LMCHAT-40)
 - When a turn runs out of tool rounds or repairs, the last request now tells the model that
   no more tools can be used. The notice goes after the last tool result, in that request
   only, and is not saved in the chat. (LMCHAT-37)
@@ -156,11 +163,26 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Saving text with a lone surrogate (half of a UTF-16 pair, which models and MCP servers
   can send) no longer fails with `UnicodeEncodeError`; it is written as a `\u` escape
   and read back unchanged. (LMCHAT-22)
+- JSON nested thousands of levels deep, which Python cannot decode, no longer raises out of
+  the turn. In tool arguments it is an invalid call, which the model may repair; in a
+  provider's answer, a protocol error; from an MCP server, an ignored line, as is a number
+  with too many digits. (LMCHAT-47)
 - An MCP server that needs over 5 s to start (a first `npx` download, an antivirus scan)
   no longer loses its tools: its late answer to the version probe is used. A server that
   answers nothing within 60 s is skipped with a message that says so. The 60 s are for the
   whole start, listing its tools included. (LMCHAT-45)
 - Cancelling the connection while MCP servers start leaves none of them running. (LMCHAT-45)
+- Anthropic: tool calls run only when the response stopped to use tools. A refusal, output
+  that never matched a schema, and a token limit reached inside a tool call or before any
+  text now end the turn with an error that says so, instead of a cut call or a blank answer.
+  An API error message shows the wait the server asks for (`Retry-After`). (LMCHAT-43)
+- Evaluation cost cap: cached prompt tokens are counted and priced, a missing final output
+  count is charged as the worst case, and the prompt estimate is one token per byte; the
+  old one was too low for Claude's tokenizer. Prices for `claude-sonnet-5-6` and
+  `claude-opus-5-6`. (LMCHAT-43)
+- Evaluation: a refused request (Claude, or a prompt blocked by Gemini) and an output limit
+  that Claude reached before a usable answer are failed scenarios with their reason, not
+  provider errors that make the run partial. (LMCHAT-43)
 
 ### Changed
 
@@ -194,6 +216,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - An MCP server can no longer fake its own approval prompt through a tool name: the name is
   quoted on one line, escaped and cut to 120 characters. MCP arguments are never cut in the
   prompt; a call that takes more than 20,000 characters to show is refused. (LMCHAT-47)
+- After the user denies a call, the agent loop refuses an identical one (same tool, same
+  arguments) for the rest of the turn without asking again. A different call still asks,
+  and approvals are never remembered this way. (LMCHAT-47)
 - `apply_scene_ops` previews and lint warnings show hidden characters as escapes, one op per
   line. The lint lists risky calls first and at most 20 lines with hidden characters.
   (LMCHAT-47)

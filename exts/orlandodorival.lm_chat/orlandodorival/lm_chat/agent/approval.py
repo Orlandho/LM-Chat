@@ -44,7 +44,9 @@ class ApprovalGate(Protocol):
     """Asks the user to approve one tool call.
 
     Rules:
-        - The agent calls it for every WRITE and EXTERNAL call, before ``Tool.run``.
+        - The agent calls it for every WRITE and EXTERNAL call, before ``Tool.run``,
+          except a repeat of a call it answered DENIED in the same turn: the agent
+          rejects that one without asking.
         - An implementation may auto-approve WRITE calls only if the user opted in for
           the session. It must ask the user for every EXTERNAL call.
         - Dismissing the prompt counts as DENIED.

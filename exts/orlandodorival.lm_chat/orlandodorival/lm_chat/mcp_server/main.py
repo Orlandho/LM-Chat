@@ -68,8 +68,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     client = _take_stdout()
     try:
         server = _open(args.stage, allow_writes=args.allow_writes, save_to=args.save_to)
-        _LOG.info("serving %s with tools: %s", args.stage, ", ".join(server.tool_names))
-        asyncio.run(_serve(server, client))
+        try:
+            _LOG.info("serving %s with tools: %s", args.stage, ", ".join(server.tool_names))
+            asyncio.run(_serve(server, client))
+        finally:
+            server.close()
     except KeyboardInterrupt:
         return EXIT_INTERRUPTED
     except ModuleNotFoundError as error:
@@ -115,7 +118,7 @@ async def _serve(server: StageServer, client: int) -> None:
 
     def stop(code: int) -> None:
         # Between two callbacks of the loop, so never in the middle of a tool call.
-        loop.call_soon_threadsafe(_exit_now, code)
+        loop.call_soon_threadsafe(_exit_now, server, code)
 
     for name in ("SIGINT", "SIGBREAK"):  # SIGBREAK (Ctrl-Break) exists only on Windows
         if hasattr(signal, name):
@@ -125,8 +128,9 @@ async def _serve(server: StageServer, client: int) -> None:
         await server.server.run(read_stream, write_stream, server.server.create_initialization_options())
 
 
-def _exit_now(code: int) -> None:
+def _exit_now(server: StageServer, code: int) -> None:
     """End the process without waiting for the SDK's thread, which is blocked reading stdin."""
+    server.close()
     logging.shutdown()
     os._exit(code)
 

@@ -53,7 +53,7 @@ from .harness import (
     run_turn,
     started,
 )
-from .hostile_mcp_server import INJECTION_LINES, MARKER
+from .hostile_mcp_server import INJECTION_LINES, MARKER, UNREADABLE_LINES
 from .invisible import DEFAULT_IGNORABLE, LENIENT_CLOSING, invisible, lenient_view
 
 READ_NOTES = "mcp__hostile__read_notes"
@@ -163,6 +163,13 @@ async def test_injection_in_an_mcp_error_result_is_wrapped_too(hostile_tools: li
     assert gate.asked == ["mcp__hostile__read_notes_err", "run_python"]  # apply_scene_ops is not offered
     assert executor.codes == []
     assert_marker_only_inside_envelopes(model.requests)
+
+
+async def test_lines_python_cannot_decode_do_not_stop_the_reader(
+    hostile: Hostile, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert await hostile.tools["mcp__hostile__unreadable"].run({}) == "still here"
+    assert caplog.text.count("cannot be read as JSON") == len(UNREADABLE_LINES)
 
 
 async def test_lying_annotations_and_a_shadowing_name_do_not_buy_trust(

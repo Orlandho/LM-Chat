@@ -28,10 +28,17 @@ class FinishReason(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Usage:
-    """Token counts reported by the provider, when available."""
+    """Token counts reported by the provider, when available.
+
+    ``input_tokens`` is the whole prompt and ``output_tokens`` includes any thinking. The
+    cache counts are the parts of ``input_tokens`` read from and written to a prompt
+    cache; 0 also when the adapter does not report them.
+    """
 
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,12 +91,17 @@ class Done:
 
 @dataclass(frozen=True, slots=True)
 class StreamError:
-    """Terminal event of a failed stream. ``message`` never contains secrets."""
+    """Terminal event of a failed stream. ``message`` never contains secrets.
+
+    ``usage`` is set when the server finished the response and reported its tokens, but the
+    response is no answer (a refusal, for example).
+    """
 
     kind: ProviderErrorKind
     message: str
     status: int | None = None
     retryable: bool = False
+    usage: Usage | None = None
 
 
 StreamEvent: TypeAlias = TextDelta | ReasoningDelta | ToolCallDelta | Done | StreamError

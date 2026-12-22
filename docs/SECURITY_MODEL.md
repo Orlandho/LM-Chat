@@ -32,6 +32,13 @@ Who enforces it:
   `ApprovalGate.request`, and runs the tool only on `APPROVED`. A denial, or a gate that
   raises, becomes an error result telling the model the user said no (or, for
   `AUTO_DENIED`, that the host refused without asking). The call does not run.
+  - After the user denies a call, an identical one (same tool, same arguments as parsed
+    JSON, in any key order) is refused for the rest of the turn without asking again. Any
+    other call still asks. Only the user's own denial is remembered, never an approval, an
+    `AUTO_DENIED` or a gate that raised, and the memory ends with the turn.
+  - That refusal is not a decision of the user, and nothing records it as one. Its result
+    starts with "Denied automatically: the user already denied this same call in this
+    turn", in the CLI and in the Kit window; `--json` emits no `approval` object for it.
 - **The approval contract.** `ApprovalRequest` refuses a READ effect (`agent/approval.py`).
 - **The gate** (`kit/approval.py`, `KitApprovalGate`). It shows the tool name, the
   effect, the preview and, on demand, the raw arguments. Only WRITE prompts offer
@@ -153,8 +160,13 @@ its approval gate are not involved, so the trust model is different:
   save (`scene/usd_layers.py`); the input and the layers already open are also refused at
   start-up. That covers sublayers, references, payloads, value clips, inactive prims,
   unselected variants, links to those files, and files that are named but missing. A
-  separate process lists them once, from the root file as it is on disk at start-up. While
-  the list is not ready, or if it cannot be made, saving is refused.
+  separate process lists them once, from the root file as it is on disk at start-up, and
+  ends with the server (within 5 minutes if the server itself is killed). While the list
+  is not ready, or if it cannot be made, saving is refused; that includes a layer that
+  exists but cannot be opened (locked, damaged, no permission), and an open layer that was
+  missing while the list was made. **The list is not updated:** if a layer that is not open
+  or is missing changes on disk after start-up, the files it then names are not noticed.
+  Restart the server after such a change.
 - **File text is untrusted.** Unlike in the agent loop, READ results are wrapped in the
   envelope above, and so are errors that can quote the stage. Structured content carries
   the same warning in `notice`. As above, this helps the model; it is not a boundary.

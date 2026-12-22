@@ -20,8 +20,14 @@ class ConfigError(LMChatError):
 
 
 class ProviderErrorKind(StrEnum):
-    """Normalized cause of a provider failure."""
+    """Normalized cause of a provider failure.
 
+    REFUSAL (the model declined the request) and OUTPUT_LIMIT (it reached the output token
+    limit without a usable answer) come from the model; the server and the connection worked.
+    """
+
+    REFUSAL = "refusal"
+    OUTPUT_LIMIT = "output_limit"
     AUTH = "auth"
     NOT_FOUND = "not_found"
     BAD_REQUEST = "bad_request"

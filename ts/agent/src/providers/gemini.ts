@@ -40,9 +40,9 @@ import type {
   ToolResultMessage,
   Usage,
 } from '../types.ts';
+import { DEFAULT_MAX_OUTPUT_TOKENS } from '../types.ts';
 import { endedEarly, toProviderError } from './errors.ts';
 
-const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
 /** Prefix of call ids made up by this adapter; such ids are never sent to the API. */
 export const SYNTHETIC_ID_PREFIX = 'lmchat-gemini-';
 

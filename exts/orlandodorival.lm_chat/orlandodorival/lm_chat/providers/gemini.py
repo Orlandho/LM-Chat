@@ -563,7 +563,7 @@ class _GeminiParser(StreamParser):
             raise self._error(payload.get("error"))
         blocked = as_dict(payload.get("promptFeedback")).get("blockReason")
         if isinstance(blocked, str) and blocked:
-            raise HttpFailure(ProviderErrorKind.BAD_REQUEST, f"Gemini blocked the prompt ({blocked})")
+            raise HttpFailure(ProviderErrorKind.REFUSAL, f"Gemini blocked the prompt ({blocked})")
         self._usage(as_dict(payload.get("usageMetadata")))
         candidates = as_list(payload.get("candidates"))
         if not candidates:

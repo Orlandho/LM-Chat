@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
-import { MAX_REVIEW_CHARS, createApprovalPolicy, formatApprovalQuestion, terminalAsk, type Ask } from '../src/approval.ts';
+import { MAX_REVIEW_CHARS, NOT_ASKED_TEXT, createApprovalPolicy, formatApprovalQuestion, terminalAsk, type Ask } from '../src/approval.ts';
 import { kindForStatus, redact, toProviderError } from '../src/providers/errors.ts';
 import { API_KEY_ENV, DEFAULT_MODELS, apiKeyFromEnv, createProvider, isProviderName } from '../src/providers/index.ts';
 import { normalizeInputSchema, toAnthropicTool, toGeminiDeclaration, toOpenAITool } from '../src/schema.ts';
 import { revealHidden, safeForTerminal } from '../src/terminal.ts';
 import type { ApprovalRequest } from '../src/loop.ts';
 import { NOTE_TOOL, WEATHER_TOOL } from './helpers/collect.ts';
+import { Capture } from './helpers/io.ts';
 
 const signal = new AbortController().signal;
 
@@ -75,7 +76,7 @@ describe('approval policy', () => {
   });
 
   it('denies when there is no terminal to ask on', async () => {
-    expect(await createApprovalPolicy({ approveAll: false })(request(), signal)).toBe(false);
+    expect(await createApprovalPolicy({ approveAll: false })(request(), signal)).toBe(NOT_ASKED_TEXT);
   });
 
   it('asks y/N and accepts only an explicit yes', async () => {
@@ -143,7 +144,7 @@ describe('approval policy', () => {
     const onInterrupt = vi.fn();
     const answer = terminalAsk(input, new PassThrough(), onInterrupt)?.('Allow? ', signal);
     input.write('\u0003');
-    expect(await answer).toBe('');
+    expect(await answer).toBeUndefined();
     expect(onInterrupt).toHaveBeenCalledOnce();
   });
 
@@ -152,8 +153,8 @@ describe('approval policy', () => {
     const ask = terminalAsk(input, new PassThrough());
     const answer = ask?.('Allow? ', signal);
     input.end();
-    expect(await answer).toBe('');
-    expect(await ask?.('Allow? ', signal)).toBe('');
+    expect(await answer).toBeUndefined();
+    expect(await ask?.('Allow? ', signal)).toBeUndefined();
   });
 
   it.each([undefined, new Error('EIO')])('denies when the input is destroyed (%s), and on every later question', async (error) => {
@@ -161,8 +162,24 @@ describe('approval policy', () => {
     const ask = terminalAsk(input, new PassThrough());
     const answer = ask?.('Allow? ', signal);
     input.destroy(error);
-    expect(await answer).toBe('');
-    expect(await ask?.('Allow? ', signal)).toBe('');
+    expect(await answer).toBeUndefined();
+    expect(await ask?.('Allow? ', signal)).toBeUndefined();
+  });
+
+  it('handles an input error between two questions, and says so once', async () => {
+    const input = Object.assign(new PassThrough({ autoDestroy: false }), { isTTY: true });
+    const output = new Capture();
+    const ask = terminalAsk(input, output);
+    const answer = ask?.('Allow? ', signal);
+    input.write('y\n');
+    expect(await answer).toBe('y');
+    // Without a listener, each of these would be an uncaught exception.
+    input.emit('error', new Error('read EIO'));
+    input.emit('error', new Error('read EIO'));
+    if (ask === undefined) throw new Error('no terminal');
+    const policy = createApprovalPolicy({ approveAll: false, ask });
+    expect(await policy(request(NOTE_TOOL, {}), signal)).toBe(NOT_ASKED_TEXT);
+    expect(output.text.match(/terminal input failed: read EIO; calls that need approval are denied/g)).toHaveLength(1);
   });
 });
 
