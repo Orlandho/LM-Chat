@@ -47,8 +47,10 @@ from ..domain.scene import (
     SnapshotLimits,
     UncheckedAsset,
     UncheckedReason,
+    has_control_characters,
 )
 from ..domain.values import Vec3
+from .session_argument import without_session_argument
 from .usd_network import NetworkPaths, is_search_path, names_host
 from .usd_values import coerce_attribute_value, from_vec3
 
@@ -99,7 +101,7 @@ def build_snapshot(stage: Usd.Stage, limits: SnapshotLimits, selection: Sequence
             pending.extend((child, depth + 1) for child in reversed(children))
     default_prim = stage.GetDefaultPrim()
     return SceneSnapshot(
-        root_layer=str(stage.GetRootLayer().identifier),
+        root_layer=without_session_argument(str(stage.GetRootLayer().identifier)),
         up_axis=str(UsdGeom.GetStageUpAxis(stage)),
         meters_per_unit=float(UsdGeom.GetStageMetersPerUnit(stage)),
         default_prim=str(default_prim.GetPath()) if default_prim else None,
@@ -289,7 +291,7 @@ def layer_stack(
         muted = network.is_muted(root, entry.identifier)
         listed.append(
             LayerInfo(
-                identifier=entry.identifier,
+                identifier=without_session_argument(entry.identifier),
                 depth=entry.depth,
                 session=entry.session,
                 anonymous=bool(layer and layer.anonymous),
@@ -303,7 +305,7 @@ def layer_stack(
             pending.append(_sublayer_entries(layer, entry, variables, network, budget))
     return LayerStackReport(
         layers=tuple(listed),
-        edit_target=str(edit_layer.identifier) if edit_layer else None,
+        edit_target=without_session_argument(str(edit_layer.identifier)) if edit_layer else None,
         truncated=truncated or budget.exceeded,
     )
 
@@ -460,6 +462,8 @@ def _transform_specs_in_layer(layer: Sdf.Layer, prim_path: Sdf.Path) -> tuple[st
 
 
 def _prim_or_raise(stage: Usd.Stage, path: str) -> Usd.Prim:
+    if has_control_characters(path):  # USD would ignore the text after a newline
+        raise PrimNotFoundError(path)
     prim = stage.GetPseudoRoot() if path == "/" else stage.GetPrimAtPath(path)
     if not prim:
         raise PrimNotFoundError(path)
@@ -715,7 +719,8 @@ class _AssetAudit:
         return self.stopped is None
 
     def _add_missing(self, layer: Sdf.Layer, authored: _Authored) -> bool:
-        entry = MissingAsset(authored.kind, authored.asset_path, str(layer.identifier), authored.spec_path)
+        identifier = without_session_argument(str(layer.identifier))
+        entry = MissingAsset(authored.kind, authored.asset_path, identifier, authored.spec_path)
         if entry in self._seen:
             return True
         if len(self.missing) >= self._limits.max_missing:
@@ -728,10 +733,9 @@ class _AssetAudit:
     def _count_unchecked(self, reason: UncheckedReason, layer: Sdf.Layer, authored: _Authored) -> None:
         self.unchecked[reason] += 1
         if self.unchecked[reason] <= UNCHECKED_EXAMPLES:
+            identifier = without_session_argument(str(layer.identifier))
             self.unchecked_examples.append(
-                UncheckedAsset(
-                    reason, authored.kind, authored.asset_path, str(layer.identifier), authored.spec_path
-                )
+                UncheckedAsset(reason, authored.kind, authored.asset_path, identifier, authored.spec_path)
             )
 
     def _expired(self) -> bool:

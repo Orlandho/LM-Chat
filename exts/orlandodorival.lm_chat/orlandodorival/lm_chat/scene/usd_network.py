@@ -105,7 +105,7 @@ class NetworkPaths:
 
     def anchored(self, layer: Sdf.Layer, path: str) -> str:
         """``path`` joined to the location of ``layer`` as text, for a path that leads to a host."""
-        location = _host_location(layer).replace("\\", "/")
+        location = _host_location(layer).partition(_FORMAT_ARGS)[0].replace("\\", "/")
         if names_host(path) or _DRIVE.match(path) or not location:
             return path
         relative = path.replace("\\", "/")

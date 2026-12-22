@@ -43,6 +43,7 @@ from ..domain.scene import (
 )
 from ..domain.values import Vec3
 from .gateway import SceneGateway
+from .session_argument import without_session_argument
 from .usd_read import (
     audit_missing_assets,
     build_snapshot,
@@ -127,7 +128,8 @@ class UsdSceneGateway(SceneGateway):
             raise _OpFailedError(index, str(error)) from error
         except Exception as error:
             _LOGGER.warning("scene op #%d raised unexpectedly", index, exc_info=True)
-            raise _OpFailedError(index, f"{type(error).__name__}: {error}") from error
+            reason = without_session_argument(f"{type(error).__name__}: {error}")
+            raise _OpFailedError(index, reason) from error
         return new_path
 
     def _apply_one(self, layer: Sdf.Layer, op: SceneOp) -> str | None:

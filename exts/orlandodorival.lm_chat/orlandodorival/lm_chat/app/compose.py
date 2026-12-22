@@ -8,9 +8,10 @@ stage for a CLI), an ``ApprovalGate`` (a dialog, or a terminal prompt) and an op
 model choice, ``ToolCallingAgentLoop``) is built here, in this order:
 
     1. provider from the active profile (API key: environment first, then the file);
-    2. tools: typed scene tools, ``run_python`` when an executor is given, then the
-       tools of every enabled MCP server (``McpHub.start``, awaited here, so a host
-       that runs ``build_services`` in a task never blocks on server start-up);
+    2. tools: typed scene tools, ``run_python`` when an executor is given, the host's
+       ``extra_tools``, then the tools of every enabled MCP server (``McpHub.start``,
+       awaited here, so a host that runs ``build_services`` in a task never blocks on
+       server start-up);
     3. model: the profile's ``default_model``, else the first model the provider lists;
     4. the loop.
 
@@ -24,7 +25,7 @@ If any step fails, whatever was already built is closed before the error propaga
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -67,12 +68,15 @@ class Services:
     """The agent graph of one connection.
 
     ``resources`` are closed in order when the graph is replaced or the host shuts
-    down (MCP hub first, provider last).
+    down (MCP hub first, provider last). ``tool_names`` are the tools the model is
+    offered, in order, and ``model`` is the model id the loop uses.
     """
 
     loop: AgentLoop
     description: str
     resources: tuple[AsyncClosable, ...] = ()
+    tool_names: tuple[str, ...] = ()
+    model: str = ""
 
 
 async def close_resources(resources: Iterable[AsyncClosable]) -> None:
@@ -100,14 +104,18 @@ async def choose_model(provider: ChatProvider, profile: ProviderProfile) -> str:
 
 
 async def build_tools(
-    settings: AppSettings, scene: SceneGateway | None, executor: CodeExecutor | None
+    settings: AppSettings,
+    scene: SceneGateway | None,
+    executor: CodeExecutor | None,
+    extra_tools: Sequence[Tool] = (),
 ) -> tuple[tuple[Tool, ...], McpHub | None]:
-    """Scene tools, ``run_python`` and MCP tools, plus the hub that owns the MCP servers."""
+    """Scene tools, ``run_python``, ``extra_tools`` and MCP tools, plus the hub that owns the MCP servers."""
     tools: list[Tool] = []
     if scene is not None:
         tools.extend(make_scene_tools(scene))
     if executor is not None:
         tools.append(RunPythonTool(executor))
+    tools.extend(extra_tools)
     if not any(server.enabled for server in settings.mcp_servers):
         return tuple(tools), None
     hub = McpHub(settings.mcp_servers)
@@ -128,8 +136,12 @@ async def build_services(
     provider_factory: ProviderFactory = create_provider,
     environ: Mapping[str, str] | None = None,
     system_prompt: str = SYSTEM_PROMPT,
+    extra_tools: Sequence[Tool] = (),
 ) -> Services:
     """Build the agent graph from ``settings`` (see the module docstring for the order).
+
+    ``extra_tools`` are host-specific tools offered after the scene tools and
+    ``run_python`` (the CLI passes its own ``run_python`` this way).
 
     Raises:
         ConfigError: the active profile is missing or names no usable model.
@@ -140,7 +152,7 @@ async def build_services(
     try:
         provider = provider_factory(profile.resolved_config(environ))
         resources.append(provider)
-        tools, hub = await build_tools(settings, scene, executor)
+        tools, hub = await build_tools(settings, scene, executor, extra_tools)
         if hub is not None:
             resources.append(hub)
         model = await choose_model(provider, profile)
@@ -149,4 +161,5 @@ async def build_services(
     except BaseException:
         await close_resources(reversed(resources))
         raise
-    return Services(loop, f"{profile.name}: {model}", tuple(reversed(resources)))
+    names = tuple(tool.spec.name for tool in tools)
+    return Services(loop, f"{profile.name}: {model}", tuple(reversed(resources)), names, model)

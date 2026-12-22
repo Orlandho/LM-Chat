@@ -1,0 +1,211 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""``python -m orlandodorival.lm_chat.cli`` as a real process, against a local fake server.
+
+The server speaks the OpenAI-compatible streaming API on 127.0.0.1 and answers each
+request with the next scripted SSE stream, so one full turn (a tool call, then the
+answer) runs through the real HTTP adapter with no network access.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+
+from .helpers import REPO_ROOT, copy_example
+
+EXTENSION_ROOT = REPO_ROOT / "exts" / "orlandodorival.lm_chat"
+TIMEOUT_S = 120.0
+
+
+def _chunk(delta: dict[str, object], finish: str | None = None) -> bytes:
+    payload = {"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+    return f"data: {json.dumps(payload)}\n\n".encode()
+
+
+def _tool_call_stream(call_id: str, name: str, arguments: str) -> list[bytes]:
+    call = {"index": 0, "id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
+    return [_chunk({"tool_calls": [call]}), _chunk({}, "tool_calls"), b"data: [DONE]\n\n"]
+
+
+def _text_stream(text: str) -> list[bytes]:
+    return [_chunk({"role": "assistant", "content": text}), _chunk({}, "stop"), b"data: [DONE]\n\n"]
+
+
+def _gemini_stream(part: dict[str, object]) -> list[bytes]:
+    candidate = {"index": 0, "content": {"role": "model", "parts": [part]}, "finishReason": "STOP"}
+    return [f"data: {json.dumps({'candidates': [candidate]})}\r\n\r\n".encode()]
+
+
+class ChatServer:
+    """Answers each chat request with the next scripted stream; records paths and bodies.
+
+    It has the routes of the OpenAI-compatible and the Gemini streaming APIs.
+    """
+
+    def __init__(self, *streams: list[bytes]) -> None:
+        self.streams = list(streams)
+        self.paths: list[str] = []
+        self.bodies: list[dict[str, object]] = []
+        self._server = TestServer(self._app(), host="127.0.0.1")
+
+    def _app(self) -> web.Application:
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", self._chat)
+        app.router.add_post("/v1/models/{call}", self._chat)
+        return app
+
+    async def _chat(self, request: web.Request) -> web.StreamResponse:
+        self.paths.append(request.path)
+        self.bodies.append(await request.json())
+        if not self.streams:
+            return web.Response(
+                status=500, text='{"error": "no more scripts"}', content_type="application/json"
+            )
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        for chunk in self.streams.pop(0):
+            await response.write(chunk)
+        return response
+
+    @property
+    def base_url(self) -> str:
+        return str(self._server.make_url("/v1"))
+
+    async def start(self) -> None:
+        await self._server.start_server()
+
+    async def stop(self) -> None:
+        await self._server.close()
+
+
+@pytest_asyncio.fixture
+async def crate_server() -> AsyncIterator[ChatServer]:
+    ops = json.dumps({"ops": [{"op": "create_prim", "path": "/World/Crate", "prim_type": "Cube"}]})
+    server = ChatServer(
+        _tool_call_stream("call_1", "apply_scene_ops", ops), _text_stream("Added /World/Crate.")
+    )
+    await server.start()
+    try:
+        yield server
+    finally:
+        await server.stop()
+
+
+def _environment() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(EXTENSION_ROOT), os.environ.get("PYTHONPATH")]))
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+async def _run_cli(*args: str, stdin: bytes = b"") -> tuple[int, str, str]:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "orlandodorival.lm_chat.cli",
+        *args,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=_environment(),
+    )
+    out, err = await asyncio.wait_for(process.communicate(stdin), TIMEOUT_S)
+    assert process.returncode is not None
+    return process.returncode, out.decode("utf-8"), err.decode("utf-8")
+
+
+async def test_python_m_runs_a_full_turn_and_saves_a_copy(tmp_path: Path, crate_server: ChatServer) -> None:
+    stage = copy_example(tmp_path)
+    original = stage.read_text(encoding="utf-8")
+    settings = tmp_path / "settings.json"
+    profile = {
+        "name": "Local",
+        "kind": "openai_compat",
+        "base_url": crate_server.base_url,
+        "default_model": "m-1",
+    }
+    settings.write_text(json.dumps({"schema_version": 2, "active_profile": "Local", "profiles": [profile]}))
+    out_file = tmp_path / "out.usda"
+
+    code, out, err = await _run_cli(
+        "--stage", str(stage), "--settings", str(settings), "--prompt", "Add a crate",
+        "--approve-writes", "--save-as", str(out_file),
+    )  # fmt: skip
+
+    assert code == 0, err
+    assert "Added /World/Crate." in out
+    assert "-> apply_scene_ops [write]" in out
+    assert 'def Cube "Crate"' in out_file.read_text(encoding="utf-8")
+    assert stage.read_text(encoding="utf-8") == original
+    assert len(crate_server.bodies) == 2
+    first = crate_server.bodies[0]
+    assert first["model"] == "m-1"
+    tools = [tool["function"]["name"] for tool in first["tools"]]  # type: ignore[index, union-attr]
+    assert "apply_scene_ops" in tools
+    assert "run_python" not in tools
+
+
+async def test_python_m_runs_a_full_turn_with_the_native_gemini_adapter(tmp_path: Path) -> None:
+    ops = {"ops": [{"op": "create_prim", "path": "/World/Crate", "prim_type": "Cube"}]}
+    call: dict[str, object] = {
+        "functionCall": {"name": "apply_scene_ops", "args": ops},
+        "thoughtSignature": "c2lnbmF0dXJl",
+    }
+    server = ChatServer(_gemini_stream(call), _gemini_stream({"text": "Added /World/Crate."}))
+    await server.start()
+    settings = tmp_path / "settings.json"
+    profile = {"name": "Gemini", "kind": "gemini", "base_url": server.base_url}
+    settings.write_text(json.dumps({"schema_version": 2, "active_profile": "Gemini", "profiles": [profile]}))
+    out_file = tmp_path / "out.usda"
+    try:
+        code, out, err = await _run_cli(
+            "--stage", str(copy_example(tmp_path)), "--settings", str(settings), "--provider", "gemini",
+            "--model", "gemini-x", "--prompt", "Add a crate", "--approve-writes", "--save-as", str(out_file),
+        )  # fmt: skip
+    finally:
+        await server.stop()
+
+    assert code == 0, err
+    assert "Added /World/Crate." in out
+    assert 'def Cube "Crate"' in out_file.read_text(encoding="utf-8")
+    assert server.paths == ["/v1/models/gemini-x:streamGenerateContent"] * 2
+    second = json.dumps(server.bodies[1])
+    assert "functionResponse" in second
+    assert "c2lnbmF0dXJl" in second  # the thought signature goes back with its call
+
+
+async def test_python_m_without_a_terminal_denies_the_write(tmp_path: Path, crate_server: ChatServer) -> None:
+    stage = copy_example(tmp_path)
+    original = stage.read_text(encoding="utf-8")
+    settings = tmp_path / "settings.json"
+    profile = {
+        "name": "Local",
+        "kind": "openai_compat",
+        "base_url": crate_server.base_url,
+        "default_model": "m-1",
+    }
+    settings.write_text(json.dumps({"schema_version": 2, "active_profile": "Local", "profiles": [profile]}))
+
+    code, out, err = await _run_cli(
+        "--stage", str(stage), "--settings", str(settings), "--prompt", "Add a crate", "--save", stdin=b"y\n"
+    )
+
+    assert code == 0, err
+    assert "denied: stdin is not a terminal" in err
+    assert "Denied automatically" in out
+    assert stage.read_text(encoding="utf-8") == original
+
+
+async def test_python_m_help() -> None:
+    code, out, _err = await _run_cli("--help")
+    assert code == 0
+    assert "usage: lmchat" in out

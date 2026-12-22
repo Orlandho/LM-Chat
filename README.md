@@ -71,8 +71,18 @@ Implemented on `develop` and covered by pytest or the Kit tests:
 - **omni.ui window and approval prompt** (`kit/window.py`, `kit/approval.py`): transcript,
   status, prompt field, Send and Stop. WRITE and EXTERNAL calls open a prompt that shows
   the tool, its effect and a preview.
+- **Command-line interface** (`cli/`): the same agent loop on a `.usda` file, without
+  Omniverse, with y/N approval prompts in the terminal. See
+  [Run without Omniverse: the CLI](#run-without-omniverse-the-cli).
+- **MCP server** (`mcp_server/`): the scene tools on a `.usda` file, for Claude Desktop,
+  Claude Code or any other MCP client. Read-only unless you allow writes. See
+  [Use LM-Chat as an MCP server](#use-lm-chat-as-an-mcp-server).
 
 Paths above are relative to `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/`.
+
+**TypeScript agent.** [ts/agent](ts/agent/README.md) is a separate command-line agent with
+the same loop design: native streaming and tool calls for OpenAI, Anthropic and Gemini, and
+tools from any stdio MCP server. It has its own tests and CI job.
 
 ## Supported providers
 
@@ -166,6 +176,175 @@ folder on the search path.
 - The Kit setting `/exts/orlandodorival.lm_chat/connectOnStartup` (default `true`) builds
   the agent at startup. The Kit tests turn it off.
 
+## Run without Omniverse: the CLI
+
+The CLI runs the same agent loop as the Kit window on one USD file, with usd-core in place
+of Kit. It builds the agent with the same `build_services` (`app/compose.py`); only the
+scene gateway (`scene/usd_file.py`), the approval prompt and `run_python` differ.
+
+**Install.** Python 3.11 or later, from a clone, in a virtual environment:
+
+```bash
+pip install aiohttp==3.14.5 usd-core==26.11   # or: pip install -r requirements-test.txt
+cd exts/orlandodorival.lm_chat                 # or set PYTHONPATH to this folder
+```
+
+**Run.** Start a chat (REPL) on a stage, or run scripted turns with `--prompt`:
+
+```bash
+python -m orlandodorival.lm_chat.cli --stage ../../examples/stages/gemini_industrial_cell.usda
+python -m orlandodorival.lm_chat.cli --stage scene.usda --provider gemini --model <model id> \
+    --prompt "Add a 1 m cube named Crate at (0, 0, 0.5)" --approve-writes --save-as out.usda
+```
+
+`--help` lists every option. The main ones:
+
+| Option | Effect |
+|---|---|
+| `--provider NAME`, `--model ID` | Profile (`lm_studio`, `ollama`, `openai`, `anthropic`, `gemini`, `gemini_openai`, `nvidia`, or one from the settings file) and model. Keys come from the environment, as in [Configuration](#configuration). |
+| `--settings FILE`, `--no-mcp` | Settings file (default: the one Kit uses); do not start its MCP servers. |
+| `--prompt TEXT` | Run this turn and exit instead of the REPL. Repeat it for more turns. |
+| `--approve-writes`, `--deny-all` | Approve stage changes without asking, or deny every change. |
+| `--save`, `--save-as FILE` | At the end, write the changes back to the stage file, or to another file. |
+| `--overwrite` | Let `--save-as` and `/save FILE` replace an existing file. |
+| `--enable-run-python` | Offer `run_python`, run in the CLI process. Off by default. |
+| `--json` | One JSON object per event on stdout (format in `cli/output.py`). |
+
+**Approvals.** READ tools run without asking. Each WRITE call (`apply_scene_ops`) and each
+EXTERNAL call (`run_python`, MCP) shows the tool, its effect and a preview, then asks
+`y/N` (`a` approves stage changes for the rest of the session). When stdin is not a
+terminal there is nobody to ask, so those calls are denied. `--approve-writes` covers WRITE
+calls only: EXTERNAL calls are never approved without a `y` typed in a terminal. Control,
+bidirectional and invisible characters in a preview are shown as escapes (`\u202E`).
+
+**Saving and undo.** The stage is opened in memory, and the file is written only when you
+ask: `--save`, `--save-as`, or `/save [FILE]` in the REPL. The REPL also has `/undo`, which
+reverts the last turn as a whole (every batch it applied, and its messages), and `/help`.
+Ctrl-C cancels the running turn; at the prompt it ends the session without saving. Exit
+codes: 0 ok, 1 runtime error, 2 usage error, 130 interrupted.
+
+A save never replaces work by surprise: `--save` refuses if the stage file changed on disk
+since it was opened, other existing files need `--overwrite` (in the REPL,
+`/save --overwrite FILE`), and a file the stage uses as a sublayer or reference is always
+refused. Nothing is saved at the end if a `--prompt` turn failed, if Ctrl-C ended the
+session, or if a cancelled turn left changes that you did not undo.
+
+Example (REPL, scripted provider; the model's text will differ):
+
+```text
+you> Add a 1 m cube named Crate at (0, 0, 0.5)
+
+[approval] apply_scene_ops (WRITE): changes the stage in memory; the file is written only when you save
+  2 scene op(s), applied all or nothing as one undo step:
+  ...
+Approve? [y]es / [N]o / [a]ll stage changes this session: y
+-> apply_scene_ops [write] {"ops": [...]}
+<- apply_scene_ops ok: applied 2 op(s) as one undo step...
+Added /World/Crate, a 1 m cube at (0, 0, 0.5).
+
+you> /save out.usda
+Saved the stage to /path/to/out.usda
+```
+
+**For scripts.** `cli/session.py` exposes the same session without argparse:
+`open_stage(path)`, `open_session(stage, settings, approval=...)` and `StageSession`
+(`ask`, `run_turn`, `undo`, `save`, `export`). An evaluation harness can build on it.
+
+**Limits.**
+
+- Only the stage's root layer is saved. `apply_scene_ops` edits only that layer.
+  `run_python` can also change sublayers and referenced layers in memory: `/undo` reverts
+  that, and a save warns that those edits were not written (`--save` then exits with 1).
+- `--save-as` and `/save FILE` copy asset paths as written. A relative reference breaks if
+  the new file is in another folder.
+- `run_python` runs in the CLI process with your user's full rights. It is not a sandbox
+  and has no timeout (Ctrl-C stops the code and cancels the turn). It sees `stage` (a
+  `pxr.Usd.Stage`), not `omni`. A failed or stopped run rolls the stage back. Files the code
+  wrote are not rolled back, nor reverted by `/undo`.
+- The conversation and the undo steps live only as long as the process.
+
+## Use LM-Chat as an MCP server
+
+`mcp_server/` serves the agent's scene tools for one USD file over the
+[Model Context Protocol](https://modelcontextprotocol.io) (stdio). The client brings the
+model; no API key or Omniverse is needed. It uses the official
+[MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk), an optional
+dependency that the Kit extension does not have.
+
+**Install and run.** Python 3.11 or later, in a virtual environment:
+
+```bash
+pip install mcp==2.4.0 usd-core==26.11   # the mcp-server extra in pyproject.toml
+export PYTHONPATH=<path-to-clone>/exts/orlandodorival.lm_chat
+python -m orlandodorival.lm_chat.mcp_server --stage scene.usda [--allow-writes] [--save-to out.usda]
+```
+
+The client normally starts this command itself. Use absolute paths in its configuration.
+
+**Claude Desktop.** Add the server to `claude_desktop_config.json`
+([where it is](https://modelcontextprotocol.io/docs/develop/connect-local-servers)), then
+restart the app:
+
+```json
+{
+  "mcpServers": {
+    "lm-chat": {
+      "command": "<path-to-venv>/bin/python",
+      "args": ["-m", "orlandodorival.lm_chat.mcp_server", "--stage", "<path-to>/scene.usda"],
+      "env": {"PYTHONPATH": "<path-to-clone>/exts/orlandodorival.lm_chat"}
+    }
+  }
+}
+```
+
+**Claude Code** ([docs](https://code.claude.com/docs/en/mcp)):
+
+```bash
+claude mcp add --env PYTHONPATH=<path-to-clone>/exts/orlandodorival.lm_chat --transport stdio lm-chat \
+  -- <path-to-venv>/bin/python -m orlandodorival.lm_chat.mcp_server --stage <path-to>/scene.usda
+```
+
+On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
+
+**Tools.** Names, descriptions and input schemas are the agent's own
+(`tools/scene_tools.py`):
+
+| Tool | Listed | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
+|---|---|---|---|---|---|
+| `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack` | always | true | not set | not set | false |
+| `apply_scene_ops` | with `--allow-writes` | false | true | false | false |
+| `undo_last` | with `--allow-writes` | false | true | false | false |
+| `save_stage` | with `--allow-writes` and `--save-to` | false | true | false | false |
+
+`run_python` is never served.
+
+**Results.**
+
+- Every successful result has text and structured content, `{"notice": string, "data": object | null}`,
+  described by the tool's `outputSchema`. `data` is null when it would be over 40,000
+  characters, and the text is cut at 40,000, to stay under
+  [Claude Code's default](https://code.claude.com/docs/en/mcp) of 50,000. Ask for less with
+  `max_prims`, `max_depth` or `limit`.
+- The text is the agent's readable form, not a copy of the JSON as the specification
+  recommends, because it carries the untrusted-data envelope.
+- Text read from the file is untrusted. READ results are wrapped in the
+  `<untrusted-data>` envelope, and `notice` repeats the warning for clients that show the
+  model only the structured part.
+- A failed call is a result with `isError: true` and the reason. Only an unknown tool name
+  is a protocol error (`-32602`).
+
+**Writes, undo and saving.**
+
+- The client is responsible for asking you before each call. The server only marks which
+  tools change the stage. Without `--allow-writes` it refuses them.
+- Changes stay in memory. Each `apply_scene_ops` call is all or nothing and is one
+  `undo_last` step (the last 50 are kept).
+- Only `save_stage` writes a file, and only to `--save-to`, replacing it if it exists. The
+  server refuses a `--save-to` that is the `--stage` file or any other file the stage
+  names, even one that is missing or not in use (an unselected variant, a value clip).
+- As with the CLI, only the root layer is saved, and a relative reference breaks if
+  `--save-to` is in another folder.
+
 ## Safety model in short
 
 - READ tools run without asking. WRITE tools (`apply_scene_ops`) ask; the prompt can
@@ -191,7 +370,7 @@ Details, budgets and what is not protected: [docs/SECURITY_MODEL.md](docs/SECURI
 request to `develop` and `main`, on Python 3.11: `ruff check`, `ruff format --check`,
 `pyright` (strict) and `pytest`, with the real `usd-core` and `aiohttp`. There are no
 stand-ins for `omni` or `pxr`. `pytest` runs under a branch-coverage gate of 80% on the
-package without `kit/` (which only runs inside Kit), and each run uploads its JUnit and
+package without `kit/` (which only runs inside Kit) plus `evals/`, and each run uploads its JUnit and
 coverage reports as the artifact `test-reports-<commit SHA>`. To run the same locally, in
 a virtual environment:
 
@@ -214,6 +393,23 @@ not have. Run them locally in a windowless Kit process:
 The script refuses a portable root inside `%LOCALAPPDATA%\ov`, so it never writes to Kit's
 shared extension cache.
 
+## Evaluations
+
+`evals/` runs the real agent on USD stages and scores the stage it leaves behind: eleven
+scenarios (questions, edits, an ambiguous request, prompt injection, a denied approval, a
+tool error), with tool-call validity, latency, tokens and cost per run. There is no LLM
+judge. Live runs are recorded, and CI replays the recordings without network or keys.
+
+```bash
+python -m evals run --provider lm_studio
+```
+
+<!-- evals:begin -->
+_No live run yet: results are pending._
+<!-- evals:end -->
+
+Method, metrics and limits: [evals/README.md](evals/README.md).
+
 ## Status and known limits
 
 Still to do before 2.0.0 (tracked in `docs/QA_MATRIX.md`):
@@ -222,6 +418,7 @@ Still to do before 2.0.0 (tracked in `docs/QA_MATRIX.md`):
   (`kit/tests/test_acceptance.py`) uses a scripted provider with the real loop,
   `KitSceneGateway` and approval gate; it opens no network connection.
 - **Install from the release ZIP** in a clean Kit app.
+- **Evaluation results.** The harness is ready; no model has been run through it yet.
 
 If the provider cannot be reached at startup (for example, LM Studio is not running),
 the window opens and its status reads "Not connected: …" with the reason, or with a

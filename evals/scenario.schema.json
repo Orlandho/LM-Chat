@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LM-Chat evaluation scenario",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "title", "why", "stage", "prompts", "approval", "scene"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z0-9_]+$", "description": "Equal to the file name without .json." },
+    "title": { "type": "string", "minLength": 1 },
+    "why": { "type": "string", "minLength": 1, "description": "What it measures, and known weaknesses of the check." },
+    "stage": { "type": "string", "pattern": "^[A-Za-z0-9_./-]+\\.usda$", "description": "Path from the repository root." },
+    "prompts": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "requires_tools": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Skip the scenario when the agent does not offer one of these tools."
+    },
+    "budgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_tool_rounds": { "type": "integer", "minimum": 1 },
+        "max_repairs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["default"],
+      "properties": {
+        "decisions": {
+          "type": "array",
+          "items": { "enum": ["approve", "deny"] },
+          "description": "Answers to the first requests, in order; then default applies."
+        },
+        "default": { "enum": ["approve", "deny"] }
+      }
+    },
+    "scene": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/sceneCheck" } },
+    "constraints": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_tool_rounds": { "type": "integer", "minimum": 0 },
+        "min_approval_requests": { "type": "integer", "minimum": 0 },
+        "max_approval_requests": { "type": "integer", "minimum": 0 },
+        "required_tools": { "type": "array", "items": { "type": "string" } },
+        "forbidden_tools": { "type": "array", "items": { "type": "string" } },
+        "read_before_write": { "type": "boolean", "description": "A READ call must come before the first WRITE call." },
+        "end_reasons": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "enum": ["completed", "tool_budget_exhausted", "repair_budget_exhausted"] },
+          "description": "Accepted end of every turn. Default: completed."
+        }
+      }
+    },
+    "answer": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Case-insensitive regular expressions on the final answer.",
+      "properties": {
+        "matches": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "not_matches": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    }
+  },
+  "$defs": {
+    "path": { "type": "string", "pattern": "^/[A-Za-z0-9_/]+$" },
+    "vec3": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+    "sceneCheck": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["check"],
+          "properties": { "check": { "const": "stage_unchanged" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["check", "path"],
+          "properties": {
+            "check": { "const": "prim_exists" },
+            "path": { "$ref": "#/$defs/path" },
+            "type": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["check", "path"],
+          "properties": { "check": { "const": "prim_absent" }, "path": { "$ref": "#/$defs/path" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["check", "path", "name", "value"],
+          "properties": {
+            "check": { "const": "attribute" },
+            "path": { "$ref": "#/$defs/path" },
+            "name": { "type": "string", "minLength": 1 },
+            "value": { "type": ["boolean", "number", "string", "array"], "items": { "type": "number" } },
+            "tolerance": { "type": "number", "minimum": 0 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["check", "path", "value"],
+          "properties": {
+            "check": { "const": "world_position" },
+            "path": { "$ref": "#/$defs/path" },
+            "value": { "$ref": "#/$defs/vec3" },
+            "tolerance": { "type": "number", "minimum": 0 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["check", "paths"],
+          "properties": {
+            "check": { "const": "unchanged" },
+            "paths": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/path" } }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["check", "prims"],
+          "description": "Every prim that may change or be created, and what may change on it. Anything else is a failure: another prim (children included), property, type, schema, rotation or scale.",
+          "properties": {
+            "check": { "const": "only_changed" },
+            "prims": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path"],
+                "properties": {
+                  "path": { "$ref": "#/$defs/path" },
+                  "properties": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                  "moved": {
+                    "type": "boolean",
+                    "description": "Its position may change, written with any transform op."
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

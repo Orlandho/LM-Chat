@@ -33,6 +33,7 @@ short path through it. Package paths are relative to
 | `run_python` is documented as trusted code, not a sandbox | `tools/run_python.py`, `kit/python_executor.py` |
 | Provider streams never raise; failures become one `StreamError` | `providers/_http.py`, `providers/openai_compat.py`, `providers/anthropic.py` |
 | MCP client without the SDK, and why | module docstring of `tools/mcp.py` |
+| MCP server on the official SDK, outside Kit: one tool registry for the agent and for MCP clients, read-only by default | `mcp_server/server.py`, `mcp_server/recording.py`, `tests/v2/mcp_server/` |
 | Kit-free composition: settings in, a running loop out; secrets from the environment first | `app/compose.py`, `app/settings.py` |
 | One `IExt`, start-up in a task, shutdown and exit order, MCP servers killed by PID and handle | `kit/extension.py`, `tools/_mcp_rpc.py` |
 | End-to-end test in Kit: scripted provider, real loop, scene gateway and approval | `kit/tests/test_acceptance.py` |
@@ -68,15 +69,17 @@ short path through it. Package paths are relative to
 
 - **Isolation for `run_python`.** It runs in the Kit process with full rights, behind a
   per-call approval. A separate process would need a remote stage API (ADR-006).
-- **Official provider SDKs, an agent framework, the `mcp` Python SDK.** Two wire formats
+- **Official provider SDKs, an agent framework, the `mcp` Python SDK inside Kit** (only the
+  separate `mcp_server/` process uses it). Two wire formats
   over Kit's bundled aiohttp are enough. The SDKs would risk version conflicts with
   packages Kit bundles (ADR-006), and the `mcp` SDK does conflict with them (`tools/mcp.py`
   docstring).
 - **Several Kit extensions** (core, UI, MCP). One package with tested layers instead.
 - **Settings UI, provider or model picker, session browser.** Not in 2.0.
 - **Kit tests in GitHub CI.** Runners have no Kit SDK.
-- **v1 features** not carried over: the terminal CLI, execution and turbo modes, cluster
-  and VRAM management, the AST allowlist "sandbox".
+- **v1 features** not carried over: the v1 terminal CLI (v2 has its own, `cli/`, on the
+  same agent loop), execution and turbo modes, cluster and VRAM management, the AST
+  allowlist "sandbox".
 - Not part of the extension: `scripts/demo_industrial_cell.py` and `examples/stages/`
   are a standalone scene script and its sample stage. The extension does not use them.
 

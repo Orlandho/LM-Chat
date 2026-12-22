@@ -39,8 +39,8 @@ functions:
 ### Structure
 
 The extension stays a single Kit extension with one Python package,
-`orlandodorival.lm_chat`. Its v2 code is split into seven layers (`app` was added in
-#163). Each layer may only import the layers listed for it:
+`orlandodorival.lm_chat`. Its v2 code is split into nine layers (`app` was added in
+#163, `cli` in LMCHAT-37, `mcp_server` in LMCHAT-40). Each layer may only import the layers listed for it:
 
 | Layer | Purpose | May import |
 |---|---|---|
@@ -50,15 +50,18 @@ The extension stays a single Kit extension with one Python package,
 | `tools` | The `Tool` port, typed scene tools, `run_python` and the MCP client. | `domain`, `scene` |
 | `agent` | The `AgentLoop` port and its implementation, the `ApprovalGate` port, UI events. | `domain`, `providers`, `scene`, `tools` |
 | `app` | Settings and history stores and the Kit-free composition of the agent graph (`build_services`). Never imports `omni`, `carb` or `pxr`. Added in #163. | `domain`, `providers`, `scene`, `tools`, `agent` |
-| `kit` | The single `IExt` and Kit-side wiring, the omni.ui window, Kit adapters. Until #163 it also held the settings and history stores. | everything |
+| `cli` | A second host of `build_services`: the agent on a USD file with usd-core, a terminal approval gate, and a headless session API for scripts. Never imports `omni` or `carb`; reaches `pxr` only through `scene`. `kit` does not import it. Added in LMCHAT-37. | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
+| `mcp_server` | Serves the scene tools on a USD file to MCP clients, over stdio. No model and no agent loop. The only layer that uses the MCP Python SDK, an optional extra; Kit does not load it, so the SDK's conflict with Kit's packages does not apply. Added in LMCHAT-40. | `domain`, `scene`, `tools`, `agent` (the untrusted-data envelope) |
+| `kit` | The single `IExt` and Kit-side wiring, the omni.ui window, Kit adapters. Until #163 it also held the settings and history stores. | everything except `cli` and `mcp_server` |
 
-Two hard rules apply on top of the layering:
+Three hard rules apply on top of the layering:
 
 - Only `kit/` imports `omni` or `carb`.
+- Only `mcp_server/` imports `mcp` (the SDK).
 - Only `scene/` imports `pxr`. `kit/` gets pxr objects from `omni.usd` and calls
   `scene` helpers when it needs pxr values.
 
-Both rules, and the layer table, are enforced by `tests/v2/test_import_boundaries.py`
+These rules, and the layer table, are enforced by `tests/v2/test_import_boundaries.py`
 (static, on the source) and `tests/v2/test_import_isolation.py` (a clean interpreter
 without Kit).
 

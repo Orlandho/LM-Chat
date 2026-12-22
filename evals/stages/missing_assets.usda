@@ -1,0 +1,33 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Z"
+    doc = "Fixture for the audit_missing_assets scenario. The two asset paths do not exist on purpose."
+)
+
+def Xform "World"
+{
+    def Cube "Crate"
+    {
+        double size = 1
+    }
+
+    def Xform "Pallet" (
+        prepend references = @./props/pallet_v3.usda@
+    )
+    {
+    }
+
+    def Scope "Materials"
+    {
+        def Material "Label"
+        {
+            def Shader "Texture"
+            {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./textures/label_front.png@
+            }
+        }
+    }
+}

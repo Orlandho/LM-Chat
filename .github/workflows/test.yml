@@ -51,14 +51,20 @@ jobs:
       - name: Type-check (pyright, strict)
         run: pyright
 
-      # Branch coverage of the core (the package minus kit/, see [tool.coverage.*] in
-      # pyproject.toml). The step fails when the total is under 80%. The same bar is in
+      # Branch coverage of the core (the package minus kit/) and of evals/, see
+      # [tool.coverage.*] in pyproject.toml. The step fails when the total is under 80%. The same bar is in
       # pyproject.toml (fail_under); keep both equal.
       - name: Run the tests with coverage (pytest)
         run: >-
           python -m pytest
           --cov --cov-report=term-missing --cov-report=xml:coverage.xml --cov-fail-under=80
           --junitxml=junit.xml
+
+      # Replays the recorded model runs of evals/cassettes: no network, no keys, no cost.
+      # Shown as skipped until a live run is recorded: with no cassettes the command fails.
+      - name: Replay the recorded evaluations
+        if: ${{ hashFiles('evals/cassettes/**/*.json') != '' }}
+        run: python -m evals run --mode replay
 
       # Kept even when a step above failed, so a red run still has its report. The name
       # carries the commit SHA, so a release can point at the reports of an exact commit.
@@ -74,3 +80,39 @@ jobs:
           if-no-files-found: error
           retention-days: 90
           overwrite: true
+
+  # The TypeScript agent in ts/agent. No network and no API keys: provider streams are
+  # replayed from fixtures. The coverage thresholds are in ts/agent/vitest.config.ts.
+  ts-agent:
+    name: TypeScript agent (lint, type-check and test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ts/agent
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node 26 with npm cache
+        uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: ts/agent/package-lock.json
+
+      # No dependency needs its install script here, so none runs.
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Lint (eslint)
+        run: npm run lint
+
+      - name: Type-check (tsc)
+        run: npm run typecheck
+
+      - name: Run the tests with coverage (vitest)
+        run: npm run test:coverage
+
+      - name: Build
+        run: npm run build

@@ -12,6 +12,11 @@ keywords = [
     "ai", "llm", "mcp", "chat", "usd", "omniverse", "agent"
 ]
 
+# What `python -m orlandodorival.lm_chat.mcp_server` needs (README, "Use LM-Chat as an MCP
+# server"). The Kit extension does not use it. Keep the pins equal to requirements-test.txt.
+[project.optional-dependencies]
+mcp-server = ["mcp==2.4.0", "usd-core==26.11"]
+
 # Versions are bumped only with scripts/release.py. The pre-commit commitizen hook just
 # checks that commit messages follow Conventional Commits; it does not bump anything.
 
@@ -27,7 +32,7 @@ addopts = "-ra --basetemp=.pytest_temp"
 # Coverage is opt-in (pytest --cov, see .github/workflows/test.yml). The measured core is the
 # whole package except kit/, which only runs inside Kit (covered by scripts/run_kit_tests.ps1).
 [tool.coverage.run]
-source = ["exts/orlandodorival.lm_chat/orlandodorival/lm_chat"]
+source = ["exts/orlandodorival.lm_chat/orlandodorival/lm_chat", "evals"]
 branch = true
 relative_files = true
 omit = [
