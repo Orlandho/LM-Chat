@@ -266,7 +266,7 @@ def test_unexpected_exception_is_rolled_back(usd: UsdApi, monkeypatch: pytest.Mo
 
 @pytest.mark.parametrize("order", ["XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX"])
 def test_a_rotation_is_xyz_whatever_the_order_of_the_rotate_op(usd: UsdApi, order: str) -> None:
-    """Kit gives cameras a ``rotateYXZ`` op. The op is kept and turns the prim as asked."""
+    """The op is kept and turns the prim as asked. Cameras that Kit has moved have a ``rotateYXZ`` op."""
     stage = usd.new_world()
     prim = stage.DefinePrim("/World/Camera", "Camera")
     kind = getattr(usd.UsdGeom.XformOp, f"TypeRotate{order}")

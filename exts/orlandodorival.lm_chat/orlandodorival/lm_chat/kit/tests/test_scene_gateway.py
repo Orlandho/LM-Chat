@@ -86,6 +86,21 @@ def _entries_at_level(level: int) -> list[str]:
     ]
 
 
+def _add_yxz_camera(path: str, angles: tuple[float, float, float]) -> Any:  # noqa: ANN401 - a pxr Usd.Prim
+    """Add a camera with a ``rotateYXZ`` op, whatever Kit's ``primCreation`` settings are."""
+    stage = cast("Any", omni.usd.get_context().get_stage())
+    camera = stage.DefinePrim(path, "Camera")
+    float3 = stage.GetPrimAtPath(_CUBE).GetAttribute("extent").GetTypeName().scalarType
+    camera.CreateAttribute("xformOp:rotateYXZ", float3, False).Set(angles)
+    camera.GetAttribute("xformOpOrder").Set(["xformOp:rotateYXZ"])
+    return camera
+
+
+def _rotate_ops(path: str) -> list[str]:
+    prim = cast("Any", omni.usd.get_context().get_stage()).GetPrimAtPath(path)
+    return [str(name) for name in prim.GetAttribute("xformOpOrder").Get() or () if "rotate" in str(name)]
+
+
 class TestKitSceneGateway(omni.kit.test.AsyncTestCase):
     """``KitSceneGateway`` on a new stage in the default ``UsdContext``."""
 
@@ -184,52 +199,44 @@ class TestKitSceneGateway(omni.kit.test.AsyncTestCase):
         self.assertEqual(self._scene(), before)
 
     async def test_a_rotation_is_xyz_whatever_the_order_of_the_rotate_op(self) -> None:
-        """Kit gives cameras a ``rotateYXZ`` op, or, without ops, turns them in that order.
+        """A camera with a ``rotateYXZ`` op, one Kit has moved before, and prims without a rotate op.
 
-        Turned 90 degrees around X and then around Y, a prim has its x axis at -z, its y
-        axis at x and its z axis at -y. The other order gives another rotation.
+        For a camera without a rotate op, Kit's own default order is YXZ. Turned 90 degrees
+        around X and then around Y, a prim has its x axis at -z, its y axis at x and its z
+        axis at -y. The other order gives another rotation.
         """
-        camera, bare = f"{_ROOT}/Camera", f"{_ROOT}/BareCamera"
-        for path, with_ops in ((camera, True), (bare, False)):
-            omni.kit.commands.execute(
-                "CreatePrimWithDefaultXform",
-                prim_type="Camera",
-                prim_path=path,
-                select_new_prim=False,
-                create_default_xform=with_ops,
-            )
+        camera, moved, bare = f"{_ROOT}/Camera", f"{_ROOT}/MovedCamera", f"{_ROOT}/BareCamera"
+        stage = cast("Any", omni.usd.get_context().get_stage())
+        _add_yxz_camera(camera, (1.0, 2.0, 3.0))
+        for path in (moved, bare):
+            stage.DefinePrim(path, "Camera")
+        self._gateway.apply([SetTransform(moved, translate=(1.0, 2.0, 3.0))])
         omni.kit.undo.clear_stack()
         before = self._scene()
-        stage = cast("Any", omni.usd.get_context().get_stage())
-        for path in (camera, bare, _CUBE):
-            ops_before = stage.GetPrimAtPath(path).GetAttribute("xformOpOrder").Get()
+        self.assertEqual(_rotate_ops(camera), ["xformOp:rotateYXZ"])
+        self.assertEqual(_rotate_ops(moved), ["xformOp:rotateYXZ"])  # added by Kit's command
+        self.assertEqual(_rotate_ops(bare), [])
+        for path in (camera, moved, bare, _CUBE):
+            ops_before = _rotate_ops(path)
             self._gateway.apply([SetTransform(path, rotate_xyz_deg=(90.0, 90.0, 0.0))])
             matrix = cast("Any", omni.usd.get_local_transform_matrix(stage.GetPrimAtPath(path)))
             for row, expected in enumerate(((0, 0, -1), (1, 0, 0), (0, -1, 0))):
                 for column, value in enumerate(expected):
                     self.assertAlmostEqual(matrix[row][column], value, places=5, msg=f"{path} {matrix}")
             if ops_before:  # the prim keeps its rotate op
-                ops_after = stage.GetPrimAtPath(path).GetAttribute("xformOpOrder").Get()
-                self.assertEqual(list(ops_after), list(ops_before), path)
+                self.assertEqual(_rotate_ops(path), ops_before, path)
             self.assertTrue(omni.kit.undo.undo())
             self.assertEqual(self._scene(), before, path)
 
     async def test_the_rotation_that_describe_prim_shows_can_be_sent_back(self) -> None:
         """A camera shows the angles of its ``rotateYXZ`` op and the XYZ ones ``SetTransform`` takes."""
         camera = f"{_ROOT}/Camera"
-        omni.kit.commands.execute(
-            "CreatePrimWithDefaultXform",
-            prim_type="Camera",
-            prim_path=camera,
-            select_new_prim=False,
-            create_default_xform=True,
-        )
-        prim = cast("Any", omni.usd.get_context().get_stage()).GetPrimAtPath(camera)
-        prim.GetAttribute("xformOp:rotateYXZ").Set((20.0, -50.0, 130.0))
+        prim = _add_yxz_camera(camera, (20.0, -50.0, 130.0))
         before = cast("Any", omni.usd.get_local_transform_matrix(prim))
         values = {item.name: item.value_repr for item in self._gateway.describe_prim(camera).attributes}
         own, _, as_xyz = values["xformOp:rotateYXZ"].partition(" (rotate_xyz_deg: ")
         self.assertEqual(own, "[20, -50, 130]")
+        self.assertTrue(as_xyz, "no XYZ angles")
         x, y, z = cast("list[float]", json.loads(as_xyz.removesuffix(")")))
 
         self._gateway.apply([SetTransform(camera, rotate_xyz_deg=(x, y, z))])

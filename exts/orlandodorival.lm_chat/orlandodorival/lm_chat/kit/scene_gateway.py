@@ -35,9 +35,11 @@ property spec with ``UsdEditTargetUndo`` and its undo restores that spec exactly
 non-None ``prev`` is then written on top, which would author an opinion where there
 was none.
 
-``SetTransform`` rotation is Euler XYZ in degrees. ``TransformPrimSRT`` gets the same
-rotation in the order of the prim's rotate op, which it keeps: Kit creates cameras with
-``rotateYXZ``, and writes the angles it gets there as they are (``scene.usd_values.kit_rotation``).
+``SetTransform`` rotation is Euler XYZ in degrees. ``TransformPrimSRT`` writes the angles
+it gets into the prim's rotate op as they are, whatever its order, so it gets the same
+rotation in that order (``scene.usd_values.kit_rotation``). Cameras often have another
+order: Kit adds a ``rotateYXZ`` op to a camera without one when it first moves or turns
+it, or at creation when ``PrimCreationWithDefaultXformOps`` (see below) is on.
 
 ``SetTransform`` also runs ``LMChatReserveTransformSpecs`` right before
 ``TransformPrimSRT``. When the prim has no xformOps yet (Kit creates prims without them
