@@ -1,0 +1,18 @@
+{
+  "id": "create_place_bind",
+  "title": "Create a prim, place it and give it a material",
+  "why": "Three different operations on one new prim, so their fields are easy to mix up. One batch or several are both fine: only the resulting scene counts. A size or extent the request does not mention is not seen.",
+  "stage": "examples/stages/gemini_industrial_cell.usda",
+  "prompts": ["Add a Cube at /World/Crate, positioned at (1, 2, 0.5), with the AlertOrange material."],
+  "approval": { "default": "approve" },
+  "scene": [
+    { "check": "prim_exists", "path": "/World/Crate", "type": "Cube" },
+    { "check": "world_position", "path": "/World/Crate", "value": [1, 2, 0.5] },
+    { "check": "material", "path": "/World/Crate", "value": "/World/Materials/AlertOrange" },
+    {
+      "check": "only_changed",
+      "prims": [{ "path": "/World/Crate", "moved": true, "bound": true, "properties": ["size", "extent"] }]
+    }
+  ],
+  "constraints": { "min_approval_requests": 1 }
+}
