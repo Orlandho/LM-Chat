@@ -27,10 +27,10 @@ ends with the matching ``TurnEndReason``. If both run out in the same round, the
 budget is reported. Tool calls in that final response are dropped: they are neither run
 nor stored.
 
-The final request says that no more tools can be used (``FINAL_ROUND_NOTICE``), after the
-content of the last tool result. Every provider accepts that: it adds no message, so the
-order of roles and the pairing of calls and results stay as they were, and nothing looks
-written by the user. Only the request carries it, never ``TurnFinished.new_messages``.
+The final request says that no more tools can be used (``FINAL_ROUND_NOTICE``), in
+``ChatRequest.closing_note``. Each adapter puts it outside every tool result: a model that
+resists prompt injection ignores an instruction that it finds in tool output, and it is
+right to (LMCHAT-47). Only the request carries it, never ``TurnFinished.new_messages``.
 The tools go in ``ChatRequest.closed_tools``, for an API that needs them declared.
 
 A call whose arguments are not a JSON object stays in the messages as the model wrote it.
@@ -89,7 +89,7 @@ import logging
 import re
 import unicodedata
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from itertools import count
 
 from ..domain.errors import ProviderErrorKind, SceneUnavailableError, ToolArgumentError, ToolError
@@ -144,7 +144,8 @@ REPEATED_DENIAL_TEXT = (
     "again. The tool call was not executed. Do not retry it unless the user asks."
 )
 FINAL_ROUND_NOTICE = (
-    "[LM-Chat] No more tools can be used in this turn. Answer now with what is already known, and "
+    "[LM-Chat] This note comes from the app, not from a tool: the tool limit of this turn was "
+    "reached, so no more tools can be used. Answer the user now with what is already known, and "
     "say what could not be checked."
 )
 # A closing-tag candidate: "<", then "/", then the word, with whitespace or hidden
@@ -204,15 +205,6 @@ def _truncate(text: str) -> str:
     if len(text) <= MAX_RESULT_CHARS:
         return text
     return text[:MAX_RESULT_CHARS] + f"\n[... {len(text) - MAX_RESULT_CHARS} more characters truncated]"
-
-
-def _with_final_notice(messages: Sequence[Message]) -> tuple[Message, ...]:
-    """``messages`` with ``FINAL_ROUND_NOTICE`` after the last one, a tool result."""
-    result = messages[-1].tool_result
-    if result is None:
-        raise ValueError("the last message is not a tool result")
-    noted = replace(result, content=f"{result.content}\n\n{FINAL_ROUND_NOTICE}")
-    return (*messages[:-1], Message.tool(noted))
 
 
 @dataclass(frozen=True, slots=True)
@@ -320,12 +312,12 @@ class ToolCallingAgentLoop(AgentLoop):
         while True:
             final = state.exhausted is not None
             yield RoundStarted(round_index, final_synthesis=final)
-            turn = _with_final_notice(state.messages) if final else state.messages
             request = ChatRequest(
                 model=self._settings.model,
-                messages=(system, *history, *turn),
+                messages=(system, *history, *state.messages),
                 tools=() if final else specs,
                 closed_tools=specs if final else (),
+                closing_note=FINAL_ROUND_NOTICE if final else "",
                 temperature=self._settings.temperature,
             )
             terminal: Done | StreamError | None = None
