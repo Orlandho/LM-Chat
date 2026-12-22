@@ -76,6 +76,12 @@ def list_files(root: str) -> StageListing:
             it is not readable), so the files it names are unknown.
         Exception: whatever USD raises for a layer it cannot parse.
     """
+    # As when the stage was opened: a bare name (@part.usda@) is also looked for beside ``root``.
+    with Ar.ResolverContextBinder(Ar.GetResolver().CreateDefaultContextForAsset(root)):
+        return _list_files(root)
+
+
+def _list_files(root: str) -> StageListing:
     named: list[tuple[str, str]] = []
 
     def note(layer: Sdf.Layer, info: UsdUtils.DependencyInfo) -> UsdUtils.DependencyInfo:

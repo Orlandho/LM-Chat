@@ -161,13 +161,22 @@ its approval gate are not involved, so the trust model is different:
   save (`scene/usd_layers.py`); the input and the layers already open are also refused at
   start-up. That covers sublayers, references, payloads, value clips, inactive prims,
   unselected variants, links to those files, and files that are named but missing. A
-  separate process lists them once, from the root file as it is on disk at start-up, and
-  ends with the server (within 5 minutes if the server itself is killed). While the list
-  is not ready, or if it cannot be made, saving is refused; that includes a layer that
-  exists but cannot be opened (locked, damaged, no permission), and an open layer that was
-  missing while the list was made. **The list is not updated:** if a layer that is not open
-  or is missing changes on disk after start-up, the files it then names are not noticed.
-  Restart the server after such a change.
+  separate process lists them at start-up, from the root file as it is on disk, and ends
+  with the server (within 5 minutes if the server itself is killed). While the list is not
+  ready, or if it cannot be made, saving is refused; that includes a layer that exists but
+  cannot be opened (locked, damaged, no permission), and an open layer that was missing
+  while the list was made. In those cases each save makes the list again first, with the
+  changes still in memory. A new list only adds to the earlier one, and it is accepted only
+  if the file of every layer the stage has open still has the size and modification time it
+  had when it was opened, and was not saved during that: otherwise the stage could have a
+  name in memory that no file has any more, and saving stays off while that layer is open.
+  **Nothing else updates the list:** the files that an
+  edit, or a later change of a layer on disk, names are not noticed unless the stage opens
+  them. The same goes for a name with variables (`` @`"./${N}.usda"`@ ``) that stands for
+  several files, because its layer is reached with several values of `N`: USD reports one of
+  them. Restart the server after a change on disk. A restart loses the unsaved changes, so
+  save first, and restart with the saved file as `--stage` and another `--save-to`: with
+  the old `--stage`, the next save would replace the file just saved.
 - **File text is untrusted.** Unlike in the agent loop, READ results are wrapped in the
   envelope above, and so are errors that can quote the stage. Structured content carries
   the same warning in `notice`. As above, this helps the model; it is not a boundary.
@@ -176,7 +185,7 @@ its approval gate are not involved, so the trust model is different:
 - **Opening a stage reads every path it references,** including network paths. On Windows
   a UNC path (`\\server\share\...`) makes the system contact that server and may send it
   the user's Windows credentials (NTLM). Do not open stages from sources you do not trust.
-  With `--save-to`, the list above also opens layers that composition would skip, once.
+  With `--save-to`, making the list above also opens layers that composition would skip.
   Comparing the target with the list contacts no host, so a file on a share that did not
   answer is known only by the name the stage gives it.
 - Stdout carries only the protocol. Logs and USD's own messages go to stderr. An

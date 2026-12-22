@@ -350,10 +350,19 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
 - Only `save_stage` writes a file, and only to `--save-to`, replacing it if it exists. The
   server refuses a `--save-to` that is the `--stage` file or any other file the stage
   names, even one that is missing or not in use (an unselected variant, a value clip).
-- The server lists those files once, in the background, so a slow network share does not
-  delay start-up. Until the list is ready `save_stage` answers "still listing", and if it
-  cannot be made (a damaged or locked layer, over 5 minutes) saving stays off; the other
-  tools work. The list is not updated: restart the server if other layers change on disk.
+- The server lists those files in the background, so a slow network share does not delay
+  start-up. Until the list is ready `save_stage` answers that the check is still running,
+  and it refuses to save if the list cannot be made (a damaged or locked layer, over 5
+  minutes), or if a layer that the stage has open was missing when the list was made. The
+  other tools work and the changes stay in memory. In those cases each `save_stage` makes the
+  list again first: solve the cause and save again.
+- That recovery needs the layers the stage has open to be on disk as they were when it
+  opened them. If another program has saved one since, saving stays off while the stage has
+  that layer open.
+- Other changes on disk are not noticed: restart the server if a file that the stage names
+  changes, or one that was missing appears. **A restart loses the unsaved changes**, so save
+  first, and restart with the saved file as `--stage` and another `--save-to`. With the old
+  `--stage`, the next save would replace the file you just saved.
 - As with the CLI, only the root layer is saved, and a relative reference breaks if
   `--save-to` is in another folder.
 
