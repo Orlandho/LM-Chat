@@ -24,7 +24,8 @@ Any contribution, fork, or variant of this codebase MUST comply with the followi
 
 ### 2.1. Non-Destructive USD Mutations (Command Pattern)
 - **Hard Rule:** Never mutate the `pxr.Usd` Stage directly via destructive writes that bypass Omniverse history.
-- **Implementation:** All prim creation, transformation, shading, or physics operations must be executed via `omni.kit.commands.execute()` or wrapped in reversible undo blocks. Native `Ctrl+Z` / `Ctrl+Y` support must always remain intact.
+- **Implementation:** In Kit, the typed write tool (`apply_scene_ops`) runs every operation as a Kit command inside one undo group (`kit/scene_gateway.py`), so one `Ctrl+Z` reverts the whole batch. New write tools must do the same.
+- **Exception:** `run_python`. Only what its code does through `omni.kit.commands` can be undone. Direct USD API edits bypass Kit's undo stack and are neither undone nor rolled back, so prefer `apply_scene_ops`.
 
 ### 2.2. Sacred 60 FPS Async Execution Loop
 - **Hard Rule:** Heavy computation, network I/O, or LLM token streaming must **NEVER** block the Omniverse main rendering thread.
@@ -72,11 +73,15 @@ The software version MUST remain 100% identical across all target files:
 > ⚠️ **Sanity Check Rule:** Never edit version numbers manually in only one file. Always run `python scripts/release.py [patch|minor|major] --dry-run` to verify synchronization across all files before cutting a release.
 
 ### 3.3. How to cut a release
-1. Run the Kit tests locally (`scripts/run_kit_tests.ps1`); they cannot run on GitHub runners.
-2. On a release branch from `develop`: `python scripts/release.py <patch|minor|major> --no-tag`. It syncs the version in every file above, adds a section to `docs/CHANGELOG.md` (edit it into real release notes) and makes one commit. Example: `major` takes `1.2.0` to `2.0.0`.
-3. PR the release branch to `main`, with CI green, and merge it.
-4. Tag the merge commit on `main` and push the tag: `git tag -a v2.0.0 <sha> -m "Release v2.0.0" && git push origin v2.0.0`.
-5. `.github/workflows/release.yml` then runs on the tag. It refuses a tag whose commit is not reachable from `main`, or that does not match the version in `extension.toml`. It requires the full CI workflow to pass, builds `orlandodorival.lm_chat-vX.Y.Z.zip`, and publishes the GitHub release with that version's `docs/CHANGELOG.md` section as notes.
+The ruleset of `main` blocks deletion and force pushes. It takes changes only through a PR, squash merged, that is up to date with `main` and green in the `test` check. Nobody can bypass it.
+
+1. **Version and changelog, in a normal PR to `develop`.** On a branch from `develop`: `python scripts/release.py <patch|minor|major> --no-tag`. It syncs the version in every file above, sets the date in `CITATION.cff`, adds a placeholder section to `docs/CHANGELOG.md` and makes one local commit. Example: `major` takes `1.2.0` to `2.0.0`. Then edit the changelog: replace the placeholder with real release notes. If the version already has an `unreleased` section, put the date on that one and delete the placeholder; with both, the GitHub release would publish both.
+2. **Final QA on the exact `develop` commit to release.** Its three CI jobs must be green (`test`, `ts-agent` and `ts-agent-e2e`; the ruleset only checks `test`), and the Kit tests must pass locally (`scripts/run_kit_tests.ps1`); they cannot run on GitHub runners.
+3. **PR from `develop` to `main`.** The owner squash merges it by hand.
+4. **Tag the new commit on `main`** and push the tag: `git tag -a v2.0.0 <sha> -m "Release v2.0.0" && git push origin v2.0.0`.
+5. **Merge `main` back into `develop`** with a merge commit, not a squash. Otherwise `develop` does not contain the squash commit, and the next release PR is not up to date with `main`.
+
+`.github/workflows/release.yml` runs when the tag is pushed. It refuses a tag whose commit is not reachable from `main`, or that does not match the version in `extension.toml`. It requires the full CI workflow to pass, builds `orlandodorival.lm_chat-vX.Y.Z.zip`, and publishes the GitHub release with that version's `docs/CHANGELOG.md` section as notes.
 
 ### 3.4. Packaging for NVIDIA Omniverse
 The release zip has the top-level directory `orlandodorival.lm_chat/`, always. Never put the repository name or the version in the root folder, as Kit requires an exact directory match for its Extension Manager.
@@ -85,9 +90,14 @@ The release zip has the top-level directory `orlandodorival.lm_chat/`, always. N
 
 ## 🧪 4. Testing, Mocks & CI/CD Invariants
 
-- **CI Must Be Green:** No Pull Request shall be merged unless `.github/workflows/test.yml` passes: `ruff check`, `ruff format --check`, `pyright` (strict) and `pytest`, on Python 3.11. Reproduce it locally with `pip install -r requirements-test.txt`, then `ruff check`, `ruff format --check`, `pyright` and `python -m pytest`.
+- **CI Must Be Green:** No Pull Request shall be merged unless the three jobs of `.github/workflows/test.yml` pass:
+  - `test`, on Python 3.11. Locally: `pip install -r requirements-test.txt`, then `ruff check`, `ruff format --check`, `pyright` (strict) and `python -m pytest`.
+  - `ts-agent`, on Node 26. Locally, in `ts/agent`: `npm ci --ignore-scripts`, `npm run check` and `npm run build`.
+  - `ts-agent-e2e`, the TypeScript agent against the Python MCP server. Locally, in `ts/agent`: `npm run test:e2e`. It needs the packages of both jobs above, and is skipped locally if it finds no Python with `mcp` and `usd-core`.
 - **No Fake Omniverse:** `pytest` runs on plain Python with the real `usd-core` and no stand-ins for `omni` or `pxr`. Code that needs Kit is tested by the Kit tests in `orlandodorival.lm_chat.kit.tests`, run locally with `scripts/run_kit_tests.ps1` (GitHub runners have no Kit SDK).
 - **Tests Never Touch the Real Home:** an autouse fixture in `tests/conftest.py` points `HOME`, `USERPROFILE` and `Path.home()` at a temporary directory.
+- **The Owner's Files Are Off Limits:** agents and tests never read, write or delete the real `.lm_chat` folder in the home directory. Before running anything that uses the chat history, set the environment variable `LM_CHAT_STORAGE_PATH` to a temporary folder; it replaces `~/.lm_chat/sessions`. They never write the real settings file, `~/.omni_lm_chat/settings.json`, either. That variable does not move it; give the CLI another file with `--settings FILE`.
+- **Live Runs Keep Their Raw Output:** every live run with a model keeps its raw console output in a file next to the run's record, failed runs included. Check it for keys and personal data before committing it.
 - **Production Code Is Mock-Free:** no `unittest.mock` and no "am I under test" branches outside the test modules (`kit/tests/`).
 - **Pre-Commit Verification:** Run `uvx --from commitizen cz check --message "<your message>"` or use `pre-commit` to prevent committing invalid git messages.
 
@@ -99,11 +109,14 @@ The release zip has the top-level directory `orlandodorival.lm_chat/`, always. N
 2. **Feature Branches:** All work must originate from dedicated branches:
    - `feat/<feature-name>` for new features.
    - `fix/<bug-name>` for bug fixes.
+   - `docs/<topic>` for documentation.
+   - `chore/<task>` for maintenance.
    - `jules/<task-description>` for autonomous tasks dispatched to Jules.
 3. **Pull Request & Code Review:**
    - Every PR must detail: (1) Problem solved, (2) Architectural changes, (3) Testing evidence.
-   - All AI-generated PRs must undergo human/supervisory code review prior to merge.
-4. **Merge Method:** Always use **Squash and Merge** to maintain a clean, linear, and bisect-friendly git history on `main`.
+   - Every AI-generated PR gets an independent review, by a person or agent other than its author, before it is merged. Only the owner merges to `main`.
+   - A PR is merged only after it was updated with the current `develop` and all CI jobs passed on that exact commit.
+4. **Merge Method:** PRs to `develop` use a merge commit. PRs to `main` use **Squash and Merge**, which keeps the history of `main` clean and linear.
 
 ---
 
@@ -124,8 +137,8 @@ To guarantee that `LM-Chat` remains permanently at the cutting edge of Spatial a
    - Any agent proposing models, endpoints, or capabilities based purely on static memory without live verification is committing an architectural violation.
 
 2. **Mandatory Pre-Flight Research (`search_web` & Live Discovery):**
-   - Before drafting implementation plans, modifying provider catalogs, or implementing protocol handlers, agents **MUST** execute live web searches (`search_web`) or query upstream official API endpoints (`/v1/models`, `/api/tags`, official docs) to verify the actual state of the art (e.g., current frontier lineages: OpenAI GPT-6 Astra/Sol/Luna, Anthropic Claude Opus 5.5 / Fable 5.1 / Sonnet 5.5, Google Gemini 3.8 / 3.7 Flash, NVIDIA Nemotron 3.5 / Cosmos 3, DeepSeek V4/R1, Qwen 3.6, Llama 4).
+   - Before drafting implementation plans, modifying provider catalogs, or implementing protocol handlers, agents **MUST** execute live web searches (`search_web`) or query upstream official API endpoints (`/v1/models`, `/api/tags`, official docs) to verify the actual state of the art. This file names no models, because such a list ages. The default models are in `evals/__main__.py` (`PRESETS`) and `ts/agent/src/providers/index.ts` (`DEFAULT_MODELS`); the provider profiles are in `app/settings.py` (`default_settings`).
 
 3. **Software Architecture Invariant (Dynamic Self-Updating Systems):**
-   - All client software developed in this repository must implement active discovery mechanisms (`fetch_remote_models`, dynamic `/v1/models` querying, and live GUI refresh buttons) so that end users and autonomous agents never depend on hardcoded legacy lists.
+   - Every provider adapter of the Python core must be able to ask its provider for the available models (`list_models` in `providers/base.py`), so that users do not depend on a hardcoded list. A profile without a model uses the first one listed.
 

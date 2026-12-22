@@ -128,8 +128,13 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   is saved, the newest chat comes back when the extension starts again, and a "Saved
   chats" list opens, filters (by title), refreshes and deletes chats (two clicks: Delete,
   then Confirm); New chat starts an empty one. A turn that a provider error ended is saved
-  with the next good turn, or when the user leaves the chat. Kit setting
-  `/exts/orlandodorival.lm_chat/saveHistory` (default true). Headless logic in `app/sessions.py` (`SessionManager`).
+  with the next good turn, when the user leaves the chat, or when the extension closes.
+  The last two never replace a chat that another Kit app changed: a separate chat is
+  saved. If its file is gone, leaving saves a new chat, with a notice, and closing saves
+  nothing, unless a damaged version of the chat is in quarantine. If a chat cannot be saved when the user leaves it, it stays open, and
+  only the separate "Discard and continue" button drops the unsaved turns, which the
+  window names. Kit setting `/exts/orlandodorival.lm_chat/saveHistory` (default true). Headless logic in
+  `app/sessions.py` (`SessionManager`).
 
 ### Fixed
 
@@ -170,6 +175,17 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - An MCP server that needs over 5 s to start (a first `npx` download, an antivirus scan)
   no longer loses its tools: its late answer to the version probe is used. A server that
   answers nothing within 60 s is skipped with a message that says so. (LMCHAT-45)
+- Anthropic: tool calls run only when the response stopped to use tools. A refusal, output
+  that never matched a schema, and a token limit reached inside a tool call or before any
+  text now end the turn with an error that says so, instead of a cut call or a blank answer.
+  An API error message shows the wait the server asks for (`Retry-After`). (LMCHAT-43)
+- Evaluation cost cap: cached prompt tokens are counted and priced, a missing final output
+  count is charged as the worst case, and the prompt estimate is one token per byte; the
+  old one was too low for Claude's tokenizer. Prices for `claude-sonnet-5-6` and
+  `claude-opus-5-6`. (LMCHAT-43)
+- Evaluation: a refused request (Claude, or a prompt blocked by Gemini) and an output limit
+  that Claude reached before a usable answer are failed scenarios with their reason, not
+  provider errors that make the run partial. (LMCHAT-43)
 
 ### Changed
 
