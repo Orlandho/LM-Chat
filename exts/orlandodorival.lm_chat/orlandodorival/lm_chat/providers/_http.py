@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from ..domain.errors import ProviderError, ProviderErrorKind
-from ..domain.events import Done, StreamError, StreamEvent
+from ..domain.events import Done, StreamError, StreamEvent, Usage
 from ..domain.values import JsonObject
 from ._sse import SseEvent, SseProtocolError, iter_sse
 from .base import ProviderConfig
@@ -83,6 +83,7 @@ class HttpFailure(Exception):
         self.message = message
         self.status = status
         self.retryable = retryable
+        self.usage: Usage | None = None  # set by a parser that rejects a finished response
 
 
 def protocol_failure(message: str) -> HttpFailure:
@@ -92,7 +93,13 @@ def protocol_failure(message: str) -> HttpFailure:
 
 def to_stream_error(failure: HttpFailure) -> StreamError:
     """Convert a failure into the terminal stream event."""
-    return StreamError(failure.kind, failure.message, status=failure.status, retryable=failure.retryable)
+    return StreamError(
+        failure.kind,
+        failure.message,
+        status=failure.status,
+        retryable=failure.retryable,
+        usage=failure.usage,
+    )
 
 
 def to_provider_error(failure: HttpFailure) -> ProviderError:

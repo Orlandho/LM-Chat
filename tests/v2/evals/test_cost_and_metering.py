@@ -159,6 +159,15 @@ async def test_missing_usage_is_unknown_and_charged_at_the_worst_case() -> None:
     assert budget.spent == estimate_tokens(REQUEST) + 10
 
 
+async def test_a_refusal_is_charged_what_it_reported() -> None:
+    budget = CostBudget(DOLLAR_PER_TOKEN, math.inf)
+    refusal = StreamError(ProviderErrorKind.REFUSAL, "no", usage=Usage(100, 3))
+    provider, _ = metered(budget, [refusal])
+    await collect(provider, REQUEST)
+    assert [(r.input_tokens, r.output_tokens) for r in provider.requests] == [(100, 3)]
+    assert budget.spent == 103
+
+
 async def test_a_request_over_the_cap_is_never_sent() -> None:
     provider, inner = metered(CostBudget(DOLLAR_PER_TOKEN, 5), answer(None))
     assert await collect(provider, REQUEST) == [StreamError(ProviderErrorKind.BAD_REQUEST, COST_CAP_MESSAGE)]

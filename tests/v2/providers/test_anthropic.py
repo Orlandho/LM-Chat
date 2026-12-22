@@ -281,13 +281,13 @@ async def test_a_refusal_is_an_error_with_its_explanation(server: FakeServer) ->
         text = block_start(0, {"type": "text", "text": "partial"})
         server.script("POST", PATH, Script(chunks=[START, text, stop, STOP]))
         error = terminal_of(await collect(make(server), request()))
-        assert error == StreamError(ProviderErrorKind.BAD_REQUEST, message)
+        assert error == StreamError(ProviderErrorKind.REFUSAL, message, usage=Usage(25, 3))
 
 
 @pytest.mark.parametrize(
     ("reason", "kind"),
     [
-        ("max_tokens", ProviderErrorKind.BAD_REQUEST),
+        ("max_tokens", ProviderErrorKind.OUTPUT_LIMIT),
         ("model_context_window_exceeded", ProviderErrorKind.CONTEXT_LENGTH),
         ("schema_enforcement_failed", ProviderErrorKind.PROTOCOL),
         ("pause_turn", ProviderErrorKind.PROTOCOL),
@@ -329,6 +329,7 @@ async def test_thinking_that_uses_up_max_tokens_is_an_error(server: FakeServer) 
     server.script("POST", PATH, Script(chunks=chunks))
     error = terminal_of(await collect(make(server), request()))
     assert isinstance(error, StreamError)
+    assert error.kind is ProviderErrorKind.OUTPUT_LIMIT
     assert "max_tokens" in error.message
     assert "before any answer" in error.message
 

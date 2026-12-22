@@ -91,12 +91,17 @@ class Done:
 
 @dataclass(frozen=True, slots=True)
 class StreamError:
-    """Terminal event of a failed stream. ``message`` never contains secrets."""
+    """Terminal event of a failed stream. ``message`` never contains secrets.
+
+    ``usage`` is set when the server finished the response and reported its tokens, but the
+    response is no answer (a refusal, for example).
+    """
 
     kind: ProviderErrorKind
     message: str
     status: int | None = None
     retryable: bool = False
+    usage: Usage | None = None
 
 
 StreamEvent: TypeAlias = TextDelta | ReasoningDelta | ToolCallDelta | Done | StreamError

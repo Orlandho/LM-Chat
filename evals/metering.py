@@ -29,6 +29,8 @@ from .pricing import CostBudget
 
 COST_CAP_MESSAGE = "evaluation cost cap reached; the request was not sent"
 EMPTY_ANSWER_MESSAGE = "the stream ended with no text, tool call or usage"
+# Errors that are the model's own result: the scenario fails, and the run stays complete.
+MODEL_FAILURES = frozenset({ProviderErrorKind.REFUSAL, ProviderErrorKind.OUTPUT_LIMIT})
 # One token per UTF-8 byte is far above real text, also for JSON, digits and signatures. The
 # current Claude tokenizer gives about 2.5 characters per token on average
 # (https://platform.claude.com/docs/en/models/overview), so chars / 3 was too low.
@@ -42,7 +44,7 @@ _SESSION_ARGUMENT = re.compile(r":SDF_FORMAT_ARGS:lmchat_session=[0-9a-f]+")
 
 @dataclass(frozen=True, slots=True)
 class RequestMetrics:
-    """One completed request. Token counts are None when the server reported none."""
+    """One completed request, a refused one included. Token counts are None when none were reported."""
 
     ttft_ms: float | None
     total_ms: float
@@ -138,10 +140,12 @@ class MeteredProvider(ChatProvider):
                 now = self._clock()
                 if isinstance(event, Done) and _is_empty(event):
                     event = StreamError(ProviderErrorKind.PROTOCOL, EMPTY_ANSWER_MESSAGE)  # noqa: PLW2901
-                if isinstance(event, Done):
+                if isinstance(event, Done) or (
+                    isinstance(event, StreamError) and event.kind in MODEL_FAILURES
+                ):
                     settled = True
                     ttft_ms = None if first is None else (first - start) * 1000
-                    self._settle(event, estimate, ttft_ms, (now - start) * 1000)
+                    self._settle(event.usage, estimate, ttft_ms, (now - start) * 1000)
                 elif isinstance(event, StreamError):
                     if first is None and _never_generated(event):
                         worst_output = 0
@@ -154,8 +158,8 @@ class MeteredProvider(ChatProvider):
             if isinstance(events, AsyncGenerator):
                 await events.aclose()
 
-    def _settle(self, done: Done, estimate: int, ttft_ms: float | None, total_ms: float) -> None:
-        usage = done.usage or Usage()
+    def _settle(self, usage: Usage | None, estimate: int, ttft_ms: float | None, total_ms: float) -> None:
+        usage = usage or Usage()
         tokens_in, tokens_out = usage.input_tokens, usage.output_tokens
         # Without a usage report, charge the worst case: the cap must not leak.
         cost = self._budget.add(

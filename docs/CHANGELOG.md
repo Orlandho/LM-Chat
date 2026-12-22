@@ -171,6 +171,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   count is charged as the worst case, and the prompt estimate is one token per byte; the
   old one was too low for Claude's tokenizer. Prices for `claude-sonnet-5-6` and
   `claude-opus-5-6`. (LMCHAT-43)
+- Evaluation: a refused request (Claude, or a prompt blocked by Gemini) and an output limit
+  that Claude reached before a usable answer are failed scenarios with their reason, not
+  provider errors that make the run partial. (LMCHAT-43)
 
 ### Changed
 

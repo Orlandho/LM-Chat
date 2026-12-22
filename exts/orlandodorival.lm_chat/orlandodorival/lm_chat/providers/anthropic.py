@@ -434,7 +434,11 @@ class _AnthropicParser(StreamParser):
                 order.append(ContentBlock(BlockKind.REASONING, len(reasoning)))
                 reasoning.append(ReasoningBlock(joined, block.signature or None))
         message = Message.assistant("".join(text), tool_calls=tuple(calls), reasoning=tuple(reasoning))
-        self._check_usable(message)
+        try:
+            self._check_usable(message)
+        except HttpFailure as failure:
+            failure.usage = self._total_usage()  # billed all the same
+            raise
         if tuple(order) != message.ordered_blocks():
             # Interleaved blocks (thinking after text or a tool call): keep the order.
             message = replace(message, blocks=tuple(order))
@@ -443,7 +447,7 @@ class _AnthropicParser(StreamParser):
     def _check_usable(self, message: Message) -> None:
         """Raise when the stop reason says that the response is no answer (see the module docstring)."""
         if self._stop == "refusal":
-            raise HttpFailure(ProviderErrorKind.BAD_REQUEST, self._refusal_text())
+            raise HttpFailure(ProviderErrorKind.REFUSAL, self._refusal_text())
         if self._stop == "schema_enforcement_failed":
             raise protocol_failure("the model's output did not match a tool or output schema; discarded")
         cut_calls = bool(message.tool_calls) and self._stop != "tool_use"
@@ -453,7 +457,7 @@ class _AnthropicParser(StreamParser):
             what = "in a tool call" if cut_calls else "before any answer"
             if self._stop == "max_tokens":
                 text = f"the response reached the output token limit (max_tokens) {what}; thinking counts too"
-                raise HttpFailure(ProviderErrorKind.BAD_REQUEST, text)
+                raise HttpFailure(ProviderErrorKind.OUTPUT_LIMIT, text)
             text = f"the response filled the model's context window {what}"
             raise HttpFailure(ProviderErrorKind.CONTEXT_LENGTH, text)
         if cut_calls:
