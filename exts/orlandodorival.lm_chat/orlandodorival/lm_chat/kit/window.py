@@ -15,8 +15,10 @@ Saved chats (``app.sessions.SessionManager``, when chat history is on):
       error. A stopped turn changes nothing (ADR-006), so nothing is saved for it. A
       turn that a provider error ends stays in the open chat but is not saved by
       itself: the next turn that ends well, leaving the chat (Open, New chat), or
-      closing the extension saves it too. The save at closing never replaces a file that
-      another Kit app changed (the chat gets a new id) nor restores one it deleted.
+      closing the extension saves it too. Those last two saves never replace a file that
+      another Kit app changed: the chat is saved as a separate one. If it was deleted
+      there, leaving saves a new chat, and closing saves nothing. A notice says what
+      leaving saved. The save after a turn replaces the file in any case.
     - If the save before Open or New chat fails, the chat stays open and the window
       offers "Discard and continue", a separate button, for that one action. Clicking
       the original control again only tries to save again, and any other action
@@ -419,13 +421,27 @@ class ChatController:
     def _leave(self, go: Callable[[], bool], *, then: str, again: str) -> bool:
         """Save what the open chat has unsaved, then ``go``; returns what ``go`` returns.
 
-        If the save fails, the chat stays open (False) and the window offers
-        ``discard_and_continue`` for ``go``. ``then`` says what ``go`` does and ``again``
-        how to retry it.
+        If another Kit app changed or deleted the chat, it is saved as a separate one and
+        a notice says so. If the save fails, the chat stays open (False) and the window
+        offers ``discard_and_continue`` for ``go``. ``then`` says what ``go`` does and
+        ``again`` how to retry it.
         """
-        error = self._save() if self._has_unsaved() else None
+        error: str | None = None
+        notice: str | None = None
+        if self._sessions is not None and self._has_unsaved():
+            try:
+                notice = self._sessions.record_before_leaving(self._history)
+            except ConfigError as exc:
+                _LOG.warning("LM-Chat: chat history not saved: %s", exc)
+                error = str(exc)
+            else:
+                self._saved = len(self._history)
+            self._show_sessions()
         if error is None:
-            return go()
+            done = go()
+            if notice:  # after ``go``, which clears the transcript
+                self.notify(notice)
+            return done
         self._refused = go
         turns = _name_turns(self._history[self._saved :])
         text = (

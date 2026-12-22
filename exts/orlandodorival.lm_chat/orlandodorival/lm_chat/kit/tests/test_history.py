@@ -504,14 +504,71 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         self.assertEqual(self._extension.controller.history, messages)
         self.assertEqual(len(self._files()), 1)
 
+    def _change_elsewhere(self, path: Path) -> tuple[Message, ...]:
+        """Add a turn to the chat in ``path`` as another Kit app does; returns its messages."""
+        other = SessionManager(HistoryStore(self._folder))
+        saved = other.open(path.stem).messages
+        theirs = (*saved, Message.user("Elsewhere"), Message.assistant("Good."))
+        other.record(theirs)
+        return theirs
+
+    async def test_leaving_keeps_the_turns_another_app_saved(self) -> None:
+        """New chat saves a separate copy and says so."""
+        messages = await self._fail_a_turn()
+        path = self._files()[0]
+        theirs = self._change_elsewhere(path)
+        await ui_test.find(_NEW).click()
+        controller, window = self._extension.controller, self._extension.window
+        notice = '"First" had changed in another window, so a separate copy was saved.'
+        self.assertEqual(list(window.transcript()), [("notice", notice)])
+        self.assertEqual(len(self._files()), 2)
+        copy = next(i for i in window.listed_sessions() if i != path.stem)
+        self.assertTrue(controller.open_session(copy))
+        self.assertEqual(controller.history, messages)
+        self.assertTrue(controller.open_session(path.stem))
+        self.assertEqual(controller.history, theirs)
+
+    async def test_leaving_a_chat_another_app_deleted_saves_a_new_one(self) -> None:
+        """Opening another chat keeps the unsaved turn in a new chat and says so."""
+        other, messages = await self._two_chats()
+        controller, window = self._extension.controller, self._extension.window
+        deleted = _require(controller.sessions, "sessions").current.id
+        (self._folder / f"{deleted}.json").unlink()
+        self.assertTrue(controller.open_session(other))
+        notice = '"First" was deleted in another window, so it was saved as a new chat.'
+        self.assertEqual(window.transcript()[-1], ("notice", notice))
+        self.assertEqual(len(self._files()), 2)
+        self.assertNotIn(deleted, window.listed_sessions())
+        copy = next(i for i in window.listed_sessions() if i != other)
+        self.assertTrue(controller.open_session(copy))
+        self.assertEqual(controller.history, messages)
+
+    async def test_leaving_offers_to_discard_when_the_copy_cannot_be_saved(self) -> None:
+        """As for any failed save: the chat stays open until a retry works."""
+        messages = await self._fail_a_turn()
+        path = self._files()[0]
+        self._change_elsewhere(path)
+        written = path.read_bytes()
+        controller, window = self._extension.controller, self._extension.window
+
+        def fail(_session: ChatSession) -> ChatSession:
+            raise ConfigError("disk full")
+
+        with patch.object(_require(controller.sessions, "sessions").store, "save", fail):
+            self.assertFalse(controller.new_chat())
+        self.assertIn("disk full", window.discard_offer())
+        self.assertEqual(controller.history, messages)
+        self.assertEqual(path.read_bytes(), written)
+        self.assertEqual(len(self._files()), 1)
+        self.assertTrue(controller.new_chat())
+        self.assertEqual(window.discard_offer(), "")
+        self.assertEqual(len(self._files()), 2)
+
     async def test_closing_keeps_the_turns_another_app_saved(self) -> None:
         """Both versions of the chat are kept, and closing twice saves only one copy."""
         messages = await self._fail_a_turn()
         path = self._files()[0]
-        other = SessionManager(HistoryStore(self._folder))
-        other.open(path.stem)
-        theirs = (*messages[:2], Message.user("Elsewhere"), Message.assistant("Good."))
-        other.record(theirs)
+        theirs = self._change_elsewhere(path)
         written = path.read_bytes()
 
         self._extension.controller.close()

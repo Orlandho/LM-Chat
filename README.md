@@ -109,7 +109,7 @@ untested.
 ## Requirements
 
 - An Omniverse Kit app.
-  - **Kit 107.3.7:** the Kit test suite passes (52 tests in one Kit process: smoke, saved chats, scene
+  - **Kit 107.3.7:** the Kit test suite passes (55 tests in one Kit process: smoke, saved chats, scene
     gateway, Python executor and the end-to-end acceptance test).
   - **Kit 110:** the extension loads (maintainer check). The Kit test suite has not been
     run on it yet.
@@ -448,9 +448,13 @@ Known limits of the 2.0.0 design:
   when you leave it, it stays open until you click "Discard and continue" or a save works;
   closing Kit then loses what is not saved.
 - Run one Kit app with LM-Chat per history folder at a time. A second one opens the same
-  newest chat, and the last save of that chat wins. Only the save when Kit closes is
-  careful: if the other app changed the chat, the closing one saves its version as a
-  separate chat, and if the other app deleted it, the chat stays deleted.
+  newest chat.
+  - Not protected: the save after each turn that ends well. The last save of the chat wins,
+    so turns the other app added are lost, and a chat it deleted comes back.
+  - Protected: the save of an unsaved turn when you leave the chat (open another or start a
+    new one) or when Kit closes. If the other app changed the chat, your version is saved
+    as a separate chat. If the other app deleted it, leaving saves it as a new chat, and
+    closing Kit saves nothing. When you leave a chat, a notice says what was saved.
 - `run_python` has no timeout: an endless loop blocks Kit's main thread. Direct USD API
   edits in it bypass Kit's undo stack.
 - `tool_timeout_s` only interrupts tools that await (MCP). Scene tools and `run_python`

@@ -20,9 +20,9 @@ Rules:
       for another reason is skipped and reported, and left where it is.
     - A v1 file is never written: continuing its chat saves a copy (``record``).
     - One host per history folder at a time. A second one restores the same newest chat,
-      and the last save of that chat wins; no file is damaged. The save of a host that
-      closes is the exception: it never replaces what another host wrote, nor restores
-      what it deleted (``record_at_exit``).
+      and the last ``record`` of that chat wins; no file is damaged. The saves the user
+      did not ask for never replace what another host wrote, nor restore the file it
+      deleted: ``record_before_leaving`` and ``record_at_exit``.
     - An operation the user asked for that fails (a save, opening or deleting a chat)
       raises ``ConfigError`` with a message the host shows as is. The current session
       is unchanged then.
@@ -249,25 +249,59 @@ class SessionManager:
             ConfigError: nothing could be written; every existing file is unchanged.
         """
         session = self._with(messages)
-        known = self._current.digest is not None
-        if self._current.legacy and known and self._store.is_missing(self._current.id):
-            result = NotReplaced.MISSING
-        else:
-            result = self._store.save_if_unchanged(session)
+        result = self._save_if_unchanged(session)
         if result is NotReplaced.MISSING:
             _LOG.warning("history: chat %s was deleted elsewhere; it is not saved again", self._current.id)
-            return
-        if isinstance(result, NotReplaced):
-            copy = replace(session, id=new_session_id(), digest=None)
-            _LOG.warning(
-                "history: the file of chat %s is %s; this window's chat is saved as %s",
-                session.id,
-                result.value,
-                copy.id,
-            )
-            result = self._store.save(copy)
-        self._current = result
-        self._index[result.id] = _summary(result)
+        elif isinstance(result, NotReplaced):
+            self._save_copy(session, result)
+
+    def record_before_leaving(self, messages: Sequence[Message]) -> str | None:
+        """``record`` before the host shows another chat: the user asked only to leave.
+
+        Like ``record_at_exit``, it never overwrites or restores what another host did.
+        If the file was changed or deleted there, the chat is saved under a new id. Returns
+        a notice for the user then, else None.
+
+        Raises:
+            ConfigError: nothing was saved, also when the file cannot be checked or
+                replaced now: the user can try again. Every existing file is unchanged.
+        """
+        session = self._with(messages)
+        old_id = self._current.id
+        result = self._save_if_unchanged(session)
+        if not isinstance(result, NotReplaced):
+            return None
+        if result is NotReplaced.UNAVAILABLE:
+            raise ConfigError("its file could not be read or replaced; another program may be using it")
+        self._save_copy(session, result)
+        if result is NotReplaced.CHANGED:
+            return f'"{session.title}" had changed in another window, so a separate copy was saved.'
+        self._index.pop(old_id, None)
+        return f'"{session.title}" was deleted in another window, so it was saved as a new chat.'
+
+    def _save_if_unchanged(self, session: ChatSession) -> ChatSession | NotReplaced:
+        """Save ``session``, the current one with new messages, unless another host touched its file."""
+        known = self._current.digest is not None
+        if self._current.legacy and known and self._store.is_missing(self._current.id):
+            return NotReplaced.MISSING
+        result = self._store.save_if_unchanged(session)
+        if not isinstance(result, NotReplaced):
+            self._set_saved(result)
+        return result
+
+    def _save_copy(self, session: ChatSession, reason: NotReplaced) -> None:
+        copy = self._store.save(replace(session, id=new_session_id(), digest=None))
+        _LOG.warning(
+            "history: the file of chat %s is %s; this window's chat was saved as %s",
+            session.id,
+            reason.value,
+            copy.id,
+        )
+        self._set_saved(copy)
+
+    def _set_saved(self, session: ChatSession) -> None:
+        self._current = session
+        self._index[session.id] = _summary(session)
 
     def _with(self, messages: Sequence[Message]) -> ChatSession:
         """The current session with ``messages``; under a new id if its file is a v1 file."""

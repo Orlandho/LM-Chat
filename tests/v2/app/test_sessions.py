@@ -320,6 +320,78 @@ def test_exit_with_a_v1_chat(folder: Path, deleted: bool) -> None:
         _assert_kept_as_a_copy(folder, manager, path)
 
 
+# The save before the user leaves a chat
+
+
+def test_leaving_saves_in_the_same_file_when_it_is_unchanged(folder: Path) -> None:
+    ours, _theirs, path = _two_hosts(folder)
+    assert ours.record_before_leaving(UNSAVED) is None
+    assert _json_files(folder) == [path.name]
+    assert HistoryStore(folder).load(path.stem).messages == UNSAVED
+
+
+def test_leaving_keeps_the_turns_another_host_saved(folder: Path) -> None:
+    ours, theirs, path = _two_hosts(folder)
+    theirs.record(SECOND)
+    written = path.read_bytes()
+    notice = ours.record_before_leaving(UNSAVED)
+    assert notice == '"Make a red cube" had changed in another window, so a separate copy was saved.'
+    assert path.read_bytes() == written
+    _assert_kept_as_a_copy(folder, ours, path)
+    assert {s.id for s in ours.summaries()} == {path.stem, ours.current.id}
+
+
+def test_leaving_saves_a_chat_deleted_elsewhere_as_a_new_one(folder: Path) -> None:
+    ours, theirs, path = _two_hosts(folder)
+    assert theirs.delete(path.stem)
+    notice = ours.record_before_leaving(UNSAVED)
+    assert notice == '"Make a red cube" was deleted in another window, so it was saved as a new chat.'
+    assert ours.current.id != path.stem
+    assert _json_files(folder) == [f"{ours.current.id}.json"]
+    assert HistoryStore(folder).load(ours.current.id).messages == UNSAVED
+    assert [s.id for s in ours.summaries()] == [ours.current.id]
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_leaving_when_the_copy_cannot_be_saved_can_be_tried_again(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, deleted: bool
+) -> None:
+    ours, theirs, path = _two_hosts(folder)
+    if deleted:
+        theirs.delete(path.stem)
+    else:
+        theirs.record(SECOND)
+    before = {p.name: p.read_bytes() for p in folder.iterdir()}
+
+    def fail(_src: object, _dst: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(_files.os, "replace", fail)
+        with pytest.raises(ConfigError, match="No space left"):
+            ours.record_before_leaving(UNSAVED)
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+    assert ours.record_before_leaving(UNSAVED) is not None  # still knows what happened
+    assert HistoryStore(folder).load(ours.current.id).messages == UNSAVED
+
+
+def test_leaving_a_chat_whose_file_is_locked_fails_and_makes_no_copy(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ours, _theirs, path = _two_hosts(folder)
+
+    def locked(_src: object, _dst: object) -> None:
+        raise PermissionError(13, "The file is in use")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(_files.os, "replace", locked)
+        with pytest.raises(ConfigError, match="another program may be using it"):
+            ours.record_before_leaving(UNSAVED)
+    assert _json_files(folder) == [path.name]
+    assert ours.record_before_leaving(UNSAVED) is None
+    assert HistoryStore(folder).load(path.stem).messages == UNSAVED
+
+
 # Corrupt and unreadable files
 
 

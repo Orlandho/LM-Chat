@@ -129,10 +129,11 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   chats" list opens, filters (by title), refreshes and deletes chats (two clicks: Delete,
   then Confirm); New chat starts an empty one. A turn that a provider error ended is saved
   with the next good turn, when the user leaves the chat, or when the extension closes.
-  The save at closing never replaces a chat that another Kit app changed (it saves a
-  separate chat) and never restores one that it deleted. If a chat cannot be saved when the user leaves it, it stays open, and only the separate
-  "Discard and continue" button drops the unsaved turns, which the window names. Kit
-  setting `/exts/orlandodorival.lm_chat/saveHistory` (default true). Headless logic in
+  The last two never replace a chat that another Kit app changed: a separate chat is
+  saved. If it was deleted there, leaving saves a new chat, with a notice, and closing
+  saves nothing. If a chat cannot be saved when the user leaves it, it stays open, and
+  only the separate "Discard and continue" button drops the unsaved turns, which the
+  window names. Kit setting `/exts/orlandodorival.lm_chat/saveHistory` (default true). Headless logic in
   `app/sessions.py` (`SessionManager`).
 
 ### Fixed
