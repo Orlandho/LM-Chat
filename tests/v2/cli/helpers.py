@@ -49,6 +49,29 @@ def copy_example(folder: Path, name: str = "cell.usda") -> Path:
     return target
 
 
+FORMATS = ("stage.usda", "stage.usdc", "stage.usd")
+"""File names for ``sample_stage``: text, crate, and crate in a ``.usd``."""
+
+
+def crate_stage(folder: Path, name: str) -> Path:
+    """The sample stage as a crate file."""
+    file = folder / name
+    layer = pxr("Sdf").Layer.FindOrOpen(str(EXAMPLE_STAGE))
+    assert layer.Export(str(file), args={"format": "usdc"} if file.suffix == ".usd" else {})
+    assert file.read_bytes().startswith(b"PXR-USDC")
+    return file
+
+
+def sample_stage(folder: Path, name: str) -> Path:
+    """The sample stage in the format of ``name``, one of ``FORMATS``."""
+    return copy_example(folder, name) if name.endswith(".usda") else crate_stage(folder, name)
+
+
+def on_disk(file: Path) -> str:
+    """The content of a USD ``file`` as text, read from disk past the layer cache."""
+    return str(pxr("Sdf").Layer.OpenAsAnonymous(str(file)).ExportToString())
+
+
 def layered_stage(folder: Path) -> Path:
     """``root.usda`` over ``base.usda`` (a sublayer) that references ``part.usda``; sizes are 1."""
     (folder / "part.usda").write_text(

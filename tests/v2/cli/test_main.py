@@ -30,11 +30,14 @@ from .helpers import (
     CREATE_CRATE,
     CREATE_LID,
     EDIT_SUBLAYER,
+    FORMATS,
     apply_call,
     copy_example,
     factory_for,
     layered_stage,
     offered_tools,
+    on_disk,
+    sample_stage,
     write_settings,
 )
 
@@ -379,6 +382,30 @@ def test_save_to_the_stage_path_is_a_save(tmp_path: Path) -> None:
 
     assert CRATE_DEF in run.stage.read_text(encoding="utf-8")
     assert "not saved" not in run.err.getvalue()
+
+
+@pytest.mark.parametrize("name", FORMATS)
+@pytest.mark.parametrize(
+    ("commands", "args", "undone_on_disk"),
+    [("/undo\n/save\n", (), True), ("/undo\n", ("--save",), True), ("/undo\n", (), False)],
+    ids=["save_command", "save_option", "not_saved"],
+)
+def test_undo_of_a_saved_change_is_saved_or_reported(
+    tmp_path: Path, name: str, commands: str, args: tuple[str, ...], undone_on_disk: bool
+) -> None:
+    delete = apply_call("c1", {"op": "delete_prims", "paths": ["/World"]})
+    script = f"delete it\ny\n/save\n{commands}/quit\n"
+    run = Run(tmp_path, FakeProvider(tool_round(delete), text_round("done")), stdin=Terminal(script))
+    run.stage = sample_stage(tmp_path, name)
+    original = on_disk(run.stage)
+
+    assert run(*args) == EXIT_OK
+
+    err = run.err.getvalue()
+    assert err.count("Saved the stage to") == (2 if undone_on_disk else 1)
+    assert "No unsaved changes" not in err
+    assert ("The changes were not saved" in err) is not undone_on_disk
+    assert (on_disk(run.stage) == original) is undone_on_disk
 
 
 def test_save_as_does_not_replace_an_existing_file_without_overwrite(tmp_path: Path) -> None:

@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from orlandodorival.lm_chat.cli.session import open_stage
+from orlandodorival.lm_chat.cli.python_executor import StagePythonExecutor
+from orlandodorival.lm_chat.cli.session import LayerAwareStage, open_stage
 from orlandodorival.lm_chat.domain import (
     CreatePrim,
     DeletePrims,
@@ -22,7 +23,20 @@ from orlandodorival.lm_chat.domain import (
     SnapshotLimits,
 )
 
-from .helpers import CRATE, EXAMPLE_STAGE, LID, copy_example, has_prim, layered_stage, pxr, usd_stage
+from .helpers import (
+    CRATE,
+    EDIT_SUBLAYER,
+    FORMATS,
+    LID,
+    copy_example,
+    crate_stage,
+    has_prim,
+    layered_stage,
+    on_disk,
+    pxr,
+    sample_stage,
+    usd_stage,
+)
 
 
 def test_missing_file_is_unavailable(tmp_path: Path) -> None:
@@ -125,7 +139,7 @@ def test_a_failed_restore_names_the_file_without_the_private_argument(tmp_path: 
     assert "SDF_FORMAT_ARGS" not in str(caught.value)
 
 
-def test_save_refuses_a_file_that_changed_on_disk(tmp_path: Path) -> None:
+def test_save_refuses_a_file_that_changedon_disk(tmp_path: Path) -> None:
     file = copy_example(tmp_path)
     stage = open_stage(file)
     stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
@@ -165,18 +179,9 @@ def test_a_read_only_file_is_not_replaced(tmp_path: Path) -> None:
     assert file.read_text(encoding="utf-8") == text
 
 
-def _crate(folder: Path, name: str) -> Path:
-    """The sample stage as a crate file."""
-    file = folder / name
-    layer = pxr("Sdf").Layer.FindOrOpen(str(EXAMPLE_STAGE))
-    assert layer.Export(str(file), args={"format": "usdc"} if file.suffix == ".usd" else {})
-    assert file.read_bytes().startswith(b"PXR-USDC")
-    return file
-
-
 @pytest.mark.parametrize("name", ["stage.usdc", "stage.usd"])
 def test_a_crate_stage_can_be_saved_after_a_restore_and_stays_crate(tmp_path: Path, name: str) -> None:
-    file = _crate(tmp_path, name)
+    file = crate_stage(tmp_path, name)
     stage = open_stage(file)
     stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
     before = stage.checkpoint()
@@ -198,7 +203,7 @@ def test_a_crate_stage_can_be_saved_after_a_restore_and_stays_crate(tmp_path: Pa
 
 @pytest.mark.parametrize("name", ["stage.usdc", "stage.usd"])
 def test_a_crate_stage_can_be_saved_after_a_failed_batch(tmp_path: Path, name: str) -> None:
-    file = _crate(tmp_path, name)
+    file = crate_stage(tmp_path, name)
     stage = open_stage(file)
     with pytest.raises(SceneApplyError):
         stage.gateway.apply((CreatePrim(LID, "Cube"), DeletePrims(("/World/Nope",))))
@@ -208,6 +213,97 @@ def test_a_crate_stage_can_be_saved_after_a_failed_batch(tmp_path: Path, name: s
 
     assert file.read_bytes().startswith(b"PXR-USDC")
     assert has_prim(open_stage(file), CRATE)
+
+
+@pytest.mark.parametrize("comment", [None, "a comment"])
+@pytest.mark.parametrize("name", FORMATS)
+def test_undoing_a_saved_change_can_be_saved(tmp_path: Path, name: str, comment: str | None) -> None:
+    file = sample_stage(tmp_path, name)
+    if comment is not None:
+        layer = pxr("Sdf").Layer.OpenAsAnonymous(str(file))
+        layer.comment = comment
+        assert layer.Export(str(file), args={"format": "usdc"} if name.endswith(".usd") else {})
+    original = on_disk(file)
+    stage = open_stage(file)
+    assert isinstance(stage, LayerAwareStage)
+    before = stage.checkpoint()
+    stage.gateway.apply((DeletePrims(("/World",)), CreatePrim("/Crate", "Cube")))
+    stage.save()
+    deleted = stage.checkpoint()
+    assert "Crate" in on_disk(file)
+
+    for checkpoint, crate in ((before, False), (deleted, True), (before, False)):  # undo, back, undo
+        stage.restore(checkpoint)
+        assert stage.checkpoint() == checkpoint
+        assert stage.changed
+        stage.save()
+        assert not stage.changed
+        assert ('"Crate"' in on_disk(file)) is crate
+    assert on_disk(file) == original
+
+
+@pytest.mark.parametrize("name", FORMATS)
+def test_undoing_a_save_made_by_code_can_be_saved(tmp_path: Path, name: str) -> None:
+    file = sample_stage(tmp_path, name)
+    original = on_disk(file)
+    stage = open_stage(file)
+    assert isinstance(stage, LayerAwareStage)
+    before = stage.checkpoint()
+    code = "stage.DefinePrim('/World/Crate', 'Cube')\nstage.Save()"
+    assert StagePythonExecutor(stage).execute(code).error is None
+    assert not stage.changed
+    assert on_disk(file) != original
+
+    stage.restore(before)
+
+    assert stage.changed
+    stage.save()
+    assert on_disk(file) == original
+
+
+@pytest.mark.parametrize("saved_by_code", [False, True])
+@pytest.mark.parametrize("name", ["base.usda", "base.usdc", "base.usd"])
+def test_undo_of_a_sublayer_edit_in_each_format(tmp_path: Path, name: str, saved_by_code: bool) -> None:
+    root = layered_stage(tmp_path)
+    if name != "base.usda":
+        text = pxr("Sdf").Layer.OpenAsAnonymous(str(tmp_path / "base.usda"))
+        assert text.Export(str(tmp_path / name), args={"format": "usdc"} if name.endswith(".usd") else {})
+        root.write_text(root.read_text(encoding="utf-8").replace("base.usda", name), encoding="utf-8")
+    stage = open_stage(root)
+    assert isinstance(stage, LayerAwareStage)
+    before = stage.checkpoint()
+    code = EDIT_SUBLAYER + ("stage.GetLayerStack()[-1].Save()\n" if saved_by_code else "")
+    assert StagePythonExecutor(stage).execute(code).error is None
+    stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
+    stage.save()
+    assert has_prim(open_stage(root), CRATE)
+
+    stage.restore(before)
+    assert stage.checkpoint() == before
+    # A file the code saved still holds the edit: undo is in memory, and that must be said.
+    assert stage.changed_sublayers == ((str((tmp_path / name).resolve()),) if saved_by_code else ())
+    assert ("42" in on_disk(tmp_path / name)) is saved_by_code
+
+    stage.save()
+    assert "Crate" not in on_disk(root)
+
+
+@pytest.mark.parametrize("name", FORMATS)
+def test_a_failed_batch_keeps_earlier_unsaved_edits_savable(tmp_path: Path, name: str) -> None:
+    file = sample_stage(tmp_path, name)
+    stage = open_stage(file)
+    before = stage.checkpoint()
+    stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
+    stage.save()
+    stage.restore(before)
+    with pytest.raises(SceneApplyError):
+        stage.gateway.apply((CreatePrim(LID, "Cube"), DeletePrims(("/World/Nope",))))
+
+    stage.save()
+
+    saved = open_stage(file)
+    assert not has_prim(saved, CRATE)
+    assert not has_prim(saved, LID)
 
 
 def test_a_text_usd_file_stays_text(tmp_path: Path) -> None:
