@@ -39,7 +39,8 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
 EXIT_INCOMPLETE = 3
-"""A ``--prompt`` turn was stopped by a budget, or the model gave no answer."""
+"""A ``--prompt`` turn used up a budget (even if the model then answered), or ended with a tool
+call written as text instead of an answer."""
 EXIT_INTERRUPTED = 130
 
 HELP_TEXT = """\
@@ -56,7 +57,7 @@ class TurnOutcome(Enum):
     """How a turn ended, from the CLI's point of view."""
 
     ANSWERED = "answered"
-    INCOMPLETE = "incomplete"  # stopped by a budget, or no answer from the model
+    INCOMPLETE = "incomplete"  # a budget ran out, or a tool call written as text
     FAILED = "failed"
     INTERRUPTED = "interrupted"
 
