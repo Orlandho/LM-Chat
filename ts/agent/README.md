@@ -17,7 +17,12 @@ What it shows:
 
 **Status:** no live call to any of the three providers has succeeded yet. The only attempt, one
 Gemini request, was rejected with a 401 (invalid key). Everything below is checked against
-fixtures and a local MCP server.
+fixtures, a scripted provider and local MCP servers.
+
+One run with a real model has worked, on a local server: on 2026-12-21, at commit `9880be3`,
+`google/gemma-4-12b-qat` in LM Studio (`--provider openai`, `OPENAI_BASE_URL` set to
+`http://localhost:1234/v1`) called LM-Chat's `find_prims` and listed the seven cubes of the
+example stage correctly. An edit with a real model has not been checked yet.
 
 ## Run
 
@@ -98,8 +103,8 @@ node ts/agent/dist/bin.js --provider gemini `
 The result is `cell-edited.usda`, with a cube at `/World/Crate`; the example is not changed.
 Without `--allow-writes` and `--save-to`, the server offers only its three read tools.
 
-To use a real model, set a real key and remove `GOOGLE_GEMINI_BASE_URL`. That path is
-untested: no live call has succeeded yet.
+To use a cloud model, set a real key and remove `GOOGLE_GEMINI_BASE_URL`. That path is
+untested: no live call to a cloud provider has succeeded yet.
 
 - Quote a path with spaces inside `--mcp`: `--mcp "'C:\my venv\python.exe' -m ..."`.
 - `--mcp-env` is needed because servers do not inherit your variables. Do not pass secrets
