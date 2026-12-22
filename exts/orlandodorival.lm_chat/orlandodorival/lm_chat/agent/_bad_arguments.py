@@ -37,7 +37,7 @@ _LESS_THAN_ESCAPES = str.maketrans(
 )
 _LITERALS = ("true", "false", "null", "NaN", "Infinity", "-Infinity")  # what json.loads reads
 _CUT_NUMBER = re.compile(r"\.|[eE][+-]?")  # what is left of "1." or "2e" after its valid start
-_CUT_ESCAPE = re.compile(r"\\u[0-9a-fA-F]{0,3}")
+_CUT_ESCAPE = re.compile(r"\\u[0-9a-fA-F]{0,4}")  # json.loads refuses four digits at the very end too
 _TOKENS = re.compile(r'"(?:[^"\\]|\\.)*"|[\[\]{}]', re.DOTALL)
 
 

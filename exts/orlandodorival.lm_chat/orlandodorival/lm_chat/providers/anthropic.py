@@ -87,8 +87,12 @@ Deliberate choices:
       by a limit is still a ``Done`` with ``LENGTH``, and so are calls cut by ``max_tokens``:
       the agent runs none of them and answers each with an error result, as the docs ask for
       incomplete input of a non-strict tool. They do not say what to send as the ``input`` of
-      that call; it goes back empty. The thinking blocks of its message are kept: they all
-      come before the call, and a change invalidates only the thinking after it:
+      that call; it goes back empty. The page on stop reasons suggests another way, a retry
+      of the request with a higher ``max_tokens``; the error result was chosen here, so that
+      the model can send a shorter call. This is not confirmed with the live API yet. The
+      thinking blocks of its message are kept: they all come before the call, and a change
+      invalidates only the thinking after it:
+      https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons
       https://platform.claude.com/docs/en/agents-and-tools/tool-use/fine-grained-tool-streaming
       https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
     - ``Usage.output_tokens`` comes only from ``message_delta``. The count in
