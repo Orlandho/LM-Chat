@@ -20,6 +20,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
+from io import TextIOWrapper
 from pathlib import Path
 
 from . import REPO_ROOT  # isort: skip - puts the extension on sys.path
@@ -37,6 +38,7 @@ from .report import (
     RunInfo,
     is_partial,
     partial_note,
+    rescore_report,
     summarize,
     summary_table,
     to_markdown,
@@ -49,6 +51,8 @@ from .runner import (
     Status,
     Target,
     find_cassettes,
+    new_run_id,
+    play_back,
     replay,
     run_live,
 )
@@ -84,8 +88,14 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--max-cost-usd", type=float, default=1.0, help="cost cap of the run (default 1)")
     run.add_argument("--max-output-tokens", type=int, default=DEFAULT_MAX_OUTPUT_TOKENS, help="per request")
     run.add_argument("--no-record", action="store_true", help="live only: do not write cassettes")
-    run.add_argument("--cassettes", type=Path, default=CASSETTE_DIR, help=argparse.SUPPRESS)
-    run.add_argument("--results", type=Path, default=RESULTS_DIR, help=argparse.SUPPRESS)
+    rescore = commands.add_parser(
+        "rescore", help="after a change to the checks: score the recordings again and update their reports"
+    )
+    rescore.add_argument("--provider", choices=tuple(PRESETS), help="default: all")
+    rescore.add_argument("--model", default="", help="default: all")
+    for command in (run, rescore):
+        command.add_argument("--cassettes", type=Path, default=CASSETTE_DIR, help=argparse.SUPPRESS)
+        command.add_argument("--results", type=Path, default=RESULTS_DIR, help=argparse.SUPPRESS)
     return parser
 
 
@@ -168,6 +178,7 @@ async def _live(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
         planned=len(scenarios) * args.repeat,
         price_source=f"{price.source} (checked {price.checked_on})" if price.checked_on else price.source,
         suite=len(load_scenarios()),
+        run_id=new_run_id(),
     )
     results: list[ScenarioResult] = []
 
@@ -183,6 +194,7 @@ async def _live(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             repeat=args.repeat,
             budget=budget,
             today=today,
+            run_id=info.run_id,
             cassettes=None if args.no_record else args.cassettes,
             on_result=keep,
         )
@@ -197,6 +209,13 @@ async def _live(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
 def _report(info: RunInfo, results: Sequence[ScenarioResult], folder: Path, key: str) -> bool:
     """Write the reports and print the totals. False when the reports were refused."""
     s = summarize(results, info.planned, info.spent_usd)
+    path, refused = None, ""
+    try:  # before any print: a console that fails must not lose a run that was paid for
+        path = write_reports(info, results, folder, (key,))
+    except ReportError as exc:
+        refused = str(exc)
+    except OSError as exc:  # such as a full disk: the totals below are then all that is left
+        refused = f"the report was not written ({type(exc).__name__})"
     print(
         f"\nPassed {s.passed}/{s.scored}, covered {s.covered} of {info.suite} scenarios, "
         f"skipped {s.skipped}, errors {s.errors}, not run {s.not_run}, estimated cost ${s.cost_usd:.4f}"
@@ -205,11 +224,10 @@ def _report(info: RunInfo, results: Sequence[ScenarioResult], folder: Path, key:
         print("The run stopped there: the connection to the server was lost.")
     if is_partial(info, s):
         print(partial_note(info, results, s))
-    try:
-        print(f"Report: {write_reports(info, results, folder, (key,))}")
-    except ReportError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    if path is None:
+        print(f"error: {refused}", file=sys.stderr)
         return False
+    print(f"Report: {path}")
     return True
 
 
@@ -240,8 +258,11 @@ async def _replay(args: argparse.Namespace) -> int:
             status = 1
     for (provider, model), results in runs.items():
         recorded = [c for c in cassettes if (c.provider, c.model) == (provider, model)]
-        repeats = max(c.repeat for c in recorded)
+        repeats = max(max(c.repeat, c.run_repeats) for c in recorded)
         missing = _gaps(asked, repeats, {(c.scenario, c.repeat) for c in recorded})
+        # Unless asked by name, a run is complete with what it planned: not with scenarios added later.
+        planned = {scenario for c in recorded for scenario in c.run_scenarios}
+        expected = asked if args.scenarios or not planned else sorted(planned)
         if missing:
             print(f"Not recorded for {provider}/{model}: {', '.join(missing)}")
             if args.scenarios:  # asked for by name
@@ -255,10 +276,41 @@ async def _replay(args: argparse.Namespace) -> int:
             repeat=repeats,
             max_cost_usd=0.0,
             max_output_tokens=recorded[0].max_output_tokens,
-            planned=len(asked) * repeats,
+            planned=len(expected) * repeats,
             suite=suite,
+            recorded_runs=len({c.run_id for c in recorded}),
         )
         print("\n" + to_markdown(info, results))
+    return status
+
+
+async def _rescore(args: argparse.Namespace) -> int:
+    """Score the recordings with today's checks, and update them and their live reports."""
+    cassettes = find_cassettes(args.cassettes, args.provider or "", args.model)
+    if not cassettes:
+        print("Nothing was scored again: no recorded run matches.", file=sys.stderr)
+        return 1
+    status, commit = 0, _commit()  # before the recordings change, which would mark it as dirty too
+    scores: dict[str, dict[tuple[str, int], ScenarioResult]] = {}
+    for cassette in cassettes:
+        name = f"{cassette.scenario} #{cassette.repeat}"
+        result = await play_back(cassette)
+        scored = result.status in (Status.PASS, Status.FAIL)
+        if result.notes or result.stale_requests or not scored:
+            why = "; ".join(result.notes) or "its requests changed since the recording"
+            print(f"kept     {name}  {why}: run it live again")
+            status = 1
+            continue
+        scores.setdefault(cassette.run_id, {})[cassette.scenario, cassette.repeat] = result
+        passed = result.status is Status.PASS
+        if passed != cassette.passed:
+            was = Status.PASS if cassette.passed else Status.FAIL
+            print(f"changed  {name}  {was.value} -> {result.status.value}")
+            replace(cassette, passed=passed).save(args.cassettes)
+    for run_id, results in scores.items():
+        path = rescore_report(run_id, results, commit, args.results)
+        print(f"Report: {path or f'none for run {run_id}'}")
+    print("Read the diff, then refresh the README with: python -m evals table --write README.md")
     return status
 
 
@@ -278,14 +330,24 @@ def _list() -> int:
     return 0
 
 
+def _tolerate_any_text() -> None:
+    """Escape what the console cannot show: Windows gives redirected output a narrow encoding."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
+
+
 def main(argv: Sequence[str] | None = None, environ: Mapping[str, str] | None = None) -> int:
     """Run the command line and return the exit status."""
+    _tolerate_any_text()
     args = _parser().parse_args(argv)
     try:
         if args.command == "list":
             return _list()
         if args.command == "table":
             return _table(args.write)
+        if args.command == "rescore":
+            return asyncio.run(_rescore(args))
         if args.mode == "replay":
             return asyncio.run(_replay(args))
         return asyncio.run(_live(args, os.environ if environ is None else environ))

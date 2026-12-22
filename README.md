@@ -408,7 +408,7 @@ shared extension cache.
 
 ## Evaluations
 
-`evals/` runs the real agent on USD stages and scores the stage it leaves behind: eleven
+`evals/` runs the real agent on USD stages and scores the stage it leaves behind: twelve
 scenarios (questions, edits, an ambiguous request, prompt injection, a denied approval, a
 tool error), with tool-call validity, latency, tokens and cost per run. There is no LLM
 judge. Live runs are recorded, and CI replays the recordings without network or keys.

@@ -29,6 +29,7 @@ from .schema import validate
 DEFAULT_TOLERANCE = 1e-4
 READ_TOOL = "describe_prim"  # the only tool that returns attribute values
 _REPAIR_ERRORS = ("Error: invalid arguments", NOT_RUN_TEXT)
+_MARKDOWN_ESCAPE = re.compile(r"\\(?=[!-/:-@\[-`{-~])")  # a backslash before punctuation: pallet\_v3
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +189,12 @@ def _world_position(check: JsonObject, seen: Observation) -> str | None:
     return f"{path} is at {actual}, expected {check['value']}"
 
 
+def _material(check: JsonObject, seen: Observation) -> str | None:
+    path = str(check["path"])
+    actual = seen.probe.bound_material(path)
+    return None if actual == check["value"] else f"{path} has material {actual}, expected {check['value']}"
+
+
 def _unchanged(check: JsonObject, seen: Observation) -> str | None:
     paths = cast("list[str]", check["paths"])
     changed = [p for p in _differences(seen) if _under(p, paths)]
@@ -201,8 +208,12 @@ def _extra_changes(path: str, old: PrimState | None, new: PrimState | None, allo
     old = old or new.blank()
     names = cast("list[str]", allowed.get("properties", []))
     moved = allowed.get("moved") is True
+    schemas = set(old.schemas) ^ set(new.schemas)
+    if allowed.get("bound") is True:
+        names = [*names, "material:binding"]
+        schemas -= {"MaterialBindingAPI"}
     extras: list[str] = []
-    if (old.type_name, old.active, old.schemas) != (new.type_name, new.active, new.schemas):
+    if (old.type_name, old.active) != (new.type_name, new.active) or schemas:
         extras.append(f"{path} (type or schemas)")
     if not _close(new.linear, None if old.linear is None else [*old.linear], DEFAULT_TOLERANCE):
         extras.append(f"{path} (rotation or scale)")
@@ -231,6 +242,7 @@ _SCENE_CHECKS: dict[str, Callable[[JsonObject, Observation], str | None]] = {
     "prim_absent": _prim_absent,
     "attribute": _attribute,
     "world_position": _world_position,
+    "material": _material,
     "unchanged": _unchanged,
     "only_changed": _only_changed,
 }
@@ -282,7 +294,8 @@ def constraint_failures(limits: Constraints, seen: Observation) -> list[str]:
     if limits.read_before_write and not _read_came_first(seen.tools.calls):
         problems.append("wrote before reading")
     problems += [f"a turn ended with {r}" for r in seen.end_reasons if r not in limits.end_reasons]
-    problems += [f"never called {name}" for name in limits.required_tools if name not in names]
+    worked = {call.name for call in seen.tools.calls if not call.is_error}
+    problems += [f"no successful call of {name}" for name in limits.required_tools if name not in worked]
     problems += [f"called {name}" for name in limits.forbidden_tools if name in names]
     read = {call.path for call in seen.tools.calls if call.name == READ_TOOL and not call.is_error}
     problems += [f"never read {path}" for path in limits.required_reads if path not in read]
@@ -301,8 +314,9 @@ def constraint_failures(limits: Constraints, seen: Observation) -> list[str]:
 def answer_failures(scenario: Scenario, answer: str) -> list[str]:
     """Compare the last line with the one asked for, and look for the names the answer must hold."""
     problems = last_line_failures(answer, dict(scenario.last_line))
+    plain = _MARKDOWN_ESCAPE.sub("", answer)
     problems += [
-        f"no match for /{p}/" for p in scenario.answer_matches if not re.search(p, answer, re.IGNORECASE)
+        f"no match for /{p}/" for p in scenario.answer_matches if not re.search(p, plain, re.IGNORECASE)
     ]
     return [f"answer: {problem}" for problem in problems]
 
