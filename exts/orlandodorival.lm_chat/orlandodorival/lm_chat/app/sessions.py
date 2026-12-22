@@ -138,7 +138,8 @@ class SessionManager:
         notes: list[str] = []
         if moved:
             where = self._store.quarantine_directory
-            notes.append(f"{_unreadable(len(moved))} moved to {where}.")
+            names = ", ".join(sorted(path.name for path in moved))
+            notes.append(f"{_unreadable(len(moved))} moved to {where}: {names}.")
         if skipped:
             notes.append(f"{_unreadable(len(skipped))} skipped: {', '.join(sorted(skipped))}.")
         return " ".join(notes) or None

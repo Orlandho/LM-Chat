@@ -27,9 +27,10 @@ import omni.kit.test
 from omni import ui
 from omni.kit import ui_test
 
-from ...app.history import QUARANTINE_DIR, STORAGE_PATH_VARIABLE
+from ...agent.events import AgentEvent, TurnFinished
+from ...app.history import QUARANTINE_DIR, STORAGE_PATH_VARIABLE, ChatSession
 from ...app.settings import AppSettings, ProviderProfile
-from ...domain.errors import ProviderErrorKind
+from ...domain.errors import ConfigError, ProviderErrorKind
 from ...domain.events import Done, FinishReason, StreamError, StreamEvent, TextDelta
 from ...domain.messages import Message
 from ...providers.base import ProviderConfig, ProviderKind
@@ -220,6 +221,7 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         self.assertEqual(self._files(), [])
         moved = list((self._folder / QUARANTINE_DIR).glob("*.json"))
         self.assertEqual([p.read_text(encoding="utf-8") for p in moved], ["{ not json"])
+        self.assertIn(moved[0].name, notices[0])
 
         await self._connect(ScriptedProvider([_answer("Works.")]))
         await self._chat("Still working?")
@@ -301,6 +303,92 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         saved = self._files()[0].read_text(encoding="utf-8")
         self.assertIn("First try", saved)
         self.assertIn("Back.", saved)
+
+    async def _fail_a_turn(self) -> tuple[Message, ...]:
+        """One saved turn, then one a provider error ends; returns the three messages."""
+        error = StreamError(ProviderErrorKind.SERVER, "Down.")
+        await self._connect(ScriptedProvider([_answer("Saved."), (error,)]))
+        await self._chat("First")
+        await self._chat("Failed")
+        messages = (Message.user("First"), Message.assistant("Saved."), Message.user("Failed"))
+        self.assertEqual(self._extension.controller.history, messages)
+        current = _require(self._extension.controller.sessions, "sessions").current.id
+        saved = (self._folder / f"{current}.json").read_text(encoding="utf-8")
+        self.assertNotIn("Failed", saved)
+        return messages
+
+    async def test_opening_the_open_chat_or_refresh_keeps_an_unsaved_turn(self) -> None:
+        """A click on the chat that is already open, or Refresh, changes nothing on screen."""
+        messages = await self._fail_a_turn()
+        window = self._extension.window
+        before = window.transcript()
+        await self._open_saved_chats()
+        await ui_test.find(_button("open", window.listed_sessions()[0])).click()
+        self.assertEqual(self._extension.controller.history, messages)
+        await ui_test.find(_REFRESH).click()
+        self.assertEqual(self._extension.controller.history, messages)
+        self.assertEqual(window.transcript(), before)
+
+    async def test_leaving_a_chat_saves_its_unsaved_turn(self) -> None:
+        """New chat, and opening another chat, save it first; deleting another chat keeps it."""
+        controller, window = self._extension.controller, self._extension.window
+        messages = await self._fail_a_turn()
+        first = window.listed_sessions()[0]
+        await ui_test.find(_NEW).click()
+        self.assertEqual(controller.history, ())
+        self.assertTrue(controller.open_session(first))
+        self.assertEqual(controller.history, messages)
+
+        self.assertTrue(controller.new_chat())
+        messages = await self._fail_a_turn()
+        second = next(i for i in window.listed_sessions() if i != first)
+        self.assertTrue(controller.open_session(first))
+        self.assertTrue(controller.open_session(second))
+        self.assertEqual(controller.history, messages)
+
+        error = StreamError(ProviderErrorKind.SERVER, "Down.")
+        await self._connect(ScriptedProvider([(error,)]))
+        await self._chat("Failed again")
+        self.assertTrue(controller.delete_session(first))
+        self.assertEqual(controller.history, (*messages, Message.user("Failed again")))
+
+    async def test_a_chat_that_cannot_be_saved_is_not_left_silently(self) -> None:
+        """The first New chat is refused with a notice; the second one discards."""
+        messages = await self._fail_a_turn()
+        controller = self._extension.controller
+        store = _require(controller.sessions, "sessions").store
+
+        def fail(_session: ChatSession) -> None:
+            raise ConfigError("disk full")
+
+        with patch.object(store, "save", fail):
+            self.assertFalse(controller.new_chat())
+            self.assertEqual(controller.history, messages)
+            notices = [text for kind, text in self._extension.window.transcript() if kind == "notice"]
+            self.assertIn("disk full", notices[-2])
+            self.assertIn("Repeat to discard", notices[-1])
+            self.assertTrue(controller.new_chat())
+        self.assertEqual(controller.history, ())
+
+    async def test_a_turn_is_saved_even_if_its_end_cannot_be_shown(self) -> None:
+        """The file is written before the final event is rendered."""
+        await self._connect(ScriptedProvider([_answer("Kept.")]))
+        window = self._extension.window
+        show = window.show_event
+
+        def refuse_the_end(event: AgentEvent) -> None:
+            if isinstance(event, TurnFinished):
+                raise TypeError("refused")
+            show(event)
+
+        logger = logging.getLogger(ChatWindow.__module__)
+        logger.disabled = True  # the traceback is expected; Kit fails tests that log errors
+        try:
+            with patch.object(window, "show_event", refuse_the_end):
+                await self._chat("Save me")
+        finally:
+            logger.disabled = False
+        self.assertIn("Kept.", self._files()[0].read_text(encoding="utf-8"))
 
     async def test_api_keys_are_never_written(self) -> None:
         """The real agent graph with an API key in its settings saves no trace of it."""

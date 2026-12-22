@@ -99,20 +99,21 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   `build_services` takes host `extra_tools`. New `ApprovalDecision.AUTO_DENIED`, for a call
   the host refused without asking: the model is no longer told that the user denied it.
   (LMCHAT-37)
-- Saved chats in the Kit window (LMCHAT-22): each turn that ends without a provider error is saved, the newest chat
-  comes back when the extension starts again, and a "Saved chats" list opens, filters (by
-  title), refreshes and deletes chats (two clicks: Delete, then Confirm); New chat starts
-  an empty one. Kit setting `/exts/orlandodorival.lm_chat/saveHistory` (default true).
+- Saved chats in the Kit window (LMCHAT-22): each turn that ends without a provider error
+  is saved, the newest chat comes back when the extension starts again, and a "Saved
+  chats" list opens, filters (by title), refreshes and deletes chats (two clicks: Delete,
+  then Confirm); New chat starts an empty one. A turn that a provider error ended is saved
+  with the next good turn, or when the user leaves the chat. Kit setting `/exts/orlandodorival.lm_chat/saveHistory` (default true).
   Headless logic in `app/sessions.py` (`SessionManager`).
 
 ### Fixed
 
-- A chat history file that is not valid JSON, or not a session, is moved to
-  `<history folder>/quarantine/` with a notice in the window, instead of being skipped
-  or stopping the window. A file that cannot be used for another reason (an I/O error, a
-  newer `schema_version`, a damaged v1 file) is left in place and named in the notice.
-  (LMCHAT-22)
-- v1 chat files are never changed: going on with a v1 chat saves it as a new chat.
+- A chat history file that is not valid JSON (whichever version wrote it), or a v2 file
+  that is not a valid session, is moved unchanged to `<history folder>/quarantine/`,
+  instead of being skipped or stopping the window. A file that cannot be used for another
+  reason (an I/O error, a newer `schema_version`, a v1 file that is valid JSON but not a
+  valid session) is left in place. The notice in the window names the files. (LMCHAT-22)
+- The content of v1 chat files is never changed: going on with a v1 chat saves it as a new chat.
   Saved chats have no size limit; the 10 MB limit is for `import_json` only. (LMCHAT-22)
 - Text with a lone surrogate no longer raises `TypeError` in the window or the approval
   prompt; it is shown as a `\u` escape. (LMCHAT-22)

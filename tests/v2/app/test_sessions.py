@@ -192,6 +192,7 @@ def test_restore_quarantines_a_corrupt_file_and_restores_the_newest_good_one(fol
     assert _json_files(folder) == [f"{good.current.id}.json"]
     moved = _quarantined(folder)
     assert [p.name.split(".")[0] for p in moved] == ["broken", "invalid"]
+    assert notice.endswith(f": {moved[0].name}, {moved[1].name}.")  # as they are named there
     assert moved[0].read_text(encoding="utf-8") == "{not json"  # kept unchanged
     assert manager.restore_latest() is None  # nothing left to report
 
@@ -200,7 +201,8 @@ def test_restore_with_only_corrupt_files_starts_a_new_chat(folder: Path) -> None
     (folder / "broken.json").write_text("[]", encoding="utf-8")
     manager = _manager(folder)
     notice = manager.restore_latest()
-    assert notice == f"1 chat history file could not be read and was moved to {folder / QUARANTINE_DIR}."
+    moved = _quarantined(folder)[0]
+    assert notice == f"1 chat history file could not be read and was moved to {moved.parent}: {moved.name}."
     assert manager.current.messages == ()
     assert manager.summaries() == ()
 

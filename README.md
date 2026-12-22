@@ -98,7 +98,7 @@ untested.
 ## Requirements
 
 - An Omniverse Kit app.
-  - **Kit 107.3.7:** the Kit test suite passes (37 tests in one Kit process: smoke, saved chats, scene
+  - **Kit 107.3.7:** the Kit test suite passes (41 tests in one Kit process: smoke, saved chats, scene
     gateway, Python executor and the end-to-end acceptance test).
   - **Kit 110:** the extension loads (maintainer check). The Kit test suite has not been
     run on it yet.
@@ -160,8 +160,9 @@ folder on the search path.
   directory (`app/_files.py`; best effort on Windows). Chat sessions go to
   `~/.lm_chat/sessions`, or `$LM_CHAT_STORAGE_PATH` when set (`app/history.py`). They
   hold messages only, never API keys or headers. A session file that is not valid JSON
-  is moved to `quarantine/` in that folder, and the window says so. v1 chats can be opened,
-  but their files are never changed: going on with one saves a copy as a new chat. Set
+  (v1 files too), or a v2 file that is not a valid session, is moved unchanged to
+  `quarantine/` in that folder, and the window names it. v1 chats can be opened, but the
+  content of their files is never changed: going on with one saves a copy as a new chat. Set
   `/exts/orlandodorival.lm_chat/saveHistory` to false to keep chats in memory only.
 - `repr` hides secrets: `ProviderConfig` leaves out `api_key` and `extra_headers`, and
   `McpServerConfig` shows only how many `args` and `env` entries it has. Provider error
@@ -325,7 +326,8 @@ Known limits of the 2.0.0 design:
   lists.
 - Saved chats can be filtered by title only; there is no search in message text. A turn
   that is stopped is not saved. One that a provider error ends stays in the open chat and
-  is saved with the next turn that ends well.
+  is saved with the next turn that ends well, or when you open another chat or start a new
+  one; it is lost if Kit closes before that.
 - Run one Kit app with LM-Chat per history folder at a time. A second one opens the same
   newest chat, and the last save of that chat wins.
 - `run_python` has no timeout: an endless loop blocks Kit's main thread. Direct USD API

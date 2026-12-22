@@ -14,7 +14,9 @@ Saved chats (``app.sessions.SessionManager``, when chat history is on):
     - The controller saves the session after every turn that ends without a provider
       error. A stopped turn changes nothing (ADR-006), so nothing is saved for it. A
       turn that a provider error ends stays in the open chat but is not saved by
-      itself: the next turn that ends well saves it too.
+      itself: the next turn that ends well, or leaving the chat (Open, New chat), saves
+      it too. If that save fails, the chat stays open; repeating the action discards the
+      unsaved part.
     - "Saved chats" lists past sessions, newest first, with a title filter, Refresh,
       Open and Delete (two clicks: Delete, then Confirm). "New chat" starts an empty
       session. None of them runs while a turn is running.
@@ -124,6 +126,8 @@ class ChatController:
         self._status = "Not connected."
         self._ready_status = "Ready."
         self._sessions = sessions
+        self._unsaved = False  # the history has messages that are not in the session file
+        self._discard_unsaved = False  # the user was told: leaving again discards them
 
     @property
     def history(self) -> tuple[Message, ...]:
@@ -238,8 +242,15 @@ class ChatController:
             self.notify(notice)
 
     def open_session(self, session_id: str) -> bool:
-        """Show the saved session ``session_id``. False when refused or it cannot be read."""
+        """Show the saved session ``session_id``. False when refused or it cannot be read.
+
+        The session on screen stays as it is, with any turn that is not saved yet.
+        """
         if self._sessions is None or self._refused_while_busy("open another chat"):
+            return False
+        if session_id == self._sessions.current.id:
+            return True
+        if not self._save_before_leaving():
             return False
         try:
             session = self._sessions.open(session_id)
@@ -247,18 +258,16 @@ class ChatController:
             self._show_sessions()
             self.notify(str(exc))
             return False
-        self._history = list(session.messages)
-        self._show_current()
+        self._replace_history(session.messages)
         return True
 
     def new_chat(self) -> bool:
-        """Start an empty session. Refused (False) while a turn runs."""
-        if self._refused_while_busy("start a new chat"):
+        """Start an empty session. False when a turn runs or the open chat cannot be saved."""
+        if self._refused_while_busy("start a new chat") or not self._save_before_leaving():
             return False
-        self._history.clear()
         if self._sessions is not None:
             self._sessions.start_new()
-        self._show_current()
+        self._replace_history(())
         if self._loop is not None:
             self.set_status(self._ready_status)
         return True
@@ -276,8 +285,7 @@ class ChatController:
             self.notify(f"The chat could not be deleted: {exc}")
             return False
         if was_current:
-            self._history.clear()
-            self._show_current()
+            self._replace_history(())
         else:
             self._show_sessions()
         return True
@@ -287,6 +295,12 @@ class ChatController:
             return False
         self.set_status(f"Stop the running turn to {action}.")
         return True
+
+    def _replace_history(self, messages: Sequence[Message]) -> None:
+        """Show ``messages``, those of the session that is now current."""
+        self._history = list(messages)
+        self._unsaved = self._discard_unsaved = False
+        self._show_current()
 
     def _show_current(self) -> None:
         if not self._render(lambda view: view.show_messages(tuple(self._history))):
@@ -313,16 +327,31 @@ class ChatController:
             return False
         return True
 
-    def _save(self) -> None:
-        """Save the current session; a failure becomes a notice."""
+    def _save(self) -> bool:
+        """Save the current session. A failure becomes a notice, and returns False."""
         if self._sessions is None:
-            return
+            return True
         try:
             self._sessions.record(self._history)
         except ConfigError as exc:
             _LOG.warning("LM-Chat: chat history not saved: %s", exc)
             self.notify(f"Chat history not saved: {exc}")
+        else:
+            self._unsaved = False
         self._show_sessions()
+        return not self._unsaved
+
+    def _save_before_leaving(self) -> bool:
+        """Save what the open chat has unsaved. False: it failed, and the chat must stay open.
+
+        The user is told then; the next call returns True, so a folder that cannot be
+        written does not lock them in this chat.
+        """
+        if self._sessions is None or not self._unsaved or self._save() or self._discard_unsaved:
+            return True
+        self._discard_unsaved = True
+        self.notify("This chat stays open so that nothing is lost. Repeat to discard what is not saved.")
+        return False
 
     async def _run_turn(self, loop: AgentLoop, user_message: Message) -> None:
         if self._view is not None:
@@ -333,10 +362,12 @@ class ChatController:
                 finished = isinstance(event, TurnFinished)
                 if finished:
                     self._history.extend(event.new_messages)
+                    self._unsaved, self._discard_unsaved = True, False
+                    # Before rendering: an error there must not leave the turn unsaved.
+                    if event.reason != TurnEndReason.PROVIDER_ERROR:
+                        self._save()
                 if self._view is not None:
                     self._view.show_event(event)
-                if finished and event.reason != TurnEndReason.PROVIDER_ERROR:
-                    self._save()
         except asyncio.CancelledError:
             if self._view is not None:
                 self._view.turn_stopped()
