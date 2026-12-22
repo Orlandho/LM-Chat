@@ -70,10 +70,11 @@ you> Add a 1 m cube named Crate at (0, 0, 0.5)
 
 [approval] apply_scene_ops (WRITE): changes the stage in memory; the file is written only when you save
   2 scene op(s), applied all or nothing as one undo step:
-  ...
+  1. create_prim /World/Crate (Cube)
+  2. set_transform /World/Crate translate=(0, 0, 0.5) scale=(0.5, 0.5, 0.5)
 Approve? [y]es / [N]o / [a]ll stage changes this session: y
 -> apply_scene_ops [write] {"ops": [...]}
-<- apply_scene_ops ok: applied 2 op(s) as one undo step...
+<- apply_scene_ops ok: applied 2 op(s) as one undo step; created: /World/Crate
 Added /World/Crate, a 1 m cube at (0, 0, 0.5).
 
 you> /save out.usda

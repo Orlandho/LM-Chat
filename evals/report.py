@@ -22,7 +22,7 @@ from .scenario import load_scenarios
 RESULTS_DIR = EVALS_DIR / "results"
 TABLE_BEGIN = "<!-- evals:begin -->"
 TABLE_END = "<!-- evals:end -->"
-PENDING = "_No live run is published here yet._"
+PENDING = "_No run of the evaluation harness is published here yet._"
 _Z95 = 1.959963984540054
 
 

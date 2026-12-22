@@ -18,9 +18,11 @@ you> Add a 1 m cube named Crate at (0, 0, 0.5)
 
 [approval] apply_scene_ops (WRITE): changes the stage in memory; the file is written only when you save
   2 scene op(s), applied all or nothing as one undo step:
-  ...
+  1. create_prim /World/Crate (Cube)
+  2. set_transform /World/Crate translate=(0, 0, 0.5) scale=(0.5, 0.5, 0.5)
 Approve? [y]es / [N]o / [a]ll stage changes this session: y
-<- apply_scene_ops ok: applied 2 op(s) as one undo step...
+-> apply_scene_ops [write] {"ops": [...]}
+<- apply_scene_ops ok: applied 2 op(s) as one undo step; created: /World/Crate
 Added /World/Crate, a 1 m cube at (0, 0, 0.5).
 ```
 
@@ -32,18 +34,18 @@ Version 2 is in development on the `develop` branch. What has not been done yet 
 | Capability | Code | Proof |
 |---|---|---|
 | **Agent with tools.** A streaming loop with budgets for tool rounds, repairs of invalid calls and calls per round. The loop, not the prompt, asks the user before each call that changes the scene or acts outside it; only scene changes can be accepted for the whole session. | [`tool_calling_loop.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/agent/tool_calling_loop.py) | [`tests/v2/agent/`](tests/v2/agent), [live CLI runs](docs/acceptance/cli-lm-studio.md) |
-| **OpenAI, Anthropic and Gemini APIs.** Streaming, parallel tool calls and signed reasoning sent back. Official SDKs in TypeScript; plain HTTP in Python, because Kit bundles its own packages. The OpenAI adapter in Python also serves LM Studio and Ollama. | Python: [`providers/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/providers); TypeScript: [`src/providers/`](ts/agent/src/providers) | Python: [`tests/v2/providers/`](tests/v2/providers); TypeScript: [`tests/providers/`](ts/agent/tests/providers). Live with Claude and a local model only: [live runs](#live-runs) |
+| **OpenAI, Anthropic and Gemini APIs.** Streaming and parallel tool calls. Signed or encrypted reasoning is sent back where the API needs it. Official SDKs in TypeScript; plain HTTP in Python, because Kit bundles its own packages. The OpenAI adapter in Python uses Chat Completions, so it also serves LM Studio and Ollama. | Python: [`providers/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/providers); TypeScript: [`src/providers/`](ts/agent/src/providers) | Python: [`tests/v2/providers/`](tests/v2/providers); TypeScript: [`tests/providers/`](ts/agent/tests/providers). Live with Claude and a local model only: [live runs](#live-runs) |
 | **MCP server.** The scene tools on the official Python SDK. Read-only unless started with `--allow-writes`; never writes the input file. | [`mcp_server/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/mcp_server) | [`tests/v2/mcp_server/`](tests/v2/mcp_server), [end-to-end tests](ts/agent/tests/lm-chat-server.e2e.ts) with the TypeScript agent, [live with Claude](ts/agent/README.md#claude) |
 | **MCP client for Kit.** Own stdio client, because the official SDK conflicts with packages Kit bundles. | [`tools/mcp.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/mcp.py) | [`test_mcp.py`](tests/v2/tools/test_mcp.py) |
 | **TypeScript agent.** The same loop design in strict TypeScript, with approval and an MCP client. | [`ts/agent/`](ts/agent/README.md) | [`ts/agent/tests/`](ts/agent/tests), run in [CI](https://github.com/Orlandho/LM-Chat/actions/workflows/test.yml) with a coverage gate |
-| **Evaluation.** Twelve scenarios, scored on the final USD stage without an LLM judge. Live runs have a cost cap and are recorded, and the recordings can be replayed in CI. | [`evals/`](evals/README.md), [scenarios](evals/scenarios) | [`tests/v2/evals/`](tests/v2/evals); [what it has measured](#evaluation-results) |
+| **Evaluation.** Twelve scenarios, scored without an LLM judge on the final USD stage and, where the answer matters, on a fixed last line. Live runs have a cost cap and are recorded, and the recordings can be replayed in CI. | [`evals/`](evals/README.md), [scenarios](evals/scenarios) | [`tests/v2/evals/`](tests/v2/evals); [what it has measured](#evaluation-results) |
 | **Prompt-injection defences.** Output of external tools is wrapped as untrusted data, and approval prompts show hidden characters. The tests use a scripted model that obeys every injected instruction. | [`tools/_text.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/_text.py), [security model](docs/SECURITY_MODEL.md) | [`tests/v2/security/`](tests/v2/security) |
 | **USD tooling.** Five read tools and one write tool with seven operations. A batch is applied all or nothing; in Kit it is one undo step. | [`scene_tools.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/scene_tools.py), [`scene/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/scene), [`kit/scene_gateway.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/scene_gateway.py) | [`tests/v2/scene/`](tests/v2/scene) on the real `usd-core`, [`kit/tests/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/tests) in Kit |
 
 ### Live runs
 
-The automated tests use scripted model answers. These are the runs with real models recorded in
-this repository, failures included:
+The automated tests use scripted model answers. These are the main runs with real models recorded in
+this repository, failures included. In the 1 of 5, two attempts failed before the model answered:
 
 | Model | Through | Task | Correct |
 |---|---|---|---|
@@ -188,7 +190,7 @@ This table lists the runs of the evaluation harness whose recordings are in this
 final runs, with gemma and Claude, are pending.
 
 <!-- evals:begin -->
-_No live run is published here yet._
+_No run of the evaluation harness is published here yet._
 <!-- evals:end -->
 
 `python -m evals table --write README.md` fills it. Scenarios, metrics and limits:
@@ -201,11 +203,12 @@ design. The samples are small:
   name, and the model left out those that came before `op`. With the field renamed to `action`, it
   passed 32 of 60 runs instead of 14. Most of the gain is in one scenario
   ([#208](https://github.com/Orlandho/LM-Chat/pull/208)).
-- **A notice in the wrong place.** Claude Opus ignored "no more tools, answer now" because it came
-  inside a tool result, where injected text could be. Now it is outside, and three Claude models
-  passed 5 of 5 runs each ([#201](https://github.com/Orlandho/LM-Chat/pull/201)).
-- **A change taken out.** A separate schema for each operation made no measurable difference in 180
-  runs, so it was removed ([#189](https://github.com/Orlandho/LM-Chat/pull/189)).
+- **A notice in the wrong place.** In its one run, Claude Opus ignored the notice that no tools were
+  left, because it came inside a tool result, where injected text could be. With the notice outside,
+  three Claude models passed that scenario in 5 of 5 runs each
+  ([#201](https://github.com/Orlandho/LM-Chat/pull/201)).
+- **A change taken out.** A separate schema for each operation passed 16 of 60 runs, against 18 of
+  60 without it, so it was removed ([#189](https://github.com/Orlandho/LM-Chat/pull/189)).
 
 ## Status and limits
 
@@ -217,6 +220,8 @@ Not done yet:
 - No evaluation results are recorded in the repository, and the [live runs](#live-runs) are few:
   they show that a path works, not how often.
 - The MCP server has not been tried in Claude Desktop or Claude Code.
+- The MCP client for Kit has been tested only on plain Python with test servers: not inside Kit, nor
+  with other people's servers.
 - The Kit test suite has run on Kit 107.3.7 only. On Kit 110 the extension loads
   (maintainer check), but the suite has not been run there. No run with a real model in Kit is recorded.
 
