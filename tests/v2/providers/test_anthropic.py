@@ -5,8 +5,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import socket
+from dataclasses import replace
 
 import pytest
 
@@ -371,12 +373,17 @@ async def test_usage_counts_the_cached_prompt(server: FakeServer) -> None:
         "cache_creation_input_tokens": 2000,
         "cache_read_input_tokens": 100_000,
         "output_tokens": 1,
+        "inference_geo": "us",
     }
     start = ev({"type": "message_start", "message": {"id": "m", "content": [], "usage": usage}})
     server.script("POST", PATH, Script(chunks=[start, message_delta("end_turn", 503), STOP]))
     done = terminal_of(await collect(make(server), request()))
     assert isinstance(done, Done)
-    assert done.usage == Usage(102_050, 503, cache_read_tokens=100_000, cache_write_tokens=2000)
+    assert done.usage is not None
+    assert done.usage.inference_geo == "us"
+    assert replace(done.usage, inference_geo=None) == Usage(
+        102_050, 503, cache_read_tokens=100_000, cache_write_tokens=2000
+    )
 
 
 async def test_the_first_output_count_is_not_taken_for_the_final_one(server: FakeServer) -> None:
@@ -393,8 +400,16 @@ async def test_a_rate_limit_shows_the_wait_and_a_spend_cap_is_not_retryable(serv
     server.script("POST", PATH, Script(status=429, body=body, headers={"Retry-After": "37"}))
     error = terminal_of(await collect(make(server), request()))
     assert error == StreamError(
-        ProviderErrorKind.RATE_LIMIT, "HTTP 429 (retry after 37 s): Slow down", 429, retryable=True
+        ProviderErrorKind.RATE_LIMIT,
+        "HTTP 429 (retry after 37 s): Slow down",
+        429,
+        retryable=True,
+        retry_after_s=37.0,
     )
+    server.script("POST", PATH, Script(status=500, body="{}", headers={"x-should-retry": "false"}))
+    error = terminal_of(await collect(make(server), request()))
+    assert isinstance(error, StreamError)
+    assert (error.kind, error.retryable) == (ProviderErrorKind.SERVER, False)
     capped = (
         '{"type": "error", "error": {"type": "rate_limit_error", "message": "Spend limit",'
         ' "details": {"error_code": "enforced_spend_limit_reached"}}}'
@@ -457,12 +472,18 @@ async def test_request_body_and_headers(server: FakeServer) -> None:
     assert "Authorization" not in sent.headers
     body = sent.body
     assert body is not None
-    assert body["system"] == "be brief"
+    assert body["system"] == [{"type": "text", "text": "be brief", "cache_control": {"type": "ephemeral"}}]
+    assert json.dumps(body).count("cache_control") == 2  # the last tool and the system block
     assert body["stream"] is True
     assert "temperature" not in body  # rejected by API version 2026-10-21
     assert body["max_tokens"] == DEFAULT_MAX_TOKENS
     assert body["tools"] == [
-        {"name": "get_weather", "description": "Weather.", "input_schema": TOOL.parameters()}
+        {
+            "name": "get_weather",
+            "description": "Weather.",
+            "input_schema": TOOL.parameters(),
+            "cache_control": {"type": "ephemeral"},
+        }
     ]
     assert "tool_choice" not in body
     tool_blocks: list[object] = [
@@ -498,6 +519,18 @@ async def test_request_body_and_headers(server: FakeServer) -> None:
         {"role": "assistant", "content": [signed, *tool_blocks]},
         results,
     ]
+
+
+def test_a_new_scene_snapshot_keeps_the_cached_tools() -> None:
+    tools = (replace(TOOL, name="first"), replace(TOOL, name="last"))
+    before, after = (
+        build_body(ChatRequest("claude", (Message.system(text), Message.user("hi")), tools=tools))
+        for text in ("snapshot 1", "snapshot 2")
+    )
+    # The cache is written at a breakpoint only, and its prefix starts with the tools.
+    assert before["tools"] == after["tools"]
+    assert ["cache_control" in tool for tool in before["tools"]] == [False, True]
+    assert before["system"] != after["system"]
 
 
 async def test_max_tokens_always_sent_and_temperature_omitted(server: FakeServer) -> None:

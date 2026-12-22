@@ -31,6 +31,27 @@ class RoundStarted:
 
 
 @dataclass(frozen=True, slots=True)
+class RetryScheduled:
+    """The request of this round failed with ``error`` before any output.
+
+    It is sent again after ``delay_s`` seconds; this is retry ``retry`` of ``max_retries``.
+    """
+
+    retry: int
+    max_retries: int
+    delay_s: float
+    error: StreamError
+
+
+def retry_text(event: RetryScheduled) -> str:
+    """What the hosts show for ``event``."""
+    return (
+        f"Provider error ({event.error.kind.value}): {event.error.message.rstrip('.')}. "
+        f"Trying again in {event.delay_s:g} s ({event.retry} of {event.max_retries})."
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class ToolCallStarted:
     """A tool call passed validation (and approval, if needed) and is running."""
 
@@ -67,8 +88,27 @@ NO_ANSWER_TEXT = (
     "The model gave no answer: its last message was empty, or only a tool call written as text, "
     "which was not run."
 )
+SILENT_END_TEXT = "The model ended the turn without a final answer."
+
+
+def answer_notice(event: TurnFinished) -> str | None:
+    """What a host shows when the turn has no answer; None when it has one, or an error.
+
+    A model may end a turn with an empty message, usually after a tool result. The turn is
+    COMPLETED and ``no_answer`` stays False, but the user would see nothing.
+    """
+    if event.no_answer:
+        return NO_ANSWER_TEXT
+    silent = event.reason is TurnEndReason.COMPLETED and not event.new_messages[-1].content.strip()
+    return SILENT_END_TEXT if silent else None
 
 
 AgentEvent: TypeAlias = (
-    TextDelta | ReasoningDelta | RoundStarted | ToolCallStarted | ToolCallFinished | TurnFinished
+    TextDelta
+    | ReasoningDelta
+    | RoundStarted
+    | RetryScheduled
+    | ToolCallStarted
+    | ToolCallFinished
+    | TurnFinished
 )

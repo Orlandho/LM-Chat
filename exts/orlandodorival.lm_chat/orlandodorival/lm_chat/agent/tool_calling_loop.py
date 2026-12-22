@@ -22,14 +22,16 @@ tool, arguments that are not a JSON object, ``ToolArgumentError`` from ``preview
 ``run``, or any call of an answer that the output limit ended (``FinishReason.LENGTH``).
 No call of such an answer runs, whatever the provider (LMCHAT-47).
 When ``max_tool_rounds`` is reached, or repairs exceed ``max_repairs``, the loop makes
-one final request with no tools, so the user can still get an answer, and ends with the
-matching ``TurnEndReason``. If both run out in the same round, the repair budget is
-reported. Tool calls in that final response are dropped: they are neither run nor stored.
+one final request whose tools cannot be called, so the user can still get an answer, and
+ends with the matching ``TurnEndReason``. If both run out in the same round, the repair
+budget is reported. Tool calls in that final response are dropped: they are neither run
+nor stored.
 
 The final request says that no more tools can be used (``FINAL_ROUND_NOTICE``), after the
 content of the last tool result. Every provider accepts that: it adds no message, so the
 order of roles and the pairing of calls and results stay as they were, and nothing looks
 written by the user. Only the request carries it, never ``TurnFinished.new_messages``.
+The tools go in ``ChatRequest.closed_tools``, for an API that needs them declared.
 
 A call whose arguments are not a JSON object stays in the messages as the model wrote it.
 Its error result quotes the faulty part and says if the output limit cut it off
@@ -37,6 +39,10 @@ Its error result quotes the faulty part and says if the output limit cut it off
 
 A turn whose last message is only tool calls written as text (``_raw_calls``), or is empty
 after a budget ran out, ends with ``TurnFinished.no_answer``.
+
+A request that fails before any output with a temporary server error is sent again, at most
+``MAX_RETRIES`` times (``_retry``). ``RetryScheduled`` tells the host before the wait, which
+ends at once when the turn is cancelled.
 
 Untrusted-data envelope
     Content produced by running an EXTERNAL tool (its output, or the text of the
@@ -82,11 +88,20 @@ import json
 import logging
 import re
 import unicodedata
-from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
+from itertools import count
 
 from ..domain.errors import ProviderErrorKind, SceneUnavailableError, ToolArgumentError, ToolError
-from ..domain.events import Done, FinishReason, ReasoningDelta, StreamError, StreamEvent, TextDelta
+from ..domain.events import (
+    Done,
+    FinishReason,
+    ReasoningDelta,
+    StreamError,
+    StreamEvent,
+    TextDelta,
+    ToolCallDelta,
+)
 from ..domain.messages import Message, Role, ToolCall, ToolResult
 from ..domain.tools import ToolEffect
 from ..domain.values import JsonObject
@@ -97,8 +112,17 @@ from ..tools.base import Tool
 from ..tools.scene_tools import format_snapshot
 from ._bad_arguments import limited_answer_text, not_an_object_text
 from ._raw_calls import is_only_raw_calls
+from ._retry import MAX_RETRIES, retry_delay
 from .approval import ApprovalDecision, ApprovalGate, ApprovalRequest
-from .events import AgentEvent, RoundStarted, ToolCallFinished, ToolCallStarted, TurnEndReason, TurnFinished
+from .events import (
+    AgentEvent,
+    RetryScheduled,
+    RoundStarted,
+    ToolCallFinished,
+    ToolCallStarted,
+    TurnEndReason,
+    TurnFinished,
+)
 from .loop import AgentBudgets, AgentLoop, AgentSettings
 
 _log = logging.getLogger(__name__)
@@ -246,7 +270,8 @@ class _RoundTally:
 class ToolCallingAgentLoop(AgentLoop):
     """Implements the ``AgentLoop.run_turn`` contract.
 
-    ``scene`` may be None (no stage open): the snapshot is then omitted.
+    ``scene`` may be None (no stage open): the snapshot is then omitted. ``sleep`` waits
+    before a retry; tests and replays pass one that does not wait.
     """
 
     def __init__(
@@ -256,7 +281,10 @@ class ToolCallingAgentLoop(AgentLoop):
         approval: ApprovalGate,
         scene: SceneGateway | None,
         settings: AgentSettings,
+        *,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
+        self._sleep = sleep
         self._provider = provider
         self._tools = tuple(tools)
         self._approval = approval
@@ -297,10 +325,11 @@ class ToolCallingAgentLoop(AgentLoop):
                 model=self._settings.model,
                 messages=(system, *history, *turn),
                 tools=() if final else specs,
+                closed_tools=specs if final else (),
                 temperature=self._settings.temperature,
             )
             terminal: Done | StreamError | None = None
-            async with contextlib.aclosing(self._stream(request)) as events:
+            async with contextlib.aclosing(self._request(request)) as events:
                 async for event in events:
                     if isinstance(event, Done | StreamError):
                         terminal = event
@@ -364,10 +393,37 @@ class ToolCallingAgentLoop(AgentLoop):
             state.messages.append(Message.tool(result))
             yield ToolCallFinished(result)
 
-    async def _stream(
+    async def _request(
         self, request: ChatRequest
-    ) -> AsyncGenerator[TextDelta | ReasoningDelta | Done | StreamError, None]:
-        """Forward display deltas and the terminal event; contract breaches become StreamError.
+    ) -> AsyncGenerator[TextDelta | ReasoningDelta | RetryScheduled | Done | StreamError, None]:
+        """Send ``request``, again if it fails before any output with a temporary error (``_retry``).
+
+        The failed stream is closed before the wait. Yields display deltas, the retries and
+        the last terminal event.
+        """
+        for retry in count(1):
+            error: StreamError | None = None
+            has_output = False
+            async with contextlib.aclosing(self._stream(request)) as events:
+                async for event in events:
+                    if isinstance(event, StreamError) and not has_output:
+                        error = event
+                        break
+                    has_output = True
+                    if not isinstance(event, ToolCallDelta):
+                        yield event
+            if error is None:
+                return
+            delay = retry_delay(error, retry)
+            if delay is None:
+                yield error
+                return
+            _log.warning("provider error (%s); retry %d in %g s", error.kind.value, retry, delay)
+            yield RetryScheduled(retry, MAX_RETRIES, delay, error)
+            await self._sleep(delay)
+
+    async def _stream(self, request: ChatRequest) -> AsyncGenerator[StreamEvent, None]:
+        """Forward the events up to the terminal one; contract breaches become StreamError.
 
         The provider stream is closed in every case (end, error, cancellation), so its
         HTTP response is released at once.
@@ -375,10 +431,8 @@ class ToolCallingAgentLoop(AgentLoop):
         stream = self._provider.stream(request)
         try:
             async for event in stream:
-                if isinstance(event, TextDelta | ReasoningDelta):
-                    yield event
-                elif isinstance(event, Done | StreamError):
-                    yield event
+                yield event
+                if isinstance(event, Done | StreamError):
                     return
         except Exception:  # the provider contract says stream never raises; keep the turn alive
             _log.exception("provider stream raised instead of yielding StreamError")

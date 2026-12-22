@@ -62,9 +62,25 @@ _CONTEXT_MARKERS = (
 # or 401 (seen live), so the status alone is not enough.
 _INVALID_KEY_MARKERS = ("api key not valid", "api_key_invalid")
 
-# Anthropic: a 429 with this ``error.details.error_code`` is a spend cap, so waiting a moment
-# does not help (https://platform.claude.com/docs/en/api/errors).
-_SPEND_LIMIT_CODE = "enforced_spend_limit_reached"
+# A 429 can also mean that a spend cap or the balance is used up; waiting a moment does not
+# help then. The codes are from https://platform.claude.com/docs/en/api/errors and
+# https://developers.openai.com/api/docs/guides/error-codes. Gemini documents no code for
+# it, so the last ones match the wording; a wrong match only means no retry.
+_MONEY_MARKERS = (
+    "enforced_spend_limit_reached",
+    "insufficient_quota",
+    "credit_balance_exhausted",
+    "spend_limit_exceeded",
+    "organization_usage_limit_exceeded",
+    "spend cap",
+    "spending cap",
+    "spend limit",
+    "spending limit",
+    "credit balance",
+    "prepaid credits",
+    "prepayment credits",
+)
+_SECONDS = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,9})?")
 
 
 class HttpFailure(Exception):
@@ -84,11 +100,23 @@ class HttpFailure(Exception):
         self.status = status
         self.retryable = retryable
         self.usage: Usage | None = None  # set by a parser that rejects a finished response
+        self.retry_after_s: float | None = None
 
 
 def protocol_failure(message: str) -> HttpFailure:
     """Build the failure for malformed SSE or JSON."""
     return HttpFailure(ProviderErrorKind.PROTOCOL, message)
+
+
+def output_limit_failure(usage: Usage | None) -> HttpFailure:
+    """Build the failure for a response that hit the output limit with no text and no tool call.
+
+    ``usage`` is what the response used: it is billed all the same.
+    """
+    text = "the response reached the output token limit (max_tokens) before any answer; thinking counts too"
+    failure = HttpFailure(ProviderErrorKind.OUTPUT_LIMIT, text)
+    failure.usage = usage
+    return failure
 
 
 def to_stream_error(failure: HttpFailure) -> StreamError:
@@ -99,6 +127,7 @@ def to_stream_error(failure: HttpFailure) -> StreamError:
         status=failure.status,
         retryable=failure.retryable,
         usage=failure.usage,
+        retry_after_s=failure.retry_after_s,
     )
 
 
@@ -167,6 +196,7 @@ def failure_from_error_payload(error: object, secrets: tuple[str, ...]) -> HttpF
         kind, retryable = ProviderErrorKind.SERVER, True
     else:
         kind, retryable = ProviderErrorKind.UNKNOWN, False
+    retryable = retryable and not _is_out_of_money(json.dumps(obj))
     return HttpFailure(kind, text or "the server reported an error mid-stream", retryable=retryable)
 
 
@@ -196,12 +226,41 @@ def looks_like_invalid_key(text: str) -> bool:
     return any(marker in lowered for marker in _INVALID_KEY_MARKERS)
 
 
+def _is_out_of_money(body: str) -> bool:
+    """True when an error body says that a spend cap or the balance is used up."""
+    lowered = body.lower()
+    return any(marker in lowered for marker in _MONEY_MARKERS)
+
+
+def _retry_after(header: str, body: str) -> float | None:
+    """The wait in seconds from ``Retry-After``, or from a ``google.rpc.RetryInfo`` in a Gemini body.
+
+    That one looks like ``"retryDelay": "37s"``. A date in the header is ignored.
+    """
+    if _SECONDS.fullmatch(header):
+        return float(header)
+    try:
+        parsed: object = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    for detail in as_list(as_dict(as_dict(parsed).get("error")).get("details")):
+        delay = as_dict(detail).get("retryDelay")
+        if isinstance(delay, str) and delay.endswith("s") and _SECONDS.fullmatch(delay[:-1]):
+            return float(delay[:-1])
+    return None
+
+
 def failure_from_status(
-    status: int, body: str, secrets: tuple[str, ...], retry_after: str = ""
+    status: int,
+    body: str,
+    secrets: tuple[str, ...],
+    retry_after: str = "",
+    should_retry: str = "",
 ) -> HttpFailure:
     """Classify a non-2xx response (table in the work breakdown, piece (a)).
 
-    ``retry_after`` is the ``Retry-After`` header; a wait in seconds goes into the message.
+    ``retry_after`` and ``should_retry`` are the ``Retry-After`` and ``x-should-retry``
+    headers. A wait in seconds also goes into the message; "false" means no retry.
     """
     # LMCHAT-20: redact first, then cut. Cutting first left the start of a secret that
     # straddled the cut, where ``redact`` could no longer find it.
@@ -216,9 +275,12 @@ def failure_from_status(
             kind = ProviderErrorKind.CONTEXT_LENGTH if overflow else ProviderErrorKind.BAD_REQUEST
         else:
             kind = ProviderErrorKind.UNKNOWN
-    retryable = kind in _RETRYABLE and _SPEND_LIMIT_CODE not in body
-    wait = f" (retry after {retry_after} s)" if re.fullmatch(r"[0-9]{1,6}", retry_after) else ""
-    return HttpFailure(kind, f"HTTP {status}{wait}{suffix}", status=status, retryable=retryable)
+    retryable = kind in _RETRYABLE and should_retry.lower() != "false" and not _is_out_of_money(body)
+    wait = _retry_after(retry_after, body)
+    note = "" if wait is None else f" (retry after {wait:g} s)"
+    failure = HttpFailure(kind, f"HTTP {status}{note}{suffix}", status=status, retryable=retryable)
+    failure.retry_after_s = wait
+    return failure
 
 
 def failure_from_exception(exc: BaseException, config: ProviderConfig) -> HttpFailure:
@@ -394,7 +456,8 @@ class HttpClient:
         except (aiohttp.ClientError, TimeoutError):
             text = ""
         retry_after = response.headers.get("Retry-After", "")
-        return failure_from_status(response.status, text, self._secrets, retry_after)
+        should_retry = response.headers.get("x-should-retry", "")
+        return failure_from_status(response.status, text, self._secrets, retry_after, should_retry)
 
     async def aclose(self) -> None:
         """Close the session. Idempotent."""

@@ -12,6 +12,8 @@ script can follow a turn. Every object has a ``type``:
 - ``session``: ``stage``, ``agent`` (``"<profile>: <model>"``), ``model``, ``tools``,
   ``approvals`` (the policy), ``interactive``;
 - ``round_started``: ``index``, ``final_synthesis``;
+- ``retry_scheduled``: ``retry``, ``max_retries``, ``delay_s`` and ``error`` (as in
+  ``turn_finished``): the request failed before any output and is sent again after the wait;
 - ``text_delta`` and ``reasoning_delta``: ``text``;
 - ``approval``: ``call_id``, ``tool``, ``effect``, ``decision`` (``approved`` or
   ``denied``) and ``source`` (``user``, ``policy``, ``session`` or ``no_terminal``). One
@@ -21,7 +23,8 @@ script can follow a turn. Every object has a ``type``:
   text the model sent); only for calls that passed validation and approval;
 - ``tool_call_finished``: ``call_id``, ``tool``, ``is_error``, ``trusted``, ``content``;
   for every call, denied and invalid ones included;
-- ``turn_finished``: ``reason``, ``answer`` (the last assistant text), ``raw_answer``
+- ``turn_finished``: ``reason``, ``answer`` (the last assistant text; blank with the reason
+  ``completed`` when the model ended the turn without a final answer), ``raw_answer``
   (null; when the model gave no answer, the text it ended with, and then ``answer`` is
   empty), ``error`` (null, or ``kind``, ``message``, ``status``);
 - notices: ``cancelled``, ``undo``, ``saved``, ``not_saved``, ``error``, ``info``,
@@ -37,15 +40,17 @@ from typing import Protocol, TextIO
 
 from ..agent.approval import ApprovalDecision, ApprovalRequest
 from ..agent.events import (
-    NO_ANSWER_TEXT,
     AgentEvent,
+    RetryScheduled,
     RoundStarted,
     ToolCallFinished,
     ToolCallStarted,
     TurnEndReason,
     TurnFinished,
+    answer_notice,
+    retry_text,
 )
-from ..domain.events import ReasoningDelta, TextDelta
+from ..domain.events import ReasoningDelta, StreamError, TextDelta
 from ..domain.messages import ToolResult
 from ..domain.values import JsonObject, JsonValue
 from .session import answer_text, last_text
@@ -107,6 +112,8 @@ class TextOutput(EventSink):
                 self._line(_result_line(result))
             case RoundStarted(final_synthesis=True):
                 self._line("[budget reached: asking for a final answer without tools]")
+            case RetryScheduled():
+                self.notice("retry", f"[{retry_text(event)}]")
             case TurnFinished():
                 self._finish(event)
             case _:
@@ -124,8 +131,8 @@ class TextOutput(EventSink):
 
     def _finish(self, event: TurnFinished) -> None:
         self._end_line()
-        if event.no_answer:
-            self._line(f"[{NO_ANSWER_TEXT}]")
+        if missing := answer_notice(event):
+            self._line(f"[{missing}]")
         note = _END_NOTES.get(event.reason)
         if note is not None:
             self._line(note)
@@ -149,16 +156,17 @@ class TextOutput(EventSink):
         self._write(text + "\n")
 
 
+def _error_json(error: StreamError) -> JsonObject:
+    return {"kind": error.kind.value, "message": error.message, "status": error.status}
+
+
 def _turn_json(event: TurnFinished) -> JsonObject:
-    error: JsonValue = None
-    if event.error is not None:
-        error = {"kind": event.error.kind.value, "message": event.error.message, "status": event.error.status}
     return {
         "type": "turn_finished",
         "reason": event.reason.value,
         "answer": answer_text(event),
         "raw_answer": last_text(event) if event.no_answer else None,
-        "error": error,
+        "error": None if event.error is None else _error_json(event.error),
     }
 
 
@@ -171,6 +179,14 @@ def event_json(event: AgentEvent) -> JsonObject:
             payload = {"type": "reasoning_delta", "text": text}
         case RoundStarted(index=index, final_synthesis=final):
             payload = {"type": "round_started", "index": index, "final_synthesis": final}
+        case RetryScheduled(retry=retry, max_retries=max_retries, delay_s=delay_s, error=error):
+            payload = {
+                "type": "retry_scheduled",
+                "retry": retry,
+                "max_retries": max_retries,
+                "delay_s": delay_s,
+                "error": _error_json(error),
+            }
         case ToolCallStarted(call=call, effect=effect):
             payload = {
                 "type": "tool_call_started",

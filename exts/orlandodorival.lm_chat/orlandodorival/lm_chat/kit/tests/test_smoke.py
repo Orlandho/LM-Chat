@@ -27,10 +27,11 @@ from omni import ui
 from omni.kit import ui_test
 
 from ...agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest
-from ...agent.events import NO_ANSWER_TEXT
+from ...agent.events import NO_ANSWER_TEXT, SILENT_END_TEXT, RetryScheduled, retry_text
 from ...agent.loop import AgentSettings
 from ...agent.tool_calling_loop import UNTRUSTED_TAG, ToolCallingAgentLoop
-from ...domain.events import Done, FinishReason, StreamEvent, TextDelta, ToolCallDelta
+from ...domain.errors import ProviderErrorKind
+from ...domain.events import Done, FinishReason, StreamError, StreamEvent, TextDelta, ToolCallDelta
 from ...domain.messages import Message, Role, ToolCall
 from ...domain.tools import ToolEffect, ToolSpec
 from ...domain.values import JsonObject
@@ -333,6 +334,26 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
         entries = extension.window.transcript()[before:]
         self.assertEqual(list(entries[-2:]), [("assistant", raw), ("notice", NO_ANSWER_TEXT)])
         self.assertEqual(tool.runs, [])
+
+    async def test_an_empty_answer_is_shown_as_a_notice(self) -> None:
+        """A model that ends the turn with an empty message does not leave the user with nothing."""
+        extension = await self._connect(ScriptedProvider([_text_round("")]))
+
+        await asyncio.wait_for(await self._submit(extension, "Hi"), timeout=10)
+
+        self.assertEqual(extension.window.transcript()[-1], ("notice", SILENT_END_TEXT))
+
+    async def test_a_retry_is_shown_as_a_notice(self) -> None:
+        """A temporary provider error says when the request is sent again; then the answer comes."""
+        busy = StreamError(ProviderErrorKind.SERVER, "busy", 529, retryable=True, retry_after_s=0.0)
+        extension = await self._connect(ScriptedProvider([[busy], _text_round("Hello.")]))
+        before = len(extension.window.transcript())
+
+        await asyncio.wait_for(await self._submit(extension, "Hi"), timeout=10)
+
+        entries = extension.window.transcript()[before:]
+        self.assertIn(("notice", retry_text(RetryScheduled(1, 2, 0.0, busy))), entries)
+        self.assertEqual(entries[-1], ("assistant", "Hello."))
 
     # 4. A WRITE call opens the approval prompt.
     async def test_write_call_opens_the_approval_prompt(self) -> None:

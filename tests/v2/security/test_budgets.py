@@ -237,12 +237,10 @@ async def test_the_final_request_offers_no_tools_on_the_wire(adapter: Adapter, s
         assert "tool_choice" not in body
     final = sent[-1]
     if adapter.name == "anthropic":
-        # The Anthropic API wants tools declared when the history holds tool blocks:
-        # the adapter declares them as stubs and forbids their use.
+        # The adapter declares the tools exactly as before, which keeps the thinking of the
+        # turn valid, and forbids their use. The call that comes anyway does not run.
         assert final["tool_choice"] == {"type": "none"}
-        assert final["tools"] == [
-            {"name": "find_prims", "description": "find_prims", "input_schema": {"type": "object"}}
-        ]
+        assert final["tools"] == sent[0]["tools"]
     else:
         assert "tools" not in final and "tool_choice" not in final
     assert len(tool.calls) == 2
