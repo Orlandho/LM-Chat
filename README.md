@@ -1,15 +1,15 @@
-# LM-Chat
+# LM Chat
 
 [![CI](https://img.shields.io/github/actions/workflow/status/Orlandho/LM-Chat/test.yml?branch=develop&label=CI)](https://github.com/Orlandho/LM-Chat/actions/workflows/test.yml?query=branch%3Adevelop)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-LM-Chat lets a language model read an OpenUSD scene and change it through typed tool calls
+LM Chat lets a language model read an OpenUSD scene and change it through typed tool calls
 that the user approves. It is for people who work with USD scenes in NVIDIA Omniverse Kit or
 as plain files.
 
 The same Python core runs as a chat window inside Kit, as a command-line tool on a USD file,
 and as an MCP server for other AI clients. A separate TypeScript agent calls the OpenAI,
-Anthropic and Gemini APIs and uses tools from MCP servers, LM-Chat's own included.
+Anthropic and Gemini APIs and uses tools from MCP servers, LM Chat's own included.
 
 In the command line, with a scripted model:
 
@@ -49,7 +49,7 @@ this repository, failures included. In the 1 of 5, two attempts failed before th
 
 | Model | Through | Task | Correct |
 |---|---|---|---|
-| Claude Haiku 5.5, Sonnet 5.6 and Opus 5.6 | TypeScript agent and LM-Chat's MCP server ([record](ts/agent/README.md#claude)) | A full edit, saved | 3 of 3, one run each |
+| Claude Haiku 5.5, Sonnet 5.6 and Opus 5.6 | TypeScript agent and LM Chat's MCP server ([record](ts/agent/README.md#claude)) | A full edit, saved | 3 of 3, one run each |
 | The same | The same, limited to one tool round | Say that nothing was saved | 3 of 3, one run each |
 | `gemma-4-12b-qat`, local | The same agent and server ([record](ts/agent/README.md#local-model)) | The same edit | 1 of 5 |
 | | | A denied edit changes nothing | 1 of 1 |
@@ -235,13 +235,13 @@ Not done yet:
 - The [live runs](#live-runs) are few: they show that a path works, not how often. The
   [evaluation](#evaluation-results) has three runs per scenario and model.
 - The MCP server has not been tried in Claude Desktop or Claude Code.
-- The MCP client has been used inside Kit with one server, LM-Chat's own; not with other people's.
+- The MCP client has been used inside Kit with one server, LM Chat's own; not with other people's.
 - The Kit test suite has run on Kit 107.3.7 only. Kit 110: loads in Kit 110.1.x (maintainer check,
   2026-12-15); test suite not run.
 - Frame time in Kit meets the target of 16.6 ms at the 95th percentile only in part. The update loop
   does, and so does the viewport while idle or streaming, once an earlier edit has settled. During
   an edit the viewport takes 18.0 ms at Kit's default limit, and 18.1 ms for the same edit without
-  LM-Chat ([measurements with Claude](docs/acceptance/kit-claude.md)).
+  LM Chat ([measurements with Claude](docs/acceptance/kit-claude.md)).
 
 Limits of the design:
 
@@ -250,19 +250,26 @@ Limits of the design:
 - `run_python` is not a sandbox and has no timeout. Approved code runs with the full rights of
   its process.
 - The Kit window has no settings screen or model picker.
-- When LM-Chat is the MCP server, asking the user before a call is the client's job. The server
+- When LM Chat is the MCP server, asking the user before a call is the client's job. The server
   is read-only unless it is started with `--allow-writes`.
 - MCP works over stdio only.
 
-## Use LM-Chat in Omniverse Kit
+## Use LM Chat in Omniverse Kit
 
-![The LM-Chat window in Kit after a local model moved a prim with an approved tool call](docs/acceptance/kit-lm-studio/window-lm-chat.png)
+![The LM Chat window in Kit after a local model moved a prim with an approved tool call](docs/acceptance/kit-lm-studio/window-lm-chat.png)
 
-1. Get the extension, in one of two ways. Nothing has to be installed into Kit's Python.
+1. Get the extension, in one of three ways. Nothing has to be installed into Kit's Python.
    - **Release ZIP,** from version 2.0.0: download `orlandodorival.lm_chat-vX.Y.Z.zip` from the
      [releases](https://github.com/Orlandho/LM-Chat/releases) and extract it into an empty folder. The
      folder to use is that one, which then contains `orlandodorival.lm_chat`; do not rename the inner one.
    - **Clone,** as above. The folder to use is `exts`.
+   - **NVIDIA's [community registry](https://docs.omniverse.nvidia.com/kit/docs/kit-registry-reference/latest/community/extensions.html),**
+     which lists a release about a day after it is published. Once, in **Window > Extensions**, open the menu
+     (☰), **Settings**, and add a registry with the name `kit/community` and the URL
+     `https://dw290v42wisod.cloudfront.net/exts/kit/community`. Then search for `lm chat` in the **THIRD
+     PARTY** tab, under "Community - Unverified", install it, turn it on and skip step 2. Check that the
+     version is 2.0.0 or later: on 2026-12-22 the registry still listed 1.3.0, a withdrawn release of the old
+     code that no longer installs. This way has not been tried with version 2 yet.
 2. Start your Kit app with these arguments, or add that folder to the extension search
    paths and enable `orlandodorival.lm_chat` in **Window > Extensions**
    ([Kit manual](https://docs.omniverse.nvidia.com/kit/docs/kit-manual/latest/guide/extensions_advanced.html)):
@@ -271,16 +278,16 @@ Limits of the design:
    --ext-folder <folder> --enable orlandodorival.lm_chat
    ```
 
-   A bare Kit SDK may not have `omni.kit.uiapp`, which LM-Chat needs. Kit then downloads it from
+   A bare Kit SDK may not have `omni.kit.uiapp`, which LM Chat needs. Kit then downloads it from
    NVIDIA's extension registry, so the first start needs internet access.
-3. The **LM-Chat** window opens and connects to the provider in
+3. The **LM Chat** window opens and connects to the provider in
    [your settings](docs/CONFIGURATION.md), LM Studio by default.
 
 The CLI and the MCP server also run from the ZIP, on Python 3.11 to 3.14 with `usd-core` and, for the CLI,
 `aiohttp` or, for the server, `mcp`. Set `PYTHONPATH` to the inner folder, `orlandodorival.lm_chat`.
-The ZIP has only the extension: read this page on GitHub, because most of its links do not work there.
+The ZIP has only the extension, with a short README of its own.
 
-## Use LM-Chat as an MCP server
+## Use LM Chat as an MCP server
 
 The server needs only two packages, the `mcp-server` extra in `pyproject.toml`:
 

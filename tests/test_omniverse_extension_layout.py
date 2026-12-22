@@ -23,9 +23,11 @@ SEMVER = re.compile(r"^\d+\.\d+\.\d+")
 
 def test_layout_has_the_required_folders_and_files() -> None:
     required = [
+        EXT_DIR / "README.md",
         EXT_DIR / "config" / "extension.toml",
         EXT_DIR / "data" / "icon.png",
         EXT_DIR / "data" / "preview.png",
+        EXT_DIR / "docs" / "CHANGELOG.md",
         EXT_DIR / "orlandodorival" / "__init__.py",
         EXT_DIR / "orlandodorival" / "lm_chat" / "__init__.py",
         EXT_DIR / "orlandodorival" / "lm_chat" / "kit" / "extension.py",
@@ -52,7 +54,7 @@ def test_extension_toml_metadata() -> None:
         data = tomllib.load(handle)
 
     package = data["package"]
-    assert package["title"] == "LM-Chat: AI Agent & MCP Integration"
+    assert package["title"] == "LM Chat"
     assert package["repository"] == "https://github.com/Orlandho/LM-Chat"
     assert package["changelog"] == "docs/CHANGELOG.md"
     assert package["readme"] == "README.md"
@@ -64,6 +66,14 @@ def test_extension_toml_metadata() -> None:
     names = [module["name"] for module in data["python"]["module"]]
     assert names == ["orlandodorival.lm_chat.kit.extension", "orlandodorival.lm_chat.kit"]
     assert all(name.startswith("orlandodorival.lm_chat") for name in names)
+
+
+def test_extension_changelog_has_the_current_version() -> None:
+    """The Extensions window shows this short file, not ``docs/CHANGELOG.md`` of the repository."""
+    with (EXT_DIR / "config" / "extension.toml").open("rb") as handle:
+        version = tomllib.load(handle)["package"]["version"]
+    text = (EXT_DIR / "docs" / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert re.search(rf"^## {re.escape(version)}$", text, re.MULTILINE)
 
 
 @pytest.mark.parametrize(

@@ -1,9 +1,9 @@
 [package]
-title = "LM-Chat: AI Agent & MCP Integration"
-description = "Chat agent for Omniverse Kit: edits the open USD stage through approved, undoable tool calls, with local or cloud LLMs and MCP servers."
+title = "LM Chat"
+description = "Edit your USD scene by chatting with AI. Nothing changes until you approve it. Works with local and cloud models."
 version = "2.0.0"
-category = "AI"
-keywords = ["ai", "llm", "mcp", "chat", "usd", "omniverse", "agent"]
+category = "other"  # Kit documents a fixed list of categories, without one for AI
+keywords = ["lm chat", "ai", "llm", "chat", "assistant", "agent", "mcp", "usd", "openusd", "claude", "lm studio"]
 changelog = "docs/CHANGELOG.md"
 readme = "README.md"
 preview_image = "data/preview.png"

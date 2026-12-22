@@ -64,7 +64,7 @@ from ._display import displayable
 
 _LOG = logging.getLogger(__name__)
 
-WINDOW_TITLE = "LM-Chat"
+WINDOW_TITLE = "LM Chat"
 
 _CANNOT_SEND = "Cannot send yet."
 _DISCARD = "Discard and continue"
@@ -505,7 +505,7 @@ class TranscriptEntry:
 
 
 class ChatWindow(ChatView):
-    """The ``LM-Chat`` window: saved chats, transcript, status, prompt, New chat, Send, Stop."""
+    """The ``LM Chat`` window: saved chats, transcript, status, prompt, New chat, Send, Stop."""
 
     def __init__(self, controller: ChatController) -> None:
         self._controller = controller
