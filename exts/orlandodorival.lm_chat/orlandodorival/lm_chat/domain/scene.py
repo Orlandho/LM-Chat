@@ -137,11 +137,14 @@ class ApplyResult:
     (CreatePrim, GroupPrims, MovePrim destinations), in op order. ``stale_layers`` names
     the layers the gateway does not edit that still point to the old path of a moved prim
     (relationships, connections, references). Their identifiers are text from scene files.
+    ``followers`` are prims that reference a moved prim and take its new transform ops, so
+    they may have moved too.
     """
 
     applied: int
     created_paths: tuple[str, ...] = ()
     stale_layers: tuple[str, ...] = ()
+    followers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

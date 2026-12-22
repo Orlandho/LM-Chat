@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from orlandodorival.lm_chat.domain.errors import SceneApplyError, ToolExecutionError
-from orlandodorival.lm_chat.domain.scene import ApplyResult, GroupPrims, MovePrim, SceneOp
+from orlandodorival.lm_chat.domain.scene import ApplyResult, DeletePrims, GroupPrims, MovePrim, SceneOp
 from orlandodorival.lm_chat.domain.values import JsonObject
 from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools
 
@@ -194,6 +194,86 @@ def test_other_op_stacks_keep_world_coordinates(usd: UsdApi, chair: str) -> None
         assert tuple(pivot.Get()) == (5.0, 0.0, 0.0)
 
 
+@pytest.mark.parametrize("group", [False, True], ids=["move", "group"])
+@pytest.mark.parametrize("types", ["double3 double3 double3", "float3 float3 float3", "half3 half3 half3"])
+def test_ops_of_other_types_keep_world_coordinates(usd: UsdApi, types: str, group: bool) -> None:
+    """Kit writes double3 rotate and scale ops."""
+    translate, rotate, scale = types.split()
+    chair = f"""
+            {translate} xformOp:translate = (1, 2, 3)
+            {rotate} xformOp:rotateXYZ = (10, 20, 30)
+            {scale} xformOp:scale = (1, 2, 3)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]"""
+    stage = _scene(usd, chair=chair)
+    stage.DefinePrim("/World/Furniture/Lamp", "SphereLight")
+    before = _world(usd, stage, _CHAIR)
+    op = GroupPrims((_CHAIR, "/World/Furniture/Lamp")) if group else MovePrim(_CHAIR, _NEW_CHAIR)
+    _apply(usd, stage, op)
+    path = "/World/Group/Chair" if group else _NEW_CHAIR
+    assert _world(usd, stage, path) == _close(before)
+    ops = usd.UsdGeom.Xformable(stage.GetPrimAtPath(path)).GetOrderedXformOps()
+    assert [str(op.GetAttr().GetTypeName()) for op in ops] == types.split()
+
+
+def test_half_ops_too_coarse_for_the_result_become_one_matrix(usd: UsdApi) -> None:
+    room = """
+        double3 xformOp:translate = (10.1, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]"""
+    chair = """
+            half3 xformOp:translate = (1, 2, 3)
+            uniform token[] xformOpOrder = ["xformOp:translate"]"""
+    stage = _scene(usd, room=room, chair=chair)
+    before = _world(usd, stage, _CHAIR)
+    _apply(usd, stage, MovePrim(_CHAIR, _NEW_CHAIR))
+    assert _world(usd, stage, _NEW_CHAIR) == _close(before)
+    assert _xform_names(stage, _NEW_CHAIR) == ["xformOp:transform"]
+
+
+def test_content_inside_an_instance_is_refused_when_it_would_move(usd: UsdApi) -> None:
+    stage = _scene(usd)
+    stage.DefinePrim("/Kit/Part", "Cube")
+    shelf = stage.DefinePrim("/World/Room/Shelf", "Scope")
+    shelf.GetReferences().AddInternalReference("/Kit")
+    shelf.SetInstanceable(True)
+    assert shelf.IsInstance()
+    reason = _refused(usd, stage, MovePrim("/World/Room/Shelf", "/World/Shelf"))
+    assert reason == "cannot keep the world position of /World/Room/Shelf/Part: it is inside an instance"
+    _apply(usd, stage, MovePrim("/World/Room/Shelf", "/World/Room/Rack"))  # the parent is the same
+
+
+def test_the_result_names_prims_that_take_the_new_ops_of_a_moved_prim(usd: UsdApi) -> None:
+    stage = _scene(usd)
+    stage.DefinePrim("/World/Copy").GetReferences().AddInternalReference(_CHAIR)
+    stage.DefinePrim("/World/KnobCopy").GetReferences().AddInternalReference(f"{_CHAIR}/Knob")
+    tool = {t.spec.name: t for t in make_scene_tools(usd.gateway.UsdSceneGateway(stage))}["apply_scene_ops"]
+    rename: JsonObject = {"op": "move_prim", "path": _CHAIR, "new_path": "/World/Room/Seat"}
+    assert "WARNING" not in asyncio.run(tool.run({"ops": [rename]}))
+    move: JsonObject = {"op": "move_prim", "path": "/World/Room/Seat", "new_path": _NEW_CHAIR}
+    copy: JsonObject = {"op": "move_prim", "path": "/World/Copy", "new_path": "/World/Twin"}
+    text = asyncio.run(tool.run({"ops": [move, copy]}))
+    assert text.endswith("reference a moved prim and may have moved with it: /World/Twin")
+
+
+def test_a_prim_moved_together_with_the_one_it_references(usd: UsdApi) -> None:
+    """The copy is pinned first and takes the scale that the chair gets afterwards."""
+    stage = _scene(usd)
+    stage.DefinePrim("/World/Shed", "Xform")
+    usd.UsdGeom.XformCommonAPI(stage.GetPrimAtPath("/World/Shed")).SetTranslate((0, 5, 0))
+    stage.DefinePrim("/World/Shed/Copy").GetReferences().AddInternalReference(_CHAIR)
+    copy, chair = _world(usd, stage, "/World/Shed/Copy"), _world(usd, stage, _CHAIR)
+    for paths in (("/World/Shed/Copy", _CHAIR), (_CHAIR, "/World/Shed/Copy")):
+        _apply(usd, stage, GroupPrims(paths))
+        assert _world(usd, stage, "/World/Group/Copy") == _close(copy)
+        assert _world(usd, stage, "/World/Group/Chair") == _close(chair)
+        _apply(
+            usd,
+            stage,
+            MovePrim("/World/Group/Copy", "/World/Shed/Copy"),
+            MovePrim("/World/Group/Chair", _CHAIR),
+            DeletePrims(("/World/Group",)),
+        )
+
+
 def test_a_prim_that_resets_the_transform_stack_is_left_as_it_is(usd: UsdApi) -> None:
     chair = _CHAIR_XFORM.replace('["xformOp:translate"', '["!resetXformStack!", "xformOp:translate"')
     stage = _scene(usd, chair=chair)
@@ -320,6 +400,73 @@ def test_what_points_to_a_moved_material_follows_it(usd: UsdApi) -> None:
     assert "inherits = </Mats/Base>" in text
 
 
+_ARC_KINDS = ["references", "payload", "inherits", "specializes"]
+
+
+def _variants(kind: str, prim: str = "def") -> str:
+    """A prim with ``kind`` on the selected, the unselected and a nested variant."""
+    return f"""#usda 1.0
+{prim} "User" (
+    variants = {{
+        string look = "a"
+    }}
+    prepend variantSets = "look"
+)
+{{
+    variantSet "look" = {{
+        "a" (
+            prepend {kind} = </Old>
+        ) {{
+        }}
+        "b" (
+            prepend {kind} = </Old>
+            variants = {{
+                string size = "big"
+            }}
+            prepend variantSets = "size"
+        ) {{
+            variantSet "size" = {{
+                "big" (
+                    prepend {kind} = </Old/Part>
+                ) {{
+                }}
+            }}
+        }}
+    }}
+}}
+"""
+
+
+@pytest.mark.parametrize("kind", _ARC_KINDS)
+def test_arcs_authored_on_a_variant_follow_the_moved_prim(usd: UsdApi, kind: str) -> None:
+    layer = usd.Sdf.Layer.CreateAnonymous(".usda")
+    old = 'def "Old"\n{\n    def "Part"\n    {\n        def "Bolt"\n        {\n        }\n    }\n}\n'
+    layer.ImportFromString(_variants(kind) + old)
+    stage = usd.Usd.Stage.Open(layer)
+    assert stage.GetPrimAtPath("/User/Part")
+    result = _apply(usd, stage, MovePrim("/Old", "/New"))
+    assert result == ApplyResult(applied=1, created_paths=("/New",))
+    assert stage.GetPrimAtPath("/User/Part")
+    text = layer.ExportToString()
+    assert "</Old" not in text
+    assert (text.count("</New>"), text.count("</New/Part>")) == (2, 1)
+    stage.GetPrimAtPath("/User").GetVariantSet("look").SetVariantSelection("b")
+    assert stage.GetPrimAtPath("/User/Bolt")
+
+
+@pytest.mark.parametrize("kind", _ARC_KINDS)
+def test_arcs_on_a_variant_of_a_sublayer_are_reported(usd: UsdApi, kind: str) -> None:
+    sub = usd.Sdf.Layer.CreateAnonymous("sub.usda")
+    sub.ImportFromString(_variants(kind, "over"))
+    layer = usd.Sdf.Layer.CreateAnonymous(".usda")
+    layer.ImportFromString('#usda 1.0\ndef "Old"\n{\n}\n')
+    layer.subLayerPaths.append(sub.identifier)
+    before = sub.ExportToString()
+    result = _apply(usd, usd.Usd.Stage.Open(layer), MovePrim("/Old", "/New"))
+    assert result.stale_layers == (sub.identifier,)
+    assert sub.ExportToString() == before
+
+
 def test_a_failed_batch_restores_what_was_retargeted(usd: UsdApi) -> None:
     stage = _links(usd)
     before = stage.GetRootLayer().ExportToString()
@@ -342,5 +489,6 @@ def test_the_result_names_the_layers_that_still_point_to_the_old_path(usd: UsdAp
     assert sub.ExportToString() == before
     back: JsonObject = {"op": "move_prim", "path": "/Mats/Red", "new_path": "/Looks/Red"}
     assert "WARNING" not in asyncio.run(tool.run({"ops": [back]}))
+    assert "WARNING" not in asyncio.run(tool.run({"ops": [move, back]}))  # nothing is stale in the end
     with pytest.raises(ToolExecutionError, match="unchanged"):
         asyncio.run(tool.run({"ops": [back]}))

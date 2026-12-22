@@ -724,4 +724,7 @@ class _ApplySceneOpsTool(_SceneTool):
         if result.stale_layers:
             layers = ", ".join(quote_file_text(layer) for layer in result.stale_layers)
             text += f"; WARNING: these layers were not edited and still point to an old path: {layers}"
+        if result.followers:
+            text += "; WARNING: these prims reference a moved prim and may have moved with it: "
+            text += ", ".join(result.followers)
         return text
