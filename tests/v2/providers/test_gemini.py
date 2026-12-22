@@ -456,9 +456,9 @@ def test_scene_ops_schema_converts_type_lists_to_any_of() -> None:
     op = ops["ops"]["items"]
     assert ops["ops"]["type"] == "ARRAY"
     assert (ops["ops"]["minItems"], ops["ops"]["maxItems"]) == (1, MAX_OPS_PER_BATCH)
-    assert op["required"] == ["op"]
-    assert op["properties"]["op"]["type"] == "STRING"
-    assert "set_transform" in op["properties"]["op"]["enum"]
+    assert op["required"] == ["action"]
+    assert op["properties"]["action"]["type"] == "STRING"
+    assert "set_transform" in op["properties"]["action"]["enum"]
     assert op["properties"]["translate"] == {
         "type": "ARRAY",
         "items": {"type": "NUMBER"},

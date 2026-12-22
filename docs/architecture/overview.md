@@ -215,7 +215,11 @@ at startup. The Kit tests turn it off and call `LMChatExtension.connect` themsel
 | Settings, history, atomic files, `build_services` with a scripted provider | `tests/v2/app/` | pytest, CI |
 | CLI end to end: usd-core stage file, real loop, terminal approvals, undo, saving, `--json`, and `python -m` against a local HTTP server | `tests/v2/cli/` | pytest, CI |
 | MCP server through the SDK's client, in memory and as a stdio process | `tests/v2/mcp_server/` | pytest, CI |
+| Prompt injection and approval bypass, with a scripted model that obeys every injected instruction | `tests/v2/security/` | pytest, CI |
+| Evaluation harness, with scripted models | `tests/v2/evals/` | pytest, CI |
 | Extension, window and approval prompt (real loop; scripted provider and recording tools) | `kit/tests/test_smoke.py` | Kit, local |
 | End to end: scripted provider, real loop, `KitSceneGateway`, approval | `kit/tests/test_acceptance.py` | Kit, local |
 | `KitSceneGateway` commands, undo and rollback | `kit/tests/test_scene_gateway.py` | Kit, local |
+| Scene editing through `apply_scene_ops`, with undo | `kit/tests/test_editing.py` | Kit, local |
+| Saved chats in the window | `kit/tests/test_history.py` | Kit, local |
 | `KitPythonExecutor` (stdout, one undo step, `sys.exit`) | `kit/tests/test_python_executor.py` | Kit, local |

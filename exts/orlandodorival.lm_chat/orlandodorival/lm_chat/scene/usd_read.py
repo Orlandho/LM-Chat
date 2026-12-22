@@ -52,7 +52,7 @@ from ..domain.scene import (
 from ..domain.values import Vec3
 from .session_argument import without_session_argument
 from .usd_network import NetworkPaths, is_search_path, names_host
-from .usd_values import coerce_attribute_value, from_vec3
+from .usd_values import check_transform_fits, coerce_attribute_value, from_vec3
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -346,9 +346,11 @@ def validate_op(stage: Usd.Stage, op: SceneOp) -> None:
         case DeletePrims(paths=paths) | GroupPrims(paths=paths):
             for path in paths:
                 _prim_or_raise(stage, path)
-        case SetTransform(path=path):
-            if not UsdGeom.Xformable(_prim_or_raise(stage, path)):
+        case SetTransform(path=path, translate=translate, rotate_xyz_deg=rotate, scale=scale):
+            prim = _prim_or_raise(stage, path)
+            if not UsdGeom.Xformable(prim):
                 raise ValueError(f"{path} is not transformable (not a UsdGeom.Xformable)")
+            check_transform_fits(prim, translate, rotate, scale)
         case SetAttribute(path=path, name=name, value=value):
             coerce_attribute_value(stage, path, name, value)
         case BindMaterial(path=path, material_path=material_path):

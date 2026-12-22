@@ -58,8 +58,8 @@ class StageListing(NamedTuple):
 
     keys: set[str]
     """Their path keys, also those of ``missing``."""
-    ids: set[tuple[int, int]]
-    """(device, file number) of those that exist."""
+    ids: dict[str, tuple[int, int]]
+    """The path of each one that exists, and its device and file number."""
     missing: set[str]
     """The path keys of those that were not found, so the files they name are unknown."""
 
@@ -76,6 +76,12 @@ def list_files(root: str) -> StageListing:
             it is not readable), so the files it names are unknown.
         Exception: whatever USD raises for a layer it cannot parse.
     """
+    # As when the stage was opened: a bare name (@part.usda@) is also looked for beside ``root``.
+    with Ar.ResolverContextBinder(Ar.GetResolver().CreateDefaultContextForAsset(root)):
+        return _list_files(root)
+
+
+def _list_files(root: str) -> StageListing:
     named: list[tuple[str, str]] = []
 
     def note(layer: Sdf.Layer, info: UsdUtils.DependencyInfo) -> UsdUtils.DependencyInfo:
@@ -90,7 +96,7 @@ def list_files(root: str) -> StageListing:
         raise ValueError(f"{root} could not be opened")
     folder = Path(root).parent
     keys: set[str] = set()
-    ids: set[tuple[int, int]] = set()
+    ids: dict[str, tuple[int, int]] = {}
     names = dict.fromkeys([*(layer.realPath for layer in layers), *assets], True)
     names |= dict.fromkeys((name for name in missing if name not in names), False)
     for name, found in names.items():
@@ -107,7 +113,7 @@ def list_files(root: str) -> StageListing:
         except OSError:
             continue
         if status.st_ino:  # 0 on file systems without file numbers
-            ids.add((status.st_dev, status.st_ino))
+            ids[path] = (status.st_dev, status.st_ino)
     listed = {path_key(str(folder / name)) for name in names if name}
     for layer, name in named:
         if name and not _is_listed(folder, name, listed):
@@ -139,7 +145,11 @@ def main() -> None:
     os.dup2(2, 1)
     try:
         files = list_files(sys.argv[1])
-        result: dict[str, object] = {name: sorted(values) for name, values in files._asdict().items()}
+        result: dict[str, object] = {
+            "keys": sorted(files.keys),
+            "ids": files.ids,
+            "missing": sorted(files.missing),
+        }
     except Exception as error:  # pxr raises Tf.ErrorException for a layer it cannot parse
         result = {"error": " ".join(str(error).split())}
     with os.fdopen(output, "w", encoding="ascii") as stream:

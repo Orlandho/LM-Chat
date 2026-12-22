@@ -110,6 +110,8 @@ output was not saved. This is the third operation of its first call:
 {"op":"bind_material","path":"/World/Crate","translate":[3,0,0.5],"value":"/World/Materials/AlertOrange"}
 ```
 
+(The field `op` is called `action` since LMCHAT-41. The call is shown as the model sent it.)
+
 The cause comes from that one run. The errors of the other four fit it, except the second call of run 6,
 which was rejected only for `paths`, so the model did not always make the same mistake.
 
@@ -118,7 +120,8 @@ which was rejected only for `paths`, so the model did not always make the same m
   only in the final request, which offers no tools.
 - **Our part:** the error names the unknown fields, but not the fields that the operation takes, nor that
   nothing in the batch was applied. The tool's JSON schema also lists the fields of all operations
-  together, so it allows this mix. Whether changing either would be enough for this model has not been tested.
+  together, so it allows this mix. Both were tried later: the errors are clearer now, but neither change
+  brought a measurable gain with this model ([#189](https://github.com/Orlandho/LM-Chat/pull/189)).
 
 ## b, c, d. A smaller edit: passed
 

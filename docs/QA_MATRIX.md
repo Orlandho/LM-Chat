@@ -1,7 +1,7 @@
 # QA matrix (v2)
 
 What is tested, where it runs and how far it is done. Checked against `develop` at
-3f89ca8 (2026-12-22). Paths are relative to the repository root.
+50e3012 (2026-12-22). Paths are relative to the repository root.
 
 Where it runs:
 
@@ -14,7 +14,7 @@ Where it runs:
 | Area | Runs in | Tests | Status |
 |---|---|---|---|
 | Domain contracts and import boundaries | CI | `tests/v2/test_contracts.py`, `test_import_boundaries.py`, `test_import_isolation.py` | Done |
-| Providers: OpenAI-compatible, Anthropic and native Gemini wire formats | CI | `tests/v2/providers/` (against a local fake HTTP server, not the real APIs), including `tool_choice`, Anthropic thinking replay after the last user message and Gemini thought signatures. `test_gemini.py`: text streaming, single and parallel function calls, function-response round trip, schema conversion, thought-signature round trip, safety block, 429, mid-stream cancel, malformed chunks. `test_replayed_arguments.py`: broken tool arguments go back empty. `test_retry_hints.py`: the wait a server asks for | Done. Live: only the OpenAI-compatible adapter, with LM Studio (see the CLI row) |
+| Providers: OpenAI-compatible, Anthropic and native Gemini wire formats | CI | `tests/v2/providers/` (against a local fake HTTP server, not the real APIs), including `tool_choice`, Anthropic thinking replay after the last user message and Gemini thought signatures. `test_gemini.py`: text streaming, single and parallel function calls, function-response round trip, schema conversion, thought-signature round trip, safety block, 429, mid-stream cancel, malformed chunks. `test_replayed_arguments.py`: broken tool arguments go back empty. `test_retry_hints.py`: the wait a server asks for | Done. Live: the OpenAI-compatible adapter with LM Studio (see the CLI row), and the Anthropic adapter in evaluation runs described in #201 and #208, not recorded here. Gemini: not yet |
 | Agent loop and budgets (rounds, repairs, timeouts, cancel) | CI | `tests/v2/agent/test_tool_calling_loop.py`, `test_final_round.py` (the last request of a turn whose budget ran out), `test_retry.py` (temporary server errors) | Done |
 | Tools and approval | CI + Kit | CI: `tests/v2/tools/test_scene_tools.py`, `test_run_python.py` (fake scene and executor), approval gate in `tests/v2/agent/`. Kit: approval prompt in `kit/tests/test_smoke.py` | Done |
 | Prompt injection and approval bypass | CI | `tests/v2/security/`: a scripted model that obeys every injected instruction, with hostile text in scenes, tool results and an MCP server; forged or hidden text in approval prompts; what an MCP server's environment holds; budgets | Done. Says nothing about how often a real model obeys |
@@ -30,7 +30,7 @@ Where it runs:
 | MCP server | CI | `tests/v2/mcp_server/` (the SDK's own client, real `usd-core`): tool list and annotations, each READ tool, writes refused by default, undo, save targets, error results, untrusted text, and `python -m` over stdio: both protocol eras, protocol-only stdout with USD debug output on, Ctrl-Break (Windows) or SIGINT, client disconnect | Done. Used live from the TypeScript agent. Not yet tried in Claude Desktop or Claude Code |
 | TypeScript agent | CI | `ts/agent/tests/`: the three provider adapters on recorded-format streams written by hand from each API's documentation, loop and budgets, approval, CLI, and an MCP client against a real stdio server | Done |
 | TypeScript agent with LM-Chat's MCP server | CI | `ts/agent/tests/lm-chat-server.e2e.ts`: the built agent and the Python server as processes, with a scripted model in each provider's format; approved, denied and undone edits, and the saved USD file read with `usd-core` | Done |
-| UI smoke (window, approval prompt, stop, shutdown) | Kit | `.../kit/tests/test_smoke.py` (12 tests; real loop, scripted provider, recording tools) | 10 pass locally; the 2 added in #198 (notices of a retry and of an empty answer) have not been run. Not in CI |
+| UI smoke (window, approval prompt, stop, shutdown) | Kit | `.../kit/tests/test_smoke.py` (12 tests; real loop, scripted provider, recording tools) | Done, passes locally; not in CI |
 | End-to-end acceptance with a scripted provider | Kit | `.../kit/tests/test_acceptance.py` (4 tests): `DefaultServiceFactory` builds the real graph (`ToolCallingAgentLoop`, `KitSceneGateway`, `KitPythonExecutor`, `KitApprovalGate`) with a scripted provider; approved and denied `apply_scene_ops` and `run_python`, each approved call one undo step | Done, passes locally; not in CI |
 | Evaluation harness (`evals/`) | CI | `tests/v2/evals/` (scripted models, real `usd-core` and loop, record and replay over local HTTP, wrong runs that must fail and other correct runs that must pass, credential scan of cassettes and reports), then a replay of the committed cassettes (skipped while there are none) | Harness done. No cassettes or results are committed yet (LMCHAT-41) |
 | Live runs with real models, outside Kit | Manual | CLI with a local model: [acceptance/cli-lm-studio.md](acceptance/cli-lm-studio.md). TypeScript agent with Claude and a local model, through the MCP server: [ts/agent/README.md](../ts/agent/README.md#live-edit-runs) | Partly done. No successful call to OpenAI or Gemini. Final evaluation runs pending (LMCHAT-41) |
@@ -40,14 +40,14 @@ Where it runs:
 <!-- PENDING(final Kit run): replace this paragraph, and the status of the UI smoke row, with the run of the whole suite on the release commit. -->
 
 Kit suite: 64 tests (saved chats 24, scene gateway 14, smoke 12, scene editing 5, Python
-executor 5, acceptance 4). On Kit 107.3.7, the 62 that existed at 5f1aa80 passed on that commit
-(2026-12-22, [#200](https://github.com/Orlandho/LM-Chat/pull/200)). Kit 110: the extension
-loads (maintainer check); the suite has not been run on it.
+executor 5, acceptance 4). On Kit 107.3.7, on the maintainer's machine, all 64 passed at commit
+f7c14fb (2026-12-22). Kit 110: the extension loads (maintainer check); the suite has not been run
+on it.
 
 <!-- PENDING(final counts): replace this paragraph with the CI run of the release commit. -->
 
-[CI at 3f89ca8](https://github.com/Orlandho/LM-Chat/actions/runs/51002506754): 2,236 pytest tests
-passed and 1 was skipped, with 95.7% coverage; 178 vitest tests passed and 1 was skipped, with
+[CI at 50e3012](https://github.com/Orlandho/LM-Chat/actions/runs/51029792816): 2,359 pytest tests
+passed and 1 was skipped, with 96.0% coverage; 178 vitest tests passed and 1 was skipped, with
 96.7% of lines; 26 end-to-end tests passed.
 
 ## Coverage and reports

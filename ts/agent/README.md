@@ -62,7 +62,7 @@ partial answer is still printed), 130 aborted.
 
 The agent can drive [LM-Chat's own MCP server](../../README.md#use-lm-chat-as-an-mcp-server),
 which reads and edits one USD file. These commands run both on an example stage with a
-**scripted fake provider**: no model, no key and no network. They need Python 3.11 or later.
+**scripted fake provider**: no model, no key and no network. They need Python 3.11 to 3.14.
 
 Run from the repository root. First, once:
 

@@ -7,7 +7,7 @@ The CLI runs the same agent loop as the Kit window on one USD file, with usd-cor
 of Kit. It builds the agent with the same `build_services` (`app/compose.py`); only the
 scene gateway (`scene/usd_file.py`), the approval prompt and `run_python` differ.
 
-**Install.** Python 3.11 or later, from a clone, in a virtual environment:
+**Install.** Python 3.11 to 3.14, from a clone, in a virtual environment:
 
 ```bash
 pip install aiohttp==3.14.5 usd-core==26.11   # or: pip install -r requirements-test.txt

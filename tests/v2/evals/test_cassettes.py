@@ -75,7 +75,7 @@ def answer(text: str) -> list[bytes]:
 
 
 def move_call() -> list[bytes]:
-    ops = [{"op": "set_transform", "path": BLUE, "translate": [2, 0.5, 1.2]}]
+    ops = [{"action": "set_transform", "path": BLUE, "translate": [2, 0.5, 1.2]}]
     function = {"name": "apply_scene_ops", "arguments": json.dumps({"ops": ops})}
     call = {"index": 0, "id": "c1", "type": "function", "function": function}
     return [chunk({"tool_calls": [call]}), chunk({}, "tool_calls"), sse("[DONE]")]

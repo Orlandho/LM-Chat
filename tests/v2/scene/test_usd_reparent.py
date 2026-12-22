@@ -246,10 +246,10 @@ def test_the_result_names_prims_that_take_the_new_ops_of_a_moved_prim(usd: UsdAp
     stage.DefinePrim("/World/Copy").GetReferences().AddInternalReference(_CHAIR)
     stage.DefinePrim("/World/KnobCopy").GetReferences().AddInternalReference(f"{_CHAIR}/Knob")
     tool = {t.spec.name: t for t in make_scene_tools(usd.gateway.UsdSceneGateway(stage))}["apply_scene_ops"]
-    rename: JsonObject = {"op": "move_prim", "path": _CHAIR, "new_path": "/World/Room/Seat"}
+    rename: JsonObject = {"action": "move_prim", "path": _CHAIR, "new_path": "/World/Room/Seat"}
     assert "WARNING" not in asyncio.run(tool.run({"ops": [rename]}))
-    move: JsonObject = {"op": "move_prim", "path": "/World/Room/Seat", "new_path": _NEW_CHAIR}
-    copy: JsonObject = {"op": "move_prim", "path": "/World/Copy", "new_path": "/World/Twin"}
+    move: JsonObject = {"action": "move_prim", "path": "/World/Room/Seat", "new_path": _NEW_CHAIR}
+    copy: JsonObject = {"action": "move_prim", "path": "/World/Copy", "new_path": "/World/Twin"}
     text = asyncio.run(tool.run({"ops": [move, copy]}))
     assert text.endswith("reference a moved prim and may have moved with it: /World/Twin")
 
@@ -381,7 +381,7 @@ def test_long_lists_of_names_are_cut(usd: UsdApi) -> None:
     assert (len(result.followers), result.follower_count) == (20, 23)
     assert (len(result.stale_layers), result.stale_layer_count) == (20, 23)
     tool = {t.spec.name: t for t in make_scene_tools(usd.gateway.UsdSceneGateway(stage))}["apply_scene_ops"]
-    move: JsonObject = {"op": "move_prim", "path": _NEW_CHAIR, "new_path": "/World/Room/Chair"}
+    move: JsonObject = {"action": "move_prim", "path": _NEW_CHAIR, "new_path": "/World/Room/Chair"}
     text = asyncio.run(tool.run({"ops": [move]}))
     assert text.endswith("/World/Copy19 and 3 more")
 
@@ -437,6 +437,102 @@ def test_a_singular_new_parent_is_refused(usd: UsdApi) -> None:
         uniform token[] xformOpOrder = ["xformOp:scale"]"""
     reason = _refused(usd, _scene(usd, furniture=flat), MovePrim(_CHAIR, _NEW_CHAIR))
     assert "singular" in reason
+
+
+@pytest.mark.parametrize("value", ["nan", "inf"])
+@pytest.mark.parametrize("new_path", ["/World/Room/Seat", _NEW_CHAIR], ids=["rename", "new_parent"])
+def test_a_prim_without_a_finite_position_does_not_stop_the_move(
+    usd: UsdApi, value: str, new_path: str
+) -> None:
+    broken = f"""{_CHAIR_XFORM}
+            def Cube "Broken"
+            {{
+                double3 xformOp:translate = ({value}, 0, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate"]
+            }}"""
+    stage = _scene(usd, chair=broken)
+    knob = _world(usd, stage, f"{_CHAIR}/Knob")
+    _apply(usd, stage, MovePrim(_CHAIR, new_path))
+    assert _world(usd, stage, f"{new_path}/Knob") == _close(knob)
+    translate = stage.GetPrimAtPath(f"{new_path}/Broken").GetAttribute("xformOp:translate").Get()
+    assert str(translate) == f"({value}, 0, 0)"
+    # The broken prim itself can be moved too: its ops stay as they are.
+    _apply(usd, stage, MovePrim(f"{new_path}/Broken", "/World/Broken"))
+    assert _xform_names(stage, "/World/Broken") == ["xformOp:translate"]
+
+
+def test_a_copy_that_would_lose_a_child_is_refused_with_the_reason(usd: UsdApi) -> None:
+    stage = _scene(usd)
+    stage.DefinePrim("/World/Copy", "Xform").GetReferences().AddInternalReference(_CHAIR)
+    reason = _refused(usd, stage, GroupPrims((f"{_CHAIR}/Knob", "/World/Copy")))
+    assert "/World/Copy/Knob would disappear" in reason
+
+
+def test_a_copy_that_would_lose_its_materials_is_refused(usd: UsdApi) -> None:
+    """They have no transform, so nothing else notices that they are gone."""
+    stage = _scene(usd)
+    stage.DefinePrim(f"{_CHAIR}/Looks", "Scope")
+    stage.DefinePrim(f"{_CHAIR}/Looks/Red", "Material")
+    stage.DefinePrim("/World/Copy", "Xform").GetReferences().AddInternalReference(_CHAIR)
+    reason = _refused(usd, stage, GroupPrims((f"{_CHAIR}/Looks", "/World/Copy")))
+    assert "/World/Copy/Looks would disappear" in reason
+
+
+@pytest.mark.parametrize("translate", ["1", "nan", "inf"])
+def test_a_child_from_another_layer_is_not_lost(usd: UsdApi, translate: str) -> None:
+    stage = _scene(usd)
+    sub = usd.Sdf.Layer.CreateAnonymous("legs.usda")
+    sub.ImportFromString(f"""#usda 1.0
+over "World"
+{{
+    over "Room"
+    {{
+        over "Chair"
+        {{
+            def Cube "Leg"
+            {{
+                double3 xformOp:translate = ({translate}, 0, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate"]
+            }}
+        }}
+    }}
+}}
+""")
+    stage.GetRootLayer().subLayerPaths.append(sub.identifier)
+    reason = _refused(usd, stage, MovePrim(_CHAIR, _NEW_CHAIR))
+    assert f"{_CHAIR}/Leg would disappear, because it comes from another layer, or, " in reason
+
+
+@pytest.mark.parametrize("value", ["nan", "inf"])
+def test_an_old_parent_without_a_finite_transform_is_named(usd: UsdApi, value: str) -> None:
+    room = f"""
+        double3 xformOp:translate = ({value}, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]"""
+    reason = _refused(usd, _scene(usd, room=room), MovePrim(_CHAIR, _NEW_CHAIR))
+    assert reason == f"{_CHAIR} has no world position to keep: a parent of it has a nan or infinite transform"
+
+
+@pytest.mark.parametrize("source", [_CHAIR, "/World/Looks"], ids=["xformable", "scope"])
+def test_an_inactive_or_instance_parent_is_refused_with_the_reason(usd: UsdApi, source: str) -> None:
+    stage = _scene(usd)
+    stage.DefinePrim("/World/Looks", "Scope")
+    furniture = stage.GetPrimAtPath("/World/Furniture")
+    furniture.SetActive(False)
+    move = MovePrim(source, "/World/Furniture/New")
+    assert _refused(usd, stage, move).endswith("the new parent /World/Furniture is inactive")
+    furniture.SetActive(True)
+    furniture.GetReferences().AddInternalReference("/World/Room/Table")
+    furniture.SetInstanceable(True)
+    assert "the new parent /World/Furniture is an instance" in _refused(usd, stage, move)
+
+
+def test_hidden_characters_of_followers_are_shown(usd: UsdApi) -> None:
+    stage = _scene(usd)
+    stage.DefinePrim("/World/Copy\u3164\U000e0100", "Xform").GetReferences().AddInternalReference(_CHAIR)
+    tool = {t.spec.name: t for t in make_scene_tools(usd.gateway.UsdSceneGateway(stage))}["apply_scene_ops"]
+    move: JsonObject = {"action": "move_prim", "path": _CHAIR, "new_path": _NEW_CHAIR}
+    text = asyncio.run(tool.run({"ops": [move]}))
+    assert text.endswith(r"may have moved with it: /World/Copy\u3164\udb40\udd00")
 
 
 _LINKS = """#usda 1.0
@@ -594,12 +690,12 @@ def test_the_result_names_the_layers_that_still_point_to_the_old_path(usd: UsdAp
     stage.GetRootLayer().subLayerPaths.append(sub.identifier)
     before = sub.ExportToString()
     tool = {t.spec.name: t for t in make_scene_tools(usd.gateway.UsdSceneGateway(stage))}["apply_scene_ops"]
-    move: JsonObject = {"op": "move_prim", "path": "/Looks/Red", "new_path": "/Mats/Red"}
+    move: JsonObject = {"action": "move_prim", "path": "/Looks/Red", "new_path": "/Mats/Red"}
     text = asyncio.run(tool.run({"ops": [move]}))
     assert "WARNING: these layers were not edited and still point to an old path" in text
     assert "looks.usda" in text
     assert sub.ExportToString() == before
-    back: JsonObject = {"op": "move_prim", "path": "/Mats/Red", "new_path": "/Looks/Red"}
+    back: JsonObject = {"action": "move_prim", "path": "/Mats/Red", "new_path": "/Looks/Red"}
     assert "WARNING" not in asyncio.run(tool.run({"ops": [back]}))
     assert "WARNING" not in asyncio.run(tool.run({"ops": [move, back]}))  # nothing is stale in the end
     with pytest.raises(ToolExecutionError, match="unchanged"):

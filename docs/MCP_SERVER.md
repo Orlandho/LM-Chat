@@ -9,7 +9,7 @@ model; no API key or Omniverse is needed. It uses the official
 [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk), an optional
 dependency that the Kit extension does not have.
 
-**Install and run.** Python 3.11 or later, in a virtual environment:
+**Install and run.** Python 3.11 to 3.14, in a virtual environment:
 
 ```bash
 pip install mcp==2.4.0 usd-core==26.11   # the mcp-server extra in pyproject.toml
@@ -88,11 +88,21 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
   `undo_last` step (the last 50 are kept).
 - Only `save_stage` writes a file, and only to `--save-to`, replacing it if it exists. The
   server refuses a `--save-to` that is the `--stage` file or any other file the stage
-  names, even one that is missing or not in use (an unselected variant, a value clip).
-- <!-- PENDING(#197): that pull request changes this item, about refused saves and restarts. Replace it with the new text when it is merged. -->
-  The server lists those files once, in the background, so a slow network share does not
-  delay start-up. Until the list is ready `save_stage` answers "still listing", and if it
-  cannot be made (a damaged or locked layer, over 5 minutes) saving stays off; the other
-  tools work. The list is not updated: restart the server if other layers change on disk.
+  names, even one that is missing or not in use (an unselected variant, a value clip). One
+  exception: of a name with variables that stands for several files, only one is known
+  ([security model](SECURITY_MODEL.md)).
+- The server lists those files in the background, so a slow network share does not delay
+  start-up. Until the list is ready `save_stage` answers that the check is still running,
+  and it refuses to save if the list cannot be made (a damaged or locked layer, over 5
+  minutes), or if a layer that the stage has open was missing when the list was made. The
+  other tools work and the changes stay in memory. In those cases each `save_stage` makes the
+  list again first: solve the cause and save again.
+- That recovery needs the layers the stage has open to be on disk as they were when it
+  opened them. If another program has saved one since, saving stays off while the stage has
+  that layer open.
+- Other changes on disk are not noticed: restart the server if a file that the stage names
+  changes, or one that was missing appears. **A restart loses the unsaved changes**, so save
+  first, and restart with the saved file as `--stage` and another `--save-to`. With the old
+  `--stage`, the next save would replace the file you just saved.
 - As with the CLI, only the root layer is saved, and a relative reference breaks if
   `--save-to` is in another folder.

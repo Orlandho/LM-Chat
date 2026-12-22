@@ -343,6 +343,21 @@ def test_a_failed_turn_gets_an_answer_in_the_request_only() -> None:
     assert [m["role"] for m in kept] == [m.role.value for m in history]
 
 
+@pytest.mark.parametrize("text", ["", " \n"])
+def test_an_empty_answer_is_not_sent_empty(text: str) -> None:
+    """Ministral 3's template refuses an assistant message with no text and no tool calls."""
+    call = Message.assistant(text, tool_calls=(ToolCall("c1", "get_weather", "{}"),))
+    result = Message.tool(ToolResult("c1", "get_weather", "sunny"))
+    empty = Message.assistant(text, reasoning=(ReasoningBlock("thoughts"),))
+    history = (Message.user("a"), empty, Message.user("b"), call, result, empty, Message.user("c"))
+    messages = build_body(request(*history))["messages"]
+
+    assert [m["role"] for m in messages] == [m.role.value for m in history]
+    answer = {"role": "assistant", "content": "(This turn ended without an answer.)"}
+    assert (messages[1], messages[5]) == (answer, answer)
+    assert messages[3]["content"] == (text or None)
+
+
 async def test_optional_fields_are_omitted_and_no_key_means_no_auth_header(server: FakeServer) -> None:
     server.script("POST", PATH, Script(chunks=[sse("[DONE]")]))
     provider = OpenAICompatProvider(ProviderConfig(ProviderKind.OPENAI_COMPAT, server.base_url + "/"))

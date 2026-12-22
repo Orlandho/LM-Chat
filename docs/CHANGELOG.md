@@ -29,7 +29,7 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   API keys come from the environment variables named in a profile's `api_key_env` first,
   then from the file. (#163)
 - Provider presets are LM Studio, Ollama, OpenAI, Gemini (native Gemini API), Gemini
-  through its OpenAI-compatible endpoint (`gemini_openai`) and Anthropic. The v1 vLLM
+  through its OpenAI-compatible endpoint (`gemini_openai`), Anthropic and NVIDIA. The v1 vLLM
   preset is not carried over. (#157, LMCHAT-39)
 - Existing settings files are not changed: their Gemini profile keeps using the
   OpenAI-compatible endpoint. To use the native adapter, add a profile by hand with
@@ -66,6 +66,8 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   with the fields it accepts, the missing and the unknown ones, and says that nothing in
   the batch was applied. What it quotes from the call is cut, with hidden characters and `<`
   shown as escapes. An operation sent without the `ops` list is told to use it. (LMCHAT-41)
+- The field of `apply_scene_ops` that names each operation is `action`, not `op` as in
+  earlier 2.0.0 builds. (LMCHAT-41)
 - `run_python` (EXTERNAL), with a lint preview in the approval prompt, run by
   `KitPythonExecutor` as one undo step. (#159)
 - In-house MCP stdio client that speaks the 2026-07-28 revision and falls back to the
@@ -89,7 +91,7 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   Gemini host only. (#163)
 - Kit end-to-end acceptance test (`kit/tests/test_acceptance.py`): scripted provider,
   real loop, `KitSceneGateway`, `KitPythonExecutor` and approval gate. (#163)
-- CI: 80% branch-coverage gate on the package without `kit/`, JUnit and coverage reports
+- CI: 80% branch-coverage gate on `evals/` and the package without `kit/`, JUnit and coverage reports
   kept per commit SHA, and `docs/QA_MATRIX.md`. (#165)
 - READ tools `audit_missing_assets` (sublayers, references, payloads and asset attributes
   that do not resolve, with the authoring layer and prim, capped) and `get_layer_stack`
@@ -114,7 +116,7 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   tools on a USD file for any MCP client, over stdio, on the official MCP Python SDK
   (optional extra `mcp-server`). Read-only by default; `--allow-writes` adds
   `apply_scene_ops` and `undo_last`, and `--save-to` adds `save_stage`, which never writes
-  a file the stage uses. Those files are listed once, by a background process, so network
+  a file the stage uses. Those files are listed by a background process, so network
   shares that do not answer delay neither start-up nor each save. Results carry text and
   structured content. (LMCHAT-40)
 - TypeScript agent, `ts/agent` (Node 26.13 or later): a command-line agent that streams from
@@ -129,7 +131,7 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   final stage, and on a fixed last line where the answer matters, without an LLM judge; an
   independent check that no write skipped approval;
   tool-call validity, latency, tokens and cost; a cost cap per run; live runs recorded as
-  cassettes that CI replays without network or keys. No live results yet. The
+  cassettes that CI replays without network or keys. No live results are recorded in the repository yet. The
   OpenAI-compatible adapter takes `upstream_url`, so that a proxy in front of the server
   does not change the request dialect. A live run stops at the first lost connection, and a
   run with missing results, or a replay of recordings of several runs, is reported as
@@ -157,15 +159,28 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   material bindings, shader connections, inherits, and internal references and payloads, in
   every variant. A move that cannot keep the position (an animated transform, a parent with
   a zero scale, content inside an instance), or that puts a prim under one that references
-  it, fails and changes nothing. Other layers are not
+  it, or under an inactive prim, fails and changes nothing. Other layers are not
   edited; the result names those that still point to the old path, and the prims that
   reference a moved prim and may have moved with it. (LMCHAT-17)
 - CLI and MCP server: `set_transform` works on prims whose ops are not double3 translate and
   float3 rotate and scale, such as the double3 ops that Kit saves. (LMCHAT-17)
+- An operation that the stage refuses after approval, and the errors of the read tools, quote
+  names and paths cut, with hidden characters and `<` shown as escapes, as faulty arguments
+  already did. (LMCHAT-41)
+- `set_attribute` refuses a number too large for a half or float attribute, which was stored as
+  infinity and reported as applied. `set_transform` gives that reason too. (LMCHAT-41)
 - MCP server: `save_stage` is refused when the list of the stage's files is incomplete,
   because a layer could not be opened (for example, locked by another program) or an open
-  layer was missing while the list was made. The process that makes the list ends with the
-  server. (LMCHAT-40)
+  layer was missing while the list was made. The changes stay in memory, and the next
+  `save_stage` makes the list again, so saving works once the cause is solved, unless another
+  program has saved a layer that the stage has open. The process that makes the list ends with
+  the server. (LMCHAT-40)
+- MCP server: a scene can be saved when a layer in another folder names a file by its bare
+  name (`@part.usda@`) and USD finds it beside the scene. The file was listed as missing, so
+  saving stayed off. (LMCHAT-40)
+- MCP server: saving again works after another program replaced one of the scene's files. On
+  Linux the saved file could get the file number that the old one had, and the next save was
+  refused as if both were the same file. (LMCHAT-40)
 - Saving a USD file no longer overwrites a layer that the stage opened under a `\\?\C:\`
   name, or, for a target on a network share, under another name of that share. On Windows, a
   save tries again for a moment when another program has the file open. (LMCHAT-40)
@@ -178,7 +193,8 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   final answer. (LMCHAT-47)
 - OpenAI-compatible servers: after a turn that failed, models whose chat template wants
   strict user/assistant turns (Mistral Small 3.2, Ministral 3, Mistral Nemo) no longer refuse
-  every later message of that chat. The saved chat does not change. (LMCHAT-47)
+  every later message of that chat. The same goes for Ministral 3 after an empty answer. The
+  saved chat does not change. (LMCHAT-47)
 - A turn that ends with only a tool call written as text (Gemma, Hermes and Qwen syntax), or
   with nothing after a budget ran out, is reported as "The model gave no answer" in the CLI
   and the Kit window; the original text stays visible. In `--json`, `turn_finished` has an
@@ -213,7 +229,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   no longer loses its tools: its late answer to the version probe is used. A server that
   answers nothing within 60 s is skipped with a message that says so. The 60 s are for the
   whole start, listing its tools included. (LMCHAT-45)
-- Cancelling the connection while MCP servers start leaves none of them running. (LMCHAT-45)
+- Cancelling while MCP servers start or stop leaves none of them running: the cancellation
+  takes effect once all have stopped. On Windows, a `taskkill` that hangs no longer blocks
+  the close. (LMCHAT-45)
 - Anthropic: tool calls run only when the response stopped to use tools. A refusal, output
   that never matched a schema, an output limit reached before any text or call, and a full
   context window now end the turn with an error that says so, instead of a blank answer.

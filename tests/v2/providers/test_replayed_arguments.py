@@ -29,7 +29,7 @@ from ..agent.fakes import FakeGate, FakeTool
 from ..security.wire import ANTHROPIC, OPENAI, Adapter, Replay, anthropic_text, bodies, openai_text
 from .fake_server import FakeServer
 
-CUT_OFF = '{"ops":[{"op":"create_prim","path":"/World/Storage"},{"op":"'
+CUT_OFF = '{"ops":[{"action":"create_prim","path":"/World/Storage"},{"action":"'
 BROKEN = [
     CUT_OFF,
     "{not json",

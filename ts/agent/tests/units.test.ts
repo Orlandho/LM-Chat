@@ -62,8 +62,8 @@ describe('schema mapping', () => {
   it('passes nested anyOf, enum and additionalProperties to every provider unchanged', () => {
     const op = (name: string, field: string) => ({
       type: 'object',
-      properties: { op: { type: 'string', enum: [name] }, [field]: { type: 'string' } },
-      required: ['op', field],
+      properties: { action: { type: 'string', enum: [name] }, [field]: { type: 'string' } },
+      required: ['action', field],
       additionalProperties: false,
     });
     const batch = {

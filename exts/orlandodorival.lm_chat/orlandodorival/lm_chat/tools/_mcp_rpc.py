@@ -26,7 +26,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Mapping
-from typing import cast
+from typing import Any, cast
 
 from ..domain.errors import LMChatError
 from ..domain.values import JsonObject, JsonValue
@@ -36,6 +36,8 @@ _log = logging.getLogger(__name__)
 # Lines can carry large tool results; asyncio's default limit is 64 KiB.
 _LINE_LIMIT = 16 * 1024 * 1024
 _STDERR_LOG_CHARS = 500
+_CANCELLED_START_GRACE_S = 0.5
+_TASKKILL_TIMEOUT_S = 10.0  # it takes about 2 s on a busy PC
 
 
 class McpError(LMChatError):
@@ -172,6 +174,26 @@ def _encode(message: JsonObject) -> bytes:
     return (json.dumps(message, ensure_ascii=True, separators=(",", ":")) + "\n").encode("ascii")
 
 
+async def wait_to_the_end(work: asyncio.Future[Any]) -> asyncio.CancelledError | None:
+    """Wait until ``work`` is done, however often the caller is cancelled meanwhile.
+
+    For work that must not be left half done. Returns the last cancellation, which the
+    caller must raise when it has finished. ``work`` itself is cancelled only by the end of
+    the event loop (``asyncio.run`` cancels every task once). Then it gets a second cancel
+    from here: after the first one, asyncio can wait forever for a process being created.
+    """
+    cancelled: asyncio.CancelledError | None = None
+    while not work.done():
+        try:
+            await asyncio.wait({work})
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+            if isinstance(work, asyncio.Task) and work.cancelling():
+                # On the next pass: until ``work`` has run, two cancels count as one.
+                asyncio.get_running_loop().call_soon(work.cancel)
+    return cancelled
+
+
 async def _spawn(executable: str, args: tuple[str, ...], env: dict[str, str]) -> asyncio.subprocess.Process:
     pipe = asyncio.subprocess.PIPE
     if sys.platform == "win32":
@@ -226,13 +248,22 @@ class StdioConnection:
         The server gets only ``INHERITED_ENV_VARS`` from this process, plus ``env``: API
         keys and other secrets in this process's environment never reach it.
 
+        A cancellation takes effect once the server was launched and stopped again: asyncio
+        alone would kill only the process itself, not the children of a wrapper.
+
         Raises:
             McpError: the command was not found, or this event loop cannot run
                 subprocesses (``SelectorEventLoop`` on Windows).
         """
         executable = shutil.which(command) or command
+        spawning = asyncio.ensure_future(_spawn(executable, args, server_environment(env)))
+        cancelled = await wait_to_the_end(spawning)
+        if cancelled is not None:
+            if not spawning.cancelled() and spawning.exception() is None:
+                await cls(name, spawning.result()).aclose(_CANCELLED_START_GRACE_S)
+            raise cancelled
         try:
-            process = await _spawn(executable, args, server_environment(env))
+            process = spawning.result()
         except NotImplementedError as exc:
             raise McpError(
                 "this asyncio event loop cannot start subprocesses (on Windows, Kit must use "
@@ -415,23 +446,13 @@ class StdioConnection:
         Idempotent. Never raises for an already-exited process. A cancellation takes effect
         once the server has stopped, so a cancelled close leaves no process either.
         """
-        stopping = asyncio.ensure_future(self._stop_or_kill(grace_s))
-        cancelled: asyncio.CancelledError | None = None
-        while not stopping.done():
-            try:
-                await asyncio.wait({stopping})
-            except asyncio.CancelledError as exc:
-                cancelled = exc
+        stopping = asyncio.ensure_future(self._stop(grace_s))
+        cancelled = await wait_to_the_end(stopping)
+        if stopping.cancelled():  # the loop ends: nothing can wait any more
+            self.kill_now(timeout_s=10.0)
         stopping.result()
         if cancelled is not None:
             raise cancelled
-
-    async def _stop_or_kill(self, grace_s: float) -> None:
-        try:
-            await self._stop(grace_s)
-        except asyncio.CancelledError:  # only when the loop ends: nothing can wait any more
-            self.kill_now(timeout_s=10.0)
-            raise
 
     async def _stop(self, grace_s: float) -> None:
         self._mark_closed(f"the connection to {self._name!r} was closed")
@@ -532,7 +553,13 @@ class StdioConnection:
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.DEVNULL,
                 )
-                await killer.wait()
+                try:
+                    async with asyncio.timeout(_TASKKILL_TIMEOUT_S):
+                        await killer.wait()
+                except TimeoutError:
+                    _log.warning("taskkill did not end for MCP server %r; killing it alone", self._name)
+                    with contextlib.suppress(ProcessLookupError):
+                        killer.kill()
             if self._process.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     self._process.kill()

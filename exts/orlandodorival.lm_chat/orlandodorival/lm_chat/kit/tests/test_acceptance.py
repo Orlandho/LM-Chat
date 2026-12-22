@@ -40,8 +40,8 @@ _BOX = "/AcceptanceBox"
 _BALL = "/AcceptanceBall"
 _SCENE_OPS = (
     '{"ops": ['
-    f'{{"op": "create_prim", "path": "{_BOX}", "prim_type": "Cube"}}, '
-    f'{{"op": "set_transform", "path": "{_BOX}", "translate": [1, 2, 3]}}'
+    f'{{"action": "create_prim", "path": "{_BOX}", "prim_type": "Cube"}}, '
+    f'{{"action": "set_transform", "path": "{_BOX}", "translate": [1, 2, 3]}}'
     "]}"
 )
 # Two Kit commands (create, then move): the executor's undo group must make them one step.

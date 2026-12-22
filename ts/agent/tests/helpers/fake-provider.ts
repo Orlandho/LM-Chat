@@ -234,9 +234,9 @@ export const DEMO_STEPS: readonly Step[] = [
     tool: 'mcp__lm-chat__apply_scene_ops',
     args: {
       ops: [
-        { op: 'create_prim', path: '/World/Crate', prim_type: 'Cube' },
-        { op: 'set_transform', path: '/World/Crate', translate: [2, 1, 0.5] },
-        { op: 'bind_material', path: '/World/Crate', material_path: '/World/Materials/AlertOrange' },
+        { action: 'create_prim', path: '/World/Crate', prim_type: 'Cube' },
+        { action: 'set_transform', path: '/World/Crate', translate: [2, 1, 0.5] },
+        { action: 'bind_material', path: '/World/Crate', material_path: '/World/Materials/AlertOrange' },
       ],
     },
   },

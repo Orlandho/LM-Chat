@@ -10,10 +10,17 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import shutil
+import sys
+import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+
+import pytest
 
 from orlandodorival.lm_chat.app.compose import ProviderFactory
 from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
@@ -28,13 +35,46 @@ EXAMPLE_STAGE = REPO_ROOT / "examples" / "stages" / "gemini_industrial_cell.usda
 
 CRATE = "/World/Crate"
 LID = "/World/Lid"
-CREATE_CRATE: JsonObject = {"op": "create_prim", "path": CRATE, "prim_type": "Cube"}
-CREATE_LID: JsonObject = {"op": "create_prim", "path": LID, "prim_type": "Cube"}
+CREATE_CRATE: JsonObject = {"action": "create_prim", "path": CRATE, "prim_type": "Cube"}
+CREATE_LID: JsonObject = {"action": "create_prim", "path": LID, "prim_type": "Cube"}
 
 
 def pxr(module: str) -> ModuleType:
     """``pxr.<module>``; pxr has no type stubs, so its members are ``Any`` to the type checker."""
     return importlib.import_module(f"pxr.{module}")
+
+
+@contextmanager
+def unreadable(path: Path) -> Generator[None]:
+    """``path`` exists but cannot be opened: locked on Windows, without permissions elsewhere."""
+    if sys.platform == "win32":
+        import _winapi  # noqa: PLC0415 - Windows only
+
+        handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+        try:
+            yield
+        finally:
+            _winapi.CloseHandle(handle)
+    else:
+        path.chmod(0)
+        try:
+            if os.access(path, os.R_OK):
+                pytest.skip("this user can read every file")
+            yield
+        finally:
+            path.chmod(0o644)
+
+
+def next_tick() -> int:
+    """Wait until the clock moves, and return ``time.time_ns()``.
+
+    A file written before this call is older than the result, also where the clock advances
+    in steps (about 16 ms on Windows).
+    """
+    start = time.time_ns()
+    while time.time_ns() - start < 20_000_000:
+        time.sleep(0.005)
+    return time.time_ns()
 
 
 def usd_stage(stage: EditableStage) -> Any:  # noqa: ANN401 - a pxr Usd.Stage; pxr has no stubs

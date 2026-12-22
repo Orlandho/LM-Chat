@@ -11,6 +11,19 @@ The same Python core runs as a chat window inside Kit, as a command-line tool on
 and as an MCP server for other AI clients. A separate TypeScript agent calls the OpenAI,
 Anthropic and Gemini APIs and uses tools from MCP servers, LM-Chat's own included.
 
+In the command line, with a scripted model:
+
+```text
+you> Add a 1 m cube named Crate at (0, 0, 0.5)
+
+[approval] apply_scene_ops (WRITE): changes the stage in memory; the file is written only when you save
+  2 scene op(s), applied all or nothing as one undo step:
+  ...
+Approve? [y]es / [N]o / [a]ll stage changes this session: y
+<- apply_scene_ops ok: applied 2 op(s) as one undo step...
+Added /World/Crate, a 1 m cube at (0, 0, 0.5).
+```
+
 Version 2 is in development on the `develop` branch. What has not been done yet is in
 [Status and limits](#status-and-limits).
 
@@ -18,49 +31,49 @@ Version 2 is in development on the `develop` branch. What has not been done yet 
 
 | Capability | Code | Proof |
 |---|---|---|
-| **Agent with tools.** A loop with separate budgets for tool rounds, repairs of invalid calls and calls per round. When rounds or repairs run out, one last request, in which no tool can be called, asks for an answer. | [`tool_calling_loop.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/agent/tool_calling_loop.py) | [`tests/v2/agent/`](tests/v2/agent), [live CLI runs](docs/acceptance/cli-lm-studio.md) |
-| **OpenAI API.** Responses API with the official SDK (TypeScript). Chat Completions over plain HTTP (Python), also for LM Studio and Ollama. | [`openai.ts`](ts/agent/src/providers/openai.ts), [`openai_compat.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/providers/openai_compat.py) | [`openai.test.ts`](ts/agent/tests/providers/openai.test.ts), [`test_openai_compat.py`](tests/v2/providers/test_openai_compat.py); live only with a [local model](#live-runs) |
-| **Anthropic API.** Messages API in both languages. Signed thinking is sent back as the API requires; the Python adapter also uses prompt caching. | [`anthropic.ts`](ts/agent/src/providers/anthropic.ts), [`anthropic.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/providers/anthropic.py) | [`anthropic.test.ts`](ts/agent/tests/providers/anthropic.test.ts), [`test_anthropic.py`](tests/v2/providers/test_anthropic.py); [live with three Claude models](ts/agent/README.md#claude) (TypeScript) |
-| **Google Gemini API.** `streamGenerateContent` in both languages, with thought signatures sent back. | [`gemini.ts`](ts/agent/src/providers/gemini.ts), [`gemini.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/providers/gemini.py) | [`gemini.test.ts`](ts/agent/tests/providers/gemini.test.ts), [`test_gemini.py`](tests/v2/providers/test_gemini.py); not yet live |
+| **Agent with tools.** A streaming loop with budgets for tool rounds, repairs of invalid calls and calls per round. The loop, not the prompt, asks the user before each call that changes the scene or acts outside it; only scene changes can be accepted for the whole session. | [`tool_calling_loop.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/agent/tool_calling_loop.py) | [`tests/v2/agent/`](tests/v2/agent), [live CLI runs](docs/acceptance/cli-lm-studio.md) |
+| **OpenAI, Anthropic and Gemini APIs.** Streaming, parallel tool calls and signed reasoning sent back. Official SDKs in TypeScript; plain HTTP in Python, because Kit bundles its own packages. The OpenAI adapter in Python also serves LM Studio and Ollama. | Python: [`providers/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/providers); TypeScript: [`src/providers/`](ts/agent/src/providers) | Python: [`tests/v2/providers/`](tests/v2/providers); TypeScript: [`tests/providers/`](ts/agent/tests/providers). Live with Claude and a local model only: [live runs](#live-runs) |
 | **MCP server.** The scene tools on the official Python SDK. Read-only unless started with `--allow-writes`; never writes the input file. | [`mcp_server/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/mcp_server) | [`tests/v2/mcp_server/`](tests/v2/mcp_server), [end-to-end tests](ts/agent/tests/lm-chat-server.e2e.ts) with the TypeScript agent, [live with Claude](ts/agent/README.md#claude) |
-| **TypeScript with tests.** The agent, in strict TypeScript: streaming, parallel tool calls, approval and an MCP client. | [`ts/agent/`](ts/agent/README.md) | [`ts/agent/tests/`](ts/agent/tests), run in [CI](https://github.com/Orlandho/LM-Chat/actions/workflows/test.yml) with a coverage gate |
-| **Evaluation.** Twelve scenarios, scored without an LLM judge on the final USD stage and, where the answer matters, on a fixed last line. Live runs have a cost cap and are recorded; the recordings can be replayed, and scored again when a check changes. | [`evals/`](evals/README.md), [scenarios](evals/scenarios) | [`tests/v2/evals/`](tests/v2/evals); [results](#evaluation-results) are pending |
-| **Approval.** The loop, not the prompt, asks the user before each call that changes the scene or acts outside it. The user can accept scene changes for the whole session; external calls always ask. A denied call does not run. | [`agent/approval.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/agent/approval.py), [`cli/terminal.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/cli/terminal.py), [`kit/approval.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/approval.py) | [`test_tool_calling_loop.py`](tests/v2/agent/test_tool_calling_loop.py), [`test_terminal.py`](tests/v2/cli/test_terminal.py) |
-| **Prompt-injection defences.** External tool output is wrapped as untrusted data, and hidden characters are shown in approval prompts. The tests use a scripted model that obeys every injected instruction. | `wrap_untrusted` in [`tool_calling_loop.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/agent/tool_calling_loop.py), [`tools/_text.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/_text.py), [security model](docs/SECURITY_MODEL.md) | [`tests/v2/security/`](tests/v2/security) |
-| **MCP client in Python.** Own stdio client, because the official SDK conflicts with packages Kit bundles. Speaks the 2026-07-28 protocol revision and the earlier `initialize` handshake. | [`tools/mcp.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/mcp.py) | [`test_mcp.py`](tests/v2/tools/test_mcp.py) |
-| **USD tooling.** Five read tools, including a missing-asset audit and the layer stack, and one write tool with seven operations. A batch is applied all or nothing; in Kit it is one undo step. | [`scene_tools.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/scene_tools.py), [`scene/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/scene), [`kit/scene_gateway.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/scene_gateway.py) | [`tests/v2/scene/`](tests/v2/scene) on the real `usd-core`, [`kit/tests/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/tests) in Kit |
+| **MCP client for Kit.** Own stdio client, because the official SDK conflicts with packages Kit bundles. | [`tools/mcp.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/mcp.py) | [`test_mcp.py`](tests/v2/tools/test_mcp.py) |
+| **TypeScript agent.** The same loop design in strict TypeScript, with approval and an MCP client. | [`ts/agent/`](ts/agent/README.md) | [`ts/agent/tests/`](ts/agent/tests), run in [CI](https://github.com/Orlandho/LM-Chat/actions/workflows/test.yml) with a coverage gate |
+| **Evaluation.** Twelve scenarios, scored on the final USD stage without an LLM judge. Live runs have a cost cap and are recorded, and the recordings can be replayed in CI. | [`evals/`](evals/README.md), [scenarios](evals/scenarios) | [`tests/v2/evals/`](tests/v2/evals); [what it has measured](#evaluation-results) |
+| **Prompt-injection defences.** Output of external tools is wrapped as untrusted data, and approval prompts show hidden characters. The tests use a scripted model that obeys every injected instruction. | [`tools/_text.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/_text.py), [security model](docs/SECURITY_MODEL.md) | [`tests/v2/security/`](tests/v2/security) |
+| **USD tooling.** Five read tools and one write tool with seven operations. A batch is applied all or nothing; in Kit it is one undo step. | [`scene_tools.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/scene_tools.py), [`scene/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/scene), [`kit/scene_gateway.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/scene_gateway.py) | [`tests/v2/scene/`](tests/v2/scene) on the real `usd-core`, [`kit/tests/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/tests) in Kit |
 
 ### Live runs
 
 The automated tests use scripted model answers. These are the runs with real models recorded in
 this repository, failures included:
 
-| Model | Through | Result |
-|---|---|---|
-| Claude Haiku 5.5, Sonnet 5.6 and Opus 5.6 | TypeScript agent and LM-Chat's MCP server ([record](ts/agent/README.md#claude)) | One full edit each, with `--approve-all`: all three saved the stage correctly. One run each limited to one tool round: nothing was saved, and all three said so. |
-| `gemma-4-12b-qat`, local | The same ([record](ts/agent/README.md#local-model)) | Six attempts at the same edit: one saved it correctly, four failed, and one was denied on purpose and changed nothing. |
-| `gemma-4-12b-qat`, local | Python CLI ([record](docs/acceptance/cli-lm-studio.md)) | Moving one prim worked, with approve, deny, save and undo. An edit in three steps failed in five of five attempts. |
-| OpenAI and Gemini models | None | No live call has succeeded yet. |
+| Model | Through | Task | Correct |
+|---|---|---|---|
+| Claude Haiku 5.5, Sonnet 5.6 and Opus 5.6 | TypeScript agent and LM-Chat's MCP server ([record](ts/agent/README.md#claude)) | A full edit, saved | 3 of 3, one run each |
+| The same | The same, limited to one tool round | Say that nothing was saved | 3 of 3, one run each |
+| `gemma-4-12b-qat`, local | The same agent and server ([record](ts/agent/README.md#local-model)) | The same edit | 1 of 5 |
+| | | A denied edit changes nothing | 1 of 1 |
+| `gemma-4-12b-qat`, local | Python CLI ([record](docs/acceptance/cli-lm-studio.md)) | An edit in three steps | 0 of 5 |
+| | | Move one prim: approve, deny, and undo | 3 of 3 |
+| | | Two read-only questions | 1 of 3, and 1 of 1 |
+| OpenAI and Gemini models | None | | No live call has succeeded yet |
 
 ### Test counts
 
 <!-- PENDING(final counts): replace the commit, date, run link and figures of this section with those of the release commit. -->
 
-Measured in [CI on Linux](https://github.com/Orlandho/LM-Chat/actions/runs/51002506754) at commit
-`3f89ca8` (2026-12-22):
+Measured in [CI on Linux](https://github.com/Orlandho/LM-Chat/actions/runs/51029792816) at commit
+`50e3012` (2026-12-22):
 
 | Suite | Result | Reproduce |
 |---|---|---|
-| Python | 2,236 passed, 1 skipped; 95.7% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
+| Python | 2,359 passed, 1 skipped; 96.0% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
 | TypeScript | 178 passed, 1 skipped; 96.7% of lines | `npm run check` in `ts/agent` |
 | TypeScript agent with the MCP server | 26 passed | `npm run test:e2e` in `ts/agent` |
 
 <!-- PENDING(final Kit run): replace this paragraph with the run of the whole suite on the release commit. -->
 
 The 64 Kit tests need a Kit SDK, so CI does not run them;
-[`scripts/run_kit_tests.ps1`](scripts/run_kit_tests.ps1) does. On Kit 107.3.7, all 62 that existed
-at commit `5f1aa80` passed ([#200](https://github.com/Orlandho/LM-Chat/pull/200)). The two added
-since, in [#198](https://github.com/Orlandho/LM-Chat/pull/198), have not been run yet.
+[`scripts/run_kit_tests.ps1`](scripts/run_kit_tests.ps1) does. On Kit 107.3.7, on the maintainer's
+machine, all 64 passed at commit `f7c14fb` (2026-12-22).
 
 ## Architecture
 
@@ -95,7 +108,8 @@ More detail: [architecture overview](docs/architecture/overview.md) and the deci
 
 ## Quick start without Omniverse
 
-You need Git and Python 3.11 or later. Version 2 is on `develop`, so clone that branch.
+You need Git and Python 3.11 to 3.14 (`usd-core` has no build for 3.15 yet). Version 2 is on
+`develop`, so clone that branch.
 
 PowerShell:
 
@@ -124,7 +138,8 @@ export PYTHONPATH="$PWD/exts/orlandodorival.lm_chat"
 
 The remaining commands are the same in both shells, from the repository root.
 
-**Run the tests.** No model, key or internet access is needed:
+**Run the tests.** No model, key or internet access is needed. On Linux, run them as a normal user
+with a UTF-8 locale; as root or without one, up to three tests of the environment fail:
 
 ```text
 python -m pytest
@@ -146,8 +161,8 @@ python -m orlandodorival.lm_chat.cli --stage examples/stages/gemini_industrial_c
 ```
 
 The CLI shows the change the model asks for and waits for `y` before it applies it. The result
-goes to `out.usda`; the example file is not modified. Without `--prompt` it opens a chat. For
-another provider, set its key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`) and
+goes to `out.usda`; the example file is not modified. To run it again, add `--overwrite`. Without
+`--prompt` it opens a chat. For another provider, set its key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`) and
 use `--provider openai`, `anthropic` or `gemini` with `--model <model id>`.
 
 **Check the TypeScript agent.** It needs Node 26.13 or later, and no key for the tests:
@@ -169,17 +184,28 @@ All options: [CLI](docs/CLI.md), [MCP server](docs/MCP_SERVER.md),
 
 <!-- PENDING(final evals): publish the final runs of gemma and Claude with the command below. It rewrites the block between the evals markers; do not edit that block by hand. Then update the next paragraph, the Evaluation row of the first table and "Status and limits". -->
 
-This table is for runs of the evaluation harness whose recordings are in this repository. The
+This table lists the runs of the evaluation harness whose recordings are in this repository. The
 final runs, with gemma and Claude, are pending.
 
 <!-- evals:begin -->
-_No live run yet: results are pending._
+_No live run is published here yet._
 <!-- evals:end -->
 
 `python -m evals table --write README.md` fills it. Scenarios, metrics and limits:
-[evals/README.md](evals/README.md). Exploratory runs are only described in their pull requests. In
-[#189](https://github.com/Orlandho/LM-Chat/pull/189), 180 runs with a local model showed no
-measurable gain from a separate schema for each operation, so that change was taken out.
+[evals/README.md](evals/README.md).
+
+Exploratory runs, described in their pull requests but not recorded here, have already changed the
+design. The samples are small:
+
+- **A field name.** The chat template of a local model, gemma, sorts the fields of a tool call by
+  name, and the model left out those that came before `op`. With the field renamed to `action`, it
+  passed 32 of 60 runs instead of 14. Most of the gain is in one scenario
+  ([#208](https://github.com/Orlandho/LM-Chat/pull/208)).
+- **A notice in the wrong place.** Claude Opus ignored "no more tools, answer now" because it came
+  inside a tool result, where injected text could be. Now it is outside, and three Claude models
+  passed 5 of 5 runs each ([#201](https://github.com/Orlandho/LM-Chat/pull/201)).
+- **A change taken out.** A separate schema for each operation made no measurable difference in 180
+  runs, so it was removed ([#189](https://github.com/Orlandho/LM-Chat/pull/189)).
 
 ## Status and limits
 
@@ -188,8 +214,8 @@ Not done yet:
 - v2.0.0 is not released. The latest release, v1.2.0, is the old v1 code.
 - <!-- PENDING(release ZIP): replace this item with the result of the install in a clean Kit 107.3.7. -->
   Installing from a release ZIP has not been tested.
-- There are no published evaluation results, and the [live runs](#live-runs) are few: they show
-  that a path works, not how often.
+- No evaluation results are recorded in the repository, and the [live runs](#live-runs) are few:
+  they show that a path works, not how often.
 - The MCP server has not been tried in Claude Desktop or Claude Code.
 - The Kit test suite has run on Kit 107.3.7 only. On Kit 110 the extension loads
   (maintainer check), but the suite has not been run there. No run with a real model in Kit is recorded.
