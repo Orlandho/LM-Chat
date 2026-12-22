@@ -57,19 +57,26 @@ def test_existing_directory_is_not_chmodded(tmp_path: Path, monkeypatch: pytest.
 
 
 @pytest.mark.parametrize(
-    ("text", "message"),
+    ("content", "message"),
     [
-        ('{"n": ' + "9" * 5000 + "}", "not JSON this app can read"),
-        ("[" * 100_000 + "]" * 100_000, "not JSON this app can read"),
-        ("{nope", "not valid JSON"),
-        ("[]", "does not hold a JSON object"),
+        (b'{"n": ' + b"9" * 5000 + b"}", "is not JSON this app can read"),
+        (b"[" * 100_000 + b"]" * 100_000, "is not JSON this app can read"),
+        (b"{nope", "is not valid JSON (line 1, column 2)"),
+        (b"[]", "does not hold a JSON object"),
+        (b"\xff\xfe{", "is not UTF-8 text"),
     ],
+    ids=["huge integer", "deep nesting", "not JSON", "not an object", "not UTF-8"],
 )
-def test_unreadable_json_is_a_corrupt_file_error(tmp_path: Path, text: str, message: str) -> None:
-    path = tmp_path / "f.json"
-    path.write_text(text, encoding="utf-8")
-    with pytest.raises(CorruptFileError, match=message):
+def test_unreadable_json_is_a_corrupt_file_error(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, content: bytes, message: str
+) -> None:
+    """The Kit window shows the error: it names the file, and only the log gets its folder."""
+    path = tmp_path / "settings.json"
+    path.write_bytes(content)
+    with pytest.raises(CorruptFileError) as raised:
         read_json_object(path)
+    assert str(raised.value) == f"settings.json {message}"
+    assert f"{path} {message}" in caplog.text
 
 
 class _Locked:

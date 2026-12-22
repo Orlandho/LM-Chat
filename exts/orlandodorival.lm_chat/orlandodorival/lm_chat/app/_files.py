@@ -78,6 +78,12 @@ def file_error(action: str, path: Path, exc: OSError) -> ConfigError:
     return ConfigError(f"cannot {action} {path.name}: {reason}")
 
 
+def _corrupt(path: Path, problem: str) -> CorruptFileError:
+    """The error of a file whose content cannot be used. As in ``file_error``, the path goes to the log."""
+    _LOG.warning("%s %s", path, problem)
+    return CorruptFileError(f"{path.name} {problem}")
+
+
 def _encode(data: JsonObject) -> bytes:
     try:
         return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
@@ -219,11 +225,11 @@ def read_json_with_digest(path: Path, *, wait_for_lock: bool = False) -> tuple[J
     try:
         decoded: object = json.loads(raw.decode("utf-8-sig"))
     except UnicodeDecodeError as exc:
-        raise CorruptFileError(f"{path} is not UTF-8 text") from exc
+        raise _corrupt(path, "is not UTF-8 text") from exc
     except json.JSONDecodeError as exc:
-        raise CorruptFileError(f"{path} is not valid JSON (line {exc.lineno}, column {exc.colno})") from None
+        raise _corrupt(path, f"is not valid JSON (line {exc.lineno}, column {exc.colno})") from None
     except (ValueError, RecursionError):  # e.g. an integer over the digit limit, deep nesting
-        raise CorruptFileError(f"{path} is not JSON this app can read") from None
+        raise _corrupt(path, "is not JSON this app can read") from None
     if not isinstance(decoded, dict):
-        raise CorruptFileError(f"{path} does not hold a JSON object")
+        raise _corrupt(path, "does not hold a JSON object")
     return cast("JsonObject", decoded), _digest(raw)

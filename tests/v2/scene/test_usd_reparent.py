@@ -700,3 +700,211 @@ def test_the_result_names_the_layers_that_still_point_to_the_old_path(usd: UsdAp
     assert "WARNING" not in asyncio.run(tool.run({"ops": [move, back]}))  # nothing is stale in the end
     with pytest.raises(ToolExecutionError, match="unchanged"):
         asyncio.run(tool.run({"ops": [back]}))
+
+
+@pytest.mark.parametrize(
+    ("default", "op", "expected"),
+    [
+        ("World", MovePrim("/World", "/Scene"), "Scene"),
+        ("World", GroupPrims(("/World",)), "/Group/World"),
+        ("/World/Room", MovePrim("/World", "/Scene"), "/Scene/Room"),
+        ("/World/Room", MovePrim("/World/Room", "/Hall"), "Hall"),
+        ("World", MovePrim("/World/Room", "/World/Hall"), "World"),
+    ],
+    ids=["renamed", "no longer a root prim", "below the moved prim", "now a root prim", "not moved"],
+)
+def test_the_default_prim_follows_its_prim(usd: UsdApi, default: str, op: SceneOp, expected: str) -> None:
+    layer = _scene(usd).GetRootLayer()
+    layer.defaultPrim = default
+    shot = usd.Usd.Stage.CreateInMemory()  # it references the file by its default prim
+    shot.DefinePrim("/Set").GetReferences().AddReference(layer.identifier)
+    prims = len(list(shot.Traverse()))
+    assert prims > 3
+    _apply(usd, usd.Usd.Stage.Open(layer), op)
+    assert layer.defaultPrim == expected
+    assert len(list(shot.Traverse())) == prims
+
+
+def test_the_result_warns_when_the_default_prim_ends_below_another_prim(usd: UsdApi) -> None:
+    stage = _scene(usd)
+    stage.GetRootLayer().defaultPrim = "World"
+    tool = {t.spec.name: t for t in make_scene_tools(usd.gateway.UsdSceneGateway(stage))}["apply_scene_ops"]
+
+    def apply(*ops: JsonObject) -> str:
+        return asyncio.run(tool.run({"ops": list(ops)}))
+
+    def move(path: str, new_path: str) -> JsonObject:
+        return {"action": "move_prim", "path": path, "new_path": new_path}
+
+    group: JsonObject = {"action": "group_prims", "paths": ["/World"]}
+    done = "applied {} op(s) as one undo step; created: {}"
+    assert apply(move("/World", "/Scene")) == done.format(1, "/Scene")
+    assert apply(move("/Scene", "/World")) == done.format(1, "/World")
+    assert apply(group, move("/Group/World", "/World")) == done.format(2, "/Group, /World")
+    assert apply({"action": "delete_prims", "paths": ["/Group"]}) == "applied 1 op(s) as one undo step"
+    assert apply(group) == done.format(1, "/Group") + (
+        "; WARNING: the default prim is now /Group/World, below another prim, where USD before 24.08 "
+        "(such as in Kit 107.3.7) does not find it: there, a reference to this file must name the prim"
+    )
+    room = move("/Group/World/Room", "/Group/World/Hall")  # the default prim does not move
+    assert apply(room) == done.format(1, "/Group/World/Hall")
+
+
+_EXPRESSIONS = """#usda 1.0
+def Xform "World" (
+    variants = {
+        string mode = "day"
+    }
+    prepend variantSets = "mode"
+)
+{
+    custom pathExpression pattern = "/World/Ol*"
+    custom pathExpression onPrim = "/World/Old{isa:Xform}"
+    custom pathExpression above = "/World{isa:Xform}/Old"
+    custom pathExpression below = "/World/Old//{isa:Cube}"
+    custom pathExpression animated.timeSamples = {
+        0: "/World/Old//",
+        1: "/World/Older",
+        2: None,
+    }
+    custom pathExpression[] many = ["/World/Old", "/World/Older"]
+    def Xform "Old" (
+        prepend apiSchemas = ["CollectionAPI:own"]
+    )
+    {
+        uniform pathExpression collection:own:membershipExpression = "Lamp"
+        def Cube "Lamp"
+        {
+        }
+    }
+    def Xform "Older"
+    {
+    }
+    def Scope "Sets" (
+        prepend apiSchemas = ["CollectionAPI:lit", "CollectionAPI:both"]
+    )
+    {
+        uniform pathExpression collection:lit:membershipExpression = "../Old//"
+        uniform pathExpression collection:both:membershipExpression = "%/World/Old:own + /World/Older"
+    }
+    variantSet "mode" = {
+        "day" {
+        }
+        "night" {
+            custom pathExpression night = "/World/Old//"
+        }
+    }
+}
+"""
+
+
+def _expressions(usd: UsdApi) -> Any:  # noqa: ANN401 - a pxr Usd.Stage
+    layer = usd.Sdf.Layer.CreateAnonymous(".usda")
+    layer.ImportFromString(_EXPRESSIONS)
+    return usd.Usd.Stage.Open(layer)
+
+
+def _members(usd: UsdApi, stage: Any, prim: str, name: str) -> list[str]:  # noqa: ANN401
+    collection = usd.Usd.CollectionAPI(stage.GetPrimAtPath(prim), name)
+    query = collection.ComputeMembershipQuery()
+    return sorted(str(path) for path in collection.ComputeIncludedPaths(query, stage))
+
+
+def test_path_expressions_follow_a_moved_prim(usd: UsdApi) -> None:
+    stage = _expressions(usd)
+    assert _members(usd, stage, "/World/Sets", "lit") == ["/World/Old", "/World/Old/Lamp"]
+    result = _apply(usd, stage, MovePrim("/World/Old", "/World/Sets/New"))
+    assert result == ApplyResult(applied=1, created_paths=("/World/Sets/New",))
+    assert _members(usd, stage, "/World/Sets", "lit") == ["/World/Sets/New", "/World/Sets/New/Lamp"]
+    assert _members(usd, stage, "/World/Sets", "both") == ["/World/Older", "/World/Sets/New/Lamp"]
+    assert _members(usd, stage, "/World/Sets/New", "own") == ["/World/Sets/New/Lamp"]
+    world = stage.GetPrimAtPath("/World")
+    assert [e.GetText() for e in world.GetAttribute("many").Get()] == ["/World/Sets/New", "/World/Older"]
+    animated = world.GetAttribute("animated")
+    assert [animated.Get(time).GetText() for time in (0, 1)] == ["/World/Sets/New//", "/World/Older"]
+    assert animated.Get(2) is None  # the block is still there
+    names = ("pattern", "onPrim", "above", "below")
+    assert [world.GetAttribute(name).Get().GetText() for name in names] == [
+        "/World/Ol*",  # this one and the next two do not follow: CLI.md says so
+        '/World/Old{isa:"Xform"}',
+        '/World{isa:"Xform"}/Old',
+        '/World/Sets/New//{isa:"Cube"}',
+    ]
+    world.GetVariantSet("mode").SetVariantSelection("night")
+    assert world.GetAttribute("night").Get().GetText() == "/World/Sets/New//"
+
+
+def test_path_expressions_follow_prims_grouped_together(usd: UsdApi) -> None:
+    stage = _expressions(usd)
+    _apply(usd, stage, GroupPrims(("/World/Old", "/World/Older")))
+    assert _members(usd, stage, "/World/Sets", "both") == ["/World/Group/Old/Lamp", "/World/Group/Older"]
+
+
+def test_relocates_follow_a_moved_prim(usd: UsdApi) -> None:
+    rig = usd.Sdf.Layer.CreateAnonymous("rig.usda")
+    rig.ImportFromString(
+        '#usda 1.0\n(\n    defaultPrim = "Rig"\n)\ndef "Rig"\n{\n    def "Arm"\n    {\n    }\n'
+        '    def "Junk"\n    {\n    }\n}\n'
+    )
+    layer = usd.Sdf.Layer.CreateAnonymous(".usda")
+    layer.ImportFromString(f"""#usda 1.0
+(
+    relocates = {{
+        </World/Rig/Arm>: </World/Arm>,
+        </World/Rig/Junk>: <>
+    }}
+)
+def "World"
+{{
+    def "Rig" (
+        prepend references = @{rig.identifier}@
+    )
+    {{
+    }}
+}}
+""")
+    stage = usd.Usd.Stage.Open(layer)
+    assert [str(p.GetPath()) for p in stage.Traverse()] == ["/World", "/World/Arm", "/World/Rig"]
+    _apply(usd, stage, MovePrim("/World/Rig", "/World/Robot"))
+    assert [str(p.GetPath()) for p in stage.Traverse()] == ["/World", "/World/Arm", "/World/Robot"]
+
+
+def test_the_render_settings_prim_follows_its_prim(usd: UsdApi) -> None:
+    stage = _scene(usd)
+    stage.DefinePrim("/Render/Main", "RenderSettings")
+    stage.SetMetadata("renderSettingsPrimPath", "/Render/Main")
+    _apply(usd, stage, MovePrim("/World/Room", "/World/Hall"))
+    assert stage.GetMetadata("renderSettingsPrimPath") == "/Render/Main"
+    _apply(usd, stage, MovePrim("/Render", "/Output"))
+    assert stage.GetMetadata("renderSettingsPrimPath") == "/Output/Main"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'over "World"\n{\n    custom pathExpression lit = "/World/Old//"\n}\n',
+        "(\n    relocates = {\n        </World/Old/Lamp>: </World/Lamp>\n    }\n)\n",
+    ],
+    ids=["path expression", "relocates"],
+)
+def test_other_layers_with_an_old_path_are_reported(usd: UsdApi, text: str) -> None:
+    stage = _expressions(usd)
+    sub = usd.Sdf.Layer.CreateAnonymous("sub.usda")
+    sub.ImportFromString(f"#usda 1.0\n{text}")
+    stage.GetRootLayer().subLayerPaths.append(sub.identifier)
+    before = sub.ExportToString()
+    assert _apply(usd, stage, MovePrim("/World/Sets", "/World/All")).stale_layers == ()
+    assert _apply(usd, stage, MovePrim("/World/Old", "/World/New")).stale_layers == (sub.identifier,)
+    assert sub.ExportToString() == before
+
+
+def test_a_failed_batch_restores_the_default_prim_and_the_expressions(usd: UsdApi) -> None:
+    stage = _expressions(usd)
+    layer = stage.GetRootLayer()
+    layer.defaultPrim = "World"
+    before = layer.ExportToString()
+    with pytest.raises(SceneApplyError) as raised:
+        _apply(usd, stage, MovePrim("/World", "/Scene"), MovePrim("/Nope", "/Scene/Nope"))
+    assert raised.value.rolled_back
+    assert (layer.defaultPrim, layer.ExportToString()) == ("World", before)
+    assert _members(usd, stage, "/World/Sets", "lit") == ["/World/Old", "/World/Old/Lamp"]

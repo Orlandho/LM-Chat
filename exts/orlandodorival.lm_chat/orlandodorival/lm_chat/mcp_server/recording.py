@@ -77,7 +77,8 @@ class RecordingGateway(SceneGateway):
         result = self._inner.apply(ops)
         self._last = _to_object(asdict(result))
         # Rare, and not in the output schema, which allows it.
-        for name in ("stale_layers", "stale_layer_count", "followers", "follower_count"):
+        rare = ("stale_layers", "stale_layer_count", "followers", "follower_count", "nested_default_prim")
+        for name in rare:
             if not self._last[name]:
                 del self._last[name]
         return result
