@@ -18,6 +18,7 @@ from orlandodorival.lm_chat.cli.session import LayerAwareStage, open_stage
 from orlandodorival.lm_chat.domain import (
     CreatePrim,
     DeletePrims,
+    MovePrim,
     SceneApplyError,
     SceneError,
     SceneUnavailableError,
@@ -404,3 +405,18 @@ def test_relative_references_resolve_against_the_real_file(tmp_path: Path) -> No
     stage = open_stage(main)
 
     assert stage.gateway.describe_prim("/World/Part").type_name == "Cube"
+
+
+@pytest.mark.parametrize("name", FORMATS)
+def test_a_moved_default_prim_is_saved_and_undone(tmp_path: Path, name: str) -> None:
+    file = sample_stage(tmp_path, name)
+    stage = open_stage(file)
+    layer = usd_stage(stage).GetRootLayer()
+    layer.defaultPrim = "World"
+    before = stage.checkpoint()
+    stage.gateway.apply((MovePrim("/World", "/Scene"),))
+    stage.save()
+    assert usd_stage(open_stage(file)).GetDefaultPrim().GetName() == "Scene"
+    stage.restore(before)
+    stage.save()
+    assert usd_stage(open_stage(file)).GetDefaultPrim().GetName() == "World"

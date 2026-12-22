@@ -24,6 +24,17 @@ checked at the end, because a prim that references a moved prim takes its new op
 - A prim with a nan or infinite local matrix has no position to keep: its ops stay as they are.
 - A prim that is not ``Xformable``, such as a Scope or a Material, has no transform.
 
+What points to a moved prim: ``_retarget`` and ``_retarget_metadata`` list the kinds of path
+that follow it, each a field that USD itself reads as a prim path. These do not follow:
+
+- text that only an application reads as a path: string and token attributes, ``customData``,
+  ``customLayerData`` (such as Kit's bound camera) and ``assetInfo``;
+- a pattern that reaches the prim through a wildcard (``/World/Ch*``) or through a predicate
+  on the prim or on one above it (``/World/Chair{isa:Cube}``), but ``/World/Chair//{isa:Mesh}``
+  follows;
+- an entry of ``reorder nameChildren``, which holds a name;
+- other files: one that names the prim by its path, and a reference that names this file.
+
 Limits: a prim outside the moved subtrees that references a moved prim takes its new ops, so
 it may move too (``followers`` names the direct ones). USD does not compose the children of
 an inactive prim or the variants that are not selected, so the first keep their local
@@ -51,6 +62,8 @@ _PIVOT = "xformOp:translate:pivot"
 _COMMON_OPS = {"xformOp:translate", _PIVOT, "xformOp:rotateXYZ", "xformOp:scale", f"!invert!{_PIVOT}"}
 _ARCS = ("inheritPathList", "specializesList", "referenceList", "payloadList")
 _TARGETS = ("targetPathList", "connectionPathList")
+_EXPRESSIONS = (Sdf.ValueTypeNames.PathExpression, Sdf.ValueTypeNames.PathExpressionArray)
+_RENDER_SETTINGS = "renderSettingsPrimPath"
 
 _Moves = Mapping[Sdf.Path, Sdf.Path]
 
@@ -63,6 +76,7 @@ class PrimMover:
         self._layer = layer
         self._steps: list[_Moves] = []
         self._followers: list[tuple[int, Sdf.Path]] = []  # how many steps were done, and the path then
+        self._old_default = layer.GetDefaultPrimAsPath()
 
     def move(self, moves: Mapping[str, str]) -> None:
         """Move prims from old to new path.
@@ -93,6 +107,7 @@ class PrimMover:
             if not self._layer.CanApply(edit) or not self._layer.Apply(edit):
                 raise ValueError(f"cannot move {', '.join(moves)} in the root layer")
             found = _retarget(self._layer, [paths], write=True)
+            _retarget_metadata(self._layer, paths)
         self._steps.append(paths)
         for target in paths.values():
             for path in _cycles(self._stage, target, target) - {_moved(old, [paths]) for old in old_cycles}:
@@ -137,6 +152,13 @@ class PrimMover:
         """Prims, not moved themselves, that reference a moved prim whose ops changed."""
         paths = [str(_moved(path, self._steps[done:])) for done, path in self._followers]
         return tuple(path for path in dict.fromkeys(paths) if self._stage.GetPrimAtPath(path))
+
+    def nested_default_prim(self) -> str | None:
+        """The path of the default prim, if a move put it below another prim."""
+        path = self._layer.GetDefaultPrimAsPath()
+        if path == self._old_default or path.IsRootPrimPath() or not self._stage.GetPrimAtPath(path):
+            return None
+        return str(path)
 
     def stale_layers(self) -> tuple[str, ...]:
         """Identifiers of the other local layers that point to a path a prim no longer has."""
@@ -331,9 +353,10 @@ def _retarget(
 ) -> list[tuple[str, Sdf.Path, Sdf.Path]]:
     """Find what points to a moved prim or below it; ``write``: point it to the new path.
 
-    Covers relationship targets, attribute connections, inherits, specializes and internal
-    references and payloads, in every variant. Returns, for each one, the name of its list,
-    the prim that has it and the new path.
+    Covers relationship targets, attribute connections, inherits, specializes, internal
+    references and payloads, and path expressions, in every variant, and the layer's
+    relocates. Returns, for each one, the name of its list, the prim that has it and the new
+    path (empty for an attribute with path expressions, which can hold several).
     """
 
     def new_item(item: Any) -> Any:  # noqa: ANN401 - Sdf.Path, Sdf.Reference or Sdf.Payload
@@ -350,8 +373,15 @@ def _retarget(
     found: list[tuple[str, Sdf.Path, Sdf.Path]] = []
     for spec_path in specs:
         spec = layer.GetObjectAtPath(spec_path)
+        owner = spec_path.StripAllVariantSelections().GetPrimPath()
         if isinstance(spec, Sdf.VariantSpec):  # its prim spec has the arcs authored on the variant
             spec = spec.primSpec
+        if (
+            isinstance(spec, Sdf.AttributeSpec)
+            and spec.typeName in _EXPRESSIONS
+            and _retarget_expressions(layer, spec, steps, write=write)
+        ):
+            found.append(("pathExpression", owner, Sdf.Path.emptyPath))
         for name in _ARCS + _TARGETS:
             edits = getattr(spec, name, None)
             if edits is None:
@@ -361,6 +391,58 @@ def _retarget(
             changed = [new for new, item in ((new_item(item), item) for item in items) if new != item]
             if changed and write:
                 edits.ModifyItemEdits(new_item)
-            owner = spec_path.StripAllVariantSelections().GetPrimPath()
             found += [(name, owner, new if isinstance(new, Sdf.Path) else new.primPath) for new in changed]
+    relocates = [(old, new) for old, new in layer.relocates]
+    changed = [(_moved(old, steps), _moved(new, steps)) for old, new in relocates]
+    if changed != relocates:
+        if write:
+            layer.relocates = changed
+        found += [("relocates", Sdf.Path.absoluteRootPath, new) for _, new in changed]
     return found
+
+
+def _retarget_expressions(
+    layer: Sdf.Layer, spec: Sdf.AttributeSpec, steps: Sequence[_Moves], *, write: bool
+) -> bool:
+    """``_retarget`` for the default and the time samples of one attribute. True if one changes.
+
+    USD stores an expression with absolute paths, also one written as relative.
+    """
+
+    def new_value(value: Any) -> Any:  # noqa: ANN401 - an expression, an array of them, a block or None
+        if isinstance(value, Sdf.PathExpressionArray):
+            return Sdf.PathExpressionArray([new_value(item) for item in value])
+        if isinstance(value, Sdf.PathExpression):
+            for source, target in (move for moves in steps for move in moves.items()):
+                value = value.ReplacePrefix(source, target)
+        return value
+
+    default = new_value(spec.default)
+    changed = default != spec.default
+    if changed and write:
+        spec.default = default
+    for time in layer.ListTimeSamplesForPath(spec.path):
+        old = layer.QueryTimeSample(spec.path, time)
+        new = new_value(old)
+        if new != old:
+            changed = True
+            if write:
+                layer.SetTimeSample(spec.path, time, new)
+    return changed
+
+
+def _retarget_metadata(layer: Sdf.Layer, moves: _Moves) -> None:
+    """Point the default prim and the render settings prim of the edited ``layer`` to the new paths.
+
+    A default prim that is no longer a root prim is written as a path. USD reads that since
+    24.08; an older one, such as Kit 107.3.7's, finds no default prim then.
+    """
+    default = layer.GetDefaultPrimAsPath()
+    if _moved(default, [moves]) != default:
+        layer.defaultPrim = Sdf.Layer.ConvertDefaultPrimPathToToken(_moved(default, [moves]))
+    root = layer.pseudoRoot
+    settings = str(root.GetInfo(_RENDER_SETTINGS)) if root.HasInfo(_RENDER_SETTINGS) else ""
+    if Sdf.Path.IsValidPathString(settings)[0]:
+        moved = str(_moved(Sdf.Path(settings), [moves]))
+        if moved != settings:
+            root.SetInfo(_RENDER_SETTINGS, moved)

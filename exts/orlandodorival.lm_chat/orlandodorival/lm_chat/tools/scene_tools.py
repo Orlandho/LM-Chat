@@ -393,6 +393,11 @@ def _format_vec(vec: Sequence[float]) -> str:
     return "(" + ", ".join(f"{v:g}" for v in vec) + ")"
 
 
+def _exact_vec(vec: Sequence[float]) -> str:
+    """Every digit of the numbers: ``_format_vec`` rounds, and the user approves what will be applied."""
+    return "(" + ", ".join(repr(float(v)).removesuffix(".0") for v in vec) + ")"
+
+
 def describe_op(op: SceneOp) -> str:
     """Return a one-line, human-readable form of ``op`` for the approval dialog.
 
@@ -410,7 +415,7 @@ def _op_text(op: SceneOp) -> str:  # noqa: PLR0911 - one return per SceneOp kind
             return "delete_prims " + ", ".join(op.paths)
         case SetTransform():
             parts = [
-                f"{label}={_format_vec(v)}"
+                f"{label}={_exact_vec(v)}"
                 for label, v in (
                     ("translate", op.translate),
                     ("rotate_xyz_deg", op.rotate_xyz_deg),
@@ -842,6 +847,10 @@ class _ApplySceneOpsTool(_SceneTool):
         if result.followers:
             text += "; WARNING: these prims reference a moved prim and may have moved with it: "
             text += _json_escaped(_name_some(result.followers, result.follower_count))
+        if result.nested_default_prim:
+            text += f"; WARNING: the default prim is now {_json_escaped(result.nested_default_prim)}, below "
+            text += "another prim, where USD before 24.08 (such as in Kit 107.3.7) does not find it: there, "
+            text += "a reference to this file must name the prim"
         return text
 
 

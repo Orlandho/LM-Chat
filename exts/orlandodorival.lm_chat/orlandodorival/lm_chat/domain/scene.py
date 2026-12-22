@@ -139,6 +139,8 @@ class ApplyResult:
     (relationships, connections, references). Their identifiers are text from scene files.
     ``followers`` are prims that reference a moved prim and take its new transform ops, so
     they may have moved too. Both list the first ones only; the counts are the totals.
+    ``nested_default_prim`` is the new path of the default prim when the batch moved it below
+    another prim, where USD before 24.08 does not find it.
     """
 
     applied: int
@@ -147,6 +149,7 @@ class ApplyResult:
     stale_layer_count: int = 0
     followers: tuple[str, ...] = ()
     follower_count: int = 0
+    nested_default_prim: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
