@@ -108,6 +108,17 @@ def protocol_failure(message: str) -> HttpFailure:
     return HttpFailure(ProviderErrorKind.PROTOCOL, message)
 
 
+def output_limit_failure(usage: Usage | None) -> HttpFailure:
+    """Build the failure for a response that hit the output limit with no text and no tool call.
+
+    ``usage`` is what the response used: it is billed all the same.
+    """
+    text = "the response reached the output token limit (max_tokens) before any answer; thinking counts too"
+    failure = HttpFailure(ProviderErrorKind.OUTPUT_LIMIT, text)
+    failure.usage = usage
+    return failure
+
+
 def to_stream_error(failure: HttpFailure) -> StreamError:
     """Convert a failure into the terminal stream event."""
     return StreamError(

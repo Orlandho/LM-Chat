@@ -131,6 +131,7 @@ from ._http import (
     as_int,
     as_list,
     failure_from_error_payload,
+    output_limit_failure,
     parse_event_json,
     protocol_failure,
     redact,
@@ -473,8 +474,7 @@ class _AnthropicParser(StreamParser):
         if self._stop == "max_tokens":
             if message.content or cut_calls:  # the agent runs no call of a LENGTH answer
                 return
-            text = "the response reached the output token limit (max_tokens) before any answer; "
-            raise HttpFailure(ProviderErrorKind.OUTPUT_LIMIT, text + "thinking counts too")
+            raise output_limit_failure(self._total_usage())
         if self._stop == "model_context_window_exceeded":
             if message.content and not cut_calls:
                 return

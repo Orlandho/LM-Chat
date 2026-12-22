@@ -62,9 +62,11 @@ Deliberate choices:
       the port defines; leave it unset for Gemini 3.6 and later.
     - The stream ends with ``Done`` once it closes after a ``finishReason``, so a usage
       chunk after the finish is still counted. ``STOP`` is ``TOOL_CALLS`` when the
-      response has calls; ``MAX_TOKENS`` and ``CONTINUATION`` are ``LENGTH``; safety and
-      policy reasons are ``REFUSAL``. ``Done`` has no field for ``finishMessage``, so it
-      is logged (redacted) when the reason is not ``STOP``. Reasons that mean the
+      response has calls; ``MAX_TOKENS`` and ``CONTINUATION`` are ``LENGTH``, or a
+      ``StreamError`` of kind OUTPUT_LIMIT when no text or call came before the limit
+      (thoughts count towards it); safety and policy reasons are ``REFUSAL``. ``Done`` has
+      no field for ``finishMessage``, so it is logged (redacted) when the reason is not
+      ``STOP``. Reasons that mean the
       response is unusable (a malformed or unexpected call, a missing thought signature)
       end it with a ``StreamError``, as does a blocked prompt.
 """
@@ -110,6 +112,7 @@ from ._http import (
     as_list,
     failure_from_error_payload,
     failure_from_status,
+    output_limit_failure,
     parse_event_json,
     protocol_failure,
     redact,
@@ -690,7 +693,10 @@ class _GeminiParser(StreamParser):
         finish = _FINISH_REASONS.get(reason, FinishReason.OTHER)
         if finish == FinishReason.STOP and self._calls:
             finish = FinishReason.TOOL_CALLS
-        return Done(message, finish, Usage(self._input_tokens, self._output_tokens))
+        usage = Usage(self._input_tokens, self._output_tokens)
+        if finish == FinishReason.LENGTH and not (message.content or message.tool_calls):
+            raise output_limit_failure(usage)
+        return Done(message, finish, usage)
 
 
 # --- Provider ---------------------------------------------------------------------------
