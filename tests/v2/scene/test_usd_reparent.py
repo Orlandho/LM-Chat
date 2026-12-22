@@ -439,6 +439,57 @@ def test_a_singular_new_parent_is_refused(usd: UsdApi) -> None:
     assert "singular" in reason
 
 
+@pytest.mark.parametrize("value", ["nan", "inf"])
+@pytest.mark.parametrize("new_path", ["/World/Room/Seat", _NEW_CHAIR], ids=["rename", "new_parent"])
+def test_a_prim_without_a_finite_position_does_not_stop_the_move(
+    usd: UsdApi, value: str, new_path: str
+) -> None:
+    broken = f"""{_CHAIR_XFORM}
+            def Cube "Broken"
+            {{
+                double3 xformOp:translate = ({value}, 0, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate"]
+            }}"""
+    stage = _scene(usd, chair=broken)
+    knob = _world(usd, stage, f"{_CHAIR}/Knob")
+    _apply(usd, stage, MovePrim(_CHAIR, new_path))
+    assert _world(usd, stage, f"{new_path}/Knob") == _close(knob)
+    translate = stage.GetPrimAtPath(f"{new_path}/Broken").GetAttribute("xformOp:translate").Get()
+    assert str(translate) == f"({value}, 0, 0)"
+    # The broken prim itself can be moved too: its ops stay as they are.
+    _apply(usd, stage, MovePrim(f"{new_path}/Broken", "/World/Broken"))
+    assert _xform_names(stage, "/World/Broken") == ["xformOp:translate"]
+
+
+def test_a_copy_that_would_lose_a_child_is_refused_with_the_reason(usd: UsdApi) -> None:
+    stage = _scene(usd)
+    stage.DefinePrim("/World/Copy", "Xform").GetReferences().AddInternalReference(_CHAIR)
+    reason = _refused(usd, stage, GroupPrims((f"{_CHAIR}/Knob", "/World/Copy")))
+    assert "/World/Copy/Knob would disappear" in reason
+
+
+@pytest.mark.parametrize("source", [_CHAIR, "/World/Looks"], ids=["xformable", "scope"])
+def test_an_inactive_or_instance_parent_is_refused_with_the_reason(usd: UsdApi, source: str) -> None:
+    stage = _scene(usd)
+    stage.DefinePrim("/World/Looks", "Scope")
+    furniture = stage.GetPrimAtPath("/World/Furniture")
+    furniture.SetActive(False)
+    move = MovePrim(source, "/World/Furniture/New")
+    assert _refused(usd, stage, move).endswith("the new parent /World/Furniture is inactive")
+    furniture.SetActive(True)
+    furniture.GetReferences().AddInternalReference("/World/Room/Table")
+    furniture.SetInstanceable(True)
+    assert "the new parent /World/Furniture is an instance" in _refused(usd, stage, move)
+
+
+def test_hidden_characters_of_followers_are_shown(usd: UsdApi) -> None:
+    stage = _scene(usd)
+    stage.DefinePrim("/World/Copy\u3164", "Xform").GetReferences().AddInternalReference(_CHAIR)
+    tool = {t.spec.name: t for t in make_scene_tools(usd.gateway.UsdSceneGateway(stage))}["apply_scene_ops"]
+    move: JsonObject = {"op": "move_prim", "path": _CHAIR, "new_path": _NEW_CHAIR}
+    assert asyncio.run(tool.run({"ops": [move]})).endswith(r"may have moved with it: /World/Copy\u3164")
+
+
 _LINKS = """#usda 1.0
 def Scope "Looks"
 {
