@@ -60,6 +60,7 @@ from ._files import (
     CorruptFileError,
     NotReplaced,
     ensure_private_dir,
+    file_error,
     read_json_with_digest,
     remove_stale_temp_files,
     replace_json_if_unchanged,
@@ -223,7 +224,7 @@ class HistoryStore:
                 return SessionScan(())
             paths = sorted(p for p in self._directory.glob("*.json") if p.is_file())
         except OSError as exc:
-            raise ConfigError(f"cannot list {self._directory}: {exc.strerror or exc}") from exc
+            raise file_error("list", self._directory, exc) from exc
         summaries: list[SessionSummary] = []
         corrupt: list[str] = []
         unreadable: list[str] = []
@@ -284,7 +285,7 @@ class HistoryStore:
         except FileNotFoundError:
             raise KeyError(file_name) from None
         except OSError as exc:
-            raise ConfigError(f"cannot move {source} to {target_dir}: {exc.strerror or exc}") from exc
+            raise file_error("move", source, exc) from exc
         return target
 
     def load(self, session_id: str) -> ChatSession:
@@ -361,7 +362,7 @@ class HistoryStore:
         try:
             retry_while_locked(lambda: path.unlink(missing_ok=True))
         except OSError as exc:
-            raise ConfigError(f"cannot delete {path}: {exc.strerror or exc}") from exc
+            raise file_error("delete", path, exc) from exc
 
     def export_json(self, session_id: str) -> str:
         """The session as v2 JSON text, for sharing or backup.
