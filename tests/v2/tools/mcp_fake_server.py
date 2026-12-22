@@ -16,12 +16,17 @@ Modes:
     modern-dual    speaks both eras; once ``server/discover`` settled the connection as modern
                    it answers ``initialize`` with -32022, like the official Python SDK.
     modern-odd     refuses ``initialize`` and never answers ``server/discover``.
+    modern-lax     answers ``initialize`` too, with a modern version.
+    modern-strict  exits on ``initialize``.
 
 ``MODE+START`` changes how it starts. No start depends on the clock:
 
     +late          reads nothing until the client has sent ``initialize``, then answers in
                    order: a server that was still starting when the probe timed out.
     +reversed      like ``+late``, but answers the latest message first.
+    +reversed-once  like ``+reversed`` the first time; started again, it reads at once.
+    +stubborn      reads at once, but keeps running when its input ends. It then creates
+                   ``PID_FILE.eof``.
     +mute          runs and reads, but never answers.
     +exit          exits at once with code 7.
 
@@ -110,6 +115,17 @@ def call_tool(request_id: RequestId, params: dict[str, Any]) -> None:
         error(request_id, -32602, f"Unknown tool: {name}")
 
 
+def refuse_initialize(request_id: RequestId) -> None:
+    if MODE == "modern-strict":
+        sys.exit(2)
+    if MODE == "modern-dual":
+        error(request_id, -32022, "Unsupported protocol version", {"supported": SUPPORTED})
+    elif MODE == "modern-lax":
+        reply(request_id, {"protocolVersion": MODERN, "capabilities": {}})
+    else:
+        error(request_id, -32601, f"initialize is not supported; supported versions: {SUPPORTED}")
+
+
 def handle_modern(message: dict[str, Any]) -> None:
     request_id = message.get("id")
     method = message.get("method")
@@ -118,11 +134,8 @@ def handle_modern(message: dict[str, Any]) -> None:
         return
     meta: dict[str, Any] = params.get("_meta") or {}
     version = meta.get("io.modelcontextprotocol/protocolVersion")
-    if method == "initialize" and MODE == "modern-dual":
-        error(request_id, -32022, "Unsupported protocol version", {"supported": SUPPORTED})
-        return
     if method == "initialize":
-        error(request_id, -32601, f"initialize is not supported; supported versions: {SUPPORTED}")
+        refuse_initialize(request_id)
         return
     if version is None or "io.modelcontextprotocol/clientCapabilities" not in meta:
         error(request_id, -32602, "missing required _meta fields")
@@ -200,10 +213,11 @@ def held_until_initialize(incoming: Iterator[dict[str, Any]]) -> Iterable[dict[s
         held.append(message)
         if message.get("method") == "initialize":
             break
-    return reversed(held) if START == "reversed" else held
+    return held if START == "late" else reversed(held)
 
 
 def main() -> None:
+    started_before = os.path.exists(sys.argv[2])
     with open(sys.argv[2], "w", encoding="utf-8") as pid_file:
         pid_file.write(str(os.getpid()))
     # The names of the variables this process received, one per line. Names only:
@@ -217,12 +231,16 @@ def main() -> None:
         time.sleep(0.01)
     handler = handle_modern if MODE.startswith("modern") else handle_legacy
     incoming = messages()
-    if START in ("late", "reversed"):
+    if START in ("late", "reversed") or (START == "reversed-once" and not started_before):
         for message in held_until_initialize(incoming):
             handler(message)
     for message in incoming:
         if START != "mute":
             handler(message)
+    if START == "stubborn":
+        with open(sys.argv[2] + ".eof", "w", encoding="utf-8"):
+            pass
+        time.sleep(600)
 
 
 if __name__ == "__main__":
