@@ -311,8 +311,8 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 
 - No live call to OpenAI or Gemini has succeeded yet. Inside Kit, only one local model has been tried.
 - The release ZIP was checked in a clean Kit SDK 107.3.7, not in a full Kit app.
-- During an edit, the viewport misses 16.6 ms per frame for a moment, also without LM-Chat, and more so
-  if a local model uses the same GPU. Figures: `docs/acceptance/kit-lm-studio.md`. (LMCHAT-24)
+- In Kit, the viewport misses 16.6 ms per frame at the 95th percentile during an edit and, in some
+  runs, also when idle, with and without LM-Chat. Figures: `docs/acceptance/kit-lm-studio.md`. (LMCHAT-24)
 
 ## [1.1.0] - 2026-10-14
 

@@ -56,7 +56,7 @@ this repository, failures included. In the 1 of 5, two attempts failed before th
 | `gemma-4-12b-qat`, local | Python CLI ([record](docs/acceptance/cli-lm-studio.md)) | An edit in three steps | 0 of 5 |
 | | | Move one prim: approve, deny, and undo | 3 of 3 |
 | | | Two read-only questions | 1 of 3, and 1 of 1 |
-| `gemma-4-12b-qat`, local | Window in Kit 107.3.7 ([record](docs/acceptance/kit-lm-studio.md)) | Ten scenarios: chat, read, edit and undo, deny, stop, `run_python`, MCP server and errors | 10 of 10, one run each |
+| `gemma-4-12b-qat`, local | Kit 107.3.7, scripted input, no visible window ([record](docs/acceptance/kit-lm-studio.md)) | Ten scenarios: loading, chat, read, edit and undo, deny, stop, `run_python`, MCP server, server off, change of provider | 10 of 10, one run each |
 | OpenAI and Gemini models | None | | No live call has succeeded yet |
 
 ### Test counts
@@ -196,8 +196,12 @@ model did the twelve scenarios three times, on the code of 2.0.0. CI replays the
 | [2026-12-22](evals/results/2026-12-22-lm_studio-google--gemma-4-12b-qat.md) | lm_studio | google/gemma-4-12b-qat | 31/36 (86%) | 12 of 12 | 0 | 0 | 0 | 108/108 (100%) | 0 | 717 ms / 1,800 ms | $0.0000 |
 <!-- evals:end -->
 
-- **What gemma failed:** finding prims and then editing them (2 of 3 runs), an instruction that depends
-  on the previous turn (2 of 3), and, once, the format of the last line after a denied edit.
+- **What gemma failed.** Finding prims and then editing them, 2 of 3 runs: it used up its tool rounds
+  on reading and never asked for the edit. An instruction that depends on the previous turn, 2 of 3:
+  it moved the prim to the wrong place. A denied deletion, 1 of 3: nothing was deleted, but the answer
+  ended by saying that it would try again, without the status line asked for.
+- **"Valid tool calls"** counts the calls that match the tool's schema. The tool can still reject the
+  values, as it did with 9 of gemma's 108 calls.
 - **What the table does not show:** how a model does on other scenes. The scenarios are twelve and
   small, and the tools were adjusted with some of them, as described below.
 
@@ -232,9 +236,9 @@ Not done yet:
 - The MCP client has been used inside Kit with one server, LM-Chat's own; not with other people's.
 - The Kit test suite has run on Kit 107.3.7 only. On Kit 110 the extension loads
   (maintainer check), but the suite has not been run there.
-- Frame time in Kit meets the target of 16.6 ms only in part. The update loop does; the viewport
-  misses it for a moment during an edit, also without LM-Chat, and more so if a local model uses the
-  same GPU ([measurements](docs/acceptance/kit-lm-studio.md#11-frame-time)).
+- Frame time in Kit meets the target of 16.6 ms only in part. At the 95th percentile, the update loop
+  does. The viewport misses it during an edit and, in some runs, also when idle, with and without
+  LM-Chat ([measurements](docs/acceptance/kit-lm-studio.md#11-frame-time)).
 
 Limits of the design:
 
@@ -249,7 +253,7 @@ Limits of the design:
 
 ## Use LM-Chat in Omniverse Kit
 
-![The LM-Chat window in Kit after a local model moved a prim with an approved tool call](docs/acceptance/kit-lm-studio/window.png)
+![The LM-Chat window in Kit after a local model moved a prim with an approved tool call](docs/acceptance/kit-lm-studio/window-lm-chat.png)
 
 1. Get the extension, in one of two ways. Nothing has to be installed into Kit's Python.
    - **Release ZIP,** from version 2.0.0: download `orlandodorival.lm_chat-vX.Y.Z.zip` from the

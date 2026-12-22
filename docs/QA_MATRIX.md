@@ -9,12 +9,12 @@ Where it runs:
   `vitest` on Node 26 for the TypeScript agent.
 - **Kit**: local Kit 107.3.7 with `scripts/run_kit_tests.ps1` (needs a Kit SDK and a desktop;
   not run by CI).
-- **Manual**: by a person, with a real model or a real install.
+- **Manual**: outside the automated suites, with a real model or a real install. The input may be scripted.
 
 | Area | Runs in | Tests | Status |
 |---|---|---|---|
 | Domain contracts and import boundaries | CI | `tests/v2/test_contracts.py`, `test_import_boundaries.py`, `test_import_isolation.py` | Done |
-| Providers: OpenAI-compatible, Anthropic and native Gemini wire formats | CI | `tests/v2/providers/` (against a local fake HTTP server, not the real APIs), including `tool_choice`, Anthropic thinking replay after the last user message and Gemini thought signatures. `test_gemini.py`: text streaming, single and parallel function calls, function-response round trip, schema conversion, thought-signature round trip, safety block, 429, mid-stream cancel, malformed chunks. `test_replayed_arguments.py`: broken tool arguments go back empty. `test_retry_hints.py`: the wait a server asks for | Done. Live: the OpenAI-compatible adapter with LM Studio (see the CLI row), and the Anthropic adapter in evaluation runs described in #201 and #208, not recorded here. Gemini: not yet |
+| Providers: OpenAI-compatible, Anthropic and native Gemini wire formats | CI | `tests/v2/providers/` (against a local fake HTTP server, not the real APIs), including `tool_choice`, Anthropic thinking replay after the last user message and Gemini thought signatures. `test_gemini.py`: text streaming, single and parallel function calls, function-response round trip, schema conversion, thought-signature round trip, safety block, 429, mid-stream cancel, malformed chunks. `test_replayed_arguments.py`: broken tool arguments go back empty. `test_retry_hints.py`: the wait a server asks for | Done. Live: the OpenAI-compatible adapter with LM Studio (see the CLI row), and the Anthropic adapter with three Claude models in the evaluation ([results](../README.md#evaluation-results)). Gemini: not yet |
 | Agent loop and budgets (rounds, repairs, timeouts, cancel) | CI | `tests/v2/agent/test_tool_calling_loop.py`, `test_final_round.py` (the last request of a turn whose budget ran out), `test_retry.py` (temporary server errors) | Done |
 | Tools and approval | CI + Kit | CI: `tests/v2/tools/test_scene_tools.py`, `test_run_python.py` (fake scene and executor), approval gate in `tests/v2/agent/`. Kit: approval prompt in `kit/tests/test_smoke.py` | Done |
 | Prompt injection and approval bypass | CI | `tests/v2/security/`: a scripted model that obeys every injected instruction, with hostile text in scenes, tool results and an MCP server; forged or hidden text in approval prompts; what an MCP server's environment holds; budgets | Done. Says nothing about how often a real model obeys |
@@ -34,7 +34,7 @@ Where it runs:
 | End-to-end acceptance with a scripted provider | Kit | `.../kit/tests/test_acceptance.py` (4 tests): `DefaultServiceFactory` builds the real graph (`ToolCallingAgentLoop`, `KitSceneGateway`, `KitPythonExecutor`, `KitApprovalGate`) with a scripted provider; approved and denied `apply_scene_ops` and `run_python`, each approved call one undo step | Done, passes locally; not in CI |
 | Evaluation harness (`evals/`) | CI | `tests/v2/evals/` (scripted models, real `usd-core` and loop, record and replay over local HTTP, wrong runs that must fail and other correct runs that must pass, credential scan of cassettes and reports), then a replay of the committed cassettes | Done: 144 cassettes, four models (LMCHAT-41) |
 | Live runs with real models, outside Kit | Manual | CLI with a local model: [acceptance/cli-lm-studio.md](acceptance/cli-lm-studio.md). TypeScript agent with Claude and a local model, through the MCP server: [ts/agent/README.md](../ts/agent/README.md#live-edit-runs). Evaluation harness with Claude and a local model: [results](../README.md#evaluation-results) | Partly done. No successful call to OpenAI or Gemini |
-| Live runs with real models in Kit | Manual | The window with a local model, eleven scenarios with scripted input: [acceptance/kit-lm-studio.md](acceptance/kit-lm-studio.md) | Partly done: ten of ten functional scenarios; frame time passes only in part. No second real model |
+| Live runs with real models in Kit | Manual | The window with a local model, eleven scenarios with scripted input: [acceptance/kit-lm-studio.md](acceptance/kit-lm-studio.md) | Partly done: ten of ten functional scenarios, without a visible window; frame time passes only in part. No second real model |
 | Release ZIP install in a clean Kit | Manual | See below | Done on the bare Kit SDK 107.3.7. Not tried in a full Kit app |
 
 Kit suite: 64 tests (saved chats 24, scene gateway 14, smoke 12, scene editing 5, Python
@@ -54,8 +54,8 @@ passed and 1 was skipped, with 96.0% coverage; 178 vitest tests passed and 1 was
 96.7% of lines; 26 end-to-end tests passed.
 
 On Windows at 5b080a2, on the maintainer's machine: 2,357 pytest tests passed and 3 were skipped
-(POSIX file permissions). `test_mcp.py`, whose tests start and stop real processes, passed 50 times
-in a row.
+(POSIX file permissions). `test_mcp.py`, whose tests start and stop real processes, was run 50 times
+in a row and passed every time.
 
 ## Coverage and reports
 

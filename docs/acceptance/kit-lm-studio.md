@@ -14,16 +14,18 @@ model is here.
 - **Input:** a script. In scenarios 1 to 10 it filled in the prompt and used simulated clicks on Send, Stop,
   Approve and Deny, and a simulated Ctrl+Z. In scenario 11 it called the same handlers directly
 - **Raw results:** [`kit-lm-studio/`](kit-lm-studio) has the JSON and the console output of every run, and a
-  screenshot of scenario 11. Local paths in the output were replaced with `<work>`
+  screenshot of scenario 11. Local paths in the output were replaced with `<work>` and `<repo>`. The
+  frame rate that Kit shows in the screenshot is not one of the measurements
 
 ## Result
 
 - **The extension did what it should in scenarios 1 to 10.** The log has no errors.
 - **The model passed each scenario at the first attempt,** so none was repeated. One attempt each shows
   that the path works, not how often.
-- **Frame time (11):** Kit's update loop stayed under 16.6 ms at the 95th percentile in every phase. The viewport did
-  not during an edit, with or without LM-Chat. While gemma runs, an edit through LM-Chat is slower still; without a
-  model it is about the same as an edit without LM-Chat.
+- **Frame time (11):** Kit's update loop stayed under 16.6 ms at the 95th percentile in every phase. At Kit's
+  default limit, the viewport did not during an edit, with or without LM-Chat, nor in 10 of the 12 idle phases with a
+  visible window. With gemma running, an edit through LM-Chat was slower than a plain edit; without a model it was
+  about the same.
 
 | # | Scenario | Time | Result |
 |---|---|---|---|
@@ -37,7 +39,7 @@ model is here.
 | 8 | Tool of an external MCP server | 2 s | Passed: correct answer |
 | 9 | Server off | 5 s | Passed: a clear error, no crash |
 | 10 | Change of provider and model | 6 s | Passed, but not with a second real model |
-| 11 | Frame time against 16.6 ms | – | At the 95th percentile, default limit. Update loop: **pass**. Viewport: **pass** while streaming, **fail** during an edit, **not steady** when idle (one run passed, one did not) |
+| 11 | Frame time against 16.6 ms | – | At the 95th percentile, default limit. Update loop: **pass**. Viewport: **pass** while streaming, **fail** during an edit, **not steady** when idle (passed in 2 of 12 phases with a visible window) |
 
 ## Scenarios 1 to 10
 
@@ -75,6 +77,9 @@ One Kit process without a window (`--no-window`) and without a viewport. Scenari
 
 ## 11. Frame time
 
+There were three runs with a viewport: a rehearsal with a scripted server and no visible window, the run with gemma,
+and a second run of the edits without a model. The last two had a visible window.
+
 The time between two updates of Kit's main loop, and between two new frames of the viewport. Kit renders the
 viewport asynchronously, so the two can differ. Target: 16.6 ms (60 frames per second).
 
@@ -109,6 +114,16 @@ Milliseconds: median / 95th percentile / maximum.
 | Idle, LM-Chat window open | 1.8 / 2.6 / 4.5 | 9.1 / 11.8 / 13.8 |
 | Streaming | 2.2 / 3.0 / 9.7 | 8.9 / 11.9 / 14.8 |
 | Edit through LM-Chat | 2.0 / 10.6 / 14.0 and 2.0 / 3.0 / 9.3 | 14.6 / 25.5 / 32.0 and 13.4 / 19.2 / 30.3 |
+
+### Rehearsal with a scripted server
+
+Before the run with gemma, with the same viewport and settings but no visible window (`--no-window`). No model
+answered; gemma was loaded but not in use. At Kit's default limit:
+
+| Phase | Viewport |
+|---|---|
+| Idle, three phases | 95th percentile between 9.2 and 9.3 |
+| Edit through LM-Chat | 9.1 / 17.9 / 26.7 and 8.8 / 17.8 / 20.8 |
 
 ### Edits again, without a model
 
@@ -154,19 +169,23 @@ Update loop only.
   window, a few single updates also went over it, up to 35.6 ms, most of them idle.
 - **Edits.** With gemma, the viewport's median during an edit through LM-Chat was about twice that of a plain edit
   (17.1 and 17.2 against 9.0 and 8.8 ms). Without a model it was 11.7, 9.0 and 8.8 against 8.7, 9.0 and 8.8, and with
-  the limit off LM-Chat's edits were no slower than plain ones. So the extra time comes from the model running on the
-  same PC while Kit renders, most likely on the shared GPU, and not from LM-Chat's own code. GPU and CPU use were not
-  measured separately.
+  the limit off LM-Chat's edits were no slower than plain ones. With gemma and the limit off, the
+  medians were 14.6 and 13.4 ms against 11.7 and 11.8, 14% to 25% more: at the default limit, waiting for the next
+  update makes the difference look larger. This suggests that the extra time comes from the model working during the
+  edit. It was not isolated: no plain edit was measured while gemma was answering, GPU and CPU use were not measured,
+  and streaming alone did not slow the viewport.
 - **What remains without LM-Chat.** At the default limit every kind of edit misses 16.6 ms at the 95th percentile. The
   values near 17.5 ms are two updates of 8.7 ms: a frame that is not ready for one update waits for the next.
-- **Idle is not a steady pass.** With LM-Chat's window open it was 9.3 ms at the 95th percentile in the first run
-  and 17.5 to 18.6 ms in the second, also before the first edit. The second run's idle phases last 2 s and all but
-  the first follow an edit; one in three has LM-Chat disabled.
+- **Idle is not a steady pass.** At the default limit and the 95th percentile, all three idle phases of the
+  rehearsal, without a visible window, passed. With one, two of three passed in the run with gemma, and none of nine
+  in the run without a model: 17.5 to 18.0 ms with LM-Chat's window open and 17.8 to 18.6 ms with LM-Chat disabled.
+  Those nine last 2 s, and all but the first follow an edit.
 - **"Window closed" is slower than "window open" in the viewport** because it was measured right after an edit,
   and rendering stays slower for some seconds after one. It is not a gain from opening the window.
 - **Other turns.** All eight edit turns of this scenario and its four streaming turns ended well; in one of them the
   model made an extra tool call.
-- **Profiler.** A CPU capture was taken in the run without a window. It has not been analysed.
+- **Profiler.** A CPU capture was taken in the run without a window, so its figures may include the cost of the
+  profiler. The capture has not been analysed and is not published.
 
 ## Not tested
 
