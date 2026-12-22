@@ -9,9 +9,10 @@ Writes go to the root layer and mirror the Kit commands closely enough for tests
 
 - ``SetTransform`` uses ``UsdGeom.XformCommonAPI`` (translate, rotateXYZ, scale), so a
   prim whose op stack the common API cannot edit fails the batch.
-- ``MovePrim`` and ``GroupPrims`` are namespace edits of the root layer. Unlike Kit,
-  they keep local (not world) transforms and do not retarget relationships, and they
-  fail for prims that have no spec in the root layer.
+- ``MovePrim`` and ``GroupPrims`` are namespace edits of the root layer. Like Kit, they
+  keep world transforms and retarget what points to the prims; ``usd_reparent`` says how,
+  and when they fail instead. Unlike Kit, they edit no other layer (``ApplyResult`` names
+  those that still point to an old path) and fail for prims with no spec in the root layer.
 """
 
 from __future__ import annotations
@@ -55,6 +56,7 @@ from .usd_read import (
     validate_op,
     verify_op,
 )
+from .usd_reparent import move_prims
 from .usd_values import coerce_attribute_value, to_vec3d
 
 _LOGGER = logging.getLogger(__name__)
@@ -76,6 +78,7 @@ class UsdSceneGateway(SceneGateway):
 
     def __init__(self, stage: Usd.Stage) -> None:
         self._stage = stage
+        self._stale: dict[str, None] = {}  # layers, in order, for the batch being applied
 
     def snapshot(self, limits: SnapshotLimits) -> SceneSnapshot:
         """See ``SceneGateway.snapshot``. The selection is always empty."""
@@ -108,6 +111,7 @@ class UsdSceneGateway(SceneGateway):
         layer = self._stage.GetRootLayer()
         saved = layer.ExportToString()
         created: list[str] = []
+        self._stale = {}
         try:
             with Usd.EditContext(self._stage, Usd.EditTarget(layer)):
                 for index, op in enumerate(ops):
@@ -117,7 +121,7 @@ class UsdSceneGateway(SceneGateway):
         except _OpFailedError as failure:
             error = SceneApplyError(failure.index, failure.reason, rolled_back=self._restore(layer, saved))
             raise error from failure.__cause__
-        return ApplyResult(applied=len(ops), created_paths=existing_prims(self._stage, created))
+        return ApplyResult(len(ops), existing_prims(self._stage, created), tuple(self._stale))
 
     def _apply_checked(self, layer: Sdf.Layer, index: int, op: SceneOp) -> str | None:
         try:
@@ -155,7 +159,7 @@ class UsdSceneGateway(SceneGateway):
             case GroupPrims(paths=paths):
                 new_path = self._group(layer, paths)
             case MovePrim(path=path, new_path=target):
-                _move_specs(layer, {path: target})
+                self._move(layer, {path: target})
                 new_path = target
         return new_path
 
@@ -174,8 +178,12 @@ class UsdSceneGateway(SceneGateway):
             taken[name] = count
             target = group_path.AppendChild(name if count == 0 else f"{name}_{count - 1}")
             moves[str(source)] = str(target)
-        _move_specs(layer, moves)
+        self._move(layer, moves)
         return str(group_path)
+
+    def _move(self, layer: Sdf.Layer, moves: dict[str, str]) -> None:
+        stale = move_prims(self._stage, layer, moves)
+        self._stale.update(dict.fromkeys(without_session_argument(name) for name in stale))
 
     def _restore(self, layer: Sdf.Layer, saved: str) -> bool:
         try:
@@ -199,14 +207,6 @@ def _set_transform(prim: Usd.Prim, translate: Vec3 | None, rotate: Vec3 | None, 
         ok = api.SetScale(Gf.Vec3f(*scale)) and ok
     if not ok:
         raise ValueError(f"could not set the transform of {prim.GetPath()}")
-
-
-def _move_specs(layer: Sdf.Layer, moves: dict[str, str]) -> None:
-    edit = Sdf.BatchNamespaceEdit()
-    for source, target in moves.items():
-        edit.Add(source, target)
-    if not layer.CanApply(edit) or not layer.Apply(edit):
-        raise ValueError(f"cannot move {', '.join(moves)} in the root layer")
 
 
 def _next_free_path(stage: Usd.Stage, path: Sdf.Path) -> Sdf.Path:

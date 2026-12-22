@@ -721,4 +721,7 @@ class _ApplySceneOpsTool(_SceneTool):
         text = f"applied {result.applied} op(s) as one undo step"
         if result.created_paths:
             text += "; created: " + ", ".join(result.created_paths)
+        if result.stale_layers:
+            layers = ", ".join(quote_file_text(layer) for layer in result.stale_layers)
+            text += f"; WARNING: these layers were not edited and still point to an old path: {layers}"
         return text

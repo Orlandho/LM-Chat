@@ -114,7 +114,7 @@ class GroupPrims:
 
 @dataclass(frozen=True, slots=True)
 class MovePrim:
-    """Move or rename a prim."""
+    """Move or rename a prim. Its world transform and what points to it are kept."""
 
     path: str
     new_path: str
@@ -134,11 +134,14 @@ class ApplyResult:
     """Outcome of a successful ``SceneGateway.apply`` call.
 
     ``created_paths`` lists prims that exist after the batch and did not before
-    (CreatePrim, GroupPrims, MovePrim destinations), in op order.
+    (CreatePrim, GroupPrims, MovePrim destinations), in op order. ``stale_layers`` names
+    the layers the gateway does not edit that still point to the old path of a moved prim
+    (relationships, connections, references). Their identifiers are text from scene files.
     """
 
     applied: int
     created_paths: tuple[str, ...] = ()
+    stale_layers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
