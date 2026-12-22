@@ -174,6 +174,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Evaluation: a refused request (Claude, or a prompt blocked by Gemini) and an output limit
   that Claude reached before a usable answer are failed scenarios with their reason, not
   provider errors that make the run partial. (LMCHAT-43)
+- Anthropic: the last request of a turn, after its tool budget, keeps the tool list and sends
+  `tool_choice: none`, so the thinking of the turn is kept. Other providers send what they
+  sent before. (LMCHAT-43)
 
 ### Changed
 

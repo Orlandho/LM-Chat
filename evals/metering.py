@@ -67,8 +67,9 @@ def estimate_tokens(request: ChatRequest) -> int:
     Thinking that goes back is billed at its full length, also when its text is empty; its
     signature holds the content, so the length of the signature stands for it.
     """
-    texts = [text for t in request.tools for text in (t.name, t.description, t.parameters_json)]
-    items = len(request.tools)
+    tools = request.tools or request.closed_tools
+    texts = [text for t in tools for text in (t.name, t.description, t.parameters_json)]
+    items = len(tools)
     for message in request.messages:
         items += 1 + len(message.tool_calls)
         texts.append(message.content)

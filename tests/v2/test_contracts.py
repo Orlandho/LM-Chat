@@ -118,6 +118,13 @@ def test_chat_request_allows_system_message_only_first() -> None:
         ChatRequest("m", (Message.user("u"), Message.system("s")))
 
 
+def test_chat_request_has_open_or_closed_tools_not_both() -> None:
+    spec = ToolSpec("ok", "", SCHEMA, ToolEffect.READ)
+    ChatRequest("m", (Message.user("u"),), closed_tools=(spec,))
+    with pytest.raises(ValueError):
+        ChatRequest("m", (Message.user("u"),), tools=(spec,), closed_tools=(spec,))
+
+
 def test_done_carries_the_complete_assistant_message() -> None:
     call = ToolCall("c1", "find_prims", "{}")
     done = Done(Message.assistant("", tool_calls=(call,)), FinishReason.TOOL_CALLS)

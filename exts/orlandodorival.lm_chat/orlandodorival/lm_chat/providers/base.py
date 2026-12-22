@@ -93,6 +93,10 @@ class ChatRequest:
     ``tool_choice`` None leaves the provider default (the model decides). REQUIRED and
     TOOL need ``tools``, and TOOL must name one of them. Adapters send it only with a
     non-empty tool list.
+
+    ``closed_tools``: with an empty ``tools``, the tools that the earlier requests of this
+    turn offered and that the model can no longer call. An adapter whose API needs the same
+    tool list in every request of a turn declares them as not callable; the others ignore it.
     """
 
     model: str
@@ -101,6 +105,7 @@ class ChatRequest:
     temperature: float | None = None
     max_output_tokens: int | None = None
     tool_choice: ToolChoice | None = None
+    closed_tools: tuple[ToolSpec, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.model:
@@ -109,6 +114,8 @@ class ChatRequest:
             raise ValueError("at least one message is required")
         if any(m.role == Role.SYSTEM for m in self.messages[1:]):
             raise ValueError("a SYSTEM message may only be the first message")
+        if self.tools and self.closed_tools:
+            raise ValueError("closed_tools needs an empty tools")
         choice = self.tool_choice
         if choice is not None and choice.mode in (ToolChoiceMode.REQUIRED, ToolChoiceMode.TOOL):
             if not self.tools:

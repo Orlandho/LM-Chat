@@ -29,6 +29,7 @@ The final request says that no more tools can be used (``FINAL_ROUND_NOTICE``), 
 content of the last tool result. Every provider accepts that: it adds no message, so the
 order of roles and the pairing of calls and results stay as they were, and nothing looks
 written by the user. Only the request carries it, never ``TurnFinished.new_messages``.
+The tools go in ``ChatRequest.closed_tools``, for an API that needs them declared.
 
 A turn whose last message is only tool calls written as text (``_raw_calls``), or is empty
 after a budget ran out, ends with ``TurnFinished.no_answer``.
@@ -290,6 +291,7 @@ class ToolCallingAgentLoop(AgentLoop):
                 model=self._settings.model,
                 messages=(system, *history, *turn),
                 tools=() if final else specs,
+                closed_tools=specs if final else (),
                 temperature=self._settings.temperature,
             )
             terminal: Done | StreamError | None = None

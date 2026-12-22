@@ -55,10 +55,13 @@ Deliberate choices:
       with empty text whose ``signature`` is ``"redacted_thinking:" + data``, an encoding
       private to this adapter, and is sent back as the original block. Server-tool blocks
       are not representable in the domain model and are dropped.
-    - A request with an empty tool list whose history contains tool calls declares those
-      tools with an empty schema and ``tool_choice: none``: the agent makes such a request
-      for its final answer, and the API has rejected tool blocks in a request without
-      tools ("Requests which include tool_use or tool_result blocks must define tools",
+    - ``ChatRequest.closed_tools`` (the agent's final request, after its tool budget) are
+      declared exactly as before with ``tool_choice: none``, so the thinking of the turn
+      stays valid and is sent, and a cached ``tools`` and ``system`` prefix is still read.
+    - A request with neither ``tools`` nor ``closed_tools`` whose history contains tool
+      calls declares those tools with an empty schema and ``tool_choice: none``: the API
+      has rejected tool blocks in a request without tools ("Requests which include
+      tool_use or tool_result blocks must define tools",
       https://github.com/anthropics/anthropic-sdk-python/issues/494; the current reference
       neither states nor rules out this check). That ``tools`` array differs from the one
       the earlier thinking blocks were produced with, so they would fail the prefix check;
@@ -194,7 +197,8 @@ def _wire_messages(messages: tuple[Message, ...], *, keep_thinking: bool) -> tup
 def build_body(request: ChatRequest) -> dict[str, Any]:
     """Build the JSON body of a streaming ``/messages`` request."""
     used_tools = dict.fromkeys(c.name for m in request.messages for c in m.tool_calls)
-    stub_tools = not request.tools and bool(used_tools)
+    declared = request.tools or request.closed_tools
+    stub_tools = not declared and bool(used_tools)
     system, wire = _wire_messages(request.messages, keep_thinking=not stub_tools)
     body: dict[str, Any] = {
         "model": request.model,
@@ -204,12 +208,13 @@ def build_body(request: ChatRequest) -> dict[str, Any]:
     }
     if system:
         body["system"] = system
-    if request.tools:
+    if declared:
         body["tools"] = [
-            {"name": t.name, "description": t.description, "input_schema": t.parameters()}
-            for t in request.tools
+            {"name": t.name, "description": t.description, "input_schema": t.parameters()} for t in declared
         ]
-        if request.tool_choice is not None:
+        if request.closed_tools:
+            body["tool_choice"] = {"type": "none"}
+        elif request.tool_choice is not None:
             body["tool_choice"] = _tool_choice(request.tool_choice)
     elif stub_tools:
         body["tools"] = [

@@ -32,7 +32,9 @@ from orlandodorival.lm_chat.domain import (
     StreamError,
     TextDelta,
     ToolCall,
+    ToolEffect,
     ToolResult,
+    ToolSpec,
     Usage,
 )
 from orlandodorival.lm_chat.providers import ChatRequest, ProviderConfig, ProviderKind
@@ -113,6 +115,11 @@ def test_the_prompt_estimate_is_above_what_any_tokenizer_gives() -> None:
         ),
     )
     assert estimate_tokens(request) > 300 + 4000 + 500 + 286
+    # The final request of a turn still pays for the tools that it declares as closed.
+    tool = ToolSpec("get", "d" * 900, '{"type": "object"}', ToolEffect.READ)
+    closed = replace(request, closed_tools=(tool,))
+    assert estimate_tokens(closed) == estimate_tokens(replace(request, tools=(tool,)))
+    assert estimate_tokens(closed) > estimate_tokens(request) + 900
 
 
 def test_budget_refuses_the_worst_case_and_stays_exceeded() -> None:

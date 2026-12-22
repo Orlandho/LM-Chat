@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -17,7 +18,16 @@ from orlandodorival.lm_chat.agent import (
 )
 from orlandodorival.lm_chat.agent._raw_calls import is_only_raw_calls
 from orlandodorival.lm_chat.agent.tool_calling_loop import FINAL_ROUND_NOTICE, UNTRUSTED_FOOTER
-from orlandodorival.lm_chat.domain import Message, StreamEvent, ToolEffect, ToolExecutionError
+from orlandodorival.lm_chat.domain import (
+    Done,
+    FinishReason,
+    Message,
+    ReasoningBlock,
+    StreamEvent,
+    ToolCall,
+    ToolEffect,
+    ToolExecutionError,
+)
 from orlandodorival.lm_chat.providers import ChatRequest, anthropic, gemini, openai_compat
 
 from .fakes import FakeGate, FakeProvider, FakeTool, error_round, text_round, tool_round
@@ -120,8 +130,30 @@ async def test_anthropic_final_request_alternates_roles_and_answers_every_call()
     assert [b["tool_use_id"] for b in blocks] == ["c1", "c2"]
     assert FINAL_ROUND_NOTICE not in repr(blocks[0])
     assert FINAL_ROUND_NOTICE in repr(blocks[1])
-    assert FINAL_ROUND_NOTICE not in body["system"]
+    assert FINAL_ROUND_NOTICE not in repr(body["system"])
     assert body["tool_choice"] == {"type": "none"}
+
+
+async def test_anthropic_final_request_keeps_the_tools_and_the_thinking_of_the_turn() -> None:
+    call = ToolCall("c1", "describe_prim", "{}")
+    thought = Message.assistant("", tool_calls=(call,), reasoning=(ReasoningBlock("", "sig-1"),))
+    _, requests = await _run([Done(thought, FinishReason.TOOL_CALLS)], text_round("ok"))
+    first, final = (anthropic.build_body(request) for request in requests)
+
+    assert final["tools"] == first["tools"]
+    assert final["system"] == first["system"]
+    assert "tool_choice" not in first
+    assert final["tool_choice"] == {"type": "none"}
+    assert final["messages"][-2]["content"][0] == {"type": "thinking", "thinking": "", "signature": "sig-1"}
+
+
+async def test_other_providers_get_the_same_final_request_with_or_without_closed_tools() -> None:
+    _, requests = await _run(TWO_CALLS, text_round("ok"))
+    final = requests[-1]
+    assert [spec.name for spec in final.closed_tools] == ["describe_prim", "failing", "fetch"]
+    without = replace(final, closed_tools=())
+    assert openai_compat.build_body(final) == openai_compat.build_body(without)
+    assert gemini.build_body(final) == gemini.build_body(without)
 
 
 async def test_gemini_final_request_has_one_response_per_call_and_no_text_part() -> None:
