@@ -170,6 +170,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - MCP server: a scene can be saved when a layer in another folder names a file by its bare
   name (`@part.usda@`) and USD finds it beside the scene. The file was listed as missing, so
   saving stayed off. (LMCHAT-40)
+- MCP server: saving again works after another program replaced one of the scene's files. On
+  Linux the saved file could get the file number that the old one had, and the next save was
+  refused as if both were the same file. (LMCHAT-40)
 - Saving a USD file no longer overwrites a layer that the stage opened under a `\\?\C:\`
   name, or, for a target on a network share, under another name of that share. On Windows, a
   save tries again for a moment when another program has the file open. (LMCHAT-40)

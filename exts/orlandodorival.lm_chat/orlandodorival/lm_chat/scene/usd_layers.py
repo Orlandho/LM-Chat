@@ -178,7 +178,10 @@ class StageFiles:
             )
             raise SceneError(f"{reason}. Each save checks again") from failure
         identity = _identity(str(target))
-        if identity is not None and identity in listed.ids:
+        # Once a layer is replaced its number is free, and the next file written can get it. So
+        # the number counts only if the layer still has it, or cannot be read to tell.
+        same = (path for path, number in listed.ids.items() if number == identity)
+        if any(_identity(path) in (identity, None) for path in same):
             return True
         # Layers opened since the list was made: normally none.
         new = [path for name, path in open_layers.items() if name not in listed.keys]
@@ -203,7 +206,7 @@ def _merged(old: StageListing, new: StageListing) -> StageListing:
     found = new.keys - new.missing
     # "pack.usdz[inner.usda]" can be missing, but what is found is the file pack.usdz.
     lost = {name for name in old.missing if Ar.SplitPackageRelativePathOuter(name)[0] not in found}
-    return StageListing(old.keys | new.keys, old.ids | new.ids, lost | new.missing)
+    return StageListing(old.keys | new.keys, {**old.ids, **new.ids}, lost | new.missing)
 
 
 def _version(layer: str) -> _Version | None:
@@ -243,5 +246,5 @@ def _read_listing(root: str, exit_code: int, output: bytes) -> StageListing:
     result = json.loads(output)
     if "error" in result:
         raise SceneError(f"cannot list the files {root} depends on: {result['error']}")
-    ids = {(device, number) for device, number in result["ids"]}
+    ids = {path: (device, number) for path, (device, number) in result["ids"].items()}
     return StageListing(set(result["keys"]), ids, set(result["missing"]))
