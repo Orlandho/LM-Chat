@@ -11,11 +11,16 @@ from pathlib import Path
 
 import pytest
 
+from orlandodorival.lm_chat.app import history
 from orlandodorival.lm_chat.app.history import (
     DEFAULT_TITLE,
     MAX_IMPORT_BYTES,
+    MAX_TITLE_CHARS,
+    QUARANTINE_DIR,
     ChatSession,
+    CorruptFileError,
     HistoryStore,
+    SessionScan,
     default_history_dir,
     generate_title,
     safe_session_id,
@@ -147,11 +152,178 @@ def test_one_bad_file_is_a_config_error_and_is_skipped(tmp_path: Path, text: str
     store = HistoryStore(tmp_path)
     store.save(SESSION)
     (tmp_path / "bad.json").write_text(text, encoding="utf-8")
-    with pytest.raises(ConfigError):
+    with pytest.raises(CorruptFileError):
         store.load("bad")
     with pytest.raises(ConfigError):
         store.import_json(text)
     assert [s.id for s in store.list_sessions()] == ["abc-123"]
+    assert store.scan().corrupt == ("bad.json",)
+
+
+def test_scan_tells_corrupt_files_from_unreadable_ones(tmp_path: Path) -> None:
+    store = HistoryStore(tmp_path)
+    (tmp_path / "ok.json").write_text('{"schema_version": 2, "title": "Fine"}', encoding="utf-8")
+    (tmp_path / "broken.json").write_text("{nope", encoding="utf-8")
+    (tmp_path / "bad_message.json").write_text(
+        json.dumps({"schema_version": 2, "messages": [{"role": "nobody"}]}), encoding="utf-8"
+    )
+    (tmp_path / "newer.json").write_text('{"schema_version": 3, "messages": "?"}', encoding="utf-8")
+    old: JsonObject = {"session_id": "damaged_v1", "created_at": "not a date", "messages": []}
+    (tmp_path / "damaged_v1.json").write_text(json.dumps(old), encoding="utf-8")
+    scan = store.scan()
+    assert [s.title for s in scan.sessions] == ["Fine"]
+    assert scan.corrupt == ("bad_message.json", "broken.json")
+    assert scan.unreadable == ("damaged_v1.json", "newer.json")
+    with pytest.raises(CorruptFileError, match="message #1"):
+        store.load("bad_message")
+    for name, message in (("newer", "newer version of LM-Chat"), ("damaged_v1", "not a valid date")):
+        with pytest.raises(ConfigError, match=message) as info:
+            store.load(name)
+        assert not isinstance(info.value, CorruptFileError)
+
+
+@pytest.mark.parametrize("version", [3, 0, "2", True, None, 2.5])
+def test_an_unknown_schema_version_is_refused(tmp_path: Path, version: object) -> None:
+    text = json.dumps({"schema_version": version, "messages": []})
+    (tmp_path / "x.json").write_text(text, encoding="utf-8")
+    store = HistoryStore(tmp_path)
+    assert store.scan() == SessionScan((), unreadable=("x.json",))
+    with pytest.raises(ConfigError, match="schema_version"):
+        store.import_json(text)
+
+
+def test_scan_tries_a_locked_file_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = HistoryStore(tmp_path)
+    store.save(SESSION)
+    read = history.read_json_object
+    calls: list[Path] = []
+
+    def locked_once(path: Path, *, wait_for_lock: bool = False) -> JsonObject | None:
+        calls.append(path)
+        if len(calls) == 1:
+            raise ConfigError("cannot read it: in use")
+        return read(path, wait_for_lock=wait_for_lock)
+
+    monkeypatch.setattr(history, "read_json_object", locked_once)
+    scan = store.scan()
+    assert [s.id for s in scan.sessions] == ["abc-123"]
+    assert scan.unreadable == ()
+
+
+def test_a_session_over_the_import_limit_can_be_loaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(history, "MAX_IMPORT_BYTES", 100)
+    store = HistoryStore(tmp_path)
+    store.save(SESSION)
+    assert (tmp_path / "abc-123.json").stat().st_size > 100
+    assert store.load("abc-123") == SESSION
+    with pytest.raises(ConfigError, match="larger than"):
+        store.import_json(store.export_json("abc-123"))
+
+
+@pytest.mark.parametrize(
+    ("messages", "error"),
+    [
+        ("text", "messages is not a list"),
+        ([{"role": "user", "content": "a"}, "stray"], "messages entry #2 is not an object"),
+        ([{"role": "assistant", "content": "", "tool_calls": ["stray"]}], "tool_calls entry #1"),
+        ([{"role": "assistant", "content": "", "reasoning": "stray"}], "reasoning is not a list"),
+        ([{"role": "assistant", "content": "", "blocks": [1]}], "blocks entry #1"),
+        ([{"role": "user", "content": "a", "tool_result": "stray"}], "tool_result is not an object"),
+    ],
+)
+def test_entries_that_are_not_objects_refuse_the_session(
+    tmp_path: Path, messages: object, error: str
+) -> None:
+    text = json.dumps({"schema_version": 2, "messages": messages})
+    (tmp_path / "x.json").write_text(text, encoding="utf-8")
+    with pytest.raises(CorruptFileError, match=error):
+        HistoryStore(tmp_path).load("x")
+
+
+def test_a_title_is_one_line_and_cut_when_read(tmp_path: Path) -> None:
+    text = json.dumps({"schema_version": 2, "title": " two\nlines " + "x" * 5000, "messages": []})
+    (tmp_path / "x.json").write_text(text, encoding="utf-8")
+    title = HistoryStore(tmp_path).load("x").title
+    assert title.startswith("two lines xxx")
+    assert title.endswith("...")
+    assert len(title) == MAX_TITLE_CHARS
+
+
+def test_a_lone_surrogate_survives_export_and_import(tmp_path: Path) -> None:
+    store = HistoryStore(tmp_path)
+    store.save(ChatSession("s", "t", 0.0, 0.0, (Message.user("half \ud83d"),)))
+    assert store.import_json(store.export_json("s")).messages == (Message.user("half \ud83d"),)
+
+
+def test_scan_ignores_files_that_are_not_sessions(tmp_path: Path) -> None:
+    store = HistoryStore(tmp_path)
+    store.save(SESSION)
+    (tmp_path / "not a session.json").write_text("{", encoding="utf-8")
+    (tmp_path / ".abc-123.json.42.tmp").write_text("{", encoding="utf-8")
+    (tmp_path / "folder.json").mkdir()
+    (tmp_path / QUARANTINE_DIR).mkdir()
+    (tmp_path / QUARANTINE_DIR / "old.json").write_text("{", encoding="utf-8")
+    assert store.scan() == SessionScan(store.list_sessions())
+    assert [s.id for s in store.list_sessions()] == ["abc-123"]
+
+
+def test_quarantine_moves_the_file_and_never_overwrites(tmp_path: Path) -> None:
+    store = HistoryStore(tmp_path)
+    targets: list[Path] = []
+    for content in ("first", "second", "third"):
+        (tmp_path / "bad.json").write_text(content, encoding="utf-8")
+        targets.append(store.quarantine("bad.json"))
+    assert not (tmp_path / "bad.json").exists()
+    assert len(set(targets)) == 3
+    assert all(t.parent == store.quarantine_directory == tmp_path / QUARANTINE_DIR for t in targets)
+    assert [t.read_text(encoding="utf-8") for t in targets] == ["first", "second", "third"]
+    assert all(t.name.startswith("bad.") and t.suffix == ".json" for t in targets)
+    assert store.list_sessions() == ()
+
+
+def test_quarantine_refuses_other_names_and_missing_files(tmp_path: Path) -> None:
+    store = HistoryStore(tmp_path)
+    for name in ("../settings.json", "a b.json", "abc", "abc.txt", ".json"):
+        with pytest.raises(ValueError, match="not a session file name"):
+            store.quarantine(name)
+    with pytest.raises(KeyError):
+        store.quarantine("missing.json")
+    (tmp_path / "dir.json").mkdir()
+    with pytest.raises(KeyError):
+        store.quarantine("dir.json")
+
+
+def test_quarantine_reports_a_failed_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = HistoryStore(tmp_path)
+    (tmp_path / "bad.json").write_text("{", encoding="utf-8")
+
+    def locked(_src: object, _dst: object) -> None:
+        raise PermissionError(13, "The file is in use")
+
+    monkeypatch.setattr(history.os, "replace", locked)
+    with pytest.raises(ConfigError, match="in use"):
+        store.quarantine("bad.json")
+    assert (tmp_path / "bad.json").exists()
+
+    def gone(_src: object, _dst: object) -> None:
+        raise FileNotFoundError(2, "gone")
+
+    monkeypatch.setattr(history.os, "replace", gone)
+    with pytest.raises(KeyError):
+        store.quarantine("bad.json")
+
+
+def test_a_folder_that_cannot_be_listed_is_a_config_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def denied(_self: Path, _pattern: str) -> list[Path]:
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(Path, "glob", denied)
+    with pytest.raises(ConfigError, match="Access is denied"):
+        HistoryStore(tmp_path).scan()
 
 
 def test_a_time_the_platform_cannot_convert_never_breaks_the_list(tmp_path: Path) -> None:
@@ -183,6 +355,13 @@ def test_v1_session_file_is_read(tmp_path: Path) -> None:
     assert session.title == DEFAULT_TITLE
     assert session.messages == (Message.user("hello"), Message.assistant("hi"))
     assert session.updated_at - session.created_at == pytest.approx(300.0)
+    assert session.legacy
+    with pytest.raises(ValueError, match="new id"):  # it would overwrite the v1 file
+        HistoryStore(tmp_path).save(session)
+    imported = HistoryStore(tmp_path).import_json(json.dumps(v1))
+    assert imported.id != "old_1"
+    assert not imported.legacy
+    assert json.loads((tmp_path / "old_1.json").read_text(encoding="utf-8")) == v1
 
 
 def test_invalid_v2_message_refuses_the_session(tmp_path: Path) -> None:
