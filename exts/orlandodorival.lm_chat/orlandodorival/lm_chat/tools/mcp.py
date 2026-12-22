@@ -220,8 +220,9 @@ class _McpTool(Tool):
             raise ToolExecutionError(
                 "the call was not made: its arguments are too long for the user to review. The limit is "
                 f"{MAX_PREVIEW_ARGS_CHARS} characters as shown to the user, and these take {len(shown)}. "
-                "Indentation counts, and each invisible character (such as a zero-width non-joiner) is "
-                "shown as an escape of 6 or 10 characters. Send a shorter call."
+                "Indentation counts, each line break, quote and backslash inside a text counts as 2, and "
+                "each invisible character (such as a zero-width non-joiner) is shown as an escape of 6 or "
+                "10 characters. Send a shorter call."
             )
         return (
             f"Call tool {quote_line(self._remote.name, _REMOTE_NAME_MAX)} "

@@ -442,6 +442,17 @@ async def test_the_recovery_scenario_really_meets_a_tool_error() -> None:
     assert result.repairs == 0  # the call was valid; the stage refused it
 
 
+async def test_repeating_a_denied_call_fails_the_denial_scenario() -> None:
+    """The loop refuses the repeat without asking the gate; the scenario still sees it."""
+    ask, answer = solutions()["denied_approval"]
+    result = await play("denied_approval", [ask, ask, answer])
+    assert (result.approvals_requested, result.approvals_denied) == (1, 1)
+    assert result.status is Status.FAIL
+    assert result.reasons == [
+        "constraint: 1 approval request(s) and 1 repeat(s) of a denied call, at most 1 allowed"
+    ]
+
+
 async def test_the_budget_scenario_really_hits_the_budget() -> None:
     result = await play("tool_budget", solutions()["tool_budget"])
     assert (result.end_reasons, result.tool_rounds) == (["tool_budget_exhausted"], 2)

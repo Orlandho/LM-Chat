@@ -108,7 +108,7 @@ def parse_event_json(data: str) -> JsonObject:
     """
     try:
         parsed: object = json.loads(data)
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: nested too deeply
         raise protocol_failure("stream event is not valid JSON") from None
     if not isinstance(parsed, dict):
         raise protocol_failure("stream event is not a JSON object")
@@ -263,7 +263,7 @@ def _error_text(body: str) -> str:
         return ""
     try:
         parsed: object = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         return body
     message = _message_in(parsed)
     return message if message else body
@@ -374,7 +374,7 @@ class HttpClient:
             raise protocol_failure("response body is too large")
         try:
             parsed: object = json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             raise protocol_failure("response is not valid JSON") from None
         if not isinstance(parsed, dict):
             raise protocol_failure("response is not a JSON object")
