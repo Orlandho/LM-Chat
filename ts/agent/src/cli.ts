@@ -5,7 +5,7 @@
  *
  *   lmchat-agent --provider openai|anthropic|gemini [--model ID] [--mcp "<command>"]...
  *                [--mcp-env NAME=text]... [--mcp-timeout SECONDS]
- *                [--approve-all] [--json] "prompt"
+ *                [--max-output-tokens N] [--approve-all] [--json] "prompt"
  *
  * Model text streams to stdout; tool activity and the summary go to stderr. With
  * `--json`, every agent event is written to stdout as one JSON line instead.
@@ -34,6 +34,7 @@ import {
   isProviderName,
 } from './providers/index.ts';
 import { revealHidden, safeForTerminal, sliceText } from './terminal.ts';
+import { CLOUD_MAX_OUTPUT_TOKENS, LOCAL_MAX_OUTPUT_TOKENS } from './types.ts';
 import type { AssistantMessage, Message, StopReason } from './types.ts';
 
 export const VERSION = '0.1.0';
@@ -52,6 +53,9 @@ Options:
       --json                write every event to stdout as one JSON line
       --system <text>       replace the default system prompt
       --max-tool-rounds <n> default ${String(DEFAULT_BUDGETS.maxToolRounds)}
+      --max-output-tokens <n>
+                            per request, reasoning included; default ${String(CLOUD_MAX_OUTPUT_TOKENS)},
+                            or ${String(LOCAL_MAX_OUTPUT_TOKENS)} on a server set with OPENAI_BASE_URL or ANTHROPIC_BASE_URL
       --max-repairs <n>     default ${String(DEFAULT_BUDGETS.maxRepairs)}
       --tool-timeout <s>    seconds per tool call, default ${String(DEFAULT_BUDGETS.toolTimeoutMs / 1000)}
       --max-retries <n>     SDK retries on 429/5xx, default 2
@@ -100,6 +104,7 @@ class UsageError extends Error {}
 /** Allowed values of the numeric flags. The upper bounds are sanity limits. */
 const LIMITS = {
   'max-tool-rounds': [1, 1000],
+  'max-output-tokens': [1, 1_000_000],
   'max-repairs': [0, 1000],
   'tool-timeout': [1, 86_400],
   'max-retries': [0, 20],
@@ -150,7 +155,8 @@ function preview(text: string, max = 200): string {
 
 /** Why the answer may be incomplete, for stops other than a normal end. */
 const STOP_WARNINGS: Partial<Record<StopReason, string>> = {
-  max_tokens: 'the answer was cut off at the output token limit (max_tokens)',
+  max_tokens: 'the answer was cut off at the output token limit (max_tokens); reasoning counts toward it, and --max-output-tokens changes it',
+  refusal: 'the model declined this request',
   content_filter: "the provider's safety filter stopped the answer (content_filter)",
   other: 'the provider stopped the answer early (other)',
 };
@@ -207,13 +213,15 @@ function renderHuman(event: AgentEvent, stdout: Writable, stderr: Writable, stat
     }
     case 'turn_end': {
       closeText(stdout, state);
-      const tokens = `${String(event.usage.inputTokens)} in / ${String(event.usage.outputTokens)} out tokens`;
+      // A provider that sent no final count reported at least these tokens.
+      const least = event.usage.partial === true ? 'at least ' : '';
+      const tokens = `${least}${String(event.usage.inputTokens)} in / ${String(event.usage.outputTokens)} out tokens`;
       if (event.error !== undefined) {
         const status = event.error.status === undefined ? '' : ` ${String(event.error.status)}`;
         stderr.write(`error: ${event.error.kind}${status}: ${oneLine(event.error.message)}\n`);
       }
-      const warning = event.stopReason === undefined ? undefined : STOP_WARNINGS[event.stopReason];
-      if (warning !== undefined) stderr.write(`warning: ${warning}\n`);
+      const warning = event.stopDetail ?? (event.stopReason === undefined ? undefined : STOP_WARNINGS[event.stopReason]);
+      if (warning !== undefined) stderr.write(`warning: ${oneLine(warning)}\n`);
       stderr.write(`[${event.reason} · ${String(event.rounds)} round(s) · ${tokens}]\n`);
       break;
     }
@@ -249,6 +257,7 @@ export async function main(io: CliIO): Promise<number> {
 
   let budgets: AgentBudgets;
   let maxRetries: number;
+  let maxOutputTokens: number | undefined;
   let startupTimeoutMs: number;
   let servers: McpServerSpec[];
   try {
@@ -261,6 +270,8 @@ export async function main(io: CliIO): Promise<number> {
       maxRepairs: integerFlag('max-repairs', values['max-repairs'], DEFAULT_BUDGETS.maxRepairs),
       toolTimeoutMs: integerFlag('tool-timeout', values['tool-timeout'], DEFAULT_BUDGETS.toolTimeoutMs / 1000) * 1000,
     };
+    const outputFlag = values['max-output-tokens'];
+    if (outputFlag !== undefined) maxOutputTokens = integerFlag('max-output-tokens', outputFlag, 0);
     maxRetries = integerFlag('max-retries', values['max-retries'], 2);
     startupTimeoutMs = integerFlag('mcp-timeout', values['mcp-timeout'], DEFAULT_STARTUP_TIMEOUT_MS / 1000) * 1000;
     const env = Object.fromEntries((values['mcp-env'] ?? []).map(parseVariable));
@@ -343,6 +354,7 @@ export async function main(io: CliIO): Promise<number> {
       approver,
       prompt,
       budgets,
+      ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
       ...(values.system === undefined ? {} : { system: values.system }),
       signal,
     })) {
@@ -371,6 +383,7 @@ function parseCli(argv: readonly string[]) {
       json: { type: 'boolean' },
       system: { type: 'string' },
       'max-tool-rounds': { type: 'string' },
+      'max-output-tokens': { type: 'string' },
       'max-repairs': { type: 'string' },
       'tool-timeout': { type: 'string' },
       'max-retries': { type: 'string' },
