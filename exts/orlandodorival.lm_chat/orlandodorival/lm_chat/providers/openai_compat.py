@@ -39,8 +39,9 @@ Deliberate choices:
       refused (400 or 422) is tried once more with it. Once that is accepted, the requests of
       that model with ``tools`` or ``closed_tools`` have it from the start.
       OpenAI documents no error code for this refusal, so any refusal counts.
-      Some models take tools only in the Responses API, which this adapter does not use;
-      their error says so. Read on 2026-12-22, and tested against a scripted server only:
+      Some models take tools only in the Responses API, which this adapter does not use. Two
+      refusals with different messages add that to the error. Read on 2026-12-22, and
+      tested against a scripted server only:
       https://developers.openai.com/api/docs/guides/migrate-to-responses
       https://developers.openai.com/api/docs/guides/reasoning
       https://developers.openai.com/api/docs/models/gpt-6-luna
@@ -193,9 +194,12 @@ def _refused(event: StreamEvent) -> TypeGuard[StreamError]:
 def _tools_refused(first: StreamError, second: StreamError) -> StreamError:
     """The error to show when tools were refused with the default reasoning and without reasoning.
 
+    The same message twice means that reasoning was not the cause: it is shown as it is.
     A second refusal that is about ``reasoning_effort`` only says that the model cannot turn
     reasoning off. The first one is about the request itself.
     """
+    if first.message == second.message:
+        return second
     shown = first if "reasoning_effort" in second.message else second
     return replace(shown, message=f"{shown.message.rstrip('.')}. {_RESPONSES_HINT}")
 

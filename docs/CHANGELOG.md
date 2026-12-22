@@ -265,10 +265,10 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - OpenAI: a request with tools that `api.openai.com` refuses is sent once more with
   `reasoning_effort: "none"`, because current models take tools in Chat Completions only that
   way. The model is remembered, so later requests are right the first time. If the second
-  request is refused too, the error says that the model may need the Responses API, which the
-  Python adapter does not use. Tested against a scripted server only. (LMCHAT-23)
-- Anthropic: text of only whitespace in an earlier answer is no longer sent. The API refuses
-  it, so every later message of that chat failed. (LMCHAT-23)
+  request is refused with another message, the error adds that the model may need the Responses
+  API, which the Python adapter does not use. Tested against a scripted server only. (LMCHAT-23)
+- Anthropic: an earlier answer that is only whitespace is no longer sent. The API refused such
+  an answer in the history (2026-12-22; Claude Haiku 5.5, Sonnet 5.6 and Opus 5.6). (LMCHAT-23)
 - Anthropic: a chat with tool calls from another server goes on. Call ids that the API does not
   accept, such as `functions.get_prim:0`, are sent as valid ones, the same for the call and its
   result; the saved chat does not change. (LMCHAT-23)

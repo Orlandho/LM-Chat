@@ -43,7 +43,8 @@ no live OpenAI call has succeeded yet.
   Documented examples: `gpt-6-luna`, `gpt-6-sol`, `gpt-5.6-terra`.
 - Models that take tools only in the Responses API **do not work** with this adapter. Documented
   examples: GPT-6 Astra, GPT-6.1 Sol and Terra, GPT-6.2 Astra and Sol. The error shows the server's
-  message and says so. The [TypeScript agent](../ts/agent/README.md) uses the Responses API.
+  message; if the two refusals differ, it adds that the model may need that API. The
+  [TypeScript agent](../ts/agent/README.md) uses the Responses API.
 - Sources: [migration guide](https://developers.openai.com/api/docs/guides/migrate-to-responses),
   [reasoning](https://developers.openai.com/api/docs/guides/reasoning),
   [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna),

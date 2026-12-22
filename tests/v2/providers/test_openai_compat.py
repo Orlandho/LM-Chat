@@ -554,6 +554,15 @@ async def test_openai_tools_refused_twice_name_the_responses_api(
     assert reasoning.efforts() == [None, "none", None, "none"]  # nothing was accepted, so nothing is kept
 
 
+async def test_openai_same_refusal_twice_has_another_cause(server: FakeServer) -> None:
+    refusal = {"error": {"message": "Invalid schema for function 'get_weather'."}}
+    server.script("POST", PATH, Script(status=400, body=json.dumps(refusal)))
+    (error,) = await collect(openai(server), request(tools=(TOOL,)))
+    assert isinstance(error, StreamError)
+    assert error.message == "HTTP 400: Invalid schema for function 'get_weather'."
+    assert len(server.requests) == 2
+
+
 async def test_openai_other_error_of_the_second_request_is_reported_as_it_is(
     reasoning: ReasoningServer,
 ) -> None:

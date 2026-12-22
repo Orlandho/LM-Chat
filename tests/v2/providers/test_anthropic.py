@@ -14,6 +14,8 @@ from dataclasses import replace
 import pytest
 
 from orlandodorival.lm_chat.domain import (
+    BlockKind,
+    ContentBlock,
     Done,
     FinishReason,
     Message,
@@ -576,24 +578,39 @@ async def test_final_request_without_tools_keeps_a_valid_history(server: FakeSer
 
 
 @pytest.mark.parametrize("text", ["\n\n", " \t"])
-def test_text_of_only_whitespace_is_not_sent(text: str) -> None:
-    call = ToolCall("t1", "get_weather", "{}")
-    history = (
-        Message.user("a"),
-        Message.assistant(text),  # nothing else in it: the whole message is left out
-        Message.user("b"),
-        Message.assistant(text, tool_calls=(call,), reasoning=(ReasoningBlock("", "sig"),)),
-        Message.tool(ToolResult("t1", "get_weather", "ok")),
-    )
-    sent = build_body(ChatRequest("claude", history, tools=(TOOL,)))["messages"]
-    assert [m["role"] for m in sent] == ["user", "user", "assistant", "user"]
-    assert [block["type"] for block in sent[2]["content"]] == ["thinking", "tool_use"]
-
-
-def test_text_with_whitespace_around_it_is_sent_unchanged() -> None:
-    history = (Message.user("a"), Message.assistant("\n b \n"), Message.user("c"))
+@pytest.mark.parametrize("reasoning", [(), (ReasoningBlock("", "sig"),)], ids=["alone", "thinking"])
+def test_an_answer_of_only_whitespace_is_left_out(text: str, reasoning: tuple[ReasoningBlock, ...]) -> None:
+    empty = Message.assistant(text, reasoning=reasoning)
+    # The thinking of the last answer would be kept; that of the one before is always left out.
+    history = (Message.user("a"), empty, Message.user("b"), empty)
     sent = build_body(ChatRequest("claude", history))["messages"]
-    assert sent[1] == {"role": "assistant", "content": [{"type": "text", "text": "\n b \n"}]}
+    assert sent == [{"role": "user", "content": "a"}, {"role": "user", "content": "b"}]
+
+
+@pytest.mark.parametrize("texts", [("\n\n", ""), ("Hello.", "\n\n"), ("\n\n", "Hello.")])
+def test_whitespace_text_next_to_other_blocks_is_sent_unchanged(texts: tuple[str, str]) -> None:
+    # Thinking after a text is valid only while that text is the same.
+    first, second = texts
+    answer = Message.assistant(
+        first + second,
+        tool_calls=(ToolCall("t1", "get_weather", "{}"),),
+        reasoning=(ReasoningBlock("", "sig"),),
+        blocks=(
+            ContentBlock(BlockKind.TEXT, text=first),
+            ContentBlock(BlockKind.REASONING, 0),
+            ContentBlock(BlockKind.TEXT, text=second),
+            ContentBlock(BlockKind.TOOL_CALL, 0),
+        ),
+    )
+    history = (Message.user("a"), answer, Message.tool(ToolResult("t1", "get_weather", "ok")))
+    sent = build_body(ChatRequest("claude", history, tools=(TOOL,)))["messages"][1]["content"]
+    after = [{"type": "text", "text": second}] if second else []  # an empty text is never sent
+    assert sent == [
+        {"type": "text", "text": first},
+        {"type": "thinking", "thinking": "", "signature": "sig"},
+        *after,
+        {"type": "tool_use", "id": "t1", "name": "get_weather", "input": {}},
+    ]
 
 
 def test_call_ids_of_another_server_are_sent_as_valid_ones() -> None:

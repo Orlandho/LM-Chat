@@ -85,11 +85,17 @@ Deliberate choices:
     - Block order: when the model interleaves blocks (thinking after text or a tool
       call), the parsed message records the order in ``Message.blocks`` and the next
       request sends the blocks back in that order. Adjacent text blocks are merged.
-    - Text of only whitespace is left out, because the API refuses such a block. An answer
-      with nothing else is left out whole: the API joins the user messages around it
-      (https://platform.claude.com/docs/en/api/messages/create).
-    - Tool-call ids must match ``^[a-zA-Z0-9_-]+$`` (same page). After a change of provider
-      the history can hold others, such as ``functions.get_prim:0``: see ``_call_id``.
+    - Text of only whitespace goes back as the model wrote it, because a change of the text
+      before a thinking block fails the prefix check. The exception is an answer that is
+      nothing but whitespace text: it is left out whole, and the API joins the user messages
+      around it (https://platform.claude.com/docs/en/api/messages/create). Seen on the live
+      API on 2026-12-22 with claude-haiku-5-5, claude-sonnet-5-6 and claude-opus-5-6: that
+      answer is a 400, and so is one with only empty text; whitespace text next to other text
+      or a tool call is accepted. Not tested: thinking next to whitespace text. With no tool
+      call, such an answer is left out too: it ends its turn, so no thinking comes after it.
+    - Tool-call ids must match ``^[a-zA-Z0-9_-]+$`` (same page; claude-haiku-5-5 refused
+      another one on 2026-12-22). After a change of provider the history can hold others,
+      such as ``functions.get_prim:0``: see ``_call_id``.
     - ``ChatRequest.tool_choice`` maps to ``auto`` / ``none`` / ``any`` / ``tool`` and is
       sent only with a non-empty tool list.
     - Tool calls count only when ``stop_reason`` is ``tool_use``, as the docs ask: after any
@@ -197,8 +203,9 @@ _VALID_CALL_ID = re.compile(r"[a-zA-Z0-9_-]+")
 def _call_id(call_id: str) -> str:
     """``call_id``, or an id made from its digest when the API would refuse it.
 
-    The digest gives a call and its result the same id, in every request, and different
-    calls different ids.
+    The same id always gives the same digest, so a call and its result still match, and two
+    different ids do not become one. An id that the other server used for several calls stays
+    shared by them.
     """
     if _VALID_CALL_ID.fullmatch(call_id):
         return call_id
@@ -308,6 +315,8 @@ def _assistant_blocks(message: Message, *, keep_thinking: bool) -> list[dict[str
     Interleaved thinking must go back in the order the model produced it, so the
     adapter follows ``Message.blocks`` when the parser recorded one.
     """
+    if message.content and not message.content.strip() and not message.tool_calls:
+        return []  # only whitespace text, which the API refuses (with thinking: not tested)
     blocks: list[dict[str, Any]] = []
     for item in message.ordered_blocks():
         if item.kind == BlockKind.REASONING:
@@ -315,7 +324,7 @@ def _assistant_blocks(message: Message, *, keep_thinking: bool) -> list[dict[str
             if wire is not None:
                 blocks.append(wire)
         elif item.kind == BlockKind.TEXT:
-            if item.text.strip():  # the API rejects text blocks that are empty or only whitespace
+            if item.text:  # the API rejects empty text blocks
                 blocks.append({"type": "text", "text": item.text})
         else:
             call = message.tool_calls[item.index]
