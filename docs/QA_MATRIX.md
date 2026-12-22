@@ -39,8 +39,8 @@ Where it runs:
 
 Kit suite: 66 tests (saved chats 24, scene gateway 16, smoke 12, scene editing 5, Python
 executor 5, acceptance 4). On Kit 107.3.7, on the maintainer's machine, all 66 passed at commit
-585f409 (2026-12-22). Kit 110: the extension loads (maintainer check); the suite has not been run
-on it.
+585f409 (2026-12-22). Kit 110: loads in Kit 110.1.x (maintainer check, 2026-12-15); test suite not
+run.
 
 Release ZIP: built from 585f409 with the steps of `release.yml` (104 entries, one root folder) and used in
 Kit SDK 107.3.7 with a new portable root and no other copy of the extension. Two starts, a chat with a

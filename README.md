@@ -236,8 +236,8 @@ Not done yet:
   [evaluation](#evaluation-results) has three runs per scenario and model.
 - The MCP server has not been tried in Claude Desktop or Claude Code.
 - The MCP client has been used inside Kit with one server, LM-Chat's own; not with other people's.
-- The Kit test suite has run on Kit 107.3.7 only. On Kit 110 the extension loads
-  (maintainer check), but the suite has not been run there.
+- The Kit test suite has run on Kit 107.3.7 only. Kit 110: loads in Kit 110.1.x (maintainer check,
+  2026-12-15); test suite not run.
 - Frame time in Kit meets the target of 16.6 ms at the 95th percentile only in part. The update loop
   does, and so does the viewport while idle or streaming, once an earlier edit has settled. During
   an edit the viewport takes 18.0 ms at Kit's default limit, and 18.1 ms for the same edit without

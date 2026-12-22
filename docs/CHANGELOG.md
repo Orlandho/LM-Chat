@@ -364,6 +364,11 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   reasoning, and models that take tools only in the Responses API do not work with it. The
   TypeScript agent uses the Responses API. (LMCHAT-23)
 - The release ZIP was checked in a clean Kit SDK 107.3.7, not in a full Kit app.
+- Kit 110: loads in Kit 110.1.x (maintainer check, 2026-12-15); test suite not run.
+- Moving or grouping a part of a prim that another prim references can leave that other prim without
+  the part, or with an empty one, and the result does not say so. Seen in the CLI and the MCP server;
+  expected in Kit too, not tried there. The moved part keeps its content, and the move can be undone.
+  (LMCHAT-77)
 - In Kit, the viewport misses 16.6 ms per frame at the 95th percentile during an edit and for some
   seconds after it. At Kit's default limit that happens with and without LM-Chat: 18.0 and 18.1 ms,
   with Claude as the provider. Figures: `docs/acceptance/kit-claude.md`. (LMCHAT-24)
