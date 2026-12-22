@@ -33,6 +33,7 @@ from . import EVALS_DIR
 CASSETTE_DIR = EVALS_DIR / "cassettes"
 FORMAT_VERSION = 1
 NOT_CONNECTED = "evals proxy: no connection to the server"
+DROPPED = "evals proxy: the server closed the connection without an answer"
 _MAX_BODY = 32 * 1024 * 1024
 _NOT_FORWARDED = frozenset(
     {"host", "content-length", "accept-encoding", "connection", "transfer-encoding", "user-agent"}
@@ -140,6 +141,14 @@ class Cassette:
     passed: bool
     interactions: list[Interaction]
 
+    def answered(self) -> list[Interaction]:
+        """The exchanges with an answer: not the requests that the server refused.
+
+        The OpenAI-compatible adapter sends a refused request again without the usage option,
+        and the metrics count both as one.
+        """
+        return [i for i in self.interactions if i.status in range(200, 300)]
+
     def location(self, root: Path = CASSETTE_DIR) -> Path:
         """``<root>/<provider>/<model>/<scenario>.<repeat>.json``."""
         return root / self.provider / model_slug(self.model) / f"{self.scenario}.{self.repeat}.json"
@@ -164,8 +173,8 @@ class Cassette:
         return [*raw, *(text for stream in raw for text in reassemble(stream))]
 
     @classmethod
-    def load(cls, path: Path) -> Cassette:
-        """Read a cassette file.
+    def load(cls, path: Path, root: Path = CASSETTE_DIR) -> Cassette:
+        """Read a cassette file. An error names it by its path from ``root``.
 
         Raises:
             CassetteError: the file is not a cassette of this format.
@@ -177,7 +186,8 @@ class Cassette:
             interactions = [Interaction(**item) for item in data.pop("interactions")]
             return cls(**data, interactions=interactions)
         except (ValueError, TypeError, KeyError) as exc:
-            raise CassetteError(f"{path.name}: not a valid cassette: {exc}") from exc
+            name = path.relative_to(root).as_posix() if path.is_relative_to(root) else path.name
+            raise CassetteError(f"{name}: not a valid cassette: {exc}") from exc
 
 
 class LocalServer:
@@ -211,12 +221,14 @@ class RecordingProxy(LocalServer):
     """Forwards requests to ``upstream`` and records them in ``interactions``.
 
     Auth headers pass through this process only, over loopback, and are not kept.
+    ``lost`` names the error when the connection to ``upstream`` failed or was dropped.
     """
 
     def __init__(self, upstream: str) -> None:
         super().__init__()
         self._upstream = upstream.rstrip("/")
         self.interactions: list[Interaction] = []
+        self.lost = ""
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         """Forward one request, streaming the answer back while recording it."""
@@ -227,29 +239,41 @@ class RecordingProxy(LocalServer):
         headers["Accept-Encoding"] = "identity"
         url = f"{self._upstream}{request.path_qs}"
         timeout = aiohttp.ClientTimeout(total=None)  # the adapter in front of the proxy owns the timeouts
-        try:
-            async with (
-                aiohttp.ClientSession(timeout=timeout) as session,
-                session.request(
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            try:
+                upstream = await session.request(
                     request.method, url, data=raw, headers=headers, allow_redirects=False
-                ) as upstream,
-            ):
-                interaction.status = upstream.status
-                interaction.content_type = upstream.content_type
-                response = web.StreamResponse(
-                    status=upstream.status, headers={"Content-Type": upstream.content_type}
                 )
-                await response.prepare(request)
-                decoder = codecs.getincrementaldecoder("utf-8")("replace")
-                async for chunk in upstream.content.iter_any():
-                    interaction.chunks.append(decoder.decode(chunk))  # recorded before it is delivered
-                    await response.write(chunk)
+            except aiohttp.ClientConnectionError as exc:
+                self.lost = type(exc).__name__
+                # Only a refused connection proves that the server never saw the request.
+                refused = isinstance(exc, aiohttp.ClientConnectorError)
+                interaction.status = 502
+                message = f"{NOT_CONNECTED if refused else DROPPED}: {self.lost}"
+                return web.json_response({"error": {"message": message}}, status=502)
+            async with upstream:
+                return await self._relay(request, upstream, interaction)
+
+    async def _relay(
+        self, request: web.Request, upstream: aiohttp.ClientResponse, interaction: Interaction
+    ) -> web.StreamResponse:
+        interaction.status = upstream.status
+        interaction.content_type = upstream.content_type
+        response = web.StreamResponse(status=upstream.status, headers={"Content-Type": upstream.content_type})
+        await response.prepare(request)
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        while True:
+            try:  # around the read alone: a failed write is the adapter hanging up, not the server
+                chunk = await upstream.content.readany()
+            except (aiohttp.ClientError, OSError) as exc:
+                self.lost = type(exc).__name__
+                if request.transport is not None:
+                    request.transport.abort()  # a clean end could pass for a whole answer
                 return response
-        except aiohttp.ClientConnectorError as exc:
-            interaction.status = 502
-            return web.json_response(
-                {"error": {"message": f"{NOT_CONNECTED}: {type(exc).__name__}"}}, status=502
-            )
+            if not chunk:
+                return response
+            interaction.chunks.append(decoder.decode(chunk))  # recorded before it is delivered
+            await response.write(chunk)
 
 
 class ReplayServer(LocalServer):
