@@ -35,6 +35,7 @@ from orlandodorival.lm_chat.providers.anthropic import (
     ANTHROPIC_VERSION,
     DEFAULT_MAX_TOKENS,
     AnthropicProvider,
+    build_body,
 )
 
 from .fake_server import SENTINEL_HEADER, SENTINEL_KEY, FakeServer, Script, collect, sse, terminal_of, track
@@ -289,7 +290,6 @@ async def test_a_refusal_is_an_error_with_its_explanation(server: FakeServer) ->
 @pytest.mark.parametrize(
     ("reason", "kind"),
     [
-        ("max_tokens", ProviderErrorKind.OUTPUT_LIMIT),
         ("model_context_window_exceeded", ProviderErrorKind.CONTEXT_LENGTH),
         ("schema_enforcement_failed", ProviderErrorKind.PROTOCOL),
         ("pause_turn", ProviderErrorKind.PROTOCOL),
@@ -316,6 +316,37 @@ async def test_tool_calls_never_run_after_another_stop_reason(
     error = terminal_of(await collect(make(server), request(tools=(TOOL,))))
     assert isinstance(error, StreamError)
     assert (error.kind, error.retryable) == (kind, False)
+
+
+async def test_a_call_cut_by_max_tokens_goes_back_empty_after_its_thinking(server: FakeServer) -> None:
+    chunks = [
+        START,
+        block_start(0, {"type": "thinking", "thinking": "", "signature": ""}),
+        block_delta(0, {"type": "signature_delta", "signature": "sig"}),
+        block_stop(0),
+        block_start(1, {"type": "tool_use", "id": "t1", "name": "get_weather", "input": {}}),
+        block_delta(1, {"type": "input_json_delta", "partial_json": '{"city": "Paris"}'}),
+        block_stop(1),
+        block_start(2, {"type": "tool_use", "id": "t2", "name": "get_weather", "input": {}}),
+        block_delta(2, {"type": "input_json_delta", "partial_json": '{"city": "Li'}),
+        message_delta("max_tokens"),
+        STOP,
+    ]
+    server.script("POST", PATH, Script(chunks=chunks))
+    done = terminal_of(await collect(make(server), request(tools=(TOOL,))))
+    assert isinstance(done, Done)
+    assert done.finish_reason is FinishReason.LENGTH  # the agent runs no call of it
+    assert [c.arguments_json for c in done.message.tool_calls] == ['{"city": "Paris"}', '{"city": "Li']
+
+    results = [
+        Message.tool(ToolResult(c.id, c.name, "Error", is_error=True)) for c in done.message.tool_calls
+    ]
+    body = build_body(request(Message.user("hi"), done.message, *results, tools=(TOOL,)))
+    assert body["messages"][1]["content"] == [
+        {"type": "thinking", "thinking": "", "signature": "sig"},
+        {"type": "tool_use", "id": "t1", "name": "get_weather", "input": {"city": "Paris"}},
+        {"type": "tool_use", "id": "t2", "name": "get_weather", "input": {}},
+    ]
 
 
 async def test_thinking_that_uses_up_max_tokens_is_an_error(server: FakeServer) -> None:

@@ -212,6 +212,8 @@ describe('lmchat-agent CLI', () => {
     const cases: [string, string][] = [
       ['--max-tool-rounds', '0'],
       ['--max-repairs', '-1'],
+      ['--max-output-tokens', '0'],
+      ['--max-output-tokens', '1000001'],
       ['--tool-timeout', '0'],
       ['--tool-timeout', '3000000'],
       ['--tool-timeout', '99999999'],
@@ -279,6 +281,31 @@ describe('lmchat-agent CLI', () => {
     const result = await runCli(['-p', 'gemini', 'hi'], { env: ENV, createProvider: scripted(provider) });
     expect(result.stderr).toMatch(/^warning: /);
     expect(result.stderr).toContain(warning);
+  });
+
+  it('shows the reason of a refusal on one line, and at least how many tokens were used', async () => {
+    const provider = new ScriptedProvider([
+      [
+        { type: 'usage', usage: { inputTokens: 9, outputTokens: 1, partial: true } },
+        { type: 'stop', reason: 'refusal', detail: 'the model declined this request (cyber): no\n\u001b[2J', message: { role: 'assistant', content: '', toolCalls: [] } },
+      ],
+    ]);
+    const result = await runCli(['-p', 'gemini', 'hi'], { env: ENV, createProvider: scripted(provider) });
+    expect(result).toEqual({
+      code: 0,
+      stdout: '',
+      stderr:
+        'warning: the model declined this request (cyber): no \\u001b[2J\n' +
+        '[refusal · 1 round(s) · at least 9 in / 1 out tokens]\n',
+    });
+  });
+
+  it('sends --max-output-tokens with every request, and nothing without it', async () => {
+    for (const [flags, expected] of [[['--max-output-tokens', '500'], 500], [[], undefined]] as const) {
+      const provider = new ScriptedProvider([toolResponse([{ name: 'nope', args: '{}' }]), textResponse('Done.')]);
+      await runCli(['-p', 'gemini', ...flags, 'hi'], { env: ENV, createProvider: scripted(provider) });
+      expect(provider.requests.map((request) => request.maxOutputTokens)).toEqual([expected, expected]);
+    }
   });
 
   it('escapes text that the MCP server controls', async () => {

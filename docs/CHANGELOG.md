@@ -172,12 +172,18 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   the turn. In tool arguments it is an invalid call, which the model may repair; in a
   provider's answer, a protocol error; from an MCP server, an ignored line, as is a number
   with too many digits. (LMCHAT-47)
+- A tool call that the output limit cut off no longer breaks the chat. Its broken JSON went
+  back to OpenAI-compatible servers in the history, and LM Studio answered HTTP 500 to the
+  next request. With every provider, no call of such an answer runs now: the model is told
+  which call was cut off, what it had sent and which calls to send again, and it counts as a
+  repair. Calls with broken arguments go back empty, and the saved chat keeps the original
+  text. (LMCHAT-47)
 - An MCP server that needs over 5 s to start (a first `npx` download, an antivirus scan)
   no longer loses its tools: its late answer to the version probe is used. A server that
   answers nothing within 60 s is skipped with a message that says so. (LMCHAT-45)
 - Anthropic: tool calls run only when the response stopped to use tools. A refusal, output
-  that never matched a schema, and a token limit reached inside a tool call or before any
-  text now end the turn with an error that says so, instead of a cut call or a blank answer.
+  that never matched a schema, an output limit reached before any text or call, and a full
+  context window now end the turn with an error that says so, instead of a blank answer.
   An API error message shows the wait the server asks for (`Retry-After`). (LMCHAT-43)
 - Evaluation cost cap: cached prompt tokens are counted and priced, a missing final output
   count is charged as the worst case, and the prompt estimate is one token per byte; the
