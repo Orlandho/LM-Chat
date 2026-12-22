@@ -12,6 +12,9 @@
  *   exactly as received: https://ai.google.dev/gemini-api/docs/thinking#signatures
  * - SDK: `ai.models.generateContentStream`, `httpOptions.fetch`, `httpOptions.retryOptions`,
  *   `config.abortSignal` (@google/genai 3.11).
+ * - The notice goes in `systemInstruction`, because extra parts next to the function
+ *   responses can cause unexpected behavior:
+ *   https://ai.google.dev/gemini-api/docs/whats-new-gemini-3.5#inline-instructions
  *
  * Function calls arrive whole (no argument deltas), so each one produces a start, one
  * delta with the full JSON and an end event. When a call has no `id`, the adapter
@@ -43,6 +46,7 @@ import type {
 } from '../types.ts';
 import { CLOUD_MAX_OUTPUT_TOKENS } from '../types.ts';
 import { endedEarly, toProviderError } from './errors.ts';
+import { systemWithNotice } from './notice.ts';
 
 /** Prefix of call ids made up by this adapter; such ids are never sent to the API. */
 export const SYNTHETIC_ID_PREFIX = 'lmchat-gemini-';
@@ -87,11 +91,12 @@ export class GeminiProvider implements ChatProvider {
 }
 
 export function buildGeminiRequest(model: string, request: ChatRequest, signal?: AbortSignal): GenerateContentParameters {
+  const systemInstruction = systemWithNotice(request);
   return {
     model,
     contents: toGeminiContents(request.messages),
     config: {
-      ...(request.system === undefined ? {} : { systemInstruction: request.system }),
+      ...(systemInstruction === undefined ? {} : { systemInstruction }),
       ...(request.tools.length === 0
         ? {}
         : {

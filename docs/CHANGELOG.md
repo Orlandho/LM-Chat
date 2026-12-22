@@ -62,6 +62,10 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   out. (#159)
 - Typed scene tools: `scene_snapshot`, `describe_prim`, `find_prims` (READ) and
   `apply_scene_ops` (WRITE). (#159)
+- When `apply_scene_ops` gets faulty arguments, the error lists every faulty op (at most 8)
+  with the fields it accepts, the missing and the unknown ones, and says that nothing in
+  the batch was applied. What it quotes from the call is cut, with hidden characters and `<`
+  shown as escapes. An operation sent without the `ops` list is told to use it. (LMCHAT-41)
 - `run_python` (EXTERNAL), with a lint preview in the approval prompt, run by
   `KitPythonExecutor` as one undo step. (#159)
 - In-house MCP stdio client that speaks the 2026-07-28 revision and falls back to the
@@ -192,7 +196,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   text. (LMCHAT-47)
 - An MCP server that needs over 5 s to start (a first `npx` download, an antivirus scan)
   no longer loses its tools: its late answer to the version probe is used. A server that
-  answers nothing within 60 s is skipped with a message that says so. (LMCHAT-45)
+  answers nothing within 60 s is skipped with a message that says so. The 60 s are for the
+  whole start, listing its tools included. (LMCHAT-45)
+- Cancelling the connection while MCP servers start leaves none of them running. (LMCHAT-45)
 - Anthropic: tool calls run only when the response stopped to use tools. A refusal, output
   that never matched a schema, an output limit reached before any text or call, and a full
   context window now end the turn with an error that says so, instead of a blank answer.
