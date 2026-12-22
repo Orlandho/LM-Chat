@@ -47,7 +47,7 @@ import os
 import re
 import time
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import cast
@@ -58,9 +58,11 @@ from ..domain.values import JsonObject, JsonValue
 from ..scene.file_lock import retry_while_locked
 from ._files import (
     CorruptFileError,
+    NotReplaced,
     ensure_private_dir,
-    read_json_object,
+    read_json_with_digest,
     remove_stale_temp_files,
+    replace_json_if_unchanged,
     write_json_atomic,
 )
 
@@ -74,6 +76,7 @@ __all__ = [
     "ChatSession",
     "CorruptFileError",
     "HistoryStore",
+    "NotReplaced",
     "SessionScan",
     "SessionSummary",
     "default_history_dir",
@@ -159,6 +162,9 @@ class ChatSession:
 
     ``legacy``: read from a file in another format than v2 (v1). ``HistoryStore.save``
     refuses it, so that file is never overwritten; save a copy with a new id instead.
+
+    ``digest``: identifies the content of the file this session was last read from or
+    written to (None: no file yet). A changed session keeps it until it is saved.
     """
 
     id: str
@@ -167,6 +173,7 @@ class ChatSession:
     updated_at: float
     messages: tuple[Message, ...]
     legacy: bool = False
+    digest: str | None = field(default=None, compare=False)
 
 
 class HistoryStore:
@@ -296,17 +303,50 @@ class HistoryStore:
             raise KeyError(session_id)
         return self._read(path, wait_for_lock=True)
 
-    def save(self, session: ChatSession) -> None:
-        """Write one session atomically.
+    def save(self, session: ChatSession) -> ChatSession:
+        """Write one session atomically, whatever its file holds now; return it with its new digest.
 
         Raises:
             ConfigError: the file could not be written; the previous file is unchanged.
             ValueError: the session id is not a safe file name (see ``safe_session_id``),
                 or the session is ``legacy`` (see ``ChatSession``).
         """
+        digest = write_json_atomic(self._writable_path(session), session_to_json(session))
+        return replace(session, digest=digest)
+
+    def save_if_unchanged(self, session: ChatSession) -> ChatSession | NotReplaced:
+        """``save`` only if the file still has the content of ``session.digest``.
+
+        With no digest, only if there is no file. Returns the session with its new digest,
+        or why its file was left as it is. See ``replace_json_if_unchanged``.
+
+        Raises: as ``save``.
+        """
+        path = self._writable_path(session)
+        result = replace_json_if_unchanged(path, session_to_json(session), session.digest)
+        return result if isinstance(result, NotReplaced) else replace(session, digest=result)
+
+    def is_missing(self, session_id: str) -> bool:
+        """True if there is certainly no file for ``session_id`` (not: it cannot be checked)."""
+        try:
+            self._path(session_id).stat()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return False
+
+    def in_quarantine(self, session_id: str) -> bool:
+        """True if a file of ``session_id`` was ever quarantined, or that cannot be checked."""
+        try:
+            return any(self.quarantine_directory.glob(f"{safe_session_id(session_id)}.*.json"))
+        except OSError:
+            return True
+
+    def _writable_path(self, session: ChatSession) -> Path:
         if session.legacy:
             raise ValueError("a session read from an older file must be saved under a new id")
-        write_json_atomic(self._path(session.id), session_to_json(session))
+        return self._path(session.id)
 
     def delete(self, session_id: str) -> None:
         """Delete one session. Missing sessions are ignored.
@@ -358,8 +398,7 @@ class HistoryStore:
             session_id = new_session_id()
         session = replace(session, id=session_id, legacy=False)
         ensure_private_dir(self._directory)
-        self.save(session)
-        return session
+        return self.save(session)
 
     def _read(self, path: Path, *, wait_for_lock: bool = False) -> ChatSession:
         """Read one session file. The file name is the id; an id inside the file is ignored.
@@ -369,9 +408,10 @@ class HistoryStore:
             ConfigError: the file cannot be read, is gone, or is not a v2 file and
                 cannot be used (newer, or damaged v1): it is not ours to move.
         """
-        data = read_json_object(path, wait_for_lock=wait_for_lock)
-        if data is None:
+        found = read_json_with_digest(path, wait_for_lock=wait_for_lock)
+        if found is None:
             raise ConfigError(f"{path.name} disappeared while it was read")
+        data, digest = found
         try:
             mtime = path.stat().st_mtime
         except OSError:
@@ -381,7 +421,7 @@ class HistoryStore:
         except ConfigError as exc:
             error = CorruptFileError if data.get("schema_version") == SCHEMA_VERSION else ConfigError
             raise error(f"{path.name}: {exc}") from None
-        return replace(session, id=path.stem)
+        return replace(session, id=path.stem, digest=digest)
 
 
 # --- serialization ------------------------------------------------------------------
