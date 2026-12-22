@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -62,6 +63,18 @@ def unreadable(path: Path) -> Generator[None]:
             yield
         finally:
             path.chmod(0o644)
+
+
+def next_tick() -> int:
+    """Wait until the clock moves, and return ``time.time_ns()``.
+
+    A file written before this call is older than the result, also where the clock advances
+    in steps (about 16 ms on Windows).
+    """
+    start = time.time_ns()
+    while time.time_ns() - start < 20_000_000:
+        time.sleep(0.005)
+    return time.time_ns()
 
 
 def usd_stage(stage: EditableStage) -> Any:  # noqa: ANN401 - a pxr Usd.Stage; pxr has no stubs

@@ -165,7 +165,7 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   because a layer could not be opened (for example, locked by another program) or an open
   layer was missing while the list was made. The changes stay in memory, and the next
   `save_stage` makes the list again, so saving works once the cause is solved, unless another
-  program has saved one of the open layers since. The process that makes the list ends with
+  program has saved a layer that the stage has open. The process that makes the list ends with
   the server. (LMCHAT-40)
 - MCP server: a scene can be saved when a layer in another folder names a file by its bare
   name (`@part.usda@`) and USD finds it beside the scene. The file was listed as missing, so

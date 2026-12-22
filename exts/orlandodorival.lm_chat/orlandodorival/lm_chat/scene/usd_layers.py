@@ -107,16 +107,16 @@ class StageFiles:
 
     def _run(self, listing: Future[StageListing | SceneError], root: str, again: bool) -> None:
         try:
+            if again:
+                self._check_unchanged()  # not under the lock: a share may not answer, and ``stop`` waits
             with self._lock:
                 if self._stopped:
                     raise SceneError("the server is stopping")
-                if again:
-                    self._check_unchanged()
                 self._process = _start_process(root)
             output, _ = self._process.communicate()
             listed = _read_listing(root, self._process.returncode, output)
             if again:
-                self._check_unchanged()
+                self._check_unchanged()  # nor while the process was reading them
             self._known = listed if self._known is None else _merged(self._known, listed)
             listing.set_result(self._known)
         except Exception as error:  # nobody else would see it, and a save must learn of it
@@ -137,8 +137,8 @@ class StageFiles:
             if now != version:
                 raise SceneError(
                     f"by its date or size, {path} may have changed on disk since the stage read it, so the "
-                    "files that the stage has from it cannot be listed. Only a restart of the server reads "
-                    "it again, and a restart loses the unsaved changes"
+                    "files that the stage has from it cannot be listed. A restart of the server reads it "
+                    "again, but loses the unsaved changes"
                 )
 
     def opened(self, target: Path) -> bool:
