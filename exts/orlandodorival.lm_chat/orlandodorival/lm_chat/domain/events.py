@@ -28,10 +28,17 @@ class FinishReason(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Usage:
-    """Token counts reported by the provider, when available."""
+    """Token counts reported by the provider, when available.
+
+    ``input_tokens`` is the whole prompt and ``output_tokens`` includes any thinking. The
+    cache counts are the parts of ``input_tokens`` read from and written to a prompt
+    cache; 0 also when the adapter does not report them.
+    """
 
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
 
 
 @dataclass(frozen=True, slots=True)

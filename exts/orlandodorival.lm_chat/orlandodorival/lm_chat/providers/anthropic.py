@@ -24,10 +24,19 @@ Protocol references:
       turn they are required; outside tool use, prior turns' thinking may be left out,
       but not a block between two that are kept; ``redacted_thinking`` must be returned
       too: https://platform.claude.com/docs/en/build-with-claude/thinking
-    - Prefix check (Claude Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.1/5.2, Mythos 5.1/5.2):
-      a change to ``system`` or ``tools`` invalidates every earlier thinking block; leaving
-      out all thinking blocks is allowed; to turn tools off for one request the docs say
-      to keep ``tools`` and send ``tool_choice: none``:
+    - ``usage``: ``input_tokens`` leaves out the cached part of the prompt, which is in
+      ``cache_creation_input_tokens`` and ``cache_read_input_tokens``:
+      https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+      ``output_tokens`` includes thinking:
+      https://platform.claude.com/docs/en/build-with-claude/thinking/pricing
+    - Refusals (``stop_details`` with ``category`` and ``explanation``, both nullable;
+      partial output must be discarded):
+      https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback
+    - Prefix check (Claude Opus 5.5/5.6, Sonnet 5.5/5.6, Haiku 5.5, Fable 5.1/5.2,
+      Mythos 5.1/5.2; always a 400 on Opus 5.6 and Sonnet 5.6): a change to ``system`` or
+      ``tools`` invalidates every earlier thinking block; leaving out all thinking blocks
+      is allowed; to turn tools off for one request the docs say to keep ``tools`` and
+      send ``tool_choice: none``:
       https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
       https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/change-tools-or-instructions
 
@@ -59,6 +68,14 @@ Deliberate choices:
       request sends the blocks back in that order. Adjacent text blocks are merged.
     - ``ChatRequest.tool_choice`` maps to ``auto`` / ``none`` / ``any`` / ``tool`` and is
       sent only with a non-empty tool list.
+    - Tool calls count only when ``stop_reason`` is ``tool_use``, as the docs ask: after any
+      other stop they can be cut off. A response that is not usable ends with a
+      ``StreamError`` that says why, not with a ``Done`` that looks like an answer: a
+      refusal, ``schema_enforcement_failed``, calls without ``tool_use``, and a token or
+      context limit reached before any text (thinking can use up ``max_tokens``). Text cut
+      by a limit is still a ``Done`` with ``LENGTH``.
+    - ``Usage.output_tokens`` comes only from ``message_delta``. The count in
+      ``message_start`` is a first partial one, so without a later one it stays unknown.
 """
 
 from __future__ import annotations
@@ -68,6 +85,7 @@ from collections.abc import AsyncIterator, Iterable
 from dataclasses import replace
 from typing import Any
 
+from ..domain.errors import ProviderErrorKind
 from ..domain.events import (
     Done,
     FinishReason,
@@ -98,6 +116,7 @@ from ._http import (
     failure_from_error_payload,
     parse_event_json,
     protocol_failure,
+    redact,
     safe_url,
     stream_events,
     to_provider_error,
@@ -115,6 +134,7 @@ DEFAULT_MAX_TOKENS = 32_000
 
 _MAX_MODEL_PAGES = 20
 _MODELS_PAGE_SIZE = 1000
+_MAX_EXPLANATION = 300
 
 _STOP_REASONS = {
     "end_turn": FinishReason.STOP,
@@ -122,8 +142,13 @@ _STOP_REASONS = {
     "tool_use": FinishReason.TOOL_CALLS,
     "max_tokens": FinishReason.LENGTH,
     "model_context_window_exceeded": FinishReason.LENGTH,
-    "refusal": FinishReason.REFUSAL,
 }
+_USAGE_FIELDS = (
+    "input_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+    "output_tokens",
+)
 
 # Marks a ReasoningBlock signature that holds a redacted_thinking block's ``data``.
 # Thinking signatures are base64, which has no ':', so the two cannot collide.
@@ -267,9 +292,9 @@ class _AnthropicParser(StreamParser):
         self._secrets = secrets
         self._blocks: dict[int, _Block] = {}
         self._counts = {"tool": 0, "thinking": 0}
-        self._stop: FinishReason | None = None
-        self._input_tokens: int | None = None
-        self._output_tokens: int | None = None
+        self._stop = ""  # the raw ``stop_reason``
+        self._stop_details: JsonObject = {}
+        self._tokens: dict[str, int] = {}  # the last value of each ``usage`` field
 
     def feed(self, event: SseEvent) -> Iterable[StreamEvent]:
         """Consume one SSE event."""
@@ -279,14 +304,15 @@ class _AnthropicParser(StreamParser):
             kind = event.event
         if kind == "message_start":
             self._usage(as_dict(as_dict(payload.get("message")).get("usage")))
+            self._tokens.pop("output_tokens", None)
         elif kind == "content_block_start":
             return self._block_start(payload)
         elif kind == "content_block_delta":
             return self._block_delta(payload)
         elif kind == "message_delta":
-            reason = as_dict(payload.get("delta")).get("stop_reason")
-            if isinstance(reason, str):
-                self._stop = _STOP_REASONS.get(reason, FinishReason.OTHER)
+            delta = as_dict(payload.get("delta"))
+            self._stop = _str(delta.get("stop_reason")) or self._stop
+            self._stop_details = as_dict(delta.get("stop_details")) or self._stop_details
             self._usage(as_dict(payload.get("usage")))
         elif kind == "message_stop":
             return [self._done()]
@@ -300,12 +326,18 @@ class _AnthropicParser(StreamParser):
         raise protocol_failure("stream ended before message_stop")
 
     def _usage(self, usage: JsonObject) -> None:
-        tokens_in = as_int(usage.get("input_tokens"))
-        tokens_out = as_int(usage.get("output_tokens"))
-        if tokens_in is not None:
-            self._input_tokens = tokens_in
-        if tokens_out is not None:
-            self._output_tokens = tokens_out
+        """Keep the reported counts. They are cumulative, and any event may leave some out."""
+        for name in _USAGE_FIELDS:
+            count = as_int(usage.get(name))
+            if count is not None:
+                self._tokens[name] = count
+
+    def _total_usage(self) -> Usage:
+        uncached = self._tokens.get("input_tokens")
+        read = self._tokens.get("cache_read_input_tokens", 0)
+        written = self._tokens.get("cache_creation_input_tokens", 0)
+        total = None if uncached is None else uncached + read + written
+        return Usage(total, self._tokens.get("output_tokens"), read, written)
 
     def _block_start(self, payload: JsonObject) -> list[StreamEvent]:
         index = as_int(payload.get("index"))
@@ -402,12 +434,36 @@ class _AnthropicParser(StreamParser):
                 order.append(ContentBlock(BlockKind.REASONING, len(reasoning)))
                 reasoning.append(ReasoningBlock(joined, block.signature or None))
         message = Message.assistant("".join(text), tool_calls=tuple(calls), reasoning=tuple(reasoning))
+        self._check_usable(message)
         if tuple(order) != message.ordered_blocks():
             # Interleaved blocks (thinking after text or a tool call): keep the order.
             message = replace(message, blocks=tuple(order))
-        finish = self._stop or (FinishReason.TOOL_CALLS if calls else FinishReason.STOP)
-        usage = Usage(self._input_tokens, self._output_tokens)
-        return Done(message, finish, usage)
+        return Done(message, _STOP_REASONS.get(self._stop, FinishReason.OTHER), self._total_usage())
+
+    def _check_usable(self, message: Message) -> None:
+        """Raise when the stop reason says that the response is no answer (see the module docstring)."""
+        if self._stop == "refusal":
+            raise HttpFailure(ProviderErrorKind.BAD_REQUEST, self._refusal_text())
+        if self._stop == "schema_enforcement_failed":
+            raise protocol_failure("the model's output did not match a tool or output schema; discarded")
+        cut_calls = bool(message.tool_calls) and self._stop != "tool_use"
+        if self._stop in ("max_tokens", "model_context_window_exceeded"):
+            if message.content and not cut_calls:
+                return
+            what = "in a tool call" if cut_calls else "before any answer"
+            if self._stop == "max_tokens":
+                text = f"the response reached the output token limit (max_tokens) {what}; thinking counts too"
+                raise HttpFailure(ProviderErrorKind.BAD_REQUEST, text)
+            text = f"the response filled the model's context window {what}"
+            raise HttpFailure(ProviderErrorKind.CONTEXT_LENGTH, text)
+        if cut_calls:
+            raise protocol_failure(f"tool calls with stop_reason {self._stop[:40]!r} were not run")
+
+    def _refusal_text(self) -> str:
+        category = _str(self._stop_details.get("category"))
+        explanation = redact(_str(self._stop_details.get("explanation")), self._secrets)
+        text = "the model declined this request" + (f" ({category[:40]})" if category else "")
+        return text + (f": {explanation[:_MAX_EXPLANATION]}" if explanation else "")
 
 
 def _str(value: object) -> str:

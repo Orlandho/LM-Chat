@@ -105,8 +105,10 @@ paths. A cassette with one is not written. In a report, that answer or reason is
 the match is somewhere else, such as the model name. Read them before you commit them anyway.
 
 **Cost.** `--max-cost-usd` (default 1) is checked before each request against its worst
-case: a high estimate of the prompt plus the full output cap (`--max-output-tokens`,
-default 4096). A request that could go over is not sent and the run stops. A paid model
+case: a high estimate of the prompt (one token per byte) plus the full output cap
+(`--max-output-tokens`, default 4096). Thinking counts as output, so give models that always
+think more room, for example 16000: an answer cut by the cap is a wrong answer or an error. A
+request that could go over is not sent and the run stops. A paid model
 without an entry in `prices.json` is refused. The prices were copied by hand from the
 official pages named there; check them again when `checked_on` is old.
 
@@ -137,7 +139,7 @@ scenarios do not change the status, but the output and the reports count them.
 | Request time | From sending a request to the end of its stream; per request |
 | Percentiles | Nearest rank over all requests of the run, so always a measured value |
 | Tokens | As reported by the server; every adapter gets or asks for them. A request without a report is unknown (`n/a`), never 0, and the report says how many there were. LM Studio reports them [since 0.3.18, with corrected counts since 0.3.19](https://lmstudio.ai/docs/developer/api-changelog) |
-| Estimated cost | Reported tokens times `prices.json`. Without a report, and for failed requests, the worst case is charged: the estimated prompt plus the full output cap. Only a refused connection or a 4xx answer (except 408) is charged no output. Cache discounts are ignored. The total is what counts against the cap, so it includes the requests of a scenario that was interrupted |
+| Estimated cost | Reported tokens times `prices.json`. Without a report, and for failed requests, the worst case is charged: the estimated prompt plus the full output cap. Only a refused connection or a 4xx answer (except 408) is charged no output. Cache reads and writes have their own price when the adapter reports them (Anthropic); otherwise cache discounts are ignored. The total is what counts against the cap, so it includes the requests of a scenario that was interrupted |
 
 ## Record and replay
 

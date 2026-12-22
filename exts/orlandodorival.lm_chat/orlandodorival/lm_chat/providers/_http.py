@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import AsyncGenerator, Iterable, Mapping
 from contextlib import aclosing
 from http import HTTPStatus
@@ -60,6 +61,10 @@ _CONTEXT_MARKERS = (
 # Gemini answers an invalid key with 400 (https://firebase.google.com/docs/ai-logic/error-codes)
 # or 401 (seen live), so the status alone is not enough.
 _INVALID_KEY_MARKERS = ("api key not valid", "api_key_invalid")
+
+# Anthropic: a 429 with this ``error.details.error_code`` is a spend cap, so waiting a moment
+# does not help (https://platform.claude.com/docs/en/api/errors).
+_SPEND_LIMIT_CODE = "enforced_spend_limit_reached"
 
 
 class HttpFailure(Exception):
@@ -184,8 +189,13 @@ def looks_like_invalid_key(text: str) -> bool:
     return any(marker in lowered for marker in _INVALID_KEY_MARKERS)
 
 
-def failure_from_status(status: int, body: str, secrets: tuple[str, ...]) -> HttpFailure:
-    """Classify a non-2xx response (table in the work breakdown, piece (a))."""
+def failure_from_status(
+    status: int, body: str, secrets: tuple[str, ...], retry_after: str = ""
+) -> HttpFailure:
+    """Classify a non-2xx response (table in the work breakdown, piece (a)).
+
+    ``retry_after`` is the ``Retry-After`` header; a wait in seconds goes into the message.
+    """
     # LMCHAT-20: redact first, then cut. Cutting first left the start of a secret that
     # straddled the cut, where ``redact`` could no longer find it.
     detail = redact(_error_text(body), secrets)[:_MAX_ERROR_TEXT]
@@ -199,8 +209,9 @@ def failure_from_status(status: int, body: str, secrets: tuple[str, ...]) -> Htt
             kind = ProviderErrorKind.CONTEXT_LENGTH if overflow else ProviderErrorKind.BAD_REQUEST
         else:
             kind = ProviderErrorKind.UNKNOWN
-    retryable = kind in _RETRYABLE
-    return HttpFailure(kind, f"HTTP {status}{suffix}", status=status, retryable=retryable)
+    retryable = kind in _RETRYABLE and _SPEND_LIMIT_CODE not in body
+    wait = f" (retry after {retry_after} s)" if re.fullmatch(r"[0-9]{1,6}", retry_after) else ""
+    return HttpFailure(kind, f"HTTP {status}{wait}{suffix}", status=status, retryable=retryable)
 
 
 def failure_from_exception(exc: BaseException, config: ProviderConfig) -> HttpFailure:
@@ -375,7 +386,8 @@ class HttpClient:
             text = raw.decode("utf-8", errors="replace")
         except (aiohttp.ClientError, TimeoutError):
             text = ""
-        return failure_from_status(response.status, text, self._secrets)
+        retry_after = response.headers.get("Retry-After", "")
+        return failure_from_status(response.status, text, self._secrets, retry_after)
 
     async def aclose(self) -> None:
         """Close the session. Idempotent."""
