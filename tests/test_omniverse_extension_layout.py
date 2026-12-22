@@ -23,6 +23,7 @@ SEMVER = re.compile(r"^\d+\.\d+\.\d+")
 
 def test_layout_has_the_required_folders_and_files() -> None:
     required = [
+        EXT_DIR / "README.md",
         EXT_DIR / "config" / "extension.toml",
         EXT_DIR / "data" / "icon.png",
         EXT_DIR / "data" / "preview.png",
@@ -52,7 +53,7 @@ def test_extension_toml_metadata() -> None:
         data = tomllib.load(handle)
 
     package = data["package"]
-    assert package["title"] == "LM-Chat: AI Agent & MCP Integration"
+    assert package["title"] == "LM Chat"
     assert package["repository"] == "https://github.com/Orlandho/LM-Chat"
     assert package["changelog"] == "docs/CHANGELOG.md"
     assert package["readme"] == "README.md"

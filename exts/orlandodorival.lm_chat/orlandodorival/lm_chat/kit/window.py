@@ -64,7 +64,7 @@ from ._display import displayable
 
 _LOG = logging.getLogger(__name__)
 
-WINDOW_TITLE = "LM-Chat"
+WINDOW_TITLE = "LM Chat"
 
 _CANNOT_SEND = "Cannot send yet."
 _DISCARD = "Discard and continue"
