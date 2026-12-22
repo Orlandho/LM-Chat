@@ -23,7 +23,7 @@ Startup:
     3. Chat history (setting ``/exts/orlandodorival.lm_chat/saveHistory``, default
        true): a ``SessionManager`` over ``HistoryStore()`` (``$LM_CHAT_STORAGE_PATH``,
        else ``~/.lm_chat/sessions``). Right after step 1, the window shows the newest
-       saved session; the controller saves the session after each finished turn. A bad file
+       saved session; ``kit.window`` says when the controller saves the session. A bad file
        never stops startup: a corrupt one is moved to the quarantine folder, and the
        window shows a notice. The Kit tests turn the setting off, and the history tests
        turn it on with ``LM_CHAT_STORAGE_PATH`` set to a temporary folder.
@@ -33,8 +33,9 @@ close the window, then await ``McpHub.aclose`` and ``ChatProvider.aclose`` in a 
 Kit's loop (``LMChatExtension.closing``), and unregister the Kit command of
 ``kit.scene_gateway``. No undo group can be open at that point: ``atomic_undo_group``
 opens and closes its group within one synchronous call, with no ``await`` in between.
-Chat history needs no step here: every finished turn was saved when it finished, and a
-cancelled turn changes nothing.
+A turn that is not saved yet (a provider error ended it, or its save failed) is saved
+first, in ``ChatController.close``; a cancelled turn changes nothing. The application exit
+below does the same.
 
 Application exit: Kit stops updating its loop, and ``omni.kit.async_engine`` cancels
 every task left when it shuts down, which would cut ``aclose`` short and could leave MCP
