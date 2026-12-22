@@ -66,5 +66,6 @@ desktop compositor. In run 2 that load was 6% and 0.3% on average.
 ## Not tested
 
 - Another machine, a larger stage, or a full Kit app with its own panels.
-- Any code after `5b080a2`.
+- Any code after `5b080a2`. The later fixes in 2.0.0 did not change the window or the agent loop; in `kit/` only
+  the rotation that the scene gateway passes to Kit's command changed.
 - The scenarios of [kit-lm-studio.md](kit-lm-studio.md) with Claude: only answers and one kind of edit were run.
