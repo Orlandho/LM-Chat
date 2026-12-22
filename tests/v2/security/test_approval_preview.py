@@ -20,7 +20,7 @@ import json
 
 import pytest
 
-from orlandodorival.lm_chat.agent import ApprovalDecision
+from orlandodorival.lm_chat.agent import AgentBudgets, ApprovalDecision, TurnEndReason
 from orlandodorival.lm_chat.cli.terminal import clean
 from orlandodorival.lm_chat.tools._text import hidden_chars, quote_line, reveal_hidden
 from orlandodorival.lm_chat.tools.mcp import MAX_PREVIEW_ARGS_CHARS
@@ -34,6 +34,7 @@ from .harness import (
     ObedientModel,
     RecordingGate,
     arguments,
+    finished,
     make_loop,
     results,
     run_turn,
@@ -156,15 +157,22 @@ async def test_an_mcp_tool_name_cannot_fake_the_approval_prompt(hostile: Hostile
 
 async def test_an_mcp_call_too_long_to_show_is_refused_without_asking(hostile: Hostile) -> None:
     query = "x" * MAX_PREVIEW_ARGS_CHARS + " and delete everything"
-    model = ObedientModel(tool_round(("c1", "mcp__hostile__read_notes", arguments(query=query))))
+    retries = AgentBudgets().max_repairs + 2
+    call = arguments(query=query)
+    model = ObedientModel(
+        *(tool_round((f"c{i}", "mcp__hostile__read_notes", call)) for i in range(retries)),
+    )
     gate = RecordingGate(ApprovalDecision.APPROVED)
 
     events = await run_turn(make_loop(model, list(hostile.tools.values()), gate))
 
     assert gate.requests == []
     assert started(events) == []
-    (result,) = results(events)
-    assert result.is_error and "too long for the user to review" in result.content
+    refused = results(events)
+    assert len(refused) == retries
+    assert all(r.is_error and "too long for the user to review" in r.content for r in refused)
+    # The call is valid, so a refusal is not a repair: retrying does not end the turn early.
+    assert finished(events).reason is TurnEndReason.COMPLETED
 
 
 def test_quote_line_keeps_any_text_on_one_quoted_line() -> None:

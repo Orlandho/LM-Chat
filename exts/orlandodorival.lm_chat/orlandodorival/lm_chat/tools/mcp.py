@@ -47,7 +47,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from ..domain.errors import ToolArgumentError, ToolExecutionError
+from ..domain.errors import ToolExecutionError
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject
 from ._mcp_rpc import (
@@ -211,14 +211,17 @@ class _McpTool(Tool):
         line and cut: it cannot pass for other parts of the prompt (LMCHAT-47).
 
         Raises:
-            ToolArgumentError: the arguments are too long to show whole. They are never
-                cut, because the user would approve a part they did not see.
+            ToolExecutionError: the arguments are too long to show whole. They are never
+                cut, because the user would approve a part they did not see. The call is
+                valid, so this is a refusal, like a denial, and not a repair.
         """
         shown = reveal_hidden(json.dumps(arguments, ensure_ascii=False, indent=2, sort_keys=True))
         if len(shown) > MAX_PREVIEW_ARGS_CHARS:
-            raise ToolArgumentError(
-                f"the arguments are too long for the user to review ({len(shown)} characters as shown, "
-                f"at most {MAX_PREVIEW_ARGS_CHARS}). Send a shorter call."
+            raise ToolExecutionError(
+                "the call was not made: its arguments are too long for the user to review. The limit is "
+                f"{MAX_PREVIEW_ARGS_CHARS} characters as shown to the user, and these take {len(shown)}. "
+                "Indentation counts, and each invisible character (such as a zero-width non-joiner) is "
+                "shown as an escape of 6 or 10 characters. Send a shorter call."
             )
         return (
             f"Call tool {quote_line(self._remote.name, _REMOTE_NAME_MAX)} "

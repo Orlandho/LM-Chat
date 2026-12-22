@@ -16,7 +16,7 @@ from typing import cast
 
 import pytest
 
-from orlandodorival.lm_chat.domain import ToolArgumentError, ToolEffect, ToolExecutionError
+from orlandodorival.lm_chat.domain import ToolEffect, ToolExecutionError
 from orlandodorival.lm_chat.tools._mcp_rpc import (
     INHERITED_ENV_VARS,
     StdioConnection,
@@ -220,10 +220,10 @@ async def test_preview_never_cuts_the_arguments(modern: Started) -> None:
     around = len(json.dumps({"q": ""}, indent=2))
     longest = "x" * (MAX_PREVIEW_ARGS_CHARS - around)
     assert longest in preview({"q": longest})
-    with pytest.raises(ToolArgumentError, match="too long for the user to review"):
+    with pytest.raises(ToolExecutionError, match="too long for the user to review"):
         preview({"q": longest + "x"})
     # The limit is on what is shown: each hidden character is shown as six.
-    with pytest.raises(ToolArgumentError, match="Send a shorter call"):
+    with pytest.raises(ToolExecutionError, match="20000 characters as shown to the user"):
         preview({"q": "\N{ZERO WIDTH SPACE}" * (MAX_PREVIEW_ARGS_CHARS // 6)})
 
 

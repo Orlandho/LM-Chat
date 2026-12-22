@@ -88,8 +88,9 @@ out of scope for 2.0 (ADR-006, rejected alternative 6).
   exact arguments that will be sent, with hidden characters shown as escapes (as for
   `run_python`).
   - The arguments are never cut. A call whose arguments take more than 20,000 characters
-    as shown (`MAX_PREVIEW_ARGS_CHARS`) is refused without asking, and the model is told
-    to send a shorter one.
+    as shown, with indentation and escapes (`MAX_PREVIEW_ARGS_CHARS`), is refused without
+    asking, and the model is told to send a shorter one. Like a denial, the refusal is not
+    a repair, because the call is valid; `max_tool_rounds` still bounds the retries.
   - The tool's name is the only text in the preview that the server chooses. It is shown
     in double quotes on one line, with quotes, backslashes, line breaks and hidden
     characters escaped, and cut to 120 characters, stating the cut. So a name cannot pass

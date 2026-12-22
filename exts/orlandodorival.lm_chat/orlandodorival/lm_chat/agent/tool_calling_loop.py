@@ -128,15 +128,16 @@ def wrap_untrusted(tool_name: str, call_id: str, content: str) -> str:
 def _escape_closing_tag(match: re.Match[str]) -> str:
     """``match`` with a backslash before its slash if its word folds to ``untrusted-data``.
 
-    A character that NFKC turns into more than ``_MAX_TAG_EXPANSION`` is not part of the
-    tag, but it can come right after it. So the word is read up to the first one, which
-    also avoids normalizing long runs of them (U+FDFA becomes 18 characters; LMCHAT-47).
+    The word is read up to and including the first character that NFKC turns into more
+    than ``_MAX_TAG_EXPANSION``. Such a character cannot be inside the tag, but it can
+    follow it or supply its last letter (U+2100 becomes "a/c"), so nothing after it
+    matters. This avoids normalizing runs of them (U+FDFA becomes 18 characters; LMCHAT-47).
     """
     word = match["word"]
     if not word.isascii():
         for char in _HIDDEN_CHAR.sub("", word):
             if len(unicodedata.normalize("NFKC", char)) > _MAX_TAG_EXPANSION:
-                word = word[: word.index(char)]
+                word = word[: word.index(char) + 1]
                 break
         word = unicodedata.normalize("NFKC", word)
     word = _HIDDEN_CHAR.sub("", word)

@@ -28,7 +28,9 @@ class Tool(Protocol):
         Must not change anything. ``run_python`` returns the code itself.
 
         Raises:
-            ToolArgumentError: the arguments are invalid.
+            ToolArgumentError: the arguments are invalid (counts as a repair).
+            ToolExecutionError: the call is valid but refused before asking the user, for
+                example because it is too long to show (does not count as a repair).
         """
         ...
 
