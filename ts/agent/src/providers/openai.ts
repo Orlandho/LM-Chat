@@ -13,6 +13,10 @@
  * - Stateless use (`store: false`) with reasoning items replayed through
  *   `include: ["reasoning.encrypted_content"]`:
  *   https://developers.openai.com/api/docs/guides/reasoning
+ * - `instructions` apply only to the request that has them, so the notice goes there. A
+ *   `developer` item after the tool outputs would also work at OpenAI, but the chat
+ *   templates of local models may reject one in the middle of a conversation:
+ *   https://developers.openai.com/api/docs/guides/conversation-state
  *
  * Every output item of a response is kept in `native` and sent back unchanged on the
  * next request, so reasoning carries across tool rounds without server-side state.
@@ -25,6 +29,7 @@ import type {
   ResponseStreamEvent,
   ResponseUsage,
 } from 'openai/resources/responses/responses';
+import { replayArgumentsJson } from '../replay.ts';
 import { toOpenAITool } from '../schema.ts';
 import type {
   AssistantMessage,
@@ -38,13 +43,14 @@ import type {
   ToolCall,
   Usage,
 } from '../types.ts';
-import { endedEarly, redact, toProviderError } from './errors.ts';
-
-const DEFAULT_MAX_OUTPUT_TOKENS = 8192;
+import { CLOUD_MAX_OUTPUT_TOKENS } from '../types.ts';
+import { endedEarly, outputLimitFor, redact, toProviderError } from './errors.ts';
+import { systemWithNotice } from './notice.ts';
 
 export class OpenAIProvider implements ChatProvider {
   readonly name = 'openai' as const;
   readonly model: string;
+  readonly defaultMaxOutputTokens: number;
   readonly #client: OpenAI;
   readonly #apiKey: string;
 
@@ -57,11 +63,13 @@ export class OpenAIProvider implements ChatProvider {
       ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
       ...(options.baseURL === undefined ? {} : { baseURL: options.baseURL }),
     });
+    // The client's URL, because the SDK also reads it from the environment.
+    this.defaultMaxOutputTokens = outputLimitFor(this.#client.baseURL, 'openai.com');
   }
 
   async *stream(request: ChatRequest, signal?: AbortSignal): AsyncGenerator<StreamEvent> {
     try {
-      const events = await this.#client.responses.create(buildOpenAIRequest(this.model, request), {
+      const events = await this.#client.responses.create(buildOpenAIRequest(this.model, request, this.defaultMaxOutputTokens), {
         ...(signal === undefined ? {} : { signal }),
       });
       yield* translateOpenAIStream(events, signal, this.#apiKey);
@@ -71,19 +79,29 @@ export class OpenAIProvider implements ChatProvider {
   }
 }
 
-export function buildOpenAIRequest(model: string, request: ChatRequest): ResponseCreateParamsStreaming {
+export function buildOpenAIRequest(
+  model: string,
+  request: ChatRequest,
+  defaultLimit = CLOUD_MAX_OUTPUT_TOKENS,
+): ResponseCreateParamsStreaming {
+  const instructions = systemWithNotice(request);
   return {
     model,
     input: toOpenAIInput(request.messages),
-    ...(request.system === undefined ? {} : { instructions: request.system }),
+    ...(instructions === undefined ? {} : { instructions }),
     ...(request.tools.length === 0
       ? {}
       : { tools: request.tools.map(toOpenAITool), tool_choice: request.toolChoice }),
-    max_output_tokens: request.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+    max_output_tokens: request.maxOutputTokens ?? defaultLimit,
     store: false,
     include: ['reasoning.encrypted_content'],
     stream: true,
   };
+}
+
+/** An output item as it goes back: unchanged, except for a call with broken arguments. */
+function replayable(item: ResponseInputItem): ResponseInputItem {
+  return item.type === 'function_call' ? { ...item, arguments: replayArgumentsJson(item.arguments) } : item;
 }
 
 export function toOpenAIInput(messages: readonly Message[]): ResponseInputItem[] {
@@ -94,11 +112,11 @@ export function toOpenAIInput(messages: readonly Message[]): ResponseInputItem[]
     } else if (message.role === 'tool') {
       input.push({ type: 'function_call_output', call_id: message.callId, output: message.content });
     } else if (message.native?.provider === 'openai') {
-      input.push(...(message.native.items as ResponseInputItem[]));
+      input.push(...(message.native.items as ResponseInputItem[]).map(replayable));
     } else {
       if (message.content !== '') input.push({ role: 'assistant', content: message.content });
       for (const call of message.toolCalls) {
-        input.push({ type: 'function_call', call_id: call.id, name: call.name, arguments: call.argumentsJson });
+        input.push({ type: 'function_call', call_id: call.id, name: call.name, arguments: replayArgumentsJson(call.argumentsJson) });
       }
     }
   }
@@ -200,11 +218,18 @@ export async function* translateOpenAIStream(
           toolCalls,
           native: { provider: 'openai', items: output },
         };
-        yield { type: 'stop', reason, message };
+        yield {
+          type: 'stop',
+          reason,
+          message,
+          ...(reason === 'refusal' ? { detail: redact(`the model declined this request: ${refusal}`, secret) } : {}),
+        };
         return;
       }
       case 'response.failed': {
         const failure = event.response.error;
+        const usage = toUsage(event.response.usage);
+        if (usage !== undefined) yield { type: 'usage', usage };
         yield {
           type: 'error',
           error: {

@@ -62,6 +62,10 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   out. (#159)
 - Typed scene tools: `scene_snapshot`, `describe_prim`, `find_prims` (READ) and
   `apply_scene_ops` (WRITE). (#159)
+- When `apply_scene_ops` gets faulty arguments, the error lists every faulty op (at most 8)
+  with the fields it accepts, the missing and the unknown ones, and says that nothing in
+  the batch was applied. What it quotes from the call is cut, with hidden characters and `<`
+  shown as escapes. An operation sent without the `ops` list is told to use it. (LMCHAT-41)
 - `run_python` (EXTERNAL), with a lint preview in the approval prompt, run by
   `KitPythonExecutor` as one undo step. (#159)
 - In-house MCP stdio client that speaks the 2026-07-28 revision and falls back to the
@@ -91,7 +95,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   that do not resolve, with the authoring layer and prim, capped) and `get_layer_stack`
   (layers in strength order with anonymous, dirty, muted and missing flags and the edit
   target), on both scene gateways. Neither contacts another machine: the audit counts
-  network paths, and variable expressions it cannot evaluate, as not checked. (LMCHAT-17)
+  network paths, and variable expressions it cannot evaluate, as not checked. It also
+  counts muted layers, files the stage has not opened and prims with value clips, and does
+  not call itself complete when there are any. (LMCHAT-17)
 - Command-line host, `python -m orlandodorival.lm_chat.cli --stage <file.usda>`: the same
   agent loop on a USD file with usd-core, without Omniverse. y/N approval prompts in the
   terminal (denied when stdin is not a terminal; `--approve-writes` covers WRITE only),
@@ -108,23 +114,69 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   tools on a USD file for any MCP client, over stdio, on the official MCP Python SDK
   (optional extra `mcp-server`). Read-only by default; `--allow-writes` adds
   `apply_scene_ops` and `undo_last`, and `--save-to` adds `save_stage`, which never writes
-  a file the stage uses. Results carry text and structured content. (LMCHAT-40)
-- Evaluation harness, `python -m evals`: eleven scenarios on USD stages, scored on the
+  a file the stage uses. Those files are listed once, by a background process, so network
+  shares that do not answer delay neither start-up nor each save. Results carry text and
+  structured content. (LMCHAT-40)
+- TypeScript agent, `ts/agent` (Node 26.13 or later): a command-line agent that streams from
+  the OpenAI Responses, Anthropic Messages and Gemini APIs through their official SDKs, and
+  calls the tools of MCP servers over stdio, LM-Chat's own included. It has budgets like the
+  Python loop, asks before each tool that its server does not declare read-only, and prints
+  JSON events with `--json`. Its tests replay provider streams from fixtures, and a CI job
+  runs it against LM-Chat's MCP server. Live runs, with Claude and a local model, are listed in
+  `ts/agent/README.md`; no OpenAI or Gemini call has succeeded yet. It is a separate program:
+  the extension and the release zip do not contain it. (LMCHAT-42)
+- Evaluation harness, `python -m evals`: twelve scenarios on USD stages, scored on the
   final stage, and on a fixed last line where the answer matters, without an LLM judge; an
   independent check that no write skipped approval;
   tool-call validity, latency, tokens and cost; a cost cap per run; live runs recorded as
   cassettes that CI replays without network or keys. No live results yet. The
   OpenAI-compatible adapter takes `upstream_url`, so that a proxy in front of the server
-  does not change the request dialect. (LMCHAT-41)
+  does not change the request dialect. A live run stops at the first lost connection, and a
+  run with missing results, or a replay of recordings of several runs, is reported as
+  partial. `python -m evals rescore` updates recordings and reports after a change to the
+  checks. (LMCHAT-41)
+- The OpenAI-compatible adapter asks every server for token usage while streaming
+  (`stream_options.include_usage`), LM Studio and Ollama included. A server that refuses the
+  option gets the request again without it, and is not asked again. (LMCHAT-41)
 - Saved chats in the Kit window (LMCHAT-22): each turn that ends without a provider error
   is saved, the newest chat comes back when the extension starts again, and a "Saved
   chats" list opens, filters (by title), refreshes and deletes chats (two clicks: Delete,
   then Confirm); New chat starts an empty one. A turn that a provider error ended is saved
-  with the next good turn, or when the user leaves the chat. Kit setting
-  `/exts/orlandodorival.lm_chat/saveHistory` (default true). Headless logic in `app/sessions.py` (`SessionManager`).
+  with the next good turn, when the user leaves the chat, or when the extension closes.
+  The last two never replace a chat that another Kit app changed: a separate chat is
+  saved. If its file is gone, leaving saves a new chat, with a notice, and closing saves
+  nothing, unless a damaged version of the chat is in quarantine. If a chat cannot be saved when the user leaves it, it stays open, and
+  only the separate "Discard and continue" button drops the unsaved turns, which the
+  window names. Kit setting `/exts/orlandodorival.lm_chat/saveHistory` (default true). Headless logic in
+  `app/sessions.py` (`SessionManager`).
 
 ### Fixed
 
+- CLI and MCP server: `move_prim` and `group_prims` keep the prims where they are in the
+  world, as in Kit, and update what points to them in the edited file: relationships such as
+  material bindings, shader connections, inherits, and internal references and payloads, in
+  every variant. A move that cannot keep the position (an animated transform, a parent with
+  a zero scale, content inside an instance) fails and changes nothing. Other layers are not
+  edited; the result names those that still point to the old path, and the prims that
+  reference a moved prim and may have moved with it. (LMCHAT-17)
+- CLI and MCP server: `set_transform` works on prims whose ops are not double3 translate and
+  float3 rotate and scale, such as the double3 ops that Kit saves. (LMCHAT-17)
+- MCP server: `save_stage` is refused when the list of the stage's files is incomplete,
+  because a layer could not be opened (for example, locked by another program) or an open
+  layer was missing while the list was made. The process that makes the list ends with the
+  server. (LMCHAT-40)
+- Saving a USD file no longer overwrites a layer that the stage opened under a `\\?\C:\`
+  name, or, for a target on a network share, under another name of that share. On Windows, a
+  save tries again for a moment when another program has the file open. (LMCHAT-40)
+- When a turn runs out of tool rounds or repairs, the last request now tells the model that
+  no more tools can be used. The notice goes after the last tool result, in that request
+  only, and is not saved in the chat. (LMCHAT-37)
+- A turn that ends with only a tool call written as text (Gemma, Hermes and Qwen syntax), or
+  with nothing after a budget ran out, is reported as "The model gave no answer" in the CLI
+  and the Kit window; the original text stays visible. In `--json`, `turn_finished` has an
+  empty `answer` and the text in the new `raw_answer`. (LMCHAT-37)
+- CLI: a `--prompt` run with a turn stopped by a budget, or without an answer, ends with the
+  new exit code 3 instead of 0. (LMCHAT-37)
 - A chat history file that is not valid JSON (whichever version wrote it), or a v2 file
   that is not a valid session, is moved unchanged to `<history folder>/quarantine/`,
   instead of being skipped or stopping the window. A file that cannot be used for another
@@ -139,6 +191,49 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Saving text with a lone surrogate (half of a UTF-16 pair, which models and MCP servers
   can send) no longer fails with `UnicodeEncodeError`; it is written as a `\u` escape
   and read back unchanged. (LMCHAT-22)
+- JSON nested thousands of levels deep, which Python cannot decode, no longer raises out of
+  the turn. In tool arguments it is an invalid call, which the model may repair; in a
+  provider's answer, a protocol error; from an MCP server, an ignored line, as is a number
+  with too many digits. (LMCHAT-47)
+- A tool call that the output limit cut off no longer breaks the chat. Its broken JSON went
+  back to OpenAI-compatible servers in the history, and LM Studio answered HTTP 500 to the
+  next request. With every provider, no call of such an answer runs now: the model is told
+  which call was cut off, what it had sent and which calls to send again, and it counts as a
+  repair. Calls with broken arguments go back empty, and the saved chat keeps the original
+  text. (LMCHAT-47)
+- An MCP server that needs over 5 s to start (a first `npx` download, an antivirus scan)
+  no longer loses its tools: its late answer to the version probe is used. A server that
+  answers nothing within 60 s is skipped with a message that says so. The 60 s are for the
+  whole start, listing its tools included. (LMCHAT-45)
+- Cancelling the connection while MCP servers start leaves none of them running. (LMCHAT-45)
+- Anthropic: tool calls run only when the response stopped to use tools. A refusal, output
+  that never matched a schema, an output limit reached before any text or call, and a full
+  context window now end the turn with an error that says so, instead of a blank answer.
+  An API error message shows the wait the server asks for (`Retry-After`). (LMCHAT-43)
+- Evaluation cost cap: cached prompt tokens are counted and priced, a missing final output
+  count is charged as the worst case, and the prompt estimate is one token per byte; the
+  old one was too low for Claude's tokenizer. Prices for `claude-sonnet-5-6` and
+  `claude-opus-5-6`. (LMCHAT-43)
+- Evaluation: a refused request (Claude, or a prompt blocked by Gemini) and an output limit
+  reached before a usable answer are failed scenarios with their reason, not provider errors
+  that make the run partial. (LMCHAT-43)
+- OpenAI-compatible servers and Gemini: an answer whose thinking used up the output limit,
+  with no text or tool call, ends the turn with an error that says so, as with Claude,
+  instead of a blank answer. (LMCHAT-43)
+- Anthropic: the last request of a turn, after its tool budget, keeps the tool list and sends
+  `tool_choice: none`, so the thinking of the turn is kept. Other providers send what they
+  sent before. (LMCHAT-43)
+- A request that fails with a rate limit, an overload or another temporary server error
+  before any output is sent again, twice at most. The wait is the one the server asks for,
+  up to 60 s, or 2 s and 8 s; the CLI and the window show it, and Ctrl-C or Stop ends it. A
+  spend cap or an empty balance is never retried. (LMCHAT-43)
+- The CLI and the window say so when the model ends a turn without a final answer.
+  (LMCHAT-43)
+- Anthropic: the tools and the system prompt are cached between the requests of a turn, so
+  a turn that uses tools costs less. The tools stay cached when the scene changes between
+  turns. (LMCHAT-43)
+- The cost cap of the evals counts the thinking that goes back to the model from the output
+  tokens reported, the cache-write price, and the higher price of the US region. (LMCHAT-43)
 
 ### Changed
 
@@ -172,6 +267,15 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Approval prompts for `run_python` and MCP calls show hidden characters (bidirectional
   overrides, zero-width, tag, filler and control characters, and a lone carriage return)
   as escapes, and `run_python`'s lint names the lines that hold them. (#167)
+- An MCP server can no longer fake its own approval prompt through a tool name: the name is
+  quoted on one line, escaped and cut to 120 characters. MCP arguments are never cut in the
+  prompt; a call that takes more than 20,000 characters to show is refused. (LMCHAT-47)
+- After the user denies a call, the agent loop refuses an identical one (same tool, same
+  arguments) for the rest of the turn without asking again. A different call still asks,
+  and approvals are never remembered this way. (LMCHAT-47)
+- `apply_scene_ops` previews and lint warnings show hidden characters as escapes, one op per
+  line. The lint lists risky calls first and at most 20 lines with hidden characters.
+  (LMCHAT-47)
 - Provider error text is redacted before it is cut to its length limit, so a key at the
   cut is no longer partly shown. (#167)
 

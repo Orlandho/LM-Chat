@@ -18,7 +18,13 @@ import { revealHidden } from './terminal.ts';
 /** Longest arguments, as shown, that a person is asked to review. */
 export const MAX_REVIEW_CHARS = 20_000;
 
-export type Ask = (question: string, signal: AbortSignal) => Promise<string>;
+/** Same text as the Python core, for when nobody could answer. */
+export const NOT_ASKED_TEXT =
+  'Denied automatically: this session does not allow the call, and the user was not asked. ' +
+  'The tool call was not executed. Do not retry it.';
+
+/** Resolves to the answer, or to `undefined` when the person could not answer. */
+export type Ask = (question: string, signal: AbortSignal) => Promise<string | undefined>;
 
 export interface ApprovalPolicyOptions {
   readonly approveAll: boolean;
@@ -41,12 +47,13 @@ export function createApprovalPolicy(options: ApprovalPolicyOptions): Approver {
     // The loop does not ask for read-only tools; the check keeps the policy safe on its own.
     if (request.tool.readOnly) return true;
     if (options.approveAll) return true;
-    if (options.ask === undefined) return false;
+    if (options.ask === undefined) return NOT_ASKED_TEXT;
     const question = formatApprovalQuestion(request);
     if (question === undefined) {
       return `Denied: the arguments are too long to review (over ${String(MAX_REVIEW_CHARS)} characters). Send a shorter call.`;
     }
     const answer = await options.ask(question, signal);
+    if (answer === undefined) return NOT_ASKED_TEXT;
     return /^\s*y(es)?\s*$/i.test(answer);
   };
 }
@@ -54,12 +61,13 @@ export function createApprovalPolicy(options: ApprovalPolicyOptions): Approver {
 interface TerminalInput extends NodeJS.ReadableStream {
   readonly isTTY?: boolean;
   readonly readableEnded?: boolean;
+  readonly destroyed?: boolean;
 }
 
 /**
  * Returns an `Ask` bound to the terminal, or `undefined` when `input` is not a TTY.
- * End of input answers "" (a denial). Readline takes Ctrl+C while it is reading, so the
- * process gets no SIGINT; `onInterrupt` is called instead.
+ * An input that ends, fails or is destroyed answers `undefined` (a denial). Readline takes Ctrl+C
+ * while it is reading, so the process gets no SIGINT; `onInterrupt` is called instead.
  */
 export function terminalAsk(
   input: TerminalInput,
@@ -67,15 +75,29 @@ export function terminalAsk(
   onInterrupt: () => void = () => undefined,
 ): Ask | undefined {
   if (input.isTTY !== true) return undefined;
+  let failed = false;
+  // Stays for the whole session: an error between two questions would be uncaught.
+  input.on('error', (error: Error) => {
+    if (failed) return;
+    failed = true;
+    output.write(`\n[terminal input failed: ${revealHidden(error.message)}; calls that need approval are denied]\n`);
+  });
   return async (question, signal) => {
-    if (input.readableEnded === true) return '';
+    if (failed || input.readableEnded === true || input.destroyed === true) return undefined;
     // Only the last line is the readline prompt, which is redrawn while typing.
     const split = question.lastIndexOf('\n') + 1;
     output.write(question.slice(0, split));
     const rl = createInterface({ input, output, terminal: true });
-    const closed = new Promise<string>((resolve) => {
+    // Readline closes when the input ends, but does not notice that it was destroyed.
+    const closeInterface = (): void => {
+      rl.close();
+    };
+    input.once('close', closeInterface);
+    // Readline re-emits an input error on itself, where it would be uncaught.
+    rl.on('error', closeInterface);
+    const closed = new Promise<undefined>((resolve) => {
       rl.once('close', () => {
-        resolve('');
+        resolve(undefined);
       });
     });
     rl.once('SIGINT', () => {
@@ -85,6 +107,7 @@ export function terminalAsk(
     try {
       return await Promise.race([rl.question(question.slice(split), { signal }), closed]);
     } finally {
+      input.removeListener('close', closeInterface);
       rl.close();
     }
   };

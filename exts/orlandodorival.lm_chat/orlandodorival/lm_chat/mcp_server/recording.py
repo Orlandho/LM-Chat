@@ -76,6 +76,9 @@ class RecordingGateway(SceneGateway):
         """See ``SceneGateway.apply``."""
         result = self._inner.apply(ops)
         self._last = _to_object(asdict(result))
+        for name in ("stale_layers", "followers"):  # rare, and not in the output schema, which allows it
+            if not self._last[name]:
+                del self._last[name]
         return result
 
 
@@ -174,7 +177,13 @@ _DATA_SCHEMAS: dict[str, _Schema] = {
             "network_unchecked": _INTEGER,
             "expressions_unchecked": _INTEGER,
             "unchecked_examples": {"type": "array", "items": _object({"reason": _STRING, **_ASSET})},
-            "complete": _BOOLEAN,
+            "layers_muted": _INTEGER,
+            "layers_not_open": _INTEGER,
+            "prims_with_clips": _INTEGER,
+            "complete": {
+                "type": "boolean",
+                "description": "Nothing was left out. Asset paths in metadata are never checked.",
+            },
         }
     ),
     "get_layer_stack": _object(

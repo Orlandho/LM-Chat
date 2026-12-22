@@ -120,7 +120,7 @@ describe('lmchat-agent CLI', () => {
     expect(result.code).toBe(0);
     expect(toolbox.calls).toEqual([]);
     expect(result.stderr).toContain('[tool] mcp__lmchat-test__write_note {"text":"x"}');
-    expect(result.stderr).toContain('→ denied (Denied by the user: the tool call was not executed.');
+    expect(result.stderr).toContain('→ denied (Denied automatically: this session does not allow the call, and the user was not asked.');
     expect(result.stdout).toBe('Not saved.\n');
   });
 
@@ -156,6 +156,20 @@ describe('lmchat-agent CLI', () => {
     expect(failed).toMatchObject({ code: 2, stderr: 'error: could not start the MCP server: spawn missing-server ENOENT\n' });
   });
 
+  it('explains a stream that failed on invalid JSON before announcing a call', async () => {
+    const text = `event: error\ndata: ${JSON.stringify({ type: 'error', error: { message: 'Unexpected end of JSON input' } })}\n\n`;
+    const fetch = new FakeFetch([{ kind: 'sse', text }]);
+    const result = await runCli(['-p', 'openai', '--max-retries', '0', '--mcp', 'srv', 'hi'], {
+      env: { OPENAI_API_KEY: 'k' },
+      createProvider: (name, options) => createProvider(name, { ...options, fetch: fetch.fetch }),
+      connectMcp: () => Promise.resolve(fakeToolbox()),
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(
+      'error: unknown: Unexpected end of JSON input (This can mean that the arguments of a tool call were cut off or were not valid JSON.)',
+    );
+  });
+
   it('exits 1 on a provider error and shows it on stderr', async () => {
     const provider = new ScriptedProvider([[{ type: 'error', error: { kind: 'auth', message: 'API key not valid.', status: 401 } }]]);
     const result = await runCli(['-p', 'gemini', 'hi'], { env: ENV, createProvider: scripted(provider) });
@@ -179,6 +193,8 @@ describe('lmchat-agent CLI', () => {
       createProvider: scripted(provider),
       connectMcp: () => Promise.resolve(fakeToolbox()),
     });
+    expect(budget.code).toBe(3);
+    expect(budget.stdout).toBe('Done.\n');
     expect(budget.stderr).toContain('[tool budget reached: asking for a final answer without tools]');
     expect(budget.stderr).toContain('[tool_budget_exhausted · 2 round(s)');
   });
@@ -186,6 +202,8 @@ describe('lmchat-agent CLI', () => {
   it('names the repair budget when that is the one that ran out', async () => {
     const provider = new ScriptedProvider([toolResponse([{ name: 'nope', args: '{}' }]), textResponse('Done.')]);
     const result = await runCli(['-p', 'gemini', '--max-repairs', '0', 'hi'], { env: ENV, createProvider: scripted(provider) });
+    expect(result.code).toBe(3);
+    expect(result.stdout).toBe('Done.\n');
     expect(result.stderr).toContain('[too many rounds with invalid tool calls: asking for a final answer without tools]');
     expect(result.stderr).not.toContain('tool budget reached');
   });
@@ -194,12 +212,16 @@ describe('lmchat-agent CLI', () => {
     const cases: [string, string][] = [
       ['--max-tool-rounds', '0'],
       ['--max-repairs', '-1'],
+      ['--max-output-tokens', '0'],
+      ['--max-output-tokens', '1000001'],
       ['--tool-timeout', '0'],
       ['--tool-timeout', '3000000'],
       ['--tool-timeout', '99999999'],
       ['--tool-timeout', ''],
       ['--max-retries', '1e1'],
       ['--max-retries', '1000'],
+      ['--mcp-timeout', '0'],
+      ['--mcp-timeout', '3601'],
     ];
     for (const [flag, value] of cases) {
       const result = await runCli(['-p', 'gemini', `${flag}=${value}`, 'hi'], { env: ENV });
@@ -261,6 +283,31 @@ describe('lmchat-agent CLI', () => {
     expect(result.stderr).toContain(warning);
   });
 
+  it('shows the reason of a refusal on one line, and at least how many tokens were used', async () => {
+    const provider = new ScriptedProvider([
+      [
+        { type: 'usage', usage: { inputTokens: 9, outputTokens: 1, partial: true } },
+        { type: 'stop', reason: 'refusal', detail: 'the model declined this request (cyber): no\n\u001b[2J', message: { role: 'assistant', content: '', toolCalls: [] } },
+      ],
+    ]);
+    const result = await runCli(['-p', 'gemini', 'hi'], { env: ENV, createProvider: scripted(provider) });
+    expect(result).toEqual({
+      code: 0,
+      stdout: '',
+      stderr:
+        'warning: the model declined this request (cyber): no \\u001b[2J\n' +
+        '[refusal · 1 round(s) · at least 9 in / 1 out tokens]\n',
+    });
+  });
+
+  it('sends --max-output-tokens with every request, and nothing without it', async () => {
+    for (const [flags, expected] of [[['--max-output-tokens', '500'], 500], [[], undefined]] as const) {
+      const provider = new ScriptedProvider([toolResponse([{ name: 'nope', args: '{}' }]), textResponse('Done.')]);
+      await runCli(['-p', 'gemini', ...flags, 'hi'], { env: ENV, createProvider: scripted(provider) });
+      expect(provider.requests.map((request) => request.maxOutputTokens)).toEqual([expected, expected]);
+    }
+  });
+
   it('escapes text that the MCP server controls', async () => {
     const evil = '\u001b[2J\u202ex\nwarning: fake';
     const escaped = '\\u001b[2J\\u202ex warning: fake';
@@ -281,5 +328,47 @@ describe('lmchat-agent CLI', () => {
     const provider = new ScriptedProvider([textResponse('ok\u001b[2J\u001b]0;pwned\u0007')]);
     const result = await runCli(['-p', 'gemini', 'hi'], { env: ENV, createProvider: scripted(provider) });
     expect(result.stdout).toBe('ok\\u001b[2J\\u001b]0;pwned\\u0007\n');
+  });
+
+  it.each([
+    ['in one delta', ['a\r\nb'], 'a\nb\n'],
+    ['split across deltas', ['a\r', '\nb'], 'a\nb\n'],
+    ['with an empty delta in between', ['a\r', '', '\nb'], 'a\nb\n'],
+    ['not followed by a line feed', ['a\r', 'b'], 'a\\u000db\n'],
+    ['at the very end', ['a\r'], 'a\\u000d\n'],
+  ])('prints a carriage return %s', async (_case, deltas, expected) => {
+    const provider = new ScriptedProvider([
+      [
+        ...deltas.map((text) => ({ type: 'text_delta' as const, text })),
+        { type: 'stop', reason: 'end_turn', message: { role: 'assistant', content: deltas.join(''), toolCalls: [] } },
+      ],
+    ]);
+    const result = await runCli(['-p', 'gemini', 'hi'], { env: ENV, createProvider: scripted(provider) });
+    expect(result.stdout).toBe(expected);
+  });
+
+  it('passes the startup limit and the variables to the MCP servers', async () => {
+    const seen: unknown[] = [];
+    const run = (flags: string[]) =>
+      runCli(['-p', 'gemini', '--mcp', 'srv --x', ...flags, 'hi'], {
+        env: ENV,
+        createProvider: scripted(new ScriptedProvider([textResponse('hi')])),
+        connectMcp: (specs, { startupTimeoutMs }) => {
+          seen.push(specs, startupTimeoutMs);
+          return Promise.resolve(fakeToolbox());
+        },
+      });
+    await run([]);
+    await run(['--mcp-timeout', '300', '--mcp-env', 'PYTHONPATH=C:\\a b', '--mcp-env', 'EMPTY=', '--mcp-env', 'X=a=b']);
+    expect(seen).toEqual([
+      [{ command: 'srv', args: ['--x'], env: {} }],
+      30_000,
+      [{ command: 'srv', args: ['--x'], env: { PYTHONPATH: 'C:\\a b', EMPTY: '', X: 'a=b' } }],
+      300_000,
+    ]);
+    const bad = await run(['--mcp-env', 'hunter2']);
+    expect(bad.code).toBe(2);
+    expect(bad.stderr).toContain('--mcp-env must be NAME=text');
+    expect(bad.stderr).not.toContain('hunter2');
   });
 });

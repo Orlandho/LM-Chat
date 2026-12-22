@@ -15,18 +15,24 @@ Protocol references:
     - Gemini (base URL ``https://generativelanguage.googleapis.com/v1beta/openai/``, bearer
       key, bare model names such as ``gemini-...`` in requests, ``stream_options`` example):
       https://aistudio.google.com/docs/openai
-    - LM Studio (supported fields include ``max_tokens``; ``stream_options`` and
-      ``max_completion_tokens`` are not listed):
-      https://lmstudio.ai/docs/developer/openai-compat/chat-completions
+    - LM Studio (supported fields include ``max_tokens``; ``max_completion_tokens`` is not
+      listed): https://lmstudio.ai/docs/developer/openai-compat/chat-completions.
+      ``stream_options.include_usage`` is missing from that page, but the API changelog adds
+      it in LM Studio 0.3.18 and corrects its counts in 0.3.19:
+      https://lmstudio.ai/docs/developer/api-changelog
     - Ollama (``max_tokens`` and ``stream_options.include_usage`` listed,
       ``max_completion_tokens`` not): https://docs.ollama.com/api/openai-compatibility
 
 Deliberate choices:
     - Fields that only some servers document are sent per host (``_Dialect``): to
-      ``api.openai.com`` the output cap goes as ``max_completion_tokens`` and
-      ``stream_options.include_usage`` is set; Gemini gets ``stream_options`` too; every
-      other server (LM Studio, Ollama, unknown) gets ``max_tokens`` and no
-      ``stream_options``, so usage is read only when the server sends it unasked.
+      ``api.openai.com`` the output cap goes as ``max_completion_tokens``, to every other
+      server as ``max_tokens``.
+    - Every server is asked for token usage (``stream_options.include_usage``). One that is
+      neither OpenAI nor Gemini (LM Studio, Ollama, unknown) may be too old or too strict
+      for the option, and the wording of a refusal is not standard. So any 400 or 422 from
+      it is tried once more without the option. If that request is accepted, the provider
+      stops asking until it is replaced; if not, the error of the second request is
+      reported and the next request asks again. Usage that never arrives is None, never 0.
     - Gemini's ``/models`` returns ids of the form ``models/<name>``; ``list_models``
       strips that prefix so the id is the bare name its chat endpoint documents.
     - Reasoning from earlier turns is not sent back: this wire format has no standard
@@ -41,6 +47,8 @@ Deliberate choices:
       (https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures); the
       ``extra_content.google.thought_signature`` field
       (https://docs.cloud.google.com/vertex-ai/generative-ai/docs/migrate/openai/overview).
+    - An answer that ends with ``length`` before any text or tool call (reasoning can use up
+      the limit) is a ``StreamError`` of kind OUTPUT_LIMIT, not an empty ``Done``.
     - Only the first choice (``choices[0]``) is read.
     - ``ChatRequest.tool_choice`` is sent only with a non-empty tool list, as "auto",
       "none", "required" or ``{"type": "function", "function": {"name": ...}}``
@@ -51,16 +59,21 @@ Deliberate choices:
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Iterable
-from dataclasses import dataclass
+import logging
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable
+from contextlib import aclosing
+from dataclasses import dataclass, replace
+from http import HTTPStatus
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from ..domain.errors import ProviderErrorKind
 from ..domain.events import (
     Done,
     FinishReason,
     ReasoningDelta,
+    StreamError,
     StreamEvent,
     TextDelta,
     ToolCallDelta,
@@ -77,14 +90,18 @@ from ._http import (
     as_int,
     as_list,
     failure_from_error_payload,
+    output_limit_failure,
     parse_event_json,
     protocol_failure,
     safe_url,
     stream_events,
     to_provider_error,
 )
+from ._replay import replay_arguments_json
 from ._sse import SseEvent
 from .base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig
+
+_LOG = logging.getLogger(__name__)
 
 _FINISH_REASONS = {
     "stop": FinishReason.STOP,
@@ -107,7 +124,8 @@ class _Dialect:
     """Request fields that depend on the server (see the module docstring)."""
 
     max_tokens_field: str = "max_tokens"
-    include_usage: bool = False
+    include_usage: bool = True
+    usage_may_be_refused: bool = True
     strip_model_prefix: str = ""
     send_thought_signatures: bool = False
 
@@ -116,12 +134,21 @@ def dialect_for(base_url: str) -> _Dialect:
     """Pick the dialect from the host of ``base_url``."""
     host = (urlsplit(base_url).hostname or "").lower()
     if host == _OPENAI_HOST:
-        return _Dialect(max_tokens_field="max_completion_tokens", include_usage=True)
+        return _Dialect(max_tokens_field="max_completion_tokens", usage_may_be_refused=False)
     if host == _GEMINI_HOST:
         return _Dialect(
-            include_usage=True, strip_model_prefix=_GEMINI_MODEL_PREFIX, send_thought_signatures=True
+            usage_may_be_refused=False, strip_model_prefix=_GEMINI_MODEL_PREFIX, send_thought_signatures=True
         )
     return _Dialect()
+
+
+def _refused(event: StreamEvent) -> bool:
+    """Whether the server answered that the request itself is wrong, before any output."""
+    return (
+        isinstance(event, StreamError)
+        and event.kind is ProviderErrorKind.BAD_REQUEST
+        and event.status in (HTTPStatus.BAD_REQUEST, HTTPStatus.UNPROCESSABLE_ENTITY)
+    )
 
 
 def build_body(request: ChatRequest, dialect: _Dialect | None = None) -> dict[str, Any]:
@@ -176,7 +203,7 @@ def _wire_call(call: ToolCall, send_signature: bool) -> dict[str, Any]:
     wire: dict[str, Any] = {
         "id": call.id,
         "type": "function",
-        "function": {"name": call.name, "arguments": call.arguments_json},
+        "function": {"name": call.name, "arguments": replay_arguments_json(call)},
     }
     if send_signature and call.signature is not None:
         wire["extra_content"] = {"google": {"thought_signature": call.signature}}
@@ -247,10 +274,11 @@ class _OpenAIParser(StreamParser):
         return [self._done()]
 
     def _read_usage(self, chunk: JsonObject) -> None:
-        usage = chunk.get("usage")
-        if isinstance(usage, dict):
-            u = as_dict(usage)
-            self._usage = Usage(as_int(u.get("prompt_tokens")), as_int(u.get("completion_tokens")))
+        """Keep the last usage that holds a count: a null or empty one says nothing."""
+        usage = as_dict(chunk.get("usage"))
+        tokens = Usage(as_int(usage.get("prompt_tokens")), as_int(usage.get("completion_tokens")))
+        if tokens != Usage():
+            self._usage = tokens
 
     def _tool_call(self, raw: JsonObject) -> ToolCallDelta:
         raw_id = raw.get("id")
@@ -302,6 +330,8 @@ class _OpenAIParser(StreamParser):
         finish = self._finish or (FinishReason.TOOL_CALLS if calls else FinishReason.STOP)
         if calls and finish is FinishReason.STOP:
             finish = FinishReason.TOOL_CALLS  # some servers report "stop" alongside tool calls
+        if finish is FinishReason.LENGTH and not (message.content or calls):
+            raise output_limit_failure(self._usage)
         return Done(message, finish, self._usage)
 
     def _complete(self, slot: int, acc: _CallAcc) -> ToolCall:
@@ -332,9 +362,36 @@ class OpenAICompatProvider(ChatProvider):
 
     def stream(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
         """See ``ChatProvider.stream``."""
-        body: dict[str, Any] = build_body(request, self._dialect)
+        return self._stream(request)
+
+    async def _stream(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
+        """Send ``request``, and once more without the usage option if it may be what was refused."""
+        dialect = self._dialect
+        may_retry = dialect.include_usage and dialect.usage_may_be_refused
+        async with aclosing(self._send(request, dialect)) as events:
+            async for event in events:
+                if may_retry and _refused(event):
+                    break
+                yield event
+            else:
+                return
+        without = replace(dialect, include_usage=False)
+        async with aclosing(self._send(request, without)) as events:
+            async for event in events:
+                if not isinstance(event, StreamError):
+                    self._stop_asking_for_usage()  # accepted: the option was the problem
+                yield event
+
+    def _stop_asking_for_usage(self) -> None:
+        if self._dialect.include_usage:
+            self._dialect = replace(self._dialect, include_usage=False)
+            _LOG.info("%r refuses stream_options: token usage will be unknown", self)
+
+    def _send(self, request: ChatRequest, dialect: _Dialect) -> AsyncGenerator[StreamEvent, None]:
         parser = _OpenAIParser(self._http.secrets)
-        return stream_events(self._http, self._config, "chat/completions", body, parser)
+        return stream_events(
+            self._http, self._config, "chat/completions", build_body(request, dialect), parser
+        )
 
     async def list_models(self) -> tuple[ModelInfo, ...]:
         """See ``ChatProvider.list_models``."""

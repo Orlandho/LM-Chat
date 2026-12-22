@@ -1,30 +1,44 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""MCP client against a real stdio subprocess (``mcp_fake_server.py`` via ``sys.executable``)."""
+"""MCP client against a real stdio subprocess (``mcp_fake_server.py`` via ``sys.executable``).
+
+No result depends on how fast the machine is: the tests wait for something the server does
+(an answer, a file, its exit). Limits only end a test that would otherwise wait forever.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import subprocess
 import sys
-import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import cast
 
 import pytest
 
 from orlandodorival.lm_chat.domain import ToolEffect, ToolExecutionError
+from orlandodorival.lm_chat.tools import _mcp_session
 from orlandodorival.lm_chat.tools._mcp_rpc import (
     INHERITED_ENV_VARS,
+    McpConnectionClosed,
+    McpError,
     StdioConnection,
     kill_connections_now,
     server_environment,
 )
+from orlandodorival.lm_chat.tools._mcp_session import Era, McpSession, RemoteTool
 from orlandodorival.lm_chat.tools.base import Tool
-from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig, kill_all_now, mcp_tool_name
+from orlandodorival.lm_chat.tools.mcp import (
+    MAX_PREVIEW_ARGS_CHARS,
+    McpHub,
+    McpServerConfig,
+    kill_all_now,
+    mcp_tool_name,
+)
 
 SERVER = str(Path(__file__).with_name("mcp_fake_server.py"))
 
@@ -57,6 +71,13 @@ def _config(name: str, mode: str, tmp_path: Path) -> McpServerConfig:
 
 def _pid(name: str, tmp_path: Path) -> int:
     return int((tmp_path / f"{name}.pid").read_text(encoding="utf-8"))
+
+
+async def _until(happened: Callable[[], bool]) -> None:
+    """Wait for a signal from another process. The limit only ends a broken test."""
+    async with asyncio.timeout(120):
+        while not happened():  # noqa: ASYNC110 - the signal comes from another process
+            await asyncio.sleep(0.02)
 
 
 class Started:
@@ -137,21 +158,191 @@ async def test_legacy_server_that_exits_on_the_probe_is_restarted_for_initialize
         await started.hub.aclose()
 
 
+@pytest.mark.parametrize(
+    "mode", ["modern+late", "modern-dual+late", "modern+reversed", "modern-lax+reversed"]
+)
+async def test_a_modern_server_still_starting_when_the_probe_times_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """The server reads nothing until ``initialize`` arrives, so the probe always times out."""
+    monkeypatch.setattr(_mcp_session, "_REFUSED_GRACE_S", 60.0)  # it ends at the probe's answer
+    started = await _start(_config("late", mode, tmp_path), probe_timeout_s=0.01)
+    try:
+        assert await started.tools["mcp__late__echo"].run({"d": 4}) == '{"d": 4}'
+    finally:
+        await started.hub.aclose()
+
+
+async def test_a_modern_server_that_exits_on_initialize_is_probed_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    negotiate = _mcp_session._negotiate  # pyright: ignore[reportPrivateUsage]
+    limits = iter([0.01, 60.0])  # the first probe times out; the second ends with its answer
+
+    async def with_limits(name: str, connection: StdioConnection, _limit: float) -> tuple[Era, str]:
+        return await negotiate(name, connection, next(limits))
+
+    monkeypatch.setattr(_mcp_session, "_negotiate", with_limits)
+    started = await _start(_config("strict", "modern-strict+reversed-once", tmp_path))
+    try:
+        assert await started.tools["mcp__strict__echo"].run({"d": 4}) == '{"d": 4}'
+    finally:
+        await started.hub.aclose()
+
+
+@pytest.mark.parametrize("mode", ["legacy+late", "legacy-strict+late"])
+async def test_a_legacy_server_still_starting_when_the_probe_times_out(tmp_path: Path, mode: str) -> None:
+    started = await _start(_config("late", mode, tmp_path), probe_timeout_s=0.01)
+    try:
+        assert await started.tools["mcp__late__echo"].run({"d": 4}) == '{"d": 4}'
+    finally:
+        await started.hub.aclose()
+
+
+@pytest.mark.parametrize(
+    ("mode", "message"),
+    [
+        ("modern+mute", "is running but answered nothing within 0.5 s"),
+        ("modern+exit", "exited with code 7"),
+        ("modern-odd", "initialize is not supported"),
+        ("modern-future+late", "supports none of"),
+        ("modern-future+reversed", "supports none of"),
+    ],
+)
+async def test_a_server_that_cannot_be_used_is_skipped_with_the_reason(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    mode: str,
+    message: str,
+) -> None:
+    if mode == "modern-odd":  # the probe's answer never follows
+        monkeypatch.setattr(_mcp_session, "_REFUSED_GRACE_S", 0.01)
+    hub = McpHub([_config("bad", mode, tmp_path)])
+    hub.probe_timeout_s = 0.01
+    if mode.endswith("+mute"):  # the only case that has to run into the limit
+        hub.start_timeout_s = 0.5
+    with caplog.at_level(logging.WARNING):
+        assert await hub.start() == ()
+    assert "'bad' skipped" in caplog.text
+    assert message in caplog.text
+    assert kill_all_now() == 0  # nothing left running
+    await hub.aclose()
+
+
+class _ExitsOnTheProbe:
+    """A connection whose server spends most of the limit on each request; the first exits."""
+
+    answered = False
+
+    @classmethod
+    async def start(cls, *_args: object) -> _ExitsOnTheProbe:
+        return cls()
+
+    async def request(self, method: str, _params: object, **_options: object) -> dict[str, object]:
+        await asyncio.sleep(0.3)
+        if method == "server/discover":
+            raise McpConnectionClosed("it exited")
+        return {"protocolVersion": "2025-11-25"}
+
+    async def notify(self, *_args: object) -> None:
+        pass
+
+    async def aclose(self, _grace_s: float) -> None:
+        pass
+
+
+async def test_starting_the_process_again_does_not_start_the_limit_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_mcp_session, "StdioConnection", _ExitsOnTheProbe)
+    with pytest.raises(McpError, match=r"answered nothing within 0\.5 s"):
+        await McpSession.open("again", "x", (), {}, probe_timeout_s=60.0, start_timeout_s=0.5)
+
+
+async def test_listing_the_tools_does_not_start_the_limit_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    class Slow:
+        async def list_tools(self, _timeout_s: float) -> tuple[RemoteTool, ...]:
+            for _ in range(20):  # turns of the loop, not time: the limit has passed already
+                await asyncio.sleep(0)
+            return (RemoteTool("echo", "", {"type": "object"}),)
+
+        async def aclose(self, _grace_s: float) -> None:
+            pass
+
+    async def open_at_the_limit(*_args: object, start_timeout_s: float, **_options: object) -> Slow:
+        await asyncio.sleep(start_timeout_s + 0.05)
+        return Slow()
+
+    monkeypatch.setattr(McpSession, "open", open_at_the_limit)
+    hub = McpHub([_config("slow", "modern", tmp_path)])
+    hub.start_timeout_s = 0.2
+    assert await hub.start() == ()
+    assert "did not list its tools in time" in caplog.text
+
+
+async def _cancelled(task: asyncio.Task[tuple[Tool, ...]], times: int) -> None:
+    for _ in range(times):
+        task.cancel()
+        await asyncio.sleep(0)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.parametrize("times", [1, 3])
+async def test_cancelling_the_start_stops_the_servers_that_were_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, times: int
+) -> None:
+    listed = asyncio.Event()
+    list_tools = McpSession.list_tools
+
+    async def list_and_tell(self: McpSession, timeout_s: float) -> tuple[RemoteTool, ...]:
+        tools = await list_tools(self, timeout_s)
+        listed.set()
+        return tools
+
+    monkeypatch.setattr(McpSession, "list_tools", list_and_tell)
+    (tmp_path / "held.pid.hold").touch()  # it never answers
+    hub = McpHub([_config("ready", "modern", tmp_path), _config("held", "modern", tmp_path)])
+    start = asyncio.create_task(hub.start())
+    await listed.wait()
+    await _until((tmp_path / "held.pid.env").exists)  # its PID is written by then
+    await _cancelled(start, times)
+    assert not _pid_alive(_pid("ready", tmp_path))
+    assert not _pid_alive(_pid("held", tmp_path))
+    assert kill_all_now() == 0
+    await hub.aclose()
+
+
+async def test_cancelling_while_a_failed_server_is_stopped_stops_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_mcp_session, "_FAILED_GRACE_S", 3.0)  # so it is cancelled during the wait
+    hub = McpHub([_config("bad", "modern-future+stubborn", tmp_path)])
+    start = asyncio.create_task(hub.start())
+    await _until((tmp_path / "bad.pid.eof").exists)  # its input ended, and it goes on running
+    await _cancelled(start, 1)
+    assert not _pid_alive(_pid("bad", tmp_path))
+    assert kill_all_now() == 0
+    await hub.aclose()
+
+
 async def test_aclose_during_a_restart_leaves_no_child_process(tmp_path: Path) -> None:
-    started = await _start(_config("slow", "legacy-silent", tmp_path), probe_timeout_s=1.0)
+    started = await _start(_config("slow", "modern", tmp_path))
     first_pid = _pid("slow", tmp_path)
     with pytest.raises(ToolExecutionError):
         await started.tools["mcp__slow__crash"].run({})
-    call = asyncio.ensure_future(started.tools["mcp__slow__echo"].run({}))
+    hold = tmp_path / "slow.pid.hold"  # the restarted server will not answer while this exists
+    hold.touch()
     pid_file = tmp_path / "slow.pid"
-    for _ in range(100):  # wait until the restarted server is up and waiting on the probe
-        await asyncio.sleep(0.05)
-        text = pid_file.read_text(encoding="utf-8")
-        if text and int(text) != first_pid:
-            break
+    call = asyncio.ensure_future(started.tools["mcp__slow__echo"].run({}))
+    await _until(lambda: pid_file.read_text(encoding="utf-8") not in ("", str(first_pid)))
     restarted_pid = _pid("slow", tmp_path)
-    assert restarted_pid != first_pid
     await started.hub.aclose()
+    assert not call.done()
+    hold.unlink()
     with pytest.raises(ToolExecutionError, match="shut down"):
         await call
     assert not _pid_alive(restarted_pid)
@@ -205,15 +396,31 @@ async def test_content_blocks_are_flattened(modern: Started) -> None:
 
 async def test_preview_shows_server_tool_and_arguments(modern: Started) -> None:
     text = modern.tools["mcp__modern__echo"].preview({"path": "/data/x"})
-    assert "tool 'echo' on the MCP server 'modern'" in text
+    assert "tool \"echo\" on the MCP server 'modern'" in text
     assert '"path": "/data/x"' in text
+
+
+async def test_preview_never_cuts_the_arguments(modern: Started) -> None:
+    preview = modern.tools["mcp__modern__echo"].preview
+    around = len(json.dumps({"q": ""}, indent=2))
+    longest = "x" * (MAX_PREVIEW_ARGS_CHARS - around)
+    assert longest in preview({"q": longest})
+    with pytest.raises(ToolExecutionError, match="too long for the user to review"):
+        preview({"q": longest + "x"})
+    # The limit is on what is shown: each hidden character is shown as six.
+    with pytest.raises(ToolExecutionError, match="20000 characters as shown to the user"):
+        preview({"q": "\N{ZERO WIDTH SPACE}" * (MAX_PREVIEW_ARGS_CHARS // 6)})
+    for doubled in ("\n", '"', "\\"):
+        assert preview({"q": doubled * ((MAX_PREVIEW_ARGS_CHARS - around) // 2)})
+        with pytest.raises(ToolExecutionError, match=r"line break, quote and backslash .* counts as 2"):
+            preview({"q": doubled * (MAX_PREVIEW_ARGS_CHARS // 2)})
 
 
 async def test_crash_gives_tool_execution_error_then_restarts(modern: Started, tmp_path: Path) -> None:
     first_pid = _pid("modern", tmp_path)
     with pytest.raises(ToolExecutionError, match="stopped during the call"):
         await modern.tools["mcp__modern__crash"].run({})
-    assert not _pid_alive(first_pid)
+    await _until(lambda: not _pid_alive(first_pid))
     assert await modern.tools["mcp__modern__echo"].run({"again": True}) == '{"again": true}'
     assert _pid("modern", tmp_path) != first_pid
 
@@ -233,7 +440,7 @@ async def test_aclose_terminates_a_busy_server(tmp_path: Path) -> None:
     started = await _start(_config("busy", "modern", tmp_path))
     pid = _pid("busy", tmp_path)
     call = asyncio.ensure_future(started.tools["mcp__busy__slow"].run({}))
-    await asyncio.sleep(0.3)  # the server is now sleeping and ignores stdin EOF
+    await _until((tmp_path / "busy.pid.busy").exists)  # it now sleeps and ignores stdin EOF
     await started.hub.aclose()
     assert not _pid_alive(pid)
     with pytest.raises(ToolExecutionError):
@@ -245,7 +452,7 @@ async def test_kill_now_leaves_no_child_process(tmp_path: Path) -> None:
     started = await _start(_config("k", "modern", tmp_path), _config("kl", "legacy", tmp_path))
     pids = [_pid("k", tmp_path), _pid("kl", tmp_path)]
     assert all(_pid_alive(pid) for pid in pids)
-    started.hub.kill_now(timeout_s=5.0)
+    started.hub.kill_now(timeout_s=60.0)  # returns when the servers are gone
     started.hub.kill_now()  # idempotent
     assert not any(_pid_alive(pid) for pid in pids)
     assert kill_all_now() == 0
@@ -258,8 +465,8 @@ async def test_kill_all_now_covers_servers_outside_a_hub(tmp_path: Path) -> None
     started = await _start(_config("busy2", "modern", tmp_path))
     pid = _pid("busy2", tmp_path)
     call = asyncio.ensure_future(started.tools["mcp__busy2__slow"].run({}))
-    await asyncio.sleep(0.3)
-    assert kill_all_now(timeout_s=5.0) == 1
+    await _until((tmp_path / "busy2.pid.busy").exists)
+    assert kill_all_now(timeout_s=60.0) == 1  # returns when the server is gone
     assert not _pid_alive(pid)
     with pytest.raises(ToolExecutionError):
         await call
@@ -329,15 +536,13 @@ def test_kills_start_together_and_share_one_deadline() -> None:
     assert len(deadlines) == 1
 
 
-async def test_exit_kill_of_many_servers_takes_one_timeout(tmp_path: Path) -> None:
+async def test_exit_kill_ends_many_servers(tmp_path: Path) -> None:
+    # That they share one time limit is checked above, without measuring time.
     names = [f"many{i}" for i in range(4)]
     started = await _start(*(_config(name, "modern", tmp_path) for name in names))
     pids = [_pid(name, tmp_path) for name in names]
-    began = time.monotonic()
-    started.hub.kill_now(timeout_s=3.0)
-    elapsed = time.monotonic() - began
+    started.hub.kill_now(timeout_s=60.0)
     assert not any(_pid_alive(pid) for pid in pids)
-    assert elapsed < 3.0 + 1.0, elapsed  # serially it could take up to 4 x 3 s
     await started.hub.aclose()
 
 
@@ -347,9 +552,9 @@ async def test_aclose_unregisters_the_connection(tmp_path: Path) -> None:
     assert kill_all_now() == 0
 
 
-async def test_cancelled_call_propagates(modern: Started) -> None:
+async def test_cancelled_call_propagates(modern: Started, tmp_path: Path) -> None:
     call = asyncio.ensure_future(modern.tools["mcp__modern__slow"].run({}))
-    await asyncio.sleep(0.2)
+    await _until((tmp_path / "modern.pid.busy").exists)
     call.cancel()
     with pytest.raises(asyncio.CancelledError):
         await call

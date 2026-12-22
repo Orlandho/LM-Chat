@@ -7,11 +7,13 @@ runs. Owner: work piece (b), scene.
 
 Writes go to the root layer and mirror the Kit commands closely enough for tests:
 
-- ``SetTransform`` uses ``UsdGeom.XformCommonAPI`` (translate, rotateXYZ, scale), so a
-  prim whose op stack the common API cannot edit fails the batch.
-- ``MovePrim`` and ``GroupPrims`` are namespace edits of the root layer. Unlike Kit,
-  they keep local (not world) transforms and do not retarget relationships, and they
-  fail for prims that have no spec in the root layer.
+- ``SetTransform`` sets translate, rotateXYZ and scale ops in the type they already have. A
+  prim whose op stack ``UsdGeom.XformCommonAPI`` cannot edit fails the batch.
+- ``MovePrim`` and ``GroupPrims`` are namespace edits of the root layer. Like Kit, they
+  keep world transforms and retarget what points to the prims; ``usd_reparent`` says how,
+  when they fail instead, and the limits. Unlike Kit, they edit no other layer
+  (``ApplyResult`` names those that still point to an old path) and fail for prims with no
+  spec in the root layer.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import logging
 import re
 from collections.abc import Sequence
 
-from pxr import Gf, Kind, Sdf, Usd, UsdGeom, UsdShade
+from pxr import Kind, Sdf, Usd, UsdGeom, UsdShade
 
 from ..domain.errors import SceneApplyError, SceneError
 from ..domain.scene import (
@@ -55,7 +57,8 @@ from .usd_read import (
     validate_op,
     verify_op,
 )
-from .usd_values import coerce_attribute_value, to_vec3d
+from .usd_reparent import PrimMover
+from .usd_values import coerce_attribute_value, set_common_ops
 
 _LOGGER = logging.getLogger(__name__)
 _GROUP_NAME = "Group"
@@ -108,21 +111,27 @@ class UsdSceneGateway(SceneGateway):
         layer = self._stage.GetRootLayer()
         saved = layer.ExportToString()
         created: list[str] = []
+        mover = PrimMover(self._stage, layer)
         try:
             with Usd.EditContext(self._stage, Usd.EditTarget(layer)):
                 for index, op in enumerate(ops):
-                    new_path = self._apply_checked(layer, index, op)
+                    new_path = self._apply_checked(mover, index, op)
                     if new_path is not None:
                         created.append(new_path)
         except _OpFailedError as failure:
             error = SceneApplyError(failure.index, failure.reason, rolled_back=self._restore(layer, saved))
             raise error from failure.__cause__
-        return ApplyResult(applied=len(ops), created_paths=existing_prims(self._stage, created))
+        return ApplyResult(
+            applied=len(ops),
+            created_paths=existing_prims(self._stage, created),
+            stale_layers=tuple(without_session_argument(name) for name in mover.stale_layers()),
+            followers=mover.followers(),
+        )
 
-    def _apply_checked(self, layer: Sdf.Layer, index: int, op: SceneOp) -> str | None:
+    def _apply_checked(self, mover: PrimMover, index: int, op: SceneOp) -> str | None:
         try:
             validate_op(self._stage, op)
-            new_path = self._apply_one(layer, op)
+            new_path = self._apply_one(mover, op)
             verify_op(self._stage, op, new_path)
         except (SceneError, ValueError) as error:
             raise _OpFailedError(index, str(error)) from error
@@ -132,7 +141,7 @@ class UsdSceneGateway(SceneGateway):
             raise _OpFailedError(index, reason) from error
         return new_path
 
-    def _apply_one(self, layer: Sdf.Layer, op: SceneOp) -> str | None:
+    def _apply_one(self, mover: PrimMover, op: SceneOp) -> str | None:
         stage = self._stage
         new_path: str | None = None
         match op:
@@ -153,13 +162,13 @@ class UsdSceneGateway(SceneGateway):
                 if not UsdShade.MaterialBindingAPI.Apply(stage.GetPrimAtPath(path)).Bind(material):
                     raise ValueError(f"could not bind {material_path} to {path}")
             case GroupPrims(paths=paths):
-                new_path = self._group(layer, paths)
+                new_path = self._group(mover, paths)
             case MovePrim(path=path, new_path=target):
-                _move_specs(layer, {path: target})
+                mover.move({path: target})
                 new_path = target
         return new_path
 
-    def _group(self, layer: Sdf.Layer, paths: tuple[str, ...]) -> str:
+    def _group(self, mover: PrimMover, paths: tuple[str, ...]) -> str:
         sources = Sdf.Path.RemoveDescendentPaths([Sdf.Path(p) for p in paths])
         parent = Sdf.Path(group_parent_path([str(p) for p in sources]))
         group_path = _next_free_path(self._stage, parent.AppendChild(_GROUP_NAME))
@@ -174,7 +183,7 @@ class UsdSceneGateway(SceneGateway):
             taken[name] = count
             target = group_path.AppendChild(name if count == 0 else f"{name}_{count - 1}")
             moves[str(source)] = str(target)
-        _move_specs(layer, moves)
+        mover.move(moves)
         return str(group_path)
 
     def _restore(self, layer: Sdf.Layer, saved: str) -> bool:
@@ -187,26 +196,10 @@ class UsdSceneGateway(SceneGateway):
 
 
 def _set_transform(prim: Usd.Prim, translate: Vec3 | None, rotate: Vec3 | None, scale: Vec3 | None) -> None:
-    api = UsdGeom.XformCommonAPI(prim)
-    if not api:
+    if not UsdGeom.XformCommonAPI(prim):
         raise ValueError(f"{prim.GetPath()} has an xformOp stack that XformCommonAPI cannot edit")
-    ok = True
-    if translate is not None:
-        ok = api.SetTranslate(to_vec3d(translate)) and ok
-    if rotate is not None:
-        ok = api.SetRotate(Gf.Vec3f(*rotate), UsdGeom.XformCommonAPI.RotationOrderXYZ) and ok
-    if scale is not None:
-        ok = api.SetScale(Gf.Vec3f(*scale)) and ok
-    if not ok:
+    if not set_common_ops(prim, translate, rotate, scale):
         raise ValueError(f"could not set the transform of {prim.GetPath()}")
-
-
-def _move_specs(layer: Sdf.Layer, moves: dict[str, str]) -> None:
-    edit = Sdf.BatchNamespaceEdit()
-    for source, target in moves.items():
-        edit.Add(source, target)
-    if not layer.CanApply(edit) or not layer.Apply(edit):
-        raise ValueError(f"cannot move {', '.join(moves)} in the root layer")
 
 
 def _next_free_path(stage: Usd.Stage, path: Sdf.Path) -> Sdf.Path:

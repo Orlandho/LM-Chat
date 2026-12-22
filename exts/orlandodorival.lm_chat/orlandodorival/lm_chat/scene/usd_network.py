@@ -8,7 +8,8 @@ reads in ``usd_read`` ask ``NetworkPaths`` first and never look such a path up. 
 stage already has open is matched by name instead.
 
 A drive letter mapped to a network share, or a link in a local folder, is not
-recognised: nothing in the path shows it.
+recognised: nothing in the path shows it. Neither is a search folder set with
+``Ar.DefaultResolver.SetDefaultSearchPath()``, which has no getter.
 
 Pure pxr: no omni imports. Owner: work piece (b), scene.
 """
@@ -22,6 +23,8 @@ from collections.abc import Iterable
 from typing import Any, cast
 
 from pxr import Sdf, Usd
+
+from .list_stage_files import on_local_device
 
 # \\host and //host with any mix of slashes, \??\UNC\host, and scheme:// (or scheme:/) for
 # any scheme of two letters or more. "file:C:/x" and "file:/C:/x" are local files.
@@ -37,8 +40,11 @@ _FORMAT_ARGS = ":SDF_FORMAT_ARGS:"
 
 
 def names_host(path: str) -> bool:
-    """Whether ``path`` itself names another machine: a UNC path or any ``scheme://`` path."""
-    return _NAMES_HOST.match(path) is not None
+    r"""Whether ``path`` itself names another machine: a UNC path or any ``scheme://`` path.
+
+    ``\\?\C:\...`` is a local disk (``on_local_device``).
+    """
+    return _NAMES_HOST.match(path) is not None and not on_local_device(path.lstrip())
 
 
 def is_search_path(path: str) -> bool:
@@ -151,7 +157,7 @@ def _context_search_paths(stage: Usd.Stage) -> list[str]:
 
 
 def _key(path: str) -> str:
-    """``path`` in one spelling: forward slashes, no ``.``/``..``, format arguments kept."""
+    """``path`` in one spelling: forward slashes, no ``.``/``..``, format arguments sorted as USD does."""
     file_path, separator, arguments = path.replace("\\", "/").partition(_FORMAT_ARGS)
     root = _HOST_ROOT.match(file_path) if names_host(file_path) else None
     if root is None:
@@ -159,4 +165,4 @@ def _key(path: str) -> str:
     else:
         inside = file_path[root.end() :].lstrip("/")
         text = f"{root.group(1)}//{root.group(2)}{posixpath.normpath('/' + inside)}"
-    return text + separator + arguments
+    return text + separator + "&".join(sorted(arguments.split("&")))

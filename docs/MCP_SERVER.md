@@ -18,6 +18,7 @@ python -m orlandodorival.lm_chat.mcp_server --stage scene.usda [--allow-writes] 
 ```
 
 The client normally starts this command itself. Use absolute paths in its configuration.
+The server has been used live from the [TypeScript agent](../ts/agent/README.md#live-edit-runs).
 The two configurations below follow each client's documentation and have not been tried yet.
 
 **Claude Desktop.** Add the server to `claude_desktop_config.json`
@@ -55,7 +56,12 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
 | `undo_last` | with `--allow-writes` | false | true | false | false |
 | `save_stage` | with `--allow-writes` and `--save-to` | false | true | false | false |
 
-`run_python` is never served.
+- `run_python` is never served.
+- `audit_missing_assets` opens no file and contacts no other machine. Its report counts what it
+  did not check: network paths, variable expressions it cannot evaluate, muted layers, files the
+  stage has not opened and prims with value clips. Asset paths in metadata are never checked.
+- `move_prim` and `group_prims`, two of the operations of `apply_scene_ops`, keep the world
+  position, as [in the CLI](CLI.md).
 
 **Results.**
 
@@ -71,6 +77,8 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
   model only the structured part.
 - A failed call is a result with `isError: true` and the reason. Only an unknown tool name
   is a protocol error (`-32602`).
+- When `apply_scene_ops` gets faulty arguments, the error names each faulty operation (at most
+  8), the fields it accepts and those missing or unknown, and says that nothing was applied.
 
 **Writes, undo and saving.**
 
@@ -81,5 +89,10 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
 - Only `save_stage` writes a file, and only to `--save-to`, replacing it if it exists. The
   server refuses a `--save-to` that is the `--stage` file or any other file the stage
   names, even one that is missing or not in use (an unselected variant, a value clip).
+- <!-- PENDING(#197): that pull request changes this item, about refused saves and restarts. Replace it with the new text when it is merged. -->
+  The server lists those files once, in the background, so a slow network share does not
+  delay start-up. Until the list is ready `save_stage` answers "still listing", and if it
+  cannot be made (a damaged or locked layer, over 5 minutes) saving stays off; the other
+  tools work. The list is not updated: restart the server if other layers change on disk.
 - As with the CLI, only the root layer is saved, and a relative reference breaks if
   `--save-to` is in another folder.

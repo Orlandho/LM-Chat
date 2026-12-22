@@ -9,6 +9,7 @@ import json
 import re
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import replace
+from io import BytesIO, TextIOWrapper
 from pathlib import Path
 from typing import Any
 
@@ -97,11 +98,55 @@ def test_summary_scores_only_passes_and_failures() -> None:
 def test_markdown_report() -> None:
     text = to_markdown(INFO, [*RESULTS, ScenarioResult("a", 2, Status.PASS, stale_requests=3)])
     assert "| Passed | 2/3 (67%), 95% interval 21% to 94% |" in text
+    assert "- Repeats: 1. Cost cap: $1. Output cap per request: 4096 tokens." in text
+    assert "Scored again" not in text
+    assert "at `abc`.\n" in to_markdown(replace(INFO, rescored_at="abc"), RESULTS)
+    assert "at `abc-dirty`, with changes that were not" in to_markdown(
+        replace(INFO, rescored_at="abc-dirty"), RESULTS
+    )
     assert "| Scenarios covered | 2/11 (18%) |" in text
     assert "| Runs: provider errors / skipped / not run / stale | 1 / 1 / 1 / 1 |" in text
     assert "| Schema-valid tool calls | 2/3 (67%) |" in text
     assert "30 / 10 (1 of 3 requests reported no usage)" in text
     assert "scene: x \\| y &lt;z> |" in text
+    assert "| b | 1 | fail | 0 | 0 (0) | n/a / n/a (1 of 1 requests reported no usage) |" in text
+
+
+def test_tokens_nobody_reported_are_unknown_and_not_zero() -> None:
+    silent = [ScenarioResult("a", 1, Status.PASS, requests=[RequestMetrics(1, 2, None, None, 0)])]
+    s = summarize(silent, planned=1)
+    assert (s.input_tokens, s.output_tokens, s.requests_without_usage) == (None, None, 1)
+    assert "| Input / output tokens | n/a / n/a (1 of 1 requests reported no usage) |" in to_markdown(
+        INFO, silent
+    )
+
+
+def test_cached_tokens_are_shown_as_a_part_of_the_input() -> None:
+    requests = [RequestMetrics(1, 2, 3000, 5, 0, 0, 2900), RequestMetrics(1, 2, 3500, 5, 0, 2900, 0)]
+    text = to_markdown(INFO, [ScenarioResult("a", 1, Status.PASS, requests=requests)])
+    assert (
+        "| Input / output tokens | 6,500 / 10 |\n| Of the input: cache reads / writes | 2,900 / 2,900 |"
+        in text
+    )
+    assert "cache reads" not in to_markdown(INFO, RESULTS)
+
+
+def test_a_partial_live_run_says_so_everywhere(tmp_path: Path) -> None:
+    lost = ScenarioResult("b", 1, Status.ERROR, ["lost the connection to http://x (E)"], connection_lost=True)
+    skipped = ScenarioResult("c", 1, Status.SKIPPED)
+    path = write_reports(INFO, [RESULTS[0], skipped, lost], tmp_path)
+    assert path.stem == "2026-12-21-openai-vendor--m-partial"
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("# Partial evaluation: openai / vendor/m\n")
+    assert "not a complete evaluation: 2 of 6 planned runs have a result. First problem: b #1: lost" in text
+    assert "| **Partial run:** 1/1 (100%) |" in summary_table(tmp_path)
+
+
+@pytest.mark.parametrize("mode", ["live", "replay"])
+def test_a_complete_run_is_not_called_partial(tmp_path: Path, mode: str) -> None:
+    done = [RESULTS[0], RESULTS[1], RESULTS[2]]
+    path = write_reports(replace(INFO, mode=mode, planned=3), done, tmp_path)
+    assert "artial" not in path.name + path.read_text(encoding="utf-8") + summary_table(tmp_path)
 
 
 def test_a_report_without_data_says_so() -> None:
@@ -111,12 +156,14 @@ def test_a_report_without_data_says_so() -> None:
 
 
 def test_reports_never_overwrite_each_other(tmp_path: Path) -> None:
-    first, second = write_reports(INFO, RESULTS, tmp_path), write_reports(INFO, [], tmp_path)
+    info = replace(INFO, planned=1)
+    first, second = write_reports(info, RESULTS[:1], tmp_path), write_reports(info, RESULTS[1:2], tmp_path)
     assert (first.name, second.name) == (
         "2026-12-21-openai-vendor--m.md",
         "2026-12-21-openai-vendor--m-2.md",
     )
     data = json.loads(first.with_suffix(".json").read_text(encoding="utf-8"))
+    assert data["partial"] is False
     assert data["summary"]["passed"] == 1
     assert data["results"][0]["status"] == "pass"
 
@@ -127,9 +174,11 @@ def test_summary_table_lists_live_runs_only(tmp_path: Path) -> None:
     assert summary_table(tmp_path) == PENDING
     write_reports(INFO, RESULTS, tmp_path)
     *_, row = summary_table(tmp_path).splitlines()
-    assert row.startswith("| [2026-12-21](evals/results/2026-12-21-openai-vendor--m.md) | openai | vendor/m ")
+    assert row.startswith(
+        "| [2026-12-21](evals/results/2026-12-21-openai-vendor--m-partial.md) | openai | vendor/m "
+    )
     # "a" and "b" are not scenarios of today, so both scores are stale.
-    assert "| 1/2 (50%) | 2 of 11 | 2 | 1 | 3 | 2/3 (67%) | 0 |" in row
+    assert "| **Partial run:** 1/2 (50%) | 2 of 11 | 2 | 1 | 3 | 2/3 (67%) | 0 |" in row
 
 
 def test_the_table_marks_scores_of_a_changed_scenario_as_stale(tmp_path: Path) -> None:
@@ -278,6 +327,7 @@ async def lm_studio(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[FakeServer
     await server.stop()
 
 
+SUITE = len(load_scenarios())
 CLARIFY = "Which prim?\nstatus=needs_clarification"
 
 
@@ -302,8 +352,11 @@ async def test_live_run_then_replay_from_the_command_line(
     live = live_command(tmp_path, "ambiguous_request")
     lm_studio.script("POST", "/v1/chat/completions", says(CLARIFY))
     assert await run_main(live) == 0
-    assert "Passed 1/1, covered 1 of 11 scenarios, skipped 0" in capsys.readouterr().out
-    assert "| 1/1 (100%) | 1 of 11 | 0 |" in summary_table(tmp_path / "r")
+    assert f"Passed 1/1, covered 1 of {SUITE} scenarios, skipped 0" in capsys.readouterr().out
+    assert f"| 1/1 (100%) | 1 of {SUITE} | 0 |" in summary_table(tmp_path / "r")
+    (report,) = written(tmp_path / "r")
+    (cassette,) = find_cassettes(tmp_path / "c")
+    assert json.loads(report)["info"]["run_id"] == cassette.run_id != ""
 
     lm_studio.script("POST", "/v1/chat/completions", Script(status=500, body="{}"))
     assert await run_main([*live, "--no-record"]) == 1
@@ -313,12 +366,20 @@ async def test_live_run_then_replay_from_the_command_line(
     out = capsys.readouterr().out
     assert "Mode: replay (latency and tokens as recorded)" in out
     assert "Not recorded for lm_studio/gemma-4-12b: audit_missing_assets, " in out
-    assert "skipped / not run / stale | 0 / 0 / 10 / 0 |" in out
+    # Complete with what the run planned: scenarios added later do not make it partial.
+    assert "skipped / not run / stale | 0 / 0 / 0 / 0 |" in out
+    assert "# Evaluation: lm_studio / gemma-4-12b\n" in out
+    replace(cassette, run_scenarios=["ambiguous_request", "single_edit"]).save(tmp_path / "c")
+    assert await run_main(again) == 0
+    out = capsys.readouterr().out
+    assert "# Partial evaluation: lm_studio / gemma-4-12b\n" in out
+    assert "not a complete evaluation: 1 of 2 planned runs have a result." in out
 
+    assert await run_main([*again, "--scenarios", "ambiguous_request"]) == 0
+    assert "# Evaluation: lm_studio / gemma-4-12b\n" in capsys.readouterr().out
     assert await run_main([*again, "--scenarios", "ambiguous_request", "single_edit"]) == 1
     assert await run_main([*again, "--provider", "openai"]) == 1
 
-    (cassette,) = find_cassettes(tmp_path / "c")
     replace(cassette, repeat=3).save(tmp_path / "c")
     capsys.readouterr()
     named = [*again, "--scenarios", "ambiguous_request"]
@@ -332,6 +393,141 @@ async def test_live_run_then_replay_from_the_command_line(
     cassette.location(tmp_path / "c").rename(tmp_path / "c" / "lost.json")
     assert await run_main(again) == 2
     assert "lost.json should be lm_studio/gemma-4-12b/ambiguous_request.1.json" in capsys.readouterr().err
+
+
+async def test_a_replay_of_mixed_or_unfinished_recordings_is_partial(
+    tmp_path: Path, lm_studio: FakeServer, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = tmp_path / "c"
+    lm_studio.script("POST", "/v1/chat/completions", says(CLARIFY))
+    assert await run_main([*live_command(tmp_path, "ambiguous_request"), "--repeat", "2"]) == 0
+    replayed = ["run", "--mode", "replay", "--cassettes", str(folder), "--scenarios", "ambiguous_request"]
+    capsys.readouterr()
+    assert await run_main(replayed) == 0
+    assert "# Evaluation:" in capsys.readouterr().out
+
+    one, two = find_cassettes(folder)
+    assert (one.run_id, one.run_repeats) == (two.run_id, 2)
+    replace(one, run_id="another").save(folder)  # as a second run that stopped after one repeat leaves it
+    assert await run_main(replayed) == 0
+    out = capsys.readouterr().out
+    assert "# Partial evaluation:" in out
+    assert "2 of 2 planned runs have a result. The recordings come from 2 live runs." in out
+
+    one.save(folder)
+    two.location(folder).unlink()  # the last repeat has no recording: only the run knows it was planned
+    assert await run_main(replayed) == 1
+    out = capsys.readouterr().out
+    assert "Not recorded for lm_studio/gemma-4-12b: ambiguous_request #2\n" in out
+    assert "1 of 2 planned runs have a result." in out
+
+
+async def test_rescore_updates_the_recording_and_its_live_report(
+    tmp_path: Path, lm_studio: FakeServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lm_studio.script("POST", "/v1/chat/completions", says(CLARIFY))
+    assert await run_main(live_command(tmp_path, "ambiguous_request")) == 0
+    (before,) = written(tmp_path / "r")
+    folders = ["--cassettes", str(tmp_path / "c"), "--results", str(tmp_path / "r")]
+    again = ["run", "--mode", "replay", *folders]
+
+    def stricter(_scenario: Scenario, _seen: object) -> list[str]:
+        return ["a new check"]
+
+    monkeypatch.setattr(runner, "score", stricter)
+    assert await run_main(again) == 1  # the scoring changed: CI says so until someone rescores
+    assert "recorded as pass, replayed as fail" in capsys.readouterr().out
+    assert await run_main(["rescore", *folders]) == 0
+    assert "changed  ambiguous_request #1  pass -> fail" in capsys.readouterr().out
+    assert await run_main(again) == 0
+
+    (after,) = written(tmp_path / "r")
+    old, new = json.loads(before), json.loads(after)
+    (old_run,), (new_run,) = old.pop("results"), new.pop("results")
+    assert (new["summary"]["passed"], new["summary"]["scored"]) == (0, 1)
+    assert new["info"].pop("rescored_at") != old["info"].pop("rescored_at") == ""
+    assert new["info"] == old["info"]
+    changed = {"status": "fail", "reasons": ["a new check"], "notes": ["scored again: was pass, now fail"]}
+    assert new_run == {**old_run, **changed}  # tokens, times and the answer are the live ones
+    (markdown,) = (tmp_path / "r").glob("*.md")
+    assert "- Scored again from the recordings at `" in markdown.read_text(encoding="utf-8")
+
+    for path in (tmp_path / "r").iterdir():
+        path.unlink()
+    assert await run_main(["rescore", *folders]) == 0
+    assert "Report: none for run " in capsys.readouterr().out
+
+
+async def test_rescore_keeps_what_was_asked_differently(
+    tmp_path: Path, lm_studio: FakeServer, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folders = ["--cassettes", str(tmp_path / "c"), "--results", str(tmp_path / "r")]
+    assert await run_main(["rescore", *folders]) == 1
+    assert "Nothing was scored again" in capsys.readouterr().err
+    lm_studio.script("POST", "/v1/chat/completions", says(CLARIFY))
+    assert await run_main(live_command(tmp_path, "ambiguous_request")) == 0
+    (cassette,) = find_cassettes(tmp_path / "c")
+    cassette.interactions[0].request = {"messages": []}
+    replace(cassette, passed=False).save(tmp_path / "c")
+    before = written(tmp_path)
+    assert await run_main(["rescore", *folders]) == 1
+    assert "kept     ambiguous_request #1  its requests changed since" in capsys.readouterr().out
+    assert written(tmp_path) == before
+
+
+async def test_a_report_that_cannot_be_written_still_prints_the_totals(
+    tmp_path: Path, lm_studio: FakeServer, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def full(*_args: object) -> Path:
+        raise OSError("disk full")
+
+    lm_studio.script("POST", "/v1/chat/completions", says(CLARIFY))
+    monkeypatch.setattr(__main__, "write_reports", full)
+    assert await run_main(live_command(tmp_path, "ambiguous_request")) == 1
+    captured = capsys.readouterr()
+    assert "Passed 1/1" in captured.out
+    assert "error: the report was not written (OSError)" in captured.err
+
+
+async def test_the_report_is_written_before_anything_that_can_fail_on_the_console(
+    tmp_path: Path, lm_studio: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_args: object) -> str:
+        raise OSError("console")
+
+    lm_studio.script("POST", "/v1/chat/completions", Script(status=500, body="{}"))
+    monkeypatch.setattr(__main__, "partial_note", broken)
+    with pytest.raises(OSError, match="console"):
+        await run_main(live_command(tmp_path, "ambiguous_request"))
+    assert json.loads(written(tmp_path / "r")[0])["partial"] is True
+
+
+def test_a_narrow_console_escapes_what_it_cannot_show(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = BytesIO()
+    narrow = TextIOWrapper(raw, encoding="cp1252")
+
+    def table() -> str:
+        return "ok \u2192 \U0001f44d"
+
+    monkeypatch.setattr("sys.stdout", narrow)
+    monkeypatch.setattr(__main__, "summary_table", table)
+    assert __main__.main(["table"]) == 0
+    narrow.flush()
+    assert raw.getvalue().split() == [b"ok", rb"\u2192", rb"\U0001f44d"]
+
+
+async def test_a_lost_connection_leaves_a_partial_run(
+    tmp_path: Path, lm_studio: FakeServer, capsys: pytest.CaptureFixture[str]
+) -> None:
+    half = sse({"choices": [{"index": 0, "delta": {"content": "Which"}}]})
+    lm_studio.script("POST", "/v1/chat/completions", Script(chunks=[half]))
+    assert await run_main(live_command(tmp_path, "ambiguous_request", "single_edit")) == 1
+    out = capsys.readouterr().out
+    assert f"lost the connection to {lm_studio.base_url} (" in out
+    assert "The run stopped there: the connection to the server was lost." in out
+    assert "Partial run, not a complete evaluation: 0 of 2 planned runs have a result." in out
+    assert "-partial.md" in out
+    assert written(tmp_path / "c") == []
 
 
 async def test_a_live_run_where_everything_is_skipped_is_not_complete(

@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
-import { MAX_REVIEW_CHARS, createApprovalPolicy, formatApprovalQuestion, terminalAsk, type Ask } from '../src/approval.ts';
+import { MAX_REVIEW_CHARS, NOT_ASKED_TEXT, createApprovalPolicy, formatApprovalQuestion, terminalAsk, type Ask } from '../src/approval.ts';
 import { kindForStatus, redact, toProviderError } from '../src/providers/errors.ts';
-import { API_KEY_ENV, DEFAULT_MODELS, apiKeyFromEnv, createProvider, isProviderName } from '../src/providers/index.ts';
+import { API_KEY_ENV, DEFAULT_MODELS, PROVIDER_NAMES, apiKeyFromEnv, createProvider, isProviderName } from '../src/providers/index.ts';
 import { normalizeInputSchema, toAnthropicTool, toGeminiDeclaration, toOpenAITool } from '../src/schema.ts';
 import { revealHidden, safeForTerminal } from '../src/terminal.ts';
 import type { ApprovalRequest } from '../src/loop.ts';
+import type { ProviderName } from '../src/types.ts';
 import { NOTE_TOOL, WEATHER_TOOL } from './helpers/collect.ts';
+import { Capture } from './helpers/io.ts';
 
 const signal = new AbortController().signal;
 
@@ -56,6 +58,24 @@ describe('schema mapping', () => {
       parametersJsonSchema: tool.inputSchema,
     });
   });
+
+  it('passes nested anyOf, enum and additionalProperties to every provider unchanged', () => {
+    const op = (name: string, field: string) => ({
+      type: 'object',
+      properties: { op: { type: 'string', enum: [name] }, [field]: { type: 'string' } },
+      required: ['op', field],
+      additionalProperties: false,
+    });
+    const batch = {
+      type: 'object',
+      properties: { ops: { type: 'array', items: { anyOf: [op('create_prim', 'path'), op('bind_material', 'material_path')] } } },
+      required: ['ops'],
+    };
+    const tool = { ...WEATHER_TOOL, inputSchema: normalizeInputSchema(batch) ?? {} };
+    expect(toOpenAITool(tool).parameters).toEqual(batch);
+    expect(toAnthropicTool(tool).input_schema).toEqual(batch);
+    expect(toGeminiDeclaration(tool).parametersJsonSchema).toEqual(batch);
+  });
 });
 
 describe('approval policy', () => {
@@ -75,7 +95,7 @@ describe('approval policy', () => {
   });
 
   it('denies when there is no terminal to ask on', async () => {
-    expect(await createApprovalPolicy({ approveAll: false })(request(), signal)).toBe(false);
+    expect(await createApprovalPolicy({ approveAll: false })(request(), signal)).toBe(NOT_ASKED_TEXT);
   });
 
   it('asks y/N and accepts only an explicit yes', async () => {
@@ -143,7 +163,7 @@ describe('approval policy', () => {
     const onInterrupt = vi.fn();
     const answer = terminalAsk(input, new PassThrough(), onInterrupt)?.('Allow? ', signal);
     input.write('\u0003');
-    expect(await answer).toBe('');
+    expect(await answer).toBeUndefined();
     expect(onInterrupt).toHaveBeenCalledOnce();
   });
 
@@ -152,8 +172,33 @@ describe('approval policy', () => {
     const ask = terminalAsk(input, new PassThrough());
     const answer = ask?.('Allow? ', signal);
     input.end();
-    expect(await answer).toBe('');
-    expect(await ask?.('Allow? ', signal)).toBe('');
+    expect(await answer).toBeUndefined();
+    expect(await ask?.('Allow? ', signal)).toBeUndefined();
+  });
+
+  it.each([undefined, new Error('EIO')])('denies when the input is destroyed (%s), and on every later question', async (error) => {
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    const ask = terminalAsk(input, new PassThrough());
+    const answer = ask?.('Allow? ', signal);
+    input.destroy(error);
+    expect(await answer).toBeUndefined();
+    expect(await ask?.('Allow? ', signal)).toBeUndefined();
+  });
+
+  it('handles an input error between two questions, and says so once', async () => {
+    const input = Object.assign(new PassThrough({ autoDestroy: false }), { isTTY: true });
+    const output = new Capture();
+    const ask = terminalAsk(input, output);
+    const answer = ask?.('Allow? ', signal);
+    input.write('y\n');
+    expect(await answer).toBe('y');
+    // Without a listener, each of these would be an uncaught exception.
+    input.emit('error', new Error('read EIO'));
+    input.emit('error', new Error('read EIO'));
+    if (ask === undefined) throw new Error('no terminal');
+    const policy = createApprovalPolicy({ approveAll: false, ask });
+    expect(await policy(request(NOTE_TOOL, {}), signal)).toBe(NOT_ASKED_TEXT);
+    expect(output.text.match(/terminal input failed: read EIO; calls that need approval are denied/g)).toHaveLength(1);
   });
 });
 
@@ -253,6 +298,25 @@ describe('provider factory', () => {
       model: 'claude-sonnet-5-5',
     });
     expect(createProvider('gemini', { apiKey: 'k', maxRetries: 2 }).name).toBe('gemini');
+  });
+});
+
+describe('output limit', () => {
+  it('is high for the vendors and fits a local context for any other server', () => {
+    const limit = (name: ProviderName, baseURL?: string): number =>
+      createProvider(name, { apiKey: 'k', ...(baseURL === undefined ? {} : { baseURL }) }).defaultMaxOutputTokens;
+    vi.stubEnv('OPENAI_BASE_URL', undefined);
+    vi.stubEnv('ANTHROPIC_BASE_URL', undefined);
+    try {
+      for (const name of PROVIDER_NAMES) expect(limit(name)).toBe(32_000);
+      expect(limit('openai', 'https://eu.api.openai.com/v1')).toBe(32_000);
+      for (const url of ['http://localhost:1234/v1', 'https://notopenai.com/v1', 'nonsense']) expect(limit('openai', url)).toBe(8192);
+      vi.stubEnv('OPENAI_BASE_URL', 'http://localhost:1234/v1');
+      vi.stubEnv('ANTHROPIC_BASE_URL', 'http://localhost:1234');
+      expect([limit('openai'), limit('anthropic'), limit('gemini')]).toEqual([8192, 8192, 32_000]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

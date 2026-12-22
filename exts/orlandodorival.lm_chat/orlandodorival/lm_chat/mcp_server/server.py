@@ -28,18 +28,22 @@ Undo and saving
     ``save_stage`` writes them to ``save_to``, which is never the input file or
     another file the stage uses.
 
-A call runs start to finish without awaiting anything, so concurrent requests cannot
-interleave on the stage.
+    The files the stage uses are listed once, in the background (``scene.usd_layers``).
+    ``save_stage`` waits a little for that list, and refuses to save without it.
+
+Apart from that wait, which comes before the save touches the stage, a call runs start to
+finish without awaiting anything, so concurrent requests cannot interleave on the stage.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 from collections import deque
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from mcp import MCPError
 from mcp.server import Server, ServerRequestContext
@@ -65,12 +69,17 @@ from ..tools.base import Tool
 from ..tools.scene_tools import make_scene_tools
 from .recording import RecordingGateway, output_schema
 
+if TYPE_CHECKING:
+    from ..scene.usd_layers import StageFiles
+
 _LOG = logging.getLogger(__name__)
 
 SERVER_NAME = "lm-chat"
 UNDO_TOOL = "undo_last"
 SAVE_TOOL = "save_stage"
 MAX_UNDO_STEPS = 50
+# How long save_stage waits for the list of the stage's files. Usually it is ready by then.
+SAVE_WAIT_SECONDS = 20.0
 # Claude Code moves a result over 50,000 characters to a file (code.claude.com/docs/en/mcp).
 MAX_TEXT_CHARS = 40_000
 MAX_STRUCTURED_CHARS = 40_000
@@ -119,24 +128,19 @@ class ServedStage(Protocol):
         ...
 
 
-def check_save_target(stage: ServedStage, save_to: Path) -> Path:
-    """Return ``save_to`` as an absolute path, if the stage may be written there.
+def check_save_target(stage: ServedStage, files: StageFiles, save_to: Path) -> Path:
+    """Return ``save_to`` as an absolute path, if nothing known at once forbids it.
+
+    The files the stage names but has not opened take time to list: ``_save`` checks them.
 
     Raises:
-        ConfigError: it is the input file or another file the stage names (also through
-            a link, and also if that file is missing), those files cannot be listed, it
-            does not have a USD extension, or its folder does not exist.
+        ConfigError: it is the input file (also through a link) or a layer the stage has
+            open, it does not have a USD extension, or its folder does not exist.
     """
-    from ..scene.usd_layers import stage_files  # noqa: PLC0415 - pxr loads only with a stage
-
     target = save_to.expanduser().resolve()
     if _same_file(target, stage.path):
         raise ConfigError(f"--save-to must not be the --stage file: {target}")
-    try:
-        files = stage_files(stage.usd_stage)
-    except SceneError as error:
-        raise ConfigError(f"cannot check --save-to against the stage's files: {error}") from error
-    if any(_same_file(target, file) for file in files):
+    if files.opened(target):
         raise ConfigError(f"--save-to must not be a file the stage uses: {target}")
     if target.suffix.lower() not in USD_SUFFIXES:
         raise ConfigError(f"--save-to must end in {', '.join(USD_SUFFIXES)}: {target}")
@@ -155,16 +159,20 @@ class StageServer:
     def __init__(
         self, stage: ServedStage, *, allow_writes: bool = False, save_to: Path | None = None
     ) -> None:
-        """Build the tool list.
+        """Build the tool list and, with ``save_to``, start listing the stage's files.
 
         Raises:
             ConfigError: ``save_to`` is not a valid target, or is given without
                 ``allow_writes``.
         """
+        self._files: StageFiles | None = None
         if save_to is not None:
             if not allow_writes:
                 raise ConfigError("--save-to needs --allow-writes: a read-only stage has nothing to save")
-            save_to = check_save_target(stage, save_to)
+            from ..scene.usd_layers import StageFiles  # noqa: PLC0415 - pxr loads only with a stage
+
+            self._files = StageFiles(stage.usd_stage)
+            save_to = check_save_target(stage, self._files, save_to)
         self._stage = stage
         self._allow_writes = allow_writes
         self._save_to = save_to
@@ -184,6 +192,13 @@ class StageServer:
             on_list_tools=self._on_list_tools,
             on_call_tool=self._on_call_tool,
         )
+        if self._files is not None:
+            self._files.start()  # last: from here on, ``close`` must be called
+
+    def close(self) -> None:
+        """End the background process that lists the stage's files, if it still runs."""
+        if self._files is not None:
+            self._files.stop()
 
     @property
     def tool_names(self) -> tuple[str, ...]:
@@ -247,7 +262,7 @@ class StageServer:
                 return await self._run_scene_tool(self._tools[name], arguments, str(ctx.request_id))
             if arguments:
                 raise ToolArgumentError(f"{name} takes no arguments")
-            return self._undo_last() if name == UNDO_TOOL else self._save()
+            return self._undo_last() if name == UNDO_TOOL else await self._save()
         except ToolArgumentError as error:
             return _error(f"Invalid arguments: {error}")
         except (ToolError, SceneError, ConfigError) as error:
@@ -283,11 +298,20 @@ class StageServer:
         text = f"Reverted the last change. {remaining} more can be undone."
         return _result(text, {"undone": True, "remaining_steps": remaining}, "")
 
-    def _save(self) -> CallToolResult:
-        if self._save_to is None:
+    async def _save(self) -> CallToolResult:
+        if self._save_to is None or self._files is None:
             raise ConfigError("no --save-to was given")
-        # Checked again: the target may have become a link to one of the stage's files since start-up.
-        path = self._stage.export(check_save_target(self._stage, self._save_to))
+        await asyncio.wait({asyncio.wrap_future(self._files.listing)}, timeout=SAVE_WAIT_SECONDS)
+        # Nothing is awaited from here on. The target is checked again because it may have
+        # become a link to one of the stage's files since start-up.
+        target = check_save_target(self._stage, self._files, self._save_to)
+        try:
+            used = self._files.contains(target)
+        except SceneError as error:
+            raise SceneError(f"{SAVE_TOOL} is not available: {error}") from error
+        if used:
+            raise ConfigError(f"--save-to must not be a file the stage uses: {target}")
+        path = self._stage.export(target)
         return _result(f"Saved the stage to {path}", {"path": str(path)}, "")
 
 

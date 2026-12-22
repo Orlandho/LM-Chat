@@ -45,8 +45,17 @@ bidirectional and invisible characters in a preview are shown as escapes (`\u202
 **Saving and undo.** The stage is opened in memory, and the file is written only when you
 ask: `--save`, `--save-as`, or `/save [FILE]` in the REPL. The REPL also has `/undo`, which
 reverts the last turn as a whole (every batch it applied, and its messages), and `/help`.
-Ctrl-C cancels the running turn; at the prompt it ends the session without saving. Exit
-codes: 0 ok, 1 runtime error, 2 usage error, 130 interrupted.
+Ctrl-C cancels the running turn; at the prompt it ends the session without saving.
+
+**Exit codes.**
+
+| Code | Meaning |
+|---|---|
+| 0 | Ok. A chat that ends with `/quit` gives 0 even if a turn in it failed. |
+| 1 | Runtime error, or a save that failed. |
+| 2 | Usage error. |
+| 3 | Incomplete: a `--prompt` turn used up its tool round or repair budget, even if the model then answered, or ended with a tool call written as text instead of an answer. The changes you approved are still saved when `--save` or `--save-as` is given. |
+| 130 | Interrupted. |
 
 A save never replaces work by surprise: `--save` refuses if the stage file changed on disk
 since it was opened, other existing files need `--overwrite` (in the REPL,
@@ -75,6 +84,15 @@ Saved the stage to /path/to/out.usda
 `open_stage(path)`, `open_session(stage, settings, approval=...)` and `StageSession`
 (`ask`, `run_turn`, `undo`, `save`, `export`). The [evaluation harness](../evals/README.md)
 uses it.
+
+**Live runs.** Every recorded run with a real model, failures included:
+[acceptance/cli-lm-studio.md](acceptance/cli-lm-studio.md).
+
+**Moving and grouping prims.** `move_prim` and `group_prims` keep each prim where it is in the
+world, as Kit does, and update what points to it in the edited layer, such as material bindings
+(`scene/usd_reparent.py`). A move that cannot keep the position, for example of an animated prim,
+fails and changes nothing. Other layers are not edited: the result names those that still point to
+the old path, and the prims that reference a moved prim and may have moved with it.
 
 **Limits.**
 

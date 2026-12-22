@@ -17,7 +17,9 @@ import logging
 import os
 import shutil
 import tempfile
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import AbstractContextManager
+from functools import partial
 from pathlib import Path
 from typing import TypeVar, cast
 from unittest.mock import patch
@@ -28,7 +30,9 @@ from omni import ui
 from omni.kit import ui_test
 
 from ...agent.events import AgentEvent, TurnFinished
-from ...app.history import QUARANTINE_DIR, STORAGE_PATH_VARIABLE, ChatSession
+from ...agent.tool_calling_loop import ToolCallingAgentLoop
+from ...app.history import QUARANTINE_DIR, STORAGE_PATH_VARIABLE, ChatSession, HistoryStore
+from ...app.sessions import SessionManager
 from ...app.settings import AppSettings, ProviderProfile
 from ...domain.errors import ConfigError, ProviderErrorKind
 from ...domain.events import Done, FinishReason, StreamError, StreamEvent, TextDelta
@@ -43,6 +47,9 @@ _T = TypeVar("_T")
 _FRAME = f"{WINDOW_TITLE}//Frame/**/CollapsableFrame[*].identifier=='lm_chat_saved_chats'"
 _NEW = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_new'"
 _REFRESH = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_refresh'"
+_STOP = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_stop'"
+_DISCARD = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_discard'"
+_KEEP = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_keep'"
 _FAKE_KEY = "sk-lmchat-kit-test-placeholder"
 
 
@@ -58,6 +65,12 @@ def _require(value: _T | None, what: str) -> _T:
 
 def _answer(text: str) -> tuple[StreamEvent, ...]:
     return (TextDelta(text), Done(Message.assistant(text), FinishReason.STOP))
+
+
+async def _crash(*_args: object) -> AsyncIterator[AgentEvent]:
+    """Stands in for ``AgentLoop.run_turn``: a bug before the first event."""
+    raise RuntimeError("bug")
+    yield  # makes this an async generator
 
 
 def _window_open(title: str) -> bool:
@@ -352,23 +365,266 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         self.assertTrue(controller.delete_session(first))
         self.assertEqual(controller.history, (*messages, Message.user("Failed again")))
 
-    async def test_a_chat_that_cannot_be_saved_is_not_left_silently(self) -> None:
-        """The first New chat is refused with a notice; the second one discards."""
-        messages = await self._fail_a_turn()
-        controller = self._extension.controller
-        store = _require(controller.sessions, "sessions").store
+    def _disk_full(self) -> AbstractContextManager[object]:
+        """While active, every save of the current extension fails."""
 
         def fail(_session: ChatSession) -> None:
             raise ConfigError("disk full")
 
-        with patch.object(store, "save", fail):
-            self.assertFalse(controller.new_chat())
-            self.assertEqual(controller.history, messages)
-            notices = [text for kind, text in self._extension.window.transcript() if kind == "notice"]
-            self.assertIn("disk full", notices[-2])
-            self.assertIn("Repeat to discard", notices[-1])
-            self.assertTrue(controller.new_chat())
+        store = _require(self._extension.controller.sessions, "sessions").store
+        return patch.multiple(store, save=fail, save_if_unchanged=fail)
+
+    async def _two_chats(self) -> tuple[str, tuple[Message, ...]]:
+        """Make a saved chat, then an open one with an unsaved turn.
+
+        Returns the id of the first and the messages of the second.
+        """
+        await self._connect(ScriptedProvider([_answer("Other.")]))
+        await self._chat("Other chat")
+        other = self._extension.window.listed_sessions()[0]
+        self.assertTrue(self._extension.controller.new_chat())
+        return other, await self._fail_a_turn()
+
+    async def test_a_double_click_never_discards_an_unsaved_turn(self) -> None:
+        """New chat and Open only try to save again; the separate button discards."""
+        other, messages = await self._two_chats()
+        controller, window = self._extension.controller, self._extension.window
+        await self._open_saved_chats()
+        with self._disk_full():
+            for path in (_NEW, _button("open", other)):
+                button = ui_test.find(path)
+                x, y = button.center.x, button.center.y
+                await button.click(human_delay_speed=0)
+                await ui_test.human_delay()
+                moved = ui_test.find(path)  # the offer must not slide in under the pointer
+                self.assertEqual((moved.center.x, moved.center.y), (x, y))
+                await button.click(human_delay_speed=0)
+                self.assertEqual(controller.history, messages)
+                await ui_test.find(path).double_click()
+                self.assertEqual(controller.history, messages)
+            offer = window.discard_offer()
+            for part in ("disk full", '1 turn ("Failed")', 'opens "Other chat"', "again tries to save first"):
+                self.assertIn(part, offer)
+
+            await ui_test.find(_NEW).click()
+            self.assertIn("starts a new chat", window.discard_offer())
+            await ui_test.human_delay()
+            await ui_test.find(_DISCARD).click()
         self.assertEqual(controller.history, ())
+        self.assertEqual(window.discard_offer(), "")
+        self.assertFalse(controller.discard_and_continue())
+
+    async def test_discard_opens_the_refused_chat_and_a_retry_saves(self) -> None:
+        """Discard does the refused action only; once the disk works, the original button saves."""
+        other, messages = await self._two_chats()
+        controller, window = self._extension.controller, self._extension.window
+        current = _require(controller.sessions, "sessions").current.id
+        with self._disk_full():
+            self.assertFalse(controller.open_session(other))
+        self.assertTrue(controller.open_session(other))
+        self.assertEqual(window.discard_offer(), "")
+        self.assertTrue(controller.open_session(current))
+        self.assertEqual(controller.history, messages)  # the retry saved it
+
+        error = StreamError(ProviderErrorKind.SERVER, "Down.")
+        await self._connect(ScriptedProvider([(error,)]))
+        await self._chat("Dropped")
+        with self._disk_full():
+            self.assertFalse(controller.open_session(other))
+            self.assertTrue(controller.discard_and_continue())
+        self.assertEqual(controller.history[0], Message.user("Other chat"))
+        self.assertTrue(controller.open_session(current))
+        self.assertEqual(controller.history, messages)
+
+    async def test_any_other_action_withdraws_the_discard_offer(self) -> None:
+        """After it, nothing can be discarded until an action is refused again."""
+        other, messages = await self._two_chats()
+        controller, window = self._extension.controller, self._extension.window
+        current = _require(controller.sessions, "sessions").current.id
+        await self._open_saved_chats()
+
+        async def click(path: str) -> None:
+            await ui_test.find(path).click()
+
+        async def reconnect(provider: ScriptedProvider) -> None:
+            await self._connect(provider)
+
+        async def send_and_stop() -> None:
+            turn = _require(controller.submit("Hangs"), "turn task")
+            self.assertEqual(window.discard_offer(), "")  # already withdrawn by sending
+            await asyncio.wait_for(hanging.started.wait(), timeout=10)
+            controller.stop()
+            await asyncio.gather(turn, return_exceptions=True)
+
+        async def send_and_crash() -> None:
+            logger = logging.getLogger(ChatWindow.__module__)
+            logger.disabled = True  # the traceback is expected; Kit fails tests that log errors
+            try:
+                with patch.object(ToolCallingAgentLoop, "run_turn", _crash):
+                    await self._chat("Crashes")
+            finally:
+                logger.disabled = False
+
+        async def filter_the_list() -> None:
+            window.set_session_filter("other")
+            window.set_session_filter("")
+
+        hanging = ScriptedProvider(hang=True)
+        actions: list[tuple[str, Callable[[], Awaitable[None]]]] = [
+            ("keep", partial(click, _KEEP)),
+            ("open the open chat", partial(click, _button("open", current))),
+            ("refresh", partial(click, _REFRESH)),
+            ("filter", filter_the_list),
+            ("reconnect", partial(reconnect, hanging)),
+            ("send, then stop", send_and_stop),
+            ("send, then crash", send_and_crash),
+            ("stop", partial(click, _STOP)),
+            ("first click on delete", partial(click, _button("delete", other))),
+        ]
+        with self._disk_full():
+            for name, action in actions:
+                self.assertFalse(controller.new_chat(), name)
+                self.assertNotEqual(window.discard_offer(), "", name)
+                await ui_test.human_delay()
+                await action()
+                self.assertEqual(window.discard_offer(), "", name)
+                self.assertFalse(controller.discard_and_continue(), name)
+                self.assertEqual(controller.history, messages, name)
+
+            self.assertFalse(controller.new_chat())
+            self.assertTrue(controller.delete_session(other))
+            self.assertEqual(window.discard_offer(), "")
+            self.assertFalse(controller.discard_and_continue())
+            self.assertEqual(controller.history, messages)
+
+    async def test_closing_the_extension_saves_an_unsaved_turn(self) -> None:
+        """A turn that a provider error ended comes back after a restart."""
+        messages = await self._fail_a_turn()
+        await _restart(self._extension)
+        self.assertEqual(self._extension.controller.history, messages)
+        self.assertEqual(len(self._files()), 1)
+
+    def _change_elsewhere(self, path: Path) -> tuple[Message, ...]:
+        """Add a turn to the chat in ``path`` as another Kit app does; returns its messages."""
+        other = SessionManager(HistoryStore(self._folder))
+        saved = other.open(path.stem).messages
+        theirs = (*saved, Message.user("Elsewhere"), Message.assistant("Good."))
+        other.record(theirs)
+        return theirs
+
+    async def test_leaving_keeps_the_turns_another_app_saved(self) -> None:
+        """New chat saves a separate copy and says so."""
+        messages = await self._fail_a_turn()
+        path = self._files()[0]
+        theirs = self._change_elsewhere(path)
+        await ui_test.find(_NEW).click()
+        controller, window = self._extension.controller, self._extension.window
+        notice = '"First" had changed in another window, so a separate copy was saved.'
+        self.assertEqual(list(window.transcript()), [("notice", notice)])
+        self.assertEqual(len(self._files()), 2)
+        copy = next(i for i in window.listed_sessions() if i != path.stem)
+        self.assertTrue(controller.open_session(copy))
+        self.assertEqual(controller.history, messages)
+        self.assertTrue(controller.open_session(path.stem))
+        self.assertEqual(controller.history, theirs)
+
+    async def test_leaving_a_chat_another_app_deleted_saves_a_new_one(self) -> None:
+        """Opening another chat keeps the unsaved turn in a new chat and says so."""
+        other, messages = await self._two_chats()
+        controller, window = self._extension.controller, self._extension.window
+        deleted = _require(controller.sessions, "sessions").current.id
+        (self._folder / f"{deleted}.json").unlink()
+        self.assertTrue(controller.open_session(other))
+        notice = '"First" is no longer in the history folder, so it was saved as a new chat.'
+        self.assertEqual(window.transcript()[-1], ("notice", notice))
+        self.assertEqual(len(self._files()), 2)
+        self.assertNotIn(deleted, window.listed_sessions())
+        copy = next(i for i in window.listed_sessions() if i != other)
+        self.assertTrue(controller.open_session(copy))
+        self.assertEqual(controller.history, messages)
+
+    async def test_leaving_offers_to_discard_when_the_copy_cannot_be_saved(self) -> None:
+        """As for any failed save: the chat stays open until a retry works."""
+        messages = await self._fail_a_turn()
+        path = self._files()[0]
+        self._change_elsewhere(path)
+        written = path.read_bytes()
+        controller, window = self._extension.controller, self._extension.window
+
+        def fail(_session: ChatSession) -> ChatSession:
+            raise ConfigError("disk full")
+
+        with patch.object(_require(controller.sessions, "sessions").store, "save", fail):
+            self.assertFalse(controller.new_chat())
+        self.assertIn("disk full", window.discard_offer())
+        self.assertEqual(controller.history, messages)
+        self.assertEqual(path.read_bytes(), written)
+        self.assertEqual(len(self._files()), 1)
+        self.assertTrue(controller.new_chat())
+        self.assertEqual(window.discard_offer(), "")
+        self.assertEqual(len(self._files()), 2)
+
+    async def test_closing_keeps_the_turns_another_app_saved(self) -> None:
+        """Both versions of the chat are kept, and closing twice saves only one copy."""
+        messages = await self._fail_a_turn()
+        path = self._files()[0]
+        theirs = self._change_elsewhere(path)
+        written = path.read_bytes()
+
+        self._extension.controller.close()
+        await _restart(self._extension)
+        self.assertEqual(path.read_bytes(), written)
+        self.assertEqual(len(self._files()), 2)
+        controller = self._extension.controller
+        self.assertEqual(controller.history, messages)  # the copy is the newest chat
+        self.assertTrue(controller.open_session(path.stem))
+        self.assertEqual(controller.history, theirs)
+
+    async def test_closing_does_not_restore_a_chat_another_app_deleted(self) -> None:
+        """Its file does not come back, under any name."""
+        await self._fail_a_turn()
+        self._files()[0].unlink()
+        await _restart(self._extension)
+        self.assertEqual(self._files(), [])
+        self.assertEqual(self._extension.controller.history, ())
+
+    async def test_closing_saves_a_chat_another_app_quarantined(self) -> None:
+        """Its file was damaged, so this window may hold the only good version."""
+        messages = await self._fail_a_turn()
+        path = self._files()[0]
+        path.write_bytes(b"{damaged")
+        HistoryStore(self._folder).quarantine(path.name)
+        await _restart(self._extension)
+        self.assertEqual(len(self._files()), 1)
+        self.assertEqual(self._extension.controller.history, messages)
+
+    async def test_a_failed_write_never_shows_the_folder(self) -> None:
+        """The offer after a refused New chat, and the notice after a turn, name only the file."""
+        await self._fail_a_turn()
+        name = self._files()[0].name
+        controller, window = self._extension.controller, self._extension.window
+
+        def fail(_src: object, _dst: object) -> None:
+            raise OSError(28, "No space left on device")
+
+        self._files()[0].write_bytes(b"{}")  # changed, so a copy is needed
+        with patch("os.replace", fail):
+            self.assertFalse(controller.new_chat())
+            offer = window.discard_offer()
+            await self._connect(ScriptedProvider([_answer("Not saved.")]))
+            await self._chat("Once more")
+        self.assertIn(".json: No space left on device", offer)
+        notices = [text for kind, text in window.transcript() if kind == "notice"]
+        self.assertIn(f"Chat history not saved: cannot write {name}: No space left on device", notices)
+        for text in (offer, *notices):
+            self.assertNotIn(self._folder.name, text)
+
+    async def test_a_failed_save_does_not_stop_the_shutdown(self) -> None:
+        """What was saved before is still there after the restart."""
+        messages = await self._fail_a_turn()
+        with self._disk_full():
+            await _restart(self._extension)
+        self.assertEqual(self._extension.controller.history, messages[:2])
 
     async def test_a_turn_is_saved_even_if_its_end_cannot_be_shown(self) -> None:
         """The file is written before the final event is rendered."""

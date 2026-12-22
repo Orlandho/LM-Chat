@@ -12,7 +12,7 @@ listed for it.
 | Layer | Holds | May import |
 |---|---|---|
 | `domain/` | Frozen values (`Message`, `ToolCall`, `ToolResult`, `SceneOp`s), the `StreamEvent` union, the `LMChatError` hierarchy. Standard library only. | nothing |
-| `providers/` | `ChatProvider` port; `OpenAICompatProvider`, `AnthropicProvider` (aiohttp). | `domain` |
+| `providers/` | `ChatProvider` port; `OpenAICompatProvider`, `AnthropicProvider`, `GeminiProvider` (aiohttp). | `domain` |
 | `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests and the CLI); `UsdFileStage` (a stage opened from a file, with checkpoints and saving). | `domain` |
 | `tools/` | `Tool` port; scene tools, `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
 | `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; UI events. | `domain`, `providers`, `scene`, `tools` |
@@ -54,7 +54,7 @@ flowchart TD
     end
 
     subgraph PROVIDERS["providers/"]
-        Adapter["OpenAICompatProvider or AnthropicProvider"]
+        Adapter["OpenAICompatProvider, AnthropicProvider<br/>or GeminiProvider"]
     end
 
     subgraph TOOLS["tools/"]
@@ -159,8 +159,11 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 - Tool calls of one round run one after another, in the order the model sent them.
 - Budgets (`AgentBudgets`) are counted separately: tool rounds, repairs (rounds with
   at least one invalid call) and calls per round. When `max_tool_rounds` or
-  `max_repairs` runs out, the loop makes one final request with no tools and ends with
-  `TOOL_BUDGET_EXHAUSTED` or `REPAIR_BUDGET_EXHAUSTED`.
+  `max_repairs` runs out, the loop makes one final request, whose tools cannot be called, and
+  ends with `TOOL_BUDGET_EXHAUSTED` or `REPAIR_BUDGET_EXHAUSTED`. That request tells the model
+  that no more tools can be used; the notice is not stored.
+- `TurnFinished.no_answer` marks a turn whose last message is only tool calls written as
+  text, or is empty after a budget ran out. The message itself is kept.
 - A `StreamError` ends the turn with `PROVIDER_ERROR` and the messages so far.
 - The last event is always `TurnFinished`, unless the turn is cancelled. Then
   `CancelledError` propagates, no `TurnFinished` is sent, and the history does not

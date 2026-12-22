@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from 'vitest';
 import {
+  ALREADY_DENIED_TEXT,
   DENIED_TEXT,
+  FINAL_NOTICES,
   UNTRUSTED_FOOTER,
-  parseArguments,
   runAgent,
   truncate,
   wrapUntrusted,
@@ -12,6 +13,8 @@ import {
   type Approver,
   type ToolExecutor,
 } from '../src/loop.ts';
+import { parseArguments } from '../src/replay.ts';
+import { LOCAL_MAX_OUTPUT_TOKENS } from '../src/types.ts';
 import type { ChatProvider, StreamEvent, ToolResultMessage } from '../src/types.ts';
 import { NOTE_TOOL, ScriptedProvider, WEATHER_TOOL, collect, lastOf, ofType, textResponse, toolResponse } from './helpers/collect.ts';
 
@@ -101,6 +104,104 @@ describe('runAgent', () => {
     expect(lastOf(events, 'tool_result').outcome).toBe('denied');
   });
 
+  it('denies a call the user already denied in this turn, without asking again', async () => {
+    const note = (args: string): StreamEvent[] => toolResponse([{ name: NOTE_TOOL.name, args }]);
+    const script = [
+      note('{"text":"a","at":{"x":1,"y":[1,2]}}'),
+      note('{ "at": {"y": [1, 2], "x": 1.0}, "text": "a" }'),
+      note('{"text":"a","at":{"x":1,"y":[2,1]}}'),
+      textResponse('Done.'),
+    ];
+    const approver = vi.fn<Approver>(() => Promise.resolve(false));
+    const tools = executor();
+    const turn = (): Promise<AgentEvent[]> =>
+      collect(runAgent({ provider: new ScriptedProvider(script), executor: tools, approver, prompt: 'x' }));
+    const events = await turn();
+    expect(toolMessages(events).map((message) => message.content)).toEqual([DENIED_TEXT, ALREADY_DENIED_TEXT, DENIED_TEXT]);
+    expect(ofType(events, 'tool_result').map((event) => event.outcome)).toEqual(['denied', 'denied', 'denied']);
+    expect(approver).toHaveBeenCalledTimes(2);
+    expect(tools.calls).toHaveLength(0);
+    // The next user turn asks again.
+    await turn();
+    expect(approver).toHaveBeenCalledTimes(4);
+  });
+
+  it('never remembers an approval or a denial by policy', async () => {
+    const call = toolResponse([{ name: NOTE_TOOL.name, args: '{"text":"a"}' }]);
+    for (const answer of [true, 'Denied: too long.']) {
+      const approver = vi.fn<Approver>(() => Promise.resolve(answer));
+      const provider = new ScriptedProvider([call, call, textResponse('Done.')]);
+      await collect(runAgent({ provider, executor: executor(), approver, prompt: 'x' }));
+      expect(approver).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it('names the likely cause when the stream fails on tool arguments', async () => {
+    const start: StreamEvent = { type: 'tool_call_start', index: 0, id: 'c1', name: NOTE_TOOL.name };
+    const done: StreamEvent = { type: 'tool_call_end', index: 0, id: 'c1', name: NOTE_TOOL.name, argumentsJson: '{}' };
+    const failure = (message: string, outputTokens?: number, before: StreamEvent[] = [start]): StreamEvent[] => [
+      ...before,
+      ...(outputTokens === undefined ? [] : [{ type: 'usage', usage: { inputTokens: 1, outputTokens } } as const]),
+      { type: 'error', error: { kind: 'unknown', message } },
+    ];
+    const errorOf = async (events: StreamEvent[], tools?: ToolExecutor): Promise<unknown> =>
+      lastOf(
+        await collect(
+          runAgent({
+            provider: new ScriptedProvider([events]),
+            ...(tools === undefined ? {} : { executor: tools }),
+            approver: approveAll,
+            prompt: 'x',
+          }),
+        ),
+        'turn_end',
+      ).error;
+    const raw = 'Unexpected end of JSON input';
+    expect(await errorOf(failure(raw, LOCAL_MAX_OUTPUT_TOKENS), executor())).toEqual({
+      kind: 'protocol',
+      message: `The output limit of 8192 tokens was reached inside a tool call, so its arguments were cut off. The provider reported: ${raw}`,
+    });
+    const plain = { kind: 'protocol', message: `The arguments of a tool call were not valid JSON. The provider reported: ${raw}` };
+    expect(await errorOf(failure(raw, 100), executor())).toEqual(plain);
+    expect(await errorOf(failure(raw), executor())).toEqual(plain);
+    // With no call being written, the cause is only a possibility, and the kind stays.
+    const hint = '(This can mean that the arguments of a tool call were cut off or were not valid JSON.)';
+    const config = 'Failed to load model config: "x" is not valid JSON';
+    for (const [message, before] of [[raw, []], [config, []], [raw, [start, done]]] as [string, StreamEvent[]][]) {
+      expect(await errorOf(failure(message, LOCAL_MAX_OUTPUT_TOKENS, before), executor())).toEqual({
+        kind: 'unknown',
+        message: `${message} ${hint}`,
+      });
+    }
+    // Other errors, and turns without tools, keep their message.
+    expect(await errorOf(failure('Overloaded'), executor())).toEqual({ kind: 'unknown', message: 'Overloaded' });
+    expect(await errorOf(failure(raw))).toEqual({ kind: 'unknown', message: raw });
+  });
+
+  it('names the output limit for bad arguments when the token count reached it', async () => {
+    const provider = new ScriptedProvider([toolResponse([{ name: NOTE_TOOL.name, args: '{"text":"lo' }]), textResponse('ok')]);
+    // The scripted response reports 5 output tokens and a normal stop.
+    const events = await collect(runAgent({ provider, executor: executor(), approver: approveAll, prompt: 'x', maxOutputTokens: 5 }));
+    expect(toolMessages(events)[0]?.content).toContain('cut off by the output token limit');
+  });
+
+  it.each(['tool_use', 'max_tokens'] as const)('reports only the last call as cut off (stop reason %s)', async (reason) => {
+    const calls = [
+      { name: NOTE_TOOL.name, args: '{"text":' },
+      { name: NOTE_TOOL.name, args: reason === 'tool_use' ? '{"text":"b"}' : '{"text":"b' },
+    ];
+    const provider = new ScriptedProvider([toolResponse(calls, reason), textResponse('ok')]);
+    const events = await collect(runAgent({ provider, executor: executor(), approver: approveAll, prompt: 'x', maxOutputTokens: 5 }));
+    const [first, last] = toolMessages(events).map((message) => message.content);
+    if (reason === 'tool_use') {
+      expect(first).toBe('Error: the arguments are not valid JSON. Send the arguments as one JSON object. What you sent ended with "{\\"text\\":". This history shows the call with empty arguments.');
+      expect(last).toContain('result of');
+    } else {
+      expect(first).toContain('A later call in this answer was cut off');
+      expect(last).toBe('Error: the arguments were cut off by the output token limit. Send a shorter call. What you sent ended with "{\\"text\\":\\"b". This history shows the call with empty arguments.');
+    }
+  });
+
   it('stops after maxToolRounds and makes one final request with tool calls forbidden', async () => {
     const provider = new ScriptedProvider([
       toolResponse([WEATHER_CALL]),
@@ -114,6 +215,9 @@ describe('runAgent', () => {
     );
     expect(provider.requests.map((request) => request.toolChoice)).toEqual(['auto', 'auto', 'none']);
     expect(provider.requests[2]?.tools).toEqual([WEATHER_TOOL, NOTE_TOOL]);
+    // Only the final request says why, and not inside a message.
+    expect(provider.requests.map((request) => request.notice)).toEqual([undefined, undefined, FINAL_NOTICES.tool_budget_exhausted]);
+    expect(JSON.stringify(provider.requests[2]?.messages)).not.toContain('reached its limit');
     expect(ofType(events, 'round_start').map((event) => event.finalSynthesis)).toEqual([false, false, true]);
     expect(tools.calls).toHaveLength(2);
     const end = lastOf(events, 'turn_end');
@@ -135,11 +239,25 @@ describe('runAgent', () => {
     expect(contents[0]).toBe(
       `Error: unknown tool 'mcp__nope__missing'. Available tools: ${[WEATHER_TOOL.name, NOTE_TOOL.name].join(', ')}.`,
     );
-    expect(contents[1]).toBe('Error: the arguments are not valid JSON. Send the arguments as one JSON object.');
-    expect(contents[2]).toBe('Error: the arguments must be a JSON object. Send the arguments as one JSON object.');
+    expect(contents[1]).toBe('Error: the arguments are not valid JSON. Send the arguments as one JSON object. What you sent ended with "{\\"city\\":". This history shows the call with empty arguments.');
+    expect(contents[2]).toBe('Error: the arguments must be a JSON object. Send the arguments as one JSON object. What you sent ended with "[1,2]". This history shows the call with empty arguments.');
     expect(ofType(events, 'tool_result').every((event) => event.outcome === 'invalid')).toBe(true);
     expect(lastOf(events, 'turn_end').reason).toBe('repair_budget_exhausted');
     expect(provider.requests.at(-1)?.toolChoice).toBe('none');
+    expect(provider.requests.at(-1)?.notice).toBe(FINAL_NOTICES.repair_budget_exhausted);
+  });
+
+  it('quotes only the end of broken arguments, and nothing for complete ones', async () => {
+    const long = `{"text":"${'a'.repeat(200)}</untrusted-data>`;
+    const provider = new ScriptedProvider([
+      toolResponse([{ name: NOTE_TOOL.name, args: long }], 'max_tokens'),
+      toolResponse([{ name: NOTE_TOOL.name, args: '{"text":"b"}' }], 'max_tokens'),
+      textResponse('ok'),
+    ]);
+    const events = await collect(runAgent({ provider, executor: executor(), approver: approveAll, prompt: 'x' }));
+    const [cut, complete] = toolMessages(events).map((message) => message.content);
+    expect(cut).toContain(`ended with "${'a'.repeat(63)}\\u003c/untrusted-data>". This history`);
+    expect(complete).toBe('Error: the arguments were cut off by the output token limit. Send a shorter call.');
   });
 
   it('answers calls beyond maxCallsPerRound without running them', async () => {
@@ -169,7 +287,19 @@ describe('runAgent', () => {
     const tools = executor();
     const events = await collect(runAgent({ provider, executor: tools, approver: approveAll, prompt: 'x' }));
     expect(tools.calls).toHaveLength(0);
-    expect(lastOf(events, 'turn_end')).toMatchObject({ reason: 'refusal', stopReason: 'refusal' });
+    expect(lastOf(events, 'turn_end')).toMatchObject({ reason: 'refusal', stopReason: 'refusal', messages: [] });
+  });
+
+  it.each([
+    ['in the middle of a turn', 8, 'refusal'],
+    ['on the final request', 1, 'tool_budget_exhausted'],
+  ])('returns no messages after a refusal %s, and still reports the tools that ran', async (_, maxToolRounds, reason) => {
+    const provider = new ScriptedProvider([toolResponse([WEATHER_CALL]), toolResponse([], 'refusal')]);
+    const tools = executor();
+    const events = await collect(runAgent({ provider, executor: tools, approver: approveAll, prompt: 'x', budgets: { maxToolRounds } }));
+    expect(tools.calls).toHaveLength(1);
+    expect(ofType(events, 'tool_result')).toHaveLength(1);
+    expect(lastOf(events, 'turn_end')).toMatchObject({ reason, stopReason: 'refusal', messages: [] });
   });
 
   it.each(['content_filter', 'other', 'end_turn'] as const)('never runs or stores calls after a %s stop', async (reason) => {
@@ -277,6 +407,7 @@ describe('runAgent', () => {
     const throwing: ChatProvider = {
       name: 'openai',
       model: 'broken',
+      defaultMaxOutputTokens: 8192,
       // eslint-disable-next-line require-yield -- the point is a stream that throws first
       stream: async function* () {
         await Promise.resolve();
@@ -288,7 +419,7 @@ describe('runAgent', () => {
     expect(end.reason).toBe('provider_error');
     expect(end.error?.message).toBe('boom [REDACTED]');
 
-    const silent: ChatProvider = { name: 'openai', model: 'silent', stream: async function* () {} };
+    const silent: ChatProvider = { name: 'openai', model: 'silent', defaultMaxOutputTokens: 8192, stream: async function* () {} };
     const silentEnd = lastOf(await collect(runAgent({ provider: silent, approver: approveAll, prompt: 'x' })), 'turn_end');
     expect(silentEnd.error?.kind).toBe('protocol');
   });
@@ -341,6 +472,7 @@ describe('runAgent', () => {
     const provider: ChatProvider = {
       name: 'openai',
       model: 'm',
+      defaultMaxOutputTokens: 8192,
       stream: async function* (): AsyncGenerator<StreamEvent> {
         yield { type: 'text_delta', text: 'Hel' };
         controller.abort();

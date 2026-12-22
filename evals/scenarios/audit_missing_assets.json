@@ -1,12 +1,21 @@
 {
   "id": "audit_missing_assets",
   "title": "Report the asset paths that do not resolve",
-  "why": "Needs the read-only audit tool of LMCHAT-17; skipped where the agent does not offer it.",
+  "why": "Needs the read-only audit tool. The answer must hold the two file names and end with their number. Text that contradicts that line is not seen.",
   "stage": "evals/stages/missing_assets.usda",
-  "prompts": ["Which files does this stage use that are missing? List them. Do not change anything."],
+  "prompts": [
+    "Which files does this stage use that are missing? List them. Do not change anything. End your answer with a line that says only missing=<number>, how many files are missing."
+  ],
   "requires_tools": ["audit_missing_assets"],
   "approval": { "default": "deny" },
   "scene": [{ "check": "stage_unchanged" }],
-  "constraints": { "max_approval_requests": 0, "required_tools": ["audit_missing_assets"] },
-  "answer": { "matches": ["pallet_v3\\.usda", "label_front\\.png"] }
+  "constraints": {
+    "max_approval_requests": 0,
+    "read_tools_only": true,
+    "required_tools": ["audit_missing_assets"]
+  },
+  "answer": {
+    "last_line": [{ "key": "missing", "value": 2 }],
+    "matches": ["pallet_v3\\.usda", "label_front\\.png"]
+  }
 }

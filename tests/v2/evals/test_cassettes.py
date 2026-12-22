@@ -8,6 +8,7 @@ only recordings of real models belong in ``evals/cassettes``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import AsyncIterator
@@ -31,7 +32,9 @@ from evals.cassette import (
     stable_ids,
 )
 from evals.pricing import FREE, CostBudget, Price
+from evals.report import RunInfo, write_reports
 from evals.runner import (
+    CUT_ANSWER,
     WITHHELD,
     ScenarioResult,
     Status,
@@ -42,8 +45,10 @@ from evals.runner import (
     run_live,
 )
 from evals.scenario import load_scenarios
+from orlandodorival.lm_chat.agent import _retry
 from orlandodorival.lm_chat.domain import JsonObject, JsonValue, Message, ProviderErrorKind, StreamError
 from orlandodorival.lm_chat.providers import ChatRequest, ProviderConfig, ProviderKind
+from orlandodorival.lm_chat.providers.presets import create_provider
 
 from ..providers.fake_server import SENTINEL_KEY, FakeServer, Script, collect, sse, terminal_of
 from .helpers import BLUE, written
@@ -165,6 +170,47 @@ async def test_ids_made_up_by_the_adapter_do_not_make_a_recording_stale(tmp_path
     assert (result.status, result.stale_requests) == (Status.PASS, 0)
 
 
+async def test_the_address_of_an_anonymous_layer_does_not_make_a_recording_stale(tmp_path: Path) -> None:
+    function = {"name": "get_layer_stack", "arguments": "{}"}
+    call = {"index": 0, "id": "c1", "type": "function", "function": function}
+    layers = [chunk({"tool_calls": [call]}), chunk({}, "tool_calls"), sse("[DONE]")]
+    await record(tmp_path, layers, move_call(), answer("Moved."))
+    (cassette,) = find_cassettes(tmp_path)
+    for interaction in cassette.interactions[1:]:  # as another process would have sent them
+        text, count = re.subn(r"anon:[0-9A-Fx]+", "anon:00000123456789AB", json.dumps(interaction.request))
+        assert count > 0
+        interaction.request = json.loads(text)
+    assert (await replay(cassette)).stale_requests == 0
+    assert stable_ids(["anon:0A1B:session"]) != stable_ids(["anon:0A1B:other"])
+
+
+async def test_split_and_half_emoji_are_recorded_and_reported(tmp_path: Path) -> None:
+    pieces = [chunk({"content": text}) for text in ("Ok ", "\ud83d", "\ude00", " half ", "\ud83d")]
+    (live,), _server = await record(tmp_path / "c", [*pieces, *move_call()], [*pieces, *answer(".")])
+    assert (live.status, live.notes) == (Status.PASS, [])
+    (cassette,) = find_cassettes(tmp_path / "c")
+    result = await replay(cassette)
+    assert (result.status, result.notes, result.stale_requests) == (Status.PASS, [], 0)
+    info = RunInfo("live", "lm_studio", MODEL, "2026-12-21", "c", 1, 1.0, 9, 1)
+    report = write_reports(info, [live], tmp_path / "r").with_suffix(".json")
+    assert "Ok \U0001f600 half \ufffd." in report.read_text(encoding="utf-8")
+
+
+def test_a_failed_write_leaves_the_old_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = SAMPLE.save(tmp_path)
+    before = path.read_text(encoding="utf-8")
+
+    def full(self: Path, *_args: object, **_kwargs: object) -> int:
+        self.touch()
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", full)
+    with pytest.raises(OSError, match="disk full"):
+        replace(SAMPLE, passed=False).save(tmp_path)
+    assert path.read_text(encoding="utf-8") == before
+    assert len(find_cassettes(tmp_path)) == 1  # the half-written file is not taken for a recording
+
+
 def test_only_made_up_ids_are_normalised_and_links_are_kept() -> None:
     def request(first: str, second: str, answered: str) -> JsonObject:
         calls: list[JsonValue] = [{"id": first}, {"id": second}]
@@ -204,6 +250,43 @@ async def test_provider_errors_are_not_recorded_and_a_bad_key_stops_the_run(
     assert find_cassettes(tmp_path) == []
 
 
+@pytest.mark.parametrize(
+    ("delta", "reason"),
+    [
+        (
+            {"stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber"}},
+            "refusal: the model declined this request (cyber)",
+        ),
+        (
+            {"stop_reason": "max_tokens"},
+            "output_limit: the response reached the output token limit (max_tokens) before any answer; "
+            "thinking counts too",
+        ),
+    ],
+)
+async def test_a_refusal_fails_the_scenario_and_the_run_stays_complete(
+    tmp_path: Path, upstream: FakeServer, delta: JsonObject, reason: str
+) -> None:
+    start: JsonObject = {"type": "message_start", "message": {"usage": {"input_tokens": 9}}}
+    stop: JsonObject = {"type": "message_delta", "delta": delta, "usage": {"output_tokens": 2}}
+    chunks = [sse(start), sse(stop), sse({"type": "message_stop"})]
+    upstream.script("POST", "/v1/messages", Script(chunks=chunks))
+    config = ProviderConfig(ProviderKind.ANTHROPIC, upstream.base_url, SENTINEL_KEY)
+    results = await run_live(
+        Target("anthropic", "claude-haiku-5-5", config),
+        load_scenarios(["single_edit", "ambiguous_request"]),
+        repeat=1,
+        budget=CostBudget(FREE, 1),
+        today=TODAY,
+        cassettes=tmp_path,
+    )
+    assert [(r.status, r.reasons) for r in results] == [(Status.FAIL, [reason])] * 2
+    assert [(m.input_tokens, m.output_tokens) for m in results[0].requests] == [(9, 2)]
+    for cassette in find_cassettes(tmp_path):
+        again = await replay(cassette)
+        assert (again.status, again.reasons, again.notes) == (Status.FAIL, [reason], [])
+
+
 async def test_the_cost_cap_aborts_the_run(tmp_path: Path) -> None:
     budget = CostBudget(Price(1_000_000, 0), 1)
     results, server = await record(tmp_path, budget=budget, repeat=3)
@@ -211,6 +294,213 @@ async def test_the_cost_cap_aborts_the_run(tmp_path: Path) -> None:
     assert "cost cap" in results[0].reasons[0]
     assert server.requests == []
     assert find_cassettes(tmp_path) == []
+
+
+class RefusesUsage(SequenceServer):
+    """Answers 400 to a request with ``stream_options``, as an old or strict server may."""
+
+    async def _handle(self, request: web.Request) -> web.StreamResponse:
+        if "stream_options" in await request.json():
+            return web.json_response({"error": {"message": "unknown field stream_options"}}, status=400)
+        return await super()._handle(request)
+
+
+async def test_a_run_against_a_server_without_the_usage_option_is_recorded_and_replays(
+    tmp_path: Path,
+) -> None:
+    server = RefusesUsage(move_call(), answer("Moved."))
+    await server.start()
+    budget = CostBudget(FREE, 1)
+    try:
+        (live,) = await run_live(
+            target(server),
+            load_scenarios(["single_edit"]),
+            repeat=1,
+            budget=budget,
+            today=TODAY,
+            cassettes=tmp_path,
+        )
+    finally:
+        await server.stop()
+    assert (live.status, len(live.requests), live.requests[0].input_tokens) == (Status.PASS, 2, None)
+    (cassette,) = find_cassettes(tmp_path)
+    assert [i.status for i in cassette.interactions] == [400, 200, 200]
+    assert [i.total_ms for i in cassette.answered()] == [m.total_ms for m in live.requests]
+    again = await replay(cassette)
+    assert (again.status, again.notes, again.stale_requests) == (Status.PASS, [], 0)
+    assert again.requests == live.requests
+
+
+# --------------------------------------------------------------------------- temporary errors
+
+
+class BusyServer(SequenceServer):
+    """Answers the first request with a 429 and the second with an error inside a 200 stream."""
+
+    def __init__(self, *streams: list[bytes], retry_after: str = "0") -> None:
+        super().__init__([sse({"error": {"type": "overloaded_error", "message": "busy"}})], *streams)
+        self.retry_after = retry_after
+
+    async def _handle(self, request: web.Request) -> web.StreamResponse:
+        if not self.requests:
+            headers = {"Retry-After": self.retry_after}
+            self.script("POST", CHAT, Script(status=429, body='{"error": {}}', headers=headers))
+            return await FakeServer._handle(self, request)
+        return await super()._handle(request)
+
+
+async def _run_busy(server: BusyServer, folder: Path, budget: CostBudget) -> ScenarioResult:
+    await server.start()
+    try:
+        (result,) = await run_live(
+            target(server),
+            load_scenarios(["single_edit"]),
+            repeat=1,
+            budget=budget,
+            today=TODAY,
+            cassettes=folder,
+        )
+    finally:
+        await server.stop()
+    return result
+
+
+async def test_a_retried_request_is_charged_each_time_and_replays_without_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_retry, "RETRY_DELAYS_S", (0.0, 0.0))
+    server = BusyServer(move_call(), answer("Moved."))
+    budget = CostBudget(Price(1, 1), 1)
+    live = await _run_busy(server, tmp_path, budget)
+    assert (live.status, live.notes) == (Status.PASS, [])
+    assert (len(server.requests), len(live.requests)) == (4, 2)
+    assert live.cost_usd > sum(request.cost_usd for request in live.requests)
+
+    monkeypatch.undo()  # the replay does not wait, whatever the delays are
+    (cassette,) = find_cassettes(tmp_path)
+    assert [i.status for i in cassette.interactions] == [429, 200, 200, 200]
+    assert len(cassette.answered()) == 2
+    again = await asyncio.wait_for(replay(cassette), 5)
+    assert (again.status, again.notes, len(again.requests)) == (Status.PASS, [], 2)
+
+
+async def test_the_proxy_passes_on_the_wait_that_the_server_asks_for(tmp_path: Path) -> None:
+    server = BusyServer(retry_after="90")  # longer than the agent waits, so it is not sent again
+    result = await _run_busy(server, tmp_path, CostBudget(FREE, 1))
+    assert result.status is Status.ERROR
+    assert "HTTP 429 (retry after 90 s)" in result.reasons[0]
+    assert len(server.requests) == 1
+
+
+# --------------------------------------------------------------------------- lost connection
+
+
+class RawServer:
+    """Answers each connection with the next raw bytes and closes it, as a dying server does."""
+
+    def __init__(self, *answers: bytes) -> None:
+        self.answers = list(answers)
+        self.hits = 0
+
+    async def __aenter__(self) -> ProviderConfig:
+        self._server = await asyncio.start_server(self._answer, "127.0.0.1", 0)
+        port = self._server.sockets[0].getsockname()[1]
+        return ProviderConfig(ProviderKind.OPENAI_COMPAT, f"http://user:pw@127.0.0.1:{port}/v1")
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self._server.close()
+        await self._server.wait_closed()
+
+    async def _answer(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        head = await reader.readuntil(b"\r\n\r\n")
+        size = re.search(rb"content-length: (\d+)", head, re.IGNORECASE)
+        await reader.readexactly(int(size[1]) if size else 0)
+        self.hits += 1
+        writer.write(self.answers.pop(0) if self.answers else b"")
+        await writer.drain()
+        writer.close()
+
+
+HEAD = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n"
+CHUNKED = HEAD + b"Transfer-Encoding: chunked\r\n\r\n"
+HALF = chunk({"content": "Which one"})
+WHOLE = HEAD + b"\r\n" + b"".join(answer("Which one?\nstatus=needs_clarification"))
+
+
+def http_chunk(data: bytes) -> bytes:
+    return f"{len(data):x}\r\n".encode() + data + b"\r\n"
+
+
+@pytest.mark.parametrize(
+    ("dying", "detail"),
+    [
+        (b"", "ServerDisconnectedError"),  # closed without an answer
+        (CHUNKED + http_chunk(HALF), "ClientPayloadError"),  # dropped in the middle
+        # Dropped after the finish marker: the product adapter alone reports this as an error too.
+        (CHUNKED + http_chunk(HALF + chunk({}, "stop")), "ClientPayloadError"),
+        (HEAD + b"\r\n" + HALF, "the answer ended before it was complete"),  # no length to compare with
+        (CHUNKED + http_chunk(HALF) + b"0\r\n\r\n", "the answer ended before it was complete"),
+    ],
+)
+async def test_the_run_stops_at_the_first_lost_connection_and_names_the_server(
+    tmp_path: Path, dying: bytes, detail: str
+) -> None:
+    server = RawServer(WHOLE, dying, WHOLE)
+    async with server as config:
+        results = await run_live(
+            Target("lm_studio", MODEL, config),
+            load_scenarios(["ambiguous_request"]),
+            repeat=5,
+            budget=CostBudget(FREE, 1),
+            today=TODAY,
+            cassettes=tmp_path,
+        )
+    assert [r.status for r in results] == [Status.PASS, Status.ERROR]
+    real = config.base_url.replace("user:pw@", "")
+    assert results[1].reasons == [f"lost the connection to {real} ({detail})"]
+    assert results[1].connection_lost
+    assert server.hits == 2
+    assert [c.repeat for c in find_cassettes(tmp_path)] == [1]
+
+
+async def test_a_server_that_is_gone_stops_the_run(tmp_path: Path) -> None:
+    async with RawServer() as config:
+        pass
+    results = await run_live(
+        Target("lm_studio", MODEL, config),
+        load_scenarios(["ambiguous_request", "single_edit"]),
+        repeat=2,
+        budget=CostBudget(FREE, 1),
+        today=TODAY,
+        cassettes=tmp_path,
+    )
+    assert [r.connection_lost for r in results] == [True]
+    assert "ClientConnectorError" in results[0].reasons[0]
+
+
+async def test_an_error_that_is_not_the_connection_does_not_stop_the_run(upstream: FakeServer) -> None:
+    upstream.script("POST", CHAT, Script(delay_s=5))
+    slow = replace(target(upstream), config=replace(target(upstream).config, request_timeout_s=0.1))
+    results = await run_live(
+        slow,
+        load_scenarios(["ambiguous_request"]),
+        repeat=2,
+        budget=CostBudget(FREE, 1),
+        today=TODAY,
+        cassettes=None,
+    )
+    assert [(r.status, r.connection_lost) for r in results] == [(Status.ERROR, False)] * 2
+    assert results[0].reasons == [f"provider: timeout: request to {upstream.base_url} timed out"]
+
+
+@pytest.mark.parametrize("kind", list(ProviderKind))
+async def test_every_adapter_words_a_cut_answer_the_same_way(kind: ProviderKind) -> None:
+    async with RawServer(HEAD + b"\r\n: nothing\n\n") as config:
+        provider = create_provider(replace(config, kind=kind))
+        error = terminal_of(await collect(provider, ChatRequest("m", (Message.user("x"),))))
+        await provider.aclose()
+    assert isinstance(error, StreamError)
+    assert error.message.startswith(CUT_ANSWER)
 
 
 async def test_recording_can_be_turned_off(tmp_path: Path) -> None:
@@ -223,14 +513,11 @@ async def test_recording_can_be_turned_off(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("real_url", "field", "usage"),
-    [
-        ("https://api.openai.com/v1", "max_completion_tokens", True),
-        ("http://localhost:1234/v1", "max_tokens", False),
-    ],
+    ("real_url", "field"),
+    [("https://api.openai.com/v1", "max_completion_tokens"), ("http://localhost:1234/v1", "max_tokens")],
 )
 async def test_the_request_dialect_is_the_one_of_the_real_server(
-    upstream: FakeServer, real_url: str, field: str, usage: bool
+    upstream: FakeServer, real_url: str, field: str
 ) -> None:
     upstream.script("POST", CHAT, Script(chunks=answer("hi")))
     proxy = RecordingProxy(upstream.base_url)
@@ -241,7 +528,7 @@ async def test_the_request_dialect_is_the_one_of_the_real_server(
     (interaction,) = proxy.interactions
     assert isinstance(interaction.request, dict)
     assert interaction.request[field] == 5
-    assert ("stream_options" in interaction.request) is usage
+    assert interaction.request["stream_options"] == {"include_usage": True}
     assert upstream.requests[0].body == interaction.request
 
 
@@ -293,7 +580,18 @@ async def test_replay_reports_a_different_path() -> None:
 # --------------------------------------------------------------------------- files
 
 SAMPLE = Cassette(
-    "openai", "m", "single_edit", 1, "2026-12-21", "openai_compat", "https://api.openai.com/v1", 9, True, []
+    "openai",
+    "m",
+    "single_edit",
+    1,
+    "2026-12-21",
+    "openai_compat",
+    "https://api.openai.com/v1",
+    9,
+    True,
+    [],
+    "run",
+    1,
 )
 
 
@@ -367,8 +665,10 @@ def test_broken_cassettes_are_errors(tmp_path: Path) -> None:
     assert Cassette.load(path) == SAMPLE
     for text in ("[]", "{}", '{"format": 2}', '{"format": 1, "interactions": []}'):
         path.write_text(text, encoding="utf-8")
-        with pytest.raises(CassetteError, match="not a valid cassette"):
+        with pytest.raises(CassetteError, match=r"^single_edit\.1\.json: not a valid cassette"):
             Cassette.load(path)
+        with pytest.raises(CassetteError, match=r"^openai/m/single_edit\.1\.json: not a valid cassette"):
+            find_cassettes(tmp_path)
 
 
 def test_cassette_filters_and_slugs(tmp_path: Path) -> None:

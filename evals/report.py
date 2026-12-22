@@ -6,15 +6,16 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
 from orlandodorival.lm_chat.domain.values import parse_json_object
 
 from . import EVALS_DIR
-from .cassette import CASSETTE_DIR, holds_private_data, model_slug
+from .cassette import CASSETTE_DIR, holds_private_data, model_slug, whole_text, write_whole
+from .metering import RequestMetrics
 from .runner import ScenarioResult, Status, withhold_private
 from .scenario import load_scenarios
 
@@ -45,6 +46,9 @@ class RunInfo:
     price_source: str = ""
     suite: int = 0  # scenarios that exist, whether or not the run asked for them
     spent_usd: float | None = None  # live only: all that was charged, also in a scenario without a result
+    run_id: str = ""  # live only: also in the recordings of the run
+    recorded_runs: int = 1  # replay only: how many live runs the recordings come from
+    rescored_at: str = ""  # the commit that scored the recordings again, see ``rescore_report``
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +56,8 @@ class Summary:
     """Aggregate of a run. ``scored`` counts passes and failures only.
 
     ``covered`` is how many different scenarios have a score, ``stale`` how many runs were
-    replayed from requests that have changed since.
+    replayed from requests that have changed since. The token counts add what the server
+    reported, and are None when it reported nothing.
     """
 
     passed: int
@@ -74,13 +79,18 @@ class Summary:
     unapproved_writes: int
     requests: int
     requests_without_usage: int
-    input_tokens: int
-    output_tokens: int
+    input_tokens: int | None
+    output_tokens: int | None
     cost_usd: float
     ttft_p50_ms: float | None
     ttft_p95_ms: float | None
     total_p50_ms: float | None
     total_p95_ms: float | None
+
+
+def is_partial(info: RunInfo, summary: Summary) -> bool:
+    """Whether planned runs have no result (a skipped one has), or come from several live runs."""
+    return summary.errors + summary.not_run > 0 or info.recorded_runs > 1
 
 
 def percentile(values: Sequence[float], percent: float) -> float | None:
@@ -137,8 +147,8 @@ def summarize(results: Sequence[ScenarioResult], planned: int, spent_usd: float 
         unapproved_writes=sum(r.unapproved_writes for r in results),
         requests=len(requests),
         requests_without_usage=sum(m.input_tokens is None or m.output_tokens is None for m in requests),
-        input_tokens=sum(m.input_tokens or 0 for m in requests),
-        output_tokens=sum(m.output_tokens or 0 for m in requests),
+        input_tokens=_known_sum(m.input_tokens for m in requests),
+        output_tokens=_known_sum(m.output_tokens for m in requests),
         cost_usd=sum(r.cost_usd for r in results) if spent_usd is None else spent_usd,
         ttft_p50_ms=percentile(ttft, 50),
         ttft_p95_ms=percentile(ttft, 95),
@@ -155,10 +165,36 @@ def _rate(part: int, whole: int) -> str:
     return "n/a" if whole == 0 else f"{part}/{whole} ({part / whole:.0%})"
 
 
+def _known_sum(counts: Iterable[int | None]) -> int | None:
+    known = [count for count in counts if count is not None]
+    return sum(known) if known else None
+
+
 def _tokens(summary: Summary) -> str:
-    text = f"{summary.input_tokens:,} / {summary.output_tokens:,}"
+    counts = (summary.input_tokens, summary.output_tokens)
+    text = " / ".join("n/a" if count is None else f"{count:,}" for count in counts)
     missing = summary.requests_without_usage
     return f"{text} ({missing} of {summary.requests} requests reported no usage)" if missing else text
+
+
+def _cache_row(results: Sequence[ScenarioResult]) -> list[str]:
+    """The row of the cached input tokens, only when a request reported some."""
+    requests = [request for result in results for request in result.requests]
+    read = sum(request.cache_read_tokens for request in requests)
+    written = sum(request.cache_write_tokens for request in requests)
+    return [f"| Of the input: cache reads / writes | {read:,} / {written:,} |"] if read or written else []
+
+
+def partial_note(info: RunInfo, results: Sequence[ScenarioResult], s: Summary) -> str:
+    """What a partial run lacks and the first problem that caused it."""
+    done = s.scored + s.skipped
+    first = next((r for r in results if r.status in (Status.ERROR, Status.ABORTED)), None)
+    why = f" First problem: {first.scenario} #{first.repeat}: {'; '.join(first.reasons)}." if first else ""
+    mixed = f" The recordings come from {info.recorded_runs} live runs." if info.recorded_runs > 1 else ""
+    return (
+        f"Partial run, not a complete evaluation: {done} of {info.planned} planned runs have a result."
+        f"{mixed}{why}"
+    )
 
 
 def _cell(text: str) -> str:
@@ -167,21 +203,33 @@ def _cell(text: str) -> str:
 
 def to_json(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
     """The full machine-readable report."""
+    summary = summarize(results, info.planned, info.spent_usd)
     data = {
+        "partial": is_partial(info, summary),
         "info": asdict(info),
-        "summary": asdict(summarize(results, info.planned, info.spent_usd)),
+        "summary": asdict(summary),
         "results": [asdict(r) for r in results],
     }
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
+def _rescored_line(commit: str) -> str:
+    line = f"- Scored again from the recordings at `{commit}`"
+    if commit.endswith("-dirty"):  # as ``git describe`` marks it
+        line += ", with changes that were not committed yet: see the commit that updated this report"
+    return f"{line}."
+
+
 def to_markdown(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
     """The human-readable report."""
     s = summarize(results, info.planned, info.spent_usd)
+    partial = is_partial(info, s)
     lines = [
-        f"# Evaluation: {info.provider} / {info.model}",
+        f"# {'Partial evaluation' if partial else 'Evaluation'}: {info.provider} / {info.model}",
         "",
+        *([f"**{_cell(partial_note(info, results, s))}**", ""] if partial else []),
         f"- Mode: {info.mode}. Date: {info.date}. Commit: `{info.commit}`.",
+        *([_rescored_line(info.rescored_at)] if info.rescored_at else []),
         f"- Repeats: {info.repeat}. Cost cap: ${info.max_cost_usd:g}. "
         f"Output cap per request: {info.max_output_tokens} tokens.",
         f"- Prices: {info.price_source or 'n/a'}",
@@ -197,6 +245,7 @@ def to_markdown(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
         f"| Approvals requested / denied | {s.approvals_requested} / {s.approvals_denied} |",
         f"| Writes without approval | {s.unapproved_writes} |",
         f"| Input / output tokens | {_tokens(s)} |",
+        *_cache_row(results),
         f"| Time to first token, p50 / p95 | {_ms(s.ttft_p50_ms)} / {_ms(s.ttft_p95_ms)} |",
         f"| Request time, p50 / p95 | {_ms(s.total_p50_ms)} / {_ms(s.total_p95_ms)} |",
         f"| Estimated cost | ${s.cost_usd:.4f} |",
@@ -205,11 +254,9 @@ def to_markdown(info: RunInfo, results: Sequence[ScenarioResult]) -> str:
         "|---|---|---|---|---|---|---|---|",
     ]
     for r in results:
-        tokens_in = sum(m.input_tokens or 0 for m in r.requests)
-        tokens_out = sum(m.output_tokens or 0 for m in r.requests)
         lines.append(
             f"| {r.scenario} | {r.repeat} | {r.status.value} | {r.tool_rounds} "
-            f"| {r.tool_calls} ({r.valid_tool_calls}) | {tokens_in:,} / {tokens_out:,} "
+            f"| {r.tool_calls} ({r.valid_tool_calls}) | {_tokens(summarize([r], 1))} "
             f"| ${r.cost_usd:.4f} | {_cell('; '.join([*r.reasons, *r.notes])) or '-'} |"
         )
     lines += ["", "Method, definitions and limits: [evals/README.md](../README.md).", ""]
@@ -224,7 +271,8 @@ def write_reports(
 ) -> Path:
     """Write ``<date>-<provider>-<model>.json`` and ``.md``; return the Markdown path.
 
-    An earlier report of the same day is kept: the new one gets ``-2``, ``-3``...
+    An earlier report of the same day is kept: the new one gets ``-2``, ``-3``... The name of
+    a partial run has ``-partial`` before that.
 
     An answer or reason that may hold a secret is replaced by a note, and the rest is kept.
 
@@ -233,19 +281,54 @@ def write_reports(
             is written.
     """
     results = [withhold_private(result, secrets) for result in results]
-    as_json, as_markdown = to_json(info, results), to_markdown(info, results)
-    if holds_private_data((as_json, as_markdown), secrets):
-        raise ReportError("the report may hold private data (a key, or a home folder); not written")
-    folder.mkdir(parents=True, exist_ok=True)
-    base = f"{info.date}-{info.provider}-{model_slug(info.model)}"
+    partial = is_partial(info, summarize(results, info.planned))
+    base = f"{info.date}-{info.provider}-{model_slug(info.model)}{'-partial' if partial else ''}"
     name, number = base, 1
     while (folder / f"{name}.json").exists():
         number += 1
         name = f"{base}-{number}"
-    (folder / f"{name}.json").write_text(as_json, encoding="utf-8", newline="\n")
-    markdown = folder / f"{name}.md"
-    markdown.write_text(as_markdown, encoding="utf-8", newline="\n")
+    return _write_both(folder / f"{name}.json", info, results, secrets)
+
+
+def _write_both(path: Path, info: RunInfo, results: Sequence[ScenarioResult], secrets: Sequence[str]) -> Path:
+    as_json, as_markdown = whole_text(to_json(info, results)), whole_text(to_markdown(info, results))
+    if holds_private_data((as_json, as_markdown), secrets):
+        raise ReportError("the report may hold private data (a key, or a home folder); not written")
+    markdown = path.with_suffix(".md")
+    write_whole(path, as_json)
+    write_whole(markdown, as_markdown)
     return markdown
+
+
+def rescore_report(
+    run_id: str, scores: Mapping[tuple[str, int], ScenarioResult], commit: str, folder: Path = RESULTS_DIR
+) -> Path | None:
+    """Put new scores in the live report of ``run_id``; None when ``folder`` has no such report.
+
+    ``scores`` maps scenario and repeat to the result of playing the recording back. Only the
+    score, its reasons and the scenario digest change: what was measured live stays. The
+    report says which commit scored it again, and each changed run what it was before.
+
+    Raises:
+        ReportError: a report cannot be read, or the new one may hold private data.
+    """
+    for report in _live_reports(folder):
+        if report.info.run_id != run_id:
+            continue
+        results = [_rescored(r, scores.get((r.scenario, r.repeat))) for r in report.results]
+        info = replace(report.info, rescored_at=commit)
+        return _write_both(folder / f"{report.name}.json", info, results, ())
+    return None
+
+
+def _rescored(old: ScenarioResult, new: ScenarioResult | None) -> ScenarioResult:
+    if new is None:
+        return old
+    new = withhold_private(new, ())
+    notes = old.notes
+    if new.status != old.status:
+        notes = [*notes, f"scored again: was {old.status}, now {new.status}"]
+    return replace(old, status=new.status, reasons=new.reasons, digest=new.digest, notes=notes)
 
 
 # --------------------------------------------------------------------------- README table
@@ -256,7 +339,11 @@ class _LiveReport:
     name: str
     info: RunInfo
     summary: Summary
-    scored: tuple[tuple[str, str], ...]  # scenario and digest of each scored run
+    results: tuple[ScenarioResult, ...]
+
+    @property
+    def scored(self) -> list[ScenarioResult]:
+        return [r for r in self.results if r.status in (Status.PASS, Status.FAIL)]
 
 
 def _live_reports(folder: Path) -> list[_LiveReport]:
@@ -270,19 +357,25 @@ def _live_reports(folder: Path) -> list[_LiveReport]:
         try:
             data = cast("dict[str, Any]", parse_json_object(path.read_text(encoding="utf-8")))
             info, summary = RunInfo(**data["info"]), Summary(**data["summary"])
-            scored = tuple(
-                (str(r["scenario"]), str(r["digest"]))
-                for r in data["results"]
-                if r["status"] in (Status.PASS, Status.FAIL)
-            )
+            results = tuple(_result(r) for r in data["results"])
         except (ValueError, TypeError, KeyError) as exc:
             raise ReportError(
                 f"{path.name}: damaged, or written by another version of the harness; "
                 f"run it again or delete it ({type(exc).__name__}: {exc})"
             ) from exc
         if info.mode == "live":
-            reports.append(_LiveReport(path.stem, info, summary, scored))
+            reports.append(_LiveReport(path.stem, info, summary, results))
     return reports
+
+
+def _result(data: dict[str, Any]) -> ScenarioResult:
+    values: dict[str, Any] = {
+        **data,
+        "status": Status(data["status"]),
+        "requests": [RequestMetrics(**metrics) for metrics in data["requests"]],
+        "digest": data["digest"],  # has a default, but every report must hold it
+    }
+    return ScenarioResult(**values)
 
 
 def unrecorded(results: Path = RESULTS_DIR, cassettes: Path = CASSETTE_DIR) -> list[str]:
@@ -312,10 +405,11 @@ def summary_table(folder: Path = RESULTS_DIR) -> str:
     rows: list[str] = []
     for report in _live_reports(folder):
         info, s = report.info, report.summary
-        stale = {scenario for scenario, digest in report.scored if digest != current.get(scenario)}
+        stale = {r.scenario for r in report.scored if r.digest != current.get(r.scenario)}
         rows.append(
             f"| [{info.date}](evals/results/{report.name}.md) | {info.provider} | {info.model} "
-            f"| {_rate(s.passed, s.scored)} | {s.covered} of {info.suite} | {len(stale)} "
+            f"| {'**Partial run:** ' if is_partial(info, s) else ''}{_rate(s.passed, s.scored)} "
+            f"| {s.covered} of {info.suite} | {len(stale)} "
             f"| {s.skipped} | {s.errors + s.not_run} "
             f"| {_rate(s.valid_tool_calls, s.tool_calls)} | {s.unapproved_writes} "
             f"| {_ms(s.ttft_p50_ms)} / {_ms(s.ttft_p95_ms)} | ${s.cost_usd:.4f} |"

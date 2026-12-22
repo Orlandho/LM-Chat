@@ -34,9 +34,12 @@ const DESCRIPTION_MAX = 1024;
 const SCHEMA_MAX = 32 * 1024;
 
 /** Per startup request (the handshake, then the tool list). */
-const STARTUP_TIMEOUT_MS = 30_000;
-/** A server silent for this long on the version probe is treated as a pre-2026 one. */
-const PROBE_TIMEOUT_MS = 10_000;
+export const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
+/**
+ * The version probe gets this share of the limit. A server silent for that long is treated
+ * as a pre-2026 one, so a slow first start (a download by `npx`) needs a longer probe too.
+ */
+const PROBE_SHARE = 1 / 3;
 
 const CLIENT_INFO = { name: 'lmchat-agent', version: '0.1.0' };
 
@@ -162,6 +165,23 @@ export function renderToolResult(result: CallToolResult): string {
   return parts.join('\n');
 }
 
+/**
+ * `base` with `extra` on top; the last value of a name wins. Windows ignores the case of
+ * names and Node passes only one spelling on, so there an existing spelling is reused.
+ */
+export function mergeEnvironment(
+  base: Readonly<Record<string, string>>,
+  extra: Readonly<Record<string, string>>,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  const merged = new Map(Object.entries(base));
+  for (const [name, value] of Object.entries(extra)) {
+    const same = (existing: string): boolean => existing.toUpperCase() === name.toUpperCase();
+    merged.set((platform === 'win32' ? [...merged.keys()].find(same) : undefined) ?? name, value);
+  }
+  return Object.fromEntries(merged);
+}
+
 /** The tools of the connected MCP servers, callable by their exposed names. */
 export class McpToolbox implements ToolExecutor {
   readonly #connections: readonly Connection[];
@@ -186,7 +206,7 @@ export class McpToolbox implements ToolExecutor {
     options: Pick<McpConnectOptions, 'signal' | 'startupTimeoutMs'> = {},
   ): Promise<McpToolbox> {
     const { signal } = options;
-    const timeout = options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
+    const timeout = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
     const request = { timeout, ...(signal === undefined ? {} : { signal }) };
     const started: Transport[] = [];
     // The SDK's version probe does not take a signal; closing the transport stops it.
@@ -205,7 +225,7 @@ export class McpToolbox implements ToolExecutor {
       for (const [position, server] of servers.entries()) {
         signal?.throwIfAborted();
         const client = new Client(CLIENT_INFO, {
-          versionNegotiation: { mode: 'auto', probe: { timeoutMs: Math.min(timeout, PROBE_TIMEOUT_MS) } },
+          versionNegotiation: { mode: 'auto', probe: { timeoutMs: Math.ceil(timeout * PROBE_SHARE) } },
         });
         started.push(server.transport);
         await client.connect(server.transport, request);
@@ -254,7 +274,7 @@ export class McpToolbox implements ToolExecutor {
         transport: createStdioTransport({
           command: spec.command,
           args: [...(spec.args ?? [])],
-          env: { ...getDefaultEnvironment(), ...spec.env },
+          env: mergeEnvironment(getDefaultEnvironment(), spec.env ?? {}),
           stderr: options.stderr ?? 'inherit',
           ...(spec.cwd === undefined ? {} : { cwd: spec.cwd }),
         }),

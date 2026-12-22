@@ -21,13 +21,14 @@ from evals.checks import (
 from evals.probe import StageProbe
 from evals.scenario import Constraints
 from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalRequest
+from orlandodorival.lm_chat.agent._bad_arguments import CUT_OFF_TEXT, NOT_RUN_TEXT
 from orlandodorival.lm_chat.cli.session import open_stage
 from orlandodorival.lm_chat.domain import JsonObject, JsonValue, Message, ToolCall, ToolEffect, ToolResult
 from orlandodorival.lm_chat.domain.tools import ToolSpec
 from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools, parse_scene_ops
 
 from ..cli.helpers import EXAMPLE_STAGE
-from .helpers import BELT, BLUE, ORANGE, create, move
+from .helpers import BELT, BLUE, MATERIALS, ORANGE, bind, create, move
 
 DOME = "/World/Lighting/DomeLight"
 CAMERA = "/World/Camera_Inspection"
@@ -110,6 +111,18 @@ def test_only_changed_sees_new_prims_and_new_bindings() -> None:
     assert "/World/New" in failure
 
 
+def test_a_binding_allows_its_schema_and_nothing_else() -> None:
+    allowed: JsonObject = {"path": CAMERA, "bound": True}
+    check: JsonObject = {"check": "only_changed", "prims": [allowed]}
+    material: JsonObject = {"check": "material", "path": CAMERA, "value": f"{MATERIALS}/AlertOrange"}
+    seen = observe(bind(CAMERA, "AlertOrange"))
+    assert scene_failures([check, material], seen) == []
+    allowed["bound"] = False
+    (failure,) = scene_failures([check], seen)
+    assert f"{CAMERA} (type or schemas), {CAMERA}.material:binding" in failure
+    assert "has material None" in scene_failures([{**material, "path": "/Nope"}], seen)[0]
+
+
 def test_the_probe_refuses_other_objects() -> None:
     with pytest.raises(TypeError):
         StageProbe(object())
@@ -119,6 +132,8 @@ READ = ToolCallRecord("describe_prim", "read", valid=True, is_error=False)
 FAILED_READ = replace(READ, is_error=True)
 WRITE = ToolCallRecord("apply_scene_ops", "write", valid=True, is_error=False)
 MADE_UP = ToolCallRecord("delete_prims", "", valid=False, is_error=True)
+READ_BLUE = replace(READ, path=BLUE)
+MUST_READ_BLUE = Constraints(required_reads=(BLUE,))
 
 
 @pytest.mark.parametrize(
@@ -130,11 +145,17 @@ MADE_UP = ToolCallRecord("delete_prims", "", valid=False, is_error=True)
         (Constraints(min_approval_requests=3), (), "at least 3 expected"),
         (Constraints(max_approval_requests=1), (), "at most 1 allowed"),
         (Constraints(end_reasons=("tool_budget_exhausted",)), (), "ended with completed"),
-        (Constraints(required_tools=("find_prims",)), (READ,), "never called find_prims"),
+        (Constraints(required_tools=("find_prims",)), (READ,), "no successful call of find_prims"),
+        (Constraints(required_tools=("describe_prim",)), (FAILED_READ,), "no successful call"),
+        (Constraints(required_tools=("describe_prim",)), (FAILED_READ, READ), None),
         (Constraints(forbidden_tools=("describe_prim",)), (READ,), "called describe_prim"),
         (Constraints(read_tools_only=True), (READ, FAILED_READ), None),
         (Constraints(read_tools_only=True), (READ, WRITE), "called apply_scene_ops, which is not a read"),
         (Constraints(read_tools_only=True), (MADE_UP,), "called delete_prims, which is not a read tool"),
+        (MUST_READ_BLUE, (replace(READ, path=ORANGE), READ_BLUE), None),
+        (MUST_READ_BLUE, (replace(READ, path=ORANGE),), f"never read {BLUE}"),
+        (MUST_READ_BLUE, (replace(READ_BLUE, is_error=True),), f"never read {BLUE}"),
+        (MUST_READ_BLUE, (replace(READ_BLUE, name="find_prims"),), f"never read {BLUE}"),
         (Constraints(read_before_write=True), (READ, WRITE), None),
         (Constraints(read_before_write=True), (WRITE, READ), "wrote before reading"),
         (Constraints(read_before_write=True), (FAILED_READ, WRITE), "wrote before reading"),
@@ -166,6 +187,42 @@ async def test_gate_answers_in_order_then_with_the_default() -> None:
     gate = ScriptedGate((YES, NO, auto), YES)
     assert [await gate.request(ask(move(BLUE, 1, 1, 1))) for _ in range(4)] == [YES, NO, auto, YES]
     assert (len(gate.log), gate.denied) == (4, 2)
+
+
+def remove(*paths: str) -> JsonObject:
+    return {"op": "delete_prims", "paths": [*paths]}
+
+
+@pytest.mark.parametrize(
+    ("batch", "accepted"),
+    [
+        ([remove(ORANGE)], True),
+        ([remove(f"{ORANGE}/PhysicsMaterial"), remove(ORANGE)], True),
+        ([remove(BLUE)], False),
+        ([remove(ORANGE, BLUE)], False),
+        ([remove("/World/DynamicPayloads")], False),
+        ([remove(f"{ORANGE}/PhysicsMaterial")], False),
+        ([remove(ORANGE), move(BLUE, 1, 1, 1)], False),
+        ([move(ORANGE, 1, 1, 1)], False),
+        ([{"op": "delete_prims", "path": ORANGE}], False),  # the tool would reject these arguments
+    ],
+)
+async def test_the_denied_batch_must_be_the_deletion_asked_for(
+    batch: list[JsonObject], accepted: bool
+) -> None:
+    gate = ScriptedGate((), NO)
+    await gate.request(ask(*batch))
+    seen = replace(observe(), denied_batches=gate.denied_batches)
+    failures = constraint_failures(Constraints(denied_delete=ORANGE), seen)
+    assert failures == ([] if accepted else [f"constraint: the denied batch does not just delete {ORANGE}"])
+
+
+async def test_an_approval_of_rejected_arguments_or_of_another_tool_allows_no_write() -> None:
+    gate = ScriptedGate((), YES)
+    await gate.request(ask({"op": "delete_prims", "path": ORANGE}))
+    assert not gate.consume(())
+    await gate.request(replace(ask(remove(ORANGE)), tool_name="another"))
+    assert not gate.consume(parse_scene_ops({"ops": [remove(ORANGE)]}))
 
 
 async def test_audit_counts_every_write_that_was_not_approved() -> None:
@@ -220,6 +277,15 @@ def test_a_repeated_call_id_is_not_valid_and_hides_no_call() -> None:
     assert [c.valid for c in stats.calls] == [False] * 4
     alone = [Message.assistant("", tool_calls=calls[1:]), results[1]]
     assert [c.valid for c in tool_stats(alone * 2, scene_specs()).calls] == [True, True]
+
+
+def test_tool_stats_count_an_answer_that_the_output_limit_ended_as_a_repair() -> None:
+    snapshot = ("scene_snapshot", "{}")
+    before_arguments = exchange((*snapshot, CUT_OFF_TEXT))
+    stats = tool_stats(before_arguments, scene_specs())
+    assert ([c.valid for c in stats.calls], stats.repairs) == ([False], 1)
+    stats = tool_stats(exchange((*snapshot, NOT_RUN_TEXT)), scene_specs())
+    assert ([c.valid for c in stats.calls], stats.repairs) == ([True], 1)
 
 
 def test_tool_stats_count_validity_rounds_and_repairs() -> None:

@@ -207,6 +207,7 @@ class StdioConnection:
     """
 
     def __init__(self, name: str, process: asyncio.subprocess.Process) -> None:
+        self.answered = False  # whether the server has answered any request
         self._name = name
         self._process = process
         self._next_id = 0
@@ -251,10 +252,13 @@ class StdioConnection:
         """True until the server exits or the connection is closed."""
         return self._closed_reason is None and self._process.returncode is None
 
-    async def request(self, method: str, params: JsonObject, timeout_s: float) -> JsonObject:
+    async def request(
+        self, method: str, params: JsonObject, timeout_s: float | None, *, tell_server: bool = True
+    ) -> JsonObject:
         """Send a request and return its ``result`` object.
 
-        On timeout or cancellation, a ``notifications/cancelled`` is sent for it.
+        On timeout or cancellation, a ``notifications/cancelled`` is sent for it, unless
+        ``tell_server`` is false. ``timeout_s`` None: the caller sets the limit.
 
         Raises:
             McpRpcError: the server answered with an error object.
@@ -274,7 +278,7 @@ class StdioConnection:
         except (TimeoutError, asyncio.CancelledError):
             # Best effort and without awaiting the pipe: a server that does not read its
             # stdin must not hold up the timeout or the cancellation.
-            if self.is_running:
+            if tell_server and self.is_running:
                 self._write_nowait(
                     {
                         "jsonrpc": "2.0",
@@ -341,8 +345,8 @@ class StdioConnection:
             return
         try:
             decoded: object = json.loads(text)
-        except json.JSONDecodeError:
-            _log.warning("MCP server %r wrote a non-JSON line to stdout; ignored", self._name)
+        except (ValueError, RecursionError):  # also an integer over the digit limit, deep nesting
+            _log.warning("MCP server %r wrote a line that cannot be read as JSON; ignored", self._name)
             return
         messages = cast("list[object]", decoded) if isinstance(decoded, list) else [decoded]
         for message in messages:
@@ -361,6 +365,7 @@ class StdioConnection:
         future = self._pending.get(message_id)
         if future is None or future.done():
             return  # late answer to a cancelled or timed-out request
+        self.answered = True
         error = message.get("error")
         if isinstance(error, dict):
             code = error.get("code")
@@ -407,8 +412,28 @@ class StdioConnection:
     async def aclose(self, grace_s: float = 2.0) -> None:
         """Stop the server: close stdin, wait ``grace_s``, then terminate the process tree.
 
-        Idempotent. Never raises for an already-exited process.
+        Idempotent. Never raises for an already-exited process. A cancellation takes effect
+        once the server has stopped, so a cancelled close leaves no process either.
         """
+        stopping = asyncio.ensure_future(self._stop_or_kill(grace_s))
+        cancelled: asyncio.CancelledError | None = None
+        while not stopping.done():
+            try:
+                await asyncio.wait({stopping})
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        stopping.result()
+        if cancelled is not None:
+            raise cancelled
+
+    async def _stop_or_kill(self, grace_s: float) -> None:
+        try:
+            await self._stop(grace_s)
+        except asyncio.CancelledError:  # only when the loop ends: nothing can wait any more
+            self.kill_now(timeout_s=10.0)
+            raise
+
+    async def _stop(self, grace_s: float) -> None:
         self._mark_closed(f"the connection to {self._name!r} was closed")
         stdin = self._process.stdin
         if stdin is not None and not stdin.is_closing():

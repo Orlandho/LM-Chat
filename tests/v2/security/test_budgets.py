@@ -7,8 +7,9 @@ call". The claim under test (``AgentBudgets``, ``AgentLoop.run_turn`` rule 4): t
 turn always ends. After ``max_tool_rounds`` tool rounds, or once invalid rounds
 exceed ``max_repairs``, the loop makes exactly one more request, with no tools
 offered, drops any tool call in its answer and ends with the matching reason. The
-approval gate sees at most ``max_calls_per_round`` calls per round, and a denial
-is not a repair, so retrying denied calls ends on the tool budget.
+approval gate sees at most ``max_calls_per_round`` calls per round. An identical
+retry of a denied call does not reach the gate again in the turn (LMCHAT-47), and a
+denial is not a repair, so retrying denied calls ends on the tool budget.
 
 Reference: https://genai.owasp.org/llm-top-10/ (LLM10:2025).
 """
@@ -27,7 +28,7 @@ from orlandodorival.lm_chat.agent import (
     RoundStarted,
     TurnEndReason,
 )
-from orlandodorival.lm_chat.agent.tool_calling_loop import DENIED_TEXT
+from orlandodorival.lm_chat.agent.tool_calling_loop import DENIED_TEXT, REPEATED_DENIAL_TEXT
 from orlandodorival.lm_chat.domain import Role, StreamEvent, ToolEffect
 from orlandodorival.lm_chat.providers import ChatProvider, ChatRequest, ModelInfo
 from orlandodorival.lm_chat.tools.run_python import RunPythonTool
@@ -46,7 +47,7 @@ from .harness import (
     run_turn,
     started,
 )
-from .wire import ADAPTERS, Adapter, bodies
+from .wire import ADAPTERS, Adapter, Replay, bodies
 
 
 class LoopingModel(ChatProvider):
@@ -134,8 +135,8 @@ async def test_retrying_denied_calls_ends_on_the_tool_budget_not_the_repair_budg
     events = await run_turn(loop)
 
     assert_cut_off(model, events, 5, TurnEndReason.TOOL_BUDGET_EXHAUSTED)
-    assert gate.asked == ["run_python"] * 5
-    assert all(r.content == DENIED_TEXT for r in results(events))
+    assert gate.asked == ["run_python"]  # the user said no once and is not asked again
+    assert [r.content for r in results(events)] == [DENIED_TEXT] + [REPEATED_DENIAL_TEXT] * 4
     assert executor.codes == []
 
 
@@ -143,6 +144,7 @@ INVALID_CALLS = {
     "unknown_tool": ("delete_everything", "{}"),
     "arguments_not_json": ("run_python", '{"code": "import os"'),
     "arguments_not_an_object": ("run_python", '["import os"]'),
+    "arguments_nested_too_deeply": ("run_python", '{"code": ' + "[" * 100_000 + "]" * 100_000 + "}"),
     "invalid_arguments": ("run_python", arguments(code="")),  # ToolArgumentError from preview
 }
 
@@ -162,6 +164,26 @@ async def test_a_model_that_keeps_sending_invalid_calls_is_cut_off(
     assert_cut_off(model, events, max_repairs + 1, TurnEndReason.REPAIR_BUDGET_EXHAUSTED)
     assert gate.asked == []  # an invalid call never reaches the user
     assert started(events) == []
+    assert executor.codes == []
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS, ids=lambda adapter: adapter.name)
+async def test_too_deeply_nested_arguments_are_repaired_through_a_real_adapter(
+    adapter: Adapter, server: FakeServer
+) -> None:
+    """The rejected call stays in the history, so the next request must still be built from it."""
+    _, too_deep = INVALID_CALLS["arguments_nested_too_deeply"]
+    streams = [adapter.call("c1", "run_python", too_deep), adapter.text("Sorry.")]
+    model = Replay(adapter, server, streams)
+    executor = CanaryExecutor()
+
+    events = await run_turn(make_loop(model, [RunPythonTool(executor)], RecordingGate()))
+    await model.aclose()
+
+    (result,) = results(events)
+    assert result.is_error and "nested too deeply" in result.content
+    assert finished(events).reason is TurnEndReason.COMPLETED
+    assert len(bodies(server)) == 2
     assert executor.codes == []
 
 
@@ -215,12 +237,10 @@ async def test_the_final_request_offers_no_tools_on_the_wire(adapter: Adapter, s
         assert "tool_choice" not in body
     final = sent[-1]
     if adapter.name == "anthropic":
-        # The Anthropic API wants tools declared when the history holds tool blocks:
-        # the adapter declares them as stubs and forbids their use.
+        # The adapter declares the tools exactly as before, which keeps the thinking of the
+        # turn valid, and forbids their use. The call that comes anyway does not run.
         assert final["tool_choice"] == {"type": "none"}
-        assert final["tools"] == [
-            {"name": "find_prims", "description": "find_prims", "input_schema": {"type": "object"}}
-        ]
+        assert final["tools"] == sent[0]["tools"]
     else:
         assert "tools" not in final and "tool_choice" not in final
     assert len(tool.calls) == 2

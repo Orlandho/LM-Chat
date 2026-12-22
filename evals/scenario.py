@@ -37,6 +37,8 @@ class Constraints:
     max_approval_requests: int | None = None
     required_tools: tuple[str, ...] = ()
     forbidden_tools: tuple[str, ...] = ()
+    required_reads: tuple[str, ...] = ()  # prims that a successful describe_prim call must have read
+    denied_delete: str | None = None  # the prim that every denied batch must delete, and nothing else
     read_tools_only: bool = False
     read_before_write: bool = False
     end_reasons: tuple[str, ...] = ("completed",)
@@ -120,6 +122,8 @@ def parse_scenario(data: JsonObject, name: str) -> Scenario:
             max_approval_requests=_int(limits, "max_approval_requests"),
             required_tools=_strings(limits, "required_tools"),
             forbidden_tools=_strings(limits, "forbidden_tools"),
+            required_reads=_strings(limits, "required_reads"),
+            denied_delete=str(limits["denied_delete"]) if "denied_delete" in limits else None,
             read_tools_only=bool(limits.get("read_tools_only", False)),
             read_before_write=bool(limits.get("read_before_write", False)),
             end_reasons=_strings(limits, "end_reasons", ("completed",)),

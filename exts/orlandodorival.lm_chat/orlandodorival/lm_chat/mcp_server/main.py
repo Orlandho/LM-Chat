@@ -68,8 +68,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     client = _take_stdout()
     try:
         server = _open(args.stage, allow_writes=args.allow_writes, save_to=args.save_to)
-        _LOG.info("serving %s with tools: %s", args.stage, ", ".join(server.tool_names))
-        asyncio.run(_serve(server, client))
+        try:
+            _LOG.info("serving %s with tools: %s", args.stage, ", ".join(server.tool_names))
+            asyncio.run(_serve(server, client))
+        finally:
+            server.close()
     except KeyboardInterrupt:
         return EXIT_INTERRUPTED
     except ModuleNotFoundError as error:
@@ -85,14 +88,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _take_stdout() -> int:
-    """Point file descriptor 1 at stderr and return a private one for the real stdout."""
+    """Point file descriptor 1 at stderr and return a private one for the real stdout.
+
+    The private one is always above 2. ``os.dup`` returns the lowest free number, so in a
+    process started without a stdin or stderr it would take their place, and anything
+    written to file descriptor 2 would reach the client.
+    """
+    stderr = 2
+    while (null := os.open(os.devnull, os.O_RDWR)) <= stderr:
+        pass  # fills a standard descriptor that was closed
+    os.close(null)
     client = os.dup(1)
-    try:
-        os.dup2(2, 1)
-    except OSError:  # started without a stderr
-        null = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(null, 1)
-        os.close(null)
+    os.dup2(stderr, 1)
     return client
 
 
@@ -111,7 +118,7 @@ async def _serve(server: StageServer, client: int) -> None:
 
     def stop(code: int) -> None:
         # Between two callbacks of the loop, so never in the middle of a tool call.
-        loop.call_soon_threadsafe(_exit_now, code)
+        loop.call_soon_threadsafe(_exit_now, server, code)
 
     for name in ("SIGINT", "SIGBREAK"):  # SIGBREAK (Ctrl-Break) exists only on Windows
         if hasattr(signal, name):
@@ -121,8 +128,9 @@ async def _serve(server: StageServer, client: int) -> None:
         await server.server.run(read_stream, write_stream, server.server.create_initialization_options())
 
 
-def _exit_now(code: int) -> None:
+def _exit_now(server: StageServer, code: int) -> None:
     """End the process without waiting for the SDK's thread, which is blocked reading stdin."""
+    server.close()
     logging.shutdown()
     os._exit(code)
 

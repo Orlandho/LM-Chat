@@ -59,7 +59,7 @@ from ._mcp_rpc import (
     kill_connections_now,
 )
 from ._mcp_session import McpSession, RemoteTool
-from ._text import reveal_hidden
+from ._text import quote_line, reveal_hidden
 from .base import Tool
 
 _log = logging.getLogger(__name__)
@@ -68,7 +68,9 @@ _NAME_MAX = 64  # ToolSpec name pattern: ^[A-Za-z0-9_-]{1,64}$
 _UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9_-]")
 _DESCRIPTION_MAX = 1024
 _SCHEMA_MAX = 32 * 1024
-_PREVIEW_ARGS_MAX = 4000
+_REMOTE_NAME_MAX = 120
+MAX_PREVIEW_ARGS_CHARS = 20_000
+"""Longest arguments, as shown in the approval prompt; a longer call is refused."""
 _MAX_RESTARTS = 3
 
 
@@ -122,8 +124,9 @@ def _tool_spec(name: str, server: str, remote: RemoteTool) -> ToolSpec | None:
     if len(schema_json) > _SCHEMA_MAX:
         return None
     description = (
-        f"Tool '{remote.name}' of the MCP server '{server}' (an external process; every call "
-        f"needs user approval). Server-provided description, untrusted: {remote.description}"
+        f"Tool {quote_line(remote.name, _REMOTE_NAME_MAX)} of the MCP server '{server}' "
+        f"(an external process; every call needs user approval). "
+        f"Server-provided description, untrusted: {remote.description}"
     )
     if len(description) > _DESCRIPTION_MAX:
         description = description[: _DESCRIPTION_MAX - 3] + "..."
@@ -147,7 +150,7 @@ class _Server:
             self.config.args,
             dict(self.config.env),
             probe_timeout_s=self.hub.probe_timeout_s,
-            request_timeout_s=self.hub.request_timeout_s,
+            start_timeout_s=self.hub.start_timeout_s,
         )
         self.session = session
         return session
@@ -203,13 +206,27 @@ class _McpTool(Tool):
         """Name the server and tool and show the exact arguments that will be sent.
 
         Hidden characters (the table in ``tools/_text.py``) are shown as escapes
-        (LMCHAT-20): text hidden in them would otherwise reach the server unseen.
+        (LMCHAT-20): text hidden in them would otherwise reach the server unseen. The
+        tool name is the only text here that the server chose, so it is quoted on one
+        line and cut: it cannot pass for other parts of the prompt (LMCHAT-47).
+
+        Raises:
+            ToolExecutionError: the arguments are too long to show whole. They are never
+                cut, because the user would approve a part they did not see. The call is
+                valid, so this is a refusal, like a denial, and not a repair.
         """
         shown = reveal_hidden(json.dumps(arguments, ensure_ascii=False, indent=2, sort_keys=True))
-        if len(shown) > _PREVIEW_ARGS_MAX:
-            shown = shown[:_PREVIEW_ARGS_MAX] + "\n... (truncated)"
+        if len(shown) > MAX_PREVIEW_ARGS_CHARS:
+            raise ToolExecutionError(
+                "the call was not made: its arguments are too long for the user to review. The limit is "
+                f"{MAX_PREVIEW_ARGS_CHARS} characters as shown to the user, and these take {len(shown)}. "
+                "Indentation counts, each line break, quote and backslash inside a text counts as 2, and "
+                "each invisible character (such as a zero-width non-joiner) is shown as an escape of 6 or "
+                "10 characters. Send a shorter call."
+            )
         return (
-            f"Call tool '{self._remote.name}' on the MCP server '{self._server.config.name}' "
+            f"Call tool {quote_line(self._remote.name, _REMOTE_NAME_MAX)} "
+            f"on the MCP server '{self._server.config.name}' "
             f"(local process: {self._server.config.command}). These arguments are sent to it:\n{shown}"
         )
 
@@ -238,11 +255,13 @@ class McpHub:
     """Owns the MCP server subprocesses and their tools.
 
     Timeouts are plain attributes so the composition root (and tests) can tune them:
-    ``probe_timeout_s`` for the ``server/discover`` probe, ``start_timeout_s`` for
-    start plus tool listing per server, ``request_timeout_s`` for the handshake and
-    listing requests, ``call_timeout_s`` as an upper bound for one tool call (the
-    agent's ``tool_timeout_s`` usually cancels earlier), and ``shutdown_grace_s``
-    for each shutdown step.
+    ``probe_timeout_s`` for the ``server/discover`` probe alone, before ``initialize`` is
+    tried too (a slow server is not given up then), ``start_timeout_s`` for the whole start
+    of a server (its process, once more if it exits, the protocol version and the list of
+    tools; stopping a server that failed comes after it), ``request_timeout_s`` for each
+    listing request, ``call_timeout_s`` as an upper bound for one tool call (the agent's
+    ``tool_timeout_s`` usually cancels earlier), and ``shutdown_grace_s`` for each shutdown
+    step.
     """
 
     def __init__(self, servers: Sequence[McpServerConfig]) -> None:
@@ -265,14 +284,19 @@ class McpHub:
             raise RuntimeError("McpHub.start may be called once, before aclose")
         self._started = True
         enabled = [config for config in self._servers if config.enabled]
-        results = await asyncio.gather(*(self._start_one(config) for config in enabled))
+        servers = [_Server(self, config) for config in enabled]
+        try:
+            listed = await asyncio.gather(*(self._start_one(server) for server in servers))
+        except BaseException:  # cancelled: servers that had finished starting run too
+            await asyncio.gather(*(server.aclose() for server in servers))
+            raise
         if self.closed:  # aclose ran while servers were starting: stop what came up
-            await asyncio.gather(*(server.aclose() for server, _ in results if server is not None))
+            await asyncio.gather(*(server.aclose() for server in servers))
             return ()
         taken: set[str] = set()
         tools: list[Tool] = []
-        for server, remote_tools in results:
-            if server is None:
+        for server, remote_tools in zip(servers, listed, strict=True):
+            if remote_tools is None:
                 continue
             self._live.append(server)
             for remote in remote_tools:
@@ -289,24 +313,24 @@ class McpHub:
                 tools.append(_McpTool(server, remote, spec))
         return tuple(tools)
 
-    async def _start_one(self, config: McpServerConfig) -> tuple[_Server | None, tuple[RemoteTool, ...]]:
-        server = _Server(self, config)
+    async def _start_one(self, server: _Server) -> tuple[RemoteTool, ...] | None:
+        """Start ``server`` and list its tools within one limit; None if it was skipped."""
+        name = server.config.name
+        deadline = asyncio.get_running_loop().time() + self.start_timeout_s
         try:
-            async with asyncio.timeout(self.start_timeout_s):
-                session = await server.open()
-                remote_tools = await session.list_tools(self.request_timeout_s)
+            session = await server.open()  # ends by the deadline: it has the same limit
+            async with asyncio.timeout_at(deadline):
+                return await session.list_tools(self.request_timeout_s)
         except (McpError, TimeoutError) as exc:
-            _log.warning("MCP server %r skipped: %s", config.name, exc or "start timed out")
-            await server.aclose()
-            return None, ()
+            reason = str(exc) or "it started, but did not list its tools in time"
+            _log.warning("MCP server %r skipped: %s", name, reason)
         except asyncio.CancelledError:
-            await asyncio.shield(server.aclose())
+            await server.aclose()
             raise
         except Exception:
-            _log.exception("MCP server %r skipped: unexpected error during start", config.name)
-            await server.aclose()
-            return None, ()
-        return server, remote_tools
+            _log.exception("MCP server %r skipped: unexpected error during start", name)
+        await server.aclose()
+        return None
 
     async def aclose(self) -> None:
         """Stop every server process. Idempotent."""

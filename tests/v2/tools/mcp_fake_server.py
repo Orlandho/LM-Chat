@@ -13,6 +13,25 @@ Modes:
     legacy-silent  like ``legacy``, but never answers requests sent before ``initialize``.
     legacy-strict  like ``legacy``, but exits on any request sent before ``initialize``.
     modern-future  modern server that only supports "2099-01-01".
+    modern-dual    speaks both eras; once ``server/discover`` settled the connection as modern
+                   it answers ``initialize`` with -32022, like the official Python SDK.
+    modern-odd     refuses ``initialize`` and never answers ``server/discover``.
+    modern-lax     answers ``initialize`` too, with a modern version.
+    modern-strict  exits on ``initialize``.
+
+``MODE+START`` changes how it starts. No start depends on the clock:
+
+    +late          reads nothing until the client has sent ``initialize``, then answers in
+                   order: a server that was still starting when the probe timed out.
+    +reversed      like ``+late``, but answers the latest message first.
+    +reversed-once  like ``+reversed`` the first time; started again, it reads at once.
+    +stubborn      reads at once, but keeps running when its input ends. It then creates
+                   ``PID_FILE.eof``.
+    +mute          runs and reads, but never answers.
+    +exit          exits at once with code 7.
+
+While a file ``PID_FILE.hold`` exists, the server waits before it reads anything. The ``slow``
+tool creates ``PID_FILE.busy`` when it starts.
 """
 
 from __future__ import annotations
@@ -21,9 +40,10 @@ import json
 import os
 import sys
 import time
+from collections.abc import Iterable, Iterator
 from typing import Any
 
-MODE = sys.argv[1]
+MODE, _, START = sys.argv[1].partition("+")
 MODERN = "2026-07-28"
 LEGACY = "2025-06-18"
 SUPPORTED = ["2099-01-01"] if MODE == "modern-future" else [MODERN]
@@ -75,6 +95,8 @@ def call_tool(request_id: RequestId, params: dict[str, Any]) -> None:
     elif name == "crash":
         os._exit(3)
     elif name == "slow":
+        with open(sys.argv[2] + ".busy", "w", encoding="utf-8"):
+            pass
         time.sleep(30)
         reply(request_id, {"content": [{"type": "text", "text": "late"}]})
     elif name == "weird.name/x":
@@ -93,16 +115,27 @@ def call_tool(request_id: RequestId, params: dict[str, Any]) -> None:
         error(request_id, -32602, f"Unknown tool: {name}")
 
 
+def refuse_initialize(request_id: RequestId) -> None:
+    if MODE == "modern-strict":
+        sys.exit(2)
+    if MODE == "modern-dual":
+        error(request_id, -32022, "Unsupported protocol version", {"supported": SUPPORTED})
+    elif MODE == "modern-lax":
+        reply(request_id, {"protocolVersion": MODERN, "capabilities": {}})
+    else:
+        error(request_id, -32601, f"initialize is not supported; supported versions: {SUPPORTED}")
+
+
 def handle_modern(message: dict[str, Any]) -> None:
     request_id = message.get("id")
     method = message.get("method")
     params: dict[str, Any] = message.get("params") or {}
-    if request_id is None:
+    if request_id is None or (MODE == "modern-odd" and method == "server/discover"):
         return
     meta: dict[str, Any] = params.get("_meta") or {}
     version = meta.get("io.modelcontextprotocol/protocolVersion")
     if method == "initialize":
-        error(request_id, -32601, f"initialize is not supported; supported versions: {SUPPORTED}")
+        refuse_initialize(request_id)
         return
     if version is None or "io.modelcontextprotocol/clientCapabilities" not in meta:
         error(request_id, -32602, "missing required _meta fields")
@@ -167,7 +200,24 @@ def handle_legacy(message: dict[str, Any]) -> None:
         error(request_id, -32601, f"Method not found: {method}")
 
 
+def messages() -> Iterator[dict[str, Any]]:
+    for raw in sys.stdin.buffer:
+        line = raw.decode("utf-8").strip()
+        if line:
+            yield json.loads(line)
+
+
+def held_until_initialize(incoming: Iterator[dict[str, Any]]) -> Iterable[dict[str, Any]]:
+    held: list[dict[str, Any]] = []
+    for message in incoming:
+        held.append(message)
+        if message.get("method") == "initialize":
+            break
+    return held if START == "late" else reversed(held)
+
+
 def main() -> None:
+    started_before = os.path.exists(sys.argv[2])
     with open(sys.argv[2], "w", encoding="utf-8") as pid_file:
         pid_file.write(str(os.getpid()))
     # The names of the variables this process received, one per line. Names only:
@@ -175,11 +225,22 @@ def main() -> None:
     with open(sys.argv[2] + ".env", "w", encoding="utf-8") as env_file:
         env_file.write("\n".join(sorted(os.environ)))
     print(f"fake MCP server starting in mode {MODE}", file=sys.stderr, flush=True)
+    if START == "exit":
+        sys.exit(7)
+    while os.path.exists(sys.argv[2] + ".hold"):
+        time.sleep(0.01)
     handler = handle_modern if MODE.startswith("modern") else handle_legacy
-    for raw in sys.stdin.buffer:
-        line = raw.decode("utf-8").strip()
-        if line:
-            handler(json.loads(line))
+    incoming = messages()
+    if START in ("late", "reversed") or (START == "reversed-once" and not started_before):
+        for message in held_until_initialize(incoming):
+            handler(message)
+    for message in incoming:
+        if START != "mute":
+            handler(message)
+    if START == "stubborn":
+        with open(sys.argv[2] + ".eof", "w", encoding="utf-8"):
+            pass
+        time.sleep(600)
 
 
 if __name__ == "__main__":

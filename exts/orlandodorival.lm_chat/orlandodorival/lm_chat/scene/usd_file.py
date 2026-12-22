@@ -33,6 +33,7 @@ exported to another folder points at a path relative to that folder.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -44,7 +45,9 @@ from typing import cast
 from pxr import Sdf, Usd
 
 from ..domain.errors import SceneError, SceneUnavailableError
+from .file_lock import retry_while_locked
 from .gateway import SceneGateway
+from .list_stage_files import is_remote, path_key
 from .session_argument import SESSION_ARGUMENT, without_session_argument
 from .usd_gateway import UsdSceneGateway
 
@@ -270,7 +273,13 @@ class UsdFileStage:
         if _same_file(target, self._path):
             return self.save()
         layers = self._stage.GetUsedLayers(includeClipLayers=True)
-        if any(layer.realPath and _same_file(target, Path(layer.realPath)) for layer in layers):
+        paths = [layer.realPath for layer in layers if layer.realPath]
+        # A layer on a network share is compared by name only, because its host may not answer
+        # now. A target on a share is compared with all: one share can have several names.
+        near = paths if is_remote(str(target)) else [path for path in paths if not is_remote(path)]
+        if path_key(str(target)) in {path_key(path) for path in paths} or (
+            target.exists() and any(_same_file(target, Path(path)) for path in near)
+        ):
             raise SceneError(f"could not write {target}: the stage uses that file as a sublayer or reference")
         self._write(target, {})
         return target
@@ -287,13 +296,14 @@ class UsdFileStage:
                 raise SceneError(f"could not write {target}")
             if target.exists():
                 shutil.copymode(target, temporary)
-            temporary.replace(target)
+            retry_while_locked(lambda: temporary.replace(target))
         except SceneError:
             raise
         except Exception as error:
             raise SceneError(f"could not write {target}: {_first_line(error)}") from error
         finally:
-            temporary.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):  # it must not hide why the write failed
+                retry_while_locked(lambda: temporary.unlink(missing_ok=True))
 
 
 def _mark_edited(layer: Sdf.Layer) -> None:

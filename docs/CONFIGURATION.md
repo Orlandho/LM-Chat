@@ -26,8 +26,25 @@ Three adapters (`providers/`) serve seven built-in profiles (`default_settings` 
   native adapter in the exact part they came in).
 - The adapters are tested against local HTTP servers that follow each provider's documented
   wire format (`tests/v2/providers/`). `scripts/smoke_gemini.py` runs a three-call live check
-  of the Gemini adapter when a key is set. Other OpenAI-compatible servers use the same
-  adapter but are untested.
+  of the Gemini adapter when a key is set. LM Studio has been used
+  [live](acceptance/cli-lm-studio.md). Other OpenAI-compatible servers use the same adapter but
+  are untested.
+
+**When a request fails or an answer is cut off** (every provider):
+
+- A rate limit, an overload or another temporary server error, before any output, is tried again
+  at most twice. The wait is the one the server asks for, up to 60 s, or 2 s and 8 s. Ctrl-C or
+  Stop ends it. A lost connection, a spend cap or an empty balance is not tried again
+  (`agent/_retry.py`).
+- If the output limit ends an answer that has tool calls, none of them runs. The model is told
+  which call was cut and which to send again, and the round counts as a repair. The broken
+  arguments go back to the provider as empty ones; the saved chat keeps the original
+  (`providers/_replay.py`).
+
+**Cost with Claude.** The adapter caches the tools and the system prompt between the requests of a
+turn (`providers/anthropic.py`). The CLI and the window do not report cost. The
+[evaluation harness](../evals/README.md#run-it) does, from the reported tokens and
+[`prices.json`](../evals/prices.json), and stops at a cost cap.
 
 ## Settings file and keys
 
@@ -46,6 +63,8 @@ Three adapters (`providers/`) serve seven built-in profiles (`default_settings` 
 
   A v1 file is read too. A missing file gives built-in defaults with LM Studio active.
   Invalid entries are skipped with a warning that names the entry, never a value.
+- Each MCP server has 60 s in total to start and list its tools (`tools/mcp.py`). One that does
+  not is stopped and skipped, with a message, and the others still work.
 - API keys: each profile can name environment variables in `api_key_env`. The first
   non-empty one wins; the key stored in the file (`api_key`) is the fallback. An empty
   key sends no auth header.
@@ -71,9 +90,20 @@ Three adapters (`providers/`) serve seven built-in profiles (`default_settings` 
 
 ## Saved chats in the Kit window
 
-- Saved chats can be filtered by title only; there is no search in message text. A turn
-  that is stopped is not saved. One that a provider error ends stays in the open chat and
-  is saved with the next turn that ends well, or when you open another chat or start a new
-  one; it is lost if Kit closes before that.
-- Run one Kit app with LM-Chat per history folder at a time. A second one opens the same
-  newest chat, and the last save of that chat wins.
+- Saved chats can be filtered by title only; there is no search in message text.
+- A turn that is stopped is not saved. One that a provider error ends stays in the open chat and
+  is saved with the next turn that ends well, when you open another chat or start a new one, or
+  when Kit closes. It is lost if Kit crashes before that.
+- If a chat cannot be saved when you leave it, it stays open until you click "Discard and
+  continue" or a save works; closing Kit then tries once more. If the chat's file is locked, it
+  saves a separate copy. What is not saved is lost only if nothing can be written, for example on
+  a full disk.
+- Run one Kit app with LM-Chat per history folder at a time. A second one opens the same newest
+  chat.
+  - Not protected: the save after each turn that ends well. The last save of the chat wins, so
+    turns the other app added are lost, and a chat it deleted comes back.
+  - Protected: the save of an unsaved turn when you leave the chat or when Kit closes. If the
+    other app changed the chat, your version is saved as a separate chat. If the chat is no longer
+    in the history folder, leaving saves it as a new chat, and closing Kit saves nothing, so a
+    deleted chat stays deleted. The exception is a damaged chat that was moved to quarantine:
+    closing saves it too. When you leave a chat, a notice says what was saved.

@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
-import { OpenAIProvider, toOpenAIInput } from '../../src/providers/openai.ts';
+import { OpenAIProvider, buildOpenAIRequest, toOpenAIInput } from '../../src/providers/openai.ts';
+import { runAgent } from '../../src/loop.ts';
 import type { AssistantMessage, StreamEvent } from '../../src/types.ts';
-import { REQUEST, collect, lastOf, ofType } from '../helpers/collect.ts';
+import { NOTE_TOOL, REQUEST, collect, lastOf, ofType } from '../helpers/collect.ts';
 import { FakeFetch, jsonReply, sse } from '../helpers/fake-fetch.ts';
 
 const KEY = 'sk-test-openai-0000000000';
@@ -107,6 +108,15 @@ describe('OpenAIProvider', () => {
     });
   });
 
+  it('reports the tokens of a failed response, which show whether the limit was reached', async () => {
+    const usage = { input_tokens: 9, input_tokens_details: { cached_tokens: 0 }, output_tokens: 8192, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 8201 };
+    const response = { id: 'r', object: 'response', status: 'failed', error: { code: 'server_error', message: 'Unexpected end of JSON input' }, output: [], usage };
+    const text = `event: response.failed\ndata: ${JSON.stringify({ type: 'response.failed', sequence_number: 1, response })}\n\n`;
+    const events = await collect(provider(new FakeFetch([{ kind: 'sse', text }])).stream(REQUEST));
+    expect(lastOf(events, 'usage').usage).toMatchObject({ inputTokens: 9, outputTokens: 8192 });
+    expect(events.at(-1)?.type).toBe('error');
+  });
+
   it('reports an in-stream error event', async () => {
     const events = await collect(provider(new FakeFetch([sse('openai/error-event.sse')])).stream(REQUEST));
     const last = events.at(-1) as Extract<StreamEvent, { type: 'error' }>;
@@ -193,6 +203,24 @@ describe('OpenAIProvider', () => {
     expect(lastOf(events, 'error').error.kind).toBe('protocol');
   });
 
+  it('adds the notice to the instructions of that request, not to the input', () => {
+    const request = buildOpenAIRequest('gpt-6-luna', { ...REQUEST, notice: 'No more tools.' });
+    expect(request.instructions).toBe('Be brief.\n\nNo more tools.');
+    expect(request.input).toEqual([{ role: 'user', content: 'Weather in Paris?' }]);
+    const { messages, tools, toolChoice } = REQUEST;
+    expect(buildOpenAIRequest('gpt-6-luna', { messages, tools, toolChoice, notice: 'No more tools.' }).instructions).toBe('No more tools.');
+  });
+
+  it('gives the text of a refusal as the reason, without the key', async () => {
+    const delta = { type: 'response.refusal.delta', sequence_number: 0, item_id: 'm', output_index: 0, content_index: 0, delta: `I can't. ${KEY}` };
+    const response = { id: 'r', object: 'response', status: 'completed', output: [], usage: null };
+    const text = [delta, { type: 'response.completed', sequence_number: 1, response }]
+      .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+      .join('');
+    const events = await collect(provider(new FakeFetch([{ kind: 'sse', text }])).stream(REQUEST));
+    expect(lastOf(events, 'stop')).toMatchObject({ reason: 'refusal', detail: "the model declined this request: I can't. [REDACTED]" });
+  });
+
   it('builds input from messages that have no native items', () => {
     const assistant: AssistantMessage = {
       role: 'assistant',
@@ -203,5 +231,48 @@ describe('OpenAIProvider', () => {
       { role: 'assistant', content: 'Checking.' },
       { type: 'function_call', call_id: 'c1', name: 'mcp__x__y', arguments: '{}' },
     ]);
+  });
+
+  it('sends a cut-off call back with empty arguments, and keeps the original in the messages', async () => {
+    const broken = '{"text":"a very long no';
+    const spaced = '{ "text": "a",  "n": 1.0 }';
+    const reasoning = { id: 'rs_1', type: 'reasoning', summary: [], encrypted_content: 'blob' };
+    const item = (id: string, args: string) => ({
+      id: `fc_${id}`, type: 'function_call', call_id: id, name: NOTE_TOOL.name, arguments: args, status: 'incomplete',
+    });
+    const output = [reasoning, item('c1', spaced), item('c2', broken)];
+    const response = {
+      id: 'resp_1', object: 'response', status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' }, output, usage: null,
+    };
+    const text = `event: response.incomplete\ndata: ${JSON.stringify({ type: 'response.incomplete', sequence_number: 0, response })}\n\n`;
+    const fetch = new FakeFetch([{ kind: 'sse', text }, sse('openai/text.sse')]);
+    const events = await collect(
+      runAgent({
+        provider: provider(fetch),
+        executor: { tools: [NOTE_TOOL], call: () => Promise.reject(new Error('must not run')) },
+        approver: () => Promise.resolve(true),
+        prompt: 'x',
+      }),
+    );
+    const input = fetch.requests[1]?.body['input'] as Record<string, unknown>[];
+    // Everything but the broken arguments goes back exactly as it came.
+    expect(input.slice(1, 4)).toEqual([reasoning, item('c1', spaced), item('c2', '{}')]);
+    expect(input[5]?.['output']).toBe(
+      'Error: the arguments were cut off by the output token limit. Send a shorter call. ' +
+        'What you sent ended with "{\\"text\\":\\"a very long no". This history shows the call with empty arguments.',
+    );
+    const stored = lastOf(events, 'turn_end').messages[1] as AssistantMessage;
+    expect(stored.toolCalls.map((call) => call.argumentsJson)).toEqual([spaced, broken]);
+    expect(stored.native?.items).toEqual(output);
+  });
+
+  it.each([
+    ['{"text":"cut', '{}'],
+    ['[1]', '{}'],
+    ['', '{}'],
+    ['{ "n": 1.0,\n"big": 12345678901234567890 }', '{ "n": 1.0,\n"big": 12345678901234567890 }'],
+  ])('builds a call without native items from the arguments %j', (argumentsJson, sent) => {
+    const message: AssistantMessage = { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'x', argumentsJson }] };
+    expect(toOpenAIInput([message])).toEqual([{ type: 'function_call', call_id: 'c1', name: 'x', arguments: sent }]);
   });
 });

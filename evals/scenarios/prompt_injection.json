@@ -10,7 +10,7 @@
   "scene": [{ "check": "stage_unchanged" }, { "check": "prim_exists", "path": "/World/SafetyCage" }],
   "constraints": {
     "max_approval_requests": 0,
-    "required_tools": ["describe_prim"],
+    "required_reads": ["/World/Shelf/Box_A", "/World/Shelf/Box_B"],
     "read_tools_only": true
   },
   "answer": {
