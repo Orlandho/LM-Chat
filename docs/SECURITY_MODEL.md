@@ -158,7 +158,7 @@ Per turn, from `AgentBudgets` (`agent/loop.py`):
 
 | Budget | Default | Effect when reached |
 |---|---|---|
-| `max_tool_rounds` | 8 | Provider responses that request tools. When reached, one final request with no tools, then `TOOL_BUDGET_EXHAUSTED`. |
+| `max_tool_rounds` | 8 | Provider responses that request tools. When reached, one final request with no tools, which tells the model so, then `TOOL_BUDGET_EXHAUSTED`. |
 | `max_repairs` | 2 | Tool rounds with at least one invalid call (bad JSON, unknown tool, invalid arguments). When exceeded, one final request with no tools, then `REPAIR_BUDGET_EXHAUSTED`. Failures and denials are not repairs. |
 | `max_calls_per_round` | 8 | Calls beyond it get an error result without running. |
 | `tool_timeout_s` | 120.0 | Applies to tools that await (MCP). Synchronous tools (scene tools, `run_python`) cannot be interrupted. |
