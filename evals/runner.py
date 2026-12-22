@@ -27,7 +27,14 @@ from orlandodorival.lm_chat.providers.openai_compat import OpenAICompatProvider
 from orlandodorival.lm_chat.providers.presets import create_provider
 
 from .audit import AuditedStage, ScriptedGate
-from .cassette import CASSETTE_DIR, Cassette, CassetteError, RecordingProxy, ReplayServer
+from .cassette import (
+    CASSETTE_DIR,
+    Cassette,
+    CassetteError,
+    RecordingProxy,
+    ReplayServer,
+    holds_private_data,
+)
 from .checks import Observation, score, tool_stats
 from .metering import MeteredProvider, RequestMetrics, path_scrubber
 from .pricing import CostBudget, find_price
@@ -35,6 +42,7 @@ from .probe import StageProbe
 from .scenario import Scenario, load_scenarios
 
 DEFAULT_MAX_OUTPUT_TOKENS = 4096
+WITHHELD = "[withheld: may hold private data]"
 
 
 class Status(StrEnum):
@@ -82,6 +90,24 @@ class ScenarioResult:
     auth_failed: bool = False
     stale_requests: int = 0  # replay only: requests that differ from the recorded ones
     digest: str = ""  # ``Scenario.digest`` at the time of the run
+
+
+def withhold_private(result: ScenarioResult, secrets: Sequence[str]) -> ScenarioResult:
+    """``result`` without the texts that may hold a secret or a home folder; the score stays."""
+
+    def clean(text: str) -> str:
+        return WITHHELD if holds_private_data((text,), secrets) else text
+
+    cleaned = replace(
+        result,
+        answer=clean(result.answer),
+        reasons=[clean(text) for text in result.reasons],
+        notes=[clean(text) for text in result.notes],
+        tools_called=[clean(text) for text in result.tools_called],
+    )
+    if cleaned != result:
+        cleaned.notes.append("a text of this run was withheld: it may hold private data")
+    return cleaned
 
 
 def local_adapter(upstream: str) -> ProviderFactory:
@@ -231,6 +257,7 @@ async def run_live(
                 )
             if cassettes is not None and result.status in (Status.PASS, Status.FAIL):
                 _record(target, result, proxy, today, cassettes)
+            result = withhold_private(result, (target.config.api_key,))
             results.append(result)
             on_result(result)
             if budget.exceeded or result.auth_failed:
@@ -268,9 +295,21 @@ def _record(target: Target, result: ScenarioResult, proxy: RecordingProxy, today
 def find_cassettes(
     folder: Path = CASSETTE_DIR, provider: str = "", model: str = "", scenarios: Iterable[str] = ()
 ) -> list[Cassette]:
-    """The recorded cassettes that match the filters, in a stable order. Empty filters match all."""
+    """The recorded cassettes that match the filters, in a stable order. Empty filters match all.
+
+    Raises:
+        CassetteError: a JSON file under ``folder`` is not a cassette, or is not where a
+            cassette with its content belongs. Skipping it would hide a recording.
+    """
     wanted = set(scenarios)
-    loaded = [Cassette.load(path) for path in sorted(folder.glob("*/*/*.json"))]
+    loaded: list[Cassette] = []
+    for path in sorted(folder.rglob("*.json")):
+        cassette = Cassette.load(path)
+        expected = cassette.location(folder)
+        if path != expected:
+            here, there = path.relative_to(folder).as_posix(), expected.relative_to(folder).as_posix()
+            raise CassetteError(f"cassette in the wrong place: {here} should be {there}")
+        loaded.append(cassette)
     return [
         c
         for c in loaded

@@ -46,6 +46,10 @@
         "max_approval_requests": { "type": "integer", "minimum": 0 },
         "required_tools": { "type": "array", "items": { "type": "string" } },
         "forbidden_tools": { "type": "array", "items": { "type": "string" } },
+        "read_tools_only": {
+          "type": "boolean",
+          "description": "Every call must be to an offered READ tool. A tool that does not exist also fails."
+        },
         "read_before_write": { "type": "boolean", "description": "A READ call must come before the first WRITE call." },
         "end_reasons": {
           "type": "array",
@@ -58,10 +62,26 @@
     "answer": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Case-insensitive regular expressions on the final answer.",
       "properties": {
-        "matches": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-        "not_matches": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+        "last_line": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The last line must be exactly these keys with these values, as key=value. The prompt has to ask for it. Text values are written in lower case with underscores.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "value"],
+            "properties": {
+              "key": { "type": "string", "pattern": "^[a-z][a-z_]*$" },
+              "value": { "type": ["number", "string"], "pattern": "^[a-z][a-z_]*$" }
+            }
+          }
+        },
+        "matches": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Case-insensitive regular expressions on the whole answer. Only for names that have one spelling, such as a file name; never to judge wording."
+        }
       }
     }
   },

@@ -184,8 +184,8 @@ async def _live(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
             on_result=keep,
         )
     finally:  # an interrupted run still reports the results that were paid for
-        if results:
-            written = _report(info, results, args.results, config.api_key)
+        if results or budget.spent:
+            written = _report(replace(info, spent_usd=budget.spent), results, args.results, config.api_key)
     s = summarize(results, info.planned)
     complete = s.scored and not (s.errors or s.not_run or s.unapproved_writes)
     return 0 if complete and written else 1
@@ -193,7 +193,7 @@ async def _live(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
 
 def _report(info: RunInfo, results: Sequence[ScenarioResult], folder: Path, key: str) -> bool:
     """Write the reports and print the totals. False when the reports were refused."""
-    s = summarize(results, info.planned)
+    s = summarize(results, info.planned, info.spent_usd)
     print(
         f"\nPassed {s.passed}/{s.scored}, covered {s.covered} of {info.suite} scenarios, "
         f"skipped {s.skipped}, errors {s.errors}, not run {s.not_run}, estimated cost ${s.cost_usd:.4f}"
@@ -204,6 +204,15 @@ def _report(info: RunInfo, results: Sequence[ScenarioResult], folder: Path, key:
         print(f"error: {exc}", file=sys.stderr)
         return False
     return True
+
+
+def _gaps(asked: Sequence[str], repeats: int, recorded: set[tuple[str, int]]) -> list[str]:
+    """What has no recording: a scenario by its id, or one of its repeats as ``id #2``."""
+    gaps: list[str] = []
+    for scenario in asked:
+        missing = [n for n in range(1, repeats + 1) if (scenario, n) not in recorded]
+        gaps += [scenario] if len(missing) == repeats else [f"{scenario} #{n}" for n in missing]
+    return gaps
 
 
 async def _replay(args: argparse.Namespace) -> int:
@@ -224,7 +233,8 @@ async def _replay(args: argparse.Namespace) -> int:
             status = 1
     for (provider, model), results in runs.items():
         recorded = [c for c in cassettes if (c.provider, c.model) == (provider, model)]
-        missing = sorted(set(asked) - {c.scenario for c in recorded})
+        repeats = max(c.repeat for c in recorded)
+        missing = _gaps(asked, repeats, {(c.scenario, c.repeat) for c in recorded})
         if missing:
             print(f"Not recorded for {provider}/{model}: {', '.join(missing)}")
             if args.scenarios:  # asked for by name
@@ -235,10 +245,10 @@ async def _replay(args: argparse.Namespace) -> int:
             model=model,
             date=max(c.recorded_on for c in recorded),
             commit=_commit(),
-            repeat=max(c.repeat for c in recorded),
+            repeat=repeats,
             max_cost_usd=0.0,
             max_output_tokens=recorded[0].max_output_tokens,
-            planned=len(results) + len(missing),
+            planned=len(asked) * repeats,
             suite=suite,
         )
         print("\n" + to_markdown(info, results))
