@@ -98,9 +98,10 @@ class ChatRequest:
     turn offered and that the model can no longer call. An adapter whose API needs the same
     tool list in every request of a turn declares them as not callable; the others ignore it.
 
-    ``closing_note`` is a text of the app itself about this request, sent after the tool
-    results that end ``messages``. Each adapter puts it where its API takes the app's words,
-    never inside a tool result, which a model must not take instructions from.
+    ``closing_note`` is a text of the app itself about this request, which must end with tool
+    results. Each adapter puts it where its API takes the app's words (after the results for
+    Anthropic, at the end of the system prompt for the others), never inside a tool result,
+    which a model must not take instructions from.
     """
 
     model: str
