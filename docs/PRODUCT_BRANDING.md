@@ -22,8 +22,9 @@ The names and identifiers that LM-Chat 2.0 uses, and where each one is defined.
 `kit/` paths are relative to the Python package folder, and `data/` paths to the
 extension folder `exts/orlandodorival.lm_chat/`.
 
-Users see the name **LM Chat**, without a hyphen. The repository is `LM-Chat`, because GitHub names have
-no spaces, and most of the documentation, the logs and the prompts still write LM-Chat.
+In Omniverse, users see the name **LM Chat**, without a hyphen. The repository is `LM-Chat`, because GitHub
+names have no spaces, and most of the documentation, the logs, the CLI, the MCP server and the system prompt
+still write LM-Chat.
 
 The extension ID must not change. NVIDIA's community registry and Kit identify an extension by it, so another
 ID would be another extension: installed copies would not be updated, and the old entry would stay.

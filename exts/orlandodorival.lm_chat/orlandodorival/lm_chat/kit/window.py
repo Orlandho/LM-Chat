@@ -505,7 +505,7 @@ class TranscriptEntry:
 
 
 class ChatWindow(ChatView):
-    """The ``LM-Chat`` window: saved chats, transcript, status, prompt, New chat, Send, Stop."""
+    """The ``LM Chat`` window: saved chats, transcript, status, prompt, New chat, Send, Stop."""
 
     def __init__(self, controller: ChatController) -> None:
         self._controller = controller
