@@ -266,10 +266,10 @@ Limits of the design:
    - **NVIDIA's [community registry](https://docs.omniverse.nvidia.com/kit/docs/kit-registry-reference/latest/community/extensions.html),**
      which lists a release about a day after it is published. Once, in **Window > Extensions**, open the menu
      (☰), **Settings**, and add a registry with the name `kit/community` and the URL
-     `https://dw290v42wisod.cloudfront.net/exts/kit/community`. Then search for `lm chat` among the community
-     extensions, install it, turn it on and skip step 2. Check that the version is 2.0.0 or later: the
-     registry has listed 1.3.0, a withdrawn release of the old code. This way has not been tried with
-     version 2 yet.
+     `https://dw290v42wisod.cloudfront.net/exts/kit/community`. Then search for `lm chat` in the **THIRD
+     PARTY** tab, under "Community - Unverified", install it, turn it on and skip step 2. Check that the
+     version is 2.0.0 or later: on 2026-12-22 the registry still listed 1.3.0, a withdrawn release of the old
+     code that no longer installs. This way has not been tried with version 2 yet.
 2. Start your Kit app with these arguments, or add that folder to the extension search
    paths and enable `orlandodorival.lm_chat` in **Window > Extensions**
    ([Kit manual](https://docs.omniverse.nvidia.com/kit/docs/kit-manual/latest/guide/extensions_advanced.html)):
