@@ -97,6 +97,14 @@ python -m evals table --write README.md                   # refresh the results 
 Providers: `lm_studio`, `ollama`, `openai`, `anthropic`, `gemini` (native API). Keys come from
 the environment only; the harness never opens your LM-Chat settings.
 
+**OpenAI.** The harness uses the Python adapter, that is, Chat Completions. Current models such as
+`gpt-6-luna` run there with tools but without reasoning, so a result does not measure the model
+with reasoning. In each run of a scenario the first request is refused and sent once more with
+`reasoning_effort: "none"`; the cost check counts the two as one. Models that take tools only in the
+Responses API do not work here; the TypeScript agent uses that API. All this follows OpenAI's
+documentation and a scripted server: no live OpenAI call has succeeded yet. Details:
+[Providers](../docs/CONFIGURATION.md#providers).
+
 A live run writes `results/<date>-<provider>-<model>.json` and `.md`, and one cassette per
 scenario under `cassettes/<provider>/<model>/`. An interrupted run still writes its report.
 

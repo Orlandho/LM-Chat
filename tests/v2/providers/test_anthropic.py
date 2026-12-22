@@ -7,12 +7,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import socket
 from dataclasses import replace
 
 import pytest
 
 from orlandodorival.lm_chat.domain import (
+    BlockKind,
+    ContentBlock,
     Done,
     FinishReason,
     Message,
@@ -572,6 +575,59 @@ async def test_final_request_without_tools_keeps_a_valid_history(server: FakeSer
         "role": "assistant",
         "content": [{"type": "tool_use", "id": "t1", "name": "get_weather", "input": {}}],
     }
+
+
+@pytest.mark.parametrize("text", ["\n\n", " \t"])
+@pytest.mark.parametrize("reasoning", [(), (ReasoningBlock("", "sig"),)], ids=["alone", "thinking"])
+def test_an_answer_of_only_whitespace_is_left_out(text: str, reasoning: tuple[ReasoningBlock, ...]) -> None:
+    empty = Message.assistant(text, reasoning=reasoning)
+    # The thinking of the last answer would be kept; that of the one before is always left out.
+    history = (Message.user("a"), empty, Message.user("b"), empty)
+    sent = build_body(ChatRequest("claude", history))["messages"]
+    assert sent == [{"role": "user", "content": "a"}, {"role": "user", "content": "b"}]
+
+
+@pytest.mark.parametrize("texts", [("\n\n", ""), ("Hello.", "\n\n"), ("\n\n", "Hello.")])
+def test_whitespace_text_next_to_other_blocks_is_sent_unchanged(texts: tuple[str, str]) -> None:
+    # Thinking after a text is valid only while that text is the same.
+    first, second = texts
+    answer = Message.assistant(
+        first + second,
+        tool_calls=(ToolCall("t1", "get_weather", "{}"),),
+        reasoning=(ReasoningBlock("", "sig"),),
+        blocks=(
+            ContentBlock(BlockKind.TEXT, text=first),
+            ContentBlock(BlockKind.REASONING, 0),
+            ContentBlock(BlockKind.TEXT, text=second),
+            ContentBlock(BlockKind.TOOL_CALL, 0),
+        ),
+    )
+    history = (Message.user("a"), answer, Message.tool(ToolResult("t1", "get_weather", "ok")))
+    sent = build_body(ChatRequest("claude", history, tools=(TOOL,)))["messages"][1]["content"]
+    after = [{"type": "text", "text": second}] if second else []  # an empty text is never sent
+    assert sent == [
+        {"type": "text", "text": first},
+        {"type": "thinking", "thinking": "", "signature": "sig"},
+        *after,
+        {"type": "tool_use", "id": "t1", "name": "get_weather", "input": {}},
+    ]
+
+
+def test_call_ids_of_another_server_are_sent_as_valid_ones() -> None:
+    foreign = ["functions.get_prim:0", "functions:get_prim.0", "llamada-ñ", "t1\n", ""]
+    fitting = ["toolu_01A-b", "call_9"]
+    ids = foreign + fitting
+    history = (
+        Message.user("q"),
+        Message.assistant("", tool_calls=tuple(ToolCall(i, "get_weather", "{}") for i in ids)),
+        *(Message.tool(ToolResult(i, "get_weather", "ok")) for i in ids),
+    )
+    sent = build_body(ChatRequest("claude", history, tools=(TOOL,)))["messages"]
+    calls = [block["id"] for block in sent[1]["content"]]
+    assert calls == [block["tool_use_id"] for block in sent[2]["content"]]
+    assert all(re.fullmatch(r"[a-zA-Z0-9_-]+", i) for i in calls)
+    assert len(set(calls)) == len(ids)
+    assert calls[len(foreign) :] == fitting
 
 
 async def test_redacted_thinking_round_trips_unchanged(server: FakeServer) -> None:

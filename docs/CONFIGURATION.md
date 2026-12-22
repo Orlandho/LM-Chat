@@ -29,6 +29,26 @@ Three adapters (`providers/`) serve seven built-in profiles (`default_settings` 
   of the Gemini adapter when a key is set. LM Studio has been used
   [live](acceptance/cli-lm-studio.md). Other OpenAI-compatible servers use the same adapter but
   are untested.
+- Redirects are not followed, so a key never reaches another host. The error names the status:
+  correct the base URL.
+
+**OpenAI models.** The Python adapter uses Chat Completions. This is what OpenAI documents
+(read on 2026-12-22) and what the adapter does; it is tested against a scripted server only, and
+no live OpenAI call has succeeded yet.
+
+- From GPT-5.4 on, Chat Completions takes tools only with `reasoning_effort` set to `none`, and most
+  current models default to `medium`. When `api.openai.com` refuses a request with tools (HTTP 400 or
+  422), the adapter sends it once more with `none`. If that is accepted, it does so from the start
+  for that model until the provider is created again. So these models use tools **without reasoning**.
+  Documented examples: `gpt-6-luna`, `gpt-6-sol`, `gpt-5.6-terra`.
+- Models that take tools only in the Responses API **do not work** with this adapter. Documented
+  examples: GPT-6 Astra, GPT-6.1 Sol and Terra, GPT-6.2 Astra and Sol. The error shows the server's
+  message; if the two refusals differ, it adds that the model may need that API. The
+  [TypeScript agent](../ts/agent/README.md) uses the Responses API.
+- Sources: [migration guide](https://developers.openai.com/api/docs/guides/migrate-to-responses),
+  [reasoning](https://developers.openai.com/api/docs/guides/reasoning),
+  [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna),
+  [changelog](https://developers.openai.com/api/docs/changelog).
 
 **When a request fails or an answer is cut off** (every provider):
 
