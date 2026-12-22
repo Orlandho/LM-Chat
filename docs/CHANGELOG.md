@@ -115,7 +115,11 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   tool-call validity, latency, tokens and cost; a cost cap per run; live runs recorded as
   cassettes that CI replays without network or keys. No live results yet. The
   OpenAI-compatible adapter takes `upstream_url`, so that a proxy in front of the server
-  does not change the request dialect. (LMCHAT-41)
+  does not change the request dialect. A live run stops at the first lost connection, and a
+  run with missing results is reported as partial. (LMCHAT-41)
+- The OpenAI-compatible adapter asks every server for token usage while streaming
+  (`stream_options.include_usage`), LM Studio and Ollama included. A server that refuses the
+  option gets the request again without it, and is not asked again. (LMCHAT-41)
 - Saved chats in the Kit window (LMCHAT-22): each turn that ends without a provider error
   is saved, the newest chat comes back when the extension starts again, and a "Saved
   chats" list opens, filters (by title), refreshes and deletes chats (two clicks: Delete,

@@ -35,8 +35,6 @@ from .helpers import (
 )
 
 SCENARIO_IDS = sorted(path.stem for path in SCENARIO_DIR.glob("*.json"))
-# Offered only once LMCHAT-17 is merged; until then the scenario must be skipped.
-NEEDS_AUDIT_TOOL = "audit_missing_assets"
 
 
 def raw(name: str = "single_edit") -> JsonObject:
@@ -48,7 +46,7 @@ def raw(name: str = "single_edit") -> JsonObject:
 
 def test_all_scenarios_load_and_have_a_scripted_solution() -> None:
     assert [s.id for s in load_scenarios()] == SCENARIO_IDS
-    assert set(SCENARIO_IDS) == {*solutions(), NEEDS_AUDIT_TOOL}
+    assert set(SCENARIO_IDS) == set(solutions())
 
 
 @pytest.mark.parametrize("scenario_id", sorted(solutions()))
@@ -449,16 +447,16 @@ async def test_the_budget_scenario_really_hits_the_budget() -> None:
     assert (result.end_reasons, result.tool_rounds) == (["tool_budget_exhausted"], 2)
 
 
-async def test_the_audit_scenario_runs_only_where_the_tool_exists() -> None:
-    rounds = [
-        tool_round(("a", NEEDS_AUDIT_TOOL, "{}")),
-        text_round("Missing: ./props/pallet_v3.usda and ./textures/label_front.png"),
-    ]
-    result = await play(NEEDS_AUDIT_TOOL, rounds)
-    if result.status is Status.SKIPPED:
-        assert result.reasons == [f"needs the tool {NEEDS_AUDIT_TOOL}"]
-    else:
-        assert result.status is Status.PASS
+async def test_the_audit_tool_reports_the_files_the_scenario_expects_without_local_paths() -> None:
+    (scenario,) = load_scenarios(["audit_missing_assets"])
+    model = FakeProvider(*solutions()[scenario.id])
+    await play(scenario.id, model)
+    (told,) = [m.tool_result for m in model.requests[-1].messages if m.tool_result]
+    assert not told.is_error
+    assert "2 do not resolve" in told.content
+    assert all(re.search(pattern, told.content) for pattern in scenario.answer_matches)
+    assert str(scenario.stage.parent) not in told.content
+    assert scenario.stage.parent.as_posix() not in told.content
 
 
 # --------------------------------------------------------------------------- loading

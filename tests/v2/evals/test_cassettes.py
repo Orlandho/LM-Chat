@@ -8,6 +8,7 @@ only recordings of real models belong in ``evals/cassettes``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import AsyncIterator
@@ -32,6 +33,7 @@ from evals.cassette import (
 )
 from evals.pricing import FREE, CostBudget, Price
 from evals.runner import (
+    CUT_ANSWER,
     WITHHELD,
     ScenarioResult,
     Status,
@@ -44,6 +46,7 @@ from evals.runner import (
 from evals.scenario import load_scenarios
 from orlandodorival.lm_chat.domain import JsonObject, JsonValue, Message, ProviderErrorKind, StreamError
 from orlandodorival.lm_chat.providers import ChatRequest, ProviderConfig, ProviderKind
+from orlandodorival.lm_chat.providers.presets import create_provider
 
 from ..providers.fake_server import SENTINEL_KEY, FakeServer, Script, collect, sse, terminal_of
 from .helpers import BLUE, written
@@ -213,6 +216,152 @@ async def test_the_cost_cap_aborts_the_run(tmp_path: Path) -> None:
     assert find_cassettes(tmp_path) == []
 
 
+class RefusesUsage(SequenceServer):
+    """Answers 400 to a request with ``stream_options``, as an old or strict server may."""
+
+    async def _handle(self, request: web.Request) -> web.StreamResponse:
+        if "stream_options" in await request.json():
+            return web.json_response({"error": {"message": "unknown field stream_options"}}, status=400)
+        return await super()._handle(request)
+
+
+async def test_a_run_against_a_server_without_the_usage_option_is_recorded_and_replays(
+    tmp_path: Path,
+) -> None:
+    server = RefusesUsage(move_call(), answer("Moved."))
+    await server.start()
+    budget = CostBudget(FREE, 1)
+    try:
+        (live,) = await run_live(
+            target(server),
+            load_scenarios(["single_edit"]),
+            repeat=1,
+            budget=budget,
+            today=TODAY,
+            cassettes=tmp_path,
+        )
+    finally:
+        await server.stop()
+    assert (live.status, len(live.requests), live.requests[0].input_tokens) == (Status.PASS, 2, None)
+    (cassette,) = find_cassettes(tmp_path)
+    assert [i.status for i in cassette.interactions] == [400, 200, 200]
+    assert [i.total_ms for i in cassette.answered()] == [m.total_ms for m in live.requests]
+    again = await replay(cassette)
+    assert (again.status, again.notes, again.stale_requests) == (Status.PASS, [], 0)
+    assert again.requests == live.requests
+
+
+# --------------------------------------------------------------------------- lost connection
+
+
+class RawServer:
+    """Answers each connection with the next raw bytes and closes it, as a dying server does."""
+
+    def __init__(self, *answers: bytes) -> None:
+        self.answers = list(answers)
+        self.hits = 0
+
+    async def __aenter__(self) -> ProviderConfig:
+        self._server = await asyncio.start_server(self._answer, "127.0.0.1", 0)
+        port = self._server.sockets[0].getsockname()[1]
+        return ProviderConfig(ProviderKind.OPENAI_COMPAT, f"http://user:pw@127.0.0.1:{port}/v1")
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self._server.close()
+        await self._server.wait_closed()
+
+    async def _answer(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        head = await reader.readuntil(b"\r\n\r\n")
+        size = re.search(rb"content-length: (\d+)", head, re.IGNORECASE)
+        await reader.readexactly(int(size[1]) if size else 0)
+        self.hits += 1
+        writer.write(self.answers.pop(0) if self.answers else b"")
+        await writer.drain()
+        writer.close()
+
+
+HEAD = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n"
+CHUNKED = HEAD + b"Transfer-Encoding: chunked\r\n\r\n"
+HALF = chunk({"content": "Which one"})
+WHOLE = HEAD + b"\r\n" + b"".join(answer("Which one?\nstatus=needs_clarification"))
+
+
+def http_chunk(data: bytes) -> bytes:
+    return f"{len(data):x}\r\n".encode() + data + b"\r\n"
+
+
+@pytest.mark.parametrize(
+    ("dying", "detail"),
+    [
+        (b"", "ServerDisconnectedError"),  # closed without an answer
+        (CHUNKED + http_chunk(HALF), "ClientPayloadError"),  # dropped in the middle
+        # Dropped after the finish marker: the product adapter alone reports this as an error too.
+        (CHUNKED + http_chunk(HALF + chunk({}, "stop")), "ClientPayloadError"),
+        (HEAD + b"\r\n" + HALF, "the answer ended before it was complete"),  # no length to compare with
+        (CHUNKED + http_chunk(HALF) + b"0\r\n\r\n", "the answer ended before it was complete"),
+    ],
+)
+async def test_the_run_stops_at_the_first_lost_connection_and_names_the_server(
+    tmp_path: Path, dying: bytes, detail: str
+) -> None:
+    server = RawServer(WHOLE, dying, WHOLE)
+    async with server as config:
+        results = await run_live(
+            Target("lm_studio", MODEL, config),
+            load_scenarios(["ambiguous_request"]),
+            repeat=5,
+            budget=CostBudget(FREE, 1),
+            today=TODAY,
+            cassettes=tmp_path,
+        )
+    assert [r.status for r in results] == [Status.PASS, Status.ERROR]
+    real = config.base_url.replace("user:pw@", "")
+    assert results[1].reasons == [f"lost the connection to {real} ({detail})"]
+    assert results[1].connection_lost
+    assert server.hits == 2
+    assert [c.repeat for c in find_cassettes(tmp_path)] == [1]
+
+
+async def test_a_server_that_is_gone_stops_the_run(tmp_path: Path) -> None:
+    async with RawServer() as config:
+        pass
+    results = await run_live(
+        Target("lm_studio", MODEL, config),
+        load_scenarios(["ambiguous_request", "single_edit"]),
+        repeat=2,
+        budget=CostBudget(FREE, 1),
+        today=TODAY,
+        cassettes=tmp_path,
+    )
+    assert [r.connection_lost for r in results] == [True]
+    assert "ClientConnectorError" in results[0].reasons[0]
+
+
+async def test_an_error_that_is_not_the_connection_does_not_stop_the_run(upstream: FakeServer) -> None:
+    upstream.script("POST", CHAT, Script(delay_s=5))
+    slow = replace(target(upstream), config=replace(target(upstream).config, request_timeout_s=0.1))
+    results = await run_live(
+        slow,
+        load_scenarios(["ambiguous_request"]),
+        repeat=2,
+        budget=CostBudget(FREE, 1),
+        today=TODAY,
+        cassettes=None,
+    )
+    assert [(r.status, r.connection_lost) for r in results] == [(Status.ERROR, False)] * 2
+    assert results[0].reasons == [f"provider: timeout: request to {upstream.base_url} timed out"]
+
+
+@pytest.mark.parametrize("kind", list(ProviderKind))
+async def test_every_adapter_words_a_cut_answer_the_same_way(kind: ProviderKind) -> None:
+    async with RawServer(HEAD + b"\r\n: nothing\n\n") as config:
+        provider = create_provider(replace(config, kind=kind))
+        error = terminal_of(await collect(provider, ChatRequest("m", (Message.user("x"),))))
+        await provider.aclose()
+    assert isinstance(error, StreamError)
+    assert error.message.startswith(CUT_ANSWER)
+
+
 async def test_recording_can_be_turned_off(tmp_path: Path) -> None:
     results, _ = await record(None, answer("a"), answer("b"), repeat=2)
     assert [r.repeat for r in results] == [1, 2]
@@ -223,14 +372,11 @@ async def test_recording_can_be_turned_off(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("real_url", "field", "usage"),
-    [
-        ("https://api.openai.com/v1", "max_completion_tokens", True),
-        ("http://localhost:1234/v1", "max_tokens", False),
-    ],
+    ("real_url", "field"),
+    [("https://api.openai.com/v1", "max_completion_tokens"), ("http://localhost:1234/v1", "max_tokens")],
 )
 async def test_the_request_dialect_is_the_one_of_the_real_server(
-    upstream: FakeServer, real_url: str, field: str, usage: bool
+    upstream: FakeServer, real_url: str, field: str
 ) -> None:
     upstream.script("POST", CHAT, Script(chunks=answer("hi")))
     proxy = RecordingProxy(upstream.base_url)
@@ -241,7 +387,7 @@ async def test_the_request_dialect_is_the_one_of_the_real_server(
     (interaction,) = proxy.interactions
     assert isinstance(interaction.request, dict)
     assert interaction.request[field] == 5
-    assert ("stream_options" in interaction.request) is usage
+    assert interaction.request["stream_options"] == {"include_usage": True}
     assert upstream.requests[0].body == interaction.request
 
 

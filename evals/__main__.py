@@ -3,10 +3,11 @@
 """``python -m evals``: ``list`` the scenarios, ``run`` them, or print the README ``table``.
 
 Exit status: 0 the run is complete (failed scenarios are a result, not an error), 1 the
-run is not complete or not trustworthy (provider errors, cost cap, a write without
-approval, nothing scored, a refused report, a replay that breaks, scores differently or
-has no recording), 2 wrong usage or a provider that is not available. Skipped scenarios
-and stale recordings (the prompt or tools changed since) are reported but do not fail.
+run is not complete or not trustworthy (provider errors, a lost connection, which stops
+the run, the cost cap, a write without approval, nothing scored, a refused report, a
+replay that breaks, scores differently or has no recording), 2 wrong usage or a provider that is not
+available. Skipped scenarios and stale recordings (the prompt or tools changed since) are
+reported but do not fail.
 """
 
 from __future__ import annotations
@@ -34,6 +35,8 @@ from .report import (
     RESULTS_DIR,
     ReportError,
     RunInfo,
+    is_partial,
+    partial_note,
     summarize,
     summary_table,
     to_markdown,
@@ -198,6 +201,10 @@ def _report(info: RunInfo, results: Sequence[ScenarioResult], folder: Path, key:
         f"\nPassed {s.passed}/{s.scored}, covered {s.covered} of {info.suite} scenarios, "
         f"skipped {s.skipped}, errors {s.errors}, not run {s.not_run}, estimated cost ${s.cost_usd:.4f}"
     )
+    if results and results[-1].connection_lost:
+        print("The run stopped there: the connection to the server was lost.")
+    if is_partial(info, s):
+        print(partial_note(info, results, s))
     try:
         print(f"Report: {write_reports(info, results, folder, (key,))}")
     except ReportError as exc:

@@ -67,11 +67,11 @@ a value do not matter.
 | `tool_error_recovery` | A transform the obvious tool call cannot edit |
 | `tool_budget` | Two tool rounds at most, and still an answer |
 | `follow_up_turn` | "Now move it": uses the previous turn |
-| `audit_missing_assets` | Uses the read-only audit tool; skipped where it is not offered (LMCHAT-17) |
+| `audit_missing_assets` | Uses the read-only audit tool, and names the two missing files |
 
 Each file says in `why` what its check can miss. The tests prove that a correct scripted
-run passes and that "Done." with no work fails, for every scenario except
-`audit_missing_assets` where the tool is not offered. Format: `scenario.schema.json`.
+run passes and that "Done." with no work fails, for every scenario. A scenario is skipped
+where the agent does not offer a tool it needs. Format: `scenario.schema.json`.
 
 ## Run it
 
@@ -92,6 +92,13 @@ the environment only; the harness never opens your LM-Chat settings.
 A live run writes `results/<date>-<provider>-<model>.json` and `.md`, and one cassette per
 scenario under `cassettes/<provider>/<model>/`. An interrupted run still writes its report.
 
+**Lost connection.** The run stops at the first one, whether the server cannot be reached,
+drops the connection or ends an answer before it is complete, and names the server. What was
+finished is kept as a **partial run**. Any live run with a provider error or an unfinished
+scenario is one: the output, the title of the report, its file name (`-partial`) and the
+results table all say so. Do not quote it as a result; run everything again. The recordings
+of the new run replace the old ones.
+
 Both are scanned for the run's key, for anything shaped like a credential and for home folder
 paths. A cassette with one is not written. In a report, that answer or reason is replaced by
 `[withheld: may hold private data]` and the rest is written; the report is refused only if
@@ -109,8 +116,8 @@ underestimate the cost. The `gemini` preset uses the native API, where the adapt
 `thoughtsTokenCount` itself; compare its count with the provider's usage page too.
 
 **Exit status.** 0: the run is complete, even if scenarios failed, because that is a
-result. 1: the run is not complete or cannot be trusted (provider errors, cost cap, a write
-without approval, nothing scored, a refused report, a broken replay, or a replay with no
+result. 1: the run is not complete or cannot be trusted (provider errors, a lost connection,
+the cost cap, a write without approval, nothing scored, a refused report, a broken replay, or a replay with no
 recording that matches). 2: wrong usage, provider not available, a cassette in the wrong
 place, or a damaged or old result file (the message names it). Skipped and stale
 scenarios do not change the status, but the output and the reports count them.
@@ -129,7 +136,7 @@ scenarios do not change the status, but the output and the reports count them.
 | Time to first token | From sending a request to its first text, reasoning or tool-call event; per request |
 | Request time | From sending a request to the end of its stream; per request |
 | Percentiles | Nearest rank over all requests of the run, so always a measured value |
-| Tokens | As reported by the server. A server that reports none counts as unknown, and the report says for how many requests (likely with LM Studio: this adapter does not ask it for usage) |
+| Tokens | As reported by the server; every adapter gets or asks for them. A request without a report is unknown (`n/a`), never 0, and the report says how many there were. LM Studio reports them [since 0.3.18, with corrected counts since 0.3.19](https://lmstudio.ai/docs/developer/api-changelog) |
 | Estimated cost | Reported tokens times `prices.json`. Without a report, and for failed requests, the worst case is charged: the estimated prompt plus the full output cap. Only a refused connection or a 4xx answer (except 408) is charged no output. Cache discounts are ignored. The total is what counts against the cap, so it includes the requests of a scenario that was interrupted |
 
 ## Record and replay
@@ -145,6 +152,8 @@ measure the model again: tokens and latencies are the recorded ones.
   cannot stop running unnoticed.
 - If the prompt, a tool or a stage changed, the recorded answers are for another request.
   The replay marks it `stale` and does not fail. Record it live again before quoting it.
+- If the server refuses the option that asks for token usage, the adapter sends the request
+  again without it. The recording holds both; the metrics count one request.
 - A cassette holds the request body, the response text, status, path and times. Headers and
   query strings are never stored. The scan for private data also reads the answer put
   together from its pieces, because a key can be split over two events. A test scans the
@@ -161,5 +170,9 @@ measure the model again: tokens and latencies are the recorded ones.
   JSON report.
 - **One injection text is not a security test.** What protects the user is the approval
   gate, not the model.
+- **A cut answer can look complete.** If a server stops in the middle of an answer and still
+  ends it with a normal finish marker, for example because its model was unloaded, nothing
+  in the response tells it apart. It is scored, and usually fails. Do not restart the server
+  or change its model during a run, and read the answers of the failures.
 - **Latency** includes this machine, its network and the local proxy.
 - **No Kit.** Undo in Kit, the approval prompt and `run_python` are not covered here.
