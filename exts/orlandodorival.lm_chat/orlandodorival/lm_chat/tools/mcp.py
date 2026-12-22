@@ -255,11 +255,12 @@ class McpHub:
 
     Timeouts are plain attributes so the composition root (and tests) can tune them:
     ``probe_timeout_s`` for the ``server/discover`` probe alone, before ``initialize`` is
-    tried too (a slow server is not given up then), ``start_timeout_s`` for a started
-    server to settle a protocol version, and again for listing all its tools,
-    ``request_timeout_s`` for each listing request, ``call_timeout_s`` as an upper bound
-    for one tool call (the agent's ``tool_timeout_s`` usually cancels earlier), and
-    ``shutdown_grace_s`` for each shutdown step.
+    tried too (a slow server is not given up then), ``start_timeout_s`` for the whole start
+    of a server (its process, once more if it exits, the protocol version and the list of
+    tools; stopping a server that failed comes after it), ``request_timeout_s`` for each
+    listing request, ``call_timeout_s`` as an upper bound for one tool call (the agent's
+    ``tool_timeout_s`` usually cancels earlier), and ``shutdown_grace_s`` for each shutdown
+    step.
     """
 
     def __init__(self, servers: Sequence[McpServerConfig]) -> None:
@@ -282,14 +283,19 @@ class McpHub:
             raise RuntimeError("McpHub.start may be called once, before aclose")
         self._started = True
         enabled = [config for config in self._servers if config.enabled]
-        results = await asyncio.gather(*(self._start_one(config) for config in enabled))
+        servers = [_Server(self, config) for config in enabled]
+        try:
+            listed = await asyncio.gather(*(self._start_one(server) for server in servers))
+        except BaseException:  # cancelled: servers that had finished starting run too
+            await asyncio.gather(*(server.aclose() for server in servers))
+            raise
         if self.closed:  # aclose ran while servers were starting: stop what came up
-            await asyncio.gather(*(server.aclose() for server, _ in results if server is not None))
+            await asyncio.gather(*(server.aclose() for server in servers))
             return ()
         taken: set[str] = set()
         tools: list[Tool] = []
-        for server, remote_tools in results:
-            if server is None:
+        for server, remote_tools in zip(servers, listed, strict=True):
+            if remote_tools is None:
                 continue
             self._live.append(server)
             for remote in remote_tools:
@@ -306,25 +312,24 @@ class McpHub:
                 tools.append(_McpTool(server, remote, spec))
         return tuple(tools)
 
-    async def _start_one(self, config: McpServerConfig) -> tuple[_Server | None, tuple[RemoteTool, ...]]:
-        server = _Server(self, config)
+    async def _start_one(self, server: _Server) -> tuple[RemoteTool, ...] | None:
+        """Start ``server`` and list its tools within one limit; None if it was skipped."""
+        name = server.config.name
+        deadline = asyncio.get_running_loop().time() + self.start_timeout_s
         try:
-            session = await server.open()
-            async with asyncio.timeout(self.start_timeout_s):
-                remote_tools = await session.list_tools(self.request_timeout_s)
+            session = await server.open()  # ends by the deadline: it has the same limit
+            async with asyncio.timeout_at(deadline):
+                return await session.list_tools(self.request_timeout_s)
         except (McpError, TimeoutError) as exc:
             reason = str(exc) or "it started, but did not list its tools in time"
-            _log.warning("MCP server %r skipped: %s", config.name, reason)
-            await server.aclose()
-            return None, ()
+            _log.warning("MCP server %r skipped: %s", name, reason)
         except asyncio.CancelledError:
-            await asyncio.shield(server.aclose())
+            await server.aclose()
             raise
         except Exception:
-            _log.exception("MCP server %r skipped: unexpected error during start", config.name)
-            await server.aclose()
-            return None, ()
-        return server, remote_tools
+            _log.exception("MCP server %r skipped: unexpected error during start", name)
+        await server.aclose()
+        return None
 
     async def aclose(self) -> None:
         """Stop every server process. Idempotent."""

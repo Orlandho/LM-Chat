@@ -24,10 +24,13 @@ from orlandodorival.lm_chat.domain import ToolEffect, ToolExecutionError
 from orlandodorival.lm_chat.tools import _mcp_session
 from orlandodorival.lm_chat.tools._mcp_rpc import (
     INHERITED_ENV_VARS,
+    McpConnectionClosed,
+    McpError,
     StdioConnection,
     kill_connections_now,
     server_environment,
 )
+from orlandodorival.lm_chat.tools._mcp_session import Era, McpSession, RemoteTool
 from orlandodorival.lm_chat.tools.base import Tool
 from orlandodorival.lm_chat.tools.mcp import (
     MAX_PREVIEW_ARGS_CHARS,
@@ -155,7 +158,9 @@ async def test_legacy_server_that_exits_on_the_probe_is_restarted_for_initialize
         await started.hub.aclose()
 
 
-@pytest.mark.parametrize("mode", ["modern+late", "modern-dual+late", "modern+reversed"])
+@pytest.mark.parametrize(
+    "mode", ["modern+late", "modern-dual+late", "modern+reversed", "modern-lax+reversed"]
+)
 async def test_a_modern_server_still_starting_when_the_probe_times_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
@@ -164,6 +169,23 @@ async def test_a_modern_server_still_starting_when_the_probe_times_out(
     started = await _start(_config("late", mode, tmp_path), probe_timeout_s=0.01)
     try:
         assert await started.tools["mcp__late__echo"].run({"d": 4}) == '{"d": 4}'
+    finally:
+        await started.hub.aclose()
+
+
+async def test_a_modern_server_that_exits_on_initialize_is_probed_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    negotiate = _mcp_session._negotiate
+    limits = iter([0.01, 60.0])  # the first probe times out; the second ends with its answer
+
+    async def with_limits(name: str, connection: StdioConnection, _limit: float) -> tuple[Era, str]:
+        return await negotiate(name, connection, next(limits))
+
+    monkeypatch.setattr(_mcp_session, "_negotiate", with_limits)
+    started = await _start(_config("strict", "modern-strict+reversed-once", tmp_path))
+    try:
+        assert await started.tools["mcp__strict__echo"].run({"d": 4}) == '{"d": 4}'
     finally:
         await started.hub.aclose()
 
@@ -205,6 +227,105 @@ async def test_a_server_that_cannot_be_used_is_skipped_with_the_reason(
     assert "'bad' skipped" in caplog.text
     assert message in caplog.text
     assert kill_all_now() == 0  # nothing left running
+    await hub.aclose()
+
+
+class _ExitsOnTheProbe:
+    """A connection whose server spends most of the limit on each request; the first exits."""
+
+    answered = False
+
+    @classmethod
+    async def start(cls, *_args: object) -> _ExitsOnTheProbe:
+        return cls()
+
+    async def request(self, method: str, _params: object, **_options: object) -> dict[str, object]:
+        await asyncio.sleep(0.3)
+        if method == "server/discover":
+            raise McpConnectionClosed("it exited")
+        return {"protocolVersion": "2025-11-25"}
+
+    async def notify(self, *_args: object) -> None:
+        pass
+
+    async def aclose(self, _grace_s: float) -> None:
+        pass
+
+
+async def test_starting_the_process_again_does_not_start_the_limit_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_mcp_session, "StdioConnection", _ExitsOnTheProbe)
+    with pytest.raises(McpError, match=r"answered nothing within 0\.5 s"):
+        await McpSession.open("again", "x", (), {}, probe_timeout_s=60.0, start_timeout_s=0.5)
+
+
+async def test_listing_the_tools_does_not_start_the_limit_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    class Slow:
+        async def list_tools(self, _timeout_s: float) -> tuple[RemoteTool, ...]:
+            for _ in range(20):  # turns of the loop, not time: the limit has passed already
+                await asyncio.sleep(0)
+            return (RemoteTool("echo", "", {"type": "object"}),)
+
+        async def aclose(self, _grace_s: float) -> None:
+            pass
+
+    async def open_at_the_limit(*_args: object, start_timeout_s: float, **_options: object) -> Slow:
+        await asyncio.sleep(start_timeout_s + 0.05)
+        return Slow()
+
+    monkeypatch.setattr(McpSession, "open", open_at_the_limit)
+    hub = McpHub([_config("slow", "modern", tmp_path)])
+    hub.start_timeout_s = 0.2
+    assert await hub.start() == ()
+    assert "did not list its tools in time" in caplog.text
+
+
+async def _cancelled(task: asyncio.Task[tuple[Tool, ...]], times: int) -> None:
+    for _ in range(times):
+        task.cancel()
+        await asyncio.sleep(0)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.parametrize("times", [1, 3])
+async def test_cancelling_the_start_stops_the_servers_that_were_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, times: int
+) -> None:
+    listed = asyncio.Event()
+    list_tools = McpSession.list_tools
+
+    async def list_and_tell(self: McpSession, timeout_s: float) -> tuple[RemoteTool, ...]:
+        tools = await list_tools(self, timeout_s)
+        listed.set()
+        return tools
+
+    monkeypatch.setattr(McpSession, "list_tools", list_and_tell)
+    (tmp_path / "held.pid.hold").touch()  # it never answers
+    hub = McpHub([_config("ready", "modern", tmp_path), _config("held", "modern", tmp_path)])
+    start = asyncio.create_task(hub.start())
+    await listed.wait()
+    await _until((tmp_path / "held.pid.env").exists)  # its PID is written by then
+    await _cancelled(start, times)
+    assert not _pid_alive(_pid("ready", tmp_path))
+    assert not _pid_alive(_pid("held", tmp_path))
+    assert kill_all_now() == 0
+    await hub.aclose()
+
+
+async def test_cancelling_while_a_failed_server_is_stopped_stops_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_mcp_session, "_FAILED_GRACE_S", 3.0)  # so it is cancelled during the wait
+    hub = McpHub([_config("bad", "modern-future+stubborn", tmp_path)])
+    start = asyncio.create_task(hub.start())
+    await _until((tmp_path / "bad.pid.eof").exists)  # its input ended, and it goes on running
+    await _cancelled(start, 1)
+    assert not _pid_alive(_pid("bad", tmp_path))
+    assert kill_all_now() == 0
     await hub.aclose()
 
 

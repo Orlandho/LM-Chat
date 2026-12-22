@@ -158,7 +158,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   and read back unchanged. (LMCHAT-22)
 - An MCP server that needs over 5 s to start (a first `npx` download, an antivirus scan)
   no longer loses its tools: its late answer to the version probe is used. A server that
-  answers nothing within 60 s is skipped with a message that says so. (LMCHAT-45)
+  answers nothing within 60 s is skipped with a message that says so. The 60 s are for the
+  whole start, listing its tools included. (LMCHAT-45)
+- Cancelling the connection while MCP servers start leaves none of them running. (LMCHAT-45)
 
 ### Changed
 
