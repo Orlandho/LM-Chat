@@ -687,6 +687,21 @@ def "B" (
     assert (tmp_path / "deep.usda").read_text(encoding="utf-8") == "#usda 1.0\n"
 
 
+async def test_saving_again_works_after_another_program_replaced_a_layer(tmp_path: Path) -> None:
+    """Each save writes a new file, which can get the number of the layer that was replaced."""
+    scene, part = scene_with_part(tmp_path)
+    part.write_text('#usda 1.0\n(defaultPrim = "P")\ndef "P" {}\n', encoding="utf-8")
+    async with Client(
+        StageServer(open_stage(scene), allow_writes=True, save_to=tmp_path / "out.usda").server
+    ) as client:
+        for _ in range(10):
+            new = tmp_path / "new.usda"
+            new.write_text('#usda 1.0\n(defaultPrim = "P")\ndef "P" {}\n', encoding="utf-8")
+            new.replace(part)
+            saved = await client.call_tool("save_stage")
+            assert not saved.is_error, text_of(saved)
+
+
 async def test_a_list_that_cannot_start_does_not_stop_later_saves(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -745,7 +760,7 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[threading.Event, 
 
     def communicate() -> tuple[bytes, None]:
         finish.wait(30)
-        return b'{"keys": [], "ids": [], "missing": []}', None
+        return b'{"keys": [], "ids": {}, "missing": []}', None
 
     def start(root: str) -> object:
         runs.append(root)

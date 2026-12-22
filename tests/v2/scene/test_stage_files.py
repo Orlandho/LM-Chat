@@ -27,7 +27,7 @@ from orlandodorival.lm_chat.scene.usd_layers import StageFiles
 from ..cli.helpers import next_tick, pxr, unreadable, usd_stage
 
 SHARE = "//files.example.invalid/share"
-EMPTY = b'{"keys": [], "ids": [], "missing": []}'
+EMPTY = b'{"keys": [], "ids": {}, "missing": []}'
 LAYER = '#usda 1.0\n(defaultPrim = "P")\ndef "P" {}\n'
 
 
@@ -520,6 +520,27 @@ def test_a_target_on_a_share_is_compared_with_layers_on_shares(
     assert target.read_text(encoding="utf-8") == LAYER
 
 
+def test_a_file_number_counts_only_while_the_listed_file_has_it(
+    file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another program replaced ``layer.usda``, and the saved file got the number it had."""
+    layer, out = tmp_path / "layer.usda", tmp_path / "out.usda"
+    for path in (layer, out):
+        path.write_text(LAYER, encoding="utf-8")
+    number = [out.stat().st_dev, out.stat().st_ino]
+    listed = json.dumps({"keys": [path_key(str(layer))], "ids": {str(layer): number}, "missing": []})
+    files = finished(file, monkeypatch, listed.encode())
+    assert not files.contains(out)
+
+    layer.unlink()  # out.usda may be all that is left of it
+    assert files.contains(out)
+    try:
+        os.link(out, layer)
+    except OSError:
+        pytest.skip("this file system has no hard links")
+    assert files.contains(out)
+
+
 def test_stop_ends_the_process_and_prevents_a_new_one(
     file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -554,7 +575,7 @@ def test_comparing_does_not_look_at_each_file(
 ) -> None:
     keys = [path_key(str(tmp_path / f"{number}.png")) for number in range(3000)]
     keys.append(path_key(f"{SHARE}/a.png"))
-    output = json.dumps({"keys": keys, "ids": [], "missing": []}).encode()
+    output = json.dumps({"keys": keys, "ids": {}, "missing": []}).encode()
     files = finished(file, monkeypatch, output)
     disk.clear()
     assert files.contains(tmp_path / "2999.png")
