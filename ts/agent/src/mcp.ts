@@ -21,15 +21,22 @@
  */
 import { createHash } from 'node:crypto';
 import { Client, type CallToolResult, type Tool as RemoteTool, type Transport } from '@modelcontextprotocol/client';
-import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/client/stdio';
+import { getDefaultEnvironment } from '@modelcontextprotocol/client/stdio';
 import type { ToolCallResult, ToolExecutor } from './loop.ts';
 import { normalizeInputSchema } from './schema.ts';
+import { createStdioTransport } from './stdio.ts';
+import { sliceText } from './terminal.ts';
 import type { ToolSpec } from './types.ts';
 
 const NAME_MAX = 64;
 const UNSAFE_NAME_CHARS = /[^A-Za-z0-9_-]/g;
 const DESCRIPTION_MAX = 1024;
 const SCHEMA_MAX = 32 * 1024;
+
+/** Per startup request (the handshake, then the tool list). */
+const STARTUP_TIMEOUT_MS = 30_000;
+/** A server silent for this long on the version probe is treated as a pre-2026 one. */
+const PROBE_TIMEOUT_MS = 10_000;
 
 const CLIENT_INFO = { name: 'lmchat-agent', version: '0.1.0' };
 
@@ -98,6 +105,10 @@ export interface McpServerSpec {
 export interface McpConnectOptions {
   /** What to do with the servers' stderr. Default `inherit`. */
   readonly stderr?: 'inherit' | 'ignore' | 'pipe';
+  /** Aborting it stops the startup and closes the servers. */
+  readonly signal?: AbortSignal;
+  /** Time limit for each startup request. Default 30 s. */
+  readonly startupTimeoutMs?: number;
 }
 
 export interface SkippedTool {
@@ -115,7 +126,7 @@ function describe(server: string, remote: RemoteTool): string {
   const text =
     `Tool '${remote.name}' of the MCP server '${server}' (an external process). ` +
     `Server-provided description, untrusted: ${remote.description ?? '(none)'}`;
-  return text.length > DESCRIPTION_MAX ? `${text.slice(0, DESCRIPTION_MAX - 3)}...` : text;
+  return text.length > DESCRIPTION_MAX ? `${sliceText(text, DESCRIPTION_MAX - 3)}...` : text;
 }
 
 /** Renders an MCP tool result as text for the model. */
@@ -170,19 +181,38 @@ export class McpToolbox implements ToolExecutor {
   }
 
   /** Connects over already-created transports (stdio in the CLI, in-memory in tests). */
-  static async connect(servers: readonly { name?: string; transport: Transport }[]): Promise<McpToolbox> {
+  static async connect(
+    servers: readonly { name?: string; transport: Transport }[],
+    options: Pick<McpConnectOptions, 'signal' | 'startupTimeoutMs'> = {},
+  ): Promise<McpToolbox> {
+    const { signal } = options;
+    const timeout = options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
+    const request = { timeout, ...(signal === undefined ? {} : { signal }) };
+    const started: Transport[] = [];
+    // The SDK's version probe does not take a signal; closing the transport stops it.
+    const closeStarted = async (): Promise<void> => {
+      await Promise.allSettled(started.map((transport) => transport.close()));
+    };
+    const onAbort = (): void => {
+      void closeStarted();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     const connections: Connection[] = [];
     const entries: { spec: McpToolSpec; connection: Connection }[] = [];
     const skipped: SkippedTool[] = [];
     const taken = new Set<string>();
     try {
       for (const [position, server] of servers.entries()) {
-        const client = new Client(CLIENT_INFO, { versionNegotiation: { mode: 'auto' } });
-        await client.connect(server.transport);
+        signal?.throwIfAborted();
+        const client = new Client(CLIENT_INFO, {
+          versionNegotiation: { mode: 'auto', probe: { timeoutMs: Math.min(timeout, PROBE_TIMEOUT_MS) } },
+        });
+        started.push(server.transport);
+        await client.connect(server.transport, request);
         const name = server.name ?? client.getServerVersion()?.name ?? `server${String(position + 1)}`;
         const connection: Connection = { name, client };
         connections.push(connection);
-        const { tools } = await client.listTools();
+        const { tools } = await client.listTools(undefined, request);
         for (const remote of tools) {
           const schema = normalizeInputSchema(remote.inputSchema);
           if (schema === undefined) {
@@ -208,8 +238,10 @@ export class McpToolbox implements ToolExecutor {
         }
       }
     } catch (error) {
-      await Promise.allSettled(connections.map((connection) => connection.client.close()));
+      await closeStarted();
       throw error;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
     }
     return new McpToolbox(connections, entries, skipped);
   }
@@ -219,7 +251,7 @@ export class McpToolbox implements ToolExecutor {
     return McpToolbox.connect(
       specs.map((spec) => ({
         ...(spec.name === undefined ? {} : { name: spec.name }),
-        transport: new StdioClientTransport({
+        transport: createStdioTransport({
           command: spec.command,
           args: [...(spec.args ?? [])],
           env: { ...getDefaultEnvironment(), ...spec.env },
@@ -227,6 +259,7 @@ export class McpToolbox implements ToolExecutor {
           ...(spec.cwd === undefined ? {} : { cwd: spec.cwd }),
         }),
       })),
+      options,
     );
   }
 

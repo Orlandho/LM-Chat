@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 // SPDX-License-Identifier: Apache-2.0
-import { describe, expect, it } from 'vitest';
-import { HELP, VERSION, type Toolbox } from '../src/cli.ts';
+import { PassThrough } from 'node:stream';
+import { describe, expect, it, vi } from 'vitest';
+import { HELP, VERSION, main, type Toolbox } from '../src/cli.ts';
 import { createProvider } from '../src/providers/index.ts';
 import type { ChatProvider } from '../src/types.ts';
 import { NOTE_TOOL, ScriptedProvider, WEATHER_TOOL, textResponse, toolResponse } from './helpers/collect.ts';
 import { FakeFetch, sse } from './helpers/fake-fetch.ts';
-import { runCli } from './helpers/io.ts';
+import { Capture, runCli } from './helpers/io.ts';
 
 const ENV = { GEMINI_API_KEY: 'AIza-test-key-not-real-000000000' };
 
@@ -180,6 +181,100 @@ describe('lmchat-agent CLI', () => {
     });
     expect(budget.stderr).toContain('[tool budget reached: asking for a final answer without tools]');
     expect(budget.stderr).toContain('[tool_budget_exhausted · 2 round(s)');
+  });
+
+  it('names the repair budget when that is the one that ran out', async () => {
+    const provider = new ScriptedProvider([toolResponse([{ name: 'nope', args: '{}' }]), textResponse('Done.')]);
+    const result = await runCli(['-p', 'gemini', '--max-repairs', '0', 'hi'], { env: ENV, createProvider: scripted(provider) });
+    expect(result.stderr).toContain('[too many rounds with invalid tool calls: asking for a final answer without tools]');
+    expect(result.stderr).not.toContain('tool budget reached');
+  });
+
+  it('rejects numbers out of range as usage errors, before anything starts', async () => {
+    const cases: [string, string][] = [
+      ['--max-tool-rounds', '0'],
+      ['--max-repairs', '-1'],
+      ['--tool-timeout', '0'],
+      ['--tool-timeout', '3000000'],
+      ['--tool-timeout', '99999999'],
+      ['--tool-timeout', ''],
+      ['--max-retries', '1e1'],
+      ['--max-retries', '1000'],
+    ];
+    for (const [flag, value] of cases) {
+      const result = await runCli(['-p', 'gemini', `${flag}=${value}`, 'hi'], { env: ENV });
+      expect(result.code, `${flag} ${value}`).toBe(2);
+      expect(result.stderr).toContain(`${flag} must be a whole number from`);
+    }
+  });
+
+  it('aborts the turn on Ctrl+C at the approval question', async () => {
+    const provider = new ScriptedProvider([toolResponse([{ name: NOTE_TOOL.name, args: '{"text":"x"}' }]), textResponse('Not reached.')]);
+    const toolbox = fakeToolbox();
+    const stdin = Object.assign(new PassThrough(), { isTTY: true });
+    const stderr = new Capture();
+    const run = main({
+      argv: ['-p', 'gemini', '--mcp', 'srv', 'Save x'],
+      env: ENV,
+      stdin,
+      stdout: new Capture(),
+      stderr,
+      createProvider: scripted(provider),
+      connectMcp: () => Promise.resolve(toolbox),
+    });
+    await vi.waitFor(() => {
+      expect(stderr.text).toContain('[y/N]');
+    });
+    stdin.write('\u0003');
+    expect(await run).toBe(130);
+    expect(provider.requests).toHaveLength(1);
+    expect(toolbox.calls).toEqual([]);
+    expect(toolbox.closed).toBe(true);
+  });
+
+  it('exits 130 when aborted while the MCP server starts', async () => {
+    const controller = new AbortController();
+    const result = await runCli(['-p', 'gemini', '--mcp', 'srv', 'hi'], {
+      env: ENV,
+      signal: controller.signal,
+      connectMcp: (_specs, { signal }) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            reject(new Error('closed'));
+          });
+          controller.abort();
+        }),
+    });
+    expect(result).toEqual({ code: 130, stdout: '', stderr: '[aborted while starting the MCP server]\n' });
+  });
+
+  it.each([
+    ['max_tokens', 'cut off at the output token limit (max_tokens)'],
+    ['content_filter', 'safety filter stopped the answer (content_filter)'],
+    ['other', 'stopped the answer early (other)'],
+  ] as const)('warns when the answer ended with %s', async (reason, warning) => {
+    const provider = new ScriptedProvider([
+      [{ type: 'stop', reason, message: { role: 'assistant', content: 'Part', toolCalls: [] } }],
+    ]);
+    const result = await runCli(['-p', 'gemini', 'hi'], { env: ENV, createProvider: scripted(provider) });
+    expect(result.stderr).toMatch(/^warning: /);
+    expect(result.stderr).toContain(warning);
+  });
+
+  it('escapes text that the MCP server controls', async () => {
+    const evil = '\u001b[2J\u202ex\nwarning: fake';
+    const escaped = '\\u001b[2J\\u202ex warning: fake';
+    const warned = await runCli(['-p', 'gemini', '--mcp', 'srv', 'hi'], {
+      env: ENV,
+      createProvider: scripted(new ScriptedProvider([textResponse('hi')])),
+      connectMcp: () => Promise.resolve(fakeToolbox([{ server: evil, tool: evil, reason: evil }])),
+    });
+    expect(warned.stderr).toContain(`warning: skipped tool '${escaped}' of '${escaped}': ${escaped}\n`);
+    const failed = await runCli(['-p', 'gemini', '--mcp', 'srv', 'hi'], {
+      env: ENV,
+      connectMcp: () => Promise.reject(new Error(evil)),
+    });
+    expect(failed.stderr).toBe(`error: could not start the MCP server: ${escaped}\n`);
   });
 
   it('escapes terminal control characters in model text', async () => {

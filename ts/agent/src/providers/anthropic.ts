@@ -45,9 +45,11 @@ export class AnthropicProvider implements ChatProvider {
   readonly name = 'anthropic' as const;
   readonly model: string;
   readonly #client: Anthropic;
+  readonly #apiKey: string;
 
   constructor(options: ProviderOptions) {
     this.model = options.model;
+    this.#apiKey = options.apiKey;
     this.#client = new Anthropic({
       apiKey: options.apiKey,
       authToken: null,
@@ -64,7 +66,7 @@ export class AnthropicProvider implements ChatProvider {
       });
       yield* translateAnthropicStream(events, signal);
     } catch (error) {
-      yield { type: 'error', error: toProviderError(error, signal) };
+      yield { type: 'error', error: toProviderError(error, signal, this.#apiKey) };
     }
   }
 }

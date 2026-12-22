@@ -15,6 +15,10 @@ What it shows:
 - **Deterministic tests.** Provider streams are replayed from fixtures through an injected
   `fetch`; the MCP server in the tests is real.
 
+**Status:** no live call to any of the three providers has succeeded yet. The only attempt, one
+Gemini request, was rejected with a 401 (invalid key). Everything below is checked against
+fixtures and a local MCP server.
+
 ## Run
 
 Needs Node 26.13 or later, which runs the TypeScript sources directly.
@@ -55,8 +59,10 @@ cli.ts ── loop.ts ──┬── providers/ (openai, anthropic, gemini) ─
   and sent back unchanged.
 - `loop.ts`: the turn. Defaults: 8 tool rounds, 2 repair rounds, 8 calls per round, 120 s
   per call and 60,000 characters per result. When a budget runs out, it makes one last
-  request with tool calls disabled, so there is still an answer.
-- `mcp.ts`: starts the servers, names tools `mcp__<server>__<tool>` and calls them.
+  request with tool calls disabled, so there is still an answer. Tools run only when the model
+  stopped to call them, not after a safety filter or a stream that was cut off.
+- `mcp.ts`: starts the servers (30 s limit per startup request), names tools
+  `mcp__<server>__<tool>` and calls them. `stdio.ts` ends a server's process tree on Windows.
 - `schema.ts`: maps an MCP input schema to each provider's tool format.
 
 ## Safety
@@ -68,7 +74,14 @@ cli.ts ── loop.ts ──┬── providers/ (openai, anthropic, gemini) ─
 - Tool output is data: it is truncated and wrapped in an `<untrusted-data>` envelope that it
   cannot close. This lowers the risk of prompt injection; it does not remove it.
 - Keys are read only from the environment. MCP servers do not inherit them.
-- Control characters in model and tool text are escaped before they reach the terminal.
+- The approval question shows the whole call. If the arguments are longer than 20,000
+  characters, the call is denied instead of cut. Ctrl+C at the question ends the turn.
+- Control and bidirectional characters in model text are escaped before they reach the
+  terminal. Approval questions, tool names and server messages also escape every invisible
+  character.
+- Known limit on Windows: the MCP SDK checks the protocol version on a short-lived second
+  process. If a server is started through a `.cmd` file (such as `npx`) and ignores its stdin
+  closing, that process can stay running. The session's own process is ended.
 
 ## Test
 

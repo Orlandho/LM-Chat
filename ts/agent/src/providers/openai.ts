@@ -46,9 +46,11 @@ export class OpenAIProvider implements ChatProvider {
   readonly name = 'openai' as const;
   readonly model: string;
   readonly #client: OpenAI;
+  readonly #apiKey: string;
 
   constructor(options: ProviderOptions) {
     this.model = options.model;
+    this.#apiKey = options.apiKey;
     this.#client = new OpenAI({
       apiKey: options.apiKey,
       maxRetries: options.maxRetries ?? 2,
@@ -62,9 +64,9 @@ export class OpenAIProvider implements ChatProvider {
       const events = await this.#client.responses.create(buildOpenAIRequest(this.model, request), {
         ...(signal === undefined ? {} : { signal }),
       });
-      yield* translateOpenAIStream(events, signal);
+      yield* translateOpenAIStream(events, signal, this.#apiKey);
     } catch (error) {
-      yield { type: 'error', error: toProviderError(error, signal) };
+      yield { type: 'error', error: toProviderError(error, signal, this.#apiKey) };
     }
   }
 }
@@ -129,10 +131,11 @@ interface CallState {
   args: string;
 }
 
-/** Turns the SDK's event stream into unified events. Exported for unit tests. */
+/** Turns the SDK's event stream into unified events; `secret` is removed from error messages. */
 export async function* translateOpenAIStream(
   events: AsyncIterable<ResponseStreamEvent>,
   signal?: AbortSignal,
+  secret?: string,
 ): AsyncGenerator<StreamEvent> {
   const calls = new Map<number, CallState>();
   let text = '';
@@ -206,7 +209,7 @@ export async function* translateOpenAIStream(
           type: 'error',
           error: {
             kind: failureKind(failure?.code),
-            message: redact(failure?.message ?? 'The response failed.'),
+            message: redact(failure?.message ?? 'The response failed.', secret),
           },
         };
         return;
@@ -214,7 +217,7 @@ export async function* translateOpenAIStream(
       case 'error':
         yield {
           type: 'error',
-          error: { kind: failureKind(event.code), message: redact(event.message) },
+          error: { kind: failureKind(event.code), message: redact(event.message, secret) },
         };
         return;
       default:

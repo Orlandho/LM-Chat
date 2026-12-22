@@ -20,11 +20,11 @@ event: response.function_call_arguments.delta
 data: {"type":"response.function_call_arguments.delta","sequence_number":6,"item_id":"fc_1","output_index":1,"delta":"is\"}"}
 
 event: response.function_call_arguments.done
-data: {"type":"response.function_call_arguments.done","sequence_number":7,"item_id":"fc_1","output_index":1,"name":"mcp__lmchat-test__get_weather","arguments":"{\"city\":\"Paris\"}"}
+data: {"type":"response.function_call_arguments.done","sequence_number":7,"item_id":"fc_1","output_index":1,"arguments":"{\"city\":\"Paris\"}"}
 
 event: response.output_item.done
 data: {"type":"response.output_item.done","sequence_number":8,"output_index":1,"item":{"id":"fc_1","type":"function_call","status":"completed","arguments":"{\"city\":\"Paris\"}","call_id":"call_weather_1","name":"mcp__lmchat-test__get_weather"}}
 
 event: response.completed
-data: {"type":"response.completed","sequence_number":9,"response":{"id":"resp_tool_1","object":"response","created_at":1797552000,"status":"completed","model":"gpt-6-luna","output":[{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"gAAAAB-reasoning-blob-1"},{"id":"fc_1","type":"function_call","status":"completed","arguments":"{\"city\":\"Paris\"}","call_id":"call_weather_1","name":"mcp__lmchat-test__get_weather"}],"usage":{"input_tokens":120,"input_tokens_details":{"cached_tokens":0},"output_tokens":40,"output_tokens_details":{"reasoning_tokens":24},"total_tokens":160}}}
+data: {"type":"response.completed","sequence_number":9,"response":{"id":"resp_tool_1","object":"response","created_at":1797552000,"status":"completed","model":"gpt-6-luna","output":[{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"gAAAAB-reasoning-blob-1"},{"id":"fc_1","type":"function_call","status":"completed","arguments":"{\"city\":\"Paris\"}","call_id":"call_weather_1","name":"mcp__lmchat-test__get_weather"}],"usage":{"input_tokens":120,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"output_tokens":40,"output_tokens_details":{"reasoning_tokens":24},"total_tokens":160}}}
 

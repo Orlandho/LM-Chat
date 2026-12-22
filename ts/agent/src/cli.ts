@@ -25,8 +25,8 @@ import {
   createProvider as defaultCreateProvider,
   isProviderName,
 } from './providers/index.ts';
-import { safeForTerminal } from './terminal.ts';
-import type { AssistantMessage, Message } from './types.ts';
+import { revealHidden, safeForTerminal, sliceText } from './terminal.ts';
+import type { AssistantMessage, Message, StopReason } from './types.ts';
 
 export const VERSION = '0.1.0';
 
@@ -72,18 +72,41 @@ export interface CliIO {
   readonly signal?: AbortSignal;
   /** Test seams; the defaults are the real implementations. */
   readonly createProvider?: typeof defaultCreateProvider;
-  readonly connectMcp?: (specs: readonly McpServerSpec[]) => Promise<Toolbox>;
+  readonly connectMcp?: (
+    specs: readonly McpServerSpec[],
+    options: { readonly signal: AbortSignal },
+  ) => Promise<Toolbox>;
   /** `null` means no terminal to ask on. */
   readonly ask?: Ask | null;
 }
 
 class UsageError extends Error {}
 
-function positiveInteger(value: string | undefined, flag: string, fallback: number): number {
+/** Allowed values of the numeric flags. The upper bounds are sanity limits. */
+const LIMITS = {
+  'max-tool-rounds': [1, 1000],
+  'max-repairs': [0, 1000],
+  'tool-timeout': [1, 86_400],
+  'max-retries': [0, 20],
+} as const;
+
+function integerFlag(flag: keyof typeof LIMITS, value: string | undefined, fallback: number): number {
   if (value === undefined) return fallback;
-  const number = Number(value);
-  if (!Number.isInteger(number) || number < 0) throw new UsageError(`${flag} must be a whole number, got '${value}'`);
+  const [min, max] = LIMITS[flag];
+  const number = /^\d+$/.test(value) ? Number(value) : NaN;
+  if (!(number >= min && number <= max)) {
+    throw new UsageError(`--${flag} must be a whole number from ${String(min)} to ${String(max)}, got '${value}'`);
+  }
   return number;
+}
+
+/** One line of text that a server or a model sent, safe to print. */
+function oneLine(text: string): string {
+  return revealHidden(text.replace(/\s+/g, ' ').trim());
+}
+
+function errorText(error: unknown): string {
+  return oneLine(error instanceof Error ? error.message : String(error));
 }
 
 async function readAll(stream: NodeJS.ReadableStream): Promise<string> {
@@ -99,8 +122,20 @@ function finalText(messages: readonly Message[]): string {
 
 function preview(text: string, max = 200): string {
   const flat = text.replace(/\s+/g, ' ').trim();
-  return safeForTerminal(flat.length > max ? `${flat.slice(0, max)}…` : flat);
+  return oneLine(flat.length > max ? `${sliceText(flat, max)}…` : flat);
 }
+
+/** Why the answer may be incomplete, for stops other than a normal end. */
+const STOP_WARNINGS: Partial<Record<StopReason, string>> = {
+  max_tokens: 'the answer was cut off at the output token limit (max_tokens)',
+  content_filter: "the provider's safety filter stopped the answer (content_filter)",
+  other: 'the provider stopped the answer early (other)',
+};
+
+const EXHAUSTED_TEXT = {
+  tool_budget_exhausted: 'tool budget reached',
+  repair_budget_exhausted: 'too many rounds with invalid tool calls',
+} as const;
 
 /** Converts an agent event to its JSONL form (the turn's messages are left out). */
 export function toJsonLine(event: AgentEvent): string {
@@ -118,18 +153,20 @@ function renderHuman(event: AgentEvent, stdout: Writable, stderr: Writable, stat
       state.textOpen = true;
       break;
     case 'round_start':
-      if (event.finalSynthesis) stderr.write('[tool budget reached: asking for a final answer without tools]\n');
+      if (event.exhausted !== undefined) {
+        stderr.write(`[${EXHAUSTED_TEXT[event.exhausted]}: asking for a final answer without tools]\n`);
+      }
       break;
     case 'tool_call':
       if (state.textOpen) {
         stdout.write('\n');
         state.textOpen = false;
       }
-      stderr.write(`[tool] ${safeForTerminal(event.name)} ${preview(event.argumentsJson)}\n`);
+      stderr.write(`[tool] ${oneLine(event.name)} ${preview(event.argumentsJson)}\n`);
       break;
     case 'tool_result': {
       const detail = event.outcome === 'ok' ? `${String(event.content.length)} chars` : preview(event.content, 160);
-      stderr.write(`[tool] ${safeForTerminal(event.name)} → ${event.outcome} (${detail}, ${String(event.durationMs)} ms)\n`);
+      stderr.write(`[tool] ${oneLine(event.name)} → ${event.outcome} (${detail}, ${String(event.durationMs)} ms)\n`);
       break;
     }
     case 'turn_end': {
@@ -137,8 +174,10 @@ function renderHuman(event: AgentEvent, stdout: Writable, stderr: Writable, stat
       const tokens = `${String(event.usage.inputTokens)} in / ${String(event.usage.outputTokens)} out tokens`;
       if (event.error !== undefined) {
         const status = event.error.status === undefined ? '' : ` ${String(event.error.status)}`;
-        stderr.write(`error: ${event.error.kind}${status}: ${safeForTerminal(event.error.message)}\n`);
+        stderr.write(`error: ${event.error.kind}${status}: ${oneLine(event.error.message)}\n`);
       }
+      const warning = event.stopReason === undefined ? undefined : STOP_WARNINGS[event.stopReason];
+      if (warning !== undefined) stderr.write(`warning: ${warning}\n`);
       stderr.write(`[${event.reason} · ${String(event.rounds)} round(s) · ${tokens}]\n`);
       break;
     }
@@ -180,12 +219,11 @@ export async function main(io: CliIO): Promise<number> {
     if (!isProviderName(provider)) throw new UsageError(`unknown provider '${provider}' (use ${PROVIDER_NAMES.join(', ')})`);
     budgets = {
       ...DEFAULT_BUDGETS,
-      maxToolRounds: positiveInteger(values['max-tool-rounds'], '--max-tool-rounds', DEFAULT_BUDGETS.maxToolRounds),
-      maxRepairs: positiveInteger(values['max-repairs'], '--max-repairs', DEFAULT_BUDGETS.maxRepairs),
-      toolTimeoutMs:
-        positiveInteger(values['tool-timeout'], '--tool-timeout', DEFAULT_BUDGETS.toolTimeoutMs / 1000) * 1000,
+      maxToolRounds: integerFlag('max-tool-rounds', values['max-tool-rounds'], DEFAULT_BUDGETS.maxToolRounds),
+      maxRepairs: integerFlag('max-repairs', values['max-repairs'], DEFAULT_BUDGETS.maxRepairs),
+      toolTimeoutMs: integerFlag('tool-timeout', values['tool-timeout'], DEFAULT_BUDGETS.toolTimeoutMs / 1000) * 1000,
     };
-    maxRetries = positiveInteger(values['max-retries'], '--max-retries', 2);
+    maxRetries = integerFlag('max-retries', values['max-retries'], 2);
     servers = (values.mcp ?? []).map((line) => {
       const [command, ...args] = splitCommandLine(line);
       if (command === undefined) throw new UsageError('--mcp needs a command');
@@ -220,21 +258,39 @@ export async function main(io: CliIO): Promise<number> {
     ...(values.model === undefined ? {} : { model: values.model }),
   });
 
+  // Aborted by the caller's signal or by Ctrl+C at the approval question.
+  const controller = new AbortController();
+  const signal = io.signal === undefined ? controller.signal : AbortSignal.any([io.signal, controller.signal]);
+
   let toolbox: Toolbox | undefined;
   if (servers.length > 0) {
-    const connect = io.connectMcp ?? ((specs: readonly McpServerSpec[]) => McpToolbox.connectStdio(specs));
+    const connect =
+      io.connectMcp ??
+      ((specs: readonly McpServerSpec[], options: { readonly signal: AbortSignal }) =>
+        McpToolbox.connectStdio(specs, options));
     try {
-      toolbox = await connect(servers);
+      toolbox = await connect(servers, { signal });
     } catch (error) {
-      io.stderr.write(`error: could not start the MCP server: ${error instanceof Error ? error.message : String(error)}\n`);
+      if (signal.aborted) {
+        io.stderr.write('[aborted while starting the MCP server]\n');
+        return 130;
+      }
+      io.stderr.write(`error: could not start the MCP server: ${errorText(error)}\n`);
       return 2;
     }
     for (const skipped of toolbox.skipped ?? []) {
-      io.stderr.write(`warning: skipped tool '${skipped.tool}' of '${skipped.server}': ${skipped.reason}\n`);
+      io.stderr.write(
+        `warning: skipped tool '${oneLine(skipped.tool)}' of '${oneLine(skipped.server)}': ${oneLine(skipped.reason)}\n`,
+      );
     }
   }
 
-  const ask = io.ask === undefined ? terminalAsk(io.stdin, io.stderr) : (io.ask ?? undefined);
+  const ask =
+    io.ask === undefined
+      ? terminalAsk(io.stdin, io.stderr, () => {
+          controller.abort();
+        })
+      : (io.ask ?? undefined);
   const approver = createApprovalPolicy({ approveAll: values['approve-all'] === true, ...(ask === undefined ? {} : { ask }) });
   const json = values.json === true;
   const state = { textOpen: false };
@@ -247,7 +303,7 @@ export async function main(io: CliIO): Promise<number> {
       prompt,
       budgets,
       ...(values.system === undefined ? {} : { system: values.system }),
-      ...(io.signal === undefined ? {} : { signal: io.signal }),
+      signal,
     })) {
       if (json) io.stdout.write(`${toJsonLine(event)}\n`);
       else renderHuman(event, io.stdout, io.stderr, state);

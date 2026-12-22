@@ -8,6 +8,7 @@
  * status first, then by the error's class name for transport failures, so it does not
  * depend on message text, which the providers may change.
  */
+import { sliceText } from '../terminal.ts';
 import type { ProviderErrorInfo, ProviderErrorKind, StreamEvent } from '../types.ts';
 
 /**
@@ -29,15 +30,15 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi,
 ];
 
-/** Removes anything that looks like a credential and caps the length. */
-export function redact(text: string): string {
-  let out = text;
+/** Removes `secret` and anything that looks like a credential, and caps the length. */
+export function redact(text: string, secret = ''): string {
+  let out = secret === '' ? text : text.replaceAll(secret, '[REDACTED]');
   for (const pattern of SECRET_PATTERNS) {
     out = out.replace(pattern, (match: string, prefix?: string) =>
       typeof prefix === 'string' && match.startsWith(prefix) ? `${prefix}[REDACTED]` : '[REDACTED]',
     );
   }
-  return out.length > MAX_MESSAGE_CHARS ? `${out.slice(0, MAX_MESSAGE_CHARS)}…` : out;
+  return out.length > MAX_MESSAGE_CHARS ? `${sliceText(out, MAX_MESSAGE_CHARS)}…` : out;
 }
 
 export function kindForStatus(status: number): ProviderErrorKind {
@@ -72,12 +73,12 @@ function errorName(error: unknown): string {
   return '';
 }
 
-/** Turns anything an SDK threw into a {@link ProviderErrorInfo}. */
-export function toProviderError(error: unknown, signal?: AbortSignal): ProviderErrorInfo {
+/** Turns anything an SDK threw into a {@link ProviderErrorInfo}. `secret` is the key in use. */
+export function toProviderError(error: unknown, signal?: AbortSignal, secret?: string): ProviderErrorInfo {
   if (signal?.aborted === true) return { kind: 'aborted', message: 'The request was aborted.' };
   const name = errorName(error);
   const rawMessage = error instanceof Error ? error.message : String(error);
-  const message = redact(rawMessage || name || 'Unknown error');
+  const message = redact(rawMessage || name || 'Unknown error', secret);
   const isAbort = name === 'AbortError' || name.endsWith('UserAbortError');
   if (isAbort || (error instanceof Error && error.name === 'AbortError')) {
     return { kind: 'aborted', message: 'The request was aborted.' };

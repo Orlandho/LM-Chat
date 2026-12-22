@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 // SPDX-License-Identifier: Apache-2.0
-import type { ChatProvider, ChatRequest, StreamEvent, ToolSpec } from '../../src/types.ts';
+import type { ChatProvider, ChatRequest, StopReason, StreamEvent, ToolSpec } from '../../src/types.ts';
 
 export async function collect<T>(stream: AsyncIterable<T>): Promise<T[]> {
   const items: T[] = [];
@@ -66,7 +66,7 @@ let counter = 0;
 /** A response that requests the given calls. */
 export function toolResponse(
   calls: readonly { name: string; args: string; id?: string }[],
-  reason: 'tool_use' | 'max_tokens' | 'refusal' = 'tool_use',
+  reason: StopReason = 'tool_use',
 ): StreamEvent[] {
   const toolCalls = calls.map((call) => ({ id: call.id ?? `call_${String(++counter)}`, name: call.name, argumentsJson: call.args }));
   return [

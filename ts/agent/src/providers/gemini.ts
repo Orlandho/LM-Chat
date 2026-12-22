@@ -50,19 +50,26 @@ export class GeminiProvider implements ChatProvider {
   readonly name = 'gemini' as const;
   readonly model: string;
   readonly #client: GoogleGenAI;
+  readonly #apiKey: string;
 
   constructor(options: ProviderOptions) {
     this.model = options.model;
+    this.#apiKey = options.apiKey;
     const retries = options.maxRetries ?? 2;
-    this.#client = new GoogleGenAI({
-      apiKey: options.apiKey,
-      httpOptions: {
-        // Without retryOptions the SDK makes a single attempt.
-        ...(retries > 0 ? { retryOptions: { attempts: retries + 1 } } : {}),
-        ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-        ...(options.baseURL === undefined ? {} : { baseUrl: options.baseURL }),
-      },
-    });
+    this.#client = withoutKeyWarning(
+      () =>
+        new GoogleGenAI({
+          apiKey: options.apiKey,
+          // Explicit, so GOOGLE_GENAI_USE_VERTEXAI cannot redirect the requests.
+          vertexai: false,
+          httpOptions: {
+            // Without retryOptions the SDK makes a single attempt.
+            ...(retries > 0 ? { retryOptions: { attempts: retries + 1 } } : {}),
+            ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+            ...(options.baseURL === undefined ? {} : { baseUrl: options.baseURL }),
+          },
+        }),
+    );
   }
 
   async *stream(request: ChatRequest, signal?: AbortSignal): AsyncGenerator<StreamEvent> {
@@ -72,7 +79,7 @@ export class GeminiProvider implements ChatProvider {
       );
       yield* translateGeminiStream(chunks, signal);
     } catch (error) {
-      yield { type: 'error', error: toProviderError(error, signal) };
+      yield { type: 'error', error: toProviderError(error, signal, this.#apiKey) };
     }
   }
 }
@@ -167,13 +174,36 @@ const FILTER_REASONS = new Set<string>([
   FinishReason.IMAGE_PROHIBITED_CONTENT,
 ]);
 
+/** The model's output could not be used; there is no answer and no call to run. */
+const BROKEN_OUTPUT_REASONS = new Set<string>([
+  FinishReason.MALFORMED_FUNCTION_CALL,
+  FinishReason.MALFORMED_RESPONSE,
+  FinishReason.UNEXPECTED_TOOL_CALL,
+  FinishReason.TOO_MANY_TOOL_CALLS,
+  FinishReason.MISSING_THOUGHT_SIGNATURE,
+]);
+
 function mapFinishReason(reason: string | undefined, hasCalls: boolean, blocked: boolean): StopReason {
   if (blocked) return 'content_filter';
   if (reason === FinishReason.MAX_TOKENS) return 'max_tokens';
   if (reason !== undefined && FILTER_REASONS.has(reason)) return 'content_filter';
-  if (hasCalls) return 'tool_use';
-  if (reason === FinishReason.STOP) return 'end_turn';
+  if (reason === FinishReason.STOP) return hasCalls ? 'tool_use' : 'end_turn';
   return 'other';
+}
+
+/**
+ * The SDK's constructor warns "Using GOOGLE_API_KEY" when both key variables are set,
+ * even though the key passed to it is the one used. It is synchronous, so nothing else
+ * can log while the warning is off.
+ */
+function withoutKeyWarning<T>(create: () => T): T {
+  const warn = console.warn;
+  console.warn = () => undefined;
+  try {
+    return create();
+  } finally {
+    console.warn = warn;
+  }
 }
 
 /** Turns the SDK's chunk stream into unified events. Exported for unit tests. */
@@ -225,6 +255,16 @@ export async function* translateGeminiStream(
     return;
   }
   if (usage !== undefined) yield { type: 'usage', usage };
+  // A blocked prompt has no candidate, so no finish reason. Otherwise its absence means
+  // that the stream was cut off (or empty), which the SDK does not report.
+  if (finishReason === undefined && !blocked) {
+    yield endedEarly(signal, 'The Gemini stream ended without a finish reason.');
+    return;
+  }
+  if (finishReason !== undefined && BROKEN_OUTPUT_REASONS.has(finishReason)) {
+    yield endedEarly(signal, `Gemini could not produce a valid response (${finishReason}).`);
+    return;
+  }
   yield {
     type: 'stop',
     reason: mapFinishReason(finishReason, toolCalls.length > 0, blocked),

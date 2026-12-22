@@ -1,8 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 // SPDX-License-Identifier: Apache-2.0
-import { afterEach, describe, expect, it } from 'vitest';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { McpToolbox, mcpToolName, renderToolResult, splitCommandLine } from '../src/mcp.ts';
-import { STDIO_SERVER, inMemoryToolbox } from './helpers/mcp.ts';
+import { ODD_SERVER, STDIO_SERVER, inMemoryToolbox } from './helpers/mcp.ts';
 
 const open: McpToolbox[] = [];
 afterEach(async () => {
@@ -129,6 +132,79 @@ describe('McpToolbox (stdio subprocess)', () => {
       McpToolbox.connectStdio([{ command: 'lmchat-no-such-command-xyz' }], { stderr: 'ignore' }),
     ).rejects.toBeDefined();
   });
+});
+
+describe('McpToolbox (badly behaved servers)', () => {
+  let folder = '';
+  let pidFile = '';
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'lmchat-agent-'));
+    pidFile = join(folder, 'pids.txt');
+  });
+  afterEach(() => {
+    // Only processes that this test started, by pid.
+    for (const pid of startedPids()) if (isRunning(pid)) process.kill(pid);
+    rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+
+  const startedPids = (): number[] =>
+    existsSync(pidFile) ? readFileSync(pidFile, 'utf8').trim().split('\n').map(Number) : [];
+  const isRunning = (pid: number): boolean => {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  };
+
+  it('stops the startup and the server when the signal aborts', async () => {
+    const controller = new AbortController();
+    const connecting = McpToolbox.connectStdio([{ command: process.execPath, args: [ODD_SERVER, 'mute', pidFile] }], {
+      stderr: 'ignore',
+      signal: controller.signal,
+    });
+    const rejected = expect(connecting).rejects.toBeDefined();
+    await vi.waitFor(() => {
+      expect(startedPids()).toHaveLength(1);
+    }, 10_000);
+    const started = Date.now();
+    controller.abort();
+    await rejected;
+    expect(Date.now() - started).toBeLessThan(8000);
+    expect(startedPids().filter(isRunning)).toEqual([]);
+  }, 20_000);
+
+  it('does not start a server when the signal is already aborted', async () => {
+    const connecting = McpToolbox.connectStdio([{ command: process.execPath, args: [ODD_SERVER, 'mute', pidFile] }], {
+      stderr: 'ignore',
+      signal: AbortSignal.abort(),
+    });
+    await expect(connecting).rejects.toBeDefined();
+    expect(startedPids()).toEqual([]);
+  });
+
+  it('gives up on a server that never answers', async () => {
+    await expect(
+      McpToolbox.connectStdio([{ command: process.execPath, args: [ODD_SERVER, 'mute', pidFile] }], {
+        stderr: 'ignore',
+        startupTimeoutMs: 500,
+      }),
+    ).rejects.toThrow(/timed out/i);
+    expect(startedPids().filter(isRunning)).toEqual([]);
+  }, 20_000);
+
+  it.runIf(process.platform === 'win32')('ends a server started through a .cmd file that ignores a closed stdin', async () => {
+    const shim = join(folder, 'server.cmd');
+    writeFileSync(shim, `@"${process.execPath}" "${ODD_SERVER}" %*\r\n`);
+    const toolbox = await McpToolbox.connectStdio([{ command: shim, args: ['stubborn', pidFile] }], { stderr: 'ignore' });
+    // The last process is the session; the one before it was the SDK's version probe.
+    const session = startedPids().at(-1) ?? 0;
+    expect(isRunning(session)).toBe(true);
+    await toolbox.close();
+    await vi.waitFor(() => {
+      expect(isRunning(session)).toBe(false);
+    }, 3000);
+  }, 20_000);
 });
 
 describe('mcpToolName', () => {

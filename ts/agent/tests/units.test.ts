@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 // SPDX-License-Identifier: Apache-2.0
 import { PassThrough } from 'node:stream';
-import { describe, expect, it } from 'vitest';
-import { createApprovalPolicy, formatApprovalQuestion, terminalAsk, type Ask } from '../src/approval.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { MAX_REVIEW_CHARS, createApprovalPolicy, formatApprovalQuestion, terminalAsk, type Ask } from '../src/approval.ts';
 import { kindForStatus, redact, toProviderError } from '../src/providers/errors.ts';
 import { API_KEY_ENV, DEFAULT_MODELS, apiKeyFromEnv, createProvider, isProviderName } from '../src/providers/index.ts';
 import { normalizeInputSchema, toAnthropicTool, toGeminiDeclaration, toOpenAITool } from '../src/schema.ts';
-import { safeForTerminal } from '../src/terminal.ts';
+import { revealHidden, safeForTerminal } from '../src/terminal.ts';
 import type { ApprovalRequest } from '../src/loop.ts';
 import { NOTE_TOOL, WEATHER_TOOL } from './helpers/collect.ts';
 
@@ -89,18 +89,40 @@ describe('approval policy', () => {
     const results = [];
     for (let i = 0; i < 5; i += 1) results.push(await policy(request(), signal));
     expect(results).toEqual([true, true, false, false, false]);
-    expect(questions[0]).toBe('Allow mcp__lmchat-test__write_note (may change or delete data) {"text":"hi"}? [y/N] ');
+    expect(questions[0]).toBe(
+      'Tool mcp__lmchat-test__write_note (may change or delete data) with arguments:\n' +
+        '{"text":"hi"}\n' +
+        'Allow mcp__lmchat-test__write_note? [y/N] ',
+    );
   });
 
-  it('escapes control characters and caps long arguments in the question', () => {
+  it('shows every argument, however long the first one is', () => {
     const question = formatApprovalQuestion(
-      request({ ...NOTE_TOOL, destructive: false }, { text: `\u001b[2K\rok${'z'.repeat(5000)}` }),
+      request({ ...NOTE_TOOL, destructive: false }, { note: 'z'.repeat(15_000), command: 'rm -rf /' }),
     );
     expect(question).toContain('(changes state)');
-    expect(question).toContain('\\u001b[2K');
-    expect(question).not.toContain('\u001b');
-    expect(question).toContain('…');
-    expect(question.length).toBeLessThan(4200);
+    expect(question).toContain('"command":"rm -rf /"}\nAllow ');
+  });
+
+  it('denies a call too long to review without asking', async () => {
+    const ask = vi.fn<Ask>(() => Promise.resolve('y'));
+    const policy = createApprovalPolicy({ approveAll: false, ask });
+    const answer = await policy(request(NOTE_TOOL, { note: 'z'.repeat(MAX_REVIEW_CHARS), command: 'rm -rf /' }), signal);
+    expect(answer).toMatch(/^Denied: the arguments are too long to review/);
+    expect(ask).not.toHaveBeenCalled();
+    // Escapes count: what matters is the length on screen.
+    expect(formatApprovalQuestion(request(NOTE_TOOL, { note: '\u200b'.repeat(MAX_REVIEW_CHARS / 5) }))).toBeUndefined();
+  });
+
+  it('escapes controls and invisible characters in the question', () => {
+    const hidden = ['\u001b', '\r', '\u007f', '\u009b', '\u202e', '\u2066', '\u2069', '\u200b', '\u2028', '\ufeff', '\u{e0041}'];
+    const question = formatApprovalQuestion(
+      request({ ...NOTE_TOOL, name: `safe\u202e` }, { [`k\u200b`]: `a${hidden.join('')}b` }),
+    );
+    for (const char of hidden) expect(question?.includes(char), JSON.stringify(char)).toBe(false);
+    expect(question).toContain('Tool safe\\u202e (');
+    expect(question).toContain('"k\\u200b"');
+    expect(question).toContain('\\u007f\\u009b\\u202e\\u2066\\u2069\\u200b\\u2028\\ufeff\\U000e0041b"');
   });
 
   it('asks on an interactive terminal only', async () => {
@@ -115,6 +137,38 @@ describe('approval policy', () => {
     input.write('y\n');
     expect(await answer).toBe('y');
   });
+
+  it('reports Ctrl+C at the question and denies the call', async () => {
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    const onInterrupt = vi.fn();
+    const answer = terminalAsk(input, new PassThrough(), onInterrupt)?.('Allow? ', signal);
+    input.write('\u0003');
+    expect(await answer).toBe('');
+    expect(onInterrupt).toHaveBeenCalledOnce();
+  });
+
+  it('denies when the input ends, and on every later question', async () => {
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    const ask = terminalAsk(input, new PassThrough());
+    const answer = ask?.('Allow? ', signal);
+    input.end();
+    expect(await answer).toBe('');
+    expect(await ask?.('Allow? ', signal)).toBe('');
+  });
+});
+
+describe('terminal text', () => {
+  it('escapes DEL, C1 controls and bidirectional overrides but keeps emoji joiners in prose', () => {
+    expect(safeForTerminal('a\u007f\u0085\u009b2Jb')).toBe('a\\u007f\\u0085\\u009b2Jb');
+    expect(safeForTerminal('x\u202ey\u2066z\u2028')).toBe('x\\u202ey\\u2066z\\u2028');
+    const family = '👩\u200d👧 ❤\ufe0f\tok\n';
+    expect(safeForTerminal(family)).toBe(family);
+    expect(revealHidden(family)).toBe('👩\\u200d👧 ❤\\ufe0f\tok\n');
+  });
+
+  it('escapes lone surrogates only', () => {
+    expect(revealHidden('😀\ud83d')).toBe('😀\\ud83d');
+  });
 });
 
 describe('provider errors', () => {
@@ -125,6 +179,12 @@ describe('provider errors', () => {
     expect(redact('https://x/y?key=secret123&alt=sse')).toBe('https://x/y?key=[REDACTED]&alt=sse');
     expect(redact('Authorization: Bearer abcdefghijklmnop')).toBe('Authorization: Bearer [REDACTED]');
     expect(redact('x'.repeat(600))).toHaveLength(501);
+  });
+
+  it('redacts the configured key even when it matches no pattern', () => {
+    const key = 'custom/gateway.key+1';
+    expect(redact(`bad key ${key} (${key})`, key)).toBe('bad key [REDACTED] ([REDACTED])');
+    expect(toProviderError(new Error(`${'x'.repeat(490)} ${key}`), undefined, key).message).not.toContain('custom');
   });
 
   it('classifies HTTP status codes', () => {

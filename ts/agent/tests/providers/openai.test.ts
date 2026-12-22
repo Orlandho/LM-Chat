@@ -138,6 +138,16 @@ describe('OpenAIProvider', () => {
     expect(error.message).toContain('[REDACTED]');
   });
 
+  it('removes the configured key from an in-stream failure, whatever its format', async () => {
+    const apiKey = 'gateway.key/without-known-prefix';
+    const text = `event: response.failed\ndata: {"type":"response.failed","sequence_number":1,"response":{"id":"r","object":"response","status":"failed","error":{"code":"server_error","message":"bad key ${apiKey}"},"output":[]}}\n\n`;
+    const fetch = new FakeFetch([{ kind: 'sse', text }]);
+    const events = await collect(
+      new OpenAIProvider({ apiKey, model: 'gpt-6-luna', fetch: fetch.fetch, maxRetries: 0 }).stream(REQUEST),
+    );
+    expect(lastOf(events, 'error').error.message).toBe('bad key [REDACTED]');
+  });
+
   it('retries a 429 when retries are enabled', async () => {
     const fetch = new FakeFetch([
       jsonReply(429, { error: { message: 'slow down', code: 'rate_limit_exceeded' } }, { 'retry-after-ms': '1' }),

@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 // SPDX-License-Identifier: Apache-2.0
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { GeminiProvider, SYNTHETIC_ID_PREFIX, toGeminiContents } from '../../src/providers/gemini.ts';
 import type { ChatRequest, StreamEvent } from '../../src/types.ts';
 import { REQUEST, collect, lastOf, ofType } from '../helpers/collect.ts';
@@ -115,6 +115,51 @@ describe('GeminiProvider', () => {
     expect(lastOf(safety, 'stop').reason).toBe('content_filter');
     const max = await collect(provider(new FakeFetch([sse('gemini/max-tokens.sse')])).stream(REQUEST));
     expect(lastOf(max, 'stop').reason).toBe('max_tokens');
+  });
+
+  it('reports a stream that is cut off, or empty, as a protocol error', async () => {
+    const partial = 'data: {"candidates": [{"content": {"parts": [{"text": "Hel"}],"role": "model"},"index": 0}]}\n\n';
+    const call =
+      'data: {"candidates": [{"content": {"parts": [{"functionCall": {"name": "f","args": {}}}],"role": "model"},"index": 0}]}\n\n';
+    for (const text of [partial, call, '']) {
+      const events = await collect(provider(new FakeFetch([{ kind: 'sse', text }])).stream(REQUEST));
+      expect(events.at(-1), text).toMatchObject({ type: 'error', error: { kind: 'protocol' } });
+      expect(ofType(events, 'stop')).toHaveLength(0);
+    }
+  });
+
+  it('treats a response the model got wrong as an error that names the reason', async () => {
+    for (const reason of ['MALFORMED_FUNCTION_CALL', 'UNEXPECTED_TOOL_CALL', 'MALFORMED_RESPONSE']) {
+      const text = `data: {"candidates": [{"content": {},"finishReason": "${reason}","index": 0}],"usageMetadata": {"promptTokenCount": 9}}\n\n`;
+      const events = await collect(provider(new FakeFetch([{ kind: 'sse', text }])).stream(REQUEST));
+      expect(events.map((event) => event.type)).toEqual(['usage', 'error']);
+      expect(lastOf(events, 'error').error).toMatchObject({ kind: 'protocol', message: expect.stringContaining(reason) as string });
+    }
+  });
+
+  it('reports a blocked prompt as a filter stop, not as a cut-off stream', async () => {
+    const text = 'data: {"promptFeedback": {"blockReason": "SAFETY"},"usageMetadata": {"promptTokenCount": 9}}\n\n';
+    const events = await collect(provider(new FakeFetch([{ kind: 'sse', text }])).stream(REQUEST));
+    expect(lastOf(events, 'stop').reason).toBe('content_filter');
+  });
+
+  it('ignores the Vertex AI switch and the SDK warning about two keys', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.stubEnv('GOOGLE_API_KEY', 'other-key-from-env');
+    vi.stubEnv('GEMINI_API_KEY', KEY);
+    vi.stubEnv('GOOGLE_GENAI_USE_VERTEXAI', 'true');
+    try {
+      const fetch = new FakeFetch([sse('gemini/text.sse')]);
+      await collect(provider(fetch).stream(REQUEST));
+      expect(fetch.requests[0]?.url).toContain('https://generativelanguage.googleapis.com/');
+      expect(fetch.requests[0]?.headers.get('x-goog-api-key')).toBe(KEY);
+      expect(warn).not.toHaveBeenCalled();
+      console.warn('still works');
+      expect(warn).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
   });
 
   it('reports an error chunk inside the stream', async () => {

@@ -5,5 +5,5 @@ event: response.output_text.delta
 data: {"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"A very long answer that","logprobs":[]}
 
 event: response.incomplete
-data: {"type":"response.incomplete","sequence_number":2,"response":{"id":"resp_inc_1","object":"response","created_at":1797552000,"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"model":"gpt-6-luna","output":[{"id":"msg_1","type":"message","status":"incomplete","role":"assistant","content":[{"type":"output_text","text":"A very long answer that","annotations":[]}]}],"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":0},"output_tokens":16,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":26}}}
+data: {"type":"response.incomplete","sequence_number":2,"response":{"id":"resp_inc_1","object":"response","created_at":1797552000,"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"model":"gpt-6-luna","output":[{"id":"msg_1","type":"message","status":"incomplete","role":"assistant","content":[{"type":"output_text","text":"A very long answer that","annotations":[]}]}],"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"output_tokens":16,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":26}}}
 
