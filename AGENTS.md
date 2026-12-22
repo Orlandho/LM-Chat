@@ -9,7 +9,7 @@ This document establishes the universal development laws, architectural invarian
 
 ## 🌟 1. Core Mission & Technical Identity
 
-- **Name:** `LM-Chat`
+- **Name:** LM Chat (repository `LM-Chat`)
 - **NVIDIA Omniverse Extension ID:** `orlandodorival.lm_chat`
 - **Target Runtime:** NVIDIA Omniverse Kit SDK. The Kit test suite passes on Kit 107.3.7; the extension also loads in Kit 110. Earlier Kit versions are not tested.
 - **Primary Interface:** Native `omni.ui` dockable chat window (GUI).

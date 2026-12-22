@@ -1,6 +1,6 @@
 [package]
 title = "LM Chat"
-description = "Edit your USD scene by chatting with AI. Edits need your approval and can be undone. Works with local and cloud models."
+description = "Edit your USD scene by chatting with AI. Nothing changes until you approve it. Works with local and cloud models."
 version = "2.0.0"
 category = "other"  # Kit documents a fixed list of categories, without one for AI
 keywords = ["lm chat", "ai", "llm", "chat", "assistant", "agent", "mcp", "usd", "openusd", "claude", "lm studio"]
