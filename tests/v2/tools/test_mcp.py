@@ -16,14 +16,15 @@ import signal
 import subprocess
 import sys
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
-from orlandodorival.lm_chat.domain import ToolEffect, ToolExecutionError
-from orlandodorival.lm_chat.tools import _mcp_rpc, _mcp_session
+from orlandodorival.lm_chat.domain import ToolEffect, ToolExecutionError, ToolSpec
+from orlandodorival.lm_chat.tools import _mcp_rpc, _mcp_session, mcp
 from orlandodorival.lm_chat.tools._mcp_rpc import (
     INHERITED_ENV_VARS,
     McpConnectionClosed,
@@ -544,6 +545,169 @@ async def test_arguments_with_a_lone_surrogate_are_sent(modern: Started) -> None
     # json.loads accepts "\ud800" from the model; UTF-8 cannot encode it unescaped.
     echo = modern.tools["mcp__modern__echo"]
     assert await echo.run({"s": "\ud800x"}) == '{"s": "\\ud800x"}'
+
+
+def _listing(name: str, tools: str, tmp_path: Path) -> McpServerConfig:
+    """A server that lists ``tools``, the text of a JSON list, exactly as written."""
+    config = _config(name, "modern", tmp_path)
+    return replace(config, args=(*config.args, tools))
+
+
+RAW_TOOL = '[{"name": "raw", "inputSchema": {"type": "object"}}]'
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        r'{"content": [{"type": "text", "text": "\ud83d\ude00 cut \ud83d"}]}',
+        r'{"content": [{"type": "resource", "resource": {"text": "\ud83d\ude00 \ude00"}}]}',
+        r'{"content": [{"type": "resource_link", "uri": "\ud83d\ude00", "name": "cut \ud83d"}]}',
+        r'{"structuredContent": {"\ud83d\ude00": "cut \ud83d"}}',
+    ],
+)
+async def test_half_an_emoji_in_a_result_is_replaced(tmp_path: Path, result: str) -> None:
+    started = await _start(_listing("m", RAW_TOOL, tmp_path))
+    try:
+        text = await started.tools["mcp__m__raw"].run({"answer": f'"result": {result}'})
+    finally:
+        await started.hub.aclose()
+    assert text.encode("utf-8")  # raises for a lone surrogate
+    assert "\N{REPLACEMENT CHARACTER}" in text
+    assert "\N{GRINNING FACE}" in text  # a whole pair stays
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        r'"result": {"isError": true, "content": [{"type": "text", "text": "cut \ud83d"}]}',
+        r'"error": {"code": -32000, "message": "cut \ud83d"}',
+    ],
+)
+async def test_half_an_emoji_in_an_error_is_replaced(tmp_path: Path, answer: str) -> None:
+    started = await _start(_listing("m", RAW_TOOL, tmp_path))
+    try:
+        with pytest.raises(ToolExecutionError, match="cut \N{REPLACEMENT CHARACTER}"):
+            await started.tools["mcp__m__raw"].run({"answer": answer})
+    finally:
+        await started.hub.aclose()
+
+
+async def test_half_an_emoji_in_a_tool_listing_is_replaced(tmp_path: Path) -> None:
+    schema = r'{"type": "object", "properties": {"q\ud83d": {"enum": ["\ude00"]}}}'
+    tools = rf'[{{"name": "t\ud83d", "description": "cut \ud83d", "inputSchema": {schema}}}]'
+    started = await _start(_listing("m", tools, tmp_path))
+    try:
+        tool = started.tools["mcp__m__t_"]
+        assert tool.spec.description.endswith("cut \N{REPLACEMENT CHARACTER}")
+        assert tool.spec.description.encode("utf-8")
+        assert tool.spec.parameters_json.encode("utf-8")
+        # The server still gets the name it gave: it knows no other.
+        assert await tool.run({"answer": '"result": {"content": [{"type": "text", "text": "ok"}]}'}) == "ok"
+    finally:
+        await started.hub.aclose()
+
+
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity", "1e999"])
+async def test_a_number_that_json_cannot_hold_is_refused(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, number: str
+) -> None:
+    listed = f'[{{"name": "t", "inputSchema": {{"type": "object", "maximum": {number}}}}}]'
+    with caplog.at_level(logging.WARNING):
+        started = await _start(_listing("bad", listed, tmp_path), _listing("ok", RAW_TOOL, tmp_path))
+    try:
+        assert list(started.tools) == ["mcp__ok__raw"]
+        assert "'bad' skipped: the server answered with invalid JSON" in caplog.text
+        assert not _pid_alive(_pid("bad", tmp_path))
+        with pytest.raises(ToolExecutionError, match="answered with invalid JSON"):  # without waiting
+            await started.tools["mcp__ok__raw"].run(
+                {"answer": f'"result": {{"structuredContent": {{"x": {number}}}}}'}
+            )
+        finite = '"result": {"structuredContent": {"x": -1.5e3}}'
+        assert await started.tools["mcp__ok__raw"].run({"answer": finite}) == '{"x": -1500.0}'
+    finally:
+        await started.hub.aclose()
+
+
+async def test_a_long_tool_name_with_half_an_emoji_does_not_stop_the_start(tmp_path: Path) -> None:
+    names = [rf"\ud83d{'x' * 80}", rf"\ud83e{'x' * 80}"]
+    tools = json.dumps([{"name": "N", "inputSchema": {"type": "object"}}] * 2)
+    for name in names:
+        tools = tools.replace('"N"', f'"{name}"', 1)
+    configs = (
+        _config("first", "modern", tmp_path),
+        _listing("odd", tools, tmp_path),
+        _config("last", "modern", tmp_path),
+    )
+    started = await _start(*configs)
+    pids = [_pid(config.name, tmp_path) for config in configs]
+    try:
+        assert {"mcp__first__echo", "mcp__last__echo"} <= started.tools.keys()
+        assert sum(name.startswith("mcp__odd__") for name in started.tools) == 2
+        assert all(len(name) <= 64 for name in started.tools)
+    finally:
+        await started.hub.aclose()
+    assert not any(_pid_alive(pid) for pid in pids)
+
+
+async def test_a_tool_that_cannot_be_offered_costs_only_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    make = mcp._tool_spec  # pyright: ignore[reportPrivateUsage]
+
+    def failing(name: str, server: str, remote: RemoteTool) -> ToolSpec | None:
+        if (server, remote.name) == ("one", "fail"):
+            raise ValueError("the JSON is nested too deeply")
+        return make(name, server, remote)
+
+    monkeypatch.setattr(mcp, "_tool_spec", failing)
+    started = await _start(_config("one", "modern", tmp_path), _config("two", "modern", tmp_path))
+    pids = [_pid("one", tmp_path), _pid("two", tmp_path)]
+    try:
+        assert {"mcp__one__echo", "mcp__one__slow", "mcp__two__fail"} <= started.tools.keys()
+        assert "mcp__one__fail" not in started.tools
+        assert "tool 'fail' skipped" in caplog.text
+    finally:
+        await started.hub.aclose()
+    assert not any(_pid_alive(pid) for pid in pids)
+
+
+async def test_aclose_stops_every_started_server_when_the_start_ends_early(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Ended(BaseException):
+        """Not an ``Exception``: nothing in the hub handles it."""
+
+    def ending(*_args: object) -> None:
+        raise Ended
+
+    monkeypatch.setattr(mcp, "_tool_spec", ending)
+    hub = McpHub([_config("one", "modern", tmp_path), _config("two", "modern", tmp_path)])
+    with pytest.raises(Ended):
+        await hub.start()
+    await hub.aclose()
+    assert not _pid_alive(_pid("one", tmp_path))
+    assert not _pid_alive(_pid("two", tmp_path))
+
+
+async def test_a_failure_to_stop_a_skipped_server_does_not_fail_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    close = McpSession.aclose
+
+    async def close_and_fail(self: McpSession, grace_s: float) -> None:
+        await close(self, grace_s)
+        if self.name == "bad":
+            raise RuntimeError("cannot stop")
+
+    monkeypatch.setattr(McpSession, "aclose", close_and_fail)
+    unusable = '[{"name": "t", "inputSchema": {"maximum": NaN}}]'
+    started = await _start(_listing("bad", unusable, tmp_path), _config("ok", "modern", tmp_path))
+    try:
+        assert "mcp__ok__echo" in started.tools
+        assert "'bad' did not stop cleanly: cannot stop" in caplog.text
+    finally:
+        await started.hub.aclose()
+    assert not _pid_alive(_pid("ok", tmp_path))
 
 
 async def test_tool_error_result_raises(modern: Started) -> None:

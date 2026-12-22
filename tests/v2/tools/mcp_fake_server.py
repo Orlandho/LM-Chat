@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Minimal stdio MCP server for the MCP client tests. Standard library only.
 
-Usage: ``python mcp_fake_server.py MODE PID_FILE``
+Usage: ``python mcp_fake_server.py MODE PID_FILE [TOOLS]``
 
 It writes its PID to ``PID_FILE`` and the names (never the values) of its
 environment variables to ``PID_FILE.env``.
+
+``TOOLS`` is the text of a JSON list. A modern server lists it, exactly as written, instead of
+its own tools. Calling one of them gives the text of the argument ``answer``, also as written.
 
 Modes:
     modern         answers ``server/discover``; requires modern ``_meta`` on every request.
@@ -47,6 +50,8 @@ MODE, _, START = sys.argv[1].partition("+")
 MODERN = "2026-07-28"
 LEGACY = "2025-06-18"
 SUPPORTED = ["2099-01-01"] if MODE == "modern-future" else [MODERN]
+RAW_TOOLS = "".join(sys.argv[3:4])
+RAW_NAMES = [tool["name"] for tool in json.loads(RAW_TOOLS or "[]")]
 
 TOOLS_PAGE_1 = [
     {"name": "echo", "description": "Echo the arguments.", "inputSchema": {"type": "object"}},
@@ -78,6 +83,13 @@ def reply(request_id: RequestId, result: dict[str, Any]) -> None:
     send({"jsonrpc": "2.0", "id": request_id, "result": result})
 
 
+def reply_as_written(request_id: RequestId, member: str) -> None:
+    """Answer with ``member``, the text of ``"result": ...`` or ``"error": ...``."""
+    line = f'{{"jsonrpc": "2.0", "id": {json.dumps(request_id)}, {member}}}\n'
+    sys.stdout.buffer.write(line.encode("ascii"))
+    sys.stdout.buffer.flush()
+
+
 def error(request_id: RequestId, code: int, message: str, data: dict[str, Any] | None = None) -> None:
     body: dict[str, Any] = {"code": code, "message": message}
     if data is not None:
@@ -88,7 +100,9 @@ def error(request_id: RequestId, code: int, message: str, data: dict[str, Any] |
 def call_tool(request_id: RequestId, params: dict[str, Any]) -> None:
     name = params.get("name")
     arguments = params.get("arguments", {})
-    if name == "echo":
+    if name in RAW_NAMES:
+        reply_as_written(request_id, arguments["answer"])
+    elif name == "echo":
         reply(request_id, {"content": [{"type": "text", "text": json.dumps(arguments, sort_keys=True)}]})
     elif name == "fail":
         reply(request_id, {"content": [{"type": "text", "text": "it failed"}], "isError": True})
@@ -151,7 +165,9 @@ def handle_modern(message: dict[str, Any]) -> None:
             {"resultType": "complete", "supportedVersions": SUPPORTED, "capabilities": {"tools": {}}},
         )
     elif method == "tools/list":
-        if params.get("cursor") == "page2":
+        if RAW_TOOLS:
+            reply_as_written(request_id, f'"result": {{"tools": {RAW_TOOLS}}}')
+        elif params.get("cursor") == "page2":
             reply(request_id, {"resultType": "complete", "tools": TOOLS_PAGE_2})
         else:
             reply(request_id, {"resultType": "complete", "tools": TOOLS_PAGE_1, "nextCursor": "page2"})

@@ -83,6 +83,9 @@ turn (`providers/anthropic.py`). The CLI and the window do not report cost. The
 
   A v1 file is read too. A missing file gives built-in defaults with LM Studio active.
   Invalid entries are skipped with a warning that names the entry, never a value.
+  `mcp_servers` is a list. In each server, `args` holds only strings, `env` has only string
+  values (`"8080"`, not `8080`), and `enabled` is `true` or `false` without quotes. A server
+  that breaks one of these rules is not started.
 - Each MCP server has 60 s in total to start and list its tools (`tools/mcp.py`). One that does
   not is stopped and skipped, with a message, and the others still work.
 - API keys: each profile can name environment variables in `api_key_env`. The first
