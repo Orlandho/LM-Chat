@@ -66,9 +66,12 @@ function escape(char: string): string {
   return code <= 0xffff ? `\\u${code.toString(16).padStart(4, '0')}` : `\\U${code.toString(16).padStart(8, '0')}`;
 }
 
-/** Escapes characters that drive the terminal or reorder text. Tabs and newlines are kept. */
+/**
+ * Escapes characters that drive the terminal or reorder text. Tabs and newlines are kept,
+ * and a Windows line ending becomes a newline.
+ */
 export function safeForTerminal(text: string): string {
-  return text.replace(TERMINAL_CONTROLS, escape);
+  return text.replaceAll('\r\n', '\n').replace(TERMINAL_CONTROLS, escape);
 }
 
 /** Escapes every hidden character. Tabs and newlines are kept. */

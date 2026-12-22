@@ -34,9 +34,12 @@ const DESCRIPTION_MAX = 1024;
 const SCHEMA_MAX = 32 * 1024;
 
 /** Per startup request (the handshake, then the tool list). */
-const STARTUP_TIMEOUT_MS = 30_000;
-/** A server silent for this long on the version probe is treated as a pre-2026 one. */
-const PROBE_TIMEOUT_MS = 10_000;
+export const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
+/**
+ * The version probe gets this share of the limit. A server silent for that long is treated
+ * as a pre-2026 one, so a slow first start (a download by `npx`) needs a longer probe too.
+ */
+const PROBE_SHARE = 1 / 3;
 
 const CLIENT_INFO = { name: 'lmchat-agent', version: '0.1.0' };
 
@@ -186,7 +189,7 @@ export class McpToolbox implements ToolExecutor {
     options: Pick<McpConnectOptions, 'signal' | 'startupTimeoutMs'> = {},
   ): Promise<McpToolbox> {
     const { signal } = options;
-    const timeout = options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
+    const timeout = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
     const request = { timeout, ...(signal === undefined ? {} : { signal }) };
     const started: Transport[] = [];
     // The SDK's version probe does not take a signal; closing the transport stops it.
@@ -205,7 +208,7 @@ export class McpToolbox implements ToolExecutor {
       for (const [position, server] of servers.entries()) {
         signal?.throwIfAborted();
         const client = new Client(CLIENT_INFO, {
-          versionNegotiation: { mode: 'auto', probe: { timeoutMs: Math.min(timeout, PROBE_TIMEOUT_MS) } },
+          versionNegotiation: { mode: 'auto', probe: { timeoutMs: Math.ceil(timeout * PROBE_SHARE) } },
         });
         started.push(server.transport);
         await client.connect(server.transport, request);

@@ -200,6 +200,8 @@ describe('lmchat-agent CLI', () => {
       ['--tool-timeout', ''],
       ['--max-retries', '1e1'],
       ['--max-retries', '1000'],
+      ['--mcp-timeout', '0'],
+      ['--mcp-timeout', '3601'],
     ];
     for (const [flag, value] of cases) {
       const result = await runCli(['-p', 'gemini', `${flag}=${value}`, 'hi'], { env: ENV });
@@ -281,5 +283,47 @@ describe('lmchat-agent CLI', () => {
     const provider = new ScriptedProvider([textResponse('ok\u001b[2J\u001b]0;pwned\u0007')]);
     const result = await runCli(['-p', 'gemini', 'hi'], { env: ENV, createProvider: scripted(provider) });
     expect(result.stdout).toBe('ok\\u001b[2J\\u001b]0;pwned\\u0007\n');
+  });
+
+  it.each([
+    ['in one delta', ['a\r\nb'], 'a\nb\n'],
+    ['split across deltas', ['a\r', '\nb'], 'a\nb\n'],
+    ['with an empty delta in between', ['a\r', '', '\nb'], 'a\nb\n'],
+    ['not followed by a line feed', ['a\r', 'b'], 'a\\u000db\n'],
+    ['at the very end', ['a\r'], 'a\\u000d\n'],
+  ])('prints a carriage return %s', async (_case, deltas, expected) => {
+    const provider = new ScriptedProvider([
+      [
+        ...deltas.map((text) => ({ type: 'text_delta' as const, text })),
+        { type: 'stop', reason: 'end_turn', message: { role: 'assistant', content: deltas.join(''), toolCalls: [] } },
+      ],
+    ]);
+    const result = await runCli(['-p', 'gemini', 'hi'], { env: ENV, createProvider: scripted(provider) });
+    expect(result.stdout).toBe(expected);
+  });
+
+  it('passes the startup limit and the variables to the MCP servers', async () => {
+    const seen: unknown[] = [];
+    const run = (flags: string[]) =>
+      runCli(['-p', 'gemini', '--mcp', 'srv --x', ...flags, 'hi'], {
+        env: ENV,
+        createProvider: scripted(new ScriptedProvider([textResponse('hi')])),
+        connectMcp: (specs, { startupTimeoutMs }) => {
+          seen.push(specs, startupTimeoutMs);
+          return Promise.resolve(fakeToolbox());
+        },
+      });
+    await run([]);
+    await run(['--mcp-timeout', '300', '--mcp-env', 'PYTHONPATH=C:\\a b', '--mcp-env', 'EMPTY=', '--mcp-env', 'X=a=b']);
+    expect(seen).toEqual([
+      [{ command: 'srv', args: ['--x'], env: {} }],
+      30_000,
+      [{ command: 'srv', args: ['--x'], env: { PYTHONPATH: 'C:\\a b', EMPTY: '', X: 'a=b' } }],
+      300_000,
+    ]);
+    const bad = await run(['--mcp-env', 'hunter2']);
+    expect(bad.code).toBe(2);
+    expect(bad.stderr).toContain('--mcp-env must be NAME=text');
+    expect(bad.stderr).not.toContain('hunter2');
   });
 });
