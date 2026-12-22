@@ -477,6 +477,8 @@ def test_unknown_ids_and_broken_files_are_errors(tmp_path: Path) -> None:
         ({"a": 1}, {"additionalProperties": True}, True),
         ({}, {"required": ["a"]}, False),
         (1, {"oneOf": [{"type": "integer"}, {"type": "number"}]}, False),
+        (1, {"anyOf": [{"type": "integer"}, {"type": "number"}]}, True),
+        (1, {"anyOf": [{"type": "string"}, {"type": "null"}]}, False),
         (1, {"$ref": "#/$defs/n", "$defs": {"n": {"type": "string"}}}, False),
     ],
 )

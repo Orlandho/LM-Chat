@@ -72,15 +72,18 @@ MAX_FIND_LIMIT = 500
 MAX_AUDIT_RESULTS = 500
 MAX_FILE_TEXT = 300
 _VEC3_LEN = 3
-_OP_NAMES = (
-    "create_prim",
-    "delete_prims",
-    "set_transform",
-    "set_attribute",
-    "bind_material",
-    "group_prims",
-    "move_prim",
-)
+# The fields of each op besides "op": the required ones, then the optional ones. The
+# parser and the tool's JSON schema both come from this table.
+_OP_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "create_prim": (("path", "prim_type"), ()),
+    "delete_prims": (("paths",), ()),
+    "set_transform": (("path",), ("translate", "rotate_xyz_deg", "scale")),
+    "set_attribute": (("path", "name", "value"), ()),
+    "bind_material": (("path", "material_path"), ()),
+    "group_prims": (("paths",), ()),
+    "move_prim": (("path", "new_path"), ()),
+}
+_OP_NAMES = tuple(_OP_FIELDS)
 
 _VEC3_SCHEMA: JsonObject = {
     "type": "array",
@@ -132,6 +135,39 @@ _AUDIT_SCHEMA: JsonObject = {
 
 _NO_ARGUMENTS_SCHEMA: JsonObject = {"type": "object", "properties": {}, "additionalProperties": False}
 
+_FIELD_SCHEMAS: dict[str, JsonObject] = {
+    "path": {"type": "string"},
+    "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+    "prim_type": {"type": "string"},
+    "translate": _VEC3_SCHEMA,
+    "rotate_xyz_deg": _VEC3_SCHEMA,
+    "scale": _VEC3_SCHEMA,
+    "name": {"type": "string"},
+    "value": {
+        "description": "bool, number, string or array of numbers",
+        "type": ["boolean", "number", "string", "array"],
+        "items": {"type": "number"},
+    },
+    "material_path": {"type": "string"},
+    "new_path": {"type": "string"},
+}
+
+
+def _op_schema(kind: str) -> JsonObject:
+    """The JSON schema of one op: only its own fields, so a model cannot mix those of others."""
+    required, optional = _OP_FIELDS[kind]
+    return {
+        "type": "object",
+        "properties": {
+            # Not "const": OpenAI's strict subset and Gemini's Schema do not list it.
+            "op": {"type": "string", "enum": [kind]},
+            **{key: _FIELD_SCHEMAS[key] for key in (*required, *optional)},
+        },
+        "required": ["op", *required],
+        "additionalProperties": False,
+    }
+
+
 _APPLY_SCHEMA: JsonObject = {
     "type": "object",
     "properties": {
@@ -139,27 +175,8 @@ _APPLY_SCHEMA: JsonObject = {
             "type": "array",
             "minItems": 1,
             "maxItems": MAX_OPS_PER_BATCH,
-            "items": {
-                "type": "object",
-                "properties": {
-                    "op": {"type": "string", "enum": list(_OP_NAMES)},
-                    "path": {"type": "string"},
-                    "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1},
-                    "prim_type": {"type": "string"},
-                    "translate": _VEC3_SCHEMA,
-                    "rotate_xyz_deg": _VEC3_SCHEMA,
-                    "scale": _VEC3_SCHEMA,
-                    "name": {"type": "string"},
-                    "value": {
-                        "description": "bool, number, string or array of numbers",
-                        "type": ["boolean", "number", "string", "array"],
-                        "items": {"type": "number"},
-                    },
-                    "material_path": {"type": "string"},
-                    "new_path": {"type": "string"},
-                },
-                "required": ["op"],
-            },
+            # Not "oneOf": OpenAI, Anthropic and Gemini document "anyOf" in their subsets.
+            "items": {"anyOf": [_op_schema(kind) for kind in _OP_NAMES]},
         }
     },
     "required": ["ops"],
@@ -484,17 +501,6 @@ def _attr_value(obj: JsonObject, where: str) -> AttrValue:
         return tuple(_number(v, f"{where}: 'value'") for v in value)
     raise ToolArgumentError(f"{where}: 'value' must be a bool, number, string or non-empty number array")
 
-
-# The fields of each op besides "op": the required ones, then the optional ones.
-_OP_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
-    "create_prim": (("path", "prim_type"), ()),
-    "delete_prims": (("paths",), ()),
-    "set_transform": (("path",), ("translate", "rotate_xyz_deg", "scale")),
-    "set_attribute": (("path", "name", "value"), ()),
-    "bind_material": (("path", "material_path"), ()),
-    "group_prims": (("paths",), ()),
-    "move_prim": (("path", "new_path"), ()),
-}
 
 _OP_BUILDERS: dict[str, Callable[[JsonObject, str], SceneOp]] = {
     "create_prim": lambda o, w: CreatePrim(_req_str(o, "path", w), _req_str(o, "prim_type", w)),

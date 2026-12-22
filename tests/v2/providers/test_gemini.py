@@ -448,24 +448,33 @@ def test_every_scene_tool_schema_converts() -> None:
         assert parameters["type"] == "OBJECT"
 
 
-def test_scene_ops_schema_converts_type_lists_to_any_of() -> None:
+def test_scene_ops_schema_keeps_one_branch_per_op() -> None:
     (apply,) = [t for t in make_scene_tools(FakeScene()) if t.spec.name == "apply_scene_ops"]
     converted = to_gemini_schema(apply.spec.parameters())
     assert converted is not None
     ops: Any = converted["properties"]
-    op = ops["ops"]["items"]
     assert ops["ops"]["type"] == "ARRAY"
     assert (ops["ops"]["minItems"], ops["ops"]["maxItems"]) == (1, MAX_OPS_PER_BATCH)
-    assert op["required"] == ["op"]
-    assert op["properties"]["op"]["type"] == "STRING"
-    assert "set_transform" in op["properties"]["op"]["enum"]
-    assert op["properties"]["translate"] == {
+    assert list(ops["ops"]["items"]) == ["anyOf"]
+    branches = {branch["properties"]["op"]["enum"][0]: branch for branch in ops["ops"]["items"]["anyOf"]}
+    assert len(branches) == 7
+    assert branches["bind_material"] == {
+        "type": "OBJECT",
+        "properties": {
+            "op": {"type": "STRING", "enum": ["bind_material"]},
+            "path": {"type": "STRING"},
+            "material_path": {"type": "STRING"},
+        },
+        "required": ["op", "path", "material_path"],
+    }
+    assert branches["set_transform"]["required"] == ["op", "path"]
+    assert branches["set_transform"]["properties"]["translate"] == {
         "type": "ARRAY",
         "items": {"type": "NUMBER"},
         "minItems": 3,
         "maxItems": 3,
     }
-    assert op["properties"]["value"] == {
+    assert branches["set_attribute"]["properties"]["value"] == {
         "anyOf": [
             {"type": "BOOLEAN"},
             {"type": "NUMBER"},
@@ -474,7 +483,7 @@ def test_scene_ops_schema_converts_type_lists_to_any_of() -> None:
         ],
         "description": "bool, number, string or array of numbers",
     }
-    assert "additionalProperties" not in converted
+    assert "additionalProperties" not in json.dumps(converted)
 
 
 def test_schema_conversion_keywords() -> None:

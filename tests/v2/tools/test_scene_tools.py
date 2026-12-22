@@ -4,11 +4,13 @@
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import replace
 
 import pytest
 
+from evals.schema import validate
 from orlandodorival.lm_chat.agent.tool_calling_loop import MAX_RESULT_CHARS
 from orlandodorival.lm_chat.domain import (
     AssetAuditLimits,
@@ -157,6 +159,59 @@ def test_invalid_ops_raise_tool_argument_error(arguments: JsonObject, fragment: 
     with pytest.raises(ToolArgumentError) as info:
         parse_scene_ops(arguments)
     assert fragment in str(info.value)
+
+
+_FULL_OPS: list[JsonObject] = [
+    {"op": "create_prim", "path": "/A", "prim_type": "Cube"},
+    {"op": "delete_prims", "paths": ["/A"]},
+    {
+        "op": "set_transform",
+        "path": "/A",
+        "translate": [1, 2, 3],
+        "rotate_xyz_deg": [0, 0, 9],
+        "scale": [1, 1, 1],
+    },
+    {"op": "set_attribute", "path": "/A", "name": "size", "value": 2.5},
+    {"op": "bind_material", "path": "/A", "material_path": "/M"},
+    {"op": "group_prims", "paths": ["/A"]},
+    {"op": "move_prim", "path": "/A", "new_path": "/B"},
+]
+
+
+@pytest.mark.parametrize("op", _FULL_OPS, ids=lambda op: str(op["op"]))
+def test_the_schema_and_the_parser_accept_the_same_fields(op: JsonObject, scene: FakeScene) -> None:
+    """Every op with all its fields, with one field less, and with one field of another op."""
+    schema = _tools(scene)["apply_scene_ops"].spec.parameters()
+
+    def accepted(candidate: JsonObject) -> bool:
+        by_schema = validate({"ops": [candidate]}, schema) == []
+        try:
+            parse_scene_ops({"ops": [candidate]})
+        except ToolArgumentError:
+            assert not by_schema, candidate
+            return False
+        assert by_schema, candidate
+        return True
+
+    assert accepted(op)
+    dropped = [accepted({key: value for key, value in op.items() if key != name}) for name in op]
+    assert dropped == [name in ("translate", "rotate_xyz_deg", "scale") for name in op]
+    foreign = {key: value for other in _FULL_OPS for key, value in other.items() if key not in op}
+    assert not any(accepted({**op, key: value}) for key, value in foreign.items())
+
+
+def test_the_schema_has_one_branch_per_op(scene: FakeScene) -> None:
+    schema = json.loads(_tools(scene)["apply_scene_ops"].spec.parameters_json)
+    branches = schema["properties"]["ops"]["items"]["anyOf"]
+    assert [branch["properties"]["op"]["enum"] for branch in branches] == [[op["op"]] for op in _FULL_OPS]
+    assert all(branch["additionalProperties"] is False for branch in branches)
+    # The mixed-up op of the live runs is refused by the schema too, and by the right branch.
+    mixed: JsonObject = {"op": "bind_material", "path": "/A", "translate": [3, 0, 0.5], "value": "/M"}
+    assert validate({"ops": [mixed]}, schema) == [
+        "$.ops[0]: missing 'material_path'",
+        "$.ops[0]: unknown field 'translate'",
+        "$.ops[0]: unknown field 'value'",
+    ]
 
 
 def test_the_error_names_every_faulty_op_and_says_nothing_was_applied() -> None:
