@@ -319,8 +319,17 @@ async def test_a_move_names_the_layers_that_still_point_to_the_old_path(tmp_path
         assert data["created_paths"] == ["/New"]
         assert len(data["stale_layers"]) == 1
         assert data["stale_layers"][0].endswith("sub.usda")
+        assert "nested_default_prim" not in data
         assert data_of(await client.call_tool("undo_last")) == {"undone": True, "remaining_steps": 0}
         assert await paths(client, "Old") == ["/Old"]
+
+
+async def test_a_group_names_the_default_prim_that_it_nests(file: Path) -> None:
+    group = {"action": "group_prims", "paths": ["/World"]}
+    async with connect(file, allow_writes=True) as client:
+        await client.list_tools()
+        data = data_of(await client.call_tool("apply_scene_ops", {"ops": [group]}))
+    assert data == {"applied": 1, "created_paths": ["/Group"], "nested_default_prim": "/Group/World"}
 
 
 async def test_each_write_is_one_undo_step(file: Path) -> None:

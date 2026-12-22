@@ -100,13 +100,15 @@ the old path, and the prims that reference a moved prim and may have moved with 
 A move does not update, and does not report:
 
 - paths in plain text: string and token attributes, `customData`, `customLayerData` and `assetInfo`;
-- path expressions that reach the prim through a wildcard (`/World/Ch*`), and the names in
-  `reorder nameChildren`;
+- path expressions that reach the prim through a wildcard (`/World/Ch*`) or through a predicate
+  on the prim or on one above it (`/World/Chair{isa:Cube}`). `/World/Chair//{isa:Mesh}`, with
+  the predicate on what is below the prim, is updated;
+- the names in `reorder nameChildren`;
 - other files that name the prim by its path, and a reference that names the edited file itself.
 
-A default prim that a move puts below another prim is saved as a path (`/Group/World`). USD reads
-that since version 24.08. An older one, such as that of Kit 107.3.7, finds no default prim in the
-file: a reference to it must then name the prim.
+A default prim that a move puts below another prim is saved as a path (`/Group/World`), and the
+result says so. USD reads that since version 24.08. An older one, such as that of Kit 107.3.7,
+finds no default prim in the file: a reference to it must then name the prim.
 
 **Limits.**
 

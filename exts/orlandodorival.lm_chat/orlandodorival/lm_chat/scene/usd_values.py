@@ -66,16 +66,34 @@ def _rotation_order(prim: Usd.Prim) -> str:
     return _AXES
 
 
-def _in_order(rotate_xyz: Vec3, order: str) -> Vec3:
-    """The angles, still by axis, that turn an op with ``order`` like ``rotate_xyz`` turns an XYZ one."""
-    used = [axis for axis in order if rotate_xyz[_AXES.index(axis)]]
-    if used == sorted(used):  # the same turns, one after the other: keep the exact numbers
-        return rotate_xyz
-    x, y, z = (Gf.Rotation(Gf.Vec3d.Axis(axis), angle) for axis, angle in enumerate(rotate_xyz))
-    axes = [_AXES.index(axis) for axis in reversed(order)]
-    angles = (x * y * z).Decompose(*(Gf.Vec3d.Axis(axis) for axis in axes))
-    by_axis = {axis: float(angles[index]) for index, axis in enumerate(axes)}
+def _reorder(angles: Vec3, order: str, new_order: str) -> Vec3:
+    """The angles, also by axis, that turn an op with ``new_order`` as ``angles`` turn one with ``order``."""
+    used = [axis for axis in order if angles[_AXES.index(axis)]]
+    if used == sorted(used, key=new_order.index):  # the same turns, in the same order: keep the exact numbers
+        return angles
+    rotation = Gf.Rotation(Gf.Vec3d.XAxis(), 0)
+    for axis in map(_AXES.index, order):
+        rotation *= Gf.Rotation(Gf.Vec3d.Axis(axis), angles[axis])
+    axes = [_AXES.index(axis) for axis in reversed(new_order)]
+    turns = rotation.Decompose(*(Gf.Vec3d.Axis(axis) for axis in axes))
+    by_axis = {axis: float(turns[index]) for index, axis in enumerate(axes)}
     return (by_axis[0], by_axis[1], by_axis[2])
+
+
+def rotation_as_xyz(prim: Usd.Prim, name: str, value: object) -> Vec3 | None:
+    """The angles that ``SetTransform`` takes for the rotation that the attribute ``name`` holds.
+
+    None unless ``name`` is the rotate op of ``prim`` and its axis order is another one than XYZ.
+    """
+    if not name.startswith("xformOp:rotate") or not UsdGeom.Xformable(prim):
+        return None
+    order, angles = _rotation_order(prim), from_vec3(value)
+    if order == _AXES or name != f"xformOp:rotate{order}":
+        return None
+    if angles is None or not all(math.isfinite(angle) for angle in angles):
+        return None
+    x, y, z = (round(angle, 9) + 0.0 for angle in _reorder(angles, order, _AXES))  # 0, not -1e-15 or -0
+    return (x, y, z)
 
 
 def kit_rotation(
@@ -89,7 +107,7 @@ def kit_rotation(
     if rotate_xyz is None:
         return None, None
     order = _rotation_order(stage.GetPrimAtPath(path))
-    return to_vec3d(_in_order(rotate_xyz, order)), Gf.Vec3i(*(_AXES.index(axis) for axis in order))
+    return to_vec3d(_reorder(rotate_xyz, _AXES, order)), Gf.Vec3i(*(_AXES.index(axis) for axis in order))
 
 
 def set_common_ops(
@@ -107,7 +125,7 @@ def set_common_ops(
     if not api:
         return False
     axes = _rotation_order(prim)
-    values = (translate, None, None if rotate_xyz is None else _in_order(rotate_xyz, axes), scale)
+    values = (translate, None, None if rotate_xyz is None else _reorder(rotate_xyz, _AXES, axes), scale)
     kinds = (common.OpTranslate, common.OpPivot, common.OpRotate, common.OpScale)
     for index, (value, kind) in enumerate(zip(values, kinds, strict=True)):
         if value is None:

@@ -131,6 +131,7 @@ class UsdSceneGateway(SceneGateway):
             stale_layer_count=len(stale),
             followers=followers[:_MAX_NAMES],
             follower_count=len(followers),
+            nested_default_prim=mover.nested_default_prim(),
         )
 
     def _apply_checked(self, mover: PrimMover, index: int, op: SceneOp) -> str | None:

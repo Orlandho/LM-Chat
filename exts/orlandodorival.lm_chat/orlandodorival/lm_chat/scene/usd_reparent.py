@@ -29,8 +29,10 @@ that follow it, each a field that USD itself reads as a prim path. These do not 
 
 - text that only an application reads as a path: string and token attributes, ``customData``,
   ``customLayerData`` (such as Kit's bound camera) and ``assetInfo``;
-- a pattern that reaches the prim through a wildcard (``/World/Ch*``), and an entry of
-  ``reorder nameChildren``, which holds a name;
+- a pattern that reaches the prim through a wildcard (``/World/Ch*``) or through a predicate
+  on the prim or on one above it (``/World/Chair{isa:Cube}``), but ``/World/Chair//{isa:Mesh}``
+  follows;
+- an entry of ``reorder nameChildren``, which holds a name;
 - other files: one that names the prim by its path, and a reference that names this file.
 
 Limits: a prim outside the moved subtrees that references a moved prim takes its new ops, so
@@ -74,6 +76,7 @@ class PrimMover:
         self._layer = layer
         self._steps: list[_Moves] = []
         self._followers: list[tuple[int, Sdf.Path]] = []  # how many steps were done, and the path then
+        self._old_default = layer.GetDefaultPrimAsPath()
 
     def move(self, moves: Mapping[str, str]) -> None:
         """Move prims from old to new path.
@@ -149,6 +152,13 @@ class PrimMover:
         """Prims, not moved themselves, that reference a moved prim whose ops changed."""
         paths = [str(_moved(path, self._steps[done:])) for done, path in self._followers]
         return tuple(path for path in dict.fromkeys(paths) if self._stage.GetPrimAtPath(path))
+
+    def nested_default_prim(self) -> str | None:
+        """The path of the default prim, if a move put it below another prim."""
+        path = self._layer.GetDefaultPrimAsPath()
+        if path == self._old_default or path.IsRootPrimPath() or not self._stage.GetPrimAtPath(path):
+            return None
+        return str(path)
 
     def stale_layers(self) -> tuple[str, ...]:
         """Identifiers of the other local layers that point to a path a prim no longer has."""

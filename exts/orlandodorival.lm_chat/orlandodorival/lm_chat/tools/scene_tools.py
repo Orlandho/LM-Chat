@@ -847,6 +847,10 @@ class _ApplySceneOpsTool(_SceneTool):
         if result.followers:
             text += "; WARNING: these prims reference a moved prim and may have moved with it: "
             text += _json_escaped(_name_some(result.followers, result.follower_count))
+        if result.nested_default_prim:
+            text += f"; WARNING: the default prim is now {_json_escaped(result.nested_default_prim)}, below "
+            text += "another prim, where USD before 24.08 (such as in Kit 107.3.7) does not find it: there, "
+            text += "a reference to this file must name the prim"
         return text
 
 

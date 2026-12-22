@@ -52,7 +52,7 @@ from ..domain.scene import (
 from ..domain.values import Vec3
 from .session_argument import without_session_argument
 from .usd_network import NetworkPaths, is_search_path, names_host
-from .usd_values import check_transform_fits, coerce_attribute_value, from_vec3
+from .usd_values import check_transform_fits, coerce_attribute_value, from_vec3, rotation_as_xyz
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -126,7 +126,7 @@ def describe_prim(stage: Usd.Stage, path: str) -> PrimDetail:
         AttributeInfo(
             name=str(attribute.GetName()),
             type_name=str(attribute.GetTypeName()),
-            value_repr=format_value(attribute.Get(Usd.TimeCode.Default())),
+            value_repr=_attribute_text(prim, attribute),
         )
         for attribute in prim.GetAuthoredAttributes()
     )
@@ -139,6 +139,17 @@ def describe_prim(stage: Usd.Stage, path: str) -> PrimDetail:
         material_binding=str(material.GetPath()) if material else None,
         world_bbox=compute_world_bbox(stage, path),
     )
+
+
+def _attribute_text(prim: Usd.Prim, attribute: Usd.Attribute) -> str:
+    """The default value. A rotate op that is not XYZ also gets its angles as ``set_transform`` takes them.
+
+    Without them, a model that sends the angles it was shown back would turn the prim.
+    """
+    value = attribute.Get(Usd.TimeCode.Default())
+    text = format_value(value)
+    rotate_xyz = rotation_as_xyz(prim, str(attribute.GetName()), value)
+    return text if rotate_xyz is None else f"{text} (rotate_xyz_deg: {format_value(rotate_xyz)})"
 
 
 def find_prims(stage: Usd.Stage, query: PrimQuery) -> tuple[str, ...]:

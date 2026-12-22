@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from orlandodorival.lm_chat.domain.errors import SceneApplyError
@@ -279,6 +281,54 @@ def test_a_rotation_is_xyz_whatever_the_order_of_the_rotate_op(usd: UsdApi, orde
     # One turn is the same in every order: the numbers are written as they are.
     gateway.apply([SetTransform("/World/Camera", rotate_xyz_deg=(0.0, 725.1, 0.0))])
     assert tuple(prim.GetAttribute(f"xformOp:rotate{order}").Get()) == (0.0, 725.1, 0.0)
+
+
+@pytest.mark.parametrize("order", ["XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX"])
+def test_the_rotation_that_describe_prim_shows_can_be_sent_back(usd: UsdApi, order: str) -> None:
+    stage = usd.new_world()
+    camera = usd.UsdGeom.Xformable(stage.DefinePrim("/World/Camera", "Camera"))
+    kind = getattr(usd.UsdGeom.XformOp, f"TypeRotate{order}")
+    camera.AddXformOp(kind, usd.UsdGeom.XformOp.PrecisionDouble).Set((20.0, -50.0, 130.0))
+    before = camera.GetLocalTransformation()
+    gateway = usd.gateway.UsdSceneGateway(stage)
+    attributes = {item.name: item.value_repr for item in gateway.describe_prim("/World/Camera").attributes}
+    own, _, as_xyz = attributes[f"xformOp:rotate{order}"].partition(" (rotate_xyz_deg: ")
+    assert own == "[20, -50, 130]"
+    assert bool(as_xyz) is (order != "XYZ")
+    x, y, z = json.loads(as_xyz.removesuffix(")") or own)
+    gateway.apply([SetTransform("/World/Camera", rotate_xyz_deg=(x, y, z))])
+    after = camera.GetLocalTransformation()
+    for row in range(4):
+        assert list(after.GetRow(row)) == pytest.approx(list(before.GetRow(row)), abs=1e-5)
+
+
+def test_describe_prim_names_the_xyz_angles_only_of_the_rotate_op_with_another_order(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    double3 = usd.Sdf.ValueTypeNames.Double3
+
+    def shown(path: str) -> dict[str, str]:
+        attributes = usd.gateway.UsdSceneGateway(stage).describe_prim(path).attributes
+        return {item.name: item.value_repr for item in attributes if "rotate" in item.name}
+
+    camera = usd.UsdGeom.Xformable(stage.DefinePrim("/World/Camera", "Camera"))
+    op = camera.AddRotateYXZOp(usd.UsdGeom.XformOp.PrecisionDouble)
+    op.Set((0.0, 0.0, 0.0))
+    camera.GetPrim().CreateAttribute("xformOp:rotateZYX", double3).Set((1.0, 2.0, 3.0))  # not in the op order
+    assert shown("/World/Camera") == {
+        "xformOp:rotateYXZ": "[0, 0, 0] (rotate_xyz_deg: [0, 0, 0])",
+        "xformOp:rotateZYX": "[1, 2, 3]",
+    }
+    usd.gateway.UsdSceneGateway(stage).apply([SetTransform("/World/Camera", rotate_xyz_deg=(30, 45, 10))])
+    text = "[20.7048, 49.1066, -12.2077] (rotate_xyz_deg: [30, 45, 10])"
+    assert shown("/World/Camera")["xformOp:rotateYXZ"] == text
+    op.Set((float("nan"), 0.0, 0.0))
+    assert shown("/World/Camera")["xformOp:rotateYXZ"] == "[nan, 0, 0]"
+    op.GetAttr().Clear()
+    op.Set((1.0, 2.0, 3.0), 5)  # only a time sample
+    assert shown("/World/Camera")["xformOp:rotateYXZ"] == "None"
+    looks = stage.GetPrimAtPath("/World/Looks")  # a Scope: it has no transform
+    looks.CreateAttribute("xformOp:rotateYXZ", double3).Set((1.0, 2.0, 3.0))
+    assert shown("/World/Looks") == {"xformOp:rotateYXZ": "[1, 2, 3]"}
 
 
 def test_kit_gets_the_rotation_in_the_order_of_the_prim(usd: UsdApi) -> None:

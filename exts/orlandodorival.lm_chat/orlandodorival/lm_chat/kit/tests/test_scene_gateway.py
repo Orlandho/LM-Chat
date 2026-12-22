@@ -9,6 +9,7 @@ commands and methods of the stage object that ``omni.usd`` returns.
 
 from __future__ import annotations
 
+import json
 import tempfile
 from collections.abc import Sequence
 from dataclasses import replace
@@ -212,6 +213,30 @@ class TestKitSceneGateway(omni.kit.test.AsyncTestCase):
                 self.assertEqual(list(ops_after), list(ops_before), path)
             self.assertTrue(omni.kit.undo.undo())
             self.assertEqual(self._scene(), before, path)
+
+    async def test_the_rotation_that_describe_prim_shows_can_be_sent_back(self) -> None:
+        """A camera shows the angles of its ``rotateYXZ`` op and the XYZ ones ``SetTransform`` takes."""
+        camera = f"{_ROOT}/Camera"
+        omni.kit.commands.execute(
+            "CreatePrimWithDefaultXform",
+            prim_type="Camera",
+            prim_path=camera,
+            select_new_prim=False,
+            create_default_xform=True,
+        )
+        prim = cast("Any", omni.usd.get_context().get_stage()).GetPrimAtPath(camera)
+        prim.GetAttribute("xformOp:rotateYXZ").Set((20.0, -50.0, 130.0))
+        before = cast("Any", omni.usd.get_local_transform_matrix(prim))
+        values = {item.name: item.value_repr for item in self._gateway.describe_prim(camera).attributes}
+        own, _, as_xyz = values["xformOp:rotateYXZ"].partition(" (rotate_xyz_deg: ")
+        self.assertEqual(own, "[20, -50, 130]")
+        x, y, z = cast("list[float]", json.loads(as_xyz.removesuffix(")")))
+
+        self._gateway.apply([SetTransform(camera, rotate_xyz_deg=(x, y, z))])
+        after = cast("Any", omni.usd.get_local_transform_matrix(prim))
+        for row in range(4):
+            for column in range(4):
+                self.assertAlmostEqual(after[row][column], before[row][column], places=5, msg=f"{after}")
 
     async def test_failing_batch_leaves_stage_and_undo_stack_unchanged(self) -> None:
         """A batch that fails at op k is rolled back and leaves no undo or redo entry."""

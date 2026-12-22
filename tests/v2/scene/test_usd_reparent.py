@@ -725,6 +725,31 @@ def test_the_default_prim_follows_its_prim(usd: UsdApi, default: str, op: SceneO
     assert len(list(shot.Traverse())) == prims
 
 
+def test_the_result_warns_when_the_default_prim_ends_below_another_prim(usd: UsdApi) -> None:
+    stage = _scene(usd)
+    stage.GetRootLayer().defaultPrim = "World"
+    tool = {t.spec.name: t for t in make_scene_tools(usd.gateway.UsdSceneGateway(stage))}["apply_scene_ops"]
+
+    def apply(*ops: JsonObject) -> str:
+        return asyncio.run(tool.run({"ops": list(ops)}))
+
+    def move(path: str, new_path: str) -> JsonObject:
+        return {"action": "move_prim", "path": path, "new_path": new_path}
+
+    group: JsonObject = {"action": "group_prims", "paths": ["/World"]}
+    done = "applied {} op(s) as one undo step; created: {}"
+    assert apply(move("/World", "/Scene")) == done.format(1, "/Scene")
+    assert apply(move("/Scene", "/World")) == done.format(1, "/World")
+    assert apply(group, move("/Group/World", "/World")) == done.format(2, "/Group, /World")
+    assert apply({"action": "delete_prims", "paths": ["/Group"]}) == "applied 1 op(s) as one undo step"
+    assert apply(group) == done.format(1, "/Group") + (
+        "; WARNING: the default prim is now /Group/World, below another prim, where USD before 24.08 "
+        "(such as in Kit 107.3.7) does not find it: there, a reference to this file must name the prim"
+    )
+    room = move("/Group/World/Room", "/Group/World/Hall")  # the default prim does not move
+    assert apply(room) == done.format(1, "/Group/World/Hall")
+
+
 _EXPRESSIONS = """#usda 1.0
 def Xform "World" (
     variants = {
@@ -734,6 +759,9 @@ def Xform "World" (
 )
 {
     custom pathExpression pattern = "/World/Ol*"
+    custom pathExpression onPrim = "/World/Old{isa:Xform}"
+    custom pathExpression above = "/World{isa:Xform}/Old"
+    custom pathExpression below = "/World/Old//{isa:Cube}"
     custom pathExpression animated.timeSamples = {
         0: "/World/Old//",
         1: "/World/Older",
@@ -795,7 +823,13 @@ def test_path_expressions_follow_a_moved_prim(usd: UsdApi) -> None:
     animated = world.GetAttribute("animated")
     assert [animated.Get(time).GetText() for time in (0, 1)] == ["/World/Sets/New//", "/World/Older"]
     assert animated.Get(2) is None  # the block is still there
-    assert world.GetAttribute("pattern").Get().GetText() == "/World/Ol*"  # a wildcard names no prim
+    names = ("pattern", "onPrim", "above", "below")
+    assert [world.GetAttribute(name).Get().GetText() for name in names] == [
+        "/World/Ol*",  # this one and the next two do not follow: CLI.md says so
+        '/World/Old{isa:"Xform"}',
+        '/World{isa:"Xform"}/Old',
+        '/World/Sets/New//{isa:"Cube"}',
+    ]
     world.GetVariantSet("mode").SetVariantSelection("night")
     assert world.GetAttribute("night").Get().GetText() == "/World/Sets/New//"
 

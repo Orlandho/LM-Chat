@@ -167,12 +167,15 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - CLI and MCP server: the default prim, path expressions (the members of a collection),
   relocates and the render settings prim follow a moved prim too. Before, a file that
   references the edited one by its default prim lost its content, and a collection its
-  members, without a warning. [CLI.md](CLI.md) names what a move does not update. (LMCHAT-17)
+  members, without a warning. [CLI.md](CLI.md) names what a move does not update. The result
+  warns when the default prim ends below another prim, where USD before 24.08 does not find
+  it. (LMCHAT-17)
 - CLI and MCP server: `set_transform` works on prims whose ops are not double3 translate and
   float3 rotate and scale, such as the double3 ops that Kit saves. (LMCHAT-17)
 - `set_transform` turns a prim as asked (XYZ Euler degrees) when its rotate op has another axis
   order, such as the `rotateYXZ` that Kit gives cameras; the op keeps its order. In Kit such a
-  prim got another rotation, and the CLI and MCP server failed with a raw USD error. (LMCHAT-17)
+  prim got another rotation, and the CLI and MCP server failed with a raw USD error.
+  `describe_prim` shows the XYZ angles of such an op next to its own. (LMCHAT-17)
 - The approval prompt shows every digit of the numbers of `set_transform`. It rounded them to
   six: 1000001 was shown as 1e+06. (LMCHAT-17)
 - The error for a settings file that is not valid JSON names the file without its folder, as
