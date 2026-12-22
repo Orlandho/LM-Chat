@@ -7,8 +7,9 @@ Kit's ``MovePrim`` and ``GroupPrims`` commands do both; this is for plain usd-co
 batch rollback and saving do not cover, skips variants that are not selected, and does
 not keep world transforms.
 
-World transform: each topmost ``Xformable`` in a moved subtree keeps its local-to-world
-matrix at the default time.
+World transform: each ``Xformable`` in a moved subtree keeps its local-to-world matrix at
+the default time. The topmost ones get a new local matrix; those below keep theirs, which is
+checked at the end, because a prim that references a moved prim takes its new ops.
 
 - Nothing is authored when the old and the new parent transform alike, or when the prim
   has ``!resetXformStack!`` (its parents do not matter).
@@ -17,11 +18,14 @@ matrix at the default time.
   op order, too little precision), one ``xformOp:transform`` replaces the prim's ops.
 - ``ValueError`` when the position cannot be kept: the prim, or a parent on one side only,
   is animated, the new parent is singular (a zero scale), or the prim is inside an instance.
+- ``ValueError`` when the move makes a prim reference itself, for example under a prim that
+  references the moved one.
 - A prim that is not ``Xformable``, such as a Scope or a Material, has no transform.
 
-Limits: a prim that references a moved prim takes its new ops, so it may move too
-(``followers`` names the direct ones), and the children of an inactive prim, which USD does
-not compose, keep their local transform.
+Limits: a prim outside the moved subtrees that references a moved prim takes its new ops, so
+it may move too (``followers`` names the direct ones). USD does not compose the children of
+an inactive prim or the variants that are not selected, so the first keep their local
+transform and a cycle in the second is not found.
 """
 
 from __future__ import annotations
@@ -29,13 +33,17 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from pxr import Gf, Sdf, Usd, UsdGeom
+from pxr import Gf, Pcp, Sdf, Usd, UsdGeom
 
 from .usd_values import from_vec3, set_common_ops
 
 _NOW = Usd.TimeCode.Default()
-_SAME = 1e-9  # relative: the parents transform alike
-_CLOSE = 1e-6  # relative: rotate and scale ops usually hold 32-bit floats
+# Relative tolerances for the 3x3 part and for the translation of a matrix.
+_SAME = (1e-12, 1e-12)  # only the rounding of 64-bit floats: nothing to write
+# What an op may lose when it is written: a 32-bit rotate or scale, and a 32-bit translate
+# (up to 6e-8), but not a 16-bit one, which becomes a matrix unless it holds the value.
+_CLOSE = (1e-6, 1e-7)
+_KEEP_OP = 1e-9  # a rotate or scale this close is noise of the decomposition
 _PIVOT = "xformOp:translate:pivot"
 _COMMON_OPS = {"xformOp:translate", _PIVOT, "xformOp:rotateXYZ", "xformOp:scale", f"!invert!{_PIVOT}"}
 _ARCS = ("inheritPathList", "specializesList", "referenceList", "payloadList")
@@ -61,9 +69,11 @@ class PrimMover:
                 The layer may be partly changed: the caller restores it.
         """
         paths = {Sdf.Path(source): Sdf.Path(target) for source, target in moves.items()}
-        pinned: dict[Sdf.Path, Gf.Matrix4d] = {}
+        wanted: dict[Sdf.Path, Gf.Matrix4d] = {}
+        old_cycles: set[Sdf.Path] = set()
         for source, target in paths.items():
-            pinned.update(_new_locals(self._stage, source, target))
+            wanted.update(_new_locals(self._stage, source, target))
+            old_cycles |= _cycles(self._stage, source, target)
         edit = Sdf.BatchNamespaceEdit()
         for source, target in paths.items():
             edit.Add(source, target)
@@ -72,15 +82,38 @@ class PrimMover:
                 raise ValueError(f"cannot move {', '.join(moves)} in the root layer")
             found = _retarget(self._layer, [paths], write=True)
         self._steps.append(paths)
-        prims = [(self._stage.GetPrimAtPath(path), local) for path, local in pinned.items()]
-        for _ in prims:  # one may reference another and take its new ops: repeat until all are right
-            if not [prim for prim, local in prims if _set_local(prim, local)]:
-                break
+        for target in paths.values():
+            for path in _cycles(self._stage, target, target) - {_moved(old, [paths]) for old in old_cycles}:
+                raise ValueError(f"cannot move {', '.join(moves)}: {path} would reference itself")
+        written = self._keep_locals(wanted)
         self._followers += [
             (len(self._steps), owner)
             for name, owner, target in found
-            if name in _ARCS and owner not in pinned and any(path.HasPrefix(target) for path in pinned)
+            if name in _ARCS
+            and not any(owner.HasPrefix(moved) for moved in paths.values())
+            and any(path.HasPrefix(target) for path in written)
         ]
+
+    def _keep_locals(self, wanted: Mapping[Sdf.Path, Gf.Matrix4d]) -> set[Sdf.Path]:
+        """Give each prim its local matrix. Returns those that had to be written.
+
+        A prim may reference another one and take its new ops: repeat until none changes.
+        """
+        written: set[Sdf.Path] = set()
+        now = dict(wanted)  # after a write, what the ops hold: 32-bit floats round it
+        for _ in range(len(wanted) + 1):
+            prims = {path: UsdGeom.Xformable(self._stage.GetPrimAtPath(path)) for path in now}
+            wrong = [
+                path
+                for path, xformable in prims.items()
+                if not _is_close(xformable.GetLocalTransformation(_NOW), now[path], _SAME)
+            ]
+            if not wrong:
+                return written
+            for path in wrong:
+                now[path] = _set_local(prims[path], wanted[path])
+            written.update(wrong)
+        raise ValueError("cannot keep world positions: the moved prims change each other")
 
     def followers(self) -> tuple[str, ...]:
         """Prims, not moved themselves, that reference a moved prim whose ops changed."""
@@ -98,18 +131,21 @@ class PrimMover:
 
 
 def _new_locals(stage: Usd.Stage, source: Sdf.Path, target: Sdf.Path) -> dict[Sdf.Path, Gf.Matrix4d]:
-    """The local matrix each topmost xformable at or below ``source`` needs under ``target``."""
+    """The local matrix each xformable at or below ``source`` needs under ``target``."""
     found: dict[Sdf.Path, Gf.Matrix4d] = {}
+    topmost = Sdf.Path.emptyPath
     everything = Usd.TraverseInstanceProxies(Usd.PrimAllPrimsPredicate)
-    prims = iter(Usd.PrimRange(stage.GetPrimAtPath(source), everything))
-    for prim in prims:
+    for prim in Usd.PrimRange(stage.GetPrimAtPath(source), everything):
         xformable = UsdGeom.Xformable(prim)
         if not xformable:
             continue
-        prims.PruneChildren()
+        path = prim.GetPath()
+        found[path.ReplacePrefix(source, target)] = xformable.GetLocalTransformation(_NOW)
+        if path.HasPrefix(topmost):
+            continue
+        topmost = path
         if xformable.GetResetXformStack():
             continue
-        path = prim.GetPath()
         # Prims between ``path`` and ``source`` are not xformable: they add nothing.
         old, new = _parent_matrices(stage, source.GetParentPath(), target.GetParentPath())
         if _is_close(old, new, _SAME):
@@ -166,23 +202,28 @@ def _is_animated(xformable: UsdGeom.Xformable) -> bool:
     return any(a.ValueMightBeTimeVarying() or a.GetNumTimeSamples() for a in attributes)
 
 
-def _set_local(prim: Usd.Prim, local: Gf.Matrix4d) -> bool:
-    """Author ``local`` on ``prim``: see the module docstring for how. False: it already has it."""
-    xformable = UsdGeom.Xformable(prim)
-    if _is_close(xformable.GetLocalTransformation(_NOW), local, _CLOSE):
-        return False
+def _set_local(xformable: UsdGeom.Xformable, local: Gf.Matrix4d) -> Gf.Matrix4d:
+    """Author ``local``: see the module docstring for how. Returns what the ops hold."""
+    prim = xformable.GetPrim()
+    if prim.IsInstanceProxy() or _is_animated(xformable):
+        raise ValueError(
+            f"cannot keep the world position of {prim.GetPath()}: it references a moved prim, and it is "
+            "animated or inside an instance"
+        )
     _set_common(prim, local)
     if not _is_close(xformable.GetLocalTransformation(_NOW), local, _CLOSE):
         old_ops = [op.GetName() for op in xformable.GetOrderedXformOps()]
+        resets = xformable.GetResetXformStack()
         matrix_op = xformable.MakeMatrixXform()
-        if not matrix_op or not matrix_op.Set(local):
+        if not matrix_op or not matrix_op.Set(local) or not xformable.SetResetXformStack(resets):
             raise ValueError(f"could not set the transform of {prim.GetPath()}")
         for name in old_ops:
             if name != matrix_op.GetName() and prim.HasAttribute(name):
                 prim.RemoveProperty(name)
-    if not _is_close(xformable.GetLocalTransformation(_NOW), local, _CLOSE):
+    result = xformable.GetLocalTransformation(_NOW)
+    if not _is_close(result, local, _CLOSE):
         raise ValueError(f"cannot keep the world position of {prim.GetPath()}: another layer sets it")
-    return True
+    return result
 
 
 def _set_common(prim: Usd.Prim, local: Gf.Matrix4d) -> None:
@@ -195,7 +236,7 @@ def _set_common(prim: Usd.Prim, local: Gf.Matrix4d) -> None:
     rotate = Gf.Vec3d(*(ops.get("xformOp:rotateXYZ") or zero))
     scale = Gf.Vec3d(*(ops.get("xformOp:scale") or (1.0, 1.0, 1.0)))
     linear = Gf.Matrix4d(local).SetTranslateOnly(Gf.Vec3d(0.0))
-    if not _is_close(_linear(rotate, scale), linear, _CLOSE):
+    if not _is_close(_linear(rotate, scale), linear, _SAME):
         parts = Gf.Transform(local)
         z, y, x = parts.GetRotation().Decompose(Gf.Vec3d.ZAxis(), Gf.Vec3d.YAxis(), Gf.Vec3d.XAxis())
         new_rotate, new_scale = Gf.Vec3d(x, y, z), parts.GetScale()
@@ -203,12 +244,14 @@ def _set_common(prim: Usd.Prim, local: Gf.Matrix4d) -> None:
             return
         set_common_ops(
             prim,
-            rotate_xyz=None if Gf.IsClose(new_rotate, rotate, _CLOSE) else from_vec3(new_rotate),
-            scale=None if Gf.IsClose(new_scale, scale, _CLOSE) else from_vec3(new_scale),
+            rotate_xyz=None if Gf.IsClose(new_rotate, rotate, _KEEP_OP) else from_vec3(new_rotate),
+            scale=None if Gf.IsClose(new_scale, scale, _KEEP_OP) else from_vec3(new_scale),
         )
     center = Gf.Vec3d(*(ops.get(_PIVOT) or zero))
-    translate = local.ExtractTranslation() - center + linear.TransformDir(center)
-    if not Gf.IsClose(translate, Gf.Vec3d(*(ops.get("xformOp:translate") or zero)), _SAME):
+    # Around the pivot, with the rotation and scale that the ops hold, which may be rounded.
+    turned = UsdGeom.Xformable(prim).GetLocalTransformation(_NOW).TransformDir(center)
+    translate = local.ExtractTranslation() - center + turned
+    if translate != Gf.Vec3d(*(ops.get("xformOp:translate") or zero)):
         set_common_ops(prim, from_vec3(translate))
 
 
@@ -219,14 +262,26 @@ def _linear(rotate: Gf.Vec3d, scale: Gf.Vec3d) -> Gf.Matrix4d:
     return result
 
 
-def _is_close(first: Gf.Matrix4d, second: Gf.Matrix4d, tolerance: float) -> bool:
+def _is_close(first: Gf.Matrix4d, second: Gf.Matrix4d, tolerance: tuple[float, float]) -> bool:
     """Compare each row relative to its size; the translation, to at least one unit."""
-    for row, least in enumerate((0.0, 0.0, 0.0, 1.0)):
+    linear, translation = tolerance
+    for row, (least, limit) in enumerate(((0.0, linear), (0.0, linear), (0.0, linear), (1.0, translation))):
         pairs = [(first[row][column], second[row][column]) for column in range(3)]
         size = max(least, *(abs(value) for pair in pairs for value in pair))
-        if not all(abs(a - b) <= tolerance * size for a, b in pairs):  # also false for nan
+        if not all(abs(a - b) <= limit * size for a, b in pairs):  # also false for nan
             return False
     return True
+
+
+def _cycles(stage: Usd.Stage, path: Sdf.Path, target: Sdf.Path) -> set[Sdf.Path]:
+    """Prims at or below ``path``, or above ``target``, with an arc that leads back to themselves."""
+    prims = list(Usd.PrimRange.AllPrims(stage.GetPrimAtPath(path)))
+    prims += [stage.GetPrimAtPath(parent) for parent in target.GetParentPath().GetPrefixes()]
+    return {
+        prim.GetPath()
+        for prim in prims
+        if any(isinstance(error, Pcp.ErrorArcCycle) for error in prim.GetPrimIndex().localErrors)
+    }
 
 
 # ------------------------------------------------------------------ what points to the prims
