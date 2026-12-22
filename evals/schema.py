@@ -4,8 +4,8 @@
 
 Supported keywords: ``type`` (name or list), ``properties``, ``required``,
 ``additionalProperties`` (boolean), ``items``, ``minItems``, ``maxItems``, ``enum``,
-``const``, ``minimum``, ``maximum``, ``minLength``, ``pattern``, ``anyOf``, ``oneOf`` and
-local ``$ref`` (``#/$defs/...``). Annotations are ignored. Any other keyword raises
+``const``, ``minimum``, ``maximum``, ``minLength``, ``pattern``, ``oneOf`` and local
+``$ref`` (``#/$defs/...``). Annotations are ignored. Any other keyword raises
 ``UnsupportedSchemaError``: a silently ignored constraint would inflate the
 "valid tool calls" metric.
 """
@@ -109,18 +109,8 @@ def _one_of(value: JsonValue, rule: JsonValue, _s: JsonObject, root: JsonObject,
         return []
     if matches > 1:
         return [f"{where}: matches {matches} alternatives, expected one"]
-    return _closest(results)
-
-
-def _any_of(value: JsonValue, rule: JsonValue, _s: JsonObject, root: JsonObject, where: str) -> list[str]:
-    results = [_check(value, sub, root, where) for sub in cast("list[JsonObject]", rule)]
-    return [] if any(not errors for errors in results) else _closest(results)
-
-
-def _closest(results: list[list[str]]) -> list[str]:
-    """The errors of the alternative that was meant: a failed "const" or "enum" means another one."""
-    tags = ("must be exactly", "must be one of")
-    return min(results, key=lambda errors: (any(tag in e for e in errors for tag in tags), len(errors)))
+    # A failed "const" means another alternative was meant: report the closest one.
+    return min(results, key=lambda errors: (any("must be exactly" in e for e in errors), len(errors)))
 
 
 def _enum(value: JsonValue, rule: JsonValue, _s: JsonObject, _r: JsonObject, where: str) -> list[str]:
@@ -173,7 +163,6 @@ _KEYWORDS: dict[str, _Keyword] = {
     "required": _required,
     "additionalProperties": _additional,
     "items": _items,
-    "anyOf": _any_of,
     "oneOf": _one_of,
     "enum": _enum,
     "const": _const,

@@ -62,8 +62,6 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   out. (#159)
 - Typed scene tools: `scene_snapshot`, `describe_prim`, `find_prims` (READ) and
   `apply_scene_ops` (WRITE). (#159)
-- The `apply_scene_ops` schema has one branch per operation (`anyOf`) with only the fields
-  that operation takes, from the same table the parser uses. (LMCHAT-41)
 - When `apply_scene_ops` gets faulty arguments, the error lists every faulty op (at most 8)
   with the fields it accepts, the missing and the unknown ones, and says that nothing in
   the batch was applied. What it quotes from the call is cut, with hidden characters and `<`
