@@ -200,7 +200,8 @@ def run_git_operations(new_version: str, create_tag: bool = True) -> None:
 def print_next_steps(tag_name: str) -> None:
     """Prints the steps that follow the bump commit: AGENTS.md 3.3. Nothing is pushed to main."""
     print("\nPasos siguientes para publicar (AGENTS.md, sección 3.3):")
-    print("  1. Escribe las notas reales en docs/CHANGELOG.md y abre un PR de esta rama a develop.")
+    print("  1. Escribe las notas reales en docs/CHANGELOG.md y un resumen en el de la extensión, y")
+    print("     abre un PR de esta rama a develop.")
     print("  2. QA final en el commit exacto de develop: los tres jobs de CI en verde y las pruebas")
     print("     de Kit en local (scripts/run_kit_tests.ps1).")
     print("  3. Abre un PR de develop a main. El propietario lo fusiona a mano con squash.")
