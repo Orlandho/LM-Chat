@@ -111,7 +111,7 @@ More detail: [architecture overview](docs/architecture/overview.md) and the deci
 ## Quick start without Omniverse
 
 You need Git and Python 3.11 to 3.14 (`usd-core` has no build for 3.15 yet). The commands clone
-`develop`, the branch this page describes.
+`develop`, which has the newest code.
 
 PowerShell:
 

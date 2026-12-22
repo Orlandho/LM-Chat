@@ -131,7 +131,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   final stage, and on a fixed last line where the answer matters, without an LLM judge; an
   independent check that no write skipped approval;
   tool-call validity, latency, tokens and cost; a cost cap per run; live runs recorded as
-  cassettes that CI replays without network or keys. No live results are recorded in the repository yet. The
+  cassettes that CI replays without network or keys.
+  <!-- PENDING(final evals): update the next sentence. -->
+  No live results are recorded in the repository yet. The
   OpenAI-compatible adapter takes `upstream_url`, so that a proxy in front of the server
   does not change the request dialect. A live run stops at the first lost connection, and a
   run with missing results, or a replay of recordings of several runs, is reported as
@@ -305,12 +307,12 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Provider error text is redacted before it is cut to its length limit, so a key at the
   cut is no longer partly shown. (#167)
 
-### Not in this release yet
+### Known gaps
 
-To be done, and this section updated, before the release:
-
-- Runs against a live model in Kit.
-- Install from the release ZIP in a clean Kit app.
+- <!-- PENDING(final Kit run): replace or remove this item when a run is recorded. -->
+  No run with a real model inside Kit is recorded.
+- <!-- PENDING(release ZIP): replace or remove this item when the install is checked. -->
+  Installing from the release ZIP in a clean Kit app has not been tested.
 
 ## [1.1.0] - 2026-10-14
 
