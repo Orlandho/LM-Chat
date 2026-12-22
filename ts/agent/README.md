@@ -22,7 +22,10 @@ fixtures, a scripted provider and local MCP servers.
 One run with a real model has worked, on a local server: on 2026-12-21, at commit `9880be3`,
 `google/gemma-4-12b-qat` in LM Studio (`--provider openai`, `OPENAI_BASE_URL` set to
 `http://localhost:1234/v1`) called LM-Chat's `find_prims` and listed the seven cubes of the
-example stage correctly. An edit with a real model has not been checked yet.
+example stage correctly.
+
+**No approved edit with a real model has been saved yet.** [Three edit runs](#live-edit-runs) on
+the same day show what happened.
 
 ## Run
 
@@ -169,6 +172,38 @@ the approval questions and check the saved USD file with usd-core. They use the 
 
 The fixtures in `tests/fixtures/` are written by hand from each API's documented stream
 format; they are not captures of live calls.
+
+## Live edit runs
+
+All the runs of this edit are listed, in order. 2026-12-21, commit `a5ed79c`, Windows,
+`google/gemma-4-12b-qat` in LM Studio with a 16,384-token context. A script answered the
+approval questions, and each run started from a new copy of the example stage.
+
+```bash
+# OPENAI_BASE_URL is LM Studio's /v1 address; OPENAI_API_KEY is a placeholder it ignores.
+node dist/bin.js --provider openai --model google/gemma-4-12b-qat --max-retries 0 \
+  --mcp-timeout 120 --mcp-env PYTHONPATH=<repo>/exts/orlandodorival.lm_chat \
+  --mcp "python -m orlandodorival.lm_chat.mcp_server --stage cell.usda --allow-writes --save-to out.usda" \
+  "Create a Cube prim at /World/Crate, move it to (2, 1, 0.5), bind the material /World/Materials/AlertOrange to it, and then save the stage."
+```
+
+| Run | LM Studio | Time | Tokens in / out | Exit code | Result |
+|---|---|---|---|---|---|
+| 1. Approve | not recorded | 291 s | 34,518 / 1,775 | 0 | **Not saved: test script error** |
+| 2. Approve | 0.4.32 | 203 s | unknown | 1 | **Not saved: model error** |
+| 3. Deny | 0.4.32 | 214 s | 145,085 / 5,201 | 0 | File unchanged, as expected |
+
+1. The server rejected the model's first six calls: `bind_material` had fields that do not
+   belong to it and no `material_path`. The model then sent one operation per call. The cube
+   and its position were applied, but the script had only eight approvals ready and denied the
+   last two calls, the material and the save. The answer said so correctly.
+2. With every question set to be approved, none came. The model did not finish its first tool
+   call within the agent's limit of 8,192 output tokens, and LM Studio could not parse the
+   cut-off arguments: `error: unknown: Unexpected end of JSON input`. It was not repeated.
+3. The model asked 31 times for the denied edit, although each denial says not to retry, and
+   stopped after seven rounds. The answer said that the edit needs approval.
+
+In all three, the input file kept the same bytes and there was no output file.
 
 ## Differences from the Python core
 
