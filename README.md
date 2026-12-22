@@ -57,7 +57,7 @@ this repository, failures included. In the 1 of 5, two attempts failed before th
 | | | Move one prim: approve, deny, and undo | 3 of 3 |
 | | | Two read-only questions | 1 of 3, and 1 of 1 |
 | `gemma-4-12b-qat`, local | Kit 107.3.7, scripted input, no visible window ([record](docs/acceptance/kit-lm-studio.md)) | Ten scenarios: loading, chat, read, edit and undo, deny, stop, `run_python`, MCP server, server off, change of provider | 10 of 10, one run each |
-| Claude Haiku 5.5 | Kit 107.3.7, scripted input, visible window ([record](docs/acceptance/kit-claude.md)) | Frame-time runs: twelve text answers and twelve approved moves of one prim | 24 of 24 |
+| Claude Haiku 5.5 | Kit 107.3.7, scripted input, visible window ([record](docs/acceptance/kit-claude.md)) | Frame-time runs: twelve approved moves of one prim, and twelve text answers | 12 of 12 moves; the answers were checked only for length |
 | OpenAI and Gemini models | None | | No live call has succeeded yet |
 
 ### Test counts
