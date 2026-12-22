@@ -176,7 +176,7 @@ async def test_a_modern_server_still_starting_when_the_probe_times_out(
 async def test_a_modern_server_that_exits_on_initialize_is_probed_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    negotiate = _mcp_session._negotiate
+    negotiate = _mcp_session._negotiate  # pyright: ignore[reportPrivateUsage]
     limits = iter([0.01, 60.0])  # the first probe times out; the second ends with its answer
 
     async def with_limits(name: str, connection: StdioConnection, _limit: float) -> tuple[Era, str]:

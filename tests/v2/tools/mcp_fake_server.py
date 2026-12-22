@@ -44,8 +44,6 @@ from collections.abc import Iterable, Iterator
 from typing import Any
 
 MODE, _, START = sys.argv[1].partition("+")
-if START == "reversed-once":
-    START = "" if os.path.exists(sys.argv[2]) else "reversed"
 MODERN = "2026-07-28"
 LEGACY = "2025-06-18"
 SUPPORTED = ["2099-01-01"] if MODE == "modern-future" else [MODERN]
@@ -215,10 +213,11 @@ def held_until_initialize(incoming: Iterator[dict[str, Any]]) -> Iterable[dict[s
         held.append(message)
         if message.get("method") == "initialize":
             break
-    return reversed(held) if START == "reversed" else held
+    return held if START == "late" else reversed(held)
 
 
 def main() -> None:
+    started_before = os.path.exists(sys.argv[2])
     with open(sys.argv[2], "w", encoding="utf-8") as pid_file:
         pid_file.write(str(os.getpid()))
     # The names of the variables this process received, one per line. Names only:
@@ -232,7 +231,7 @@ def main() -> None:
         time.sleep(0.01)
     handler = handle_modern if MODE.startswith("modern") else handle_legacy
     incoming = messages()
-    if START in ("late", "reversed"):
+    if START in ("late", "reversed") or (START == "reversed-once" and not started_before):
         for message in held_until_initialize(incoming):
             handler(message)
     for message in incoming:
