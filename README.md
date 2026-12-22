@@ -354,9 +354,10 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
   start-up. Until the list is ready `save_stage` answers that the check is still running,
   and it refuses to save if the list cannot be made (a damaged or locked layer, over 5
   minutes) or lacks a layer that has appeared since. The changes stay in memory and each
-  `save_stage` makes the list again, so solve the cause and save again.
-- Other changes on disk are not noticed: if a file that the stage names but does not have
-  open changes or appears, restart the server. **A restart loses the unsaved changes**, so
+  `save_stage` makes the list again, so solve the cause and save again. It also makes the
+  list again after an edit that names a new file, which can take a while in a large scene.
+- Other changes on disk are not noticed: if a file that the stage names changes, or one that
+  was missing appears, restart the server. **A restart loses the unsaved changes**, so
   save first, and restart with the saved file as `--stage` and another `--save-to`. With
   the old `--stage`, the next save would replace the file you just saved.
 - As with the CLI, only the root layer is saved, and a relative reference breaks if

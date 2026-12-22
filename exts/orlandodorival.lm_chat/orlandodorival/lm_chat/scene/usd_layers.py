@@ -13,11 +13,20 @@ import threading
 from concurrent.futures import Future
 from pathlib import Path
 
-from pxr import Sdf, Usd, UsdUtils
+from pxr import Usd
 
 from ..domain.errors import SceneError
 from . import list_stage_files
-from .list_stage_files import DEADLINE_SECONDS, StageListing, is_remote, path_key
+from .list_stage_files import (
+    DEADLINE_SECONDS,
+    StageListing,
+    beside,
+    is_expression,
+    is_remote,
+    names_in,
+    path_key,
+)
+from .usd_read import evaluate, expression_variables
 
 _LOG = logging.getLogger(__name__)
 
@@ -28,7 +37,8 @@ class StageFiles:
     Combines the layers the stage has open with a list of everything that its root file, as
     it is on disk, and its open layers, as they are in memory, name. Another process makes
     the list (``list_stage_files``). It is made again only when it is ``outdated``: if a file
-    that is not open changes later, or appears, the files it then names are not known.
+    that is not open changes later, or appears, the files it then names are not known. What
+    the open layers name is read from memory again for every comparison.
     """
 
     def __init__(self, stage: object) -> None:
@@ -44,6 +54,8 @@ class StageFiles:
         """Done when the listing ends: with the list, or the error that says why there is none."""
         self._known: StageListing | None = None  # the last list that could be made
         self._in_memory: dict[str, set[str]] = {}  # each layer ever open, and the names in it
+        self._named: dict[str, str] = {}  # the files those names stand for, by path key
+        self._uncertain: set[tuple[str, str]] = set()  # as ``StageListing.expressions``
         self._lock = threading.Lock()  # so that ``stop`` cannot miss a process that is starting
         self._process: subprocess.Popen[bytes] | None = None
         self._stopped = False
@@ -57,9 +69,7 @@ class StageFiles:
         """
         if self.listing.done():
             self.listing = Future()
-        for layer in self._stage.GetUsedLayers(includeClipLayers=True):
-            if layer.realPath:
-                self._in_memory.setdefault(layer.realPath, set()).update(_names_in(layer))
+        self._collect()
         in_memory = json.dumps({path: list(names) for path, names in self._in_memory.items()}).encode()
         root = self._stage.GetRootLayer().realPath
         self.listing.set_running_or_notify_cancel()
@@ -69,11 +79,39 @@ class StageFiles:
 
     @property
     def outdated(self) -> bool:
-        """Whether listing again could help: there is no list, or it lacks an open layer's files."""
+        """Whether listing again could help: there is no list, or it lacks files.
+
+        Those can be the files of an open layer, or a name that an edit added.
+        """
         if not self.listing.done():
             return False
         listed = self.listing.result()
-        return isinstance(listed, SceneError) or self._missing_layer(listed) is not None
+        if isinstance(listed, SceneError):
+            return True
+        self._collect()
+        return self._why_incomplete(listed) is not None
+
+    def _collect(self) -> None:
+        """Add the names that the open layers have in memory now. Reads no disk or network."""
+        variables = expression_variables(self._stage)
+        stack = self._stage.GetLayerStack()
+        for layer in self._stage.GetUsedLayers(includeClipLayers=True):
+            path = layer.realPath
+            if not path:
+                continue
+            known = self._in_memory.setdefault(path, set())
+            for name in names_in(layer) - known:
+                file: str | None = name
+                if is_expression(name):
+                    file, portable = evaluate(name, variables)
+                    if layer not in stack and not (portable and file):
+                        # It can depend on the variables of a layer that references this one.
+                        self._uncertain.add((path_key(path), name))
+                        file = evaluate(name, {**layer.expressionVariables, **variables}).path
+                if file and file not in known:
+                    known.add(file)
+                    if near := beside(path, file):
+                        self._named[path_key(near)] = near
 
     def stop(self) -> None:
         """End the process that lists the files, if it runs: it would outlive this one."""
@@ -105,15 +143,20 @@ class StageFiles:
     def contains(self, target: Path) -> bool:
         """Whether the stage names ``target``, also through a link.
 
-        Compares with the finished list, so a network host is never contacted here,
-        unless ``target`` itself is on it.
+        Compares with the names in memory and with the finished list, so a network host is
+        never contacted here, unless ``target`` itself is on it.
 
         Args:
             target: an absolute path without links.
 
         Raises:
-            SceneError: the list is not ready, or could not be made.
+            SceneError: the list is not ready, could not be made, or lacks files.
         """
+        self._collect()
+        open_layers = self._open_layers()
+        key = path_key(str(target))
+        if key in self._named or key in open_layers:
+            return True
         if not self.listing.done():
             raise SceneError(
                 "the check of which files the stage uses is still running (many files, or a network "
@@ -122,16 +165,11 @@ class StageFiles:
         listed = self.listing.result()
         if isinstance(listed, SceneError):
             raise SceneError(f"{listed}. Once that is solved, try again: each save checks again") from listed
-        open_layers = self._open_layers()
-        key = path_key(str(target))
-        if key in listed.keys or key in open_layers:
+        if key in listed.keys:
             return True
-        missing = self._missing_layer(listed)
-        if missing is not None:
-            raise SceneError(
-                f"cannot list the files the stage depends on: it uses {missing}, which was missing "
-                "when they were listed. Once the file is there, try again: each save checks again"
-            )
+        reason = self._why_incomplete(listed)
+        if reason is not None:
+            raise SceneError(f"cannot list the files the stage depends on: {reason}: each save checks again")
         identity = _identity(str(target))
         if identity is not None and identity in listed.ids:
             return True
@@ -144,33 +182,38 @@ class StageFiles:
             for path in new
         )
 
-    def _missing_layer(self, listed: StageListing) -> str | None:
-        """An open layer that was missing from disk when ``listed`` was made, if there is one."""
-        return next((path for name, path in self._open_layers().items() if name in listed.missing), None)
+    def _why_incomplete(self, listed: StageListing) -> str | None:
+        """What ``listed`` lacks, of what the last ``_collect`` found, and what to do. None if nothing."""
+        for key, path in self._open_layers().items():
+            if key in listed.missing:
+                return (
+                    f"it uses {path}, which was missing when they were listed. Once the file is there, "
+                    "try again"
+                )
+        unlisted = next((path for key, path in self._named.items() if key not in listed.keys), None)
+        if unlisted is not None:
+            return f"it names {unlisted} since they were listed. Try again in a moment"
+        for layer, name in self._uncertain - listed.expressions:
+            return (
+                f"{layer} was saved by another program after the stage opened it, and the stage still has "
+                f"the name {name} from it, which depends on variables. Put the old file back and try again"
+            )
+        return None
 
     def _open_layers(self) -> dict[str, str]:
         paths = [layer.realPath for layer in self._stage.GetUsedLayers(includeClipLayers=True)]
         return {path_key(path): path for path in paths if path}
 
 
-def _names_in(layer: Sdf.Layer) -> set[str]:
-    """Every file name written in ``layer`` as it is in memory. Reads no disk or network."""
-    names: set[str] = set()
-
-    def note(name: str) -> str:
-        names.add(name)
-        return name
-
-    copy = Sdf.Layer.CreateAnonymous(".usda")  # ``ModifyAssetPaths`` writes what ``note`` returns
-    copy.TransferContent(layer)
-    UsdUtils.ModifyAssetPaths(copy, note)
-    return names
-
-
 def _merged(old: StageListing, new: StageListing) -> StageListing:
     """Everything either list names. A file is missing until a list has found it."""
     found = new.keys - new.missing
-    return StageListing(old.keys | new.keys, old.ids | new.ids, (old.missing - found) | new.missing)
+    return StageListing(
+        old.keys | new.keys,
+        old.ids | new.ids,
+        (old.missing - found) | new.missing,
+        old.expressions | new.expressions,
+    )
 
 
 def _identity(path: str) -> tuple[int, int] | None:
@@ -202,4 +245,5 @@ def _read_listing(root: str, exit_code: int, output: bytes) -> StageListing:
     if "error" in result:
         raise SceneError(f"cannot list the files {root} depends on: {result['error']}")
     ids = {(device, number) for device, number in result["ids"]}
-    return StageListing(set(result["keys"]), ids, set(result["missing"]))
+    expressions = {(layer, name) for layer, name in result["expressions"]}
+    return StageListing(set(result["keys"]), ids, set(result["missing"]), expressions)

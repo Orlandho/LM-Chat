@@ -27,8 +27,31 @@ from orlandodorival.lm_chat.scene.usd_layers import StageFiles
 from ..cli.helpers import pxr, unreadable, usd_stage
 
 SHARE = "//files.example.invalid/share"
-EMPTY = b'{"keys": [], "ids": [], "missing": []}'
+EMPTY = b'{"keys": [], "ids": [], "missing": [], "expressions": []}'
 LAYER = '#usda 1.0\n(defaultPrim = "P")\ndef "P" {}\n'
+
+
+def fake_layer(path: str) -> SimpleNamespace:
+    """A layer that names no file."""
+
+    def traverse(*_arguments: object) -> None:
+        return None
+
+    return SimpleNamespace(
+        realPath=path, ComputeAbsolutePath=str, subLayerPaths=[], expressionVariables={}, Traverse=traverse
+    )
+
+
+def fake_stage(path: str) -> SimpleNamespace:
+    """A stage that uses only ``fake_layer(path)``."""
+    layer = fake_layer(path)
+
+    def used(**_options: bool) -> list[object]:
+        return [layer]
+
+    return SimpleNamespace(
+        GetUsedLayers=used, GetLayerStack=used, GetRootLayer=lambda: layer, GetSessionLayer=lambda: None
+    )
 
 
 @pytest.fixture
@@ -79,7 +102,7 @@ def finished(file: Path, monkeypatch: pytest.MonkeyPatch, output: bytes = EMPTY)
 def test_missing_files_on_a_share_are_listed_without_contacting_it(
     file: Path, monkeypatch: pytest.MonkeyPatch, disk: list[str]
 ) -> None:
-    layer = SimpleNamespace(realPath=str(file), ComputeAbsolutePath=str)
+    layer = fake_layer(str(file))
     names = [f"{SHARE}/a.png", f"{SHARE}/b.usda"]
 
     def dependencies(
@@ -90,7 +113,7 @@ def test_missing_files_on_a_share_are_listed_without_contacting_it(
         return [layer], [], names
 
     monkeypatch.setattr(list_stage_files.UsdUtils, "ComputeAllDependencies", dependencies)
-    keys, ids, missing = list_files(str(file))
+    keys, ids, missing, _ = list_files(str(file))
     assert missing == {path_key(name) for name in names}
     assert {path_key(f"{SHARE}/a.png"), path_key(f"{SHARE}/b.usda"), path_key(str(file))} <= keys
     assert len(ids) == 1
@@ -343,6 +366,165 @@ def test_every_kind_of_name_in_memory_is_listed(nested: Path, tmp_path: Path) ->
     assert path_key(str(tmp_path / "inner.usda")) not in inside.keys
 
 
+EVERY_KIND = """#usda 1.0
+(
+    customLayerData = {
+        asset data = @./layer_data.png@
+        asset[] more = [@./layer_array.png@]
+    }
+    subLayers = [@./sub.usda@]
+)
+def "A" (
+    active = false
+    assetInfo = { asset identifier = @./info.usda@ }
+    customData = { dictionary inner = { asset deep = @./nested_data.png@ } }
+    delete references = @./deleted.usda@
+    append payload = @./payload.usda@</P>
+    clips = {
+        dictionary default = {
+            asset[] assetPaths = [@./clip.1.usda@]
+            asset manifestAssetPath = @./manifest.usda@
+            string templateAssetPath = "./clip.#.usda"
+        }
+    }
+    prepend variantSets = "v"
+)
+{
+    asset plain = @./plain.png@ ( customData = { asset a = @./attribute_data.png@ } )
+    asset tiles = @./tiles.<UDIM>.png@
+    asset share = @//files.example.invalid/share/tiles.<UDIM>.png@
+    asset[] many = [@./one.png@, @./two.png@]
+    asset animated.timeSamples = { 1: @./time1.png@, 2: @./time2.png@ }
+    rel target = </A> ( customData = { asset a = @./relationship_data.png@ } )
+    string text = "./not_a_file.png"
+    variantSet "v" = {
+        "x" (references = [@./variant.usda@, </B>]) {
+            asset inside = @./inside_variant.png@
+        }
+    }
+}
+def "B" {}
+"""
+
+
+def test_the_names_in_memory_are_those_that_usd_finds() -> None:
+    sdf, names = pxr("Sdf"), set[str]()
+    # USD looks for the tiles, and must not contact the share here.
+    text = EVERY_KIND.replace("//files.example.invalid/share/", "./on_share/")
+    layer, copy = (sdf.Layer.CreateAnonymous(".usda") for _ in range(2))
+    assert layer.ImportFromString(text)
+    copy.TransferContent(layer)
+
+    def note(name: str) -> str:
+        names.add(name)
+        return name
+
+    pxr("UsdUtils").ModifyAssetPaths(copy, note)
+    assert len(names) == 21
+    assert list_stage_files.names_in(layer) == names  # pyright: ignore[reportUnknownMemberType]
+
+
+def test_collecting_the_names_looks_nothing_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disk: list[str]
+) -> None:
+    file = tmp_path / "scene.usda"
+    file.write_text(EVERY_KIND.replace("    subLayers = [@./sub.usda@]\n", ""), encoding="utf-8")
+    files = StageFiles(UsdFileStage.open(file).usd_stage)
+
+    def fail(*_arguments: object) -> object:
+        raise AssertionError("looked a file up")
+
+    # Everything in these that can reach a file, except in the process that lists.
+    monkeypatch.setattr(list_stage_files, "UsdUtils", None)
+    monkeypatch.setattr(list_stage_files.Ar, "GetResolver", fail)
+    monkeypatch.setattr(os.path, "exists", fail)
+    disk.clear()
+    assert files.contains(tmp_path / "tiles.<UDIM>.png")
+    assert files.contains(Path(f"{SHARE}/tiles.<UDIM>.png"))
+    assert disk == []
+
+
+def test_a_name_that_an_edit_adds_counts_at_once_and_is_then_listed(tmp_path: Path) -> None:
+    scene, late, deep, out = (tmp_path / f"{name}.usda" for name in ("scene", "late", "deep", "out"))
+    scene.write_text(LAYER, encoding="utf-8")
+    late.write_text(VARIANT.format(name="./deep.usda"), encoding="utf-8")
+    stage = usd_stage(UsdFileStage.open(scene))
+    files = StageFiles(stage)
+    files.start()
+    files.listing.result(timeout=240)
+    assert not files.outdated
+    assert not files.contains(out)
+
+    asset = pxr("Sdf").ValueTypeNames.Asset
+    stage.GetPrimAtPath("/P").CreateAttribute("file", asset).Set("./late.usda")
+    assert files.contains(late)
+    with pytest.raises(SceneError, match=r"it names .*late\.usda since they were listed"):
+        files.contains(out)
+    assert files.outdated
+    files.start()
+    files.listing.result(timeout=240)
+    assert not files.outdated
+    assert files.contains(deep)
+    assert not files.contains(out)
+
+
+def test_a_layer_opened_and_rewritten_while_the_first_list_is_made(tmp_path: Path) -> None:
+    scene, late, deep, out = (tmp_path / f"{name}.usda" for name in ("scene", "late", "deep", "out"))
+    for path, text in ((scene, LAYER), (late, VARIANT.format(name="./deep.usda")), (deep, LAYER)):
+        path.write_text(text, encoding="utf-8")
+    stage = usd_stage(UsdFileStage.open(scene))
+    files = StageFiles(stage)
+    files.start()
+    stage.DefinePrim("/New").GetReferences().AddReference("./late.usda")
+    late.write_text(LAYER, encoding="utf-8")
+    files.listing.result(timeout=240)
+    assert files.contains(deep)
+    assert files.outdated
+    files.start()
+    files.listing.result(timeout=240)
+    assert not files.outdated
+    assert not files.contains(out)
+
+
+@pytest.mark.parametrize("defined_in", ["the stage", "a layer between", "no layer"])
+def test_a_name_with_variables_is_evaluated_or_refused(tmp_path: Path, defined_in: str) -> None:
+    scene, between, part, deep, out = (
+        tmp_path / f"{name}.usda" for name in ("scene", "between", "part", "deep", "out")
+    )
+    refer = '#usda 1.0\n(defaultPrim = "P"{variables})\ndef "P" (references = @{name}@) {{}}\n'
+    variables = '\nexpressionVariables = { string N = "deep" }\n'
+    at_stage = variables if defined_in == "the stage" else ""
+    at_between = variables if defined_in == "a layer between" else ""
+    deep.write_text(LAYER, encoding="utf-8")
+    part.write_text(VARIANT.format(name='`"./${N}.usda"`'), encoding="utf-8")
+    between.write_text(refer.format(variables=at_between, name="./part.usda"), encoding="utf-8")
+    scene.write_text(refer.format(variables=at_stage, name="./between.usda"), encoding="utf-8")
+
+    # The files on disk are those that the stage opened: the list is complete.
+    complete = StageFiles(UsdFileStage.open(scene).usd_stage)
+    complete.start()
+    complete.listing.result(timeout=240)
+    assert not complete.contains(out)
+    assert complete.contains(deep) is (defined_in != "no layer")
+
+    files = StageFiles(UsdFileStage.open(scene).usd_stage)
+    part.write_text(LAYER, encoding="utf-8")
+    files.start()
+    files.listing.result(timeout=240)
+    if defined_in == "the stage":
+        assert files.contains(deep)
+        assert not files.contains(out)
+        return
+    for target in (deep, out):
+        with pytest.raises(SceneError, match=r"part\.usda was saved by another program .*\$\{N\}"):
+            files.contains(target)
+    part.write_text(VARIANT.format(name='`"./${N}.usda"`'), encoding="utf-8")
+    assert files.outdated
+    files.start()
+    files.listing.result(timeout=240)
+    assert not files.contains(out)
+
+
 def test_a_device_prefix_does_not_make_a_local_path_remote() -> None:
     for path in ("//?/C:/a/b.usda", r"\\?\C:\a\b.usda", r"\\.\C:\a\b.usda", r"\\?\Volume{1b-2}\b.usda"):
         assert not is_remote(path), path
@@ -390,10 +572,7 @@ def test_a_target_on_a_share_is_compared_with_layers_on_shares(
     for module in (usd_layers, usd_file):
         monkeypatch.setattr(module, "is_remote", remote)
 
-    def used(**_options: bool) -> list[object]:
-        return [SimpleNamespace(realPath=str(layer))]
-
-    fake = SimpleNamespace(GetUsedLayers=used)
+    fake = fake_stage(str(layer))
     stage = UsdFileStage.open(file)
     monkeypatch.setattr(stage, "_stage", fake)
     with pytest.raises(SceneError, match="uses that file"):
@@ -438,7 +617,7 @@ def test_comparing_does_not_look_at_each_file(
 ) -> None:
     keys = [path_key(str(tmp_path / f"{number}.png")) for number in range(3000)]
     keys.append(path_key(f"{SHARE}/a.png"))
-    output = json.dumps({"keys": keys, "ids": [], "missing": []}).encode()
+    output = json.dumps({"keys": keys, "ids": [], "missing": [], "expressions": []}).encode()
     files = finished(file, monkeypatch, output)
     disk.clear()
     assert files.contains(tmp_path / "2999.png")
@@ -453,10 +632,7 @@ def test_an_open_layer_on_a_share_is_compared_by_name_only(
     out = tmp_path / "out.usda"
     out.write_text("old", encoding="utf-8")
 
-    def used(**_options: bool) -> list[object]:
-        return [SimpleNamespace(realPath=f"{SHARE}/layer.usda")]
-
-    fake = SimpleNamespace(GetUsedLayers=used)
+    fake = fake_stage(f"{SHARE}/layer.usda")
     monkeypatch.setattr(stage, "_stage", fake)
     disk.clear()
     assert stage.export(out) == out.resolve()

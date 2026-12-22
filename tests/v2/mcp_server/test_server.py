@@ -584,7 +584,7 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[threading.Event, 
 
     def communicate(_in_memory: bytes) -> tuple[bytes, None]:
         finish.wait(30)
-        return b'{"keys": [], "ids": [], "missing": []}', None
+        return b'{"keys": [], "ids": [], "missing": [], "expressions": []}', None
 
     def start(root: str) -> object:
         runs.append(root)
