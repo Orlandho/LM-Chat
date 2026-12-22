@@ -12,6 +12,7 @@ import logging
 import os
 import stat
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -245,7 +246,7 @@ def test_tolerant_v2_load(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> N
                 {"name": "BadUrl", "base_url": "file:///etc", "api_key": PLACEHOLDER},
                 "not an object",
             ],
-            "mcp_servers": [{"name": "s", "command": "c", "args": "not-a-list"}, {"command": "c"}],
+            "mcp_servers": [{"name": "s", "command": "c", "extra": 1}, {"command": "c"}],
             "budgets": {"max_tool_rounds": 0},
         },
     )
@@ -258,6 +259,82 @@ def test_tolerant_v2_load(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> N
     assert settings.budgets == AgentBudgets()
     assert "newer" in caplog.text
     assert PLACEHOLDER not in caplog.text
+
+
+SECRET_ENV = {"TOKEN": PLACEHOLDER}
+
+
+@pytest.mark.parametrize("version", [{}, {"schema_version": SCHEMA_VERSION}])  # a v1 and a v2 file
+@pytest.mark.parametrize(
+    ("entry", "warning"),
+    [
+        ({"enabled": "false"}, "#2 'bad' skipped: 'enabled'"),
+        ({"enabled": 0}, "#2 'bad' skipped: 'enabled'"),
+        ({"enabled": None}, "#2 'bad' skipped: 'enabled'"),
+        ({"args": ["--port", 8080]}, "#2 'bad' skipped: 'args'"),
+        ({"args": f"--token {PLACEHOLDER}"}, "#2 'bad' skipped: 'args'"),
+        ({"env": {"PORT": 8080, **SECRET_ENV}}, "#2 'bad' skipped: 'env'"),
+        ({"env": [f"TOKEN={PLACEHOLDER}"]}, "#2 'bad' skipped: 'env'"),
+        ({"command": [PLACEHOLDER]}, "#2 'bad' skipped: an MCP server needs a name and a command"),
+        ({"name": ""}, "#2 skipped: an MCP server needs a name and a command"),
+        (PLACEHOLDER, "#2 skipped: an MCP server must be an object"),
+    ],
+)
+def test_malformed_mcp_server_is_skipped_and_kept(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    version: dict[str, int],
+    entry: dict[str, object] | str,
+    warning: str,
+) -> None:
+    bad: object = entry
+    if isinstance(entry, dict):
+        bad = {"name": "bad", "command": "c", "env": SECRET_ENV, "note": "mine", **entry}
+    good = {"name": "good", "command": "c", "args": ["8080"], "env": {"PORT": "8080"}, "enabled": False}
+    plain = {"name": "plain", "command": "c", "args": None, "env": None}
+    path = tmp_path / "settings.json"
+    _write(path, {**version, "mcp_servers": [good, bad, plain]})
+    before = path.read_bytes()
+
+    with caplog.at_level(logging.WARNING):
+        settings = SettingsStore(path).load()
+    assert settings.mcp_servers == (
+        McpServerConfig("good", "c", ("8080",), (("PORT", "8080"),), enabled=False),
+        McpServerConfig("plain", "c"),
+    )
+    assert f"MCP server {warning}" in caplog.text
+    assert PLACEHOLDER not in caplog.text
+    assert PLACEHOLDER not in repr(settings)
+    assert path.read_bytes() == before
+
+    SettingsStore(path).save(settings)
+    saved = json.loads(path.read_text(encoding="utf-8"))["mcp_servers"]
+    assert [server["name"] for server in saved[:2]] == ["good", "plain"]
+    assert saved[2:] == [bad]  # not lost, and not changed
+    assert SettingsStore(path).load() == settings
+
+
+@pytest.mark.parametrize(
+    "servers", [{"files": {"command": "c", "env": SECRET_ENV}}, PLACEHOLDER], ids=["object", "text"]
+)
+def test_mcp_servers_that_are_not_a_list_are_skipped_and_kept(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, servers: object
+) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, {"schema_version": SCHEMA_VERSION, "mcp_servers": servers})
+    with caplog.at_level(logging.WARNING):
+        settings = SettingsStore(path).load()
+    assert settings.mcp_servers == ()
+    assert "'mcp_servers' skipped: it must be a list" in caplog.text
+    assert PLACEHOLDER not in caplog.text
+    assert PLACEHOLDER not in repr(settings)
+
+    SettingsStore(path).save(settings)
+    assert json.loads(path.read_text(encoding="utf-8"))["mcp_servers"] == servers
+    with_new = replace(settings, mcp_servers=(McpServerConfig("new", "c"),))
+    SettingsStore(path).save(with_new)
+    saved = json.loads(path.read_text(encoding="utf-8"))["mcp_servers"]
+    assert (saved[0]["name"], saved[1]) == ("new", servers)
 
 
 def test_no_valid_profile_falls_back_to_defaults(tmp_path: Path) -> None:

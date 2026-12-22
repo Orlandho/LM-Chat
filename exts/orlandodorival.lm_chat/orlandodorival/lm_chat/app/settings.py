@@ -18,7 +18,8 @@ v2 format::
 Tolerant load: unknown fields are ignored; a profile, server or budget entry that is
 not valid is skipped with a warning that names the entry, never a value; a file from a
 newer schema is read for the fields this version knows. A missing file gives
-``default_settings()``. A file that is not a JSON object raises ``ConfigError``.
+``default_settings()``. A file that is not a JSON object raises ``ConfigError``. ``save``
+writes a skipped server back as it was.
 
 API keys: ``ProviderProfile.resolved_config`` takes the first non-empty environment
 variable named in ``api_key_env``, then the key stored in the file. ``save`` writes
@@ -129,12 +130,18 @@ class ProviderProfile:
 
 @dataclass(frozen=True, slots=True)
 class AppSettings:
-    """Everything the composition root needs to build the object graph."""
+    """Everything the composition root needs to build the object graph.
+
+    ``skipped_mcp_servers`` is what ``load`` could not use of ``mcp_servers``, as it was in
+    the file, so that ``save`` does not lose it. It is not in ``repr``: an ``env`` in it may
+    hold a secret.
+    """
 
     profiles: tuple[ProviderProfile, ...]
     active_profile: str
     mcp_servers: tuple[McpServerConfig, ...] = ()
     budgets: AgentBudgets = field(default_factory=AgentBudgets)
+    skipped_mcp_servers: JsonValue = field(default=None, repr=False, hash=False)
 
     def profile(self, name: str | None = None) -> ProviderProfile:
         """The profile ``name`` (default: the active one).
@@ -240,16 +247,7 @@ def to_json(settings: AppSettings) -> JsonObject:
             }
             for p in settings.profiles
         ],
-        "mcp_servers": [
-            {
-                "name": s.name,
-                "command": s.command,
-                "args": list(s.args),
-                "env": dict(s.env),
-                "enabled": s.enabled,
-            }
-            for s in settings.mcp_servers
-        ],
+        "mcp_servers": _servers_json(settings),
         "budgets": {
             "max_tool_rounds": budgets.max_tool_rounds,
             "max_repairs": budgets.max_repairs,
@@ -257,6 +255,26 @@ def to_json(settings: AppSettings) -> JsonObject:
             "tool_timeout_s": budgets.tool_timeout_s,
         },
     }
+
+
+def _servers_json(settings: AppSettings) -> JsonValue:
+    """The servers, then what ``load`` skipped, unchanged."""
+    servers: list[JsonValue] = [
+        {
+            "name": s.name,
+            "command": s.command,
+            "args": list(s.args),
+            "env": dict(s.env),
+            "enabled": s.enabled,
+        }
+        for s in settings.mcp_servers
+    ]
+    skipped = settings.skipped_mcp_servers
+    if skipped is None:
+        return servers
+    if isinstance(skipped, list):
+        return servers + skipped
+    return [*servers, skipped] if servers else skipped
 
 
 # --- parsing helpers -------------------------------------------------------------
@@ -309,16 +327,31 @@ def _profile_v2(raw: JsonObject) -> ProviderProfile:
     )
 
 
-def _mcp_server(raw: JsonObject) -> McpServerConfig:
+def _mcp_server(raw: JsonValue) -> McpServerConfig:
+    """One entry of ``mcp_servers``. ``args`` and ``env`` may be missing or null.
+
+    Nothing is guessed from a field of the wrong type: the server could run with other
+    arguments than the user wrote, or run although the user turned it off.
+
+    Raises:
+        ValueError: the entry is not valid. The message names the field, never its value.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("an MCP server must be an object")
     name, command = _str(raw.get("name")), _str(raw.get("command"))
     if not name or not command:
         raise ValueError("an MCP server needs a name and a command")
-    raw_args = raw.get("args")
-    args = tuple(a for a in raw_args if isinstance(a, str)) if isinstance(raw_args, list) else ()
-    raw_env = raw.get("env")
-    env = tuple((k, v) for k, v in raw_env.items() if isinstance(v, str)) if isinstance(raw_env, dict) else ()
-    enabled = raw.get("enabled")
-    return McpServerConfig(name, command, args, env, enabled if isinstance(enabled, bool) else True)
+    args: JsonValue = [] if raw.get("args") is None else raw["args"]
+    if not isinstance(args, list) or not all(isinstance(value, str) for value in args):
+        raise ValueError("'args' must be a list of strings (write a number in quotes)")
+    env: JsonValue = {} if raw.get("env") is None else raw["env"]
+    if not isinstance(env, dict) or not all(isinstance(value, str) for value in env.values()):
+        raise ValueError("'env' must be an object with string values (write a number in quotes)")
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ValueError("'enabled' must be true or false, without quotes")
+    pairs = cast("dict[str, str]", env).items()
+    return McpServerConfig(name, command, tuple(cast("list[str]", args)), tuple(pairs), enabled)
 
 
 def _budgets(value: JsonValue) -> AgentBudgets:
@@ -364,21 +397,28 @@ def _collect_profiles(entries: list[tuple[str, ProviderProfile | Exception]]) ->
     return tuple(profiles)
 
 
-def _collect_servers(raw: JsonValue) -> tuple[McpServerConfig, ...]:
+def _collect_servers(raw: JsonValue) -> tuple[tuple[McpServerConfig, ...], JsonValue]:
+    """The valid entries of ``mcp_servers``, and the rest as it was (``skipped_mcp_servers``)."""
+    if raw is None:
+        return (), None
+    if not isinstance(raw, list):
+        _LOG.warning("settings: 'mcp_servers' skipped: it must be a list of servers, each with its 'name'")
+        return (), raw
     servers: list[McpServerConfig] = []
-    for number, entry in enumerate(_objects(raw), start=1):
+    skipped: list[JsonValue] = []
+    for number, entry in enumerate(raw, start=1):
         try:
             servers.append(_mcp_server(entry))
         except ValueError as exc:
-            _LOG.warning("settings: MCP server #%d skipped: %s", number, exc)
-    return tuple(servers)
+            name = _str(entry.get("name")) if isinstance(entry, dict) else ""
+            label = f"#{number} {name!r}" if name else f"#{number}"
+            _LOG.warning("settings: MCP server %s skipped: %s", label, exc)
+            skipped.append(entry)
+    return tuple(servers), skipped or None
 
 
 def _finish(
-    profiles: tuple[ProviderProfile, ...],
-    active: str,
-    servers: tuple[McpServerConfig, ...],
-    budgets: AgentBudgets,
+    profiles: tuple[ProviderProfile, ...], active: str, raw_servers: JsonValue, budgets: AgentBudgets
 ) -> AppSettings:
     if not profiles:
         _LOG.warning("settings: no valid provider profile; using the default profiles")
@@ -390,7 +430,8 @@ def _finish(
         if active:
             _LOG.warning("settings: active profile %r is not defined; using %r", active, fallback)
         active = fallback
-    return AppSettings(profiles, active, servers, budgets)
+    servers, skipped = _collect_servers(raw_servers)
+    return AppSettings(profiles, active, servers, budgets, skipped)
 
 
 def _from_v2(data: JsonObject) -> AppSettings:
@@ -403,7 +444,7 @@ def _from_v2(data: JsonObject) -> AppSettings:
     return _finish(
         _collect_profiles(entries),
         _str(data.get("active_profile")),
-        _collect_servers(data.get("mcp_servers")),
+        data.get("mcp_servers"),
         _budgets(data.get("budgets")),
     )
 
@@ -465,4 +506,4 @@ def _from_v1(data: JsonObject) -> AppSettings:
                 entries.append((repr(name), exc))
     profiles = _collect_profiles(entries)
     active = _v1_active(_str(data.get("default_provider")), {p.name for p in profiles})
-    return _finish(profiles, active, _collect_servers(data.get("mcp_servers")), AgentBudgets())
+    return _finish(profiles, active, data.get("mcp_servers"), AgentBudgets())

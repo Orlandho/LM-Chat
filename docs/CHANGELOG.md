@@ -262,6 +262,21 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   turns. (LMCHAT-43)
 - The cost cap of the evals counts the thinking that goes back to the model from the output
   tokens reported, the cache-write price, and the higher price of the US region. (LMCHAT-43)
+- MCP: half an emoji in the text of a server (a result, an error, a tool description or its
+  schema) is replaced with U+FFFD. It was sent to the provider in every later request and
+  saved with the chat. (LMCHAT-25)
+- MCP: an answer with `NaN`, `Infinity` or a number out of range is refused as invalid JSON,
+  and the call fails at once. It made every later request to the provider invalid. (LMCHAT-25)
+- MCP: a long tool name with half an emoji no longer stops the chat from connecting. A tool
+  that cannot be offered is skipped, the others and the other servers still work, and every
+  server that started is stopped. (LMCHAT-25)
+- Settings: an MCP server whose `args`, `env` or `enabled` has the wrong type is skipped, with
+  a warning that names the server and the field. `"enabled": "false"` started the server, and
+  numbers in `args` or `env` disappeared. A skipped server stays in the file. (LMCHAT-25)
+- `scripts/release.py` prints the release steps of `AGENTS.md` instead of a direct push to
+  `main`. (LMCHAT-25)
+- `docs/LM_Chat_Product_Specification.docx`, which described v1 as the current product, is
+  removed. (LMCHAT-25)
 
 ### Changed
 

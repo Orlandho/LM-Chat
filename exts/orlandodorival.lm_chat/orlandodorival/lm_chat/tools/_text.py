@@ -34,6 +34,8 @@ the Python version Kit ships. Public names, also used outside the approval previ
 - ``HIDDEN_RANGES``: the table, as inclusive ``(first, last)`` code point pairs;
 - ``HIDDEN_CLASS``: the same table as the body of a regular-expression character
   class (``f"[{HIDDEN_CLASS}]"``), without the carriage-return rule.
+
+``replace_lone_surrogates(text)`` is for text that goes to the model, not to a preview.
 """
 
 from __future__ import annotations
@@ -121,3 +123,12 @@ def quote_line(text: str, limit: int) -> str:
             return f'"{shown}"... (cut: {len(text)} characters in all)'
         shown += piece
     return f'"{shown}"'
+
+
+def replace_lone_surrogates(text: str) -> str:
+    """``text`` with each half of a surrogate pair as U+FFFD, the replacement character.
+
+    JSON can carry one as an escape (half an emoji, cut by the sender), but it has no
+    UTF-8 form, and a provider can refuse every request that holds it.
+    """
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")

@@ -19,6 +19,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import shutil
 import signal
@@ -30,6 +31,7 @@ from typing import Any, cast
 
 from ..domain.errors import LMChatError
 from ..domain.values import JsonObject, JsonValue
+from ._text import replace_lone_surrogates
 
 _log = logging.getLogger(__name__)
 
@@ -38,6 +40,7 @@ _LINE_LIMIT = 16 * 1024 * 1024
 _STDERR_LOG_CHARS = 500
 _CANCELLED_START_GRACE_S = 0.5
 _TASKKILL_TIMEOUT_S = 10.0  # it takes about 2 s on a busy PC
+_NOT_FINITE = "invalid JSON (NaN, Infinity or a number out of range)"
 
 
 class McpError(LMChatError):
@@ -374,21 +377,34 @@ class StdioConnection:
         text = line.decode("utf-8", errors="replace").strip()
         if not text:
             return
+        valid = True
+
+        def finite(literal: str) -> float:
+            nonlocal valid
+            number = float(literal)
+            valid = valid and math.isfinite(number)
+            return number
+
         try:
-            decoded: object = json.loads(text)
+            # Python reads NaN and Infinity, which JSON does not have, and 1e999 as infinity.
+            # It would write them the same way into every later request to the provider.
+            decoded: object = json.loads(text, parse_constant=finite, parse_float=finite)
         except (ValueError, RecursionError):  # also an integer over the digit limit, deep nesting
             _log.warning("MCP server %r wrote a line that cannot be read as JSON; ignored", self._name)
             return
+        if not valid:
+            _log.warning("MCP server %r wrote %s; refused", self._name, _NOT_FINITE)
         messages = cast("list[object]", decoded) if isinstance(decoded, list) else [decoded]
         for message in messages:
             if isinstance(message, dict):
-                await self._dispatch(cast("JsonObject", message))
+                await self._dispatch(cast("JsonObject", message), valid=valid)
 
-    async def _dispatch(self, message: JsonObject) -> None:
+    async def _dispatch(self, message: JsonObject, *, valid: bool) -> None:
+        """Handle one message. One that is not ``valid`` JSON only fails the request it answers."""
         message_id = message.get("id")
         method = message.get("method")
         if isinstance(method, str):
-            if message_id is not None:  # a server-to-client request (legacy servers only)
+            if message_id is not None and valid:  # a server-to-client request (legacy servers only)
                 await self._answer_server_request(message_id, method)
             return
         if not isinstance(message_id, int) or isinstance(message_id, bool):
@@ -397,6 +413,9 @@ class StdioConnection:
         if future is None or future.done():
             return  # late answer to a cancelled or timed-out request
         self.answered = True
+        if not valid:  # said at once: ignoring it would let the request wait for its whole limit
+            future.set_exception(McpError(f"the server answered with {_NOT_FINITE}"))
+            return
         error = message.get("error")
         if isinstance(error, dict):
             code = error.get("code")
@@ -404,7 +423,7 @@ class StdioConnection:
             future.set_exception(
                 McpRpcError(
                     code if isinstance(code, int) else 0,
-                    text if isinstance(text, str) else "",
+                    replace_lone_surrogates(text) if isinstance(text, str) else "",
                     error.get("data"),
                 )
             )

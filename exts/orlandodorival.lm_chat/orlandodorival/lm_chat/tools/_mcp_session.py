@@ -56,6 +56,7 @@ from typing import Any, cast
 
 from ..domain.values import JsonObject, JsonValue
 from ._mcp_rpc import McpConnectionClosed, McpError, McpRpcError, StdioConnection
+from ._text import replace_lone_surrogates
 
 _log = logging.getLogger(__name__)
 
@@ -379,4 +380,4 @@ def _content_text(result: JsonObject) -> str:
             parts.append(f"[unsupported content block type {kind!r}, omitted]")
     if not parts and "structuredContent" in result:
         parts.append(json.dumps(result["structuredContent"], ensure_ascii=False))
-    return "\n".join(parts)
+    return replace_lone_surrogates("\n".join(parts))
