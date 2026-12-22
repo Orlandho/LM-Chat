@@ -468,6 +468,50 @@ def test_a_copy_that_would_lose_a_child_is_refused_with_the_reason(usd: UsdApi) 
     assert "/World/Copy/Knob would disappear" in reason
 
 
+def test_a_copy_that_would_lose_its_materials_is_refused(usd: UsdApi) -> None:
+    """They have no transform, so nothing else notices that they are gone."""
+    stage = _scene(usd)
+    stage.DefinePrim(f"{_CHAIR}/Looks", "Scope")
+    stage.DefinePrim(f"{_CHAIR}/Looks/Red", "Material")
+    stage.DefinePrim("/World/Copy", "Xform").GetReferences().AddInternalReference(_CHAIR)
+    reason = _refused(usd, stage, GroupPrims((f"{_CHAIR}/Looks", "/World/Copy")))
+    assert "/World/Copy/Looks would disappear" in reason
+
+
+@pytest.mark.parametrize("translate", ["1", "nan", "inf"])
+def test_a_child_from_another_layer_is_not_lost(usd: UsdApi, translate: str) -> None:
+    stage = _scene(usd)
+    sub = usd.Sdf.Layer.CreateAnonymous("legs.usda")
+    sub.ImportFromString(f"""#usda 1.0
+over "World"
+{{
+    over "Room"
+    {{
+        over "Chair"
+        {{
+            def Cube "Leg"
+            {{
+                double3 xformOp:translate = ({translate}, 0, 0)
+                uniform token[] xformOpOrder = ["xformOp:translate"]
+            }}
+        }}
+    }}
+}}
+""")
+    stage.GetRootLayer().subLayerPaths.append(sub.identifier)
+    reason = _refused(usd, stage, MovePrim(_CHAIR, _NEW_CHAIR))
+    assert f"{_CHAIR}/Leg would disappear, because it comes from another layer, or, " in reason
+
+
+@pytest.mark.parametrize("value", ["nan", "inf"])
+def test_an_old_parent_without_a_finite_transform_is_named(usd: UsdApi, value: str) -> None:
+    room = f"""
+        double3 xformOp:translate = ({value}, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]"""
+    reason = _refused(usd, _scene(usd, room=room), MovePrim(_CHAIR, _NEW_CHAIR))
+    assert reason == f"{_CHAIR} has no world position to keep: a parent of it has a nan or infinite transform"
+
+
 @pytest.mark.parametrize("source", [_CHAIR, "/World/Looks"], ids=["xformable", "scope"])
 def test_an_inactive_or_instance_parent_is_refused_with_the_reason(usd: UsdApi, source: str) -> None:
     stage = _scene(usd)

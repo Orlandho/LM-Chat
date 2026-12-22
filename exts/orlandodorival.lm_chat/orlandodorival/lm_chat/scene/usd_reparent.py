@@ -20,7 +20,7 @@ checked at the end, because a prim that references a moved prim takes its new op
   is animated, the new parent is singular (a zero scale), or the prim is inside an instance.
 - ``ValueError`` when the move makes a prim reference itself, for example under a prim that
   references the moved one, when the new parent is inactive or in an instance, and when a
-  moved prim would lose a child that it takes from another moved prim.
+  moved prim would lose a child that it takes from another layer or another moved prim.
 - A prim with a nan or infinite local matrix has no position to keep: its ops stay as they are.
 - A prim that is not ``Xformable``, such as a Scope or a Material, has no transform.
 
@@ -74,6 +74,7 @@ class PrimMover:
         paths = {Sdf.Path(source): Sdf.Path(target) for source, target in moves.items()}
         wanted: dict[Sdf.Path, Gf.Matrix4d] = {}
         old_cycles: set[Sdf.Path] = set()
+        subtrees: list[Sdf.Path] = []  # every moved prim, with a transform or not
         for source, target in paths.items():
             parent = self._stage.GetPrimAtPath(target.GetParentPath())
             if not parent.IsActive():
@@ -84,6 +85,7 @@ class PrimMover:
                 )
             wanted.update(_new_locals(self._stage, source, target))
             old_cycles |= _cycles(self._stage, source, target)
+            subtrees += [prim.GetPath() for prim in _subtree(self._stage, source)]
         edit = Sdf.BatchNamespaceEdit()
         for source, target in paths.items():
             edit.Add(source, target)
@@ -95,12 +97,11 @@ class PrimMover:
         for target in paths.values():
             for path in _cycles(self._stage, target, target) - {_moved(old, [paths]) for old in old_cycles}:
                 raise ValueError(f"cannot move {', '.join(moves)}: {path} would reference itself")
-        lost = next((path for path in wanted if not self._stage.GetPrimAtPath(path)), None)
+        lost = next((old for old in subtrees if not self._stage.GetPrimAtPath(_moved(old, [paths]))), None)
         if lost is not None:
-            old_path = _moved(lost, [{target: source for source, target in paths.items()}])
             raise ValueError(
-                f"cannot move {', '.join(moves)}: {old_path} would disappear, because it comes, through a "
-                "reference or a similar arc, from a prim that is moved too"
+                f"cannot move {', '.join(moves)}: {lost} would disappear, because it comes from another "
+                "layer, or, through a reference or a similar arc, from a prim that is moved too"
             )
         written = self._keep_locals(wanted)
         self._followers += [
@@ -147,18 +148,25 @@ class PrimMover:
 # ----------------------------------------------------------------------- world transform
 
 
+def _subtree(stage: Usd.Stage, path: Sdf.Path) -> Usd.PrimRange:
+    return Usd.PrimRange(stage.GetPrimAtPath(path), Usd.TraverseInstanceProxies(Usd.PrimAllPrimsPredicate))
+
+
+def _is_finite(matrix: Gf.Matrix4d) -> bool:
+    return all(math.isfinite(matrix[row][column]) for row in range(4) for column in range(4))
+
+
 def _new_locals(stage: Usd.Stage, source: Sdf.Path, target: Sdf.Path) -> dict[Sdf.Path, Gf.Matrix4d]:
     """The local matrix each xformable at or below ``source`` needs under ``target``."""
     found: dict[Sdf.Path, Gf.Matrix4d] = {}
     topmost = Sdf.Path.emptyPath
-    everything = Usd.TraverseInstanceProxies(Usd.PrimAllPrimsPredicate)
-    for prim in Usd.PrimRange(stage.GetPrimAtPath(source), everything):
+    for prim in _subtree(stage, source):
         xformable = UsdGeom.Xformable(prim)
         if not xformable:
             continue
         path = prim.GetPath()
         current = xformable.GetLocalTransformation(_NOW)
-        finite = all(math.isfinite(current[row][column]) for row in range(4) for column in range(4))
+        finite = _is_finite(current)
         if finite:
             found[path.ReplacePrefix(source, target)] = current
         if path.HasPrefix(topmost):
@@ -180,6 +188,8 @@ def _new_locals(stage: Usd.Stage, source: Sdf.Path, target: Sdf.Path) -> dict[Sd
             raise ValueError(
                 f"cannot keep the world position of {path}: a parent of {target} has a singular "
                 "transform, such as a zero scale"
+                if _is_finite(world)
+                else f"{path} has no world position to keep: a parent of it has a nan or infinite transform"
             )
         found[path.ReplacePrefix(source, target)] = local
     return found
