@@ -82,20 +82,25 @@ def test_every_op_maps_to_its_scene_op() -> None:
     ops = parse_scene_ops(
         {
             "ops": [
-                {"op": "create_prim", "path": "/World/Cube", "prim_type": "Cube"},
-                {"op": "delete_prims", "paths": ["/World/A", "/World/B"]},
-                {"op": "set_transform", "path": "/World/Cube", "translate": [1, 2, 3], "scale": [2, 2, 2]},
-                {"op": "set_attribute", "path": "/World/Cube", "name": "size", "value": 2.5},
+                {"action": "create_prim", "path": "/World/Cube", "prim_type": "Cube"},
+                {"action": "delete_prims", "paths": ["/World/A", "/World/B"]},
                 {
-                    "op": "set_attribute",
+                    "action": "set_transform",
+                    "path": "/World/Cube",
+                    "translate": [1, 2, 3],
+                    "scale": [2, 2, 2],
+                },
+                {"action": "set_attribute", "path": "/World/Cube", "name": "size", "value": 2.5},
+                {
+                    "action": "set_attribute",
                     "path": "/World/Cube",
                     "name": "primvars:displayColor",
                     "value": [1, 0, 0],
                 },
-                {"op": "set_attribute", "path": "/World/Cube", "name": "visible", "value": True},
-                {"op": "bind_material", "path": "/World/Cube", "material_path": "/World/Looks/Red"},
-                {"op": "group_prims", "paths": ["/World/Cube"]},
-                {"op": "move_prim", "path": "/World/Cube", "new_path": "/World/Box"},
+                {"action": "set_attribute", "path": "/World/Cube", "name": "visible", "value": True},
+                {"action": "bind_material", "path": "/World/Cube", "material_path": "/World/Looks/Red"},
+                {"action": "group_prims", "paths": ["/World/Cube"]},
+                {"action": "move_prim", "path": "/World/Cube", "new_path": "/World/Box"},
             ]
         }
     )
@@ -118,34 +123,34 @@ _INVALID_OPS: list[tuple[JsonObject, str]] = [
     ({"ops": []}, "'ops' must be a non-empty array"),
     ({"ops": [], "extra": 1}, "unknown field(s) extra"),
     ({"ops": ["x"]}, "ops[0]: must be an object"),
-    ({"ops": [{"op": "explode"}]}, "ops[0]: 'op' must be one of"),
+    ({"ops": [{"action": "explode"}]}, "ops[0]: 'action' must be one of"),
     (
-        {"ops": [{"op": "create_prim", "path": "/A"}]},
+        {"ops": [{"action": "create_prim", "path": "/A"}]},
         "ops[0] (create_prim) accepts path, prim_type; missing prim_type.",
     ),
-    ({"ops": [{"op": "create_prim", "path": "/A", "prim_type": 3}]}, "ops[0] (create_prim): 'prim_type'"),
-    ({"ops": [{"op": "create_prim", "path": "A", "prim_type": "Cube"}]}, "ops[0] (create_prim)"),
+    ({"ops": [{"action": "create_prim", "path": "/A", "prim_type": 3}]}, "ops[0] (create_prim): 'prim_type'"),
+    ({"ops": [{"action": "create_prim", "path": "A", "prim_type": "Cube"}]}, "ops[0] (create_prim)"),
     (
-        {"ops": [{"op": "create_prim", "path": "/A", "prim_type": "Cube", "color": 1}]},
+        {"ops": [{"action": "create_prim", "path": "/A", "prim_type": "Cube", "color": 1}]},
         "ops[0] (create_prim) accepts path, prim_type; unknown color.",
     ),
     (
-        {"ops": [{"op": "set_transform", "position": [1, 2, 3]}]},
+        {"ops": [{"action": "set_transform", "position": [1, 2, 3]}]},
         "accepts path, translate?, rotate_xyz_deg?, scale?; missing path; unknown position.",
     ),
-    ({"ops": [{"op": "set_transform", "path": "/A"}]}, "ops[0] (set_transform)"),
-    ({"ops": [{"op": "set_transform", "path": "/A", "translate": [1, 2]}]}, "array of 3 numbers"),
-    ({"ops": [{"op": "set_transform", "path": "/A", "translate": [1, True, 3]}]}, "finite number"),
-    ({"ops": [{"op": "set_attribute", "path": "/A", "name": "x"}]}, "missing value."),
-    ({"ops": [{"op": "set_attribute", "path": "/A", "name": "x", "value": None}]}, "'value' must be"),
-    ({"ops": [{"op": "set_attribute", "path": "/A", "name": "x", "value": {"a": 1}}]}, "'value' must be"),
-    ({"ops": [{"op": "delete_prims", "paths": []}]}, "'paths' must be"),
-    ({"ops": [{"op": "delete_prims", "paths": ["/A", 3]}]}, "'paths' must be"),
+    ({"ops": [{"action": "set_transform", "path": "/A"}]}, "ops[0] (set_transform)"),
+    ({"ops": [{"action": "set_transform", "path": "/A", "translate": [1, 2]}]}, "array of 3 numbers"),
+    ({"ops": [{"action": "set_transform", "path": "/A", "translate": [1, True, 3]}]}, "finite number"),
+    ({"ops": [{"action": "set_attribute", "path": "/A", "name": "x"}]}, "missing value."),
+    ({"ops": [{"action": "set_attribute", "path": "/A", "name": "x", "value": None}]}, "'value' must be"),
+    ({"ops": [{"action": "set_attribute", "path": "/A", "name": "x", "value": {"a": 1}}]}, "'value' must be"),
+    ({"ops": [{"action": "delete_prims", "paths": []}]}, "'paths' must be"),
+    ({"ops": [{"action": "delete_prims", "paths": ["/A", 3]}]}, "'paths' must be"),
     (
         {
             "ops": [
-                {"op": "create_prim", "path": "/A", "prim_type": "Cube"},
-                {"op": "move_prim", "path": "/A"},
+                {"action": "create_prim", "path": "/A", "prim_type": "Cube"},
+                {"action": "move_prim", "path": "/A"},
             ]
         },
         "ops[1] (move_prim) accepts path, new_path; missing new_path.",
@@ -164,10 +169,10 @@ def test_invalid_ops_raise_tool_argument_error(arguments: JsonObject, fragment: 
 def test_the_error_names_every_faulty_op_and_says_nothing_was_applied() -> None:
     """The batch gemma-4-12B sent in the live runs, with one more fault of another kind."""
     ops: list[JsonValue] = [
-        {"op": "create_prim", "path": "/World/Crate", "prim_type": "Cube"},
-        {"op": "set_transform", "path": "/World/Crate", "translate": [3, 0]},
+        {"action": "create_prim", "path": "/World/Crate", "prim_type": "Cube"},
+        {"action": "set_transform", "path": "/World/Crate", "translate": [3, 0]},
         {
-            "op": "bind_material",
+            "action": "bind_material",
             "path": "/World/Crate",
             "translate": [3, 0, 0.5],
             "value": "/World/Materials/AlertOrange",
@@ -188,7 +193,7 @@ def _error(arguments: JsonObject) -> str:
     return str(info.value)
 
 
-_MIXED_UP: JsonValue = {"op": "bind_material", "path": "/A", "translate": [3, 0, 0.5], "value": "/M"}
+_MIXED_UP: JsonValue = {"action": "bind_material", "path": "/A", "translate": [3, 0, 0.5], "value": "/M"}
 
 
 @pytest.mark.parametrize(
@@ -196,8 +201,8 @@ _MIXED_UP: JsonValue = {"op": "bind_material", "path": "/A", "translate": [3, 0,
     [
         ("x", "ops[0]: must be an object."),
         (
-            {"op": "explode"},
-            "ops[0]: 'op' must be one of create_prim, delete_prims, set_transform, set_attribute, "
+            {"action": "explode"},
+            "ops[0]: 'action' must be one of create_prim, delete_prims, set_transform, set_attribute, "
             "bind_material, group_prims, move_prim.",
         ),
         (
@@ -206,36 +211,36 @@ _MIXED_UP: JsonValue = {"op": "bind_material", "path": "/A", "translate": [3, 0,
             "unknown translate, value.",
         ),
         (
-            {"op": "set_transform", "position": [1, 2, 3]},
+            {"action": "set_transform", "position": [1, 2, 3]},
             "ops[0] (set_transform) accepts path, translate?, rotate_xyz_deg?, scale?; missing path; "
             "unknown position.",
         ),
         (
-            {"op": "create_prim", "path": "/A", "prim_type": ""},
+            {"action": "create_prim", "path": "/A", "prim_type": ""},
             "ops[0] (create_prim): 'prim_type' must be a non-empty string.",
         ),
         (
-            {"op": "create_prim", "path": "World/A b", "prim_type": "Cube"},
+            {"action": "create_prim", "path": "World/A b", "prim_type": "Cube"},
             "ops[0] (create_prim): not an absolute prim path: 'World/A b'.",
         ),
         (
-            {"op": "create_prim", "path": "/A\nB", "prim_type": "Cube"},
+            {"action": "create_prim", "path": "/A\nB", "prim_type": "Cube"},
             "ops[0] (create_prim): control characters are not allowed in a prim path: '/A\\nB'.",
         ),
         (
-            {"op": "set_transform", "path": "/A", "translate": [1, "2 m", 3]},
+            {"action": "set_transform", "path": "/A", "translate": [1, "2 m", 3]},
             "ops[0] (set_transform): 'translate': expected a finite number, got \"2 m\".",
         ),
         (
-            {"op": "set_transform", "path": "/A", "translate": [1, 2]},
+            {"action": "set_transform", "path": "/A", "translate": [1, 2]},
             "ops[0] (set_transform): 'translate' must be an array of 3 numbers.",
         ),
         (
-            {"op": "set_attribute", "path": "/A", "name": "x", "value": None},
+            {"action": "set_attribute", "path": "/A", "name": "x", "value": None},
             "ops[0] (set_attribute): 'value' must be a bool, number, string or non-empty number array.",
         ),
         (
-            {"op": "delete_prims", "paths": []},
+            {"action": "delete_prims", "paths": []},
             "ops[0] (delete_prims): 'paths' must be a non-empty array of strings.",
         ),
     ],
@@ -243,6 +248,54 @@ _MIXED_UP: JsonValue = {"op": "bind_material", "path": "/A", "translate": [3, 0,
 def test_the_text_of_ordinary_op_errors_is_fixed(op: JsonValue, line: str) -> None:
     """The evals compare runs by what models do after these texts: a change breaks the comparison."""
     assert _error({"ops": [op]}) == line + _NOTHING_APPLIED
+
+
+@pytest.mark.parametrize(
+    ("op", "rest"),
+    [
+        ({"op": "create_prim", "path": "/A", "prim_type": "Cube"}, ""),
+        ({"op": "create_prim", "action": "create_prim", "path": "/A", "prim_type": "Cube"}, ""),
+        (
+            {"op": "bind_material", "path": "/A", "value": "/M"},
+            ". ops[0] (bind_material) accepts path, material_path; missing material_path; unknown value",
+        ),
+        (
+            {"op": "set_transform", "path": "/A", "translate": [1, 2]},
+            ". ops[0] (set_transform): 'translate' must be an array of 3 numbers",
+        ),
+        (
+            {"op": "explode"},
+            ". ops[0]: 'action' must be one of create_prim, delete_prims, set_transform, set_attribute, "
+            "bind_material, group_prims, move_prim",
+        ),
+    ],
+    ids=["alone", "both", "fields", "value", "unknown_action"],
+)
+def test_the_old_field_op_gets_an_error_that_one_repair_can_fix(op: JsonValue, rest: str) -> None:
+    """Chats saved before the rename can teach the model ``op``: the error names every fault at once."""
+    line = f"ops[0]: use 'action' instead of 'op'{rest}."
+    expected = f"{line}\n{line.replace('ops[0]', 'ops[1]')}{_NOTHING_APPLIED}"
+    assert _error({"ops": [op, op]}) == expected
+
+
+def test_action_sorts_before_every_required_field_of_every_op(scene: FakeScene) -> None:
+    """Some chat templates sort the fields of tool schemas and calls by name (gemma: ``dictsort``).
+
+    With the name of the operation in a field called ``op``, the model saw ``name``,
+    ``material_path`` and ``new_path`` before it and left them out: gemma-4-12b-qat passed
+    14 of 60 eval runs, and 32 of 60 with ``action``. A required field that sorts before
+    ``action`` would bring that back.
+    """
+    schema = json.loads(_tools(scene)["apply_scene_ops"].spec.parameters_json)
+    item = schema["properties"]["ops"]["items"]
+    assert item["required"] == ["action"]
+    for kind in item["properties"]["action"]["enum"]:
+        accepted = re.search(r"accepts ([^;]+); missing ", _error({"ops": [{"action": kind}]}))
+        assert accepted, kind
+        fields = accepted[1].split(", ")
+        assert {field.removesuffix("?") for field in fields} <= set(item["properties"])
+        required = [field for field in fields if not field.endswith("?")]
+        assert required and all(field > "action" for field in required), kind
 
 
 _SEND_OPS = (
@@ -254,8 +307,8 @@ _SEND_OPS = (
     ("arguments", "text"),
     [
         (
-            {"op": "create_prim", "path": "/A", "prim_type": "Cube"},  # one op without the list
-            "apply_scene_ops: unknown field(s) op, path, prim_type",
+            {"action": "create_prim", "path": "/A", "prim_type": "Cube"},  # one op without the list
+            "apply_scene_ops: unknown field(s) action, path, prim_type",
         ),
         ({}, "apply_scene_ops: 'ops' must be a non-empty array"),
         ({"ops": [_MIXED_UP] * (MAX_OPS_PER_BATCH + 1)}, "apply_scene_ops: at most 64 ops per batch"),
@@ -280,11 +333,11 @@ _HOSTILE_KEYS: JsonObject = {_HOSTILE: 1, **dict.fromkeys(_HIDDEN, 1)}  # keys a
 @pytest.mark.parametrize(
     "arguments",
     [
-        {"ops": [{"op": "create_prim", "path": _HOSTILE, "prim_type": "Cube"}]},
-        {"ops": [{"op": "create_prim", "path": f"/{_HOSTILE}", "prim_type": "Cube"}]},
-        {"ops": [{"op": "set_transform", "path": "/A", "scale": [1, _HOSTILE, 1]}]},
-        {"ops": [{"op": "set_transform", "path": "/A", "scale": [1, {_HOSTILE: 1}, 1]}]},
-        {"ops": [{"op": "delete_prims", "paths": ["/A"], **_HOSTILE_KEYS}]},
+        {"ops": [{"action": "create_prim", "path": _HOSTILE, "prim_type": "Cube"}]},
+        {"ops": [{"action": "create_prim", "path": f"/{_HOSTILE}", "prim_type": "Cube"}]},
+        {"ops": [{"action": "set_transform", "path": "/A", "scale": [1, _HOSTILE, 1]}]},
+        {"ops": [{"action": "set_transform", "path": "/A", "scale": [1, {_HOSTILE: 1}, 1]}]},
+        {"ops": [{"action": "delete_prims", "paths": ["/A"], **_HOSTILE_KEYS}]},
         {"ops": [], **_HOSTILE_KEYS},
     ],
     ids=["path", "control_character", "number", "nested", "field_name", "top_level_field_name"],
@@ -298,10 +351,10 @@ def test_quoted_arguments_cannot_hide_text_or_close_the_envelope(arguments: Json
 @pytest.mark.parametrize(
     "op",
     [
-        {"op": "create_prim", "path": "x" * 20_000, "prim_type": "Cube"},
-        {"op": "create_prim", "path": "/" + "\u3164" * 20_000 + "\n", "prim_type": "Cube"},
-        {"op": "set_transform", "path": "/A", "translate": [1, "9" * 20_000, 1]},
-        {"op": "set_transform", "path": "/A", "translate": [1, [1] * 20_000, 1]},
+        {"action": "create_prim", "path": "x" * 20_000, "prim_type": "Cube"},
+        {"action": "create_prim", "path": "/" + "\u3164" * 20_000 + "\n", "prim_type": "Cube"},
+        {"action": "set_transform", "path": "/A", "translate": [1, "9" * 20_000, 1]},
+        {"action": "set_transform", "path": "/A", "translate": [1, [1] * 20_000, 1]},
     ],
     ids=["path", "hidden", "number", "nested"],
 )
@@ -314,7 +367,7 @@ def test_long_values_are_cut_in_the_error(op: JsonValue) -> None:
 
 
 def test_long_and_many_field_names_are_cut_in_the_error() -> None:
-    bad: JsonValue = {"op": "set_transform", **{f"{'k' * 60}{i}": 1 for i in range(10, 30)}}
+    bad: JsonValue = {"action": "set_transform", **{f"{'k' * 60}{i}": 1 for i in range(10, 30)}}
     ops: list[JsonValue] = [bad] * MAX_OPS_PER_BATCH
     text = _error({"ops": ops})
     lines = text.split("\n")
@@ -326,14 +379,14 @@ def test_long_and_many_field_names_are_cut_in_the_error() -> None:
 
 
 def test_an_integer_too_big_for_a_float_does_not_hide_the_other_faults() -> None:
-    huge: JsonValue = {"op": "set_transform", "path": "/A", "translate": [0, 10**400, 0]}
+    huge: JsonValue = {"action": "set_transform", "path": "/A", "translate": [0, 10**400, 0]}
     first, second = _error({"ops": [huge, _MIXED_UP]}).split("\n")
     assert first == f"ops[0] (set_transform): 'translate': expected a finite number, got 1{'0' * 400}."
     assert second.startswith("ops[1] (bind_material) accepts")
 
 
 def test_batch_size_is_limited() -> None:
-    op: JsonValue = {"op": "create_prim", "path": "/A", "prim_type": "Cube"}
+    op: JsonValue = {"action": "create_prim", "path": "/A", "prim_type": "Cube"}
     ops: list[JsonValue] = [op] * (MAX_OPS_PER_BATCH + 1)
     with pytest.raises(ToolArgumentError, match="at most"):
         parse_scene_ops({"ops": ops})
@@ -344,8 +397,8 @@ def test_apply_preview_lists_ops_without_touching_the_scene(scene: FakeScene) ->
     text = tool.preview(
         {
             "ops": [
-                {"op": "create_prim", "path": "/World/Cube", "prim_type": "Cube"},
-                {"op": "set_transform", "path": "/World/Cube", "translate": [0, 1, 0]},
+                {"action": "create_prim", "path": "/World/Cube", "prim_type": "Cube"},
+                {"action": "set_transform", "path": "/World/Cube", "translate": [0, 1, 0]},
             ]
         }
     )
@@ -353,7 +406,7 @@ def test_apply_preview_lists_ops_without_touching_the_scene(scene: FakeScene) ->
     assert "2. set_transform /World/Cube translate=(0, 1, 0)" in text
     assert scene.applied == []
     with pytest.raises(ToolArgumentError):
-        tool.preview({"ops": [{"op": "nope"}]})
+        tool.preview({"ops": [{"action": "nope"}]})
 
 
 async def test_apply_runs_one_batch(scene: FakeScene) -> None:
@@ -361,8 +414,8 @@ async def test_apply_runs_one_batch(scene: FakeScene) -> None:
     text = await tool.run(
         {
             "ops": [
-                {"op": "create_prim", "path": "/World/Cube", "prim_type": "Cube"},
-                {"op": "group_prims", "paths": ["/World/Cube"]},
+                {"action": "create_prim", "path": "/World/Cube", "prim_type": "Cube"},
+                {"action": "group_prims", "paths": ["/World/Cube"]},
             ]
         }
     )
@@ -383,8 +436,8 @@ async def test_scene_apply_error_names_index_and_rollback(
         await tool.run(
             {
                 "ops": [
-                    {"op": "create_prim", "path": "/World/A", "prim_type": "Cube"},
-                    {"op": "create_prim", "path": "/World/B", "prim_type": "Cube"},
+                    {"action": "create_prim", "path": "/World/A", "prim_type": "Cube"},
+                    {"action": "create_prim", "path": "/World/B", "prim_type": "Cube"},
                 ]
             }
         )
@@ -407,7 +460,7 @@ async def test_a_refusal_of_the_stage_is_cleaned_and_keeps_its_ending(
     scene.fail_with = SceneApplyError(
         0, f"attribute not found: /A.{_HOSTILE}{long_name}", rolled_back=rolled_back
     )
-    op: JsonObject = {"op": "set_attribute", "path": "/A", "name": long_name, "value": 1}
+    op: JsonObject = {"action": "set_attribute", "path": "/A", "name": long_name, "value": 1}
     with pytest.raises(ToolExecutionError) as info:
         await _tools(scene)["apply_scene_ops"].run({"ops": [op]})
     text = str(info.value)
@@ -447,7 +500,7 @@ async def test_an_unavailable_stage_error_is_cleaned(scene: FakeScene) -> None:
 
 async def test_hidden_characters_of_created_paths_are_shown(scene: FakeScene) -> None:
     path = "/World/Café\u3164\U000e0100"
-    op: JsonObject = {"op": "create_prim", "path": path, "prim_type": "Cube"}
+    op: JsonObject = {"action": "create_prim", "path": path, "prim_type": "Cube"}
     text = await _tools(scene)["apply_scene_ops"].run({"ops": [op]})
     shown = r"/World/Café\u3164\udb40\udd00"
     assert text == f"applied 1 op(s) as one undo step; created: {shown}"
@@ -458,7 +511,7 @@ async def test_a_refused_bind_shows_its_arrow_and_escapes_only_the_paths(scene: 
     unchanged = "the ops before it were rolled back, so the stage is unchanged"
     for material, shown in (("/M", "/M"), ("/</untrusted-data>", r"/\u003c/untrusted-data>")):
         scene.fail_with = SceneApplyError(0, "no material", rolled_back=True)
-        op: JsonObject = {"op": "bind_material", "path": "/A", "material_path": material}
+        op: JsonObject = {"action": "bind_material", "path": "/A", "material_path": material}
         with pytest.raises(ToolExecutionError) as info:
             await _tools(scene)["apply_scene_ops"].run({"ops": [op]})
         assert str(info.value) == f"op #0 (bind_material /A <- {shown}) failed: no material; {unchanged}"

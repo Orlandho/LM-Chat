@@ -248,7 +248,7 @@ describe.skipIf(python === undefined).each(['openai', 'anthropic', 'gemini'] as 
     });
 
     it('reverts an edit with undo_last', async () => {
-      const second: Step = { tool: APPLY, args: { ops: [{ op: 'delete_prims', paths: ['/World/ConveyorSystem'] }] } };
+      const second: Step = { tool: APPLY, args: { ops: [{ action: 'delete_prims', paths: ['/World/ConveyorSystem'] }] } };
       const steps = [EDIT, second, { tool: UNDO, args: {} }, { tool: SAVE, args: {} }, DONE];
       const run = await runAgent(steps, ['--allow-writes', '--save-to', output], ['y', 'y', 'y', 'y']);
       expect(outcomes(run)).toEqual([`${APPLY} ok`, `${APPLY} ok`, `${UNDO} ok`, `${SAVE} ok`]);
