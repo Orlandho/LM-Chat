@@ -25,6 +25,7 @@ import type {
   ResponseStreamEvent,
   ResponseUsage,
 } from 'openai/resources/responses/responses';
+import { replayArgumentsJson } from '../replay.ts';
 import { toOpenAITool } from '../schema.ts';
 import type {
   AssistantMessage,
@@ -92,6 +93,11 @@ export function buildOpenAIRequest(
   };
 }
 
+/** An output item as it goes back: unchanged, except for a call with broken arguments. */
+function replayable(item: ResponseInputItem): ResponseInputItem {
+  return item.type === 'function_call' ? { ...item, arguments: replayArgumentsJson(item.arguments) } : item;
+}
+
 export function toOpenAIInput(messages: readonly Message[]): ResponseInputItem[] {
   const input: ResponseInputItem[] = [];
   for (const message of messages) {
@@ -100,11 +106,11 @@ export function toOpenAIInput(messages: readonly Message[]): ResponseInputItem[]
     } else if (message.role === 'tool') {
       input.push({ type: 'function_call_output', call_id: message.callId, output: message.content });
     } else if (message.native?.provider === 'openai') {
-      input.push(...(message.native.items as ResponseInputItem[]));
+      input.push(...(message.native.items as ResponseInputItem[]).map(replayable));
     } else {
       if (message.content !== '') input.push({ role: 'assistant', content: message.content });
       for (const call of message.toolCalls) {
-        input.push({ type: 'function_call', call_id: call.id, name: call.name, arguments: call.argumentsJson });
+        input.push({ type: 'function_call', call_id: call.id, name: call.name, arguments: replayArgumentsJson(call.argumentsJson) });
       }
     }
   }

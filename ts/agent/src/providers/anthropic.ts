@@ -33,6 +33,7 @@ import type {
   RefusalStopDetails,
   ToolResultBlockParam,
 } from '@anthropic-ai/sdk/resources/messages';
+import { replayArguments } from '../replay.ts';
 import { toAnthropicTool } from '../schema.ts';
 import { sliceText } from '../terminal.ts';
 import type {
@@ -129,7 +130,7 @@ export function toAnthropicMessages(messages: readonly Message[]): MessageParam[
         content = [];
         if (message.content !== '') content.push({ type: 'text', text: message.content });
         for (const call of message.toolCalls) {
-          content.push({ type: 'tool_use', id: call.id, name: call.name, input: parseObject(call.argumentsJson) });
+          content.push({ type: 'tool_use', id: call.id, name: call.name, input: replayArguments(call.argumentsJson) });
         }
       }
       // The API rejects an assistant turn with no content blocks.
@@ -138,16 +139,6 @@ export function toAnthropicMessages(messages: readonly Message[]): MessageParam[
   }
   flush();
   return out;
-}
-
-/** Parses a tool input for replay; the API requires an object even for a broken call. */
-function parseObject(json: string): Record<string, unknown> {
-  try {
-    const value: unknown = JSON.parse(json);
-    return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
 }
 
 /** Takes any text: the API can send stop reasons that this SDK version does not list. */
@@ -354,7 +345,7 @@ function assemble(blocks: Map<number, BlockState>): {
         break;
       case 'tool':
         toolCalls.push({ id: state.id, name: state.name, argumentsJson: state.json });
-        native.push({ type: 'tool_use', id: state.id, name: state.name, input: parseObject(state.json) });
+        native.push({ type: 'tool_use', id: state.id, name: state.name, input: replayArguments(state.json) });
         break;
       case 'thinking':
         native.push({ type: 'thinking', thinking: state.thinking, signature: state.signature });

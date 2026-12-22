@@ -28,6 +28,7 @@ import {
   type GenerateContentResponse,
   type Part,
 } from '@google/genai';
+import { replayArguments } from '../replay.ts';
 import { toGeminiDeclaration } from '../schema.ts';
 import type {
   ChatProvider,
@@ -145,7 +146,7 @@ export function toGeminiContents(messages: readonly Message[]): Content[] {
           functionCall: {
             ...(call.id.startsWith(SYNTHETIC_ID_PREFIX) ? {} : { id: call.id }),
             name: call.name,
-            args: parseArgs(call.argumentsJson),
+            args: replayArguments(call.argumentsJson),
           },
         });
       }
@@ -154,15 +155,6 @@ export function toGeminiContents(messages: readonly Message[]): Content[] {
   }
   flush();
   return out;
-}
-
-function parseArgs(json: string): Record<string, unknown> {
-  try {
-    const value: unknown = JSON.parse(json);
-    return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
 }
 
 const FILTER_REASONS = new Set<string>([

@@ -160,7 +160,7 @@ cli.ts ── loop.ts ──┬── providers/ (openai, anthropic, gemini) ─
 - `types.ts`: messages, stream events and the `ChatProvider` interface. A provider never
   throws; a failed request ends its stream with an `error` event.
 - `providers/`: build each request and translate each stream. A turn's native items are kept
-  and sent back unchanged.
+  and sent back unchanged, except for broken arguments (`replay.ts`).
 - `loop.ts`: the turn. Defaults: 8 tool rounds, 2 repair rounds, 8 calls per round, 120 s
   per call and 60,000 characters per result. When a budget runs out, it makes one last
   request with tool calls disabled, so there is still an answer. Tools run only when the model
@@ -168,6 +168,8 @@ cli.ts ── loop.ts ──┬── providers/ (openai, anthropic, gemini) ─
   reason or a stream that was cut off.
 - `mcp.ts`: starts the servers (30 s limit per startup request, `--mcp-timeout`), names tools
   `mcp__<server>__<tool>` and calls them. `stdio.ts` ends a server's process tree on Windows.
+- `replay.ts`: a call with broken arguments goes back to the provider with empty ones, because
+  a server can refuse a history that it cannot parse. The stored messages keep the original.
 - `schema.ts`: maps an MCP input schema to each provider's tool format.
 
 ## Safety

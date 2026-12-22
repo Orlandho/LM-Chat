@@ -22,6 +22,7 @@
  *   core, the caller's history is left untouched.
  */
 import { redact } from './providers/errors.ts';
+import { parseArguments } from './replay.ts';
 import { sliceText } from './terminal.ts';
 import type {
   ChatProvider,
@@ -69,6 +70,8 @@ export const ALREADY_DENIED_TEXT =
 const CUT_OFF_TEXT = 'Error: the arguments were cut off by the output token limit. Send a shorter call.';
 const CUT_OFF_LATER_TEXT =
   'Error: not executed. A later call in this answer was cut off by the output token limit. Send this call again.';
+/** Characters of broken arguments that the model gets to see again. */
+const EXCERPT_CHARS = 80;
 /** What JSON parsers report, and Gemini's finish reason for arguments it could not parse. */
 const BAD_JSON_ERROR =
   /unexpected end of (JSON )?input|unexpected (token|non-whitespace)|unterminated string|JSON at position|not valid JSON|MALFORMED_FUNCTION_CALL/i;
@@ -225,21 +228,6 @@ function addUsage(total: Usage, usage: Usage): Usage {
   };
 }
 
-/** Parses tool arguments. Returns the object, or the reason it is not one. */
-export function parseArguments(json: string): Record<string, unknown> | string {
-  if (json.trim() === '') return {};
-  let value: unknown;
-  try {
-    value = JSON.parse(json);
-  } catch {
-    return 'the arguments are not valid JSON';
-  }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return 'the arguments must be a JSON object';
-  }
-  return value as Record<string, unknown>;
-}
-
 /** One text for equal parsed values, whatever the order of their object keys. */
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
@@ -263,6 +251,17 @@ function explainBadJson(error: ProviderErrorInfo, inCall: boolean, reachedLimit:
     ? `The output limit of ${String(limit)} tokens was reached inside a tool call, so its arguments were cut off.`
     : 'The arguments of a tool call were not valid JSON.';
   return { ...error, kind: 'protocol', message: `${cause} The provider reported: ${error.message}` };
+}
+
+/**
+ * Adds what the model sent to an error about broken arguments: requests carry the call with
+ * empty arguments (`replay.ts`), so the model cannot see it anywhere else.
+ */
+function withSent(text: string, json: string): string {
+  if (typeof parseArguments(json) !== 'string') return text;
+  // JSON.stringify also escapes half a surrogate pair; "<" is escaped so it cannot imitate a tag.
+  const end = JSON.stringify(json.slice(-EXCERPT_CHARS)).replaceAll('<', '\\u003c');
+  return `${text} What you sent ended with ${end}. This history shows the call with empty arguments.`;
 }
 
 const ABORTED = Symbol('aborted');
@@ -418,7 +417,7 @@ export async function* runAgent(options: RunAgentOptions): AsyncGenerator<AgentE
         // Only the last call of an answer can be cut off.
         const isLast = position === message.toolCalls.length - 1;
         const prepared = truncatedOutput
-          ? ({ text: isLast ? CUT_OFF_TEXT : CUT_OFF_LATER_TEXT, outcome: 'invalid' } satisfies Rejected)
+          ? ({ text: withSent(isLast ? CUT_OFF_TEXT : CUT_OFF_LATER_TEXT, call.argumentsJson), outcome: 'invalid' } satisfies Rejected)
           : await prepare(call, byName, options.approver, signal, denied, reachedLimit && isLast);
         if (isAborted()) {
           yield end('aborted');
@@ -474,8 +473,8 @@ async function prepare(
   const args = parseArguments(call.argumentsJson);
   if (typeof args === 'string') {
     // Some servers report a normal stop for a response that the limit cut off.
-    if (cutOff) return { text: CUT_OFF_TEXT, outcome: 'invalid' };
-    return { text: `Error: ${args}. Send the arguments as one JSON object.`, outcome: 'invalid' };
+    const text = cutOff ? CUT_OFF_TEXT : `Error: ${args}. Send the arguments as one JSON object.`;
+    return { text: withSent(text, call.argumentsJson), outcome: 'invalid' };
   }
   if (tool.readOnly) return { call, tool, args };
   let approved: boolean | string;
