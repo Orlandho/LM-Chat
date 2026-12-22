@@ -1,0 +1,30 @@
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_par_1","object":"response","created_at":1797552000,"status":"in_progress","model":"gpt-6-luna","output":[],"usage":null}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"fc_a","type":"function_call","status":"in_progress","arguments":"","call_id":"call_a","name":"mcp__lmchat-test__get_weather"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":2,"output_index":1,"item":{"id":"fc_b","type":"function_call","status":"in_progress","arguments":"","call_id":"call_b","name":"mcp__lmchat-test__add"}}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":3,"item_id":"fc_b","output_index":1,"delta":"{\"a\":2,"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":4,"item_id":"fc_a","output_index":0,"delta":"{\"city\":"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":5,"item_id":"fc_b","output_index":1,"delta":"\"b\":3}"}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":6,"item_id":"fc_a","output_index":0,"delta":"\"Oslo\"}"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":7,"output_index":0,"item":{"id":"fc_a","type":"function_call","status":"completed","arguments":"{\"city\":\"Oslo\"}","call_id":"call_a","name":"mcp__lmchat-test__get_weather"}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":8,"output_index":1,"item":{"id":"fc_b","type":"function_call","status":"completed","arguments":"{\"a\":2,\"b\":3}","call_id":"call_b","name":"mcp__lmchat-test__add"}}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":9,"response":{"id":"resp_par_1","object":"response","created_at":1797552000,"status":"completed","model":"gpt-6-luna","output":[{"id":"fc_a","type":"function_call","status":"completed","arguments":"{\"city\":\"Oslo\"}","call_id":"call_a","name":"mcp__lmchat-test__get_weather"},{"id":"fc_b","type":"function_call","status":"completed","arguments":"{\"a\":2,\"b\":3}","call_id":"call_b","name":"mcp__lmchat-test__add"}],"usage":{"input_tokens":130,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"output_tokens":30,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":160}}}
+

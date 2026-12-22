@@ -73,6 +73,10 @@ Implemented on `develop` and covered by pytest or the Kit tests:
 
 Paths above are relative to `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/`.
 
+**TypeScript agent.** [ts/agent](ts/agent/README.md) is a separate command-line agent with
+the same loop design: native streaming and tool calls for OpenAI, Anthropic and Gemini, and
+tools from any stdio MCP server. It has its own tests and CI job.
+
 ## Supported providers
 
 Three adapters cover six presets (`providers/presets.py`):
@@ -283,7 +287,7 @@ Details, budgets and what is not protected: [docs/SECURITY_MODEL.md](docs/SECURI
 request to `develop` and `main`, on Python 3.11: `ruff check`, `ruff format --check`,
 `pyright` (strict) and `pytest`, with the real `usd-core` and `aiohttp`. There are no
 stand-ins for `omni` or `pxr`. `pytest` runs under a branch-coverage gate of 80% on the
-package without `kit/` (which only runs inside Kit), and each run uploads its JUnit and
+package without `kit/` (which only runs inside Kit) plus `evals/`, and each run uploads its JUnit and
 coverage reports as the artifact `test-reports-<commit SHA>`. To run the same locally, in
 a virtual environment:
 
@@ -306,6 +310,23 @@ not have. Run them locally in a windowless Kit process:
 The script refuses a portable root inside `%LOCALAPPDATA%\ov`, so it never writes to Kit's
 shared extension cache.
 
+## Evaluations
+
+`evals/` runs the real agent on USD stages and scores the stage it leaves behind: eleven
+scenarios (questions, edits, an ambiguous request, prompt injection, a denied approval, a
+tool error), with tool-call validity, latency, tokens and cost per run. There is no LLM
+judge. Live runs are recorded, and CI replays the recordings without network or keys.
+
+```bash
+python -m evals run --provider lm_studio
+```
+
+<!-- evals:begin -->
+_No live run yet: results are pending._
+<!-- evals:end -->
+
+Method, metrics and limits: [evals/README.md](evals/README.md).
+
 ## Status and known limits
 
 Still to do before 2.0.0 (tracked in `docs/QA_MATRIX.md`):
@@ -314,6 +335,7 @@ Still to do before 2.0.0 (tracked in `docs/QA_MATRIX.md`):
   (`kit/tests/test_acceptance.py`) uses a scripted provider with the real loop,
   `KitSceneGateway` and approval gate; it opens no network connection.
 - **Install from the release ZIP** in a clean Kit app.
+- **Evaluation results.** The harness is ready; no model has been run through it yet.
 
 If the provider cannot be reached at startup (for example, LM Studio is not running),
 the window opens and its status reads "Not connected: …" with the reason, or with a

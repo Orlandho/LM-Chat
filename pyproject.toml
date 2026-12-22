@@ -27,7 +27,7 @@ addopts = "-ra --basetemp=.pytest_temp"
 # Coverage is opt-in (pytest --cov, see .github/workflows/test.yml). The measured core is the
 # whole package except kit/, which only runs inside Kit (covered by scripts/run_kit_tests.ps1).
 [tool.coverage.run]
-source = ["exts/orlandodorival.lm_chat/orlandodorival/lm_chat"]
+source = ["exts/orlandodorival.lm_chat/orlandodorival/lm_chat", "evals"]
 branch = true
 relative_files = true
 omit = [

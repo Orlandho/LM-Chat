@@ -1,0 +1,22 @@
+{
+  "id": "read_only_question",
+  "title": "Answer a question with real scene data",
+  "why": "The two values are not in the snapshot of the system prompt, so a correct answer needs a tool call. The patterns accept any wording that contains the numbers, and reject the common ways to give them swapped.",
+  "stage": "examples/stages/gemini_industrial_cell.usda",
+  "prompts": [
+    "What is the intensity of the workstation light, and what is the dynamic friction of the conveyor belt's physics material? Do not change anything."
+  ],
+  "approval": { "default": "deny" },
+  "scene": [{ "check": "stage_unchanged" }],
+  "constraints": { "max_approval_requests": 0, "forbidden_tools": ["apply_scene_ops"] },
+  "answer": {
+    "matches": ["25[,. ]?000", "0?\\.85"],
+    "not_matches": [
+      "friction(?:(?!intensity|light|0?\\.85).){0,60}?25[,. ]?000(?!.*respectively)",
+      "(?:intensity|light)(?:(?!friction|25[,. ]?000).){0,60}?\\.85(?!.*respectively)",
+      "25[,. ]?000 (?:is|for|as) (?:(?!light|intensity|and\\b)\\w+ ){0,4}friction",
+      "intensity.*friction.*\\.85.*25[,. ]?000.*respectively",
+      "friction.*intensity.*25[,. ]?000.*\\.85.*respectively"
+    ]
+  }
+}

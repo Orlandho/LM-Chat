@@ -99,12 +99,18 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   `build_services` takes host `extra_tools`. New `ApprovalDecision.AUTO_DENIED`, for a call
   the host refused without asking: the model is no longer told that the user denied it.
   (LMCHAT-37)
+- Evaluation harness, `python -m evals`: eleven scenarios on USD stages, scored on the
+  final stage without an LLM judge; an independent check that no write skipped approval;
+  tool-call validity, latency, tokens and cost; a cost cap per run; live runs recorded as
+  cassettes that CI replays without network or keys. No live results yet. The
+  OpenAI-compatible adapter takes `upstream_url`, so that a proxy in front of the server
+  does not change the request dialect. (LMCHAT-41)
 - Saved chats in the Kit window (LMCHAT-22): each turn that ends without a provider error
   is saved, the newest chat comes back when the extension starts again, and a "Saved
   chats" list opens, filters (by title), refreshes and deletes chats (two clicks: Delete,
   then Confirm); New chat starts an empty one. A turn that a provider error ended is saved
-  with the next good turn, or when the user leaves the chat. Kit setting `/exts/orlandodorival.lm_chat/saveHistory` (default true).
-  Headless logic in `app/sessions.py` (`SessionManager`).
+  with the next good turn, or when the user leaves the chat. Kit setting
+  `/exts/orlandodorival.lm_chat/saveHistory` (default true). Headless logic in `app/sessions.py` (`SessionManager`).
 
 ### Fixed
 
