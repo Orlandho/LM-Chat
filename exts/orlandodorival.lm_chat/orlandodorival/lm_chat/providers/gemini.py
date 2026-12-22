@@ -100,7 +100,7 @@ from ..domain.messages import (
     ToolResult,
 )
 from ..domain.tools import ToolChoice, ToolChoiceMode, ToolSpec
-from ..domain.values import JsonObject, JsonValue, parse_json_object
+from ..domain.values import JsonObject, JsonValue
 from ._http import (
     HttpClient,
     HttpFailure,
@@ -117,6 +117,7 @@ from ._http import (
     stream_events,
     to_provider_error,
 )
+from ._replay import replay_arguments
 from ._sse import SseEvent
 from .base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig
 
@@ -510,20 +511,13 @@ def _model_parts(message: Message) -> list[dict[str, Any]]:
 
 
 def _call_part(call: ToolCall) -> dict[str, Any]:
-    function: dict[str, Any] = {"name": call.name, "args": _arguments(call)}
+    function: dict[str, Any] = {"name": call.name, "args": replay_arguments(call)}
     if _sent_id(call.id):
         function["id"] = call.id
     part: dict[str, Any] = {"functionCall": function}
     if call.signature:
         part["thoughtSignature"] = call.signature
     return part
-
-
-def _arguments(call: ToolCall) -> JsonObject:
-    try:
-        return parse_json_object(call.arguments_json or "{}")
-    except ValueError:
-        return {}
 
 
 def stream_path(model: str) -> str:

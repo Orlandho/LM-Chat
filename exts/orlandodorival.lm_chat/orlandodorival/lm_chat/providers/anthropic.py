@@ -73,7 +73,13 @@ Deliberate choices:
       ``StreamError`` that says why, not with a ``Done`` that looks like an answer: a
       refusal, ``schema_enforcement_failed``, calls without ``tool_use``, and a token or
       context limit reached before any text (thinking can use up ``max_tokens``). Text cut
-      by a limit is still a ``Done`` with ``LENGTH``.
+      by a limit is still a ``Done`` with ``LENGTH``, and so are calls cut by ``max_tokens``:
+      the agent runs none of them and answers each with an error result, as the docs ask for
+      incomplete input of a non-strict tool. They do not say what to send as the ``input`` of
+      that call; it goes back empty. The thinking blocks of its message are kept: they all
+      come before the call, and a change invalidates only the thinking after it:
+      https://platform.claude.com/docs/en/agents-and-tools/tool-use/fine-grained-tool-streaming
+      https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
     - ``Usage.output_tokens`` comes only from ``message_delta``. The count in
       ``message_start`` is a first partial one, so without a later one it stays unknown.
 """
@@ -105,7 +111,7 @@ from ..domain.messages import (
     ToolResult,
 )
 from ..domain.tools import ToolChoice, ToolChoiceMode
-from ..domain.values import JsonObject, parse_json_object
+from ..domain.values import JsonObject
 from ._http import (
     HttpClient,
     HttpFailure,
@@ -121,6 +127,7 @@ from ._http import (
     stream_events,
     to_provider_error,
 )
+from ._replay import replay_arguments
 from ._sse import SseEvent
 from .base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig
 
@@ -259,15 +266,10 @@ def _assistant_blocks(message: Message, *, keep_thinking: bool) -> list[dict[str
                 blocks.append({"type": "text", "text": item.text})
         else:
             call = message.tool_calls[item.index]
-            blocks.append({"type": "tool_use", "id": call.id, "name": call.name, "input": _tool_input(call)})
+            blocks.append(
+                {"type": "tool_use", "id": call.id, "name": call.name, "input": replay_arguments(call)}
+            )
     return blocks
-
-
-def _tool_input(call: ToolCall) -> JsonObject:
-    try:
-        return parse_json_object(call.arguments_json or "{}")
-    except ValueError:
-        return {}
 
 
 class _Block:
@@ -451,13 +453,15 @@ class _AnthropicParser(StreamParser):
         if self._stop == "schema_enforcement_failed":
             raise protocol_failure("the model's output did not match a tool or output schema; discarded")
         cut_calls = bool(message.tool_calls) and self._stop != "tool_use"
-        if self._stop in ("max_tokens", "model_context_window_exceeded"):
+        if self._stop == "max_tokens":
+            if message.content or cut_calls:  # the agent runs no call of a LENGTH answer
+                return
+            text = "the response reached the output token limit (max_tokens) before any answer; "
+            raise HttpFailure(ProviderErrorKind.OUTPUT_LIMIT, text + "thinking counts too")
+        if self._stop == "model_context_window_exceeded":
             if message.content and not cut_calls:
                 return
             what = "in a tool call" if cut_calls else "before any answer"
-            if self._stop == "max_tokens":
-                text = f"the response reached the output token limit (max_tokens) {what}; thinking counts too"
-                raise HttpFailure(ProviderErrorKind.OUTPUT_LIMIT, text)
             text = f"the response filled the model's context window {what}"
             raise HttpFailure(ProviderErrorKind.CONTEXT_LENGTH, text)
         if cut_calls:
