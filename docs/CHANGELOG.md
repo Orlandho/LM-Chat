@@ -87,6 +87,11 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   real loop, `KitSceneGateway`, `KitPythonExecutor` and approval gate. (#163)
 - CI: 80% branch-coverage gate on the package without `kit/`, JUnit and coverage reports
   kept per commit SHA, and `docs/QA_MATRIX.md`. (#165)
+- READ tools `audit_missing_assets` (sublayers, references, payloads and asset attributes
+  that do not resolve, with the authoring layer and prim, capped) and `get_layer_stack`
+  (layers in strength order with anonymous, dirty, muted and missing flags and the edit
+  target), on both scene gateways. Neither contacts another machine: the audit counts
+  network paths, and variable expressions it cannot evaluate, as not checked. (LMCHAT-17)
 - Command-line host, `python -m orlandodorival.lm_chat.cli --stage <file.usda>`: the same
   agent loop on a USD file with usd-core, without Omniverse. y/N approval prompts in the
   terminal (denied when stdin is not a terminal; `--approve-writes` covers WRITE only),

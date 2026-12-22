@@ -58,7 +58,14 @@ from .helpers import (
     usd_stage,
 )
 
-SCENE_TOOLS = ["scene_snapshot", "describe_prim", "find_prims", "apply_scene_ops"]
+SCENE_TOOLS = [
+    "scene_snapshot",
+    "describe_prim",
+    "find_prims",
+    "audit_missing_assets",
+    "get_layer_stack",
+    "apply_scene_ops",
+]
 
 
 async def _session(
