@@ -119,32 +119,40 @@ class CostBudget:
         self.max_usd = max_usd
         self.spent = 0.0
         self.exceeded = False
-        self._factor = max(1.0, price.us_inference)  # until an answer names its region
-
-    def see_region(self, inference_geo: str | None) -> None:
-        """Take the price factor of the region that an answer reports; None changes nothing."""
-        if inference_geo is not None:
-            self._factor = self.price.us_inference if inference_geo == "us" else 1.0
+        self._us_seen = False
 
     def allows(self, input_tokens: int, max_output_tokens: int) -> bool:
         """Whether the worst case of the next request fits; a refusal marks the run as over budget."""
-        worst = self._factor * self.price.worst_cost(input_tokens, max_output_tokens)
+        worst = self._region_factor(None) * self.price.worst_cost(input_tokens, max_output_tokens)
         if self.spent + worst > self.max_usd:
             self.exceeded = True
         return not self.exceeded
 
     def add(
-        self, input_tokens: int, output_tokens: int, cache_read_tokens: int = 0, cache_write_tokens: int = 0
+        self,
+        input_tokens: int,
+        output_tokens: int,
+        cache_read_tokens: int = 0,
+        cache_write_tokens: int = 0,
+        *,
+        inference_geo: str | None = None,
     ) -> float:
-        """Record a finished request and return its cost."""
-        cost = self._factor * self.price.cost(
-            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
-        )
+        """Record a finished request and return its cost. ``inference_geo`` is the region it reported."""
+        cost = self.price.cost(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+        return self._charge(cost, inference_geo)
+
+    def add_worst(self, input_tokens: int, output_tokens: int, *, inference_geo: str | None = None) -> float:
+        """Record a request whose use of the cache is unknown, and return its worst cost."""
+        return self._charge(self.price.worst_cost(input_tokens, output_tokens), inference_geo)
+
+    def _charge(self, cost: float, inference_geo: str | None) -> float:
+        cost *= self._region_factor(inference_geo)
         self.spent += cost
         return cost
 
-    def add_worst(self, input_tokens: int, output_tokens: int) -> float:
-        """Record a request whose use of the cache is unknown, and return its worst cost."""
-        cost = self._factor * self.price.worst_cost(input_tokens, output_tokens)
-        self.spent += cost
-        return cost
+    def _region_factor(self, inference_geo: str | None) -> float:
+        """1 only for a request that reported "global" in a run where none reported "us"."""
+        self._us_seen = self._us_seen or inference_geo == "us"
+        if inference_geo == "global" and not self._us_seen:
+            return 1.0
+        return max(1.0, self.price.us_inference)

@@ -181,12 +181,12 @@ class MeteredProvider(ChatProvider):
         # Without a usage report, charge the worst case: the cap must not leak.
         output = self._max_output if tokens_out is None else tokens_out
         self._earlier_output += output
-        self._budget.see_region(usage.inference_geo)
+        geo = usage.inference_geo
         read, written = usage.cache_read_tokens, usage.cache_write_tokens
         if tokens_in is None:
-            cost = self._budget.add_worst(estimate, output)
+            cost = self._budget.add_worst(estimate, output, inference_geo=geo)
         else:
-            cost = self._budget.add(tokens_in, output, read, written)
+            cost = self._budget.add(tokens_in, output, read, written, inference_geo=geo)
         self.requests.append(RequestMetrics(ttft_ms, total_ms, tokens_in, tokens_out, cost, read, written))
 
     def _clean(self, message: Message) -> Message:

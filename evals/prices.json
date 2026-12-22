@@ -1,5 +1,5 @@
 {
-  "note": "USD per million tokens, standard tier, text. cache_write is the 5-minute rate. us_inference multiplies every rate in the US region.Checked by hand on checked_on. Local servers cost 0 and are not listed.",
+  "note": "USD per million tokens, standard tier, text. cache_write is the 5-minute rate. us_inference multiplies every rate in the US region. Checked by hand on checked_on. Local servers cost 0 and are not listed.",
   "models": [
     {
       "provider": "anthropic",

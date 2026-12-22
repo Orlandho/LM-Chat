@@ -147,7 +147,7 @@ async def test_the_cap_counts_earlier_output_that_goes_back_as_thinking() -> Non
     assert len(inner.requests) == 1  # the second one could go over the cap
 
 
-async def test_the_us_region_costs_more_and_is_assumed_until_an_answer_says_otherwise() -> None:
+async def test_only_a_reported_global_region_avoids_the_us_price() -> None:
     price = replace(DOLLAR_PER_TOKEN, us_inference=1.1)
     base = estimate_tokens(REQUEST)
     assert not CostBudget(price, base + 10).allows(base, 10)
@@ -156,10 +156,20 @@ async def test_the_us_region_costs_more_and_is_assumed_until_an_answer_says_othe
         return answer(Usage(100, 0, inference_geo=geo))
 
     budget = CostBudget(price, math.inf)
-    provider, _ = metered(budget, used(None), used("global"), used(None), used("us"), used(None))
+    provider, _ = metered(budget, used(None), used("global"), used(None), used("us"), used("global"))
     for _ in range(5):
         await collect(provider, REQUEST)
-    assert [r.cost_usd for r in provider.requests] == pytest.approx([110, 100, 100, 110, 110])
+    assert [r.cost_usd for r in provider.requests] == pytest.approx([110, 100, 110, 110, 110])
+
+    # After "global", the next request is still checked, and a lost one charged, at the US price.
+    both = 100 + 1.1 * (base + 10)
+    for cap, sent, spent in ((both + 0.01, 2, both), (both - 0.01, 1, 100)):
+        budget = CostBudget(price, cap)
+        provider, inner = metered(budget, used("global"), error_round())
+        await collect(provider, REQUEST)
+        await collect(provider, REQUEST)
+        assert len(inner.requests) == sent
+        assert budget.spent == pytest.approx(spent)
     for model in ("claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"):
         assert find_price("anthropic", model, date(2026, 12, 21)).us_inference == 1.1
     assert find_price("openai", "gpt-6-luna", date(2026, 12, 21)).us_inference == 1

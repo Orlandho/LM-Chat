@@ -110,11 +110,12 @@ the match is somewhere else, such as the model name. Read them before you commit
 case: a high estimate of the prompt (one token per byte, plus the output of the earlier
 answers, because their thinking goes back) and the full output cap (`--max-output-tokens`,
 default 4096). For Claude, whose adapter caches the tools and the system prompt, the prompt
-is taken at the cache-write price. Claude in the US region costs 1.1 times as much; the cap assumes that price
-until an answer reports its region. Thinking counts as output, so give models that always
-think more room, for example 16000: an answer cut by the cap usually fails the scenario. A
-request that could go over is not sent and the run stops. A paid model
-without an entry in `prices.json` is refused. The agent sends a request again after a
+is taken at the cache-write price. Claude in the US region costs 1.1 times as much. Every
+request is checked and charged at that price, unless its answer reports the region `global`
+and no answer of the run has reported `us`. Thinking counts as output, so give models that
+always think more room, for example 16000: an answer cut by the cap usually fails the
+scenario. A request that could go over is not sent and the run stops. A paid model without
+an entry in `prices.json` is refused. The agent sends a request again after a
 temporary server error (twice at most); each attempt is checked and charged, and one that
 may have been processed is charged at its worst case. The prices were copied by hand from the
 official pages named there; check them again when `checked_on` is old.
