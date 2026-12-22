@@ -177,6 +177,10 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - Anthropic: the last request of a turn, after its tool budget, keeps the tool list and sends
   `tool_choice: none`, so the thinking of the turn is kept. Other providers send what they
   sent before. (LMCHAT-43)
+- A request that fails with a rate limit, an overload or another temporary server error
+  before any output is sent again, twice at most. The wait is the one the server asks for,
+  up to 60 s, or 2 s and 8 s; the CLI and the window show it, and Ctrl-C or Stop ends it. A
+  spend cap or an empty balance is never retried. (LMCHAT-43)
 
 ### Changed
 

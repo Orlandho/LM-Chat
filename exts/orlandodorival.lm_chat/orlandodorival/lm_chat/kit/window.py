@@ -39,11 +39,13 @@ from omni import ui
 from ..agent.events import (
     NO_ANSWER_TEXT,
     AgentEvent,
+    RetryScheduled,
     RoundStarted,
     ToolCallFinished,
     ToolCallStarted,
     TurnEndReason,
     TurnFinished,
+    retry_text,
 )
 from ..agent.loop import AgentLoop
 from ..app.history import SessionSummary
@@ -525,6 +527,8 @@ class ChatWindow(ChatView):
         elif isinstance(event, RoundStarted):
             self._streaming = None
             self._reasoning = None
+        elif isinstance(event, RetryScheduled):
+            self._add(retry_text(event), "notice", style_name="notice")
         elif isinstance(event, ToolCallStarted):
             self._add(f"Tool call: {event.call.name} ({event.effect.value})", "tool", style_name="tool")
         elif isinstance(event, ToolCallFinished):

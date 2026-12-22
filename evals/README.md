@@ -111,7 +111,9 @@ case: a high estimate of the prompt (one token per byte) plus the full output ca
 (`--max-output-tokens`, default 4096). Thinking counts as output, so give models that always
 think more room, for example 16000: an answer cut by the cap usually fails the scenario. A
 request that could go over is not sent and the run stops. A paid model
-without an entry in `prices.json` is refused. The prices were copied by hand from the
+without an entry in `prices.json` is refused. The agent sends a request again after a
+temporary server error (twice at most); each attempt is checked and charged, and one that
+may have been processed is charged at its worst case. The prices were copied by hand from the
 official pages named there; check them again when `checked_on` is old.
 
 **To check in the first live run with Gemini:** whether the `completion_tokens` of its

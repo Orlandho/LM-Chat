@@ -24,7 +24,7 @@ from orlandodorival.lm_chat.domain.messages import Message, Role
 from orlandodorival.lm_chat.domain.tools import ToolSpec
 from orlandodorival.lm_chat.providers.base import ChatProvider, ChatRequest, ModelInfo
 
-from .cassette import NOT_CONNECTED
+from .cassette import DROPPED, NOT_CONNECTED
 from .pricing import CostBudget
 
 COST_CAP_MESSAGE = "evaluation cost cap reached; the request was not sent"
@@ -148,6 +148,11 @@ class MeteredProvider(ChatProvider):
                     ttft_ms = None if first is None else (first - start) * 1000
                     self._settle(event.usage, estimate, ttft_ms, (now - start) * 1000)
                 elif isinstance(event, StreamError):
+                    if event.status == HTTPStatus.BAD_GATEWAY and any(
+                        text in event.message for text in (NOT_CONNECTED, DROPPED)
+                    ):
+                        # The proxy's own answer to a lost connection, which stops the run at once.
+                        event = replace(event, retryable=False)  # noqa: PLW2901
                     if first is None and _never_generated(event):
                         worst_output = 0
                 elif first is None:

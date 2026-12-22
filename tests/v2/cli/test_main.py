@@ -27,7 +27,14 @@ from orlandodorival.lm_chat.cli.console import (
     EXIT_USAGE,
 )
 from orlandodorival.lm_chat.cli.main import main
-from orlandodorival.lm_chat.domain import ConfigError, JsonObject, StreamEvent, TextDelta
+from orlandodorival.lm_chat.domain import (
+    ConfigError,
+    JsonObject,
+    ProviderErrorKind,
+    StreamError,
+    StreamEvent,
+    TextDelta,
+)
 from orlandodorival.lm_chat.providers import ChatProvider, ModelInfo, ProviderConfig
 
 from ..agent.fakes import FakeProvider, error_round, text_round, tool_round
@@ -291,6 +298,35 @@ def test_provider_error_in_json(tmp_path: Path) -> None:
     finished = next(line for line in run.json_lines() if line["type"] == "turn_finished")
     assert finished["reason"] == "provider_error"
     assert finished["error"] == {"kind": "server", "message": "boom", "status": 500}
+
+
+BUSY = StreamError(ProviderErrorKind.SERVER, "HTTP 529: Overloaded", 529, retryable=True, retry_after_s=0.0)
+
+
+def test_a_retry_is_shown_on_stderr_and_the_run_succeeds(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider([BUSY], text_round("Done.")))
+
+    assert run("--prompt", "hi") == EXIT_OK
+
+    line = "[Provider error (server): HTTP 529: Overloaded. Trying again in 0 s (1 of 2).]"
+    assert line in run.err.getvalue()
+    assert "Overloaded" not in run.out.getvalue()
+
+
+def test_a_retry_in_json(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider([BUSY], text_round("Done.")))
+
+    assert run("--prompt", "hi", "--json") == EXIT_OK
+
+    assert [line for line in run.json_lines() if line["type"] == "retry_scheduled"] == [
+        {
+            "type": "retry_scheduled",
+            "retry": 1,
+            "max_retries": 2,
+            "delay_s": 0.0,
+            "error": {"kind": "server", "message": "HTTP 529: Overloaded", "status": 529},
+        }
+    ]
 
 
 RAW_CALL = '<|tool_call>call:describe_prim{path:<|"|>/World<|"|>}<tool_call|>'

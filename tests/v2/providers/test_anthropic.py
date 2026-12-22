@@ -362,8 +362,16 @@ async def test_a_rate_limit_shows_the_wait_and_a_spend_cap_is_not_retryable(serv
     server.script("POST", PATH, Script(status=429, body=body, headers={"Retry-After": "37"}))
     error = terminal_of(await collect(make(server), request()))
     assert error == StreamError(
-        ProviderErrorKind.RATE_LIMIT, "HTTP 429 (retry after 37 s): Slow down", 429, retryable=True
+        ProviderErrorKind.RATE_LIMIT,
+        "HTTP 429 (retry after 37 s): Slow down",
+        429,
+        retryable=True,
+        retry_after_s=37.0,
     )
+    server.script("POST", PATH, Script(status=500, body="{}", headers={"x-should-retry": "false"}))
+    error = terminal_of(await collect(make(server), request()))
+    assert isinstance(error, StreamError)
+    assert (error.kind, error.retryable) == (ProviderErrorKind.SERVER, False)
     capped = (
         '{"type": "error", "error": {"type": "rate_limit_error", "message": "Spend limit",'
         ' "details": {"error_code": "enforced_spend_limit_reached"}}}'

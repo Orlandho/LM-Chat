@@ -95,6 +95,7 @@ class StreamError:
 
     ``usage`` is set when the server finished the response and reported its tokens, but the
     response is no answer (a refusal, for example).
+    ``retry_after_s`` is the wait that the server asked for before another request.
     """
 
     kind: ProviderErrorKind
@@ -102,6 +103,7 @@ class StreamError:
     status: int | None = None
     retryable: bool = False
     usage: Usage | None = None
+    retry_after_s: float | None = None
 
 
 StreamEvent: TypeAlias = TextDelta | ReasoningDelta | ToolCallDelta | Done | StreamError
