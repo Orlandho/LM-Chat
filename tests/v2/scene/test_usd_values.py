@@ -141,6 +141,10 @@ def test_coerce_rejects_bad_values(usd: UsdApi, name: str, value: AttrValue) -> 
         ("float3", (3.4e38, 2.0, 3.0), (1e39, 2.0, 3.0)),
         ("point3f[]", (1.0, 2.0, 3.4e38), (1.0, 2.0, 1e39)),
         ("quatf", (1.0, 0.0, 0.0, 3.4e38), (1.0, 0.0, 0.0, 1e39)),
+        ("PointFloat", (1.0, 2.0, 3.4e38), (1.0, 2.0, 1e39)),
+        ("NormalFloat", (1.0, 2.0, 3.4e38), (1.0, 2.0, 1e39)),
+        ("ColorFloat", (1.0, 2.0, 3.4e38), (1.0, 2.0, 1e39)),
+        ("VectorFloat", (1.0, 2.0, 3.4e38), (1.0, 2.0, 1e39)),
     ],
 )
 def test_a_value_too_large_for_the_type_is_refused(
@@ -154,6 +158,13 @@ def test_a_value_too_large_for_the_type_is_refused(
     assert "inf" not in str(attribute.Get())
     with pytest.raises(ValueError, match=r"does not fit in \w+: the largest (half|float) is \d"):
         usd.values.coerce_attribute_value(stage, "/World/Cube", "lm:narrow", too_large)
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+def test_a_number_that_is_not_finite_is_not_a_range_error(usd: UsdApi, value: float) -> None:
+    stage = _world_with_attributes(usd)
+    converted = usd.values.coerce_attribute_value(stage, "/World/Cube", "lm:ratio", value)
+    assert repr(converted) == repr(value)
 
 
 def test_a_double_takes_values_beyond_a_float(usd: UsdApi) -> None:

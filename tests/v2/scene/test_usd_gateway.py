@@ -87,6 +87,24 @@ def test_set_transform_refuses_a_value_that_does_not_fit(usd: UsdApi) -> None:
     assert tuple(prim.GetAttribute("xformOp:translate").Get()) == (1, 2, 3)
 
 
+def test_validate_op_refuses_a_transform_that_does_not_fit(usd: UsdApi) -> None:
+    """The Kit gateway relies on this call alone: its command would store infinity."""
+    stage = usd.new_world()
+    xformable = usd.UsdGeom.Xformable(stage.DefinePrim("/World/Half", "Cube"))
+    half = usd.UsdGeom.XformOp.PrecisionHalf
+    for op in (xformable.AddTranslateOp(half), xformable.AddRotateXYZOp(half), xformable.AddScaleOp(half)):
+        op.Set((1, 1, 1))
+    big, fits = (0.0, 0.0, 1e6), (0.0, 0.0, 65504.0)
+    usd.read.validate_op(stage, SetTransform("/World/Half", fits, fits, fits))
+    for refused in (
+        SetTransform("/World/Half", translate=big),
+        SetTransform("/World/Half", rotate_xyz_deg=big),
+        SetTransform("/World/Half", scale=big),
+    ):
+        with pytest.raises(ValueError, match=r"^1e\+06 does not fit in half3: the largest half is 65504$"):
+            usd.read.validate_op(stage, refused)
+
+
 @pytest.mark.parametrize(
     "op",
     [

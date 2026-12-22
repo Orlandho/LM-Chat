@@ -27,6 +27,7 @@ _NUMERIC_TYPES = _BOOL_TYPES | _INT_TYPES | _FLOAT_TYPES
 _TEXT_TYPES = frozenset({"string", "token"})
 _ASSET_TYPES = frozenset({"asset"})
 _UCHAR_MAX = 255
+_HALF_MAX = 65504
 _VEC3_SIZE = 3
 
 
@@ -93,16 +94,20 @@ def check_transform_fits(
 
 def _check_fits(type_name: Sdf.ValueTypeName, numbers: tuple[float, ...]) -> None:
     """Raise ValueError if a finite number is too large for the type: pxr would store infinity."""
-    key = str(type_name)  # such as half, half3, color3h, quath; float, float3, point3f, quatf
-    if key.startswith("half") or key.endswith("h"):
-        narrow, kind, largest = Gf.Vec2h, "half", "65504"
-    elif key.startswith("float") or key.endswith("f"):
+    large = [number for number in numbers if abs(number) > _HALF_MAX and math.isfinite(number)]
+    if not large:  # checked first: long arrays come here once per item
+        return
+    # Not the USD name, which does not always tell: PointFloat is a GfVec3f.
+    cpp_name = str(type_name.cppTypeName)
+    if cpp_name.endswith(("h", "half", "Half")):  # GfVec3h, GfQuath, GfHalf
+        narrow, kind, largest = Gf.Vec2h, "half", f"{_HALF_MAX}"
+    elif cpp_name.endswith(("f", "float")):  # GfVec3f, GfQuatf, float
         narrow, kind, largest = Gf.Vec2f, "float", "3.4e+38"
     else:
         return
-    for number in numbers:
-        if math.isfinite(number) and not math.isfinite(narrow(number, 0)[0]):
-            raise ValueError(f"{number:g} does not fit in {key}: the largest {kind} is {largest}")
+    for number in large:
+        if not math.isfinite(narrow(number, 0)[0]):
+            raise ValueError(f"{number:g} does not fit in {type_name}: the largest {kind} is {largest}")
 
 
 def coerce_attribute_value(stage: Usd.Stage, path: str, name: str, value: AttrValue) -> object:

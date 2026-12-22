@@ -442,6 +442,18 @@ def _clean_fault(text: str) -> str:
     return shown
 
 
+def _clean_op(op: SceneOp) -> str:
+    """``op`` as in ``describe_op``, cleaned for an error message."""
+    if isinstance(op, BindMaterial):  # the arrow is ours: only the paths are escaped
+        return f"bind_material {_clean_fault(op.path)} <- {_clean_fault(op.material_path)}"
+    return _clean_fault(_op_text(op))
+
+
+def _json_escaped(text: str) -> str:
+    """``text`` with hidden characters as JSON escapes, so that the model can send a path back."""
+    return "".join(char if one_line(char) == char else json.dumps(char)[1:-1] for char in text)
+
+
 def _field_names(names: Sequence[str]) -> str:
     """Field names the model made up: at most ``_MAX_SHOWN_KEYS``, quoted unless plain identifiers."""
     shown = [
@@ -791,7 +803,7 @@ class _ApplySceneOpsTool(_SceneTool):
         except SceneApplyError as exc:
             in_range = 0 <= exc.failed_index < len(ops)
             # Cleaned apart, so that a long op cannot push out the reason or the state.
-            label = _clean_fault(_op_text(ops[exc.failed_index])) if in_range else "unknown op"
+            label = _clean_op(ops[exc.failed_index]) if in_range else "unknown op"
             reason = _clean_fault(exc.reason)
             if exc.rolled_back:
                 state = "the ops before it were rolled back, so the stage is unchanged"
@@ -801,7 +813,7 @@ class _ApplySceneOpsTool(_SceneTool):
         text = f"applied {result.applied} op(s) as one undo step"
         if result.created_paths:
             # A prim name can hold hidden characters, such as a Hangul filler, but no "<".
-            text += "; created: " + one_line(", ".join(result.created_paths))
+            text += "; created: " + _json_escaped(", ".join(result.created_paths))
         if result.stale_layers:
             layers = [quote_file_text(layer) for layer in result.stale_layers]
             text += "; WARNING: these layers were not edited and still point to an old path: "
