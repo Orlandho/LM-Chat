@@ -30,8 +30,8 @@ Who enforces it:
 - **The agent loop** (`agent/tool_calling_loop.py`, `ToolCallingAgentLoop._prepare`).
   READ calls run directly. For WRITE and EXTERNAL calls it calls `Tool.preview`, then
   `ApprovalGate.request`, and runs the tool only on `APPROVED`. A denial, or a gate that
-  raises, becomes an error result telling the model the user said no. The call does not
-  run.
+  raises, becomes an error result telling the model the user said no (or, for
+  `AUTO_DENIED`, that the host refused without asking). The call does not run.
 - **The approval contract.** `ApprovalRequest` refuses a READ effect (`agent/approval.py`).
 - **The gate** (`kit/approval.py`, `KitApprovalGate`). It shows the tool name, the
   effect, the preview and, on demand, the raw arguments. Only WRITE prompts offer
@@ -54,7 +54,8 @@ Who enforces it:
     `Default_Ignorable_Code_Point` characters (variation selectors, Hangul fillers, the
     reserved tag range and others); and the braille blank, U+2800.
   - A carriage return with no line feed after it is escaped too: Python reads it as a
-    line break, but a text view may drop it.
+    line break, but a text view may drop it. The CLI's terminal prompt shows it as the
+    line break it is instead, and the `lint` warning still names it.
   - Not in the table, so shown as they are: lookalike letters (a Cyrillic `a`) and
     spaces other than U+0020.
 - `lint` flags a fixed list of risky calls, modules and patterns (`os.system`,

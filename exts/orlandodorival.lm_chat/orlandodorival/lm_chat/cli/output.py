@@ -1,0 +1,219 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""What the CLI prints: readable text, or one JSON object per line (``--json``).
+
+Text output: assistant text streams to ``out`` as it arrives, with one line per tool
+call that runs (``->``) and per result (``<-``; a denied or invalid call has only its
+result); notices (saving, undo, errors) go to ``err``.
+
+JSON output (``JsonOutput``) writes only JSON lines to ``out``, one per event, so a
+script can follow a turn. Every object has a ``type``:
+
+- ``session``: ``stage``, ``agent`` (``"<profile>: <model>"``), ``model``, ``tools``,
+  ``approvals`` (the policy), ``interactive``;
+- ``round_started``: ``index``, ``final_synthesis``;
+- ``text_delta`` and ``reasoning_delta``: ``text``;
+- ``approval``: ``call_id``, ``tool``, ``effect``, ``decision`` (``approved`` or
+  ``denied``) and ``source`` (``user``, ``policy``, ``session`` or ``no_terminal``);
+- ``tool_call_started``: ``call_id``, ``tool``, ``effect``, ``arguments`` (the raw JSON
+  text the model sent); only for calls that passed validation and approval;
+- ``tool_call_finished``: ``call_id``, ``tool``, ``is_error``, ``trusted``, ``content``;
+  for every call, denied and invalid ones included;
+- ``turn_finished``: ``reason``, ``answer`` (the last assistant text), ``error`` (null,
+  or ``kind``, ``message``, ``status``);
+- notices: ``cancelled``, ``undo``, ``saved``, ``not_saved``, ``error``, ``info``,
+  each with a ``message`` and sometimes a ``path``.
+
+Strings are escaped to ASCII, so the stream is safe on any console encoding.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Protocol, TextIO
+
+from ..agent.approval import ApprovalDecision, ApprovalRequest
+from ..agent.events import (
+    AgentEvent,
+    RoundStarted,
+    ToolCallFinished,
+    ToolCallStarted,
+    TurnEndReason,
+    TurnFinished,
+)
+from ..domain.events import ReasoningDelta, TextDelta
+from ..domain.messages import ToolResult
+from ..domain.values import JsonObject, JsonValue
+from .session import answer_text
+from .terminal import clean, short
+
+
+class EventSink(Protocol):
+    """Receives everything the CLI reports while a session runs."""
+
+    def handle(self, event: AgentEvent) -> None:
+        """Report one agent event."""
+        ...
+
+    def approval(self, request: ApprovalRequest, decision: ApprovalDecision, source: str) -> None:
+        """Report an approval decision (``TerminalApprovalGate`` ``on_decision``)."""
+        ...
+
+    def notice(self, kind: str, message: str, **data: JsonValue) -> None:
+        """Report a status message of the host (saving, undo, errors)."""
+        ...
+
+
+def _result_line(result: ToolResult) -> str:
+    status = "error" if result.is_error else "ok"
+    body = short(result.content) if result.trusted else f"untrusted output, {len(result.content)} characters"
+    return f"<- {clean(result.tool_name)} {status}: {body}"
+
+
+_END_NOTES: dict[TurnEndReason, str] = {
+    TurnEndReason.TOOL_BUDGET_EXHAUSTED: "[turn ended: tool round budget reached (--max-rounds)]",
+    TurnEndReason.REPAIR_BUDGET_EXHAUSTED: "[turn ended: too many invalid tool calls]",
+}
+
+
+class TextOutput(EventSink):
+    """Readable output: the conversation to ``out``, notices and provider errors to ``err``.
+
+    Reasoning deltas are not shown. Approval decisions are not repeated here: the
+    approval gate prints them as it decides.
+    """
+
+    def __init__(self, out: TextIO, err: TextIO) -> None:
+        self._out = out
+        self._err = err
+        self._mid_line = False
+        self._after_cr = False
+
+    def handle(self, event: AgentEvent) -> None:
+        """See ``EventSink.handle``."""
+        match event:
+            case TextDelta(text=text):
+                # A CRLF split between two deltas is one line break.
+                part = text[1:] if self._after_cr and text.startswith("\n") else text
+                self._after_cr = text.endswith("\r")
+                self._write(clean(part, emoji=True))
+            case ToolCallStarted(call=call, effect=effect):
+                self._line(f"-> {clean(call.name)} [{effect.value}] {short(call.arguments_json)}")
+            case ToolCallFinished(result=result):
+                self._line(_result_line(result))
+            case RoundStarted(final_synthesis=True):
+                self._line("[budget reached: asking for a final answer without tools]")
+            case TurnFinished():
+                self._finish(event)
+            case _:
+                pass
+
+    def approval(self, request: ApprovalRequest, decision: ApprovalDecision, source: str) -> None:
+        """See ``EventSink.approval``; the gate has already printed the decision."""
+
+    def notice(self, kind: str, message: str, **data: JsonValue) -> None:
+        """See ``EventSink.notice``: ``message`` on its own line on ``err``."""
+        del kind, data
+        self._end_line()
+        self._err.write(clean(message) + "\n")
+        self._err.flush()
+
+    def _finish(self, event: TurnFinished) -> None:
+        self._end_line()
+        note = _END_NOTES.get(event.reason)
+        if note is not None:
+            self._line(note)
+        if event.error is not None:
+            self._err.write(f"[provider error ({event.error.kind.value}): {clean(event.error.message)}]\n")
+            self._err.flush()
+
+    def _write(self, text: str) -> None:
+        if not text:
+            return
+        self._out.write(text)
+        self._out.flush()
+        self._mid_line = not text.endswith("\n")
+
+    def _end_line(self) -> None:
+        if self._mid_line:
+            self._write("\n")
+
+    def _line(self, text: str) -> None:
+        self._end_line()
+        self._write(text + "\n")
+
+
+def _turn_json(event: TurnFinished) -> JsonObject:
+    error: JsonValue = None
+    if event.error is not None:
+        error = {"kind": event.error.kind.value, "message": event.error.message, "status": event.error.status}
+    return {
+        "type": "turn_finished",
+        "reason": event.reason.value,
+        "answer": answer_text(event),
+        "error": error,
+    }
+
+
+def event_json(event: AgentEvent) -> JsonObject:
+    """The JSON object for ``event`` (see the module docstring)."""
+    match event:
+        case TextDelta(text=text):
+            payload: JsonObject = {"type": "text_delta", "text": text}
+        case ReasoningDelta(text=text):
+            payload = {"type": "reasoning_delta", "text": text}
+        case RoundStarted(index=index, final_synthesis=final):
+            payload = {"type": "round_started", "index": index, "final_synthesis": final}
+        case ToolCallStarted(call=call, effect=effect):
+            payload = {
+                "type": "tool_call_started",
+                "call_id": call.id,
+                "tool": call.name,
+                "effect": effect.value,
+                "arguments": call.arguments_json,
+            }
+        case ToolCallFinished(result=result):
+            payload = {
+                "type": "tool_call_finished",
+                "call_id": result.call_id,
+                "tool": result.tool_name,
+                "is_error": result.is_error,
+                "trusted": result.trusted,
+                "content": result.content,
+            }
+        case TurnFinished():
+            payload = _turn_json(event)
+    return payload
+
+
+class JsonOutput(EventSink):
+    """One JSON object per line on ``out`` (see the module docstring)."""
+
+    def __init__(self, out: TextIO) -> None:
+        self._out = out
+
+    def emit(self, payload: JsonObject) -> None:
+        """Write ``payload`` as one line."""
+        self._out.write(json.dumps(payload, ensure_ascii=True) + "\n")
+        self._out.flush()
+
+    def handle(self, event: AgentEvent) -> None:
+        """See ``EventSink.handle``."""
+        self.emit(event_json(event))
+
+    def approval(self, request: ApprovalRequest, decision: ApprovalDecision, source: str) -> None:
+        """See ``EventSink.approval``."""
+        self.emit(
+            {
+                "type": "approval",
+                "call_id": request.call_id,
+                "tool": request.tool_name,
+                "effect": request.effect.value,
+                "decision": "approved" if decision is ApprovalDecision.APPROVED else "denied",
+                "source": source,
+            }
+        )
+
+    def notice(self, kind: str, message: str, **data: JsonValue) -> None:
+        """See ``EventSink.notice``."""
+        self.emit({"type": kind, "message": message, **data})

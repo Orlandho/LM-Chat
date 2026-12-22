@@ -12,10 +12,13 @@ from ..domain.tools import ToolEffect
 
 
 class ApprovalDecision(StrEnum):
-    """User answer to an approval request."""
+    """Answer to an approval request. Only ``APPROVED`` lets the call run."""
 
     APPROVED = "approved"
     DENIED = "denied"
+    """The user said no, or dismissed the prompt."""
+    AUTO_DENIED = "auto_denied"
+    """The host refused without asking: a deny policy, or nobody to ask."""
 
 
 @dataclass(frozen=True, slots=True)
