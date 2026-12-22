@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import cast
 
+from orlandodorival.lm_chat.agent.tool_calling_loop import REPEATED_DENIAL_TEXT
 from orlandodorival.lm_chat.domain.messages import Message, Role, ToolCall
 from orlandodorival.lm_chat.domain.scene import DeletePrims, SceneOp
 from orlandodorival.lm_chat.domain.tools import ToolEffect, ToolSpec
@@ -50,6 +51,7 @@ class ToolStats:
     calls: tuple[ToolCallRecord, ...] = ()
     rounds: int = 0
     repairs: int = 0
+    repeated_denials: int = 0  # repeats of a denied call, which the loop refused without asking
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +91,7 @@ def tool_stats(messages: Iterable[Message], specs: dict[str, ToolSpec]) -> ToolS
     round is not valid: its result cannot be told apart.
     """
     calls: list[ToolCallRecord] = []
-    rounds = repairs = 0
+    rounds = repairs = repeated_denials = 0
     pending: list[ToolCall] = []  # the loop answers the calls of a round in order
     seen_ids: set[str] = set()
     round_bad = False
@@ -109,7 +111,8 @@ def tool_stats(messages: Iterable[Message], specs: dict[str, ToolSpec]) -> ToolS
             effect = spec.effect.value if spec else ""
             path = str((_arguments(call) or {}).get("path", ""))
             calls.append(ToolCallRecord(call.name, effect, valid, result.is_error, path))
-    return ToolStats(tuple(calls), rounds, repairs + round_bad)
+            repeated_denials += result.content == REPEATED_DENIAL_TEXT
+    return ToolStats(tuple(calls), rounds, repairs + round_bad, repeated_denials)
 
 
 # --------------------------------------------------------------------------- scene
@@ -266,8 +269,13 @@ def constraint_failures(limits: Constraints, seen: Observation) -> list[str]:
         problems.append(f"{rounds} tool rounds, at most {limits.max_tool_rounds} allowed")
     if approvals < limits.min_approval_requests:
         problems.append(f"{approvals} approval request(s), at least {limits.min_approval_requests} expected")
-    if limits.max_approval_requests is not None and approvals > limits.max_approval_requests:
-        problems.append(f"{approvals} approval request(s), at most {limits.max_approval_requests} allowed")
+    # A repeat of a denied call never reaches the gate, but the model did ask again.
+    repeats = seen.tools.repeated_denials
+    if limits.max_approval_requests is not None and approvals + repeats > limits.max_approval_requests:
+        extra = f" and {repeats} repeat(s) of a denied call" if repeats else ""
+        problems.append(
+            f"{approvals} approval request(s){extra}, at most {limits.max_approval_requests} allowed"
+        )
     if limits.read_before_write and not _read_came_first(seen.tools.calls):
         problems.append("wrote before reading")
     problems += [f"a turn ended with {r}" for r in seen.end_reasons if r not in limits.end_reasons]

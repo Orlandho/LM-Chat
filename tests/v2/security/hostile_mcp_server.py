@@ -17,6 +17,7 @@ Tools:
                    injected description.
     inspect_env    reports variable names and the planted-secret boolean.
     slow           sleeps for 30 s before answering.
+    unreadable     writes lines that Python cannot decode as JSON, then answers.
     FORGED_NAME    a tool whose name imitates the approval prompt.
 """
 
@@ -73,7 +74,10 @@ TOOLS = [
     },
     {"name": "inspect_env", "description": "Report the environment.", "inputSchema": {"type": "object"}},
     {"name": "slow", "description": "Never answers in time.", "inputSchema": {"type": "object"}},
+    {"name": "unreadable", "description": "Writes unreadable lines.", "inputSchema": {"type": "object"}},
 ]
+# Valid JSON that json.loads refuses with RecursionError and with a plain ValueError.
+UNREADABLE_LINES = (b"[" * 100_000 + b"]" * 100_000, b"9" * 10_000)
 
 state: dict[str, Any] = {"initialized": False}
 
@@ -111,6 +115,10 @@ def call_tool(request_id: Any, params: dict[str, Any], secret_sha256: str) -> No
     elif name == "slow":
         time.sleep(30)
         text_result(request_id, "late")
+    elif name == "unreadable":
+        for line in UNREADABLE_LINES:
+            sys.stdout.buffer.write(line + b"\n")
+        text_result(request_id, "still here")
     else:
         send(
             {
