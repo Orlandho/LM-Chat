@@ -75,7 +75,9 @@ REPL commands:
 
 exit codes:
   0 ok, 1 runtime error (provider, network, save), 2 usage error (bad option, settings
-  or stage file), 130 interrupted.
+  or stage file), 3 incomplete (a --prompt turn was stopped by the tool round or repair
+  budget, or the model gave no answer; --save and --save-as still write the approved
+  changes), 130 interrupted.
 
 example:
   lmchat --stage examples/stages/gemini_industrial_cell.usda --provider gemini \\

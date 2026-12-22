@@ -129,6 +129,15 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 
 ### Fixed
 
+- When a turn runs out of tool rounds or repairs, the last request now tells the model that
+  no more tools can be used. The notice goes after the last tool result, in that request
+  only, and is not saved in the chat. (LMCHAT-37)
+- A turn that ends with only a tool call written as text (Gemma, Hermes and Qwen syntax), or
+  with nothing after a budget ran out, is reported as "The model gave no answer" in the CLI
+  and the Kit window; the original text stays visible. In `--json`, `turn_finished` has an
+  empty `answer` and the text in the new `raw_answer`. (LMCHAT-37)
+- CLI: a `--prompt` run with a turn stopped by a budget, or without an answer, ends with the
+  new exit code 3 instead of 0. (LMCHAT-37)
 - A chat history file that is not valid JSON (whichever version wrote it), or a v2 file
   that is not a valid session, is moved unchanged to `<history folder>/quarantine/`,
   instead of being skipped or stopping the window. A file that cannot be used for another

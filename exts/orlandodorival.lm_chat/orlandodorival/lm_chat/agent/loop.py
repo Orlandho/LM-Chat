@@ -60,7 +60,8 @@ class AgentLoop(Protocol):
            already applied stay applied and undoable.
         3. Tool calls of one round run sequentially in model order.
         4. When ``max_tool_rounds`` or ``max_repairs`` is exhausted, the loop makes one
-           final request with no tools and ends with the matching TurnEndReason.
+           final request with no tools, which tells the model so, and ends with the
+           matching TurnEndReason. That notice is not part of ``new_messages``.
         5. A StreamError ends the turn with PROVIDER_ERROR and the messages so far.
     """
 
