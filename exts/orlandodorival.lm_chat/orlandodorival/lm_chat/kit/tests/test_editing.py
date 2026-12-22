@@ -41,10 +41,10 @@ _LIGHTS = {
 
 # World = local * 2, turned 90 degrees around Z, plus (10, 0, 0).
 _ROOM_OPS: tuple[JsonObject, ...] = (
-    {"op": "create_prim", "path": _WORLD, "prim_type": "Xform"},
-    {"op": "create_prim", "path": _ROOM, "prim_type": "Xform"},
+    {"action": "create_prim", "path": _WORLD, "prim_type": "Xform"},
+    {"action": "create_prim", "path": _ROOM, "prim_type": "Xform"},
     {
-        "op": "set_transform",
+        "action": "set_transform",
         "path": _ROOM,
         "translate": [10, 0, 0],
         "rotate_xyz_deg": [0, 0, 90],
@@ -52,10 +52,10 @@ _ROOM_OPS: tuple[JsonObject, ...] = (
     },
 )
 _FURNITURE_OPS: tuple[JsonObject, ...] = (
-    {"op": "create_prim", "path": _CHAIR, "prim_type": "Cube"},
-    {"op": "set_transform", "path": _CHAIR, "translate": [1, 0, 0], "rotate_xyz_deg": [0, 0, 30]},
-    {"op": "create_prim", "path": _TABLE, "prim_type": "Cube"},
-    {"op": "set_transform", "path": _TABLE, "translate": [0, 3, 0], "scale": [2, 1, 1]},
+    {"action": "create_prim", "path": _CHAIR, "prim_type": "Cube"},
+    {"action": "set_transform", "path": _CHAIR, "translate": [1, 0, 0], "rotate_xyz_deg": [0, 0, 30]},
+    {"action": "create_prim", "path": _TABLE, "prim_type": "Cube"},
+    {"action": "set_transform", "path": _TABLE, "translate": [0, 3, 0], "scale": [2, 1, 1]},
 )
 _CHAIR_WORLD = (10.0, 2.0, 0.0)
 _TABLE_WORLD = (4.0, 0.0, 0.0)
@@ -147,10 +147,10 @@ class TestSceneEditing(omni.kit.test.AsyncTestCase):
         empty = self._scene()
         ops: list[JsonObject] = []
         for index, (path, prim_type) in enumerate(_LIGHTS.items()):
-            ops.append({"op": "create_prim", "path": path, "prim_type": prim_type})
-            ops.append({"op": "set_transform", "path": path, "translate": [index, 5, -index]})
+            ops.append({"action": "create_prim", "path": path, "prim_type": prim_type})
+            ops.append({"action": "set_transform", "path": path, "translate": [index, 5, -index]})
             ops.append(
-                {"op": "set_attribute", "path": path, "name": "inputs:intensity", "value": 100 + index}
+                {"action": "set_attribute", "path": path, "name": "inputs:intensity", "value": 100 + index}
             )
         await self._apply(ops)
         self.assertEqual(self._lights(), sorted(_LIGHTS))
@@ -166,7 +166,7 @@ class TestSceneEditing(omni.kit.test.AsyncTestCase):
         places = {path: _world_matrix(path) for path in _LIGHTS}
         await self._apply(
             [
-                {"op": "set_attribute", "path": path, "name": "inputs:intensity", "value": 2500}
+                {"action": "set_attribute", "path": path, "name": "inputs:intensity", "value": 2500}
                 for path in self._lights()
             ]
         )
@@ -188,9 +188,9 @@ class TestSceneEditing(omni.kit.test.AsyncTestCase):
 
         await self._apply(
             [
-                {"op": "create_prim", "path": _FURNITURE, "prim_type": "Scope"},
-                {"op": "move_prim", "path": _CHAIR, "new_path": f"{_FURNITURE}/Chair"},
-                {"op": "move_prim", "path": _TABLE, "new_path": f"{_FURNITURE}/Table"},
+                {"action": "create_prim", "path": _FURNITURE, "prim_type": "Scope"},
+                {"action": "move_prim", "path": _CHAIR, "new_path": f"{_FURNITURE}/Chair"},
+                {"action": "move_prim", "path": _TABLE, "new_path": f"{_FURNITURE}/Table"},
             ]
         )
         scope = self._gateway.describe_prim(_FURNITURE)
@@ -214,7 +214,7 @@ class TestSceneEditing(omni.kit.test.AsyncTestCase):
         before = self._scene()
         chair, table = _world_matrix(_CHAIR), _world_matrix(_TABLE)
 
-        result = await self._apply([{"op": "group_prims", "paths": [_CHAIR, _TABLE]}])
+        result = await self._apply([{"action": "group_prims", "paths": [_CHAIR, _TABLE]}])
 
         group = f"{_ROOM}/Group"
         self.assertIn(f"created: {group}", result)
@@ -229,13 +229,13 @@ class TestSceneEditing(omni.kit.test.AsyncTestCase):
         sizes = {f"{_WORLD}/Box{number}": number for number in range(1, 11)}
         ops: list[JsonObject] = []
         for path, size in sizes.items():
-            ops.append({"op": "create_prim", "path": path, "prim_type": "Cube"})
-            ops.append({"op": "set_attribute", "path": path, "name": "size", "value": size})
+            ops.append({"action": "create_prim", "path": path, "prim_type": "Cube"})
+            ops.append({"action": "set_attribute", "path": path, "name": "size", "value": size})
         await self._apply(ops)
         before = self._scene()
 
         await self._apply(
-            [{"op": "set_attribute", "path": path, "name": "size", "value": 50} for path in sizes]
+            [{"action": "set_attribute", "path": path, "name": "size", "value": 50} for path in sizes]
         )
         self.assertEqual([self._values(path)["size"] for path in sizes], ["50"] * 10)
         self._undo_once()
@@ -250,7 +250,7 @@ class TestSceneEditing(omni.kit.test.AsyncTestCase):
         await self._apply(_FURNITURE_OPS)
         before = self._scene()
 
-        await self._apply([{"op": "set_transform", "path": _CHAIR, "translate": [0, 0, 4]}])
+        await self._apply([{"action": "set_transform", "path": _CHAIR, "translate": [0, 0, 4]}])
 
         self.assertEqual(self._values(_CHAIR)["xformOp:translate"], "[0, 0, 4]")
         self._assert_close(_world_matrix(_CHAIR)[12:15], (10.0, 0.0, 8.0), "chair")

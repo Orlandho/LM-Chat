@@ -246,10 +246,10 @@ def test_the_result_names_prims_that_take_the_new_ops_of_a_moved_prim(usd: UsdAp
     stage.DefinePrim("/World/Copy").GetReferences().AddInternalReference(_CHAIR)
     stage.DefinePrim("/World/KnobCopy").GetReferences().AddInternalReference(f"{_CHAIR}/Knob")
     tool = {t.spec.name: t for t in make_scene_tools(usd.gateway.UsdSceneGateway(stage))}["apply_scene_ops"]
-    rename: JsonObject = {"op": "move_prim", "path": _CHAIR, "new_path": "/World/Room/Seat"}
+    rename: JsonObject = {"action": "move_prim", "path": _CHAIR, "new_path": "/World/Room/Seat"}
     assert "WARNING" not in asyncio.run(tool.run({"ops": [rename]}))
-    move: JsonObject = {"op": "move_prim", "path": "/World/Room/Seat", "new_path": _NEW_CHAIR}
-    copy: JsonObject = {"op": "move_prim", "path": "/World/Copy", "new_path": "/World/Twin"}
+    move: JsonObject = {"action": "move_prim", "path": "/World/Room/Seat", "new_path": _NEW_CHAIR}
+    copy: JsonObject = {"action": "move_prim", "path": "/World/Copy", "new_path": "/World/Twin"}
     text = asyncio.run(tool.run({"ops": [move, copy]}))
     assert text.endswith("reference a moved prim and may have moved with it: /World/Twin")
 
@@ -381,7 +381,7 @@ def test_long_lists_of_names_are_cut(usd: UsdApi) -> None:
     assert (len(result.followers), result.follower_count) == (20, 23)
     assert (len(result.stale_layers), result.stale_layer_count) == (20, 23)
     tool = {t.spec.name: t for t in make_scene_tools(usd.gateway.UsdSceneGateway(stage))}["apply_scene_ops"]
-    move: JsonObject = {"op": "move_prim", "path": _NEW_CHAIR, "new_path": "/World/Room/Chair"}
+    move: JsonObject = {"action": "move_prim", "path": _NEW_CHAIR, "new_path": "/World/Room/Chair"}
     text = asyncio.run(tool.run({"ops": [move]}))
     assert text.endswith("/World/Copy19 and 3 more")
 
@@ -530,7 +530,7 @@ def test_hidden_characters_of_followers_are_shown(usd: UsdApi) -> None:
     stage = _scene(usd)
     stage.DefinePrim("/World/Copy\u3164\U000e0100", "Xform").GetReferences().AddInternalReference(_CHAIR)
     tool = {t.spec.name: t for t in make_scene_tools(usd.gateway.UsdSceneGateway(stage))}["apply_scene_ops"]
-    move: JsonObject = {"op": "move_prim", "path": _CHAIR, "new_path": _NEW_CHAIR}
+    move: JsonObject = {"action": "move_prim", "path": _CHAIR, "new_path": _NEW_CHAIR}
     text = asyncio.run(tool.run({"ops": [move]}))
     assert text.endswith(r"may have moved with it: /World/Copy\u3164\udb40\udd00")
 
@@ -690,12 +690,12 @@ def test_the_result_names_the_layers_that_still_point_to_the_old_path(usd: UsdAp
     stage.GetRootLayer().subLayerPaths.append(sub.identifier)
     before = sub.ExportToString()
     tool = {t.spec.name: t for t in make_scene_tools(usd.gateway.UsdSceneGateway(stage))}["apply_scene_ops"]
-    move: JsonObject = {"op": "move_prim", "path": "/Looks/Red", "new_path": "/Mats/Red"}
+    move: JsonObject = {"action": "move_prim", "path": "/Looks/Red", "new_path": "/Mats/Red"}
     text = asyncio.run(tool.run({"ops": [move]}))
     assert "WARNING: these layers were not edited and still point to an old path" in text
     assert "looks.usda" in text
     assert sub.ExportToString() == before
-    back: JsonObject = {"op": "move_prim", "path": "/Mats/Red", "new_path": "/Looks/Red"}
+    back: JsonObject = {"action": "move_prim", "path": "/Mats/Red", "new_path": "/Looks/Red"}
     assert "WARNING" not in asyncio.run(tool.run({"ops": [back]}))
     assert "WARNING" not in asyncio.run(tool.run({"ops": [move, back]}))  # nothing is stale in the end
     with pytest.raises(ToolExecutionError, match="unchanged"):

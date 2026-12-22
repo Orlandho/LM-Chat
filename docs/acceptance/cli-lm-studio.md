@@ -110,6 +110,8 @@ output was not saved. This is the third operation of its first call:
 {"op":"bind_material","path":"/World/Crate","translate":[3,0,0.5],"value":"/World/Materials/AlertOrange"}
 ```
 
+(The field `op` is called `action` since LMCHAT-41. The call is shown as the model sent it.)
+
 The cause comes from that one run. The errors of the other four fit it, except the second call of run 6,
 which was rejected only for `paths`, so the model did not always make the same mistake.
 

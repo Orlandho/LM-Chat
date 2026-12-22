@@ -89,7 +89,7 @@ class ChatServer:
 
 @pytest_asyncio.fixture
 async def crate_server() -> AsyncIterator[ChatServer]:
-    ops = json.dumps({"ops": [{"op": "create_prim", "path": "/World/Crate", "prim_type": "Cube"}]})
+    ops = json.dumps({"ops": [{"action": "create_prim", "path": "/World/Crate", "prim_type": "Cube"}]})
     server = ChatServer(
         _tool_call_stream("call_1", "apply_scene_ops", ops), _text_stream("Added /World/Crate.")
     )
@@ -155,7 +155,7 @@ async def test_python_m_runs_a_full_turn_and_saves_a_copy(tmp_path: Path, crate_
 
 
 async def test_python_m_runs_a_full_turn_with_the_native_gemini_adapter(tmp_path: Path) -> None:
-    ops = {"ops": [{"op": "create_prim", "path": "/World/Crate", "prim_type": "Cube"}]}
+    ops = {"ops": [{"action": "create_prim", "path": "/World/Crate", "prim_type": "Cube"}]}
     call: dict[str, object] = {
         "functionCall": {"name": "apply_scene_ops", "args": ops},
         "thoughtSignature": "c2lnbmF0dXJl",

@@ -66,6 +66,8 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   with the fields it accepts, the missing and the unknown ones, and says that nothing in
   the batch was applied. What it quotes from the call is cut, with hidden characters and `<`
   shown as escapes. An operation sent without the `ops` list is told to use it. (LMCHAT-41)
+- The field of `apply_scene_ops` that names each operation is `action`, not `op` as in
+  earlier 2.0.0 builds. (LMCHAT-41)
 - `run_python` (EXTERNAL), with a lint preview in the approval prompt, run by
   `KitPythonExecutor` as one undo step. (#159)
 - In-house MCP stdio client that speaks the 2026-07-28 revision and falls back to the
