@@ -87,7 +87,7 @@ from ..domain.messages import (
     ToolResult,
 )
 from ..domain.tools import ToolChoice, ToolChoiceMode
-from ..domain.values import JsonObject, parse_json_object
+from ..domain.values import JsonObject
 from ._http import (
     HttpClient,
     HttpFailure,
@@ -102,6 +102,7 @@ from ._http import (
     stream_events,
     to_provider_error,
 )
+from ._replay import replay_arguments
 from ._sse import SseEvent
 from .base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig
 
@@ -234,15 +235,10 @@ def _assistant_blocks(message: Message, *, keep_thinking: bool) -> list[dict[str
                 blocks.append({"type": "text", "text": item.text})
         else:
             call = message.tool_calls[item.index]
-            blocks.append({"type": "tool_use", "id": call.id, "name": call.name, "input": _tool_input(call)})
+            blocks.append(
+                {"type": "tool_use", "id": call.id, "name": call.name, "input": replay_arguments(call)}
+            )
     return blocks
-
-
-def _tool_input(call: ToolCall) -> JsonObject:
-    try:
-        return parse_json_object(call.arguments_json or "{}")
-    except ValueError:
-        return {}
 
 
 class _Block:

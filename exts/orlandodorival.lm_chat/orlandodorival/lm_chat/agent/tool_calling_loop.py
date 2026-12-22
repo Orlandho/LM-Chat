@@ -30,6 +30,10 @@ content of the last tool result. Every provider accepts that: it adds no message
 order of roles and the pairing of calls and results stay as they were, and nothing looks
 written by the user. Only the request carries it, never ``TurnFinished.new_messages``.
 
+A call whose arguments are not a JSON object stays in the messages as the model wrote it.
+Its error result quotes the faulty part and says if the output limit cut it off
+(``_bad_arguments``), because the adapters send such a call back with empty arguments.
+
 A turn whose last message is only tool calls written as text (``_raw_calls``), or is empty
 after a budget ran out, ends with ``TurnFinished.no_answer``.
 
@@ -81,7 +85,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from dataclasses import dataclass, replace
 
 from ..domain.errors import ProviderErrorKind, SceneUnavailableError, ToolArgumentError, ToolError
-from ..domain.events import Done, ReasoningDelta, StreamError, StreamEvent, TextDelta
+from ..domain.events import Done, FinishReason, ReasoningDelta, StreamError, StreamEvent, TextDelta
 from ..domain.messages import Message, Role, ToolCall, ToolResult
 from ..domain.tools import ToolEffect
 from ..domain.values import JsonObject
@@ -90,6 +94,7 @@ from ..scene.gateway import SceneGateway
 from ..tools._text import HIDDEN_CLASS
 from ..tools.base import Tool
 from ..tools.scene_tools import format_snapshot
+from ._bad_arguments import cut_off_text, has_arguments, not_an_object_text
 from ._raw_calls import is_only_raw_calls
 from .approval import ApprovalDecision, ApprovalGate, ApprovalRequest
 from .events import AgentEvent, RoundStarted, ToolCallFinished, ToolCallStarted, TurnEndReason, TurnFinished
@@ -230,10 +235,11 @@ class _TurnState:
 
 
 class _RoundTally:
-    """Whether any call of the current round was invalid (a repair)."""
+    """Whether the output limit ended the current round, and whether any of its calls was invalid."""
 
-    def __init__(self) -> None:
-        self.invalid = False
+    def __init__(self, *, cut_off: bool) -> None:
+        self.cut_off = cut_off
+        self.invalid = False  # a repair
 
 
 class ToolCallingAgentLoop(AgentLoop):
@@ -303,7 +309,8 @@ class ToolCallingAgentLoop(AgentLoop):
             if finished is not None:
                 yield finished
                 return
-            tally = _RoundTally()
+            limited = isinstance(terminal, Done) and terminal.finish_reason is FinishReason.LENGTH
+            tally = _RoundTally(cut_off=limited)
             async with contextlib.aclosing(self._run_calls(state, tally)) as call_events:
                 async for event in call_events:
                     yield event
@@ -334,7 +341,8 @@ class ToolCallingAgentLoop(AgentLoop):
     async def _run_calls(self, state: _TurnState, tally: _RoundTally) -> AsyncGenerator[AgentEvent, None]:
         """Run the calls of the last assistant message in order, appending their results."""
         limit = state.budgets.max_calls_per_round
-        for position, call in enumerate(state.messages[-1].tool_calls):
+        calls = state.messages[-1].tool_calls
+        for position, call in enumerate(calls):
             if position >= limit:
                 text = (
                     f"Error: not executed. At most {limit} tool calls run per round; "
@@ -342,7 +350,8 @@ class ToolCallingAgentLoop(AgentLoop):
                 )
                 result = ToolResult(call.id, call.name, text, is_error=True)
             else:
-                prepared = await self._prepare(call, state.denied)
+                cut_off = tally.cut_off and position == len(calls) - 1  # only the last call can be
+                prepared = await self._prepare(call, state.denied, cut_off=cut_off)
                 if isinstance(prepared, _Rejected):
                     result, invalid = prepared.result, prepared.invalid
                 else:
@@ -391,23 +400,31 @@ class ToolCallingAgentLoop(AgentLoop):
 
     # ------------------------------------------------------------------ calls
 
-    async def _prepare(self, call: ToolCall, denied: set[tuple[str, str]]) -> _Ready | _Rejected:
-        """Validate a call and, for WRITE and EXTERNAL tools, ask for approval."""
-        resolved = self._resolve(call)
+    async def _prepare(
+        self, call: ToolCall, denied: set[tuple[str, str]], *, cut_off: bool
+    ) -> _Ready | _Rejected:
+        """Validate a call and, for WRITE and EXTERNAL tools, ask for approval.
+
+        ``cut_off``: the output limit ended the answer in or just after this call.
+        """
+        resolved = self._resolve(call, cut_off)
         if isinstance(resolved, _Rejected) or resolved.tool.spec.effect is ToolEffect.READ:
             return resolved
         return await self._approve(call, resolved, denied)
 
-    def _resolve(self, call: ToolCall) -> _Ready | _Rejected:
+    def _resolve(self, call: ToolCall, cut_off: bool) -> _Ready | _Rejected:
         tool = self._by_name.get(call.name)
         if tool is None:
             available = ", ".join(sorted(self._by_name)) or "none"
             text = f"Error: unknown tool {call.name!r}. Available tools: {available}."
             return _reject(call, text, invalid=True)
+        if cut_off and not has_arguments(call):  # cut before the arguments: do not run it without them
+            return _reject(call, cut_off_text(call), invalid=True)
         try:
             return _Ready(tool, call.parse_arguments())
         except ToolArgumentError as exc:
-            return _reject(call, f"Error: {exc}. Send the arguments as one JSON object.", invalid=True)
+            text = cut_off_text(call) if cut_off else not_an_object_text(call, exc)
+            return _reject(call, text, invalid=True)
 
     async def _approve(
         self, call: ToolCall, ready: _Ready, denied: set[tuple[str, str]]

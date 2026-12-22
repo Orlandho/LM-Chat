@@ -167,6 +167,11 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   the turn. In tool arguments it is an invalid call, which the model may repair; in a
   provider's answer, a protocol error; from an MCP server, an ignored line, as is a number
   with too many digits. (LMCHAT-47)
+- A tool call that the output limit cut off no longer breaks the chat. Its broken JSON went
+  back to OpenAI-compatible servers in the history, and LM Studio answered HTTP 500 to the
+  next request. Every provider now gets empty arguments for such a call, the error result
+  tells the model what it sent and if the limit cut it off, and the saved chat keeps the
+  original text. (LMCHAT-47)
 - An MCP server that needs over 5 s to start (a first `npx` download, an antivirus scan)
   no longer loses its tools: its late answer to the version probe is used. A server that
   answers nothing within 60 s is skipped with a message that says so. (LMCHAT-45)
