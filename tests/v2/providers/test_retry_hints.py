@@ -86,10 +86,33 @@ def test_a_mention_of_the_context_or_of_tokens_is_not_an_overflow(
     assert (failure.kind, failure.retryable) == (kind, True)
 
 
-def test_a_token_rate_limit_inside_a_stream_is_not_an_overflow() -> None:
-    error: JsonObject = {"type": "rate_limit_error", "message": "too many tokens per minute"}
+@pytest.mark.parametrize(
+    ("error", "kind"),
+    [
+        ({"type": "rate_limit_error", "message": "too many tokens per minute"}, ProviderErrorKind.RATE_LIMIT),
+        ({"code": 429, "message": "too many tokens per minute"}, ProviderErrorKind.RATE_LIMIT),
+        ({"code": "429", "message": "too many tokens per minute"}, ProviderErrorKind.RATE_LIMIT),
+        ({"type": "overloaded_error", "message": "too many tokens in flight"}, ProviderErrorKind.SERVER),
+        ({"type": "server_error", "message": "no memory for the context window"}, ProviderErrorKind.SERVER),
+        ({"code": 503, "message": "loading, context length 8192"}, ProviderErrorKind.SERVER),
+    ],
+)
+def test_a_temporary_error_inside_a_stream_is_not_an_overflow(
+    error: JsonObject, kind: ProviderErrorKind
+) -> None:
     failure = failure_from_error_payload(error, ())
-    assert (failure.kind, failure.retryable) == (ProviderErrorKind.RATE_LIMIT, True)
+    assert (failure.kind, failure.retryable) == (kind, True)
+
+
+def test_a_server_error_that_repeats_the_request_or_names_a_filter_is_still_temporary() -> None:
+    echo = {"error": {"message": "bad gateway"}, "request": {"content": "why is my prompt is too long?"}}
+    filtered = {"error": {"code": "content_filter", "message": "the filter did not answer"}}
+    for body in (echo, filtered):
+        failure = failure_from_status(502, json.dumps(body), ())
+        assert (failure.kind, failure.retryable) == (ProviderErrorKind.SERVER, True)
+    coded = {"error": {"code": "context_length_exceeded", "message": "see the log"}}
+    failure = failure_from_status(500, json.dumps(coded), ())
+    assert (failure.kind, failure.retryable) == (ProviderErrorKind.CONTEXT_LENGTH, False)
 
 
 @pytest.mark.parametrize(
