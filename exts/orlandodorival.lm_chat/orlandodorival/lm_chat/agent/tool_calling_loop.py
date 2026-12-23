@@ -464,6 +464,7 @@ class ToolCallingAgentLoop(AgentLoop):
                 if tally.cut_by is not None:
                     prepared = self._refuse_cut(call, tally.cut_by, last=position == len(calls) - 1)
                 else:
+                    await asyncio.sleep(0)  # a Stop that came while the last call kept the loop busy
                     prepared = await self._prepare(call, state)
                 if isinstance(prepared, _Rejected):
                     result, invalid = prepared.result, prepared.invalid

@@ -577,6 +577,36 @@ async def test_a_read_after_a_change_does_not_hide_the_change_from_a_stop() -> N
     assert [m.tool_result.content for m in end.new_messages if m.tool_result] == ["made it", "ok"]
 
 
+async def test_a_stop_that_comes_while_a_call_keeps_the_loop_busy_stops_the_next_call() -> None:
+    """As code that draws frames: the user presses Stop, and the rest of the answer must not run."""
+
+    class Busy(FakeTool):
+        async def run(self, arguments: JsonObject) -> str:
+            stop()
+            return await super().run(arguments)
+
+    write = _write()
+    calls = tool_round(("c1", "busy", "{}"), ("c2", "write", "{}"))
+    loop = _loop(FakeProvider(calls), [Busy("busy", ToolEffect.EXTERNAL), write])
+    seen: list[AgentEvent] = []
+
+    async def read() -> None:
+        async for event in loop.run_turn((), Message.user("hi")):
+            seen.append(event)
+
+    turn = asyncio.create_task(read())
+
+    def stop() -> None:
+        turn.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    assert write.calls == []
+    results = [m.tool_result.content for m in _finished(seen).new_messages if m.tool_result is not None]
+    assert len(results) == 2
+    assert results[1] == STOPPED_NOT_RUN_TEXT
+
+
 async def test_a_call_that_waited_for_approval_when_the_turn_stopped_never_ran() -> None:
     second = asyncio.Event()
 

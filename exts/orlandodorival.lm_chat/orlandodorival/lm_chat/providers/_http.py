@@ -105,6 +105,7 @@ _MONEY_MARKERS = (
     "prepaid credits",
     "prepayment credits",
 )
+_STATUS = re.compile(r"[45][0-9]{2}")  # some servers put the HTTP status in ``error.code``
 _SECONDS = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,9})?")
 
 
@@ -202,14 +203,18 @@ def failure_from_error_payload(error: object, secrets: tuple[str, ...]) -> HttpF
     raw_type = obj.get("type")
     raw_code = obj.get("code")
     label = f"{raw_type or ''} {raw_code or ''}".lower()
+    status = int(str(raw_code)) if _STATUS.fullmatch(str(raw_code)) else 0
+    broken = status >= HTTPStatus.INTERNAL_SERVER_ERROR
+    broken = broken or any(w in label for w in ("overloaded", "api_error", "server_error"))
     text = redact(_message_of(error), secrets)[:_MAX_ERROR_TEXT]
     if looks_like_invalid_key(f"{label} {text}"):
         kind, retryable = ProviderErrorKind.AUTH, False
     elif looks_like_refusal(error):
         kind, retryable = ProviderErrorKind.REFUSAL, False
-    elif "rate_limit" in label:  # first: "too many tokens per minute" is not about the context
+    elif "rate_limit" in label or status == HTTPStatus.TOO_MANY_REQUESTS:
+        # Before the next one: "too many tokens per minute" is not about the context.
         kind, retryable = ProviderErrorKind.RATE_LIMIT, True
-    elif looks_like_context_overflow(f"{label} {text}"):
+    elif looks_like_context_overflow(f"{label} {text}", outright=broken):
         kind, retryable = ProviderErrorKind.CONTEXT_LENGTH, False
     elif any(w in label for w in ("authentication", "permission", "invalid_api_key", "billing")):
         kind, retryable = ProviderErrorKind.AUTH, False
@@ -219,7 +224,7 @@ def failure_from_error_payload(error: object, secrets: tuple[str, ...]) -> HttpF
         kind, retryable = ProviderErrorKind.BAD_REQUEST, False
     elif "timeout" in label:
         kind, retryable = ProviderErrorKind.TIMEOUT, True
-    elif any(w in label for w in ("overloaded", "api_error", "server_error")):
+    elif broken:
         kind, retryable = ProviderErrorKind.SERVER, True
     else:
         kind, retryable = ProviderErrorKind.UNKNOWN, False
@@ -309,7 +314,7 @@ def failure_from_status(
         broken = status >= HTTPStatus.INTERNAL_SERVER_ERROR  # includes Anthropic 529 (overloaded)
         if status == HTTPStatus.BAD_REQUEST and looks_like_refusal(_error_in(body)):
             kind = ProviderErrorKind.REFUSAL
-        elif looks_like_context_overflow(body, outright=broken):
+        elif looks_like_context_overflow(_blamed_part(body) if broken else body, outright=broken):
             # With a 5xx too: LM Studio can wrap this error in a 500, which would be sent again as it
             # is and fail again (a third party says so: https://kingy.ai/ai-fix-finder/fix-lmstudio-context-500/).
             kind = ProviderErrorKind.CONTEXT_LENGTH
@@ -364,6 +369,11 @@ def _error_text(body: str) -> str:
         return body
     message = _message_in(parsed)
     return message if message else body
+
+
+def _blamed_part(body: str) -> str:
+    """The code and the message of an error body, without the rest: it can repeat the request."""
+    return f"{as_dict(_error_in(body)).get('code') or ''} {_error_text(body)}"
 
 
 def _message_in(parsed: object) -> str:
