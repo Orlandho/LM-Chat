@@ -35,7 +35,8 @@ Who enforces it:
   - After the user denies a call, an identical one (same tool, same arguments as parsed
     JSON, in any key order) is refused for the rest of the turn without asking again. Any
     other call still asks. Only the user's own denial is remembered, never an approval, an
-    `AUTO_DENIED` or a gate that raised, and the memory ends with the turn.
+    `AUTO_DENIED` or a gate that raised, and the memory ends with the turn. That of a denied
+    edit ends before, when approved code opens another stage (see below): there it asks again.
   - That refusal is not a decision of the user, and nothing records it as one. Its result
     starts with "Denied automatically: the user already denied this same call in this
     turn", in the CLI and in the Kit window; `--json` emits no `approval` object for it.
