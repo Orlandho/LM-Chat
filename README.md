@@ -238,10 +238,10 @@ Not done yet:
 - The MCP client has been used inside Kit with one server, LM Chat's own; not with other people's.
 - The Kit test suite has run on Kit 107.3.7 only. Kit 110: loads in Kit 110.1.x (maintainer check,
   2026-12-15); test suite not run.
-- Frame time in Kit meets the target of 60 frames per second only in part. The update loop does, and
-  so does the viewport while idle or streaming, once an earlier edit has settled. During an edit the
-  viewport misses it at Kit's default limit, and so does the same edit without LM Chat
-  ([record with Claude](docs/acceptance/kit-claude.md)).
+- Frame time in Kit meets the target, 60 frames per second at the 95th percentile, only in part. The
+  update loop does, and so does the viewport while idle or streaming, once an earlier edit has
+  settled. During an edit the slowest frames of the viewport miss it at Kit's default limit, with LM
+  Chat and without it ([record with Claude](docs/acceptance/kit-claude.md)).
 
 Limits of the design:
 

@@ -15,7 +15,7 @@ model is here.
   Approve and Deny, and a simulated Ctrl+Z. In scenario 11 it called the same handlers directly
 - **Raw results:** [`kit-lm-studio/`](kit-lm-studio) has the JSON and the console output of scenarios 1 to 10, and a
   screenshot of scenario 11, cropped to LM-Chat's window. Local paths in the output were replaced with `<work>` and
-  `<repo>`. Kit's frame times were taken out of the JSON, and the results of scenario 11 are not published:
+  `<repo>`. Kit's frame times were taken out of the JSON, and the raw results of scenario 11 are not published:
   [kit-claude.md](kit-claude.md) says why
 
 ## Result
@@ -23,10 +23,10 @@ model is here.
 - **The extension did what it should in scenarios 1 to 10.** The log has no errors.
 - **The model passed each scenario at the first attempt,** so none was repeated. One attempt each shows
   that the path works, not how often.
-- **Frame time (11):** Kit's update loop met the target of 60 frames per second in every phase. At Kit's default
-  limit, the viewport did not during an edit, with or without LM-Chat, nor in most idle phases with a visible window,
-  nearly all of them soon after an edit. With gemma running, an edit through LM-Chat was slower than a plain edit;
-  without a model it was about the same.
+- **Frame time (11):** Kit's update loop met the target, 60 frames per second at the 95th percentile, in every phase. At
+  Kit's default limit, the viewport did not during an edit, with or without LM-Chat, nor in 10 of the 12 idle phases
+  with a visible window, nearly all of them soon after an edit. With gemma running, an edit through LM-Chat was slower
+  than a plain edit; without a model it was about the same.
 
 | # | Scenario | Time | Result |
 |---|---|---|---|
@@ -40,7 +40,7 @@ model is here.
 | 8 | Tool of an external MCP server | 2 s | Passed: correct answer |
 | 9 | Server off | 5 s | Passed: a clear error, no crash |
 | 10 | Change of provider and model | 6 s | Passed, but not with a second real model |
-| 11 | Frame time against 60 frames per second | – | At the 95th percentile, default limit. Update loop: **pass**. Viewport: **pass** while streaming, **fail** during an edit, **not steady** when idle |
+| 11 | Frame time against 60 frames per second | – | At the 95th percentile, default limit. Update loop: **pass**. Viewport: **pass** while streaming, **fail** during an edit, **not steady** when idle (passed in 2 of 12 phases with a visible window) |
 
 ## Scenarios 1 to 10
 
@@ -98,12 +98,15 @@ renders the viewport asynchronously, so the two can differ. Target: 60 frames pe
 
 ### Reading
 
-- **Cost of LM-Chat in the update loop:** small, with its window open and while streaming.
-- **Single slow updates.** A few single updates missed the target with the limit off, most of them idle.
-- **Edits.** With gemma, an edit through LM-Chat took the viewport longer than a plain edit. Without a model it took
-  about the same. This suggests that the extra time comes from the model working during the edit. It was not isolated: no
-  plain edit was measured while gemma was answering, GPU and CPU use were not measured, and streaming alone did not slow
-  the viewport.
+- **Cost of LM-Chat in the update loop,** with its window open and while streaming: small next to the time that one frame
+  has at 60 frames per second.
+- **Single slow updates.** A few single updates missed the target, at both settings. Most were idle; two were in edits
+  through LM-Chat and two in plain edits. In the run without a window, one fell in a streaming turn, before the answer's
+  first text.
+- **Edits.** With gemma, an edit through LM-Chat took the viewport longer than a plain edit. With the limit off, the plain
+  edits of that run met the target and those through LM-Chat did not. Without a model both took about the same. This
+  suggests that the extra time comes from the model working during the edit. It was not isolated: no plain edit was
+  measured while gemma was answering, GPU and CPU use were not measured, and streaming alone did not slow the viewport.
 - **What remains without LM-Chat.** At the default limit every kind of edit misses the target: a frame that is not ready
   for one update waits for the next.
 - **Idle is not a steady pass.** At the default limit, the idle phases of the rehearsal passed. With a visible window,

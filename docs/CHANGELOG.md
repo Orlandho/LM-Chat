@@ -374,9 +374,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
   the part, or with an empty one, and the result does not say so. Seen in the CLI and the MCP server;
   expected in Kit too, not tried there. The moved part keeps its content, and the move can be undone.
   (LMCHAT-77)
-- In Kit, the viewport misses the target of 60 frames per second during an edit and for some seconds
-  after it. At Kit's default limit that happens with and without LM-Chat, with Claude as the
-  provider. Record: `docs/acceptance/kit-claude.md`. (LMCHAT-24)
+- In Kit, the viewport misses the target, 60 frames per second at the 95th percentile, during an edit
+  and for some seconds after it. At Kit's default limit that happens with and without LM-Chat, with
+  Claude as the provider. Record: `docs/acceptance/kit-claude.md`. (LMCHAT-24)
 
 ## [1.1.0] - 2026-10-14
 
