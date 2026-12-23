@@ -26,7 +26,8 @@ writes a skipped server back as it was.
 on. It is off when it is missing, so also with a file written before 2.0.1, with any other
 value, and when the file has it more than once. It is read from a v1 file too, because the
 model tells the user to add it to the file they have. The CLI ignores it: its own switch is
-``--enable-run-python``.
+``--enable-run-python``. Models often leave out the comma that goes with it, and the file is then
+not valid JSON. ``load`` reads such a file as if the comma were right, next to this field only.
 
 API keys: ``ProviderProfile.resolved_config`` takes the first non-empty environment
 variable named in ``api_key_env``, then the key stored in the file. ``save`` writes
@@ -45,6 +46,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -74,6 +76,10 @@ _V1_PLACEHOLDER_MODELS = frozenset(
         "local-model",
     }
 )
+_PYTHON_FIELD = r'"allow_python_in_kit"\s*:\s*(?:true|false)'
+_PYTHON_THEN_FIELD = re.compile(rf'({_PYTHON_FIELD})(?=\s*")')
+_VALUE_THEN_PYTHON = re.compile(rf'(?<=[\w"\]}}])(?=\s*{_PYTHON_FIELD})')
+_PYTHON_THEN_EXTRA = re.compile(rf"({_PYTHON_FIELD})\s*,(?=\s*[,}}])")
 _V1_CLUSTER_KEYS = frozenset({"cluster", "clusters", "local cluster", "local_cluster"})
 _V1_ALIASES = {
     "lmstudio": "LM Studio",
@@ -211,7 +217,7 @@ class SettingsStore:
         Raises:
             ConfigError: the file exists but cannot be read or is not a JSON object.
         """
-        data = read_json_object(self._path, object_pairs_hook=_python_field_once)
+        data = read_json_object(self._path, object_pairs_hook=_python_field_once, repair=_fix_python_commas)
         if data is None:
             return default_settings()
         version = data.get("schema_version")
@@ -433,6 +439,20 @@ def _python_field_once(pairs: list[tuple[str, JsonValue]]) -> JsonObject:
         _LOG.warning("settings: 'allow_python_in_kit' is in the file more than once; it stays off")
         data["allow_python_in_kit"] = False
     return data
+
+
+def _fix_python_commas(text: str) -> str:
+    """Put in the comma missing before or after ``allow_python_in_kit``, or take out one too many after it.
+
+    Called only with a file that is not valid JSON. No match can be inside a JSON string: the quotes
+    of the field would be escaped there.
+    """
+    fixed = _PYTHON_THEN_FIELD.sub(r"\1,", text)
+    fixed = _VALUE_THEN_PYTHON.sub(",", fixed)
+    fixed = _PYTHON_THEN_EXTRA.sub(r"\1", fixed)
+    if fixed != text:
+        _LOG.warning("settings: the comma next to 'allow_python_in_kit' is missing or not needed; correct it")
+    return fixed
 
 
 def _allow_python(data: JsonObject) -> bool:

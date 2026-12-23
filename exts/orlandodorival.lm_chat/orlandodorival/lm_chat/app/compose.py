@@ -52,7 +52,7 @@ def kit_system_prompt(*, python: bool) -> str:
     When it is not, the prompt does not name the tool, so that the model does not call it, and
     says how the user can turn it on (``app.settings``, which also explains the file). What the
     user has to type is in backticks, braces and comma included: a file that is not valid JSON
-    does not connect.
+    does not connect. A model may still drop the comma; ``SettingsStore.load`` allows for that.
     """
     if python:
         python_line = "Use run_python only when no typed tool fits."

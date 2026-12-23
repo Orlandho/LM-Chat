@@ -144,8 +144,11 @@ Then turn the LM Chat extension off and on in **Window > Extensions**, or restar
   restart Kit, here too. The file is read only then: until you do it, the model still has Python.
 - Only `true`, without quotes, turns it on. With any other value, or if the field is in the file twice,
   it stays off, and the Kit log has a warning unless the value is `false`.
-- With a file that is not valid JSON, LM Chat does not connect, and the window says so. For example, a
-  comma is missing or there is one too many, or the value is `True`, as in Python, in place of `true`.
+- With the value `true` or `false`, a comma that is missing before or after this field, or one too many after
+  it, does no harm: the file is read as if it were right, and the Kit log has a warning. LM Chat does not
+  change the file, so correct it, because other programs may refuse it.
+- With any other error that makes the file invalid JSON, LM Chat does not connect, and the window says so. For
+  example, a comma is missing somewhere else, or the value is `True`, as in Python, in place of `true`.
 - Each run still asks you first and shows the code. The code has every right of the Kit process, and it
   is not a sandbox. Ctrl+Z does not undo changes that it makes with the USD API directly, nor changes to
   files, settings or the network. See the
