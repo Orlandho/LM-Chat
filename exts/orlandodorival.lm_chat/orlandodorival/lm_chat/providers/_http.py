@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from collections.abc import AsyncGenerator, Iterable, Mapping
 from contextlib import aclosing
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from http import HTTPStatus
 from typing import Any, Protocol, cast
 from urllib.parse import urlsplit
@@ -272,13 +275,32 @@ def _is_out_of_money(body: str) -> bool:
     return any(marker in lowered for marker in _MONEY_MARKERS)
 
 
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _seconds_until(date: str) -> float | None:
+    """The whole seconds until an HTTP date, rounded up. None for a past date or text that is not a date."""
+    try:
+        when = parsedate_to_datetime(date)
+    except (ValueError, OverflowError):
+        return None
+    if when.tzinfo is None:  # the old asctime format has no zone; HTTP dates are in UTC
+        when = when.replace(tzinfo=UTC)
+    seconds = math.ceil((when - _utc_now()).total_seconds())
+    return float(seconds) if seconds > 0 else None
+
+
 def _retry_after(header: str, body: str) -> float | None:
     """The wait in seconds from ``Retry-After``, or from a ``google.rpc.RetryInfo`` in a Gemini body.
 
-    That one looks like ``"retryDelay": "37s"``. A date in the header is ignored.
+    That one looks like ``"retryDelay": "37s"``. The header holds seconds or a date.
     """
     if _SECONDS.fullmatch(header):
         return float(header)
+    wait = _seconds_until(header)
+    if wait is not None:
+        return wait
     try:
         parsed: object = json.loads(body)
     except (ValueError, RecursionError):
@@ -300,7 +322,7 @@ def failure_from_status(
     """Classify a non-2xx response (table in the work breakdown, piece (a)).
 
     ``retry_after`` and ``should_retry`` are the ``Retry-After`` and ``x-should-retry``
-    headers. A wait in seconds also goes into the message; "false" means no retry.
+    headers. The wait also goes into the message; "false" means no retry.
     """
     if status < HTTPStatus.BAD_REQUEST:  # a redirect; its body can hold a full URL, so it is not shown
         text = f"HTTP {status}: the server sent a redirect, which is not followed; check the base URL"
