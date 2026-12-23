@@ -6,6 +6,11 @@ y este proyecto se adhiere a [Semantic Versioning (SemVer 2.0.0)](https://semver
 
 ---
 
+## [2.0.1] - 2026-12-23
+
+### Cambios
+- Nueva versión comercial v2.0.1 sincronizada automáticamente para NVIDIA Omniverse Kit.
+
 ## [2.0.0] - 2026-12-23
 
 A rewrite of the extension core. Design and rationale: `docs/architecture/ADR-006-core-v2.md`.
