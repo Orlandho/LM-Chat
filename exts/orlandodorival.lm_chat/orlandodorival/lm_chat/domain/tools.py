@@ -33,13 +33,16 @@ class ToolEffect(StrEnum):
 class ToolSpec:
     """Name, description and JSON Schema of a tool, as shown to the model.
 
-    ``parameters_json`` is a JSON Schema object serialized as JSON text.
+    ``parameters_json`` is a JSON Schema object serialized as JSON text. ``on_stage`` marks an
+    EXTERNAL tool that also acts on the open stage, as every WRITE tool does; it is for the
+    agent loop, and no provider sends it.
     """
 
     name: str
     description: str
     parameters_json: str
     effect: ToolEffect
+    on_stage: bool = False
 
     def __post_init__(self) -> None:
         if not _TOOL_NAME.match(self.name):

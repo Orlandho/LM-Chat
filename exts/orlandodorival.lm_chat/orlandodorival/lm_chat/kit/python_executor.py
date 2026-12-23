@@ -23,6 +23,8 @@ Behavior:
   bypass Kit's undo stack and are neither undone nor rolled back.
 - ``print`` output is captured with ``contextlib.redirect_stdout``. ``sys.stdout`` is
   process-wide, so output written by other code during the run is captured too.
+- ``stage`` is the stage open when the code runs. The agent loop makes sure that it is the
+  one the turn started with (``ToolSpec.on_stage``).
 - A long-running or endless loop blocks Kit's main thread; there is no timeout for
   synchronous code.
 """

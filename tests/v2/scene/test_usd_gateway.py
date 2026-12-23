@@ -28,6 +28,7 @@ from .conftest import UsdApi
 def test_gateway_satisfies_the_port(usd: UsdApi) -> None:
     gateway: SceneGateway = usd.gateway.UsdSceneGateway(usd.new_world())
     assert isinstance(gateway, usd.gateway.UsdSceneGateway)
+    assert gateway.stage_key() is None  # it never changes the stage
 
 
 def test_create_prim(usd: UsdApi) -> None:

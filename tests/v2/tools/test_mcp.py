@@ -133,6 +133,7 @@ async def test_modern_server_lists_all_pages_and_calls(modern: Started) -> None:
     ]  # bad_schema (type string) is skipped
     echo = modern.tools["mcp__modern__echo"]
     assert echo.spec.effect is ToolEffect.EXTERNAL
+    assert not echo.spec.on_stage
     assert "untrusted" in echo.spec.description
     assert await echo.run({"a": 1}) == '{"a": 1}'
 

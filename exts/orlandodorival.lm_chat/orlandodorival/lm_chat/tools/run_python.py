@@ -267,7 +267,11 @@ def run_python_spec(host: PythonHost = KIT_HOST) -> ToolSpec:
         "additionalProperties": False,
     }
     return ToolSpec(
-        "run_python", host.description, json.dumps(schema, separators=(",", ":")), ToolEffect.EXTERNAL
+        "run_python",
+        host.description,
+        json.dumps(schema, separators=(",", ":")),
+        ToolEffect.EXTERNAL,
+        on_stage=True,
     )
 
 

@@ -65,6 +65,8 @@ class AgentLoop(Protocol):
         5. A StreamError ends the turn with PROVIDER_ERROR and the messages so far, unless
            the request had no output and the error is a temporary one of the server: then
            the loop emits RetryScheduled, waits and sends the request again, twice at most.
+        6. A call that acts on the stage never runs on another stage than the one that was
+           open when the turn started. It gets an error result that says so.
     """
 
     def run_turn(self, history: Sequence[Message], user_message: Message) -> AsyncIterator[AgentEvent]:

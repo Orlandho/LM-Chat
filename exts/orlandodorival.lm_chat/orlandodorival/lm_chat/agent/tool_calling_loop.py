@@ -15,6 +15,11 @@ into the next round. The loop, not the tools, enforces the effect rules:
   JSON) in the same turn gets ``REPEATED_DENIAL_TEXT`` without asking again (LMCHAT-47).
   A different call still asks. The next turn starts with nothing remembered, and
   approvals, AUTO_DENIED and gate failures are never remembered.
+- A call that acts on the stage (every WRITE call, and an EXTERNAL one whose spec says
+  ``on_stage``) runs only on the stage that was open when the turn started
+  (``SceneGateway.stage_key``). On another one it gets ``STAGE_CHANGED_TEXT``, which is
+  neither a denial nor a repair: before the user is asked, and again right before the tool
+  runs, because the user can open a stage while the prompt waits (LMCHAT-83).
 
 Budgets (``AgentBudgets``) are counted separately. A tool round is a response that
 requests tools. A repair is a tool round with at least one invalid call: unknown
@@ -143,6 +148,12 @@ REPEATED_DENIAL_TEXT = (
     "Denied automatically: the user already denied this same call in this turn, and was not asked "
     "again. The tool call was not executed. Do not retry it unless the user asks."
 )
+# The window shows this text to the user too.
+STAGE_CHANGED_TEXT = (
+    "Not run: another stage was opened, or the stage was closed, after this turn started. This call "
+    "changed nothing in any stage. Do not retry it in this turn. Tell the user to send the request "
+    "again if they want it on the stage that is open now."
+)
 FINAL_ROUND_NOTICE = (
     "[LM-Chat] This note comes from the app, not from a tool: the tool limit of this turn was "
     "reached, so no more tools can be used. Answer the user now with what is already known, and "
@@ -224,10 +235,11 @@ class _Ready:
 
 
 class _TurnState:
-    """Mutable bookkeeping of one turn: its messages, both budget counters and the denied calls."""
+    """Mutable bookkeeping of one turn: its messages, both budget counters, its stage and the denied calls."""
 
-    def __init__(self, user_message: Message, budgets: AgentBudgets) -> None:
+    def __init__(self, user_message: Message, budgets: AgentBudgets, stage: object) -> None:
         self.messages: list[Message] = [user_message]
+        self.stage = stage  # SceneGateway.stage_key when the turn started
         self.budgets = budgets
         self.tool_rounds = 0
         self.repairs = 0
@@ -305,7 +317,7 @@ class ToolCallingAgentLoop(AgentLoop):
     # ------------------------------------------------------------------ turn
 
     async def _turn(self, history: tuple[Message, ...], user_message: Message) -> AsyncIterator[AgentEvent]:
-        state = _TurnState(user_message, self._settings.budgets)
+        state = _TurnState(user_message, self._settings.budgets, self._stage_key())
         system = Message.system(self._system_text())
         specs = tuple(tool.spec for tool in self._tools)
         round_index = 0
@@ -375,12 +387,12 @@ class ToolCallingAgentLoop(AgentLoop):
                 if tally.cut_off:
                     prepared = self._refuse_limited(call, last=position == len(calls) - 1)
                 else:
-                    prepared = await self._prepare(call, state.denied)
+                    prepared = await self._prepare(call, state)
                 if isinstance(prepared, _Rejected):
                     result, invalid = prepared.result, prepared.invalid
                 else:
                     yield ToolCallStarted(call, prepared.tool.spec.effect)
-                    result, invalid = await self._execute(call, prepared)
+                    result, invalid = await self._execute(call, prepared, state.stage)
                 tally.invalid = tally.invalid or invalid
             state.messages.append(Message.tool(result))
             yield ToolCallFinished(result)
@@ -455,12 +467,23 @@ class ToolCallingAgentLoop(AgentLoop):
             return self._reject_unknown(call)
         return _reject(call, limited_answer_text(call, last=last), invalid=True)
 
-    async def _prepare(self, call: ToolCall, denied: set[tuple[str, str]]) -> _Ready | _Rejected:
+    async def _prepare(self, call: ToolCall, state: _TurnState) -> _Ready | _Rejected:
         """Validate a call and, for WRITE and EXTERNAL tools, ask for approval."""
         resolved = self._resolve(call)
         if isinstance(resolved, _Rejected) or resolved.tool.spec.effect is ToolEffect.READ:
             return resolved
-        return await self._approve(call, resolved, denied)
+        if self._is_on_another_stage(resolved.tool, state.stage):  # do not ask about what cannot run
+            return _reject(call, STAGE_CHANGED_TEXT, invalid=False)
+        return await self._approve(call, resolved, state.denied)
+
+    def _stage_key(self) -> object:
+        return None if self._scene is None else self._scene.stage_key()
+
+    def _is_on_another_stage(self, tool: Tool, stage: object) -> bool:
+        """Whether ``tool`` would change a stage other than ``stage``, the one of the turn."""
+        spec = tool.spec
+        on_stage = spec.effect is ToolEffect.WRITE or (spec.effect is ToolEffect.EXTERNAL and spec.on_stage)
+        return on_stage and self._stage_key() != stage
 
     def _reject_unknown(self, call: ToolCall) -> _Rejected:
         available = ", ".join(sorted(self._by_name)) or "none"
@@ -517,8 +540,11 @@ class ToolCallingAgentLoop(AgentLoop):
             text = f"Error: the call could not be prepared ({type(exc).__name__})."
             return _reject(call, text, invalid=False)
 
-    async def _execute(self, call: ToolCall, ready: _Ready) -> tuple[ToolResult, bool]:
+    async def _execute(self, call: ToolCall, ready: _Ready, stage: object) -> tuple[ToolResult, bool]:
         """Run an approved call. Returns the result and whether it was an invalid call."""
+        # Nothing suspends between this check and the tool: entering the timeout does not.
+        if self._is_on_another_stage(ready.tool, stage):
+            return ToolResult(call.id, call.name, STAGE_CHANGED_TEXT, is_error=True), False
         external = ready.tool.spec.effect is ToolEffect.EXTERNAL
         timeout_s = self._settings.budgets.tool_timeout_s
         invalid = False
