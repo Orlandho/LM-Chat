@@ -96,7 +96,7 @@ rewrite. This page is the short path through it. Package paths are relative to
 - Not part of the extension: `scripts/demo_industrial_cell.py` and `examples/stages/`
   are a standalone scene script and its sample stage. The extension does not use them.
 
-## Not done yet for 2.0.0
+## Not done yet
 
 - A successful live call to OpenAI and to Gemini.
 - Install from the release ZIP in a full Kit app. It was checked in a clean Kit SDK.
