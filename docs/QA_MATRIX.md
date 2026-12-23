@@ -1,7 +1,8 @@
 # QA matrix (v2)
 
 What is tested, where it runs and how far it is done. Checked against `develop` at
-394407b (2026-12-23), the code of 2.0.1. Paths are relative to the repository root.
+394407b (2026-12-23), the code of 2.0.1 before its version number was set. Paths are relative to the
+repository root.
 
 Where it runs:
 

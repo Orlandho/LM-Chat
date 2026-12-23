@@ -63,7 +63,7 @@ this repository, failures included. In the 1 of 5, two attempts failed before th
 ### Test counts
 
 Measured in [CI](https://github.com/Orlandho/LM-Chat/actions/runs/51448047951) on Linux at commit
-`394407b` (2026-12-23), the code of 2.0.1:
+`394407b` (2026-12-23), the code of 2.0.1 before its version number was set:
 
 | Suite | Result | Reproduce |
 |---|---|---|

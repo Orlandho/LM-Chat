@@ -16,8 +16,8 @@ Fixes for 2.0.0. Python code in Omniverse is now off until you turn it on.
   `.omni_lm_chat/settings.json` in your home folder, or create that file with
   `{"allow_python_in_kit": true}`. Then turn the extension off and on. While it is off, the model says so and
   how to turn it on. While it is on, it still asks before each run, and the prompt says what Ctrl+Z does not
-  undo. A comma missing next to that field, or one too many, does no harm. The CLI keeps its own switch,
-  `--enable-run-python`. See `docs/CONFIGURATION.md`. (LMCHAT-85, #226)
+  undo. A comma missing next to that field, or one too many after it, does no harm. The CLI keeps its own
+  switch, `--enable-run-python`. See `docs/CONFIGURATION.md`. (LMCHAT-85, #226)
 - In the window, the approval of stage changes for the session ends with the stage or the chat. The window
   shows it while it is on, and "Ask again" withdraws it. An edit that writes the address of another machine,
   or an attribute that can hold code, asks in spite of it. The CLI's `--approve-writes` still covers every
