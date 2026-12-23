@@ -372,8 +372,8 @@ def _error_text(body: str) -> str:
 
 
 def _blamed_part(body: str) -> str:
-    """The code and the message of an error body, without the rest: it can repeat the request."""
-    return f"{as_dict(_error_in(body)).get('code') or ''} {_error_text(body)}"
+    """The ``error`` and the message of an error body, without the rest: it can repeat the request."""
+    return f"{json.dumps(_error_in(body))} {_error_text(body)}"
 
 
 def _message_in(parsed: object) -> str:
