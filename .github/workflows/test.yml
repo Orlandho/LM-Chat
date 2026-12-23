@@ -4,7 +4,8 @@ name: CI
 # plain Python 3.11 (the version Kit 107 embeds), with aiohttp and the real usd-core, under
 # an 80% branch-coverage gate on the core. The JUnit and coverage XML reports are archived
 # as the artifact test-reports-<commit SHA>. The pytest suite and the replay of the recorded
-# evaluations run on Windows too. See docs/QA_MATRIX.md for what each layer covers.
+# evaluations run on Windows, Linux ARM64 and macOS too. See docs/QA_MATRIX.md for what each
+# layer covers.
 #
 # What does NOT run here: the Kit tests (orlandodorival.lm_chat.kit.tests). They need a
 # Kit SDK and a GPU-capable desktop, which GitHub runners do not have. Run them locally
@@ -84,11 +85,23 @@ jobs:
           retention-days: 90
           overwrite: true
 
-  # The same tests on Windows, which Kit runs on too: paths, processes, signals and file locks
-  # work differently there. Lint, types and coverage do not, so `test` alone has them.
-  test-windows:
-    name: Python tests on Windows
-    runs-on: windows-latest
+  # The same tests on the other systems of the CLI and the MCP server. Paths, processes, signals
+  # and file locks work differently on Windows, which Kit runs on too, and on a Mac. ARM64 gets
+  # other builds of usd-core and aiohttp. Lint, types and coverage are the same everywhere, so
+  # `test` alone has them.
+  test-other-systems:
+    name: Python tests on ${{ matrix.system }}
+    strategy:
+      fail-fast: false # when one system fails, the others still show their result
+      matrix:
+        include:
+          - system: Windows
+            runner: windows-latest
+          - system: Linux ARM64
+            runner: ubuntu-24.04-arm
+          - system: macOS
+            runner: macos-latest # Apple silicon, so ARM64 too
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - name: Check out the repository
