@@ -3,7 +3,8 @@ name: CI
 # What runs here: ruff (lint and format), pyright in strict mode, and the pytest suite on
 # plain Python 3.11 (the version Kit 107 embeds), with aiohttp and the real usd-core, under
 # an 80% branch-coverage gate on the core. The JUnit and coverage XML reports are archived
-# as the artifact test-reports-<commit SHA>. See docs/QA_MATRIX.md for what each layer covers.
+# as the artifact test-reports-<commit SHA>. The pytest suite and the replay of the recorded
+# evaluations run on Windows too. See docs/QA_MATRIX.md for what each layer covers.
 #
 # What does NOT run here: the Kit tests (orlandodorival.lm_chat.kit.tests). They need a
 # Kit SDK and a GPU-capable desktop, which GitHub runners do not have. Run them locally
@@ -63,9 +64,10 @@ jobs:
 
       # Replays the recorded model runs of evals/cassettes: no network, no keys, no cost.
       # Shown as skipped until a live run is recorded: with no cassettes the command fails.
+      # A changed prompt, tool or stage fails too, until its scenarios are recorded again.
       - name: Replay the recorded evaluations
         if: ${{ hashFiles('evals/cassettes/**/*.json') != '' }}
-        run: python -m evals run --mode replay
+        run: python -m evals run --mode replay --fail-on-stale
 
       # Kept even when a step above failed, so a red run still has its report. The name
       # carries the commit SHA, so a release can point at the reports of an exact commit.
@@ -81,6 +83,35 @@ jobs:
           if-no-files-found: error
           retention-days: 90
           overwrite: true
+
+  # The same tests on Windows, which Kit runs on too: paths, processes, signals and file locks
+  # work differently there. Lint, types and coverage do not, so `test` alone has them.
+  test-windows:
+    name: Python tests on Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.11 with pip cache
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+
+      - name: Install pinned dependencies
+        run: python -m pip install -r requirements-test.txt
+
+      # After five minutes, longer than any limit inside a test, a test that hangs prints where
+      # each thread is: the time limit of the job alone would not say which test it was.
+      - name: Run the tests (pytest)
+        run: python -m pytest -o faulthandler_timeout=300
+
+      - name: Replay the recorded evaluations
+        if: ${{ hashFiles('evals/cassettes/**/*.json') != '' }}
+        run: python -m evals run --mode replay --fail-on-stale
 
   # The TypeScript agent in ts/agent. No network and no API keys: provider streams are
   # replayed from fixtures. The coverage thresholds are in ts/agent/vitest.config.ts.

@@ -70,9 +70,12 @@ only need the line that sets `PYTHONPATH`. To run the extension from your clone,
 
 ## Check your change
 
-Run the checks of the part you changed. CI runs the first two groups on every pull request. It also asks
-for 80% coverage and replays the recorded evaluations: if you change `evals/`, run
-`python -m evals run --mode replay` too.
+Run the checks of the part you changed. CI runs the first two groups on every pull request, and the Python
+tests on Windows too. It also asks for 80% coverage and replays the recorded evaluations. Run
+`python -m evals run --mode replay --fail-on-stale` too if you change `evals/`, `agent/`, `providers/` or
+anything else that is sent to the model: the system prompt of the command line, or the text, the arguments
+or the results of a scene tool. If it names stale recordings, say so in the pull request: they have to be
+recorded again with the real models, which costs money, and the maintainer does it.
 
 **Python,** from the root of the repository:
 

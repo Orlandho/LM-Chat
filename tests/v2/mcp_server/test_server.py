@@ -64,8 +64,14 @@ def file(tmp_path: Path) -> Path:
     return copy_example(tmp_path)
 
 
+def open_stage(file: Path) -> UsdFileStage:
+    """Open ``file`` when it is surely older than the opening, as the server needs to know what it read."""
+    next_tick()
+    return UsdFileStage.open(file)
+
+
 def connect(file: Path, *, allow_writes: bool = False, save_to: Path | None = None) -> Client:
-    return Client(StageServer(UsdFileStage.open(file), allow_writes=allow_writes, save_to=save_to).server)
+    return Client(StageServer(open_stage(file), allow_writes=allow_writes, save_to=save_to).server)
 
 
 def unchanged(file: Path) -> bool:
@@ -535,11 +541,6 @@ def Xform "P" (
 }
 """
 MOVE_A: dict[str, str] = {"action": "move_prim", "path": "/World/A", "new_path": "/World/B"}
-
-
-def open_stage(file: Path) -> UsdFileStage:
-    next_tick()
-    return UsdFileStage.open(file)
 
 
 def scene_with_part(folder: Path) -> tuple[Path, Path]:

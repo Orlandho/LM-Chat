@@ -257,11 +257,12 @@ def test_every_committed_live_result_has_its_recordings() -> None:
     assert unrecorded() == []
 
 
-def test_ci_replays_the_folder_where_cassettes_are_written() -> None:
+def test_ci_replays_the_folder_where_cassettes_are_written_on_linux_and_windows() -> None:
     workflow = (REPO_ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
     folder = CASSETTE_DIR.relative_to(REPO_ROOT).as_posix()
     condition = f"if: ${{{{ hashFiles('{folder}/**/*.json') != '' }}}}"
-    assert re.search(re.escape(condition) + r"\s+run: python -m evals run --mode replay\n", workflow)
+    replay = r"\s+run: python -m evals run --mode replay --fail-on-stale\n"
+    assert len(re.findall(re.escape(condition) + replay, workflow)) == 2
 
 
 def test_update_table_replaces_only_the_block() -> None:
@@ -298,6 +299,7 @@ def test_list_and_table(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
         (["run", "--provider", "openai", "--repeat", "0"], "must be positive"),
         (["run", "--provider", "openai", "--max-cost-usd", "nan"], "must be positive"),
         (["run", "--provider", "openai", "--scenarios", "nope"], "unknown scenario"),
+        (["run", "--provider", "openai", "--fail-on-stale"], "--fail-on-stale needs --mode replay"),
         (["run", "--mode", "replay", "--scenarios", "nope"], "unknown scenario"),
     ],
 )
@@ -393,6 +395,31 @@ async def test_live_run_then_replay_from_the_command_line(
     cassette.location(tmp_path / "c").rename(tmp_path / "c" / "lost.json")
     assert await run_main(again) == 2
     assert "lost.json should be lm_studio/gemma-4-12b/ambiguous_request.1.json" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("changed", ["prompt", "tool"])
+async def test_a_strict_replay_fails_and_names_what_was_asked_differently(
+    tmp_path: Path, lm_studio: FakeServer, capsys: pytest.CaptureFixture[str], changed: str
+) -> None:
+    """CI runs it, so that a new prompt or tool text is not merged on the scores of the old one."""
+    lm_studio.script("POST", "/v1/chat/completions", says(CLARIFY))
+    assert await run_main([*live_command(tmp_path, "ambiguous_request"), "--repeat", "2"]) == 0
+    again = ["run", "--mode", "replay", "--cassettes", str(tmp_path / "c")]
+    assert await run_main([*again, "--fail-on-stale"]) == 0
+
+    _one, two = find_cassettes(tmp_path / "c")
+    request: Any = two.interactions[0].request
+    text = request["messages"][0] if changed == "prompt" else request["tools"][0]["function"]
+    text["content" if changed == "prompt" else "description"] += " One more word."
+    two.save(tmp_path / "c")
+    capsys.readouterr()
+    assert await run_main(again) == 0
+    assert "ambiguous_request #2   (stale: 1 request(s) changed" in capsys.readouterr().out
+    assert await run_main([*again, "--fail-on-stale"]) == 1
+    error, *named = capsys.readouterr().err.splitlines()
+    assert error.startswith("error: 1 stale recording(s): something that is sent to the model changed")
+    assert "(the prompt, a tool or its results, a stage, the agent loop or a provider adapter)" in error
+    assert named == ["  lm_studio/gemma-4-12b/ambiguous_request.2.json"]
 
 
 async def test_a_replay_of_mixed_or_unfinished_recordings_is_partial(
