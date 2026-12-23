@@ -62,21 +62,21 @@ this repository, failures included. In the 1 of 5, two attempts failed before th
 
 ### Test counts
 
-Measured in [CI on Linux](https://github.com/Orlandho/LM-Chat/actions/runs/51163475396) at commit
-`585f409` (2026-12-22), the code of 2.0.0:
+Measured in [CI on Linux](https://github.com/Orlandho/LM-Chat/actions/runs/51202363147) at commit
+`3b62291` (2026-12-22), the code of 2.0.0:
 
 | Suite | Result | Reproduce |
 |---|---|---|
-| Python | 2,474 passed, 1 skipped; 96.3% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
+| Python | 2,475 passed, 1 skipped; 96.3% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
 | TypeScript | 178 passed, 1 skipped; 96.7% of lines | `npm run check` in `ts/agent` |
 | TypeScript agent with the MCP server | 26 passed | `npm run test:e2e` in `ts/agent` |
 
-On Windows, at the same commit, 2,472 Python tests passed and 3 were skipped, because they check
+On Windows, at the same commit, 2,473 Python tests passed and 3 were skipped, because they check
 POSIX file permissions.
 
 The 66 Kit tests need a Kit SDK, so CI does not run them;
 [`scripts/run_kit_tests.ps1`](scripts/run_kit_tests.ps1) does. On Kit 107.3.7, on the maintainer's
-machine, all 66 passed at commit `585f409` (2026-12-22).
+machine, all 66 passed at commit `3b62291` (2026-12-22).
 
 ## Architecture
 
@@ -266,7 +266,7 @@ Limits of the design:
    - **NVIDIA's [community registry](https://docs.omniverse.nvidia.com/kit/docs/kit-registry-reference/latest/community/extensions.html),**
      which lists a release about a day after it is published. Once, in **Window > Extensions**, open the menu
      (☰), **Settings**, and add a registry with the name `kit/community` and the URL
-     `https://dw290v42wisod.cloudfront.net/exts/kit/community`. Then search for `lm chat` in the **THIRD
+     `https://dw290v42wisod.cloudfront.net/exts/kit/community`. Then search for `lm_chat` in the **THIRD
      PARTY** tab, under "Community - Unverified", install it, turn it on and skip step 2. Check that the
      version is 2.0.0 or later: on 2026-12-22 the registry still listed 1.3.0, a withdrawn release of the old
      code that no longer installs. This way has not been tried with version 2 yet.
