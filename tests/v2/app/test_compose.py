@@ -17,6 +17,7 @@ from orlandodorival.lm_chat.app.settings import (
     AppSettings,
     ProviderProfile,
     SettingsStore,
+    default_settings,
     default_settings_path,
 )
 from orlandodorival.lm_chat.domain import ConfigError, Message, ToolCall, ToolResult
@@ -128,19 +129,43 @@ async def test_by_default_kit_offers_no_python_and_its_request_does_not_name_the
     assert request.messages[0].content.startswith(kit_system_prompt(python=False))
 
 
-def test_the_kit_prompt_without_python_tells_a_way_to_turn_it_on_that_works() -> None:
+def test_the_kit_prompt_without_python_says_that_it_is_off_and_has_the_model_tell_the_user() -> None:
     prompt = kit_system_prompt(python=False)
+    assert "Python code is turned off here." in prompt
+    assert "asks for something that no tool can do, say so and tell them how to turn Python on" in prompt
     path = default_settings_path()
     assert f"{path.parent.name}/{path.name} in their home folder" in prompt
     assert path.parent.parent == Path.home()
     assert "turn the LM Chat extension off and on" in prompt
 
-    (line,) = re.findall(r'"\w+": \w+', prompt)
-    path.parent.mkdir()
-    path.write_text(f"{{{line}}}", encoding="utf-8")  # the user had no settings file
-    settings = SettingsStore().load()
-    assert settings.allow_python_in_kit is True
-    assert settings.profile().name == "LM Studio"
+
+@pytest.mark.parametrize("before", ["no file", "no field", "false"])
+def test_what_the_kit_prompt_quotes_turns_python_on_when_it_is_typed_as_it_is(before: str) -> None:
+    """The braces and the comma come from the prompt: with a file that is not valid JSON, nothing connects."""
+    found = re.search(
+        r"no such file, they create it with `(.+?)`\. If they have one, .* add `(.+?)` after the first `{`, "
+        r"or change that field to `(.+?)` if it is there\.",
+        kit_system_prompt(python=False),
+    )
+    assert found is not None
+    whole_file, first_line, value = found.groups()
+
+    store = SettingsStore()
+    old = default_settings() if before == "no file" else _settings()
+    if before == "no file":
+        store.path.parent.mkdir()
+        text = whole_file
+    else:
+        store.save(old)
+        text = store.path.read_text(encoding="utf-8")
+        assert text.count('"allow_python_in_kit": false') == 1
+        if before == "no field":  # as 2.0.0 wrote it
+            text = re.sub(r',\s+"allow_python_in_kit": false', "", text)
+            text = text.replace("{", "{" + first_line, 1)
+        else:
+            text = text.replace('"allow_python_in_kit": false', f'"allow_python_in_kit": {value}')
+    store.path.write_text(text, encoding="utf-8")
+    assert store.load() == replace(old, allow_python_in_kit=True)
 
 
 async def test_an_old_chat_with_python_calls_goes_on_when_python_is_off() -> None:

@@ -50,16 +50,20 @@ def kit_system_prompt(*, python: bool) -> str:
     """The system prompt in Kit; ``python`` says whether ``run_python`` is offered.
 
     When it is not, the prompt does not name the tool, so that the model does not call it, and
-    says how the user can turn it on (``app.settings``, which also explains the file).
+    says how the user can turn it on (``app.settings``, which also explains the file). What the
+    user has to type is in backticks, braces and comma included: a file that is not valid JSON
+    does not connect.
     """
     if python:
         python_line = "Use run_python only when no typed tool fits."
     else:
         python_line = (
             "Python code is turned off here. If the user asks for something that no tool can do, "
-            'say so and tell them how to turn Python on: set "allow_python_in_kit": true in the '
-            "JSON file .omni_lm_chat/settings.json in their home folder (create it if it is "
-            "missing), then turn the LM Chat extension off and on."
+            "say so and tell them how to turn Python on in the file .omni_lm_chat/settings.json in "
+            'their home folder. If they have no such file, they create it with `{"allow_python_in_kit": '
+            'true}`. If they have one, they keep the rest and add `"allow_python_in_kit": true,` after '
+            "the first `{`, or change that field to `true` if it is there. Then they turn the LM Chat "
+            "extension off and on."
         )
     return (
         "You are LM-Chat, an assistant inside NVIDIA Omniverse. You help the user inspect and "
