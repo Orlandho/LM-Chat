@@ -188,11 +188,12 @@ measure the model again: tokens and latencies are the recorded ones.
 - Commit the results of a live run together with its cassettes. A test fails if committed
   results have no recordings of that model, or if CI looks in another folder, so the replay
   cannot stop running unnoticed.
-- If the prompt, a tool or a stage changed, the recorded answers are for another request.
-  The replay marks it `stale`, and fails with `--fail-on-stale`. So one changed word in the
-  headless system prompt or in the description of a scene tool fails CI until every scenario it
-  reaches has been recorded live again, with each recorded model. That costs money for the cloud
-  models, so make such changes together.
+- If anything that is sent to the model changed, the recorded answers are for another request: the
+  prompt, a tool or its results, a stage, the agent loop or a provider adapter. The replay marks
+  it `stale`, and fails with `--fail-on-stale`. So one changed word in the headless system prompt,
+  in the description of a scene tool or in an error that the loop returns fails CI until every
+  scenario it reaches has been recorded live again, with each recorded model. That costs money for
+  the cloud models, so make such changes together.
 - If the server refuses the option that asks for token usage, the adapter sends the request
   again without it. The recording holds both; the metrics count one request.
 - A cassette holds the request body, the response text, status, path and times. Headers and

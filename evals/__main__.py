@@ -6,7 +6,7 @@ Exit status: 0 the run is complete (failed scenarios are a result, not an error)
 run is not complete or not trustworthy (provider errors, a lost connection, which stops
 the run, the cost cap, a write without approval, nothing scored, a refused report, a
 replay that breaks, scores differently or has no recording), 2 wrong usage or a provider that is not
-available. Skipped scenarios and stale recordings (the prompt or tools changed since) are
+available. Skipped scenarios and stale recordings (what is sent to the model changed since) are
 reported but do not fail, except that ``run --mode replay --fail-on-stale``, which CI uses,
 names the stale recordings and exits with 1.
 """
@@ -294,8 +294,9 @@ async def _replay(args: argparse.Namespace) -> int:
         print("\n" + to_markdown(info, results))
     if args.fail_on_stale and stale:
         print(
-            f"error: {len(stale)} stale recording(s): the prompt, a tool or a stage changed, so the "
-            "answers are for another request. Run these scenarios live again:",
+            f"error: {len(stale)} stale recording(s): something that is sent to the model changed (the "
+            "prompt, a tool or its results, a stage, the agent loop or a provider adapter), so the answers "
+            "are for another request. Run these scenarios live again:",
             *stale,
             sep="\n  ",
             file=sys.stderr,

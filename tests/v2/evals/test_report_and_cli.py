@@ -417,7 +417,8 @@ async def test_a_strict_replay_fails_and_names_what_was_asked_differently(
     assert "ambiguous_request #2   (stale: 1 request(s) changed" in capsys.readouterr().out
     assert await run_main([*again, "--fail-on-stale"]) == 1
     error, *named = capsys.readouterr().err.splitlines()
-    assert error.startswith("error: 1 stale recording(s)")
+    assert error.startswith("error: 1 stale recording(s): something that is sent to the model changed")
+    assert "(the prompt, a tool or its results, a stage, the agent loop or a provider adapter)" in error
     assert named == ["  lm_studio/gemma-4-12b/ambiguous_request.2.json"]
 
 
