@@ -119,11 +119,14 @@ by default: the model is not offered it, and it is told to say so, and how to tu
 for something that needs it. In 2.0.0 it was always on; after an update from 2.0.0 it is off until you
 turn it on.
 
-To turn it on, add this field at the top level of the settings file, with a comma between it and the
-next one. Then turn the LM Chat extension off and on in **Window > Extensions**, or restart Kit:
+To turn it on, set `allow_python_in_kit` to `true` in the settings file, and keep the rest of the file.
+If the field is already there, change it. If it is not, add it as the first line, after the `{` and with
+a comma at its end, like this:
 
 ```json
-"allow_python_in_kit": true
+{"allow_python_in_kit": true,
+ "schema_version": 2,
+ "active_profile": "LM Studio"}
 ```
 
 If you have no settings file, create `.omni_lm_chat/settings.json` in your home folder (on Windows,
@@ -133,8 +136,14 @@ If you have no settings file, create `.omni_lm_chat/settings.json` in your home 
 {"schema_version": 2, "allow_python_in_kit": true}
 ```
 
-- Only `true`, without quotes, turns it on. With any other value it stays off, and the Kit log has a
-  warning unless the value is `false`.
+Then turn the LM Chat extension off and on in **Window > Extensions**, or restart Kit.
+
+- To turn it off again, set the field to `false` or remove it, and turn the extension off and on, or
+  restart Kit, here too. The file is read only then: until you do it, the model still has Python.
+- Only `true`, without quotes, turns it on. With any other value, or if the field is in the file twice,
+  it stays off, and the Kit log has a warning unless the value is `false`.
+- With a file that is not valid JSON, LM Chat does not connect, and the window says so. For example, a
+  comma is missing or there is one too many, or the value is `True`, as in Python, in place of `true`.
 - Each run still asks you first and shows the code. The code has every right of the Kit process, and it
   is not a sandbox. Ctrl+Z does not undo changes that it makes with the USD API directly, nor changes to
   files, settings or the network. See the

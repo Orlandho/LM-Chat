@@ -23,7 +23,7 @@ Settings: https://github.com/Orlandho/LM-Chat/blob/main/docs/CONFIGURATION.md
 ## Before you use it
 
 - A cloud provider receives your messages, a snapshot of the scene and the results of the tools.
-- LM Chat cannot run Python code unless you turn that on: add `"allow_python_in_kit": true` to the settings file,
+- LM Chat cannot run Python code unless you turn that on: set `"allow_python_in_kit": true` in the settings file,
   then turn the extension off and on. It then asks you before each run of its `run_python` tool. Code that you
   approve runs in Omniverse with all of your permissions. It is not a sandbox, and Ctrl+Z does not undo changes
   made with the USD API directly, nor changes to files, settings or the network.

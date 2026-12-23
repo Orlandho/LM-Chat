@@ -50,10 +50,12 @@ Who enforces it:
 `tools/run_python.py` and `kit/python_executor.py`:
 
 - It is off by default. In Kit, only `"allow_python_in_kit": true` in the settings file turns it on
-  ([how](CONFIGURATION.md#python-code-in-kit)); any other value leaves it off. While it is off, the model
-  is not offered it, and a call to it anyway, as an old chat can suggest, is refused as an unknown tool
-  without asking (`build_services` in `app/compose.py`). The CLI ignores that field and has its own switch,
-  `--enable-run-python`. The rest of this section is about Kit with it on.
+  ([how](CONFIGURATION.md#python-code-in-kit)); any other value, or the field twice, leaves it off. While it
+  is off, the model is not offered it, and a call to it anyway, as an old chat can suggest, is refused as an
+  unknown tool without asking (`build_services` in `app/compose.py`). The CLI ignores that field and has its
+  own switch, `--enable-run-python`. The rest of this section is about Kit with it on.
+- Turning it off again takes effect only when the extension is turned off and on, or Kit restarts, because
+  the file is read only then. Until then the model can still ask to run code, whatever the file says.
 - The code runs in the Kit process, on the main thread, with every right that process
   has: files, network, subprocesses, Kit settings and extensions.
 - Its effect is EXTERNAL, so every call is confirmed. The approval prompt shows the full
