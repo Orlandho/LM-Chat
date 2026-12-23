@@ -31,7 +31,14 @@ from omni import ui
 from omni.kit import ui_test
 
 from ...agent.approval import ApprovalDecision
-from ...agent.events import UNSENT_TEXT, AgentEvent, ToolCallFinished, ToolCallStarted, TurnFinished
+from ...agent.events import (
+    UNFINISHED_TEXT,
+    UNSENT_TEXT,
+    AgentEvent,
+    ToolCallFinished,
+    ToolCallStarted,
+    TurnFinished,
+)
 from ...agent.tool_calling_loop import ToolCallingAgentLoop
 from ...app.history import QUARANTINE_DIR, STORAGE_PATH_VARIABLE, ChatSession, HistoryStore
 from ...app.sessions import SessionManager
@@ -398,12 +405,13 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         self.assertIn("applied", repr(provider.requests[0].messages))
 
     async def test_closing_saves_the_turn_that_it_stops(self) -> None:
-        """That turn ends after the window is gone, and it is saved once."""
+        """That turn ends after the window is gone, and it is saved once. The next window says so."""
         turn = await self._change_and_hang()
         await _restart(self._extension)
         self.assertTrue(turn.cancelled())
         self.assertEqual(len(self._files()), 1)
         self._assert_change_kept(self._extension.controller.history)
+        self.assertEqual(self._extension.window.transcript()[-1], ("notice", UNFINISHED_TEXT))
 
     async def test_closing_during_a_turn_keeps_the_turns_another_app_saved(self) -> None:
         """The stopped turn goes to a separate chat, as every other save at closing."""
