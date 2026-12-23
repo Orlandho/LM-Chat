@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question or conversation
+    url: https://github.com/Orlandho/LM-Chat/discussions
+    about: Ask how something works, or show what you made. Puedes escribir en español.
+  - name: Security problem
+    url: https://github.com/Orlandho/LM-Chat/security/advisories/new
+    about: Report it in private, not in an issue.

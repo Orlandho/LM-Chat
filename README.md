@@ -302,7 +302,21 @@ Client configuration, tools, results and saving: [docs/MCP_SERVER.md](docs/MCP_S
 - [For reviewers](docs/REVIEWERS.md): the files that show the key decisions.
 - [Security model](docs/SECURITY_MODEL.md): what is protected and what is not.
 - [QA matrix](docs/QA_MATRIX.md): what is tested, where, and what is manual.
-- [Changelog](docs/CHANGELOG.md) and [contribution rules](AGENTS.md).
+- [Changelog](docs/CHANGELOG.md).
+
+## Contributing
+
+Help is welcome, with code or without it. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, the checks and a
+map of the code, and most changes need no Omniverse, GPU, model or key. Three ways to start:
+
+- **Try it** with a Kit app, a model or an MCP client that is
+  [still untested](#status-and-limits), and
+  [say how it went](https://github.com/Orlandho/LM-Chat/issues/new?template=compatibility_report.yml).
+- **Take a** [good first issue](https://github.com/Orlandho/LM-Chat/labels/good%20first%20issue).
+- **Ask or suggest something** in [Discussions](https://github.com/Orlandho/LM-Chat/discussions).
+
+Report a vulnerability in private, as [SECURITY.md](SECURITY.md) says. AI agents follow
+[AGENTS.md](AGENTS.md).
 
 ## License
 

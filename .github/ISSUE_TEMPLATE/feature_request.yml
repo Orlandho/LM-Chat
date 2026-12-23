@@ -1,0 +1,42 @@
+name: Idea or improvement
+description: Something that LM Chat could do, or do better.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do, and what stops you today?
+      description: Puedes escribir en español.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: A sketch is enough. If you know other tools that do it well, name them.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Which part is it about?
+      multiple: true
+      options:
+        - Window in Omniverse
+        - Command line
+        - MCP server
+        - TypeScript agent
+        - Models and providers
+        - Scene tools
+        - Documentation
+        - I do not know
+    validations:
+      required: true
+  - type: dropdown
+    id: help
+    attributes:
+      label: Would you like to work on it?
+      options:
+        - Yes, with some guidance
+        - Yes, on my own
+        - No, it is only an idea
