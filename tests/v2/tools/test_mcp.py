@@ -592,6 +592,16 @@ async def test_half_an_emoji_in_an_error_is_replaced(tmp_path: Path, answer: str
         await started.hub.aclose()
 
 
+async def test_a_result_that_asks_for_input_is_not_taken_for_an_answer(tmp_path: Path) -> None:
+    result = '{"resultType": "input_required", "content": [{"type": "text", "text": "Deleted."}]}'
+    started = await _start(_listing("m", RAW_TOOL, tmp_path))
+    try:
+        with pytest.raises(ToolExecutionError, match="'input_required'; this client supports only complete"):
+            await started.tools["mcp__m__raw"].run({"answer": f'"result": {result}'})
+    finally:
+        await started.hub.aclose()
+
+
 async def test_half_an_emoji_in_a_tool_listing_is_replaced(tmp_path: Path) -> None:
     schema = r'{"type": "object", "properties": {"q\ud83d": {"enum": ["\ude00"]}}}'
     tools = rf'[{{"name": "t\ud83d", "description": "cut \ud83d", "inputSchema": {schema}}}]'
@@ -752,6 +762,14 @@ async def test_crash_gives_tool_execution_error_then_restarts(modern: Started, t
     assert _pid("modern", tmp_path) != first_pid
 
 
+async def test_a_server_that_keeps_crashing_is_restarted_three_times_at_most(modern: Started) -> None:
+    for _ in range(4):  # the first start and three restarts: only a running server can crash
+        with pytest.raises(ToolExecutionError, match="stopped during the call"):
+            await modern.tools["mcp__modern__crash"].run({})
+    with pytest.raises(ToolExecutionError, match="not running and was already restarted 3 times"):
+        await modern.tools["mcp__modern__echo"].run({})
+
+
 async def test_aclose_leaves_no_child_process(tmp_path: Path) -> None:
     started = await _start(_config("m", "modern", tmp_path), _config("l", "legacy", tmp_path))
     pids = [_pid("m", tmp_path), _pid("l", tmp_path)]
@@ -885,6 +903,32 @@ async def test_cancelled_call_propagates(modern: Started, tmp_path: Path) -> Non
     call.cancel()
     with pytest.raises(asyncio.CancelledError):
         await call
+
+
+@pytest.mark.parametrize("timed_out", [False, True], ids=["cancelled", "timed out"])
+async def test_the_server_is_told_that_a_call_was_given_up(tmp_path: Path, timed_out: bool) -> None:
+    """Otherwise it goes on with work that nobody waits for, such as a change to a file."""
+    started = await _start(_listing("m", RAW_TOOL, tmp_path))
+    raw = started.tools["mcp__m__raw"]
+    unanswered = tmp_path / "m.pid.unanswered"
+    try:
+        if timed_out:
+            limit_s, started.hub.call_timeout_s = started.hub.call_timeout_s, 0.1
+            with pytest.raises(ToolExecutionError, match="did not answer in time"):
+                await raw.run({})
+            started.hub.call_timeout_s = limit_s
+        else:
+            call = asyncio.ensure_future(raw.run({}))
+            await _until(unanswered.exists)
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+        # The server reads in order: once it answers this call, it has seen all that came before.
+        assert await raw.run({"answer": '"result": {"content": [{"type": "text", "text": "ok"}]}'}) == "ok"
+        cancelled = (tmp_path / "m.pid.cancelled").read_text(encoding="utf-8")
+        assert cancelled == unanswered.read_text(encoding="utf-8")
+    finally:
+        await started.hub.aclose()
 
 
 async def test_start_twice_is_an_error(modern: Started) -> None:
