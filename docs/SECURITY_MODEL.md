@@ -154,6 +154,11 @@ out of scope for 2.0 (ADR-006, rejected alternative 6).
   When Kit exits, any server still running is killed. Either way the process is ended
   through its own process handle (PID, with its child processes: `taskkill /PID /T /F`
   on Windows, its process group on POSIX), never by process name.
+- On Linux and macOS, the processes that a server started end with it, also when the server
+  ended by itself: they get SIGTERM, and SIGKILL after about two seconds. Nothing else is
+  signalled, and a process that left the server's process group (a daemon) is not found. On
+  Windows they are ended only while the server still runs: what a server leaves behind when it
+  ends by itself, or when its stdin is closed, stays.
 
 ## The untrusted-data envelope
 
@@ -199,7 +204,8 @@ its approval gate are not involved, so the trust model is different:
   are neither listed nor run. `run_python` and other EXTERNAL tools are never served.
 - **The input file is never modified.** Changes stay in memory. `save_stage` exists only
   with `--save-to`, takes no path from the model, and writes only that file, replacing it
-  if it exists. A target that is the input or any file the stage names is refused at each
+  if it exists. With `--save-on-exit`, off by default, the server writes the unsaved changes to
+  that same file when it ends, after the same checks. A target that is the input or any file the stage names is refused at each
   save (`scene/usd_layers.py`); the input and the layers already open are also refused at
   start-up. That covers sublayers, references, payloads, value clips, inactive prims,
   unselected variants, links to those files, and files that are named but missing. A

@@ -58,6 +58,14 @@ and `/undo` says how many when it reaches them. A turn that only used `apply_sce
 takes a few KB. One that ran `run_python` takes the text of each layer that the code changed,
 compressed.
 
+**When the system stops it.** SIGTERM (a service or a container that ends) and SIGHUP (the terminal
+or SSH session is gone) end the session at once, on Linux and macOS. The scene operation that is
+running finishes, `run_python` code is stopped and rolled back, and the MCP servers that the CLI
+started are closed, which takes about 4 seconds at most. Nothing is saved, not even with `--save` or
+`--save-as`, because the work is unfinished: the CLI says how many changes are lost. Each
+`apply_scene_ops` and `run_python` call that worked is one. With `--json` the number is `changes` in
+the object `not_saved`.
+
 **Notices.** A line in brackets says when an answer is incomplete and why (output limit, content
 filter, context window), when the conversation did not fit the model and was sent again shortened,
 and when the model declined a turn, which is then not sent again. The details are in
@@ -76,12 +84,13 @@ and that turn is not sent again either.
 | 2 | Usage error. |
 | 3 | Incomplete: a `--prompt` turn used up its tool round or repair budget, even if the model then answered, or ended with a tool call written as text instead of an answer. The changes you approved are still saved when `--save` or `--save-as` is given. |
 | 130 | Interrupted. |
+| 143, 129 | Stopped by SIGTERM, by SIGHUP. systemd takes 143 as a failure unless the unit has `SuccessExitStatus=143`. |
 
 A save never replaces work by surprise: `--save` refuses if the stage file changed on disk
 since it was opened, other existing files need `--overwrite` (in the REPL,
 `/save --overwrite FILE`), and a file the stage uses as a sublayer or reference is always
-refused. Nothing is saved at the end if a `--prompt` turn failed, if Ctrl-C ended the
-session, or if a cancelled turn left changes that you did not undo.
+refused. Nothing is saved at the end if a `--prompt` turn failed, if Ctrl-C or a signal ended
+the session, or if a cancelled turn left changes that you did not undo.
 
 Example (REPL, scripted provider; the model's text will differ):
 

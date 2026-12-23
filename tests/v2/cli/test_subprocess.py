@@ -12,15 +12,19 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from .helpers import REPO_ROOT, copy_example
+from ..tools.test_mcp import SERVER as FAKE_MCP_SERVER
+from ..tools.test_mcp import has_ended
+from .helpers import EXAMPLE_STAGE, REPO_ROOT, copy_example
 
 EXTENSION_ROOT = REPO_ROOT / "exts" / "orlandodorival.lm_chat"
 TIMEOUT_S = 120.0
@@ -293,6 +297,80 @@ async def test_the_container_of_the_tests_refuses_to_write(tmp_path: Path) -> No
     )
     code, out, err = await _run_cli(str(tmp_path / "new"), program=("-c", probe), env=env)
     assert (code, out.split()) == (0, ["RuntimeError", "OSError", "OSError"]), err
+
+
+class SilentServer(ChatServer):
+    """After its scripts, it takes the next request and does not answer until ``stop``."""
+
+    def __init__(self, *streams: list[bytes]) -> None:
+        super().__init__(*streams)
+        self.asked = asyncio.Event()
+        self._ends = asyncio.Event()
+
+    async def _chat(self, request: web.Request) -> web.StreamResponse:
+        if not self.streams:
+            self.asked.set()
+            await self._ends.wait()
+        return await super()._chat(request)
+
+    async def stop(self) -> None:
+        self._ends.set()
+        await super().stop()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows ends a process without a signal")
+@pytest.mark.parametrize(("name", "code"), [("SIGTERM", 143), ("SIGHUP", 129)])
+async def test_a_stop_signal_ends_the_cli_and_the_servers_it_started(
+    tmp_path: Path, name: str, code: int
+) -> None:
+    """In the middle of a turn that has changed the stage, with an MCP server that has a child process."""
+    ops = {"ops": [{"action": "create_prim", "path": "/World/Crate", "prim_type": "Cube"}]}
+    server = SilentServer(_tool_call_stream("call_1", "apply_scene_ops", json.dumps(ops)))
+    await server.start()
+    stage, settings, pid_file = copy_example(tmp_path), tmp_path / "settings.json", tmp_path / "mcp.pid"
+    data = {
+        "schema_version": 2,
+        "active_profile": "Local",
+        "profiles": [
+            {"name": "Local", "kind": "openai_compat", "base_url": server.base_url, "default_model": "m-1"}
+        ],
+        "mcp_servers": [
+            {
+                "name": "fake",
+                "command": sys.executable,
+                "args": [FAKE_MCP_SERVER, "modern+child", str(pid_file)],
+            }
+        ],
+    }
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "orlandodorival.lm_chat.cli", "--stage", str(stage),
+        "--settings", str(settings), "--prompt", "Add a crate", "--approve-writes", "--save",
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+        env=_environment(),
+    )  # fmt: skip
+    try:
+        async with asyncio.timeout(TIMEOUT_S):
+            await server.asked.wait()
+            child_file = tmp_path / "mcp.pid.child"
+            while not child_file.exists():  # noqa: ASYNC110 - another process creates it
+                await asyncio.sleep(0.02)
+            process.send_signal(getattr(signal, name))
+            process.send_signal(getattr(signal, name))  # one more changes nothing
+            _, err = await process.communicate()
+            assert process.returncode == code, err.decode()
+            assert f"1 change was not saved: {name} ended the session." in err.decode()
+            assert "Traceback" not in err.decode()
+            for file in (pid_file, child_file):
+                while not has_ended(int(file.read_text(encoding="utf-8"))):  # noqa: ASYNC110 - as above
+                    await asyncio.sleep(0.02)
+    finally:
+        if process.returncode is None:
+            process.kill()
+        await server.stop()
+    assert stage.read_bytes() == EXAMPLE_STAGE.read_bytes()
 
 
 async def test_python_m_help() -> None:

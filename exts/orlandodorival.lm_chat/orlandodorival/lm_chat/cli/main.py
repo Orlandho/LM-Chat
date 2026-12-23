@@ -12,6 +12,11 @@ Ctrl-C: while the session runs, SIGINT cancels the running turn (or the prompt).
 second Ctrl-C before that turn has unwound, or one during start-up, cancels the whole
 session; the resources are still closed. Exit codes: ``console.EXIT_*``.
 
+SIGTERM and SIGHUP (``scene.stopping``) cancel the whole session at once, between two steps of
+the event loop: a scene operation that is running finishes first. The console says how many
+changes are lost, nothing is saved, and the resources are closed. Exit code: 128 plus the
+signal's number. A session that is already closing goes on to its own end.
+
 Output: the conversation goes to stdout (text, or JSON lines with ``--json``); the
 banner, approval prompts and errors go to stderr. No API key is ever printed: the
 banner shows where a key comes from (``env:NAME``, ``file`` or ``none``), never its value.
@@ -39,6 +44,13 @@ from ..domain.errors import ConfigError, LMChatError, SceneUnavailableError
 from ..providers.base import redact_url
 from ..providers.presets import create_provider
 from ..scene.session_argument import without_session_argument
+from ..scene.stopping import (
+    exit_code_for,
+    handled_by,
+    let_signals_stop_the_start,
+    signals_wake,
+    stop_signals,
+)
 from ..scene.user_path import expand_user
 from .console import EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE, Console
 from .options import PROG, CliOptions, parse_args, resolve_settings
@@ -95,7 +107,7 @@ class _LogFormatter(logging.Formatter):
 
 
 class _Runner:
-    """Owns the event-loop part of a run and routes Ctrl-C to the console."""
+    """Owns the event-loop part of a run and routes Ctrl-C and the stop signals."""
 
     def __init__(
         self,
@@ -116,6 +128,9 @@ class _Runner:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._main: asyncio.Task[Any] | None = None
         self._console: Console | None = None
+        self._closing = False
+        self.stopped_by: signal.Signals | None = None
+        """The signal that ended the session before its end: SIGTERM or SIGHUP."""
 
     def on_sigint(self, _signum: int, _frame: FrameType | None) -> None:
         """SIGINT handler: hand Ctrl-C to the event loop, or stop when no loop runs."""
@@ -132,12 +147,29 @@ class _Runner:
         if self._main is not None:
             self._main.cancel()
 
+    def on_stop_signal(self, number: int, _frame: FrameType | None) -> None:
+        """SIGTERM or SIGHUP handler: hand it to the event loop, or to ``run`` when none runs yet."""
+        loop = self._loop
+        if loop is None:
+            self.stopped_by = signal.Signals(number)
+        elif not loop.is_closed():
+            loop.call_soon_threadsafe(self._stop, signal.Signals(number))
+
+    def _stop(self, number: signal.Signals) -> None:
+        if self._main is None or self._closing or self.stopped_by is not None:
+            return
+        self.stopped_by = number
+        self._main.cancel()
+
     async def run(self) -> int:
         """Build the agent, run the session, save, and close everything."""
         self._loop = asyncio.get_running_loop()
         self._main = asyncio.current_task()
         try:
-            return await self._run()
+            with signals_wake(self._loop):
+                if self.stopped_by is not None:
+                    raise asyncio.CancelledError
+                return await self._run()
         finally:
             self._loop = None
 
@@ -181,8 +213,13 @@ class _Runner:
             else:
                 code = await console.repl()
             return console.finish(code)
+        except asyncio.CancelledError:
+            # Before closing, which can take a few seconds.
+            console.report_unsaved("Ctrl-C" if self.stopped_by is None else self.stopped_by.name)
+            raise
         finally:
             self._console = None
+            self._closing = True
             await session.aclose()
 
     def _banner(self, session: StageSession, gate: TerminalApprovalGate, sink: EventSink) -> None:
@@ -291,6 +328,9 @@ def main(
         options = parse_args(argv, out=out, err=err)
     except SystemExit as stop:
         return _exit_status(stop)
+    on_main_thread = threading.current_thread() is threading.main_thread()
+    if on_main_thread:
+        let_signals_stop_the_start()
     env = os.environ if environ is None else environ
     prepared = _prepare(options, env, err)
     if isinstance(prepared, int):
@@ -305,15 +345,19 @@ def main(
     handler.setLevel(logging.WARNING)
     package_logger = logging.getLogger(_PACKAGE_LOGGER)
     package_logger.addHandler(handler)
-    on_main_thread = threading.current_thread() is threading.main_thread()
-    previous = signal.signal(signal.SIGINT, runner.on_sigint) if on_main_thread else None
     try:
-        return asyncio.run(runner.run())
+        with (
+            handled_by(runner.on_sigint, [signal.SIGINT] if on_main_thread else []),
+            handled_by(runner.on_stop_signal, stop_signals() if on_main_thread else []),
+        ):
+            return asyncio.run(runner.run())
     except (asyncio.CancelledError, KeyboardInterrupt):
-        err.write(f"\n{PROG}: interrupted\n")
-        err.flush()
-        return EXIT_INTERRUPTED
+        how, code = "interrupted", EXIT_INTERRUPTED
+        if (number := runner.stopped_by) is not None:
+            how, code = f"stopped by {number.name}", exit_code_for(number)
+        with contextlib.suppress(OSError):  # the terminal can be gone
+            err.write(f"\n{PROG}: {how}\n")
+            err.flush()
+        return code
     finally:
-        if previous is not None:
-            signal.signal(signal.SIGINT, previous)
         package_logger.removeHandler(handler)

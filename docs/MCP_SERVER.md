@@ -14,7 +14,8 @@ dependency that the Kit extension does not have.
 ```bash
 pip install mcp==2.4.0 usd-core==26.11   # the mcp-server extra in pyproject.toml
 export PYTHONPATH=<path-to-clone>/exts/orlandodorival.lm_chat
-python -m orlandodorival.lm_chat.mcp_server --stage scene.usda [--allow-writes] [--save-to out.usda]
+python -m orlandodorival.lm_chat.mcp_server --stage scene.usda \
+    [--allow-writes] [--save-to out.usda [--save-on-exit]]
 ```
 
 The client normally starts this command itself. Use absolute paths in its configuration.
@@ -107,7 +108,8 @@ home folder, a path that starts with `~` is an error: write it in full.
 
   `move_prim` and `group_prims` take longer in a large file, about 1.4 s with 100,000 prims: they
   read every prim to find what points to the ones that move.
-- Only `save_stage` writes a file, and only to `--save-to`, replacing it if it exists. The
+- Only `save_stage`, and the server itself with `--save-on-exit` (below), write a file, and only
+  to `--save-to`, replacing it if it exists. The
   server refuses a `--save-to` that is the `--stage` file or any other file the stage
   names, even one that is missing or not in use (an unselected variant, a value clip). One
   exception: of a name with variables that stands for several files, only one is known
@@ -127,3 +129,31 @@ home folder, a path that starts with `~` is an error: write it in full.
   `--stage`, the next save would replace the file you just saved.
 - As with the CLI, only the root layer is saved, and a relative reference breaks if
   `--save-to` is in another folder.
+
+**When the server ends.** It ends when the client closes stdin or stdout, on Ctrl-C (Ctrl-Break on
+Windows), and on Linux and macOS on SIGTERM and SIGHUP too. The call that is running finishes
+first. Then:
+
+- If changes were made since the last save, the log on stderr says how many are lost, for example
+  `the server ends, and 3 changes were not saved`. One `apply_scene_ops` call is one change,
+  however many of them can still be undone, and so is an `undo_last` of something already saved.
+- With `--save-on-exit`, which needs `--save-to`, they are saved to `--save-to` instead, never to
+  the `--stage` file. The checks are those of `save_stage`, except that the server waits at most 3
+  seconds for the list of the stage's files. If it cannot save, the log says how many changes were
+  not saved and why, and the exit code is 1.
+- Without unsaved changes it writes nothing, so a server that a client only starts and stops leaves
+  the file of an earlier one alone. One that did change something replaces it, as `save_stage` does.
+  To go on with that earlier work, give it as `--stage`, with another `--save-to`.
+- A client that follows the MCP specification closes stdin and ends the server by force some seconds
+  later: the official SDKs wait 2 seconds, and on Linux and macOS 2 more after SIGTERM. The save takes
+  well under a second for a small scene, and longer for a very large one. It writes another file first
+  and then replaces the target, so a server that is killed in the middle leaves the old file whole. On
+  Windows a client ends a server without a signal, so only the closed stdin gives it time to save.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The client disconnected, with or without unsaved changes. |
+| 1 | The stage could not be opened, a package is missing, or `--save-on-exit` could not save. |
+| 2 | Usage error. |
+| 130 | Ctrl-C. |
+| 143, 129 | SIGTERM, SIGHUP. A program started with `nohup` ignores SIGHUP. While the stage is still being opened, the signal itself ends the process, and shells show the same number. systemd takes 143 as a failure unless the unit has `SuccessExitStatus=143`. |

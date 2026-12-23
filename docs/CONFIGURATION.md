@@ -82,7 +82,11 @@ no live OpenAI call has succeeded yet.
   is told which tools ran, not what you wrote. If it keeps declining, start a new chat: an older turn
   can be the cause, for example in a chat that version 2.0.0 saved.
 - If you stop a turn after it changed something, or may have, the turn stays in the chat, so the model
-  knows about the change. If nothing had run, the turn leaves nothing.
+  knows about the change. If nothing had run, the turn leaves nothing. The same goes for closing LM Chat
+  or Omniverse during a turn. When you open the chat again, a notice under the turn says that it did not
+  finish. This needs Omniverse to close in order. If it crashes or is killed, what the running turn did is
+  not in the saved chat. Whether Omniverse closes in order when the system stops it (SIGTERM on Linux) has
+  not been checked yet.
 
 **Cost with Claude.** The adapter caches the tools and the system prompt between the requests of a
 turn (`providers/anthropic.py`). The CLI and the window do not report cost. The
