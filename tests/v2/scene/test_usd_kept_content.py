@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -485,3 +486,57 @@ def test_the_content_is_read_only_where_it_may_change(
     assert read == []
     _refused(usd, stage, GroupPrims(("/Scene/Group_01/Tree/Leaf", "/Scene/Group/Copy0")))
     assert read == ["/Scene/Group/Copy0", "/Scene/Group/Copy0/Leaf"]
+
+
+def test_the_paths_above_the_moves_are_collected_once(
+    usd: UsdApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """And not for each prim: grouping 5,000 cubes took 100 s instead of 3 s."""
+    stage = _open(usd, tmp_path, "".join(_prim("def Cube", f"Cube{number}") for number in range(20)))
+    module = import_module("orlandodorival.lm_chat.scene.usd_reparent")
+    edges = module._edges
+    calls: list[object] = []
+
+    def counted(moves: Any) -> Any:  # noqa: ANN401 - paths of pxr
+        calls.append(moves)
+        return edges(moves)
+
+    monkeypatch.setattr(module, "_edges", counted)
+    _apply(usd, stage, GroupPrims(tuple(f"/Cube{number}" for number in range(20))))
+    assert len(calls) == 1
+
+
+def test_a_target_outside_the_instance_of_a_part_does_not_count(usd: UsdApi, tmp_path: Path) -> None:
+    """USD answers with the target of any room, because the chairs of all share one prototype."""
+    chair = '(\ndefaultPrim = "Chair"\n)\n' + _prim("class", "Class")
+    chair += _prim("def Xform", "Chair", _prim("def Mesh", "Seat"), meta=_refers("</Class>", "inherits"))
+    room = '(\ndefaultPrim = "Room"\n)\n'
+    room += _prim("class", "Class", _prim("over", "Seat", "rel material:binding = </Room/Looks/Red>"))
+    room += _prim(
+        "def Xform",
+        "Room",
+        _prim("def Scope", "Looks", _prim("def Material", "Red")),
+        _prim("def", "Chair1", meta="instanceable = true\n" + _refers("@./chair.usda@")),
+        _prim("def", "Chair2", meta="instanceable = true\n" + _refers("@./chair.usda@")),
+    )
+    meta = _refers("@./room.usda@") + "\n" + _refers("</Base>", "specializes")
+    rooms = (_prim("def Xform", f"Room{number}", meta=meta) for number in range(3))
+    scene = _prim("class", "Base", "double cost = 1") + _prim("def Xform", "World", *rooms)
+    for run in range(8):  # which room it is differs from run to run
+        folder = tmp_path / str(run)
+        folder.mkdir()
+        stage = _open(usd, folder, scene, chair=chair, room=room)
+        _apply(usd, stage, MovePrim("/World/Room2", "/World/Other"))
+
+
+def test_a_refusal_of_a_large_group_names_a_few_prims_and_then_the_reason(
+    usd: UsdApi, tmp_path: Path
+) -> None:
+    legs = tuple(f"Leg{number}" for number in range(9))
+    chair = _prim("def Xform", "Chair", *(_prim("def Cube", leg) for leg in legs))
+    copy = _prim("def Xform", "Copy", *(_prim("over", leg, "int a = 1") for leg in legs))
+    copy = copy.replace("(\n\n)", f"(\n{_refers('</Chair>')}\n)", 1)
+    stage = _open(usd, tmp_path, chair + copy)
+    reason = _refused(usd, stage, GroupPrims((*(f"/Chair/{leg}" for leg in legs), "/Copy")))
+    named = ", ".join(f"/Chair/Leg{number}" for number in range(5))
+    assert reason.startswith(f"cannot move {named} and 5 more: /Copy/Leg0 would not keep its ")
