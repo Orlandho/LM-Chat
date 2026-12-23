@@ -76,8 +76,7 @@ POSIX file permissions.
 
 The 88 Kit tests need a Kit SDK, so CI does not run them;
 [`scripts/run_kit_tests.ps1`](scripts/run_kit_tests.ps1) does. On Kit 107.3.7, on the maintainer's
-machine, all 88 passed at commit `6f81e24` (2026-12-23), before the last changes of 2.0.1: how the settings
-file is read, one error message of MCP tools, and the version that MCP servers are told. None is in `kit/`.
+machine, all 88 passed at commit `a1b7b9e` (2026-12-23), whose files are those of `v2.0.1`.
 
 ## Architecture
 
