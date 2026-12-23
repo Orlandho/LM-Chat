@@ -60,8 +60,17 @@ _CLOSE = (1e-6, 1e-7)
 _KEEP_OP = 1e-9  # a rotate or scale this close is noise of the decomposition
 _PIVOT = "xformOp:translate:pivot"
 _COMMON_OPS = {"xformOp:translate", _PIVOT, "xformOp:rotateXYZ", "xformOp:scale", f"!invert!{_PIVOT}"}
-_ARCS = ("inheritPathList", "specializesList", "referenceList", "payloadList")
-_TARGETS = ("targetPathList", "connectionPathList")
+# The lists that point to prims: of a prim spec and of a property spec, each with its field.
+_ARCS: Mapping[str, str] = {
+    "inheritPathList": Sdf.PrimSpec.InheritPathsKey,
+    "specializesList": Sdf.PrimSpec.SpecializesKey,
+    "referenceList": Sdf.PrimSpec.ReferencesKey,
+    "payloadList": Sdf.PrimSpec.PayloadKey,
+}
+_TARGETS: Mapping[str, str] = {
+    "targetPathList": Sdf.RelationshipSpec.TargetsKey,
+    "connectionPathList": Sdf.AttributeSpec.ConnectionPathsKey,
+}
 _EXPRESSIONS = (Sdf.ValueTypeNames.PathExpression, Sdf.ValueTypeNames.PathExpressionArray)
 _RENDER_SETTINGS = "renderSettingsPrimPath"
 
@@ -340,12 +349,17 @@ def _cycles(stage: Usd.Stage, path: Sdf.Path, target: Sdf.Path) -> set[Sdf.Path]
 
 
 def _moved(path: Sdf.Path, steps: Sequence[_Moves]) -> Sdf.Path:
-    """Where ``path`` is after ``steps``."""
+    """Where ``path`` is after ``steps``. In one step no moved prim is below another."""
     for moves in steps:
-        source = next((source for source in moves if path.HasPrefix(source)), None)
+        source = next((prefix for prefix in path.GetPrefixes() if prefix in moves), None)
         if source is not None:
             path = path.ReplacePrefix(source, moves[source])
     return path
+
+
+def _owner(spec_path: Sdf.Path) -> Sdf.Path:
+    """The prim that has the spec, also when a variant holds it."""
+    return spec_path.StripAllVariantSelections().GetPrimPath()
 
 
 def _retarget(
@@ -357,6 +371,9 @@ def _retarget(
     references and payloads, and path expressions, in every variant, and the layer's
     relocates. Returns, for each one, the name of its list, the prim that has it and the new
     path (empty for an attribute with path expressions, which can hold several).
+
+    It visits every spec of the layer, so it asks for a field before it reads it, and reads
+    the plain value: the list editor of a spec costs over 20 times more, also for an empty list.
     """
 
     def new_item(item: Any) -> Any:  # noqa: ANN401 - Sdf.Path, Sdf.Reference or Sdf.Payload
@@ -373,25 +390,27 @@ def _retarget(
     found: list[tuple[str, Sdf.Path, Sdf.Path]] = []
     for spec_path in specs:
         spec = layer.GetObjectAtPath(spec_path)
-        owner = spec_path.StripAllVariantSelections().GetPrimPath()
         if isinstance(spec, Sdf.VariantSpec):  # its prim spec has the arcs authored on the variant
             spec = spec.primSpec
+        if spec is None:  # one target of a property, which has them all in its list
+            continue
         if (
             isinstance(spec, Sdf.AttributeSpec)
             and spec.typeName in _EXPRESSIONS
             and _retarget_expressions(layer, spec, steps, write=write)
         ):
-            found.append(("pathExpression", owner, Sdf.Path.emptyPath))
-        for name in _ARCS + _TARGETS:
-            edits = getattr(spec, name, None)
-            if edits is None:
+            found.append(("pathExpression", _owner(spec_path), Sdf.Path.emptyPath))
+        for name, field in (_ARCS if isinstance(spec, Sdf.PrimSpec) else _TARGETS).items():
+            if not spec.HasInfo(field):
                 continue
+            edits = spec.GetInfo(field)
             groups = ("explicit", "added", "prepended", "appended", "deleted", "ordered")
             items = [item for group in groups for item in getattr(edits, f"{group}Items")]
             changed = [new for new, item in ((new_item(item), item) for item in items) if new != item]
             if changed and write:
-                edits.ModifyItemEdits(new_item)
-            found += [(name, owner, new if isinstance(new, Sdf.Path) else new.primPath) for new in changed]
+                getattr(spec, name).ModifyItemEdits(new_item)
+            for new in changed:
+                found.append((name, _owner(spec_path), new if isinstance(new, Sdf.Path) else new.primPath))
     relocates = [(old, new) for old, new in layer.relocates]
     changed = [(_moved(old, steps), _moved(new, steps)) for old, new in relocates]
     if changed != relocates:
