@@ -110,9 +110,10 @@ def test_a_server_error_that_repeats_the_request_or_names_a_filter_is_still_temp
     for body in (echo, filtered):
         failure = failure_from_status(502, json.dumps(body), ())
         assert (failure.kind, failure.retryable) == (ProviderErrorKind.SERVER, True)
-    coded = {"error": {"code": "context_length_exceeded", "message": "see the log"}}
-    failure = failure_from_status(500, json.dumps(coded), ())
-    assert (failure.kind, failure.retryable) == (ProviderErrorKind.CONTEXT_LENGTH, False)
+    for field in ("code", "type"):
+        coded = {"error": {field: "context_length_exceeded", "message": "see the log"}}
+        failure = failure_from_status(500, json.dumps(coded), ())
+        assert (failure.kind, failure.retryable) == (ProviderErrorKind.CONTEXT_LENGTH, False)
 
 
 @pytest.mark.parametrize(
