@@ -62,8 +62,8 @@ this repository, failures included. In the 1 of 5, two attempts failed before th
 
 ### Test counts
 
-Measured in [CI](https://github.com/Orlandho/LM-Chat/actions/runs/51440097212) on Linux at commit
-`73617c3` (2026-12-23), the code of 2.0.1:
+Measured in [CI](https://github.com/Orlandho/LM-Chat/actions/runs/51448047951) on Linux at commit
+`394407b` (2026-12-23), the code of 2.0.1:
 
 | Suite | Result | Reproduce |
 |---|---|---|
@@ -76,8 +76,8 @@ POSIX file permissions.
 
 The 88 Kit tests need a Kit SDK, so CI does not run them;
 [`scripts/run_kit_tests.ps1`](scripts/run_kit_tests.ps1) does. On Kit 107.3.7, on the maintainer's
-machine, all 88 passed at commit `6f81e24` (2026-12-23). The code of 2.0.1 differs from it only in how the
-settings file is read, outside `kit/`.
+machine, all 88 passed at commit `6f81e24` (2026-12-23), before the last changes of 2.0.1: how the settings
+file is read, one error message of MCP tools, and the version that MCP servers are told. None is in `kit/`.
 
 ## Architecture
 

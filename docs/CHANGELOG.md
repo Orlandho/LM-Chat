@@ -6,7 +6,7 @@ y este proyecto se adhiere a [Semantic Versioning (SemVer 2.0.0)](https://semver
 
 ---
 
-## [2.0.1] - unreleased
+## [2.0.1] - 2026-12-23
 
 Fixes for 2.0.0. Python code in Omniverse is now off until you turn it on.
 
@@ -42,6 +42,8 @@ Fixes for 2.0.0. Python code in Omniverse is now off until you turn it on.
   extension off, the chat keeps it and the model is told about it. (LMCHAT-84, #228)
 - An answer that was cut says so and why. No tool call of an answer cut by a content filter or a full context
   window runs, as was already so for the output limit. (LMCHAT-84, #228)
+- When the answer of an MCP tool has a number that JSON does not allow, such as `NaN`, the error says that the
+  tool call may have run. Thanks to Paradoxicaly. (#229, #234)
 - Moving and grouping prims in big files is fast with the CLI and the MCP server: one prim in a file of
   100,000 took 2 to 2.5 s in place of 43 s on the test machine. (LMCHAT-86, #224)
 

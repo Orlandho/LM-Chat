@@ -1,7 +1,7 @@
 # QA matrix (v2)
 
 What is tested, where it runs and how far it is done. Checked against `develop` at
-73617c3 (2026-12-23), the code of 2.0.1. Paths are relative to the repository root.
+394407b (2026-12-23), the code of 2.0.1. Paths are relative to the repository root.
 
 Where it runs:
 
@@ -39,7 +39,8 @@ Where it runs:
 
 Kit suite: 88 tests (saved chats 31, smoke 20, scene gateway 18, acceptance 9, scene editing 5,
 Python executor 5). On Kit 107.3.7, on the maintainer's machine, all 88 passed at commit
-6f81e24 (2026-12-23). The code of 2.0.1 differs from it only in how the settings file is read.
+6f81e24 (2026-12-23), before the last changes of 2.0.1: how the settings file is read, one error
+message of MCP tools, and the version that MCP servers are told. None is in `kit/`.
 Kit 110: loads in Kit 110.1.x (maintainer check, 2026-12-15); test suite not run.
 
 Release ZIP: built from 3b62291 with the steps of `release.yml` (104 entries, one root folder) and used in
@@ -53,7 +54,7 @@ Page in **Window > Extensions** of the same SDK, at 3b62291, with the extension 
 search path: searching for `lm chat` gave one result, and its title, icon, page, preview image and
 changelog were shown. The copy in NVIDIA's registry has not been checked with version 2.
 
-[CI at 73617c3](https://github.com/Orlandho/LM-Chat/actions/runs/51440097212): 3,154 pytest tests
+[CI at 394407b](https://github.com/Orlandho/LM-Chat/actions/runs/51448047951): 3,154 pytest tests
 passed and 1 was skipped, with 96.6% coverage; on Windows, 3,152 passed and 3 were skipped (POSIX
 file permissions); 178 vitest tests passed and 1 was skipped, with 96.7% of lines; 26 end-to-end
 tests passed.
