@@ -62,8 +62,9 @@ Who enforces it:
   - It ends when another stage is open, compared at each call, and when the user opens another
     chat, starts a new one or deletes the open one. Ticking "remember" in a prompt that was
     shown for a stage that is no longer open approves nothing in advance.
-  - It does not cover a `set_attribute` that can run code or make USD contact another machine
-    (`Tool.must_ask`). The prompt then says why it asks. Those are:
+  - It does not cover a `set_attribute` whose name or value shows that it can run code or make USD
+    contact another machine (`Tool.must_ask`; "What is not protected" lists what this misses).
+    The prompt then says why it asks. Those are:
     - a value that names another machine: a UNC path or any `scheme://` (`scene/host_names.py`);
     - a USD variable expression (it starts with a backtick), because it can stand for any path;
     - `inputs:script`, `inputs:scriptPath` and `inputs:usePath`, which hold or choose the code of
@@ -318,9 +319,14 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
   and the user profile paths) reach every server.
 - **Remembered WRITE approvals.** After the user opts in, `apply_scene_ops` runs without
   asking, deletions included, until the opt-in ends. The changes stay undoable. What always asks
-  is told by the attribute's name and value alone. So it misses code that a node reads from an
-  attribute with another name (for example, one connected to `inputs:script`), a drive letter
-  mapped to a share, and a local link to one.
+  is told by the attribute's name and value alone. So it misses:
+  - code that a node reads from an attribute with another name (for example, one connected to
+    `inputs:script`);
+  - a Script Node that the scene already holds, with its code, outside any graph: `move_prim` can
+    bring it into one, where it may run;
+  - a drive letter mapped to a share, and a local link to one;
+  - a relative path in a layer opened from a share. In `//server/share/dir/scene.usda`,
+    `../../../other/share/a.png` is `//other/share/a.png`, a path on the machine `other`.
 - **Approved code that draws frames.** `run_python` code that calls Kit's `app.update()` lets the
   user act while it runs. A stage that the user opens in that time passes for one that the code
   opened, so the turn goes on in it. Its next edit still asks.

@@ -139,8 +139,10 @@ terminal event.
    - `READ`: never asks for approval.
    - `WRITE`: asks for approval. The gate may remember a per-session opt-in. Since LMCHAT-83
      the opt-in is for one stage and one chat, the window shows it and withdraws it with one
-     click, and a change that can run code or reach another machine asks in spite of it. The
-     command line, with one stage and maybe nobody to ask, keeps its opt-in for every `WRITE`.
+     click, and a change whose attribute name or value shows that it can run code or reach another
+     machine asks in spite of it. That is a check of text, with known misses (see "What is not
+     protected" in `docs/SECURITY_MODEL.md`). The command line, with one stage and maybe nobody to
+     ask, keeps its opt-in for every `WRITE`.
    - `EXTERNAL`: asks for approval on every call. It is never remembered.
    - An approval is for the stage that was open when the turn started. On another one, a call that
      acts on the stage is refused, before asking and again right before it runs. The exception is a
