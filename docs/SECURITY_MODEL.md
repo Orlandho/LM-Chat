@@ -204,7 +204,8 @@ its approval gate are not involved, so the trust model is different:
   are neither listed nor run. `run_python` and other EXTERNAL tools are never served.
 - **The input file is never modified.** Changes stay in memory. `save_stage` exists only
   with `--save-to`, takes no path from the model, and writes only that file, replacing it
-  if it exists. A target that is the input or any file the stage names is refused at each
+  if it exists. With `--save-on-exit`, off by default, the server writes the unsaved changes to
+  that same file when it ends, after the same checks. A target that is the input or any file the stage names is refused at each
   save (`scene/usd_layers.py`); the input and the layers already open are also refused at
   start-up. That covers sublayers, references, payloads, value clips, inactive prims,
   unselected variants, links to those files, and files that are named but missing. A
