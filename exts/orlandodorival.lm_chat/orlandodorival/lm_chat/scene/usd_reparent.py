@@ -53,9 +53,7 @@ it may move too (``followers`` names the direct ones), and one that references a
 moved prim loses that part. If that prim is the new parent and took its own transform from the
 moved one, the moved prim does not keep its position. USD does not compose the children of an
 inactive prim or the variants that are not selected, so the first keep their local transform, a
-cycle in the second is not found, and what either takes from elsewhere is not compared. Nor are
-the targets and path expressions that lead out of the instance that a prim is in: USD answers with
-those of any instance that shares its prototype.
+cycle in the second is not found, and what either takes from elsewhere is not compared.
 """
 
 from __future__ import annotations
@@ -487,7 +485,8 @@ def _content(prim: Usd.Prim, moves: _Moves) -> dict[str, Any]:
     own metadata, targets and values. Of an animated attribute, the values at the default time, at
     the start and at the end. Without the ops of a transform that ``PrimMover`` keeps, because it
     writes them again. Of an inactive prim, only that: the rest does not show. Of a prim in an
-    instance, only the targets in that instance, and no path expressions.
+    instance, only the targets in that instance; the others, and path expressions, by the specs that
+    give them, because USD answers with those of any instance that shares the prototype.
     """
     if not prim.IsActive():
         return {"active": False}
@@ -505,12 +504,15 @@ def _content(prim: Usd.Prim, moves: _Moves) -> dict[str, Any]:
         else:
             targets = item.GetConnections()
             samples = item.GetTimeSamples()
-            times = (_NOW, _START, _END) if samples else (_NOW,)
+            times = (_NOW, _START, _END) if samples or item.HasSpline() else (_NOW,)
             values = [_moved_value(item.Get(time), [moves]) for time in times]
             if instance and item.GetTypeName() in _EXPRESSIONS:
                 values = []
             values.append(samples)
         if instance:
+            is_link = isinstance(item, Usd.Relationship) or item.HasAuthoredConnections()
+            if is_link or item.GetTypeName() in _EXPRESSIONS:
+                values.append(item.GetPropertyStack(_NOW))
             targets = [target for target in targets if target.HasPrefix(instance)]
         found[f"property {item.GetName()}"] = (
             item.GetAllAuthoredMetadata(),
@@ -521,9 +523,10 @@ def _content(prim: Usd.Prim, moves: _Moves) -> dict[str, Any]:
 
 
 def _instance(prim: Usd.Prim) -> Sdf.Path | None:
-    """The innermost instance that ``prim`` is in, if any."""
+    """The innermost instance that ``prim`` is in, if any. What an instance itself has is not in it."""
     if not prim.IsInstanceProxy():
         return None
+    prim = prim.GetParent()
     while not prim.IsInstance():
         prim = prim.GetParent()
     return prim.GetPath()

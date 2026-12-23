@@ -540,3 +540,56 @@ def test_a_refusal_of_a_large_group_names_a_few_prims_and_then_the_reason(
     reason = _refused(usd, stage, GroupPrims((*(f"/Chair/{leg}" for leg in legs), "/Copy")))
     named = ", ".join(f"/Chair/Leg{number}" for number in range(5))
     assert reason.startswith(f"cannot move {named} and 5 more: /Copy/Leg0 would not keep its ")
+
+
+@pytest.mark.parametrize("is_instance", ["true", "false"])
+@pytest.mark.parametrize("arc", ["references", "inherits"])
+def test_a_copy_that_would_change_its_material_is_refused_also_as_an_instance(
+    usd: UsdApi, tmp_path: Path, arc: str, is_instance: str
+) -> None:
+    """The materials are outside the copy, where USD's answer about an instance cannot be trusted."""
+    kits = [
+        _prim(
+            "def Xform",
+            f"Kit{color}",
+            _prim("def Mesh", "Part", f"rel material:binding = </World/Looks/{color}>"),
+        )
+        for color in ("Red", "Blue")
+    ]
+    meta = f"instanceable = {is_instance}\n" + _refers("[</World/KitRed>, </World/KitBlue>]", arc)
+    looks = _prim("def Scope", "Looks", _prim("def Material", "Red"), _prim("def Material", "Blue"))
+    stage = _open(usd, tmp_path, _prim("def Xform", "World", looks, *kits, _prim("def", "Copy", meta=meta)))
+    reason = _refused(usd, stage, GroupPrims(("/World/KitRed/Part", "/World/Copy")))
+    assert "/World/Copy/Part would not keep its property material:binding" in reason
+
+
+def test_a_nested_instance_that_would_change_its_material_is_refused(usd: UsdApi, tmp_path: Path) -> None:
+    def kit(name: str, color: str) -> str:
+        looks = _prim("def Scope", "Looks", _prim("def Material", "Red"), _prim("def Material", "Blue"))
+        chair = _prim(
+            "def",
+            "Chair",
+            f"rel material:binding = </World/{name}/Looks/{color}>",
+            meta="instanceable = true\n" + _refers("@./chair.usda@</Chair>"),
+        )
+        return _prim("def Xform", name, looks, chair)
+
+    meta = "instanceable = true\n" + _refers("[</World/KitRed>, </World/KitBlue>]")
+    scene = _prim(
+        "def Xform", "World", kit("KitRed", "Red"), kit("KitBlue", "Blue"), _prim("def", "Copy", meta=meta)
+    )
+    chair = _prim("def Xform", "Chair", _prim("def Mesh", "Seat"))
+    stage = _open(usd, tmp_path, scene, chair=chair)
+    reason = _refused(usd, stage, GroupPrims(("/World/KitRed/Chair", "/World/Copy")))
+    assert "/World/Copy/Chair would not keep its property material:binding" in reason
+
+
+def test_an_animation_by_a_spline_is_not_lost(usd: UsdApi, tmp_path: Path) -> None:
+    """It has no time samples, and its default value can be the same."""
+    spline = "double h.spline = {\n0: 1; post linear,\n10: 5; post linear,\n}"
+    scene = _prim("def Xform", "Chair", _prim("def Mesh", "Leg", "double h = 1", spline))
+    scene += _prim("def", "Copy", meta=_refers("[</Chair>, @./part.usda@</Part>]"))
+    part = _prim("def Xform", "Part", _prim("def Mesh", "Leg", "double h = 1"))
+    stage = _open(usd, tmp_path, scene, part=part)
+    assert stage.GetPrimAtPath("/Copy/Leg").GetAttribute("h").Get(10) == 5
+    assert "keep its property h" in _refused(usd, stage, GroupPrims(("/Chair/Leg", "/Copy")))
