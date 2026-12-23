@@ -53,7 +53,8 @@ class ApprovalGate(Protocol):
     Rules:
         - The agent calls it for every WRITE and EXTERNAL call, before ``Tool.run``,
           except a repeat of a call it answered DENIED in the same turn: the agent
-          rejects that one without asking.
+          rejects that one without asking, unless it is a WRITE call and approved code of
+          the turn opened another stage since.
         - An implementation may auto-approve WRITE calls only if the user opted in for
           the session. It must ask the user for every EXTERNAL call.
         - Where the open stage or the chat can change, the opt-in ends with either of them,

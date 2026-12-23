@@ -224,6 +224,23 @@ async def test_an_edit_denied_in_the_first_stage_asks_again_in_the_one_the_code_
     assert (len(write.calls), send.calls) == (1, [])
 
 
+async def test_code_that_opens_no_stage_does_not_forget_a_denied_edit() -> None:
+    """With the approval for the session on, the edit would run without a question."""
+
+    class DenyingEdits(FakeGate):
+        async def request(self, request: ApprovalRequest) -> ApprovalDecision:
+            await super().request(request)
+            return ApprovalDecision.DENIED if request.tool_name == "write" else ApprovalDecision.APPROVED
+
+    scene, gate = StageScene(), DenyingEdits()
+    write = FakeTool("write", ToolEffect.WRITE)
+    code = FakeTool("code", ToolEffect.EXTERNAL, on_stage=True)
+    calls = enumerate(("write", "code", "write"))
+    rounds = [tool_round((f"c{number}", name, "{}")) for number, name in calls]
+    await _collect(_loop_with(FakeProvider(*rounds, text_round("Done.")), [write, code], gate, scene))
+    assert [r.call_id for r in gate.requests] == ["c0", "c1"]
+
+
 async def test_a_stage_the_user_opens_after_that_is_refused() -> None:
     scene, tool = StageScene(), FakeTool("write", ToolEffect.WRITE)
 
