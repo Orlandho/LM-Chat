@@ -100,6 +100,12 @@ def test_versions_are_synchronised_across_targets() -> None:
     assert SEMVER.match(check_version_sanity())
 
 
+def test_mcp_servers_are_told_the_version_of_the_package() -> None:
+    package = importlib.import_module("orlandodorival.lm_chat")
+    session = importlib.import_module("orlandodorival.lm_chat.tools._mcp_session")
+    assert session.CLIENT_INFO["version"] == package.__version__
+
+
 @pytest.mark.parametrize(
     ("current", "bump", "expected"),
     [

@@ -51,6 +51,10 @@ class McpConnectionClosed(McpError):
     """The server process exited or closed its stdout."""
 
 
+class McpInvalidResponseNumber(McpError):
+    """The response to an outstanding request contains a number that cannot be read."""
+
+
 class McpRpcError(McpError):
     """The server answered a request with a JSON-RPC error object."""
 
@@ -414,7 +418,7 @@ class StdioConnection:
             return  # late answer to a cancelled or timed-out request
         self.answered = True
         if not valid:  # said at once: ignoring it would let the request wait for its whole limit
-            future.set_exception(McpError(f"the server answered with {_NOT_FINITE}"))
+            future.set_exception(McpInvalidResponseNumber(f"the server answered with {_NOT_FINITE}"))
             return
         error = message.get("error")
         if isinstance(error, dict):
