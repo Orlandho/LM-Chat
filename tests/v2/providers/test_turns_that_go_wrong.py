@@ -123,6 +123,53 @@ async def test_a_greeting_works_after_a_turn_that_does_not_fit(adapter: Adapter,
     assert len(chat.history[0].content) > 2 * WINDOW  # the chat itself is complete
 
 
+LLAMA_CPP = "the request exceeds the available context size, try increasing it"
+LLAMA_CPP_LATER = "request (9000 tokens) exceeds the available context size (8192 tokens), try increasing it"
+LM_STUDIO = "The number of tokens to keep from the initial prompt is greater than the context length."
+LM_STUDIO_SIZE = "Context size has been exceeded."
+ANTHROPIC_OUTPUT = (
+    "input length and `max_tokens` exceed context limit: 180000 + 32000 > 200000, "
+    "decrease input length or `max_tokens` and try again"
+)
+
+
+@pytest.mark.parametrize(
+    ("adapter", "status", "error"),
+    [
+        (OPENAI, 400, {"code": 400, "message": LLAMA_CPP}),
+        (OPENAI, 400, {"code": 400, "message": LLAMA_CPP_LATER}),
+        (OPENAI, 400, LM_STUDIO),
+        (OPENAI, 400, LM_STUDIO_SIZE),
+        (OPENAI, 500, LM_STUDIO),
+        (OPENAI, 500, {"message": LM_STUDIO_SIZE}),
+        (OPENAI, 500, {"message": "This model's maximum context length is 8192 tokens."}),
+        (OPENAI, 200, LM_STUDIO),  # 200: inside the stream
+        (OPENAI, 200, {"message": LM_STUDIO_SIZE}),
+        (ANTHROPIC, 400, {"type": "invalid_request_error", "message": ANTHROPIC_OUTPUT}),
+    ],
+)
+async def test_an_overflow_is_recognised_in_the_words_of_each_server(
+    server: FakeServer, adapter: Adapter, status: int, error: str | dict[str, Any]
+) -> None:
+    def choose(body: dict[str, Any]) -> Script:
+        if len(json.dumps(body["messages"])) <= WINDOW:
+            return Script(chunks=adapter.text("Hello."))
+        payload = {"type": "error", "error": error}
+        if status == 200:
+            return Script(chunks=[sse(payload, event="error")])
+        return Script(status=status, body=json.dumps(payload))
+
+    server.script("POST", adapter.path, Script(choose=choose))
+    chat = Chat(adapter.make(server))
+
+    failed = await chat.ask("read this: " + "x" * 2 * WINDOW)
+    assert failed.error is not None
+    assert (failed.error.kind, failed.error.retryable) == (ProviderErrorKind.CONTEXT_LENGTH, False)
+    assert len(server.requests) == 1  # the same request would fail again
+
+    assert (await chat.ask("hello")).new_messages[-1].content == "Hello."
+
+
 @both
 async def test_a_chat_that_an_older_version_saved_too_long_works_again(
     adapter: Adapter, server: FakeServer, tmp_path: Path

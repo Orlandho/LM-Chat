@@ -1,6 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""What an error response says about trying again: the wait, and when it is about money."""
+"""What an error response says about trying again: the wait, and when it is about money.
+
+Also the words that must not turn an error into another one (LMCHAT-84).
+"""
 
 from __future__ import annotations
 
@@ -8,7 +11,7 @@ import json
 
 import pytest
 
-from orlandodorival.lm_chat.domain import JsonObject, ProviderErrorKind
+from orlandodorival.lm_chat.domain import JsonObject, JsonValue, ProviderErrorKind
 from orlandodorival.lm_chat.providers._http import failure_from_error_payload, failure_from_status
 
 
@@ -64,3 +67,40 @@ def test_a_spend_cap_or_an_empty_balance_is_never_retryable(error: JsonObject) -
 def test_a_plain_rate_limit_inside_a_stream_is_retryable() -> None:
     assert failure_from_error_payload({"type": "rate_limit_error", "message": "Slow down"}, ()).retryable
     assert failure_from_error_payload({"code": "rate_limit_exceeded"}, ()).retryable
+
+
+@pytest.mark.parametrize(
+    ("status", "message", "kind"),
+    [
+        (500, "context canceled", ProviderErrorKind.SERVER),
+        (500, "failed to allocate the context window", ProviderErrorKind.SERVER),
+        (503, "still loading the model with a context length of 8192", ProviderErrorKind.SERVER),
+        (500, "too many tokens in flight", ProviderErrorKind.SERVER),
+        (429, "too many tokens per minute", ProviderErrorKind.RATE_LIMIT),
+    ],
+)
+def test_a_mention_of_the_context_or_of_tokens_is_not_an_overflow(
+    status: int, message: str, kind: ProviderErrorKind
+) -> None:
+    failure = failure_from_status(status, json.dumps({"error": {"message": message}}), ())
+    assert (failure.kind, failure.retryable) == (kind, True)
+
+
+def test_a_token_rate_limit_inside_a_stream_is_not_an_overflow() -> None:
+    error: JsonObject = {"type": "rate_limit_error", "message": "too many tokens per minute"}
+    failure = failure_from_error_payload(error, ())
+    assert (failure.kind, failure.retryable) == (ProviderErrorKind.RATE_LIMIT, True)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"code": "invalid_value", "message": "content_filter is not a valid field"},
+        {"code": 400, "message": "Invalid prompt: the messages must alternate"},
+        {"type": "content_filter", "message": "no such option"},
+        "usage policy",
+    ],
+)
+def test_loose_words_about_a_filter_are_not_a_refusal(error: JsonValue) -> None:
+    assert failure_from_status(400, json.dumps({"error": error}), ()).kind is ProviderErrorKind.BAD_REQUEST
+    assert failure_from_error_payload(error, ()).kind is ProviderErrorKind.UNKNOWN
