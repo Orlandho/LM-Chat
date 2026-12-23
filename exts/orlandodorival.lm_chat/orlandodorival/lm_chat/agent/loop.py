@@ -56,8 +56,12 @@ class AgentLoop(Protocol):
            builds the system message from the prompt and a fresh scene snapshot; the
            snapshot is not stored in the history.
         2. The last event is always TurnFinished, unless the task is cancelled; then
-           CancelledError propagates and the history must not change. Scene changes
-           already applied stay applied and undoable.
+           CancelledError propagates. Scene changes already applied stay applied and
+           undoable. If a WRITE or EXTERNAL call had started, TurnFinished with STOPPED
+           comes first: its messages go into the history, so that the model knows of the
+           change. Otherwise there is no TurnFinished and the history must not change. A
+           host has to iterate to the end, and not await between two events: a cancellation
+           that arrives there does not reach the loop, which then cannot report the change.
         3. Tool calls of one round run sequentially in model order.
         4. When ``max_tool_rounds`` or ``max_repairs`` is exhausted, the loop makes one
            final request, whose tools cannot be called and which tells the model so, and
@@ -65,6 +69,16 @@ class AgentLoop(Protocol):
         5. A StreamError ends the turn with PROVIDER_ERROR and the messages so far, unless
            the request had no output and the error is a temporary one of the server: then
            the loop emits RetryScheduled, waits and sends the request again, twice at most.
+           If the model refused the turn, its messages have ``unsent`` set. So have those of a
+           turn whose last answer a content filter stopped before any text.
+        6. A call that acts on the stage never runs on another stage than the one that was
+           open when the turn started, or that the turn's own approved code opened since. It
+           gets an error result that says so.
+        7. Messages of ``history`` with ``unsent`` set are not sent. The loop tells the model
+           which tools had run in that turn, if any can change something.
+        8. A request that does not fit the model's context window, and had no text or tool
+           call yet, is sent again in a shorter form, twice at most, each time after
+           HistoryShortened. ``history`` and ``new_messages`` stay complete.
     """
 
     def run_turn(self, history: Sequence[Message], user_message: Message) -> AsyncIterator[AgentEvent]:

@@ -31,6 +31,16 @@ class SceneGateway(Protocol):
         SceneUnavailableError: no stage is open.
     """
 
+    def stage_key(self) -> object:
+        """Return the identity of the open stage. Never raises.
+
+        Opening another stage gives a different value, also when it is the same file again,
+        so a caller that must wait (for the user, for the model) can tell whether it still acts
+        on the stage it started with. None when no stage is open, or when the host never changes
+        the stage, as this default says.
+        """
+        return None
+
     def snapshot(self, limits: SnapshotLimits) -> SceneSnapshot:
         """Return a bounded, depth-first view of the stage."""
         ...

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import io
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -104,6 +105,18 @@ async def test_approve_writes_without_a_terminal_denies_external_calls() -> None
     assert not gate.interactive
     assert await gate.request(WRITE) is ApprovalDecision.APPROVED
     assert await gate.request(EXTERNAL) is ApprovalDecision.AUTO_DENIED
+
+
+async def test_an_approval_in_advance_covers_every_stage_change() -> None:
+    # Also what always asks in the window: the flag may run with nobody to ask (docs/SECURITY_MODEL.md).
+    script = replace(WRITE, must_ask="it sets an attribute that may hold code")
+    gate, _out, seen = _gate(policy=ApprovalPolicy.APPROVE_WRITES, interactive=False)
+    assert await gate.request(script) is ApprovalDecision.APPROVED
+    assert seen == [("c1", ApprovalDecision.APPROVED, "policy")]
+    gate, _out, seen = _gate("a\n")
+    assert await gate.request(WRITE) is ApprovalDecision.APPROVED
+    assert await gate.request(script) is ApprovalDecision.APPROVED
+    assert [source for _, _, source in seen] == ["user", "session"]
 
 
 async def test_deny_all_never_asks() -> None:

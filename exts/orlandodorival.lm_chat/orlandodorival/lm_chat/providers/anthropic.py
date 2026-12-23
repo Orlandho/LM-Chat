@@ -103,9 +103,9 @@ Deliberate choices:
       ``StreamError`` that says why, not with a ``Done`` that looks like an answer: a
       refusal, ``schema_enforcement_failed``, calls without ``tool_use``, and a token or
       context limit reached before any text (thinking can use up ``max_tokens``). Text cut
-      by a limit is still a ``Done`` with ``LENGTH``, and so are calls cut by ``max_tokens``:
-      the agent runs none of them and answers each with an error result, as the docs ask for
-      incomplete input of a non-strict tool. They do not say what to send as the ``input`` of
+      by a limit is still a ``Done``, with ``LENGTH`` or ``CONTEXT_WINDOW``, and so are calls cut
+      by ``max_tokens``: the agent runs none of them and answers each with an error result, as
+      the docs ask for incomplete input of a non-strict tool. They do not say what to send as the ``input`` of
       that call; it goes back empty. The page on stop reasons suggests another way, a retry
       of the request with a higher ``max_tokens``; the error result was chosen here, so that
       the model can send a shorter call. This is not confirmed with the live API yet. The
@@ -184,7 +184,7 @@ _STOP_REASONS = {
     "stop_sequence": FinishReason.STOP,
     "tool_use": FinishReason.TOOL_CALLS,
     "max_tokens": FinishReason.LENGTH,
-    "model_context_window_exceeded": FinishReason.LENGTH,
+    "model_context_window_exceeded": FinishReason.CONTEXT_WINDOW,
 }
 _USAGE_FIELDS = (
     "input_tokens",

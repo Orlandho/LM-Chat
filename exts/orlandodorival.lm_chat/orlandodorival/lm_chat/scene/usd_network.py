@@ -24,27 +24,14 @@ from typing import Any, cast
 
 from pxr import Sdf, Usd
 
-from .list_stage_files import on_local_device
+from .host_names import names_host
 
-# \\host and //host with any mix of slashes, \??\UNC\host, and scheme:// (or scheme:/) for
-# any scheme of two letters or more. "file:C:/x" and "file:/C:/x" are local files.
-_NAMES_HOST = re.compile(
-    r"^\s*(?:[/\\]{2}|[/\\]\?\?[/\\]|(?!file:/?[A-Za-z]:)[A-Za-z][A-Za-z0-9+.\-]+:[/\\])", re.IGNORECASE
-)
 _DRIVE = re.compile(r"^[A-Za-z]:")
 # A path that starts like this is not a search path: relative to its layer, absolute
 # (POSIX, UNC or a drive), or with a URI scheme (omniverse://, file:, anon:).
 _NOT_A_SEARCH_PATH = re.compile(r"^(?:\.{1,2}[/\\]|[/\\]|[A-Za-z][A-Za-z0-9+.\-]*:)")
 _HOST_ROOT = re.compile(r"^\s*((?:[A-Za-z][A-Za-z0-9+.\-]+:)?)/+([^/]*)")
 _FORMAT_ARGS = ":SDF_FORMAT_ARGS:"
-
-
-def names_host(path: str) -> bool:
-    r"""Whether ``path`` itself names another machine: a UNC path or any ``scheme://`` path.
-
-    ``\\?\C:\...`` is a local disk (``on_local_device``).
-    """
-    return _NAMES_HOST.match(path) is not None and not on_local_device(path.lstrip())
 
 
 def is_search_path(path: str) -> bool:

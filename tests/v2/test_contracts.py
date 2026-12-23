@@ -21,6 +21,7 @@ from orlandodorival.lm_chat.domain import (
     Message,
     ReasoningDelta,
     Role,
+    SetAttribute,
     SetTransform,
     StreamError,
     StreamEvent,
@@ -145,6 +146,13 @@ def test_scene_ops_validate_paths() -> None:
         DeletePrims(())
     with pytest.raises(ValueError):
         SetTransform("/World/Cube")
+
+
+@pytest.mark.parametrize("name", ["inputs:usePath\0:a", "inputs:script\0", "size\n"])
+def test_an_attribute_name_cannot_hide_a_part_that_usd_ignores(name: str) -> None:
+    # USD reads "inputs:usePath\0:a" as inputs:usePath, which is another name than the user approves.
+    with pytest.raises(ValueError, match="control characters"):
+        SetAttribute("/World/Node", name, True)
 
 
 def test_secrets_are_not_in_repr() -> None:
