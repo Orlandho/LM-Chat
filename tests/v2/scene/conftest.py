@@ -28,6 +28,7 @@ class UsdApi:
     UsdShade: ModuleType
     Sdf: ModuleType
     Gf: ModuleType
+    Tf: ModuleType
     Vt: ModuleType
     Ar: ModuleType
     network: ModuleType
@@ -73,6 +74,7 @@ def usd(_real_usd: usd_runtime.UsdRuntime) -> UsdApi:
         UsdShade=module("pxr.UsdShade"),
         Sdf=module("pxr.Sdf"),
         Gf=module("pxr.Gf"),
+        Tf=module("pxr.Tf"),
         Vt=module("pxr.Vt"),
         Ar=module("pxr.Ar"),
         network=module("orlandodorival.lm_chat.scene.usd_network"),

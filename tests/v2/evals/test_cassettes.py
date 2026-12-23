@@ -160,6 +160,18 @@ async def test_replay_reports_a_changed_request_and_a_changed_score(tmp_path: Pa
     assert result.notes == ["recorded as fail, replayed as pass"]
 
 
+async def test_a_change_after_the_first_request_makes_a_recording_stale(tmp_path: Path) -> None:
+    """A tool result, or an error text of the loop, is only in the later requests."""
+    await record(tmp_path, move_call(), answer("Moved."))
+    (cassette,) = find_cassettes(tmp_path)
+    _first, second = cassette.interactions
+    request: Any = second.request
+    assert request["messages"][-1]["role"] == "tool"
+    request["messages"][-1]["content"] += " One more word."
+    result = await replay(cassette)
+    assert (result.status, result.notes, result.stale_requests) == (Status.PASS, [], 1)
+
+
 async def test_ids_made_up_by_the_adapter_do_not_make_a_recording_stale(tmp_path: Path) -> None:
     call = json.loads(move_call()[0].decode().removeprefix("data: "))
     del call["choices"][0]["delta"]["tool_calls"][0]["id"]  # as some local servers do
