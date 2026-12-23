@@ -23,7 +23,7 @@ into the next round. The loop, not the tools, enforces the effect rules:
 - A stage that such an EXTERNAL call (``run_python``) opens becomes the one of the turn, so
   that "make a new stage and build a table" works. Only if the call never suspended: then
   nothing else ran, so the approved code opened it (``kit/python_executor.py`` tells of the
-  one exception).
+  one exception). There, a WRITE call that the user denied on the stage before asks again.
 
 Budgets (``AgentBudgets``) are counted separately. A tool round is a response that
 requests tools. A repair is a tool round with at least one invalid call: unknown
