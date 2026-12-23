@@ -40,11 +40,17 @@ Where it runs:
 
 Kit suite: 88 tests (saved chats 31, smoke 20, scene gateway 18, acceptance 9, scene editing 5,
 Python executor 5). On Kit 107.3.7, on the maintainer's machine, all 88 passed at commit
-6f81e24 (2026-12-23), before the last changes of 2.0.1: how the settings file is read, one error
-message of MCP tools, and the version that MCP servers are told. None is in `kit/`.
+a1b7b9e (2026-12-23), whose files are those of v2.0.1.
 Kit 110: loads in Kit 110.1.x (maintainer check, 2026-12-15); test suite not run.
 
-Release ZIP: built from 3b62291 with the steps of `release.yml` (104 entries, one root folder) and used in
+Release ZIP of 2.0.1: built from a1b7b9e with the steps of `release.yml` (106 entries, one root folder) and
+used in Kit SDK 107.3.7 with a new portable root and no other copy of the extension, without a visible
+window. It shows version 2.0.1. A chat with a local model, an approved edit and its undo, and turning the
+extension off and on gave no errors. With a settings file that lacks the comma next to
+`allow_python_in_kit`, the window was ready, the log named the comma, `run_python` asked for approval, and
+the file did not change.
+
+Release ZIP of 2.0.0: built from 3b62291 with the steps of `release.yml` (104 entries, one root folder) and used in
 Kit SDK 107.3.7 with a new portable root and no other copy of the extension. One start, a chat with a
 scripted server, an approved edit and its undo, a camera turned with the angles that `describe_prim`
 shows, disable and enable twice, and a hot reload gave no errors. The window was not visible
