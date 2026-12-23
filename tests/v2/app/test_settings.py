@@ -25,6 +25,7 @@ from orlandodorival.lm_chat.app.settings import (
     SettingsStore,
     default_settings,
     default_settings_path,
+    to_json,
 )
 from orlandodorival.lm_chat.domain import ConfigError
 from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
@@ -226,6 +227,105 @@ def test_python_in_kit_stays_off_when_the_file_has_the_field_twice(
         assert SettingsStore(path).load().allow_python_in_kit is False
     (warning,) = [r.getMessage() for r in caplog.records if "allow_python_in_kit" in r.getMessage()]
     assert warning == "settings: 'allow_python_in_kit' is in the file more than once; it stays off"
+
+
+PYTHON_ON = '"allow_python_in_kit": true'
+
+
+@pytest.mark.parametrize("file", ["v2", "v1", "one line"])
+@pytest.mark.parametrize("place", ["first", "last", "middle"])
+def test_python_in_kit_goes_on_without_its_comma(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, file: str, place: str
+) -> None:
+    """In Kit, a local model did not mention the comma in two of four answers."""
+    path = tmp_path / "settings.json"
+    old: dict[str, object] = {**(V1_FILE if file == "v1" else to_json(_sample()))}
+    old.pop("allow_python_in_kit", None)
+    text = json.dumps(old, indent=None if file == "one line" else 2)
+    path.write_text(text, encoding="utf-8")
+    before = SettingsStore(path).load()
+
+    if place == "first":
+        text = text.replace("{", "{" + PYTHON_ON, 1)
+    elif place == "last":
+        text = text.removesuffix("}").rstrip() + "\n  " + PYTHON_ON + "\n}"
+    else:  # neither the line above nor this one has its comma
+        end = text.index(",")
+        text = text[:end] + "\n  " + PYTHON_ON + "\n" + text[end + 1 :]
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(text)
+    path.write_text(text, encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        assert SettingsStore(path).load() == replace(before, allow_python_in_kit=True)
+    warnings = [r.getMessage() for r in caplog.records if "allow_python_in_kit" in r.getMessage()]
+    assert warnings == [
+        "settings: the comma next to 'allow_python_in_kit' is missing or not needed; correct it"
+    ]
+    assert path.read_text(encoding="utf-8") == text  # reading does not change the file
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{{{PYTHON_ON},}}",
+        f'{{"schema_version": 2, {PYTHON_ON} ,\n}}',
+        f'{{{PYTHON_ON},, "schema_version": 2}}',
+        '{"allow_python_in_kit" :true, }',
+    ],
+    ids=["new file", "last", "two commas", "other spaces"],
+)
+def test_python_in_kit_goes_on_with_a_comma_too_many(tmp_path: Path, text: str) -> None:
+    """A user types the line that the prompt gives, comma included, where no comma is needed."""
+    path = tmp_path / "settings.json"
+    path.write_text(text, encoding="utf-8")
+    assert SettingsStore(path).load().allow_python_in_kit is True
+
+
+@pytest.mark.parametrize("value", ["false", "true, " + PYTHON_ON])
+def test_a_missing_comma_does_not_turn_python_on_by_itself(tmp_path: Path, value: str) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(f'{{"allow_python_in_kit": {value} "schema_version": 2}}', encoding="utf-8")
+    assert SettingsStore(path).load().allow_python_in_kit is False
+
+
+@pytest.mark.parametrize(
+    ("text", "where"),
+    [
+        (f'{{{PYTHON_ON}, "schema_version": 2 "profiles": []}}', "line 1, column 51"),
+        (f'{{{PYTHON_ON} "schema_version": 2 "profiles": []}}', "line 1, column 30"),  # where the file breaks
+        ('{"allow_python_in_kit": True "schema_version": 2}', "line 1, column 25"),
+        (f'{{"schema_version": 2}} {{{PYTHON_ON}}}', "line 1, column 23"),
+        (f'{{{PYTHON_ON} "x": {"9" * 5000}}}', "line 1, column 30"),
+        (f'{{{PYTHON_ON} "x": {"[" * 100_000}', "line 1, column 30"),
+    ],
+    ids=["another comma", "both commas", "True", "two objects", "huge integer", "deep nesting"],
+)
+def test_only_the_commas_of_python_in_kit_may_be_wrong(tmp_path: Path, text: str, where: str) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ConfigError) as raised:
+        SettingsStore(path).load()
+    assert str(raised.value) == f"settings.json is not valid JSON ({where})"
+
+
+def test_another_missing_comma_is_not_blamed_on_python_in_kit(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(f'{{{PYTHON_ON}, "schema_version": 2 "profiles": []}}', encoding="utf-8")
+    with caplog.at_level(logging.WARNING), pytest.raises(ConfigError):
+        SettingsStore(path).load()
+    assert "allow_python_in_kit" not in caplog.text
+
+
+def test_a_comma_is_not_put_inside_a_text_that_quotes_the_field(tmp_path: Path) -> None:
+    """The file needs the repair, and the name of a profile looks like what is repaired."""
+    name = f'x {PYTHON_ON} "y" {{{PYTHON_ON},}}'
+    settings = AppSettings((replace(_sample().profile("Cloud"), name=name),), name)
+    path = tmp_path / "settings.json"
+    text = json.dumps(to_json(settings)).replace('"allow_python_in_kit": false', PYTHON_ON + ",")
+    path.write_text(text, encoding="utf-8")
+    assert SettingsStore(path).load() == replace(settings, allow_python_in_kit=True)
 
 
 @pytest.mark.parametrize("allowed", [True, False])

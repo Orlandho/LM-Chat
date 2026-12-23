@@ -31,6 +31,7 @@ from ..scene.file_lock import retry_while_locked
 _LOG = logging.getLogger(__name__)
 
 ObjectPairsHook = Callable[[list[tuple[str, JsonValue]]], JsonObject]  # what json.loads calls for each object
+JsonRepair = Callable[[str], str]  # from text that is not valid JSON to the text to try instead
 
 DIR_MODE = 0o700
 FILE_MODE = 0o600
@@ -199,24 +200,36 @@ def remove_stale_temp_files(directory: Path) -> int:
 
 
 def read_json_object(
-    path: Path, *, wait_for_lock: bool = False, object_pairs_hook: ObjectPairsHook | None = None
+    path: Path,
+    *,
+    wait_for_lock: bool = False,
+    object_pairs_hook: ObjectPairsHook | None = None,
+    repair: JsonRepair | None = None,
 ) -> JsonObject | None:
     """Read a JSON object from ``path``; None when the file does not exist.
 
-    ``object_pairs_hook`` and raises: see ``read_json_with_digest``.
+    ``object_pairs_hook``, ``repair`` and raises: see ``read_json_with_digest``.
     """
-    found = read_json_with_digest(path, wait_for_lock=wait_for_lock, object_pairs_hook=object_pairs_hook)
+    found = read_json_with_digest(
+        path, wait_for_lock=wait_for_lock, object_pairs_hook=object_pairs_hook, repair=repair
+    )
     return None if found is None else found[0]
 
 
 def read_json_with_digest(
-    path: Path, *, wait_for_lock: bool = False, object_pairs_hook: ObjectPairsHook | None = None
+    path: Path,
+    *,
+    wait_for_lock: bool = False,
+    object_pairs_hook: ObjectPairsHook | None = None,
+    repair: JsonRepair | None = None,
 ) -> tuple[JsonObject, str] | None:
     """Read a JSON object and the digest of the bytes it came from; None when there is no file.
 
     ``wait_for_lock``: see ``retry_while_locked``. ``object_pairs_hook`` makes each object from its
-    fields, repeated ones included; without it, the last one wins. Error messages name the file and the
-    problem, never its content. The digest is for ``replace_json_if_unchanged``.
+    fields, repeated ones included; without it, the last one wins. ``repair`` gets the text of a file that
+    is not valid JSON, and what it returns is read instead; when that is not valid either, the error is the
+    one of the file. The file is not changed. Error messages name the file and the problem, never its
+    content. The digest, of the bytes in the file, is for ``replace_json_if_unchanged``.
 
     Raises:
         CorruptFileError: the file is not UTF-8, not valid JSON, or does not hold a JSON
@@ -230,7 +243,7 @@ def read_json_with_digest(
     except OSError as exc:
         raise file_error("read", path, exc) from exc
     try:
-        decoded: object = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=object_pairs_hook)
+        decoded = _decode(raw.decode("utf-8-sig"), object_pairs_hook, repair)
     except UnicodeDecodeError as exc:
         raise _corrupt(path, "is not UTF-8 text") from exc
     except json.JSONDecodeError as exc:
@@ -240,3 +253,15 @@ def read_json_with_digest(
     if not isinstance(decoded, dict):
         raise _corrupt(path, "does not hold a JSON object")
     return cast("JsonObject", decoded), _digest(raw)
+
+
+def _decode(text: str, object_pairs_hook: ObjectPairsHook | None, repair: JsonRepair | None) -> object:
+    try:
+        return json.loads(text, object_pairs_hook=object_pairs_hook)
+    except json.JSONDecodeError as error:
+        if repair is None:
+            raise
+        try:
+            return json.loads(repair(text), object_pairs_hook=object_pairs_hook)
+        except (ValueError, RecursionError):
+            raise error from None
