@@ -80,6 +80,20 @@ def test_preview_shows_code_and_warnings() -> None:
     assert "no warnings (this does not mean the code is safe)" in quiet
 
 
+def test_only_the_kit_preview_says_above_the_code_what_ctrl_z_does_not_undo() -> None:
+    executor = FakeExecutor(ExecutionOutcome("", None, 0.0))
+    kit = RunPythonTool(executor).preview({"code": "print(1)"})
+    note, _, rest = kit.partition("\n")
+    assert note == (
+        "Ctrl+Z does not undo changes that this code makes with the USD API (pxr) directly, "
+        "nor changes to files, settings or the network."
+    )
+    assert rest.startswith(
+        "Python code to run in the Kit process (full process rights, not sandboxed):\nprint(1)\n"
+    )
+    assert "Ctrl+Z" not in RunPythonTool(executor, CLI_PYTHON_HOST).preview({"code": "print(1)"})
+
+
 @pytest.mark.parametrize(
     "arguments", [{}, {"code": ""}, {"code": "   "}, {"code": 3}, {"code": "x", "other": 1}]
 )
