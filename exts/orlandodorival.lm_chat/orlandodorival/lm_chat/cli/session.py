@@ -23,8 +23,9 @@ that ran nothing leaves the history as it was.
 Undo: before each turn the session takes a checkpoint of the stage (every layer it can
 change, and the edit target) and notes the history length. ``undo`` puts the last one
 back and drops that turn's messages, so one undo reverts the whole turn, however many
-batches it applied. Steps form a stack, one per turn. Files that code wrote to disk
-itself (``run_python``) are not reverted.
+batches it applied. Steps form a stack, one per turn. When they hold more than
+``MAX_UNDO_BYTES``, the oldest are dropped (``dropped_undo_steps``). Files that code wrote
+to disk itself (``run_python``) are not reverted.
 
 Saving: nothing is written unless the caller asks. ``save`` writes back to the file
 the stage was opened from; ``export`` writes another file. Both write the root layer
@@ -35,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,6 +52,7 @@ from ..domain.errors import LMChatError
 from ..domain.messages import Message, Role
 from ..providers.presets import create_provider
 from ..scene.gateway import SceneGateway
+from ..scene.undo_limit import MAX_UNDO_BYTES, drop_oldest
 from ..tools.base import Tool
 from ..tools.run_python import RunPythonTool
 from .python_executor import CLI_PYTHON_HOST, StagePythonExecutor
@@ -77,7 +80,7 @@ class EditableStage(Protocol):
         ...
 
     def checkpoint(self) -> str:
-        """A copy of the stage's edits, for ``restore``."""
+        """The stage's edits as they are now, for ``restore``. Hold it for as long as it is needed."""
         ...
 
     def restore(self, checkpoint: str) -> None:
@@ -109,6 +112,15 @@ class LayerAwareStage(Protocol):
     @property
     def changed_sublayers(self) -> tuple[str, ...]:
         """The other layers with unsaved edits, for display."""
+        ...
+
+    @property
+    def undo_bytes(self) -> int:
+        """The memory that the checkpoints still held take."""
+        ...
+
+    def content_id(self) -> str:
+        """Tells the content of the stage from any other, without the memory of a checkpoint."""
         ...
 
 
@@ -181,13 +193,16 @@ class StageSession:
     ) -> None:
         self._loop = loop
         self._stage = stage
+        # Asked once: before Python 3.12 the question itself reads every property of the protocol.
+        self._layers = stage if isinstance(stage, LayerAwareStage) else None
         self._description = description
         self._model = model
         self._tool_names = tool_names
         self._resources = tuple(resources)
         self._history: list[Message] = []
-        self._undo: list[_UndoStep] = []
-        self._saved = stage.checkpoint()
+        self._undo: deque[_UndoStep] = deque()
+        self._dropped = 0
+        self._saved = self.content_id()
         self._closed = False
 
     async def __aenter__(self) -> StageSession:
@@ -231,9 +246,18 @@ class StageSession:
     @property
     def changed(self) -> bool:
         """True when the stage differs from its files (as opened, or as last saved)."""
-        if isinstance(self._stage, LayerAwareStage):
-            return self._stage.changed or bool(self._stage.changed_sublayers)
-        return self._stage.checkpoint() != self._saved
+        if self._layers is not None:
+            return self._layers.changed or bool(self._layers.changed_sublayers)
+        return self.content_id() != self._saved
+
+    def content_id(self) -> str:
+        """Tells what the stage holds now from any other content: compare it, only."""
+        return self._stage.checkpoint() if self._layers is None else self._layers.content_id()
+
+    @property
+    def dropped_undo_steps(self) -> int:
+        """How many turns cannot be reverted any more, because the undo steps took too much memory."""
+        return self._dropped
 
     @property
     def unsaved_sublayers(self) -> tuple[str, ...]:
@@ -241,7 +265,7 @@ class StageSession:
 
         Only ``run_python`` can make them: ``apply_scene_ops`` edits the root layer.
         """
-        return self._stage.changed_sublayers if isinstance(self._stage, LayerAwareStage) else ()
+        return () if self._layers is None else self._layers.changed_sublayers
 
     @property
     def last_turn_changed_stage(self) -> bool:
@@ -265,6 +289,8 @@ class StageSession:
         finally:
             if isinstance(events, AsyncGenerator):
                 await events.aclose()
+            if (layers := self._layers) is not None:
+                self._dropped += drop_oldest(self._undo, lambda: layers.undo_bytes, MAX_UNDO_BYTES)
 
     async def ask(self, text: str, on_event: Callable[[AgentEvent], None] | None = None) -> TurnFinished:
         """Run one turn to its end, passing each event to ``on_event``; return ``TurnFinished``.
@@ -306,7 +332,7 @@ class StageSession:
     def save(self) -> Path:
         """Write the stage back to the file it was opened from. Raises SceneError."""
         path = self._stage.save()
-        self._saved = self._stage.checkpoint()
+        self._saved = self.content_id()
         return path
 
     def export(self, path: str | os.PathLike[str]) -> Path:
