@@ -257,11 +257,12 @@ def test_every_committed_live_result_has_its_recordings() -> None:
     assert unrecorded() == []
 
 
-def test_ci_replays_the_folder_where_cassettes_are_written() -> None:
+def test_ci_replays_the_folder_where_cassettes_are_written_on_linux_and_windows() -> None:
     workflow = (REPO_ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
     folder = CASSETTE_DIR.relative_to(REPO_ROOT).as_posix()
     condition = f"if: ${{{{ hashFiles('{folder}/**/*.json') != '' }}}}"
-    assert re.search(re.escape(condition) + r"\s+run: python -m evals run --mode replay\n", workflow)
+    replay = r"\s+run: python -m evals run --mode replay --fail-on-stale\n"
+    assert len(re.findall(re.escape(condition) + replay, workflow)) == 2
 
 
 def test_update_table_replaces_only_the_block() -> None:
