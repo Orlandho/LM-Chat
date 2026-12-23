@@ -12,14 +12,17 @@ Threading and async (ADR-006, concurrency model):
 
 Saved chats (``app.sessions.SessionManager``, when chat history is on):
     - The controller saves the session after every turn that ends without a provider
-      error. A stopped turn changes nothing (ADR-006), so nothing is saved for it. A
-      turn that a provider error ends stays in the open chat but is not saved by
+      error. A stopped turn is kept and saved if a call that can change something had
+      started, so that the model knows of the change (ADR-006); otherwise it leaves nothing.
+      A turn that a provider error ends stays in the open chat but is not saved by
       itself: the next turn that ends well, leaving the chat (Open, New chat), or
       closing the extension saves it too. Those last two saves never replace a file that
       another Kit app changed: the chat is saved as a separate one. If its file is
       gone, leaving saves a new chat, and closing saves nothing unless a damaged version
       of it is in quarantine. A notice says what leaving saved. The save after a
       turn replaces the file in any case.
+    - Closing stops the running turn, which ends only when the loop runs again: what it
+      leaves is saved at that point, with the same care as the other saves at closing.
     - If the save before Open or New chat fails, the chat stays open and the window
       offers "Discard and continue", a separate button, for that one action. Clicking
       the original control again only tries to save again, and any other action
@@ -39,12 +42,15 @@ import asyncio
 import logging
 from collections.abc import Callable, Sequence
 from functools import partial
+from itertools import zip_longest
 from typing import Protocol
 
 from omni import ui
 
 from ..agent.events import (
+    UNSENT_TEXT,
     AgentEvent,
+    HistoryShortened,
     RetryScheduled,
     RoundStarted,
     ToolCallFinished,
@@ -53,6 +59,7 @@ from ..agent.events import (
     TurnFinished,
     answer_notice,
     retry_text,
+    shortened_text,
 )
 from ..agent.loop import AgentLoop
 from ..app.history import SessionSummary
@@ -157,10 +164,11 @@ class ChatController:
         self._sessions = sessions
         self._saved = 0  # how many messages of the history are in the session file
         self._refused: Callable[[], bool] | None = None  # what ``discard_and_continue`` would do
+        self._closed = False
 
     @property
     def history(self) -> tuple[Message, ...]:
-        """Messages of the current session: every finished turn, in order."""
+        """Messages of the current session, in order: every finished turn, and what stopped ones left."""
         return tuple(self._history)
 
     @property
@@ -240,22 +248,31 @@ class ChatController:
     def close(self) -> asyncio.Task[None] | None:
         """Stop updating the view, cancel the running turn and save what is not saved yet.
 
-        Returns the task of that turn. The save writes one small file and never replaces
-        what another Kit app did to this chat (``SessionManager.record_at_exit``). A
-        failure is only logged, because the window is closing.
+        Returns the task of that turn, which has not ended yet: if it leaves something, it
+        saves that itself, in the same way.
         """
         self._view = None
+        self._closed = True
         self.stop()
-        if self._sessions is not None and self._has_unsaved():
-            try:
-                self._sessions.record_at_exit(self._history)
-                self._saved = len(self._history)
-            except ConfigError as exc:
-                _LOG.warning("LM-Chat: chat history not saved: %s", exc)
-            except Exception:
-                # Boundary: a bug in the history code must not stop the shutdown.
-                _LOG.exception("LM-Chat could not save the chat at shutdown")
+        self._save_at_exit()
         return self._task
+
+    def _save_at_exit(self) -> None:
+        """Save what is not saved yet, once the window is closing.
+
+        It writes one small file and never replaces what another Kit app did to this chat
+        (``SessionManager.record_at_exit``). A failure is only logged.
+        """
+        if self._sessions is None or not self._has_unsaved():
+            return
+        try:
+            self._sessions.record_at_exit(self._history)
+            self._saved = len(self._history)
+        except ConfigError as exc:
+            _LOG.warning("LM-Chat: chat history not saved: %s", exc)
+        except Exception:
+            # Boundary: a bug in the history code must not stop the shutdown.
+            _LOG.exception("LM-Chat could not save the chat at shutdown")
 
     # Saved chats
 
@@ -465,7 +482,9 @@ class ChatController:
                 if finished:
                     self._history.extend(event.new_messages)
                     # Before rendering: an error there must not leave the turn unsaved.
-                    if event.reason != TurnEndReason.PROVIDER_ERROR and (error := self._save()):
+                    if self._closed:
+                        self._save_at_exit()
+                    elif event.reason != TurnEndReason.PROVIDER_ERROR and (error := self._save()):
                         self.notify(f"Chat history not saved: {error}")
                 if self._view is not None:
                     self._view.show_event(event)
@@ -649,6 +668,9 @@ class ChatWindow(ChatView):
             self._reasoning = None
         elif isinstance(event, RetryScheduled):
             self._add(retry_text(event), "notice", style_name="notice")
+        elif isinstance(event, HistoryShortened):
+            self._reasoning = None  # what the request that did not fit had shown stays above the notice
+            self._add(shortened_text(event), "notice", style_name="notice")
         elif isinstance(event, ToolCallStarted):
             self._add(f"Tool call: {event.call.name} ({event.effect.value})", "tool", style_name="tool")
         elif isinstance(event, ToolCallFinished):
@@ -669,12 +691,15 @@ class ChatWindow(ChatView):
         self._add(text, "notice", style_name="notice")
 
     def show_messages(self, messages: Sequence[Message]) -> None:
-        """See ``ChatView.show_messages``. Reasoning is not shown again."""
+        """See ``ChatView.show_messages``. Reasoning is not shown again.
+
+        A turn that is not sent to the model again says so at its end.
+        """
         self._transcript.clear()
         self._entries.clear()
         self._streaming = None
         self._reasoning = None
-        for message in messages:
+        for message, following in zip_longest(messages, messages[1:]):
             if message.role == Role.USER:
                 self.turn_started(message.content)
             elif message.role == Role.ASSISTANT:
@@ -685,6 +710,8 @@ class ChatWindow(ChatView):
                     self._add(f"Tool call: {call.name}", "tool", style_name="tool")
             elif message.tool_result is not None:
                 self._show_tool_result(message.tool_result)
+            if message.unsent and (following is None or following.role == Role.USER):
+                self._add(UNSENT_TEXT, "notice", style_name="notice")
 
     def show_sessions(self, sessions: Sequence[SessionSummary], current_id: str) -> None:
         """See ``ChatView.show_sessions``."""

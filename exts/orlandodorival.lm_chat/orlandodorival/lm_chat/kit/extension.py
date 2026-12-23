@@ -34,8 +34,9 @@ Kit's loop (``LMChatExtension.closing``), and unregister the Kit command of
 ``kit.scene_gateway``. No undo group can be open at that point: ``atomic_undo_group``
 opens and closes its group within one synchronous call, with no ``await`` in between.
 A turn that is not saved yet (a provider error ended it, or its save failed) is saved
-first, in ``ChatController.close``, but never over what another Kit app did to that chat; a
-cancelled turn changes nothing. The application exit below does the same.
+first, in ``ChatController.close``, but never over what another Kit app did to that chat.
+The cancelled turn ends while the services close, and if it had run a call that can change
+something it is saved then, with the same care. The application exit below does the same.
 
 Application exit: Kit stops updating its loop, and ``omni.kit.async_engine`` cancels
 every task left when it shuts down, which would cut ``aclose`` short and could leave MCP
