@@ -27,7 +27,7 @@ rewrite. This page is the short path through it. Package paths are relative to
 | The loop enforces approval and budgets; every turn that is not cancelled ends with `TurnFinished`, and when the tool-round or repair budget runs out, one last request asks for an answer | `agent/tool_calling_loop.py` (module docstring, `_prepare`, `_TurnState`) |
 | Untrusted output is enveloped and escaped | `wrap_untrusted` in `agent/tool_calling_loop.py` |
 | All-or-nothing scene batches as one undo step, with rollback | `kit/undo.py`, `kit/scene_gateway.py` (module docstrings explain Kit command quirks) |
-| `run_python` is documented as trusted code, not a sandbox | `tools/run_python.py`, `kit/python_executor.py` |
+| `run_python` is off by default, and documented as trusted code, not a sandbox | `app/compose.py`, `tools/run_python.py`, `kit/python_executor.py` |
 | Provider streams never raise; failures become one `StreamError` | `providers/_http.py`, `providers/openai_compat.py`, `providers/anthropic.py`, `providers/gemini.py` |
 | Adapters cite the provider's documentation for what they do | docstrings of `providers/anthropic.py`, `ts/agent/src/providers/openai.ts` |
 | MCP client without the SDK, and why | module docstring of `tools/mcp.py` |
@@ -78,8 +78,9 @@ rewrite. This page is the short path through it. Package paths are relative to
 
 ## Intentionally out of scope for 2.0
 
-- **Isolation for `run_python`.** It runs in the Kit process with full rights, behind a
-  per-call approval. A separate process would need a remote stage API (ADR-006).
+- **Isolation for `run_python`.** It is off by default. When the user turns it on, it runs in the
+  Kit process with full rights, behind a per-call approval. A separate process would need a remote
+  stage API (ADR-006).
 - **Official provider SDKs, an agent framework and the `mcp` Python SDK inside Kit.** Three
   wire formats over Kit's bundled aiohttp are enough. The SDKs would risk version conflicts
   with packages Kit bundles (ADR-006), and the `mcp` SDK does conflict with them

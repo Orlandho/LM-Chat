@@ -78,7 +78,8 @@ turn (`providers/anthropic.py`). The CLI and the window do not report cost. The
    "profiles": [{"name": "LM Studio", "kind": "openai_compat",
                  "base_url": "http://localhost:1234/v1", "default_model": ""}],
    "mcp_servers": [{"name": "files", "command": "my-mcp-server", "args": [], "enabled": true}],
-   "budgets": {"max_tool_rounds": 8, "max_repairs": 2}}
+   "budgets": {"max_tool_rounds": 8, "max_repairs": 2},
+   "allow_python_in_kit": false}
   ```
 
   A v1 file is read too. A missing file gives built-in defaults with LM Studio active.
@@ -110,6 +111,36 @@ turn (`providers/anthropic.py`). The CLI and the window do not report cost. The
 - If the provider cannot be reached at startup (for example, LM Studio is not running), the
   Kit window opens and its status reads "Not connected: …" with the reason, or with a pointer
   to the Kit log for an unexpected error. The CLI prints the reason and exits with 1.
+
+## Python code in Kit
+
+`run_python` lets the model run Python code inside Omniverse, for what no other tool can do. It is off
+by default: the model is not offered it, and it is told to say so, and how to turn it on, when you ask
+for something that needs it. In 2.0.0 it was always on; after an update from 2.0.0 it is off until you
+turn it on.
+
+To turn it on, add this field at the top level of the settings file, with a comma between it and the
+next one. Then turn the LM Chat extension off and on in **Window > Extensions**, or restart Kit:
+
+```json
+"allow_python_in_kit": true
+```
+
+If you have no settings file, create `.omni_lm_chat/settings.json` in your home folder (on Windows,
+`%USERPROFILE%\.omni_lm_chat\settings.json`) with only this. The rest keeps its defaults:
+
+```json
+{"schema_version": 2, "allow_python_in_kit": true}
+```
+
+- Only `true`, without quotes, turns it on. With any other value it stays off, and the Kit log has a
+  warning unless the value is `false`.
+- Each run still asks you first and shows the code. The code has every right of the Kit process, and it
+  is not a sandbox. Ctrl+Z does not undo changes that it makes with the USD API directly, nor changes to
+  files, settings or the network. See the
+  [security model](SECURITY_MODEL.md#run_python-is-trusted-code-not-a-sandbox).
+- The CLI reads the same file but ignores this field. It has its own switch,
+  [`--enable-run-python`](CLI.md).
 
 ## Saved chats in the Kit window
 
