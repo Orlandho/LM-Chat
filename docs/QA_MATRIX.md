@@ -1,7 +1,7 @@
 # QA matrix (v2)
 
 What is tested, where it runs and how far it is done. Checked against `develop` at
-585f409 (2026-12-22), the code of 2.0.0. Paths are relative to the repository root.
+3b62291 (2026-12-22), the code of 2.0.0. Paths are relative to the repository root.
 
 Where it runs:
 
@@ -39,22 +39,25 @@ Where it runs:
 
 Kit suite: 66 tests (saved chats 24, scene gateway 16, smoke 12, scene editing 5, Python
 executor 5, acceptance 4). On Kit 107.3.7, on the maintainer's machine, all 66 passed at commit
-585f409 (2026-12-22). Kit 110: loads in Kit 110.1.x (maintainer check, 2026-12-15); test suite not
+3b62291 (2026-12-22). Kit 110: loads in Kit 110.1.x (maintainer check, 2026-12-15); test suite not
 run.
 
-Release ZIP: built from 585f409 with the steps of `release.yml` (104 entries, one root folder) and used in
-Kit SDK 107.3.7 with a new portable root and no other copy of the extension. Two starts, a chat with a
+Release ZIP: built from 3b62291 with the steps of `release.yml` (104 entries, one root folder) and used in
+Kit SDK 107.3.7 with a new portable root and no other copy of the extension. One start, a chat with a
 scripted server, an approved edit and its undo, a camera turned with the angles that `describe_prim`
 shows, disable and enable twice, and a hot reload gave no errors. The window was not visible
 (`--no-window`), and `omni.kit.uiapp`, which that SDK does not include, came from a local cache and not
-from NVIDIA's registry. That ZIP had the README and changelog of 585f409, so its SHA-256 is not the one
-of the published ZIP.
+from NVIDIA's registry. GitHub builds the published ZIP again, so its SHA-256 is another one.
 
-[CI at 585f409](https://github.com/Orlandho/LM-Chat/actions/runs/51163475396): 2,474 pytest tests
+Page in **Window > Extensions** of the same SDK, at 3b62291, with the extension folder added as a user
+search path: searching for `lm chat` gave one result, and its title, icon, page, preview image and
+changelog were shown. The copy in NVIDIA's registry has not been checked with version 2.
+
+[CI at 3b62291](https://github.com/Orlandho/LM-Chat/actions/runs/51202363147): 2,475 pytest tests
 passed and 1 was skipped, with 96.3% coverage; 178 vitest tests passed and 1 was skipped, with
 96.7% of lines; 26 end-to-end tests passed.
 
-On Windows at 585f409, on the maintainer's machine: 2,472 pytest tests passed and 3 were skipped
+On Windows at 3b62291, on the maintainer's machine: 2,473 pytest tests passed and 3 were skipped
 (POSIX file permissions). At 5b080a2, before its last changes, `test_mcp.py`, whose tests start and
 stop real processes, was run 50 times in a row and passed every time.
 
