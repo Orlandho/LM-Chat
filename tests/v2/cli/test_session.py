@@ -169,7 +169,9 @@ async def test_the_file_is_written_only_by_save_or_export(tmp_path: Path) -> Non
     await session.aclose()
 
 
-async def test_a_cancelled_turn_keeps_the_history_and_can_be_undone(tmp_path: Path) -> None:
+async def test_a_cancelled_turn_that_changed_the_stage_is_remembered_and_can_be_undone(
+    tmp_path: Path,
+) -> None:
     started = asyncio.Event()
 
     async def hang() -> AsyncIterator[StreamEvent]:
@@ -177,18 +179,41 @@ async def test_a_cancelled_turn_keeps_the_history_and_can_be_undone(tmp_path: Pa
         await asyncio.Event().wait()
         yield TextDelta("never")
 
-    provider = FakeProvider(tool_round(apply_call("c1", CREATE_CRATE)), hang)
+    provider = FakeProvider(text_round("Hi."), tool_round(apply_call("c1", CREATE_CRATE)), hang)
     async with await _session(tmp_path, provider) as session:
+        await session.ask("hello")
+        before = session.history
         task = asyncio.create_task(session.ask("Add a crate"))
         await started.wait()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
 
-        assert session.history == ()
+        assert [m.role for m in session.history[2:]] == [Role.USER, Role.ASSISTANT, Role.TOOL]
+        result = session.history[-1].tool_result
+        assert result is not None
+        assert "created: /World/Crate" in result.content
         assert has_prim(session.stage, CRATE)
         assert session.undo() is True
         assert not has_prim(session.stage, CRATE)
+        assert session.history == before
+
+
+async def test_a_turn_cancelled_before_any_change_leaves_the_history_as_it_was(tmp_path: Path) -> None:
+    started = asyncio.Event()
+
+    async def hang() -> AsyncIterator[StreamEvent]:
+        started.set()
+        await asyncio.Event().wait()
+        yield TextDelta("never")
+
+    async with await _session(tmp_path, FakeProvider(hang)) as session:
+        task = asyncio.create_task(session.ask("Add a crate"))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert session.history == ()
 
 
 async def test_provider_error_ends_the_turn_with_an_error(tmp_path: Path) -> None:

@@ -43,20 +43,45 @@ _STATUS_KINDS: dict[int, ProviderErrorKind] = {
 }
 _RETRYABLE = frozenset({ProviderErrorKind.RATE_LIMIT, ProviderErrorKind.SERVER, ProviderErrorKind.TIMEOUT})
 
-_CONTEXT_MARKERS = (
+# These say outright that the request does not fit, so they count whatever the status.
+_OVERFLOW_MARKERS = (
     "context_length_exceeded",
-    "context length",
-    "context window",
-    "maximum context",
+    "maximum context length is",
     "prompt is too long",
-    "too many tokens",
     "exceeds the context",
     "input is too long",
     # Gemini: "The input token count (N) exceeds the maximum number of tokens allowed (M)."
     # Not in the API reference; wording from errors quoted on Google's developer forum:
     # https://discuss.ai.google.dev/t/70784
     "exceeds the maximum number of tokens allowed",
+    # llama.cpp server: "the request exceeds the available context size, try increasing it"; later
+    # builds put token counts in it: https://github.com/ggml-org/llama.cpp/issues/17284
+    "exceeds the available context size",
+    # LM Studio: "The number of tokens to keep from the initial prompt is greater than the context
+    # length." https://github.com/zed-industries/zed/issues/33938 and
+    # https://github.com/lmstudio-ai/mlx-engine/issues/208
+    "greater than the context length",
+    # LM Studio too, by memory: no source found, and not seen live.
+    "context size has been exceeded",
+    # Anthropic: "input length and `max_tokens` exceed context limit: ..."
+    # https://github.com/strands-agents/sdk-python/pull/1078
+    "exceed context limit",
 )
+# These only mention it. That is enough when the server refused the request, but a server that
+# broke down (5xx) can say them too.
+_CONTEXT_MARKERS = (
+    *_OVERFLOW_MARKERS,
+    "context length",
+    "context window",
+    "maximum context",
+    "too many tokens",
+)
+
+# A prompt that a content filter stopped, by ``error.code`` (Azure: ``content_filter``,
+# https://learn.microsoft.com/azure/ai-foundry/openai/concepts/content-filter) or by OpenAI's exact
+# wording (https://community.openai.com/t/1391512).
+_REFUSAL_CODES = ("content_filter", "invalid_prompt")
+_REFUSAL_TEXT = "invalid prompt: your prompt was flagged as potentially violating our usage policy"
 
 # Gemini answers an invalid key with 400 (https://firebase.google.com/docs/ai-logic/error-codes)
 # or 401 (seen live), so the status alone is not enough.
@@ -80,6 +105,7 @@ _MONEY_MARKERS = (
     "prepaid credits",
     "prepayment credits",
 )
+_STATUS = re.compile(r"[45][0-9]{2}")  # some servers put the HTTP status in ``error.code``
 _SECONDS = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,9})?")
 
 
@@ -170,20 +196,26 @@ def failure_from_error_payload(error: object, secrets: tuple[str, ...]) -> HttpF
     """Classify an error object sent inside a 200 stream (both wire formats).
 
     Anthropic: https://platform.claude.com/docs/en/api/errors (``error.type`` values).
-    OpenAI-style servers send ``{"error": {"message", "type", "code"}}``.
+    OpenAI-style servers send ``{"error": {"message", "type", "code"}}``, and LM Studio can
+    send ``{"error": "<text>"}``.
     """
     obj = as_dict(error)
     raw_type = obj.get("type")
     raw_code = obj.get("code")
     label = f"{raw_type or ''} {raw_code or ''}".lower()
-    message = obj.get("message")
-    text = redact(message if isinstance(message, str) else "", secrets)[:_MAX_ERROR_TEXT]
+    status = int(str(raw_code)) if _STATUS.fullmatch(str(raw_code)) else 0
+    broken = status >= HTTPStatus.INTERNAL_SERVER_ERROR
+    broken = broken or any(w in label for w in ("overloaded", "api_error", "server_error"))
+    text = redact(_message_of(error), secrets)[:_MAX_ERROR_TEXT]
     if looks_like_invalid_key(f"{label} {text}"):
         kind, retryable = ProviderErrorKind.AUTH, False
-    elif looks_like_context_overflow(f"{label} {text}"):
-        kind, retryable = ProviderErrorKind.CONTEXT_LENGTH, False
-    elif "rate_limit" in label:
+    elif looks_like_refusal(error):
+        kind, retryable = ProviderErrorKind.REFUSAL, False
+    elif "rate_limit" in label or status == HTTPStatus.TOO_MANY_REQUESTS:
+        # Before the next one: "too many tokens per minute" is not about the context.
         kind, retryable = ProviderErrorKind.RATE_LIMIT, True
+    elif looks_like_context_overflow(f"{label} {text}", outright=broken):
+        kind, retryable = ProviderErrorKind.CONTEXT_LENGTH, False
     elif any(w in label for w in ("authentication", "permission", "invalid_api_key", "billing")):
         kind, retryable = ProviderErrorKind.AUTH, False
     elif "not_found" in label:
@@ -192,7 +224,7 @@ def failure_from_error_payload(error: object, secrets: tuple[str, ...]) -> HttpF
         kind, retryable = ProviderErrorKind.BAD_REQUEST, False
     elif "timeout" in label:
         kind, retryable = ProviderErrorKind.TIMEOUT, True
-    elif any(w in label for w in ("overloaded", "api_error", "server_error")):
+    elif broken:
         kind, retryable = ProviderErrorKind.SERVER, True
     else:
         kind, retryable = ProviderErrorKind.UNKNOWN, False
@@ -214,10 +246,18 @@ def secrets_of(config: ProviderConfig) -> tuple[str, ...]:
     return tuple(v for v in values if v)
 
 
-def looks_like_context_overflow(text: str) -> bool:
-    """True when an error body says the prompt exceeded the context window."""
+def looks_like_context_overflow(text: str, *, outright: bool = False) -> bool:
+    """True when an error body says the prompt exceeded the context window.
+
+    ``outright``: a mere mention of the context window does not count.
+    """
     lowered = text.lower()
-    return any(marker in lowered for marker in _CONTEXT_MARKERS)
+    return any(marker in lowered for marker in (_OVERFLOW_MARKERS if outright else _CONTEXT_MARKERS))
+
+
+def looks_like_refusal(error: object) -> bool:
+    """True when the ``error`` of a body says that a content filter stopped the prompt."""
+    return as_dict(error).get("code") in _REFUSAL_CODES or _REFUSAL_TEXT in _message_of(error).lower()
 
 
 def looks_like_invalid_key(text: str) -> bool:
@@ -271,11 +311,15 @@ def failure_from_status(
     suffix = f": {detail}" if detail else ""
     kind = ProviderErrorKind.AUTH if looks_like_invalid_key(body) else _STATUS_KINDS.get(status)
     if kind is None:
-        if status >= HTTPStatus.INTERNAL_SERVER_ERROR:  # includes Anthropic 529 (overloaded)
-            kind = ProviderErrorKind.SERVER
+        broken = status >= HTTPStatus.INTERNAL_SERVER_ERROR  # includes Anthropic 529 (overloaded)
+        if status == HTTPStatus.BAD_REQUEST and looks_like_refusal(_error_in(body)):
+            kind = ProviderErrorKind.REFUSAL
+        elif looks_like_context_overflow(_blamed_part(body) if broken else body, outright=broken):
+            # With a 5xx too: LM Studio can wrap this error in a 500, which would be sent again as it
+            # is and fail again (a third party says so: https://kingy.ai/ai-fix-finder/fix-lmstudio-context-500/).
+            kind = ProviderErrorKind.CONTEXT_LENGTH
         else:
-            overflow = looks_like_context_overflow(body)
-            kind = ProviderErrorKind.CONTEXT_LENGTH if overflow else ProviderErrorKind.BAD_REQUEST
+            kind = ProviderErrorKind.SERVER if broken else ProviderErrorKind.BAD_REQUEST
     retryable = kind in _RETRYABLE and should_retry.lower() != "false" and not _is_out_of_money(body)
     wait = _retry_after(retry_after, body)
     note = "" if wait is None else f" (retry after {wait:g} s)"
@@ -327,19 +371,28 @@ def _error_text(body: str) -> str:
     return message if message else body
 
 
+def _blamed_part(body: str) -> str:
+    """The ``error`` and the message of an error body, without the rest: it can repeat the request."""
+    return f"{json.dumps(_error_in(body))} {_error_text(body)}"
+
+
 def _message_in(parsed: object) -> str:
-    if not isinstance(parsed, dict):
-        return ""
-    obj = cast("JsonObject", parsed)
-    error = obj.get("error")
-    if isinstance(error, dict):
-        message = error.get("message")
-        if isinstance(message, str):
-            return message
-    elif isinstance(error, str):
-        return error
-    message = obj.get("message")
+    obj = as_dict(parsed)
+    return _message_of(obj.get("error")) or _message_of(obj)
+
+
+def _message_of(error: object) -> str:
+    """The text of an ``error``, which is an object with a ``message`` or the text itself."""
+    message = error if isinstance(error, str) else as_dict(error).get("message")
     return message if isinstance(message, str) else ""
+
+
+def _error_in(body: str) -> object:
+    """The ``error`` of a JSON body; None when there is none."""
+    try:
+        return as_dict(json.loads(body)).get("error")
+    except (ValueError, RecursionError):
+        return None
 
 
 class HttpClient:

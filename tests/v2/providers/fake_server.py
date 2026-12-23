@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypeVar, cast
 
@@ -32,6 +32,7 @@ class Script:
     delay_s: float = 0.0  # wait before answering at all
     bodies: list[str] = field(default_factory=lambda: [])  # one plain body per request, in order
     headers: Mapping[str, str] = field(default_factory=lambda: {})  # of a plain body
+    choose: Callable[[dict[str, Any]], Script] | None = None  # the answer, from the request's body
 
 
 @dataclass
@@ -83,6 +84,8 @@ class FakeServer:
             Recorded(request.method, request.path, dict(request.query), dict(request.headers), body)
         )
         script = self.scripts.get((request.method, request.path), Script(status=404, body="{}"))
+        if script.choose is not None:
+            script = script.choose(body or {})
         if script.delay_s:
             await asyncio.sleep(script.delay_s)
         if script.bodies:

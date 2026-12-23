@@ -14,6 +14,9 @@ script can follow a turn. Every object has a ``type``:
 - ``round_started``: ``index``, ``final_synthesis``;
 - ``retry_scheduled``: ``retry``, ``max_retries``, ``delay_s`` and ``error`` (as in
   ``turn_finished``): the request failed before any output and is sent again after the wait;
+- ``history_shortened``: ``step`` and ``error`` (as above): the request did not fit the
+  model's context window and is sent again with the earlier turns as an outline (``step`` 1),
+  or also with long tool results of this turn cut (2). The later requests of the turn too;
 - ``text_delta`` and ``reasoning_delta``: ``text``;
 - ``approval``: ``call_id``, ``tool``, ``effect``, ``decision`` (``approved`` or
   ``denied``) and ``source`` (``user``, ``policy``, ``session`` or ``no_terminal``). One
@@ -26,7 +29,10 @@ script can follow a turn. Every object has a ``type``:
 - ``turn_finished``: ``reason``, ``answer`` (the last assistant text; blank with the reason
   ``completed`` when the model ended the turn without a final answer), ``raw_answer``
   (null; when the model gave no answer, the text it ended with, and then ``answer`` is
-  empty), ``error`` (null, or ``kind``, ``message``, ``status``);
+  empty), ``cut_by`` (null; why ``answer`` is incomplete: ``output_limit``,
+  ``content_filter`` or ``context_window``), ``error`` (null, or ``kind``, ``message``,
+  ``status``). A turn that Ctrl-C cancelled has one, with the reason ``stopped`` and before
+  ``cancelled``, only if a call that can change something had started;
 - notices: ``cancelled``, ``undo``, ``saved``, ``not_saved``, ``error``, ``info``,
   each with a ``message`` and sometimes a ``path``.
 
@@ -41,6 +47,7 @@ from typing import Protocol, TextIO
 from ..agent.approval import ApprovalDecision, ApprovalRequest
 from ..agent.events import (
     AgentEvent,
+    HistoryShortened,
     RetryScheduled,
     RoundStarted,
     ToolCallFinished,
@@ -49,6 +56,7 @@ from ..agent.events import (
     TurnFinished,
     answer_notice,
     retry_text,
+    shortened_text,
 )
 from ..domain.events import ReasoningDelta, StreamError, TextDelta
 from ..domain.messages import ToolResult
@@ -114,6 +122,8 @@ class TextOutput(EventSink):
                 self._line("[budget reached: asking for a final answer without tools]")
             case RetryScheduled():
                 self.notice("retry", f"[{retry_text(event)}]")
+            case HistoryShortened():
+                self.notice("shortened", f"[{shortened_text(event)}]")
             case TurnFinished():
                 self._finish(event)
             case _:
@@ -166,6 +176,7 @@ def _turn_json(event: TurnFinished) -> JsonObject:
         "reason": event.reason.value,
         "answer": answer_text(event),
         "raw_answer": last_text(event) if event.no_answer else None,
+        "cut_by": None if event.cut_by is None else event.cut_by.value,
         "error": None if event.error is None else _error_json(event.error),
     }
 
@@ -187,6 +198,8 @@ def event_json(event: AgentEvent) -> JsonObject:
                 "delay_s": delay_s,
                 "error": _error_json(error),
             }
+        case HistoryShortened(step=step, error=error):
+            payload = {"type": "history_shortened", "step": step, "error": _error_json(error)}
         case ToolCallStarted(call=call, effect=effect):
             payload = {
                 "type": "tool_call_started",

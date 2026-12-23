@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import cast
 
-from orlandodorival.lm_chat.agent._bad_arguments import CUT_OFF_TEXT, NOT_RUN_TEXT
+from orlandodorival.lm_chat.agent._bad_arguments import CUT_OFF_TEXTS, NOT_RUN_TEXTS
 from orlandodorival.lm_chat.agent.tool_calling_loop import REPEATED_DENIAL_TEXT
 from orlandodorival.lm_chat.domain.messages import Message, Role, ToolCall
 from orlandodorival.lm_chat.domain.scene import DeletePrims, SceneOp
@@ -28,7 +28,8 @@ from .schema import validate
 
 DEFAULT_TOLERANCE = 1e-4
 READ_TOOL = "describe_prim"  # the only tool that returns attribute values
-_REPAIR_ERRORS = ("Error: invalid arguments", NOT_RUN_TEXT)
+_CUT_OFF_ERRORS = tuple(CUT_OFF_TEXTS.values())
+_REPAIR_ERRORS = ("Error: invalid arguments", *NOT_RUN_TEXTS.values())
 _MARKDOWN_ESCAPE = re.compile(r"\\(?=[!-/:-@\[-`{-~])")  # a backslash before punctuation: pallet\_v3
 
 
@@ -89,8 +90,8 @@ def tool_stats(messages: Iterable[Message], specs: dict[str, ToolSpec]) -> ToolS
     """Collect the tool calls of ``messages`` with their validity, errors, rounds and repairs.
 
     A repair is a round with an invalid call, or with arguments that fit the schema but
-    that the tool itself rejected (``ToolArgumentError``), or with complete calls that the
-    output limit kept from running. A call that repeats an id of its round is not valid: its
+    that the tool itself rejected (``ToolArgumentError``), or with complete calls that did not
+    run because the answer was cut. A call that repeats an id of its round is not valid: its
     result cannot be told apart. Nor is a call that was cut off, even before its arguments.
     """
     calls: list[ToolCallRecord] = []
@@ -108,7 +109,7 @@ def tool_stats(messages: Iterable[Message], specs: dict[str, ToolSpec]) -> ToolS
             result = message.tool_result
             call = pending.pop(0)
             spec = specs.get(call.name)
-            cut_off = result.content.startswith(CUT_OFF_TEXT)
+            cut_off = result.content.startswith(_CUT_OFF_ERRORS)
             valid = is_valid_call(call, specs) and call.id not in seen_ids and not cut_off
             seen_ids.add(call.id)
             round_bad = round_bad or not valid or result.content.startswith(_REPAIR_ERRORS)

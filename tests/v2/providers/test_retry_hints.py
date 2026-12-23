@@ -1,6 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""What an error response says about trying again: the wait, and when it is about money."""
+"""What an error response says about trying again: the wait, and when it is about money.
+
+Also the words that must not turn an error into another one (LMCHAT-84).
+"""
 
 from __future__ import annotations
 
@@ -8,7 +11,7 @@ import json
 
 import pytest
 
-from orlandodorival.lm_chat.domain import JsonObject, ProviderErrorKind
+from orlandodorival.lm_chat.domain import JsonObject, JsonValue, ProviderErrorKind
 from orlandodorival.lm_chat.providers._http import failure_from_error_payload, failure_from_status
 
 
@@ -64,3 +67,64 @@ def test_a_spend_cap_or_an_empty_balance_is_never_retryable(error: JsonObject) -
 def test_a_plain_rate_limit_inside_a_stream_is_retryable() -> None:
     assert failure_from_error_payload({"type": "rate_limit_error", "message": "Slow down"}, ()).retryable
     assert failure_from_error_payload({"code": "rate_limit_exceeded"}, ()).retryable
+
+
+@pytest.mark.parametrize(
+    ("status", "message", "kind"),
+    [
+        (500, "context canceled", ProviderErrorKind.SERVER),
+        (500, "failed to allocate the context window", ProviderErrorKind.SERVER),
+        (503, "still loading the model with a context length of 8192", ProviderErrorKind.SERVER),
+        (500, "too many tokens in flight", ProviderErrorKind.SERVER),
+        (429, "too many tokens per minute", ProviderErrorKind.RATE_LIMIT),
+    ],
+)
+def test_a_mention_of_the_context_or_of_tokens_is_not_an_overflow(
+    status: int, message: str, kind: ProviderErrorKind
+) -> None:
+    failure = failure_from_status(status, json.dumps({"error": {"message": message}}), ())
+    assert (failure.kind, failure.retryable) == (kind, True)
+
+
+@pytest.mark.parametrize(
+    ("error", "kind"),
+    [
+        ({"type": "rate_limit_error", "message": "too many tokens per minute"}, ProviderErrorKind.RATE_LIMIT),
+        ({"code": 429, "message": "too many tokens per minute"}, ProviderErrorKind.RATE_LIMIT),
+        ({"code": "429", "message": "too many tokens per minute"}, ProviderErrorKind.RATE_LIMIT),
+        ({"type": "overloaded_error", "message": "too many tokens in flight"}, ProviderErrorKind.SERVER),
+        ({"type": "server_error", "message": "no memory for the context window"}, ProviderErrorKind.SERVER),
+        ({"code": 503, "message": "loading, context length 8192"}, ProviderErrorKind.SERVER),
+    ],
+)
+def test_a_temporary_error_inside_a_stream_is_not_an_overflow(
+    error: JsonObject, kind: ProviderErrorKind
+) -> None:
+    failure = failure_from_error_payload(error, ())
+    assert (failure.kind, failure.retryable) == (kind, True)
+
+
+def test_a_server_error_that_repeats_the_request_or_names_a_filter_is_still_temporary() -> None:
+    echo = {"error": {"message": "bad gateway"}, "request": {"content": "why is my prompt is too long?"}}
+    filtered = {"error": {"code": "content_filter", "message": "the filter did not answer"}}
+    for body in (echo, filtered):
+        failure = failure_from_status(502, json.dumps(body), ())
+        assert (failure.kind, failure.retryable) == (ProviderErrorKind.SERVER, True)
+    for field in ("code", "type"):
+        coded = {"error": {field: "context_length_exceeded", "message": "see the log"}}
+        failure = failure_from_status(500, json.dumps(coded), ())
+        assert (failure.kind, failure.retryable) == (ProviderErrorKind.CONTEXT_LENGTH, False)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        {"code": "invalid_value", "message": "content_filter is not a valid field"},
+        {"code": 400, "message": "Invalid prompt: the messages must alternate"},
+        {"type": "content_filter", "message": "no such option"},
+        "usage policy",
+    ],
+)
+def test_loose_words_about_a_filter_are_not_a_refusal(error: JsonValue) -> None:
+    assert failure_from_status(400, json.dumps({"error": error}), ()).kind is ProviderErrorKind.BAD_REQUEST
+    assert failure_from_error_payload(error, ()).kind is ProviderErrorKind.UNKNOWN
