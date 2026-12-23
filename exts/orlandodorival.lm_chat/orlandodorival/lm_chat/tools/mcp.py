@@ -54,6 +54,7 @@ from ..domain.values import JsonObject
 from ._mcp_rpc import (
     McpConnectionClosed,
     McpError,
+    McpInvalidResponseNumber,
     McpRpcError,
     StdioConnection,
     kill_all_now,
@@ -244,6 +245,10 @@ class _McpTool(Tool):
         except McpConnectionClosed as exc:
             raise ToolExecutionError(
                 f"the MCP server {server_name!r} stopped during the call: {exc}"
+            ) from exc
+        except McpInvalidResponseNumber as exc:
+            raise ToolExecutionError(
+                f"MCP server {server_name!r}: {exc}; the tool call may have run"
             ) from exc
         except McpError as exc:
             raise ToolExecutionError(f"MCP server {server_name!r}: {exc}") from exc
