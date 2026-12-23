@@ -303,6 +303,14 @@ def test_an_op_without_its_effect_fails_and_is_rolled_back(usd: UsdApi, op: Scen
     assert stage.GetRootLayer().ExportToString() == before
 
 
+def test_a_move_that_did_not_happen_is_noticed(usd: UsdApi) -> None:
+    """Asked directly: with usd-core another check comes first, and Kit has only this one."""
+    stage = usd.new_world()
+    with pytest.raises(ValueError, match=r"^/World/Cube was not moved to /World/Box$"):
+        usd.gateway.verify_op(stage, MovePrim("/World/Cube", "/World/Box"))
+    usd.gateway.verify_op(stage, MovePrim("/World/Gone", "/World/Cube"))
+
+
 @pytest.mark.parametrize("new_path", ["/World/Looks", "/World/Looks/Inner", "/World/Looks/Red/Inner"])
 def test_a_move_to_itself_or_below_itself_says_so(usd: UsdApi, new_path: str) -> None:
     """Refused by name before anything is edited, not by whatever the layer says of it."""
