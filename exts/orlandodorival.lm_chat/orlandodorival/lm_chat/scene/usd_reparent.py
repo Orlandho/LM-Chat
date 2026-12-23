@@ -19,10 +19,23 @@ checked at the end, because a prim that references a moved prim takes its new op
 - ``ValueError`` when the position cannot be kept: the prim, or a parent on one side only,
   is animated, the new parent is singular (a zero scale), or the prim is inside an instance.
 - ``ValueError`` when the move makes a prim reference itself, for example under a prim that
-  references the moved one, when the new parent is inactive or in an instance, and when a
-  moved prim would lose a child that it takes from another layer or another moved prim.
+  references the moved one, when the new parent is inactive or in an instance, when another
+  layer or an arc on a parent keeps the prim at the old path, and when a moved prim would not
+  keep what it takes from other prims, layers and files (see below).
 - A prim with a nan or infinite local matrix has no position to keep: its ops stay as they are.
 - A prim that is not ``Xformable``, such as a Scope or a Material, has no transform.
+
+What a moved prim takes: all that it has comes from its opinions, the prim specs that USD finds
+for it in this layer and, through arcs such as references and variants, in others. The same
+opinions in the same order give the same, so ``PrimMover`` checks that they are still there. Where
+the move can take one away, or change where a path in one leads (``_can_change``), it compares
+what the prim shows instead (``_content``), because the prim may have the same from elsewhere:
+
+- ``ValueError`` when a child, the type, another field of the metadata or a property, with its
+  values and targets, is lost, new or changed;
+- of an inactive prim, only that it is still inactive;
+- not when a target or a path expression keeps the old path in another layer: that layer is
+  stale (``stale_layers``), and the result says so.
 
 What points to a moved prim: ``_retarget`` and ``_retarget_metadata`` list the kinds of path
 that follow it, each a field that USD itself reads as a prim path. These do not follow:
@@ -36,15 +49,17 @@ that follow it, each a field that USD itself reads as a prim path. These do not 
 - other files: one that names the prim by its path, and a reference that names this file.
 
 Limits: a prim outside the moved subtrees that references a moved prim takes its new ops, so
-it may move too (``followers`` names the direct ones). USD does not compose the children of
-an inactive prim or the variants that are not selected, so the first keep their local
-transform and a cycle in the second is not found.
+it may move too (``followers`` names the direct ones), and one that references a parent of the
+moved prim loses that part. USD does not compose the children of an inactive prim or the
+variants that are not selected, so the first keep their local transform, a cycle in the second
+is not found, and what either takes from elsewhere is not compared.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from pxr import Gf, Pcp, Sdf, Usd, UsdGeom
@@ -52,6 +67,7 @@ from pxr import Gf, Pcp, Sdf, Usd, UsdGeom
 from .usd_values import from_vec3, set_common_ops
 
 _NOW = Usd.TimeCode.Default()
+_START, _END = Usd.TimeCode.EarliestTime(), Usd.TimeCode(1e300)
 # Relative tolerances for the 3x3 part and for the translation of a matrix.
 _SAME = (1e-12, 1e-12)  # only the rounding of 64-bit floats: nothing to write
 # What an op may lose when it is written: a 32-bit rotate or scale, and a 32-bit translate
@@ -73,8 +89,23 @@ _TARGETS: Mapping[str, str] = {
 }
 _EXPRESSIONS = (Sdf.ValueTypeNames.PathExpression, Sdf.ValueTypeNames.PathExpressionArray)
 _RENDER_SETTINGS = "renderSettingsPrimPath"
+# The fields of a prim spec that hold its arcs. Reading one is cheaper than opening its list editor.
+_ARC_FIELDS = (
+    Sdf.PrimSpec.InheritPathsKey,
+    Sdf.PrimSpec.SpecializesKey,
+    Sdf.PrimSpec.ReferencesKey,
+    Sdf.PrimSpec.PayloadKey,
+)
 
 _Moves = Mapping[Sdf.Path, Sdf.Path]
+
+
+@dataclass(frozen=True, slots=True)
+class _Before:
+    """What a moved prim has before the move and must still have after it."""
+
+    opinions: list[Sdf.PrimSpec]  # strongest first; a spec object follows its spec when that moves
+    content: dict[str, Any] | None  # ``_content``, to compare instead of the opinions
 
 
 class PrimMover:
@@ -97,7 +128,7 @@ class PrimMover:
         paths = {Sdf.Path(source): Sdf.Path(target) for source, target in moves.items()}
         wanted: dict[Sdf.Path, Gf.Matrix4d] = {}
         old_cycles: set[Sdf.Path] = set()
-        subtrees: list[Sdf.Path] = []  # every moved prim, with a transform or not
+        before: dict[Sdf.Path, _Before] = {}  # every moved prim
         for source, target in paths.items():
             parent = self._stage.GetPrimAtPath(target.GetParentPath())
             if not parent.IsActive():
@@ -108,7 +139,7 @@ class PrimMover:
                 )
             wanted.update(_new_locals(self._stage, source, target))
             old_cycles |= _cycles(self._stage, source, target)
-            subtrees += [prim.GetPath() for prim in _subtree(self._stage, source)]
+            before.update(self._read(source, paths))
         edit = Sdf.BatchNamespaceEdit()
         for source, target in paths.items():
             edit.Add(source, target)
@@ -121,12 +152,7 @@ class PrimMover:
         for target in paths.values():
             for path in _cycles(self._stage, target, target) - {_moved(old, [paths]) for old in old_cycles}:
                 raise ValueError(f"cannot move {', '.join(moves)}: {path} would reference itself")
-        lost = next((old for old in subtrees if not self._stage.GetPrimAtPath(_moved(old, [paths]))), None)
-        if lost is not None:
-            raise ValueError(
-                f"cannot move {', '.join(moves)}: {lost} would disappear, because it comes from another "
-                "layer, or, through a reference or a similar arc, from a prim that is moved too"
-            )
+        self._check_kept(before, paths)
         written = self._keep_locals(wanted)
         self._followers += [
             (len(self._steps), owner)
@@ -135,6 +161,64 @@ class PrimMover:
             and not any(owner.HasPrefix(moved) for moved in paths.values())
             and any(path.HasPrefix(target) for path in written)
         ]
+
+    def _read(self, source: Sdf.Path, moves: _Moves) -> dict[Sdf.Path, _Before]:
+        """What each prim at or below ``source`` has. Its content only when needed: that is slow."""
+        found: dict[Sdf.Path, _Before] = {}
+        for prim in _subtree(self._stage, source):
+            path, opinions = prim.GetPath(), prim.GetPrimStack()
+            parent = found.get(path.GetParentPath())
+            if parent is None:
+                reads = _can_change(prim, self._layer, moves)
+            elif parent.content is not None:
+                reads = True
+            else:  # an arc of its own gives it a spec that is not below a spec of its parent
+                own = any(
+                    spec.name != path.name or spec.nameParent not in parent.opinions for spec in opinions
+                )
+                reads = own and _can_change(prim, self._layer, moves)
+            found[path] = _Before(opinions, _content(prim, moves) if reads else None)
+        return found
+
+    def _check_kept(self, before: Mapping[Sdf.Path, _Before], moves: _Moves) -> None:
+        """Raise ``ValueError`` when a prim was not moved, or lost something of ``before``."""
+        cannot = f"cannot move {', '.join(map(str, moves))}"
+        now = {old: self._stage.GetPrimAtPath(_moved(old, [moves])) for old in before}
+        lost = next((old for old, prim in now.items() if not prim), None)
+        if lost is not None:
+            raise ValueError(
+                f"{cannot}: {lost} would disappear, because it comes from another layer, or, through "
+                "a reference or a similar arc, from a prim that is moved too"
+            )
+        for source in moves:
+            left = self._stage.GetPrimAtPath(source)
+            if left:
+                spec = left.GetPrimStack()[0]
+                raise ValueError(
+                    f"{cannot}: {source} would still be there, because it also comes from {spec.path} "
+                    f"in {spec.layer.GetDisplayName()}"
+                )
+        # A path that another layer has as it was is stale, and the result says so: it is not lost.
+        reads = any(was.content is not None for was in before.values())
+        stale = moves if reads and self.stale_layers() else {}
+        for old, was in before.items():
+            if was.content is None:
+                opinions = now[old].GetPrimStack()
+                if opinions != was.opinions:
+                    # Only the first, strongest place of one counts, and USD may drop a second. There may
+                    # be new ones: USD opens a file that was missing when the prim was read.
+                    once = list(dict.fromkeys(was.opinions))
+                    if [o for o in dict.fromkeys(opinions) if o in once] != once:
+                        raise ValueError(f"{cannot}: {old} would not keep all its opinions")
+                continue
+            content = _content(now[old], stale)
+            for name in (*was.content, *content):
+                value, kept = was.content.get(name), content.get(name)
+                if kept != value and str(kept) != str(value):  # a nan is not itself
+                    raise ValueError(
+                        f"{cannot}: {old} would not keep its {name}, which it takes through a "
+                        "reference, a variant or a similar arc"
+                    )
 
     def _keep_locals(self, wanted: Mapping[Sdf.Path, Gf.Matrix4d]) -> set[Sdf.Path]:
         """Give each prim its local matrix. Returns those that had to be written.
@@ -345,6 +429,78 @@ def _cycles(stage: Usd.Stage, path: Sdf.Path, target: Sdf.Path) -> set[Sdf.Path]
     }
 
 
+def _can_change(prim: Usd.Prim, layer: Sdf.Layer, moves: _Moves) -> bool:
+    """Whether ``moves`` in ``layer`` can change what ``prim`` takes through its arcs.
+
+    An arc gives a prim (its end) what another one has (its source), and turns a path below the
+    source into one below the end. So it gives the same after the move, except in these cases:
+
+    - something moves out of, or into, its source or its end, which stays where it is;
+    - its source moves and ``_retarget`` does not edit the arc, because another layer has it or
+      because it names ``layer`` by its file;
+    - it is a specializes, or two arcs lead to one prim: which opinion is stronger, and whether
+      USD drops the second arc, depends on the depth of the paths.
+    """
+    lists = [
+        spec.GetInfo(field) for spec in prim.GetPrimStack() for field in _ARC_FIELDS if spec.HasInfo(field)
+    ]
+    items = [item for edits in lists for item in edits.GetAddedOrExplicitItems()]
+    sources = [(getattr(item, "assetPath", ""), getattr(item, "primPath", item)) for item in items]
+    if len(set(sources)) < len(sources):
+        return True
+    edges = {path for move in moves.items() for end in move for path in end.GetParentPath().GetPrefixes()}
+    for arc in Usd.PrimCompositionQuery(prim).GetCompositionArcs():
+        node = arc.GetTargetNode()
+        if node.IsRootNode() or not arc.HasSpecs():
+            continue
+        if arc.GetArcType() == Pcp.ArcTypeSpecialize:
+            return True
+        item = arc.GetIntroducingListEditor()[1]  # a reference, a payload, a path or a variant set
+        is_edited = arc.GetIntroducingLayer() == layer and not getattr(item, "assetPath", "")
+        if layer in node.layerStack.layers and not is_edited:
+            source = node.GetPathAtIntroduction()
+            if _moved(source, [moves]) != source:
+                return True
+        while not node.IsRootNode():  # this arc and those that lead from it to the prim
+            sides = ((node, node.GetPathAtIntroduction()), (node.parent, node.GetIntroPath()))
+            if any(layer in at.layerStack.layers and path in edges for at, path in sides):
+                return True
+            node = node.parent
+    return False
+
+
+def _content(prim: Usd.Prim, moves: _Moves) -> dict[str, Any]:
+    """What ``prim`` shows, with the paths in it as they are after ``moves``.
+
+    Its type, each field of its metadata, the names of its children, and each property with its
+    own metadata, targets and values. Of an animated attribute, the values at the default time, at
+    the start and at the end. Without the ops of a transform that ``PrimMover`` keeps, because it
+    writes them again. Of an inactive prim, only that: the rest does not show.
+    """
+    if not prim.IsActive():
+        return {"active": False}
+    found: dict[str, Any] = {"type": prim.GetTypeName(), **prim.GetAllAuthoredMetadata()}
+    found["children"] = sorted(prim.GetAllChildrenNames())
+    xformable = UsdGeom.Xformable(prim)
+    is_kept = xformable and not xformable.GetResetXformStack() and not _is_animated(xformable)
+    is_kept = is_kept and _is_finite(xformable.GetLocalTransformation(_NOW))
+    for item in prim.GetAuthoredProperties():
+        if is_kept and item.GetName().startswith("xformOp"):  # also xformOpOrder
+            continue
+        if isinstance(item, Usd.Relationship):
+            targets, values = item.GetTargets(), []
+        else:
+            targets = item.GetConnections()
+            values = [_moved_value(item.Get(time), [moves]) for time in (_NOW, _START, _END)]
+            values.append(item.GetTimeSamples())
+        found[f"property {item.GetName()}"] = (
+            item.GetAllAuthoredMetadata(),
+            [_moved(target, [moves]) for target in targets],
+            values,
+        )
+    return found
+
+
 # ------------------------------------------------------------------ what points to the prims
 
 
@@ -420,6 +576,16 @@ def _retarget(
     return found
 
 
+def _moved_value(value: Any, steps: Sequence[_Moves]) -> Any:  # noqa: ANN401 - any attribute value
+    """``value`` after ``steps``: only path expressions, one or an array of them, hold paths."""
+    if isinstance(value, Sdf.PathExpressionArray):
+        return Sdf.PathExpressionArray([_moved_value(item, steps) for item in value])
+    if isinstance(value, Sdf.PathExpression):
+        for source, target in (move for moves in steps for move in moves.items()):
+            value = value.ReplacePrefix(source, target)
+    return value
+
+
 def _retarget_expressions(
     layer: Sdf.Layer, spec: Sdf.AttributeSpec, steps: Sequence[_Moves], *, write: bool
 ) -> bool:
@@ -427,22 +593,13 @@ def _retarget_expressions(
 
     USD stores an expression with absolute paths, also one written as relative.
     """
-
-    def new_value(value: Any) -> Any:  # noqa: ANN401 - an expression, an array of them, a block or None
-        if isinstance(value, Sdf.PathExpressionArray):
-            return Sdf.PathExpressionArray([new_value(item) for item in value])
-        if isinstance(value, Sdf.PathExpression):
-            for source, target in (move for moves in steps for move in moves.items()):
-                value = value.ReplacePrefix(source, target)
-        return value
-
-    default = new_value(spec.default)
+    default = _moved_value(spec.default, steps)
     changed = default != spec.default
     if changed and write:
         spec.default = default
     for time in layer.ListTimeSamplesForPath(spec.path):
         old = layer.QueryTimeSample(spec.path, time)
-        new = new_value(old)
+        new = _moved_value(old, steps)
         if new != old:
             changed = True
             if write:
