@@ -32,7 +32,7 @@ python -m orlandodorival.lm_chat.cli --stage scene.usda --provider gemini --mode
 | `--approve-writes`, `--deny-all` | Approve stage changes without asking, or deny every change. |
 | `--save`, `--save-as FILE` | At the end, write the changes back to the stage file, or to another file. |
 | `--overwrite` | Let `--save-as` and `/save FILE` replace an existing file. |
-| `--enable-run-python` | Offer `run_python`, run in the CLI process. Off by default. |
+| `--enable-run-python` | Offer `run_python`, run in the CLI process. Off by default. The field `allow_python_in_kit` of the settings file is only for Kit: it does not turn it on here. |
 | `--json` | One JSON object per event on stdout (format in `cli/output.py`). |
 
 **Approvals.** READ tools run without asking. Each WRITE call (`apply_scene_ops`) and each

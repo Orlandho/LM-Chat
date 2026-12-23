@@ -103,8 +103,8 @@ flowchart LR
 - In the Python package, only `kit/` imports Omniverse modules and only `scene/` imports
   `pxr`, so everything outside `kit/` runs and is tested without Omniverse.
   [Tests check these import rules](tests/v2/test_import_boundaries.py) on every module.
-- Not drawn: `run_python`, an external tool that runs code the user has approved. It is on in
-  Kit, off by default in the CLI, and never offered by the MCP server.
+- Not drawn: `run_python`, an external tool that runs code the user has approved. It is off by
+  default in Kit and in the CLI, and never offered by the MCP server.
 
 More detail: [architecture overview](docs/architecture/overview.md) and the decision record,
 [ADR-006](docs/architecture/ADR-006-core-v2.md).
@@ -247,8 +247,9 @@ Limits of the design:
 
 - Prompt injection can still steer the model. The control is the approval of each call, not
   the untrusted-data wrapper.
-- `run_python` is not a sandbox and has no timeout. Approved code runs with the full rights of
-  its process.
+- `run_python` is off by default ([turn it on in Kit](docs/CONFIGURATION.md#python-code-in-kit)). It is
+  not a sandbox and has no timeout. Approved code runs with the full rights of its process, and in Kit
+  Ctrl+Z does not undo everything that it can change.
 - The Kit window has no settings screen or model picker.
 - When LM Chat is the MCP server, asking the user before a call is the client's job. The server
   is read-only unless it is started with `--allow-writes`.

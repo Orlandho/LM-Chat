@@ -23,7 +23,7 @@ Every tool declares one effect in its `ToolSpec` (`domain/tools.py`, `ToolEffect
 |---|---|---|---|
 | `READ` | Reads the stage or app state. | `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack` | Never asked. |
 | `WRITE` | Changes the open stage through `SceneGateway.apply`, as one undo step. | `apply_scene_ops` | Asked before each call. The prompt offers "Approve stage changes for the rest of this session", off by default. |
-| `EXTERNAL` | May act beyond the stage: files, network, processes, Kit settings. | `run_python`, every MCP tool (`mcp__<server>__<tool>`) | Asked before every call. Never remembered. |
+| `EXTERNAL` | May act beyond the stage: files, network, processes, Kit settings. | `run_python` (off by default), every MCP tool (`mcp__<server>__<tool>`) | Asked before every call. Never remembered. |
 
 Who enforces it:
 
@@ -49,6 +49,13 @@ Who enforces it:
 
 `tools/run_python.py` and `kit/python_executor.py`:
 
+- It is off by default. In Kit, only `"allow_python_in_kit": true` in the settings file turns it on
+  ([how](CONFIGURATION.md#python-code-in-kit)); any other value, or the field twice, leaves it off. While it
+  is off, the model is not offered it, and a call to it anyway, as an old chat can suggest, is refused as an
+  unknown tool without asking (`build_services` in `app/compose.py`). The CLI ignores that field and has its
+  own switch, `--enable-run-python`. The rest of this section is about Kit with it on.
+- Turning it off again takes effect only when the extension is turned off and on, or Kit restarts, because
+  the file is read only then. Until then the model can still ask to run code, whatever the file says.
 - The code runs in the Kit process, on the main thread, with every right that process
   has: files, network, subprocesses, Kit settings and extensions.
 - Its effect is EXTERNAL, so every call is confirmed. The approval prompt shows the full
@@ -76,7 +83,8 @@ Who enforces it:
   (`getattr`, `importlib`, the `omni` APIs). There is no import allowlist.
 - The code runs inside `atomic_undo_group`: the Kit commands it executes are one undo
   step, and they are undone if the code raises. Direct USD API edits (`attr.Set(...)`)
-  bypass Kit's undo stack and are neither undone nor rolled back.
+  bypass Kit's undo stack and are neither undone nor rolled back. Neither are changes to
+  files, settings or the network. The approval prompt says so above the code.
 - `sys.exit()`, `exit()` and `quit()` are reported as errors and do not close Kit. Code
   that calls `omni.kit.app.get_app().post_quit()` or `os._exit()` still ends Kit.
 - There is no timeout for this synchronous code. An endless loop freezes Kit.
@@ -310,6 +318,6 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
 - **Denial of service by the model's code.** Synchronous tools have no timeout, and a slow
   or endless `run_python` blocks Kit.
 - **Edits outside Kit's undo stack.** Direct USD API writes in `run_python` cannot be
-  undone or rolled back.
+  undone or rolled back. The approval prompt warns about it, but does not detect such writes.
 - **Plain HTTP.** Local presets (LM Studio, Ollama) use `http://`. The adapters accept any
   `http` or `https` base URL.

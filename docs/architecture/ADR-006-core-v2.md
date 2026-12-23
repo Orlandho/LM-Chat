@@ -137,7 +137,11 @@ terminal event.
    - The code runs in the Kit process with every right that process has: files,
      network, subprocesses, Kit settings and extensions.
    - Its effect is `EXTERNAL`, so every call is confirmed. The user sees the full
-     code plus lint warnings before approving.
+     code plus lint warnings before approving. Since 2.0.1 the prompt in Kit also says
+     what Ctrl+Z does not undo.
+   - It is off unless the user turns it on: in Kit with `allow_python_in_kit` in the
+     settings file (since 2.0.1; it was always on in 2.0.0), in the CLI with
+     `--enable-run-python`. While it is off, the system prompt does not name it.
    - The lint is a usability aid, not a security control. There is no import
      allowlist.
    - Real isolation would need a separate process that we can kill and that has no
