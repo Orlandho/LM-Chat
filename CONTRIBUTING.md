@@ -70,9 +70,9 @@ only need the line that sets `PYTHONPATH`. To run the extension from your clone,
 
 ## Check your change
 
-Run the checks of the part you changed. CI runs the first two groups on every pull request, and the Python
-tests on Windows too. It also asks for 80% coverage and replays the recorded evaluations. Run
-`python -m evals run --mode replay --fail-on-stale` too if you change `evals/`, `agent/`, `providers/` or
+Run the checks of the part you changed. CI runs the first two groups on every pull request, on Linux, and the
+Python tests on Windows, Linux ARM64 and macOS too. It also asks for 80% coverage and replays the recorded
+evaluations. Run `python -m evals run --mode replay --fail-on-stale` too if you change `evals/`, `agent/`, `providers/` or
 anything else that is sent to the model: the system prompt of the command line, or the text, the arguments
 or the results of a scene tool. If it names stale recordings, say so in the pull request: they have to be
 recorded again with the real models, which costs money, and the maintainer does it.
@@ -86,8 +86,8 @@ pyright
 python -m pytest
 ```
 
-`ruff format` fixes the format. The tests take a minute or two. On Linux, run them as a normal user and with a
-UTF-8 locale. As root, or without a UTF-8 locale, up to three tests fail because of the environment.
+`ruff format` fixes the format. The tests take a minute or two. Run them as a normal user: root can open
+every file, so on Linux and macOS the tests about files without permissions are skipped for root.
 
 **TypeScript,** with Node 26.13 or later, from `ts/agent`:
 

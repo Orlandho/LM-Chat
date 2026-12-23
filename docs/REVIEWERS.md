@@ -59,9 +59,10 @@ rewrite. This page is the short path through it. Package paths are relative to
   npm run test:e2e
   ```
 
-- GitHub Actions runs both on every pull request (`.github/workflows/test.yml`), with an 80%
-  coverage gate, branches included, on `evals/` and the package without `kit/`, and 85% of lines
-  on the TypeScript agent. Each run keeps the JUnit and coverage reports of pytest as the
+- GitHub Actions runs both on every pull request (`.github/workflows/test.yml`), pytest on Linux
+  (x64 and ARM64), Windows and macOS. On Linux x64 there is an 80% coverage gate, branches
+  included, on `evals/` and the package without `kit/`, and 85% of lines on the TypeScript
+  agent. Each run keeps the JUnit and coverage reports of pytest as the
   artifact `test-reports-<commit SHA>`.
 - Kit tests, locally with a Kit SDK (GitHub runners have none):
 
