@@ -491,6 +491,17 @@ def test_the_reason_names_the_ops_as_the_preview_numbers_them(scene: FakeScene) 
     assert f"2. set_attribute /World/Node.inputs:file = {url!r}" in tool.preview(arguments)
 
 
+def test_apply_preview_shows_every_op_of_the_largest_batch(scene: FakeScene) -> None:
+    """The user approves the whole batch, so no op may be left out of what they read."""
+    ops: list[JsonValue] = [
+        {"action": "create_prim", "path": f"/World/P{i}", "prim_type": "Cube"}
+        for i in range(1, MAX_OPS_PER_BATCH + 1)
+    ]
+    header, *lines = _tools(scene)["apply_scene_ops"].preview({"ops": ops}).splitlines()
+    assert header.startswith(f"{MAX_OPS_PER_BATCH} scene op(s)")
+    assert lines == [f"{i}. create_prim /World/P{i} (Cube)" for i in range(1, MAX_OPS_PER_BATCH + 1)]
+
+
 def test_apply_preview_shows_every_digit_of_the_numbers(scene: FakeScene) -> None:
     """The user approves what will be applied, not a rounded form of it."""
     transform: JsonValue = {
@@ -657,6 +668,12 @@ async def test_find_prims_maps_the_query(scene: FakeScene) -> None:
     assert text == "1 prim(s):\n/World/Cube"
     with pytest.raises(ToolArgumentError):
         await tool.run({"limit": "5"})
+
+
+async def test_find_prims_says_when_it_reached_its_limit(scene: FakeScene) -> None:
+    """Without the note the model takes the first matches for all of them."""
+    text = await _tools(scene)["find_prims"].run({"limit": 1})  # the scene has one match for any query
+    assert text == "1 prim(s):\n/World/Cube\n[limit of 1 reached]"
 
 
 async def test_audit_missing_assets_groups_by_layer(scene: FakeScene) -> None:

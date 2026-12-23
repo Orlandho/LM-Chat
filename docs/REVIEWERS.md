@@ -101,4 +101,4 @@ rewrite. This page is the short path through it. Package paths are relative to
 - A person at the keyboard in Kit: all input was scripted. The ten functional scenarios ran with one
   local model only; Claude has run in Kit only for the frame-time measurement.
 - The frame-time target in the viewport during an edit. At Kit's default limit, Kit alone misses it too:
-  [measurements](acceptance/kit-claude.md).
+  [record](acceptance/kit-claude.md).

@@ -4,13 +4,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from typing import NamedTuple
 
+import aiohttp
 import pytest
 
-from orlandodorival.lm_chat.domain import Message, ProviderError, ProviderErrorKind, StreamError
+from orlandodorival.lm_chat.domain import Message, ProviderError, ProviderErrorKind, StreamError, TextDelta
 from orlandodorival.lm_chat.providers import ChatRequest, ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.providers.anthropic import AnthropicProvider
 from orlandodorival.lm_chat.providers.base import ChatProvider
@@ -56,6 +58,33 @@ async def other_host() -> AsyncIterator[FakeServer]:
     await server.start()
     yield server
     await server.stop()
+
+
+async def test_the_connection_of_an_answer_that_was_given_up_is_closed_and_not_released(
+    server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``release`` would call it good for the next request, with the rest of this answer still in it.
+
+    aiohttp also closes a released connection with unread data, so a request cannot tell the two
+    apart: this looks at the call, so that the adapters do not depend on that.
+    """
+    released: list[aiohttp.ClientResponse] = []
+    release = aiohttp.ClientResponse.release
+
+    def spy(response: aiohttp.ClientResponse) -> object:
+        released.append(response)
+        return release(response)
+
+    monkeypatch.setattr(aiohttp.ClientResponse, "release", spy)
+    adapter = ADAPTERS[0]
+    hello = sse({"choices": [{"index": 0, "delta": {"content": "Hello"}}]})
+    server.script("POST", adapter.path, Script(chunks=[hello], hold_open=True))
+    events = adapter.at(server.base_url).stream(REQUEST)
+    assert await anext(events) == TextDelta("Hello")
+    assert isinstance(events, AsyncGenerator)
+    await events.aclose()
+    assert released == []
+    await asyncio.wait_for(server.disconnected.wait(), 5)
 
 
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
