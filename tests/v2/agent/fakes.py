@@ -111,8 +111,10 @@ class FakeTool(Tool):
         output: str = "ok",
         error: BaseException | None = None,
         sleep_s: float = 0.0,
+        *,
+        on_stage: bool = False,
     ) -> None:
-        self._spec = ToolSpec(name, f"fake {name}", json.dumps({"type": "object"}), effect)
+        self._spec = ToolSpec(name, f"fake {name}", json.dumps({"type": "object"}), effect, on_stage=on_stage)
         self.output = output
         self.error = error
         self.sleep_s = sleep_s

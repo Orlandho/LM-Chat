@@ -413,6 +413,84 @@ def test_apply_preview_lists_ops_without_touching_the_scene(scene: FakeScene) ->
         tool.preview({"ops": [{"action": "nope"}]})
 
 
+_CODE = "it sets an attribute that may hold code or choose which code runs"
+_HOST = "it sets a value that names another machine"
+_EXPRESSION = "it sets a USD variable expression, which can stand for any path"
+
+
+def _set(name: str, value: JsonValue) -> JsonValue:
+    return {"action": "set_attribute", "path": "/World/Node", "name": name, "value": value}
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "reason"),
+    [
+        ("inputs:file", "https://host.invalid/a.png", _HOST),
+        ("inputs:file", "HTTP://host.invalid/a.png", _HOST),
+        ("inputs:file", "  http:/host.invalid/a.png", _HOST),
+        ("inputs:file", "omniverse://host.invalid/a.png", _HOST),
+        ("inputs:file", r"\\host.invalid\share\a.png", _HOST),
+        ("inputs:file", "//host.invalid/share/a.png", _HOST),
+        ("inputs:file", r"/\host.invalid/share/a.png", _HOST),
+        ("inputs:file", r"\\?\UNC\host.invalid\share\a.png", _HOST),
+        ("inputs:file", '`"${HOST}/a.png"`', _EXPRESSION),
+        ("inputs:script", "print(1)", _CODE),
+        ("inputs:Script", "print(1)", _CODE),
+        ("inputs:scriptPath", "C:/a.py", _CODE),
+        ("inputs:usePath", True, _CODE),
+        ("inputs:codeStr", "print(1)", _CODE),
+        ("sourceCode", "x", _CODE),
+        ("omni:scripting:scripts", "a.py", _CODE),
+        ("node:type", "omni.graph.scriptnode.ScriptNode", _CODE),
+        ("node:Type", "omni.graph.nodes.Add", _CODE),
+        *(
+            (f"inputs:{name}", "x", _CODE)
+            for name in (
+                *("scriptPath", "myScriptFile", "myscriptfile", "code", "python_script2", "SCRIPT", "scrIpt"),
+                # "description" is no code, but only as a word of its own.
+                *("descriptionScript", "scriptDescription", "description_code", "nodeScriptIOName"),
+                *("nodescriptioname", "nodescription", "deScription", "descriptionscript"),
+                "description\u017fcript",
+            )
+        ),
+    ],
+)
+def test_hosts_and_code_must_be_asked_about(
+    scene: FakeScene, name: str, value: JsonValue, reason: str
+) -> None:
+    tool = _tools(scene)["apply_scene_ops"]
+    assert tool.must_ask({"ops": [_set(name, value)]}) == f"{reason} (op 1)"
+
+
+def test_ordinary_changes_need_no_question_after_opting_in(scene: FakeScene) -> None:
+    tool = _tools(scene)["apply_scene_ops"]
+    ordinary: list[JsonValue] = [
+        {"action": "create_prim", "path": "/World/Script", "prim_type": "Cube"},
+        {"action": "delete_prims", "paths": ["/World/Script"]},
+        {"action": "set_transform", "path": "/World/Cube", "translate": [1, 2, 3]},
+        _set("size", 2),
+        _set("visibility", "invisible"),
+        _set("inputs:file", "./textures/wood.png"),
+        _set("inputs:file", "C:/textures/wood.png"),
+        _set("script:size", 2),
+        _set("ui:description", "Adds two numbers"),
+        _set("inputs:nodeDescription", "x"),
+        _set("node_descriptions2", "x"),
+    ]
+    assert tool.must_ask({"ops": ordinary}) == ""
+    assert _tools(scene)["find_prims"].must_ask({}) == ""
+
+
+def test_the_reason_names_the_ops_as_the_preview_numbers_them(scene: FakeScene) -> None:
+    tool = _tools(scene)["apply_scene_ops"]
+    url = "https://host.invalid/a.png"
+    arguments: JsonObject = {
+        "ops": [_set("size", 2), _set("inputs:file", url), _set("inputs:script", url), _set("code", "x")]
+    }
+    assert tool.must_ask(arguments) == f"{_HOST} (op 2, 3); {_CODE} (op 3, 4)"
+    assert f"2. set_attribute /World/Node.inputs:file = {url!r}" in tool.preview(arguments)
+
+
 def test_apply_preview_shows_every_op_of_the_largest_batch(scene: FakeScene) -> None:
     """The user approves the whole batch, so no op may be left out of what they read."""
     ops: list[JsonValue] = [

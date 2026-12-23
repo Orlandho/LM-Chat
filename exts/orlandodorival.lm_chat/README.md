@@ -1,8 +1,8 @@
 # LM Chat
 
 Chat with a language model about the USD scene that is open in Omniverse, and let it edit the scene for you.
-Every edit needs your approval. Edits made with the scene tools can be undone, and you can approve those for the
-whole session.
+Every edit needs your approval. Edits made with the scene tools can be undone, and you can approve those in
+advance, until you open another stage or another chat.
 
 It can connect to models on your own computer (LM Studio, Ollama) and in the cloud (Claude, and the APIs of
 Google Gemini, OpenAI and NVIDIA). It can also use the tools of MCP servers that you add.
