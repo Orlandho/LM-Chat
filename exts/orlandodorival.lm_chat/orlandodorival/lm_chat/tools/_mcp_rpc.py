@@ -10,6 +10,11 @@ name. On Windows it uses ``taskkill /PID <pid> /T /F`` so that a wrapper such as
 ``npx.cmd`` does not leave its child server running; on POSIX the server runs in its
 own process group, which is signalled as a whole.
 
+A server that has ended can leave processes that it started (LMCHAT-72). On POSIX they are
+still in its group, so they are ended too, whether the server ended by itself or because its
+stdin was closed. A process that left the group (a daemon) is not found. On Windows nothing
+leads from a server that has ended to its children: they stay.
+
 Spec: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio
 """
 
@@ -40,6 +45,9 @@ _LINE_LIMIT = 16 * 1024 * 1024
 _STDERR_LOG_CHARS = 500
 _CANCELLED_START_GRACE_S = 0.5
 _TASKKILL_TIMEOUT_S = 10.0  # it takes about 2 s on a busy PC
+_LEFT_CHILDREN_GRACE_S = 2.0  # between SIGTERM and SIGKILL, when the server ended by itself
+_TREE_POLL_S = 0.02  # nothing tells when a process that is not our own child ends
+_KILLED_TREE_WAIT_S = 0.5  # what was killed has ended, but process 1 can be slow to clear it away
 _NOT_FINITE = "invalid JSON (NaN, Infinity or a number out of range)"
 
 
@@ -197,30 +205,63 @@ async def wait_to_the_end(work: asyncio.Future[Any]) -> asyncio.CancelledError |
     return cancelled
 
 
-async def _spawn(executable: str, args: tuple[str, ...], env: dict[str, str]) -> asyncio.subprocess.Process:
+class _ServerProtocol(asyncio.subprocess.SubprocessStreamProtocol):
+    """asyncio's own protocol, which also says when the process ends."""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        super().__init__(limit=_LINE_LIMIT, loop=loop)
+        self.exited = asyncio.Event()
+
+    def process_exited(self) -> None:
+        super().process_exited()
+        self.exited.set()
+
+
+class ServerProcess(asyncio.subprocess.Process):
+    """The process of a server. ``exited`` is set when it ends.
+
+    ``wait`` can return much later: it also waits until the pipes are closed, and a child that
+    outlives the server keeps them open.
+    """
+
+    def __init__(
+        self,
+        transport: asyncio.SubprocessTransport,
+        protocol: _ServerProtocol,
+        loop: asyncio.AbstractEventLoop,
+    ) -> None:
+        super().__init__(transport, protocol, loop)
+        self.exited = protocol.exited
+
+
+async def _spawn(executable: str, args: tuple[str, ...], env: dict[str, str]) -> ServerProcess:
+    """``asyncio.create_subprocess_exec``, with our protocol."""
+    loop = asyncio.get_running_loop()
     pipe = asyncio.subprocess.PIPE
     if sys.platform == "win32":
-        return await asyncio.create_subprocess_exec(
+        transport, protocol = await loop.subprocess_exec(
+            lambda: _ServerProtocol(loop),
             executable,
             *args,
             stdin=pipe,
             stdout=pipe,
             stderr=pipe,
             env=env,
-            limit=_LINE_LIMIT,
             creationflags=_CREATE_NO_WINDOW,
         )
+        return ServerProcess(transport, protocol, loop)
     # Own process group (session), so shutdown can signal the server's whole tree.
-    return await asyncio.create_subprocess_exec(
+    transport, protocol = await loop.subprocess_exec(
+        lambda: _ServerProtocol(loop),
         executable,
         *args,
         stdin=pipe,
         stdout=pipe,
         stderr=pipe,
         env=env,
-        limit=_LINE_LIMIT,
         start_new_session=True,
     )
+    return ServerProcess(transport, protocol, loop)
 
 
 class StdioConnection:
@@ -231,15 +272,17 @@ class StdioConnection:
     Notifications from the server are ignored.
     """
 
-    def __init__(self, name: str, process: asyncio.subprocess.Process) -> None:
+    def __init__(self, name: str, process: ServerProcess) -> None:
         self.answered = False  # whether the server has answered any request
         self._name = name
         self._process = process
         self._next_id = 0
         self._pending: dict[int, asyncio.Future[JsonObject]] = {}
         self._closed_reason: str | None = None
+        self._group_gone = False
         self._reader = asyncio.ensure_future(self._read_stdout())
         self._stderr_reader = asyncio.ensure_future(self._drain_stderr())
+        self._exit_watcher = asyncio.ensure_future(self._end_left_children())
         _OPEN.add(self)
 
     @classmethod
@@ -363,11 +406,8 @@ class StdioConnection:
         except (ConnectionError, OSError) as exc:
             _log.debug("MCP server %r stdout closed: %s", self._name, exc)
         finally:
+            await self._wait_exit(1.0)
             returncode = self._process.returncode
-            if returncode is None:
-                with contextlib.suppress(TimeoutError):
-                    async with asyncio.timeout(1.0):
-                        returncode = await self._process.wait()
             reason = f"the MCP server {self._name!r} exited" + (
                 f" with code {returncode}" if returncode is not None else ""
             )
@@ -459,8 +499,13 @@ class StdioConnection:
             if not future.done():
                 future.set_exception(McpConnectionClosed(self._closed_reason))
 
+    async def _end_left_children(self) -> None:
+        """When the server ends by itself, end the processes that it started."""
+        await self._process.exited.wait()
+        await self._end_tree(_LEFT_CHILDREN_GRACE_S)
+
     async def aclose(self, grace_s: float = 2.0) -> None:
-        """Stop the server: close stdin, wait ``grace_s``, then terminate the process tree.
+        """Stop the server: close stdin, wait ``grace_s``, then terminate what is left of the process tree.
 
         Idempotent. Never raises for an already-exited process. A cancellation takes effect
         once the server has stopped, so a cancelled close leaves no process either.
@@ -474,19 +519,18 @@ class StdioConnection:
             raise cancelled
 
     async def _stop(self, grace_s: float) -> None:
+        self._exit_watcher.cancel()  # this does its work
         self._mark_closed(f"the connection to {self._name!r} was closed")
         stdin = self._process.stdin
         if stdin is not None and not stdin.is_closing():
             with contextlib.suppress(ConnectionError, OSError):
                 stdin.close()
-        if not await self._wait_exit(grace_s):
-            await self._terminate_tree(force=False)
-            if not await self._wait_exit(grace_s):
-                await self._terminate_tree(force=True)
-                await self._wait_exit(grace_s)
-        for task in (self._reader, self._stderr_reader):
+        await self._wait_exit(grace_s)
+        await self._end_tree(grace_s)
+        tasks = (self._reader, self._stderr_reader, self._exit_watcher)
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(self._reader, self._stderr_reader, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         if self._process.returncode is not None:
             _OPEN.discard(self)
 
@@ -508,13 +552,9 @@ class StdioConnection:
         """
         _OPEN.discard(self)
         self._mark_closed(f"the connection to {self._name!r} was killed")
-        if not self._running_now():
-            return None
-        pid = self._process.pid
         if sys.platform == "win32":
-            return _start_taskkill(pid)
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(pid, signal.SIGKILL)  # our own child leads this group
+            return _start_taskkill(self.pid) if self._running_now() else None
+        self._signal_group(signal.SIGKILL)  # also when only its children are left
         return None
 
     def finish_kill(self, deadline: float) -> None:
@@ -524,7 +564,7 @@ class StdioConnection:
             with contextlib.suppress(OSError):
                 popen.kill()
             _wait_process(popen, deadline)
-        for task in (self._reader, self._stderr_reader):
+        for task in (self._reader, self._stderr_reader, self._exit_watcher):
             task.cancel()
 
     def _running_now(self) -> bool:
@@ -545,19 +585,54 @@ class StdioConnection:
         return cast("subprocess.Popen[bytes]", popen) if isinstance(popen, subprocess.Popen) else None
 
     async def _wait_exit(self, timeout_s: float) -> bool:
-        if self._process.returncode is not None:
-            return True
         try:
             async with asyncio.timeout(timeout_s):
-                await self._process.wait()
+                await self._process.exited.wait()
         except TimeoutError:
             return False
         return True
 
-    async def _terminate_tree(self, *, force: bool) -> None:
-        pid = self._process.pid
-        if self._process.returncode is not None:
+    async def _end_tree(self, grace_s: float) -> None:
+        """End what still runs of the server and its children: ask, wait ``grace_s``, then use force."""
+        for force in (False, True):
+            if not self._tree_runs():
+                return
+            await self._terminate_tree(force=force)
+            deadline = time.monotonic() + (min(grace_s, _KILLED_TREE_WAIT_S) if force else grace_s)
+            if await self._wait_exit(grace_s):
+                while self._tree_runs() and time.monotonic() < deadline:  # noqa: ASYNC110 - see _TREE_POLL_S
+                    await asyncio.sleep(_TREE_POLL_S)
+
+    def _tree_runs(self) -> bool:
+        """Whether the server runs or, on POSIX, a process of its group does."""
+        if self._process.returncode is None:
+            return True
+        if sys.platform == "win32":
+            return False
+        # The first process of a container inherits the children of a server that ended. Until it asks
+        # how they ended, they still count as members of the group.
+        with contextlib.suppress(ChildProcessError):
+            while os.waitpid(-self.pid, os.WNOHANG)[0]:
+                pass
+        self._signal_group(0)  # sends nothing
+        return not self._group_gone
+
+    def _signal_group(self, sig: int) -> None:
+        """POSIX: send ``sig`` to the process group that the server leads, or led until it ended.
+
+        Its number is never used again once the group is empty: it can then belong to a program that
+        this server did not start.
+        """
+        if sys.platform == "win32" or self._group_gone:
             return
+        try:
+            os.killpg(self.pid, sig)  # our own child started this group (start_new_session=True)
+        except ProcessLookupError:
+            self._group_gone = True
+        except PermissionError:  # runs as another user, or macOS: has ended, and nobody asked how yet
+            _log.debug("MCP server %r: no permission to signal its process group", self._name)
+
+    async def _terminate_tree(self, *, force: bool) -> None:
         if sys.platform == "win32":
             # Windows has no graceful signal for a windowless child, so both steps force.
             # By PID, with /T for the server's own children. Never by image name.
@@ -566,7 +641,7 @@ class StdioConnection:
                 killer = await asyncio.create_subprocess_exec(
                     taskkill,
                     "/PID",
-                    str(pid),
+                    str(self.pid),
                     "/T",
                     "/F",
                     stdout=asyncio.subprocess.DEVNULL,
@@ -583,9 +658,4 @@ class StdioConnection:
                 with contextlib.suppress(ProcessLookupError):
                     self._process.kill()
             return
-        sig = signal.SIGKILL if force else signal.SIGTERM
-        try:
-            os.killpg(pid, sig)  # the group led by our own child (start_new_session=True)
-        except (ProcessLookupError, PermissionError):
-            with contextlib.suppress(ProcessLookupError):
-                self._process.send_signal(sig)
+        self._signal_group(signal.SIGKILL if force else signal.SIGTERM)

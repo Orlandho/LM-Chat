@@ -154,6 +154,11 @@ out of scope for 2.0 (ADR-006, rejected alternative 6).
   When Kit exits, any server still running is killed. Either way the process is ended
   through its own process handle (PID, with its child processes: `taskkill /PID /T /F`
   on Windows, its process group on POSIX), never by process name.
+- On Linux and macOS, the processes that a server started end with it, also when the server
+  ended by itself: they get SIGTERM, and SIGKILL after about two seconds. Nothing else is
+  signalled, and a process that left the server's process group (a daemon) is not found. On
+  Windows they are ended only while the server still runs: what a server leaves behind when it
+  ends by itself, or when its stdin is closed, stays.
 
 ## The untrusted-data envelope
 

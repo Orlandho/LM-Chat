@@ -43,6 +43,8 @@ from orlandodorival.lm_chat.tools.mcp import (
     mcp_tool_name,
 )
 
+from ..package_scan import EXT_ROOT
+
 SERVER = str(Path(__file__).with_name("mcp_fake_server.py"))
 
 
@@ -63,6 +65,17 @@ def _pid_alive(pid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def _has_ended(pid: int) -> bool:
+    """For a process that is not our child: process 1 can take seconds to clear away one that ended."""
+    if sys.platform == "linux":
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rpartition(")")[2].split()[0]
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+        return state == "Z"
+    return not _pid_alive(pid)
 
 
 def _config(name: str, mode: str, tmp_path: Path) -> McpServerConfig:
@@ -401,7 +414,7 @@ async def test_cancelling_while_the_process_is_created_stops_it(
 
     async def slow_spawn(
         executable: str, args: tuple[str, ...], env: dict[str, str]
-    ) -> asyncio.subprocess.Process:
+    ) -> _mcp_rpc.ServerProcess:
         process = await spawn(executable, args, env)
         created.set()
         await go_on.wait()
@@ -805,6 +818,92 @@ async def test_kill_now_leaves_no_child_process(tmp_path: Path) -> None:
     with pytest.raises(ToolExecutionError, match="shut down"):
         await started.tools["mcp__k__echo"].run({})
     await started.hub.aclose()  # still safe afterwards
+
+
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="on Windows, what a server started stays when the server has ended"
+)
+
+
+async def _start_with_child(name: str, mode: str, tmp_path: Path) -> tuple[Started, int]:
+    """A server and the PID of a process that it started, which runs already."""
+    started = await _start(_config(name, mode, tmp_path))
+    child = tmp_path / f"{name}.pid.child"
+    await _until(child.exists)
+    return started, int(child.read_text(encoding="utf-8"))
+
+
+@posix_only
+@pytest.mark.parametrize("mode", ["modern+child", "modern+deaf-child"])
+@pytest.mark.parametrize("how", ["ends by itself", "is closed", "is killed"])
+async def test_the_children_of_a_server_end_with_it(tmp_path: Path, how: str, mode: str) -> None:
+    started, child = await _start_with_child("parent", mode, tmp_path)
+    other, others_child = await _start_with_child("other", "modern+child", tmp_path)
+    try:
+        if how == "ends by itself":
+            # The child keeps the pipes open: the call would wait for as long as it runs.
+            with pytest.raises(ToolExecutionError, match="stopped during the call"):
+                await started.tools["mcp__parent__crash"].run({})
+        elif how == "is closed":
+            await started.hub.aclose()
+        else:
+            started.hub.kill_now(timeout_s=60.0)
+        await _until(lambda: _has_ended(child))
+        assert not _has_ended(others_child)  # only what this server started
+        assert _pid_alive(_pid("other", tmp_path))
+    finally:
+        await started.hub.aclose()
+        await other.hub.aclose()
+    await _until(lambda: _has_ended(others_child))
+    assert kill_all_now() == 0
+
+
+@posix_only
+async def test_killing_after_the_server_ended_by_itself_ends_its_children(tmp_path: Path) -> None:
+    """At the exit of the app the event loop no longer runs, so nothing has ended them yet."""
+    config = _config("gone", "modern+child", tmp_path)
+    connection = await StdioConnection.start(config.name, config.command, config.args, {})
+    child = tmp_path / "gone.pid.child"
+    await _until(child.exists)
+    connection._exit_watcher.cancel()  # pyright: ignore[reportPrivateUsage]
+    os.kill(connection.pid, signal.SIGKILL)
+    await _until(lambda: not connection.is_running)
+    connection.kill_now(timeout_s=60.0)
+    await _until(lambda: _has_ended(int(child.read_text(encoding="utf-8"))))
+
+
+_AS_FIRST_PROCESS = """
+import asyncio, ctypes, os, sys
+from pathlib import Path
+extension, server, pid_file, mode = sys.argv[1:]
+sys.path.insert(0, extension)
+from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig
+
+PR_SET_CHILD_SUBREAPER = 36  # orphans become children of this process, as with the first of a container
+assert ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
+
+async def main():
+    hub = McpHub([McpServerConfig("s", sys.executable, ("-I", server, mode, pid_file))])
+    assert await hub.start()
+    while not Path(pid_file + ".child").exists():
+        await asyncio.sleep(0.02)
+    await hub.aclose()
+
+asyncio.run(main())
+try:
+    print("left:", os.waitpid(-1, os.WNOHANG))
+except ChildProcessError:
+    print("nothing left")
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="uses a Linux system call to stand in for a container")
+def test_the_first_process_of_a_container_leaves_no_zombie(tmp_path: Path) -> None:
+    arguments = [str(EXT_ROOT), SERVER, str(tmp_path / "s.pid"), "modern+child"]
+    done = subprocess.run(
+        [sys.executable, "-c", _AS_FIRST_PROCESS, *arguments], capture_output=True, text=True, check=False
+    )
+    assert (done.stdout, done.returncode) == ("nothing left\n", 0), done.stderr
 
 
 async def test_kill_all_now_covers_servers_outside_a_hub(tmp_path: Path) -> None:
