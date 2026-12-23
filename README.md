@@ -74,9 +74,9 @@ Measured in [CI](https://github.com/Orlandho/LM-Chat/actions/runs/51448047951) o
 On Windows, in the same run, 3,152 Python tests passed and 3 were skipped, because they check
 POSIX file permissions.
 
-The 88 Kit tests need a Kit SDK, so CI does not run them;
-[`scripts/run_kit_tests.ps1`](scripts/run_kit_tests.ps1) does. On Kit 107.3.7, on the maintainer's
-machine, all 88 passed at commit `a1b7b9e` (2026-12-23), whose files are those of `v2.0.1`.
+The Kit tests need a Kit SDK, so CI does not run them;
+[`scripts/run_kit_tests.ps1`](scripts/run_kit_tests.ps1) does. The 88 of `v2.0.1` passed on the
+maintainer's machine (2026-12-23) on Kit 107.3.7, 110.4.1 and 110.4.2.
 
 ## Architecture
 
@@ -230,14 +230,15 @@ This page is about version 2. The releases up to v1.2.0 are the old v1 code.
 
 Not done yet:
 
-- The release ZIP was installed and used in a clean Kit SDK 107.3.7, without a visible window
-  ([QA matrix](docs/QA_MATRIX.md)), but not in a full Kit app such as USD Composer.
+- The release ZIP was installed and used in a clean Kit SDK 107.3.7, and it opens in clean SDKs
+  110.4.1 and 110.4.2, always without a visible window ([QA matrix](docs/QA_MATRIX.md)). It has not
+  been tried in a full Kit app such as USD Composer.
 - The [live runs](#live-runs) are few: they show that a path works, not how often. The
   [evaluation](#evaluation-results) has three runs per scenario and model.
 - The MCP server has not been tried in Claude Desktop or Claude Code.
 - The MCP client has been used inside Kit with one server, LM Chat's own; not with other people's.
-- The Kit test suite has run on Kit 107.3.7 only. Kit 110: loads in Kit 110.1.x (maintainer check,
-  2026-12-15); test suite not run.
+- Kit versions other than 107.3.7, 110.4.1 and 110.4.2 are not tested. LM Chat does not refuse
+  them: if one lacks something that a tool needs, that tool says what is missing and the rest goes on.
 - Frame time in Kit meets the target, 60 frames per second at the 95th percentile, only in part. The
   update loop does, and so does the viewport while idle or streaming, once an earlier edit has
   settled. During an edit the viewport misses it at Kit's default limit, with LM Chat and without it
@@ -263,9 +264,10 @@ Limits of the design:
    - **Release ZIP,** from version 2.0.0: download `orlandodorival.lm_chat-vX.Y.Z.zip` from the
      [releases](https://github.com/Orlandho/LM-Chat/releases) and extract it into an empty folder. The
      folder to use is that one, which then contains `orlandodorival.lm_chat`; do not rename the inner one.
+     The files with `windows` or `linux` in their name are for NVIDIA's registry.
    - **Clone,** as above. The folder to use is `exts`.
    - **NVIDIA's [community registry](https://docs.omniverse.nvidia.com/kit/docs/kit-registry-reference/latest/community/extensions.html),**
-     which lists a release about a day after it is published. Once, in **Window > Extensions**, open the menu
+     which can take up to two days to list a new release. Once, in **Window > Extensions**, open the menu
      (☰), **Settings**, and add a registry with the name `kit/community` and the URL
      `https://dw290v42wisod.cloudfront.net/exts/kit/community`. Then search for `lm_chat` in the **THIRD
      PARTY** tab, under "Community - Unverified", install it, turn it on and skip step 2. Check that the

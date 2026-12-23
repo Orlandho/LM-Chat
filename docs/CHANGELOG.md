@@ -6,6 +6,32 @@ y este proyecto se adhiere a [Semantic Versioning (SemVer 2.0.0)](https://semver
 
 ---
 
+## [2.0.2] - unreleased
+
+LM Chat on Kit 110.4, and less that a newer Kit can break.
+
+### Changed
+
+- The Kit tests pass on Kit 110.4.1 and 110.4.2 too, not only on 107.3.7. (LMCHAT-55)
+- A release has two more ZIP files, for Windows and for Linux, with the names and folders that NVIDIA's
+  community registry asks for. The one to download is still `orlandodorival.lm_chat-vX.Y.Z.zip`.
+  (LMCHAT-114)
+- When a Kit version lacks something that a tool needs, such as a command or the undo groups, that tool says
+  what is missing, and the window, the chat and the other tools go on. An edit that could not be undone is
+  refused. (LMCHAT-113)
+
+### Fixed
+
+- When an edit failed while Kit's undo history was full, 10,000 steps by default in Kit 110.4, LM Chat said that
+  the rollback had failed, although the stage was as before. (LMCHAT-111)
+- With LM Studio closed, turning the extension off left it in memory for a while, and Kit 110.4 wrote a warning
+  in its log. (LMCHAT-115)
+
+### For contributors
+
+- CI also runs the tests of the code that Kit runs with the Python, USD and aiohttp versions of Kit 107.3.7 and
+  110.4.2. `scripts/package_extension.py` builds the ZIP files of a release. (LMCHAT-113, LMCHAT-114)
+
 ## [2.0.1] - 2026-12-23
 
 Fixes for 2.0.0. Python code in Omniverse is now off until you turn it on.

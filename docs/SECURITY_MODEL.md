@@ -273,6 +273,9 @@ Other limits:
 - On failure the group is undone and removed from the redo stack, and
   `SceneApplyError` reports the failed op and whether the rollback succeeded. If the
   rollback failed, the tool tells the model the stage may be partly changed.
+- In a Kit version without undo groups, every edit is refused before it starts. In one that does not
+  say which folders its asset resolver searches, `audit_missing_assets` and `get_layer_stack` are
+  refused, because a bare path could then lead to another machine.
 - One approved batch is one undo step, and one `run_python` run is one undo step. A turn
   with several approved calls makes several undo steps.
 - Cancelling a turn keeps the changes already applied; they can be undone.
