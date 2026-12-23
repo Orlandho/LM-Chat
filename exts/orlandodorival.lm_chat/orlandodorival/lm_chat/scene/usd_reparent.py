@@ -20,7 +20,8 @@ checked at the end, because a prim that references a moved prim takes its new op
   is animated, the new parent is singular (a zero scale), or the prim is inside an instance.
 - ``ValueError`` when the move makes a prim reference itself, for example under a prim that
   references the moved one, when the new parent is inactive or in an instance, and when a
-  moved prim would lose a child that it takes from another layer or another moved prim.
+  moved prim would lose what it takes from another layer or from a prim that moves elsewhere:
+  a child, its type, another field of its metadata, or a property, with its value and targets.
 - A prim with a nan or infinite local matrix has no position to keep: its ops stay as they are.
 - A prim that is not ``Xformable``, such as a Scope or a Material, has no transform.
 
@@ -36,9 +37,10 @@ that follow it, each a field that USD itself reads as a prim path. These do not 
 - other files: one that names the prim by its path, and a reference that names this file.
 
 Limits: a prim outside the moved subtrees that references a moved prim takes its new ops, so
-it may move too (``followers`` names the direct ones). USD does not compose the children of
-an inactive prim or the variants that are not selected, so the first keep their local
-transform and a cycle in the second is not found.
+it may move too (``followers`` names the direct ones), and one that references a parent of the
+moved prim loses that part. USD does not compose the children of an inactive prim or the
+variants that are not selected, so the first keep their local transform and a cycle in the
+second is not found.
 """
 
 from __future__ import annotations
@@ -52,6 +54,7 @@ from pxr import Gf, Pcp, Sdf, Usd, UsdGeom
 from .usd_values import from_vec3, set_common_ops
 
 _NOW = Usd.TimeCode.Default()
+_START, _END = Usd.TimeCode.EarliestTime(), Usd.TimeCode(1e300)
 # Relative tolerances for the 3x3 part and for the translation of a matrix.
 _SAME = (1e-12, 1e-12)  # only the rounding of 64-bit floats: nothing to write
 # What an op may lose when it is written: a 32-bit rotate or scale, and a 32-bit translate
@@ -88,7 +91,7 @@ class PrimMover:
         paths = {Sdf.Path(source): Sdf.Path(target) for source, target in moves.items()}
         wanted: dict[Sdf.Path, Gf.Matrix4d] = {}
         old_cycles: set[Sdf.Path] = set()
-        subtrees: list[Sdf.Path] = []  # every moved prim, with a transform or not
+        subtrees: dict[Sdf.Path, dict[str, Any]] = {}  # every moved prim, and what it could lose
         for source, target in paths.items():
             parent = self._stage.GetPrimAtPath(target.GetParentPath())
             if not parent.IsActive():
@@ -99,7 +102,12 @@ class PrimMover:
                 )
             wanted.update(_new_locals(self._stage, source, target))
             old_cycles |= _cycles(self._stage, source, target)
-            subtrees += [prim.GetPath() for prim in _subtree(self._stage, source)]
+            for prim in _subtree(self._stage, source):
+                takes = any(
+                    spec.layer == self._layer and not spec.path.HasPrefix(source)
+                    for spec in prim.GetPrimStack()
+                )
+                subtrees[prim.GetPath()] = _content(prim, [paths]) if takes else {}
         edit = Sdf.BatchNamespaceEdit()
         for source, target in paths.items():
             edit.Add(source, target)
@@ -118,6 +126,14 @@ class PrimMover:
                 f"cannot move {', '.join(moves)}: {lost} would disappear, because it comes from another "
                 "layer, or, through a reference or a similar arc, from a prim that is moved too"
             )
+        for old, content in subtrees.items():
+            now = _content(self._stage.GetPrimAtPath(_moved(old, [paths])), []) if content else {}
+            for name, value in content.items():
+                if now.get(name) != value and str(now.get(name)) != str(value):  # a nan is not itself
+                    raise ValueError(
+                        f"cannot move {', '.join(moves)}: {old} would not keep its {name}, which it takes "
+                        "through a reference, a variant or a similar arc"
+                    )
         written = self._keep_locals(wanted)
         self._followers += [
             (len(self._steps), owner)
@@ -336,6 +352,34 @@ def _cycles(stage: Usd.Stage, path: Sdf.Path, target: Sdf.Path) -> set[Sdf.Path]
     }
 
 
+def _content(prim: Usd.Prim, steps: Sequence[_Moves]) -> dict[str, Any]:
+    """What ``prim`` has from all its opinions, with the paths in it as they are after ``steps``.
+
+    Each field of its metadata, and each property with its own metadata, targets and values.
+    Of an animated attribute, the values at the default time, at the start and at the end.
+    Without the ops of a transform that ``PrimMover`` keeps, because it writes them again.
+    """
+    found: dict[str, Any] = {"type": prim.GetTypeName(), **prim.GetAllAuthoredMetadata()}
+    xformable = UsdGeom.Xformable(prim)
+    is_kept = xformable and not xformable.GetResetXformStack() and not _is_animated(xformable)
+    is_kept = is_kept and _is_finite(xformable.GetLocalTransformation(_NOW))
+    for item in prim.GetAuthoredProperties():
+        if is_kept and item.GetName().startswith("xformOp"):  # also xformOpOrder
+            continue
+        if isinstance(item, Usd.Relationship):
+            targets, values = item.GetTargets(), []
+        else:
+            targets = item.GetConnections()
+            values = [_moved_value(item.Get(time), steps) for time in (_NOW, _START, _END)]
+            values.append(item.GetTimeSamples())
+        found[f"property {item.GetName()}"] = (
+            item.GetAllAuthoredMetadata(),
+            [_moved(target, steps) for target in targets],
+            values,
+        )
+    return found
+
+
 # ------------------------------------------------------------------ what points to the prims
 
 
@@ -401,6 +445,16 @@ def _retarget(
     return found
 
 
+def _moved_value(value: Any, steps: Sequence[_Moves]) -> Any:  # noqa: ANN401 - any attribute value
+    """``value`` after ``steps``: only path expressions, one or an array of them, hold paths."""
+    if isinstance(value, Sdf.PathExpressionArray):
+        return Sdf.PathExpressionArray([_moved_value(item, steps) for item in value])
+    if isinstance(value, Sdf.PathExpression):
+        for source, target in (move for moves in steps for move in moves.items()):
+            value = value.ReplacePrefix(source, target)
+    return value
+
+
 def _retarget_expressions(
     layer: Sdf.Layer, spec: Sdf.AttributeSpec, steps: Sequence[_Moves], *, write: bool
 ) -> bool:
@@ -408,22 +462,13 @@ def _retarget_expressions(
 
     USD stores an expression with absolute paths, also one written as relative.
     """
-
-    def new_value(value: Any) -> Any:  # noqa: ANN401 - an expression, an array of them, a block or None
-        if isinstance(value, Sdf.PathExpressionArray):
-            return Sdf.PathExpressionArray([new_value(item) for item in value])
-        if isinstance(value, Sdf.PathExpression):
-            for source, target in (move for moves in steps for move in moves.items()):
-                value = value.ReplacePrefix(source, target)
-        return value
-
-    default = new_value(spec.default)
+    default = _moved_value(spec.default, steps)
     changed = default != spec.default
     if changed and write:
         spec.default = default
     for time in layer.ListTimeSamplesForPath(spec.path):
         old = layer.QueryTimeSample(spec.path, time)
-        new = new_value(old)
+        new = _moved_value(old, steps)
         if new != old:
             changed = True
             if write:

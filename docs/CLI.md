@@ -94,8 +94,11 @@ world, as Kit does, and update what points to it in the edited layer (`scene/usd
 relationships such as material bindings, connections, inherits, specializes, internal references
 and payloads, path expressions such as those of collections, relocates, the default prim and the
 render settings prim. A move that cannot keep the position, for example of an animated prim,
-fails and changes nothing. Other layers are not edited: the result names those that still point to
-the old path, and the prims that reference a moved prim and may have moved with it.
+fails and changes nothing. So does one after which a moved prim would lose or change what it takes
+from another prim, such as a child, its type or an attribute: if `/Copy` references `/Chair`, a
+group of `/Chair/Leg` and `/Copy` fails, because `/Copy` would lose its leg. Other layers are not
+edited: the result names those that still point to the old path, and the prims that reference a
+moved prim and may have moved with it.
 
 A move does not update, and does not report:
 
@@ -105,9 +108,10 @@ A move does not update, and does not report:
   the predicate on what is below the prim, is updated;
 - the names in `reorder nameChildren`;
 - other files that name the prim by its path, and a reference that names the edited file itself;
-- copies of a part: if `/Copy` references `/Chair`, moving `/Chair/Leg` out of `/Chair`, alone or in a
-  group, takes the leg out of `/Copy` too. If `/Copy` changes the leg, those changes stay at the old
-  path, on a prim without type or content. The leg that moves keeps its content.
+- copies of a part, when they do not move with it: if `/Copy` references `/Chair`, moving
+  `/Chair/Leg` out of `/Chair`, alone or in a group, takes the leg out of `/Copy` too. If `/Copy`
+  changes the leg, those changes stay at the old path, on a prim without type or content. The leg
+  that moves keeps its content.
 
 A default prim that a move puts below another prim is saved as a path (`/Group/World`), and the
 result says so. USD reads that since version 24.08. An older one, such as that of Kit 107.3.7,
