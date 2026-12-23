@@ -123,10 +123,9 @@ To turn it on, set `allow_python_in_kit` to `true` in the settings file, and kee
 If the field is already there, change it. If it is not, add it as the first line, after the `{` and with
 a comma at its end, like this:
 
-```json
+```text
 {"allow_python_in_kit": true,
- "schema_version": 2,
- "active_profile": "LM Studio"}
+ ... the rest of your file, as it was
 ```
 
 If you have no settings file, create `.omni_lm_chat/settings.json` in your home folder (on Windows,
@@ -135,6 +134,9 @@ If you have no settings file, create `.omni_lm_chat/settings.json` in your home 
 ```json
 {"schema_version": 2, "allow_python_in_kit": true}
 ```
+
+In Notepad, choose "All files" when you save it. A file named `settings.json.txt` is not read, and nothing
+says so.
 
 Then turn the LM Chat extension off and on in **Window > Extensions**, or restart Kit.
 
