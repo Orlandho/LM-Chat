@@ -641,8 +641,10 @@ async def test_a_number_that_json_cannot_hold_is_refused(
     try:
         assert list(started.tools) == ["mcp__ok__raw"]
         assert "'bad' skipped: the server answered with invalid JSON" in caplog.text
+        assert "the tool call may have run" not in caplog.text
         assert not _pid_alive(_pid("bad", tmp_path))
-        with pytest.raises(ToolExecutionError, match="answered with invalid JSON"):  # without waiting
+        message = "answered with invalid JSON.*the tool call may have run"
+        with pytest.raises(ToolExecutionError, match=message):
             await started.tools["mcp__ok__raw"].run(
                 {"answer": f'"result": {{"structuredContent": {{"x": {number}}}}}'}
             )

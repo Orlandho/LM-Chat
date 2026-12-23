@@ -11,7 +11,7 @@ abstract: >-
   talks to OpenAI-compatible endpoints (such as LM Studio, Ollama, OpenAI and
   Gemini) and to the Anthropic Messages API, and includes a client for MCP
   servers over stdio.
-version: 2.0.0
+version: 2.0.1
 date-released: 2026-12-23
 url: "https://github.com/Orlandho/LM-Chat"
 repository-code: "https://github.com/Orlandho/LM-Chat"
