@@ -76,7 +76,7 @@ The software version MUST remain 100% identical across all target files:
 The ruleset of `main` blocks deletion and force pushes. It takes changes only through a PR, squash merged, that is up to date with `main` and green in the `test` check. Nobody can bypass it.
 
 1. **Version and changelog, in a normal PR to `develop`.** On a branch from `develop`: `python scripts/release.py <patch|minor|major> --no-tag`. It syncs the version in every file above, sets the date in `CITATION.cff`, adds a placeholder section to `docs/CHANGELOG.md` and makes one local commit. Example: `major` takes `1.2.0` to `2.0.0`. Then edit the changelog: replace the placeholder with real release notes. If the version already has an `unreleased` section, put the date on that one and delete the placeholder; with both, the GitHub release would publish both. Last, add a `## X.Y.Z` section (no brackets or date) with the main changes to `exts/orlandodorival.lm_chat/docs/CHANGELOG.md`, the short one that Omniverse shows; a test requires it.
-2. **Final QA on the exact `develop` commit to release.** Its three CI jobs must be green (`test`, `ts-agent` and `ts-agent-e2e`; the ruleset only checks `test`), and the Kit tests must pass locally (`scripts/run_kit_tests.ps1`); they cannot run on GitHub runners.
+2. **Final QA on the exact `develop` commit to release.** Its four CI jobs must be green (`test`, `test-windows`, `ts-agent` and `ts-agent-e2e`; the ruleset only checks `test`), and the Kit tests must pass locally (`scripts/run_kit_tests.ps1`); they cannot run on GitHub runners.
 3. **PR from `develop` to `main`.** The owner squash merges it by hand.
 4. **Tag the new commit on `main`** and push the tag: `git tag -a v2.0.0 <sha> -m "Release v2.0.0" && git push origin v2.0.0`. Never delete the tag of a published release: NVIDIA's community registry installs the extension from it, and without the tag the installation fails.
 5. **Merge `main` back into `develop`** with a merge commit, not a squash. Otherwise `develop` does not contain the squash commit, and the next release PR is not up to date with `main`.
@@ -90,14 +90,16 @@ The release zip has the top-level directory `orlandodorival.lm_chat/`, always. N
 
 ## 🧪 4. Testing, Mocks & CI/CD Invariants
 
-- **CI Must Be Green:** No Pull Request shall be merged unless the three jobs of `.github/workflows/test.yml` pass:
-  - `test`, on Python 3.11. Locally: `pip install -r requirements-test.txt`, then `ruff check`, `ruff format --check`, `pyright` (strict) and `python -m pytest`.
+- **CI Must Be Green:** No Pull Request shall be merged unless the four jobs of `.github/workflows/test.yml` pass:
+  - `test`, on Python 3.11. Locally: `pip install -r requirements-test.txt`, then `ruff check`, `ruff format --check`, `pyright` (strict), `python -m pytest` and `python -m evals run --mode replay --fail-on-stale`.
+  - `test-windows`, the same tests and replay on Windows, without lint, types and coverage.
   - `ts-agent`, on Node 26. Locally, in `ts/agent`: `npm ci --ignore-scripts`, `npm run check` and `npm run build`.
   - `ts-agent-e2e`, the TypeScript agent against the Python MCP server. Locally, in `ts/agent`: `npm run test:e2e`. It needs the packages of both jobs above, and is skipped locally if it finds no Python with `mcp` and `usd-core`.
 - **No Fake Omniverse:** `pytest` runs on plain Python with the real `usd-core` and no stand-ins for `omni` or `pxr`. Code that needs Kit is tested by the Kit tests in `orlandodorival.lm_chat.kit.tests`, run locally with `scripts/run_kit_tests.ps1` (GitHub runners have no Kit SDK).
 - **Tests Never Touch the Real Home:** an autouse fixture in `tests/conftest.py` points `HOME`, `USERPROFILE` and `Path.home()` at a temporary directory.
 - **The Owner's Files Are Off Limits:** agents and tests never read, write or delete the real `.lm_chat` folder in the home directory. Before running anything that uses the chat history, set the environment variable `LM_CHAT_STORAGE_PATH` to a temporary folder; it replaces `~/.lm_chat/sessions`. They never write the real settings file, `~/.omni_lm_chat/settings.json`, either. That variable does not move it; give the CLI another file with `--settings FILE`.
-- **Live Runs Keep Their Raw Output:** every live run with a model keeps its raw console output in a file next to the run's record, failed runs included. Check it for keys and personal data before committing it.
+- **Live Runs Keep Their Raw Output:** every live run with a model keeps its raw console output in a file next to the run's record, failed runs included, except as the next rule says. Check it for keys and personal data before committing it.
+- **No Omniverse Performance Figures in the Repository:** NVIDIA's software license asks for its written permission before benchmark results and performance data about its software are disclosed. Kit's frame times, frame rates and update-loop times go to the owner in private, with their raw output. Keep them out of files, screenshots, pull requests, issues and release notes. The speed of a model, and how long a turn or a scenario of LM-Chat takes, are not affected.
 - **Production Code Is Mock-Free:** no `unittest.mock` and no "am I under test" branches outside the test modules (`kit/tests/`).
 - **Pre-Commit Verification:** Run `uvx --from commitizen cz check --message "<your message>"` or use `pre-commit` to prevent committing invalid git messages.
 

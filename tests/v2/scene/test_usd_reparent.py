@@ -478,6 +478,201 @@ def test_a_copy_that_would_lose_its_materials_is_refused(usd: UsdApi) -> None:
     assert "/World/Copy/Looks would disappear" in reason
 
 
+def _leg(kind: str, body: str = "", metadata: str = "") -> str:
+    return f'{kind} "Leg" (\n{metadata}\n)\n{{\n{body}\n}}\n'
+
+
+def _copy(usd: UsdApi, chair: str, own: str = "", *, base: str = "", arc: str = "references") -> Any:  # noqa: ANN401
+    """``/Copy`` holds ``own`` and takes ``/Chair``, which holds ``chair``, and then ``/Base``."""
+    layer = usd.Sdf.Layer.CreateAnonymous(".usda")
+    layer.ImportFromString(f"""#usda 1.0
+def Xform "Chair"
+{{
+{chair}
+}}
+def Xform "Base"
+{{
+{base}
+}}
+def Xform "Copy" (
+    prepend {arc} = [</Chair>, </Base>]
+)
+{{
+{own}
+}}
+""")
+    return usd.Usd.Stage.Open(layer)
+
+
+_LEG_AND_COPY = GroupPrims(("/Chair/Leg", "/Copy"))
+
+
+def _not_kept(moved: str, path: str, what: str) -> str:
+    return (
+        f"cannot move {moved}: {path} would not keep its {what}, which it takes through a reference, "
+        "a variant or a similar arc"
+    )
+
+
+@pytest.mark.parametrize("arc", ["references", "payload", "inherits", "specializes"])
+def test_a_copy_that_would_lose_the_type_of_a_part_is_refused(usd: UsdApi, arc: str) -> None:
+    """The copy changes the leg, so a prim stays at the path and nothing disappears."""
+    stage = _copy(usd, _leg("def Cube", "double size = 3"), _leg("over"), arc=arc)
+    assert _refused(usd, stage, _LEG_AND_COPY) == _not_kept("/Chair/Leg, /Copy", "/Copy/Leg", "type")
+    both_legs = GroupPrims(("/Chair/Leg", "/Copy/Leg"))
+    assert _refused(usd, stage, both_legs) == _not_kept("/Chair/Leg, /Copy/Leg", "/Copy/Leg", "type")
+    alone = _refused(usd, stage, MovePrim("/Copy/Leg", "/Leg"))
+    assert "/Copy/Leg would still be there, because it also comes from /Chair/Leg in " in alone
+    _apply(usd, stage, GroupPrims(("/Chair", "/Copy")))  # here the copy still finds the leg
+    leg = stage.GetPrimAtPath("/Group/Copy/Leg")
+    assert (leg.GetTypeName(), leg.GetAttribute("size").Get()) == ("Cube", 3.0)
+
+
+_TRANSLATE = """double3 xformOp:translate = (1, 2, 3)
+uniform token[] xformOpOrder = ["xformOp:translate"]"""
+
+
+@pytest.mark.parametrize(
+    ("chair", "own", "what"),
+    [
+        (_leg("def"), _leg("over"), "specifier"),
+        (_leg("def Cube", metadata='kind = "component"'), _leg("def Cube"), "kind"),
+        (_leg("def Cube", metadata='apiSchemas = ["CollectionAPI:a"]'), _leg("def Cube"), "apiSchemas"),
+        (_leg("def Cube", "double size = 3"), _leg("def Cube"), "property size"),
+        (_leg("def Cube", "double size = 3"), _leg("def Cube", "double size"), "property size"),
+        (_leg("def Cube", "rel other = </Base>"), _leg("def Cube", "rel other"), "property other"),
+        (_leg("def Cube", "token a.connect = </Base.b>"), _leg("def Cube", "token a"), "property a"),
+        (
+            _leg("def Cube", 'float[] primvars:a = [1] (\ninterpolation = "vertex"\n)'),
+            _leg("def Cube", "float[] primvars:a = [1]"),
+            "property primvars:a",
+        ),
+        (
+            _leg("def Cube", _TRANSLATE.replace("= (1, 2, 3)", ".timeSamples = { 0: (1, 2, 3) }")),
+            _leg("def Cube"),
+            "property xformOp:translate",
+        ),
+        (
+            _leg("def Cube", _TRANSLATE.replace("1, 2", "nan, 2")),
+            _leg("def Cube"),
+            "property xformOp:translate",
+        ),
+        (
+            _leg("def Cube", _TRANSLATE.replace('["', '["!resetXformStack!", "')),
+            _leg("def Cube"),
+            "property xformOp:translate",
+        ),
+    ],
+    ids=[
+        "definition",
+        "kind",
+        "schema",
+        "property",
+        "value",
+        "target",
+        "connection",
+        "interpolation",
+        "animated position",
+        "nan position",
+        "position in the world",
+    ],
+)
+def test_a_copy_that_would_lose_part_of_a_prim_is_refused(
+    usd: UsdApi, chair: str, own: str, what: str
+) -> None:
+    stage = _copy(usd, chair, own)
+    assert _refused(usd, stage, _LEG_AND_COPY) == _not_kept("/Chair/Leg, /Copy", "/Copy/Leg", what)
+
+
+_SAMPLES = "double size.timeSamples = {{ 0: {}, 5: 2, 10: {} }}"
+
+
+@pytest.mark.parametrize(
+    ("chair", "base"),
+    [
+        ("double size = 3", "double size = 7"),
+        (f"double size = 3\n{_SAMPLES.format(1, 3)}", f"double size = 7\n{_SAMPLES.format(1, 3)}"),
+        (_SAMPLES.format(1, 3), _SAMPLES.format(7, 3)),
+        (_SAMPLES.format(1, 3), _SAMPLES.format(1, 7)),
+        (_SAMPLES.format(1, 3), _SAMPLES.format(1, 3).replace("5: 2, ", "")),
+    ],
+    ids=["value", "value of an animated attribute", "first sample", "last sample", "sample times"],
+)
+def test_a_copy_that_would_fall_back_to_another_prim_is_refused(usd: UsdApi, chair: str, base: str) -> None:
+    stage = _copy(usd, _leg("def Cube", chair), base=_leg("def Cube", base))
+    reason = _refused(usd, stage, _LEG_AND_COPY)
+    assert reason == _not_kept("/Chair/Leg, /Copy", "/Copy/Leg", "property size")
+
+
+def test_a_copy_that_would_point_to_the_moved_part_and_not_to_its_own_is_refused(usd: UsdApi) -> None:
+    chair = _leg("def Cube") + "rel best = </Chair/Leg>"
+    stage = _copy(usd, chair, _leg("def Cube"))
+    assert stage.GetPrimAtPath("/Copy").GetRelationship("best").GetTargets() == ["/Copy/Leg"]
+    assert _refused(usd, stage, _LEG_AND_COPY) == _not_kept("/Chair/Leg, /Copy", "/Copy", "property best")
+
+
+@pytest.mark.parametrize(
+    ("chair", "own", "base"),
+    [
+        ("double size = 3", "double size = 5", ""),
+        (_SAMPLES.format(1, 3), "double size = 5", ""),
+        ("double size = 3", "", "double size = 3"),
+        ("float[] a = [1, nan]\ndouble size = nan", "", "float[] a = [1, nan]\ndouble size = nan"),
+        ("", "double size = 5", ""),
+        (_TRANSLATE, "", ""),  # the copy gets ops of its own, as when a parent changes
+    ],
+    ids=["hidden", "hidden samples", "the same value", "nan", "nothing to take", "position"],
+)
+def test_a_copy_that_keeps_all_it_has_is_moved(usd: UsdApi, chair: str, own: str, base: str) -> None:
+    stage = _copy(usd, _leg("def Cube", chair), _leg("def Cube", own), base=_leg("def Cube", base))
+    size = str(stage.GetPrimAtPath("/Copy/Leg").GetAttribute("size").Get())
+    place = _world(usd, stage, "/Copy/Leg")
+    _apply(usd, stage, _LEG_AND_COPY)
+    leg = stage.GetPrimAtPath("/Group/Copy/Leg")
+    assert (leg.GetTypeName(), str(leg.GetAttribute("size").Get())) == ("Cube", size)
+    assert _world(usd, stage, "/Group/Copy/Leg") == _close(place)
+
+
+def test_a_copy_that_moves_with_its_source_keeps_what_points_inside_it(usd: UsdApi) -> None:
+    inside = """
+rel best = [</Chair/Leg>, </Base>]
+token state.connect = </Chair/Leg.state>
+pathExpression parts = "/Chair//"
+pathExpression[] all = ["/Chair/Leg", "/Base"]
+"""
+    stage = _copy(usd, _leg("def Cube") + inside)
+    _apply(usd, stage, GroupPrims(("/Chair", "/Copy")))
+    copy = stage.GetPrimAtPath("/Group/Copy")
+    assert copy.GetRelationship("best").GetTargets() == ["/Group/Copy/Leg", "/Base"]
+    assert copy.GetAttribute("state").GetConnections() == ["/Group/Copy/Leg.state"]
+    assert copy.GetAttribute("parts").Get().GetText() == "/Group/Copy//"
+    assert [e.GetText() for e in copy.GetAttribute("all").Get()] == ["/Group/Copy/Leg", "/Base"]
+
+
+def test_a_copy_of_which_a_part_leaves_keeps_what_points_to_other_moved_prims(usd: UsdApi) -> None:
+    own = """
+rel best = </Base>
+token state.connect = </Base.state>
+pathExpression parts = "/Base//"
+pathExpression[] all = ["/Base", "/Base/Leg"]
+"""
+    stage = _copy(usd, _leg("def Cube"), _leg("def Cube") + own)
+    _apply(usd, stage, GroupPrims(("/Chair/Leg", "/Copy", "/Base")))
+    copy = stage.GetPrimAtPath("/Group/Copy")
+    assert copy.GetRelationship("best").GetTargets() == ["/Group/Base"]
+    assert copy.GetAttribute("state").GetConnections() == ["/Group/Base.state"]
+    assert copy.GetAttribute("parts").Get().GetText() == "/Group/Base//"
+    assert [e.GetText() for e in copy.GetAttribute("all").Get()] == ["/Group/Base", "/Group/Base/Leg"]
+
+
+def test_a_part_can_leave_a_prim_whose_copy_does_not_move(usd: UsdApi) -> None:
+    """CLI.md says so: the copy loses the part, and its own changes stay on a prim without type."""
+    stage = _copy(usd, _leg("def Cube", "double size = 3"), _leg("over"))
+    _apply(usd, stage, MovePrim("/Chair/Leg", "/Leg"))
+    assert stage.GetPrimAtPath("/Leg").GetAttribute("size").Get() == 3.0
+    assert not stage.GetPrimAtPath("/Copy/Leg").HasDefiningSpecifier()
+
+
 @pytest.mark.parametrize("translate", ["1", "nan", "inf"])
 def test_a_child_from_another_layer_is_not_lost(usd: UsdApi, translate: str) -> None:
     stage = _scene(usd)
