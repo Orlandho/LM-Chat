@@ -85,7 +85,25 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
 - The client is responsible for asking you before each call. The server only marks which
   tools change the stage. Without `--allow-writes` it refuses them.
 - Changes stay in memory. Each `apply_scene_ops` call is all or nothing and is one
-  `undo_last` step (the last 50 are kept).
+  `undo_last` step. The last 50 are kept, or fewer when together they take over 100 MB
+  (`MAX_UNDO_BYTES` in `scene/undo_limit.py`): then the oldest are dropped, the server log says
+  so, and those changes stay. The newest step is always kept. `remaining_steps`, in the answer of
+  `undo_last`, is how many more can be undone.
+- A step keeps only what its change replaced, compressed: under 1 KB to move an object, whatever
+  the size of the file. Deleting prims keeps those prims. A call that changes over 1,000 places
+  keeps the text of the whole layer instead. For this the server holds one more copy of the stage's
+  layers in memory (`scene/layer_history.py`), from the start with `--allow-writes`. Without it
+  there is no copy.
+- What that gives, with usd-core 26.11 and Python 3.11 on a Linux server with 4 cores and no GPU,
+  measured with `python scripts/measure_undo.py` (100 changes that move one cube each):
+
+  | Prims | Move one cube (median, slowest) | `undo_last` | Memory after opening | After the changes |
+  |---|---|---|---|---|
+  | 10,000 | 2 ms, 14 ms | 25 ms | 178 MB | 181 MB |
+  | 100,000 | 2 ms, 11 ms | 0.44 s | 366 MB | 369 MB |
+
+  `move_prim` and `group_prims` take longer in a large file, about 1.4 s with 100,000 prims: they
+  read every prim to find what points to the ones that move.
 - Only `save_stage` writes a file, and only to `--save-to`, replacing it if it exists. The
   server refuses a `--save-to` that is the `--stage` file or any other file the stage
   names, even one that is missing or not in use (an unselected variant, a value clip). One

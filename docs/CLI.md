@@ -47,7 +47,11 @@ ask: `--save`, `--save-as`, or `/save [FILE]` in the REPL. The REPL also has `/u
 reverts the last turn as a whole (every batch it applied, and its messages), and `/help`.
 Ctrl-C cancels the running turn; at the prompt it ends the session without saving. A cancelled
 turn that had started a stage change or an EXTERNAL call stays in the conversation, so the model
-knows about it, until you revert it with `/undo`.
+knows about it, until you revert it with `/undo`. Each turn is one undo step, and there is no
+limit to their number. Together they may take 100 MB of memory: over that the oldest are dropped,
+and `/undo` says how many when it reaches them. A turn that only used `apply_scene_ops` usually
+takes a few KB. One that ran `run_python` takes the text of each layer that the code changed,
+compressed.
 
 **Notices.** A line in brackets says when an answer is incomplete and why (output limit, content
 filter, context window), when the conversation did not fit the model and was sent again shortened,
