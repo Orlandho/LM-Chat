@@ -31,6 +31,7 @@ from typing import cast
 from ..domain.errors import ConfigError
 from ..domain.values import JsonObject, JsonValue
 from ..scene.file_lock import retry_while_locked
+from ..scene.user_path import expand_user
 
 _LOG = logging.getLogger(__name__)
 
@@ -50,6 +51,30 @@ class CorruptFileError(ConfigError):
     Unlike other ``ConfigError``s (the file cannot be read), reading it again will fail
     the same way, so the caller may move it aside.
     """
+
+
+class NoHomeError(ConfigError):
+    """This user has no home folder, so a file kept there by default has no place."""
+
+
+def user_path(variable: str, *default: str) -> Path:
+    """The path in the environment variable ``variable``, else ``default`` in the home folder.
+
+    A blank variable counts as not set. It is read from this process's environment, as the
+    home folder is.
+
+    Raises:
+        NoHomeError: the variable is not set, and this user has no home folder.
+        ConfigError: the variable starts with ``~``, and that home folder is not known.
+    """
+    value = os.environ.get(variable, "").strip()
+    if value:
+        return expand_user(value, lambda problem: ConfigError(f"{variable}: {problem}"))
+    try:
+        home = Path.home()
+    except RuntimeError:
+        raise NoHomeError(f"this user has no home folder, and {variable} is not set") from None
+    return home.joinpath(*default)
 
 
 def ensure_private_dir(directory: Path) -> None:

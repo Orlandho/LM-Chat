@@ -22,7 +22,12 @@ from orlandodorival.lm_chat.app.history import (
     SessionScan,
     SessionSummary,
 )
-from orlandodorival.lm_chat.app.sessions import SessionManager, describe_session, filter_sessions
+from orlandodorival.lm_chat.app.sessions import (
+    SessionManager,
+    describe_session,
+    filter_sessions,
+    open_saved_chats,
+)
 from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
 from orlandodorival.lm_chat.domain import ConfigError, JsonObject, Message, ToolCall, ToolResult
 from orlandodorival.lm_chat.providers import ChatProvider, ProviderConfig, ProviderKind
@@ -201,6 +206,43 @@ def test_an_unexpected_error_does_not_leave_the_save_after_a_turn(
         "unexpected error. See the log for details."
     )
     assert "a bug" in caplog.text
+
+
+# Where the chats of a user are
+
+
+def test_saved_chats_are_in_the_home_folder_or_where_the_variable_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager, notice = open_saved_chats()
+    assert manager is not None
+    assert (manager.store.directory, notice) == (Path.home() / ".lm_chat" / "sessions", None)
+
+    monkeypatch.setenv("LM_CHAT_STORAGE_PATH", str(tmp_path / "chats"))
+    manager, notice = open_saved_chats()
+    assert manager is not None
+    assert (manager.store.directory, notice) == (tmp_path / "chats", None)
+
+
+@pytest.mark.usefixtures("no_home")
+def test_with_no_home_folder_chats_are_not_saved_and_a_notice_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert open_saved_chats() == (
+        None,
+        "Chats are not saved: this user has no home folder, and LM_CHAT_STORAGE_PATH is not set.",
+    )
+
+    monkeypatch.setenv("LM_CHAT_STORAGE_PATH", "~/chats")
+    manager, notice = open_saved_chats()
+    assert manager is None
+    assert notice is not None
+    assert "LM_CHAT_STORAGE_PATH: no home folder is known for '~'" in notice
+
+    monkeypatch.setenv("LM_CHAT_STORAGE_PATH", str(tmp_path / "chats"))
+    manager, notice = open_saved_chats()
+    assert manager is not None
+    assert notice is None
 
 
 # The save of a host that closes

@@ -772,6 +772,23 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         await self._chat("And now?")  # this save works, and has both turns
         self.assertIn("Here it is.", self._files()[0].read_text(encoding="utf-8"))
 
+    async def test_with_no_home_folder_the_window_works_and_says_that_chats_are_not_saved(self) -> None:
+        """As in a container. The chats stay in memory, as with the setting off."""
+        del os.environ[STORAGE_PATH_VARIABLE]  # ``tearDown`` puts back what there was
+        with patch.object(Path, "home", side_effect=RuntimeError("Could not determine home directory.")):
+            await _restart(self._extension)
+        controller, window = self._extension.controller, self._extension.window
+        self.assertIsNone(controller.sessions)
+        notices = [text for kind, text in window.transcript() if kind == "notice"]
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn("Chats are not saved: this user has no home folder", notices[0])
+
+        await self._connect(ScriptedProvider([_answer("Hi.")]))
+        await self._chat("Hello")
+        self.assertIn(("assistant", "Hi."), window.transcript())
+        self.assertTrue(controller.new_chat())
+        self.assertEqual(self._files(), [])
+
     async def test_a_failed_save_does_not_stop_the_shutdown(self) -> None:
         """What was saved before is still there after the restart."""
         messages = await self._fail_a_turn()

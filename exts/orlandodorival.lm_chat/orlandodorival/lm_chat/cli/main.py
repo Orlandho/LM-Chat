@@ -28,14 +28,18 @@ import signal
 import sys
 import threading
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from types import FrameType
 from typing import Any, TextIO
 
 from ..app.compose import ProviderFactory
+from ..app.environment import BASE_URL_VARIABLE, NoHomeError, variable
 from ..app.settings import AppSettings
 from ..domain.errors import ConfigError, LMChatError, SceneUnavailableError
+from ..providers.base import redact_url
 from ..providers.presets import create_provider
 from ..scene.session_argument import without_session_argument
+from ..scene.user_path import expand_user
 from .console import EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE, Console
 from .options import PROG, CliOptions, parse_args, resolve_settings
 from .output import EventSink, JsonOutput, TextOutput
@@ -184,15 +188,16 @@ class _Runner:
     def _banner(self, session: StageSession, gate: TerminalApprovalGate, sink: EventSink) -> None:
         profile = self._settings.profile()
         python = "on (asks every call)" if self._options.enable_python else "off (--enable-run-python)"
-        settings_path = self._options.settings_path
-        settings = str(settings_path) if settings_path.is_file() else f"built-in (no {settings_path})"
         lines = [
             f"LM-Chat CLI | {session.description} | key: {profile.key_source(self._environ)}",
             f"stage: {self._stage.path} (in memory; written only when you save)",
-            f"settings: {settings}",
+            f"settings: {_settings_text(self._options)}",
             f"stage changes: {_approvals_text(gate)} | run_python: {python}",
             f"tools: {', '.join(session.tool_names)}",
         ]
+        if variable(BASE_URL_VARIABLE, self._environ) == profile.config.base_url:
+            # The key goes there too, so the user sees where. ``redact_url`` leaves out a password.
+            lines.insert(1, f"server: {redact_url(profile.config.base_url)} ({BASE_URL_VARIABLE})")
         if not self._options.prompts:
             lines.append("Type a request, /help for commands, /quit to exit.")
         self._err.write("\n".join(lines) + "\n")
@@ -211,24 +216,39 @@ class _Runner:
             )
 
 
+def _settings_text(options: CliOptions) -> str:
+    """Where the settings come from, for the banner."""
+    try:
+        path = options.settings_path
+    except NoHomeError:
+        return "built-in (this user has no home folder)"
+    return str(path) if path.is_file() else f"built-in (no {path})"
+
+
 def _save_as_problem(options: CliOptions) -> str | None:
     """Why ``--save-as`` cannot work, found before any turn runs; None when it can."""
     if options.save_as is None:
         return None
-    target = options.save_as.expanduser().resolve()
+    try:
+        target = expand_user(options.save_as, ConfigError).resolve()
+    except ConfigError as error:
+        return str(error)
     if not target.parent.is_dir():
         return f"the folder of {options.save_as} does not exist"
-    if target == options.stage.expanduser().resolve():
+    # Without a home folder, ``~`` stays as it is here, and opening the stage reports it.
+    if target == Path(os.path.expanduser(options.stage)).resolve():
         return "this is the stage file; use --save to write the changes back to it"
     if target.exists() and not options.overwrite:
         return f"{target} already exists; add --overwrite to replace it"
     return None
 
 
-def _prepare(options: CliOptions, err: TextIO) -> tuple[AppSettings, EditableStage] | int:
+def _prepare(
+    options: CliOptions, environ: Mapping[str, str], err: TextIO
+) -> tuple[AppSettings, EditableStage] | int:
     """Settings and the open stage, or the exit code of the problem (already reported)."""
     try:
-        settings = resolve_settings(options)
+        settings = resolve_settings(options, environ)
     except ConfigError as error:
         _error(err, str(error))
         return EXIT_USAGE
@@ -260,7 +280,8 @@ def main(
 ) -> int:
     """Run the CLI and return its exit code (see ``cli.options.EPILOG``).
 
-    The keyword arguments are test seams: streams, environment (API keys) and the
+    The keyword arguments are test seams: streams, environment (API keys, provider, address
+    and model; paths always come from the process's own, as the home folder does) and the
     provider factory. By default they are the process's own and the HTTP adapters.
     """
     out = stdout if stdout is not None else _tolerant(sys.stdout)
@@ -270,11 +291,11 @@ def main(
         options = parse_args(argv, out=out, err=err)
     except SystemExit as stop:
         return _exit_status(stop)
-    prepared = _prepare(options, err)
+    env = os.environ if environ is None else environ
+    prepared = _prepare(options, env, err)
     if isinstance(prepared, int):
         return prepared
     settings, stage = prepared
-    env = os.environ if environ is None else environ
     runner = _Runner(
         options, settings, stage, (inp, out, err), environ=env, provider_factory=provider_factory
     )

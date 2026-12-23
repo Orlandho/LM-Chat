@@ -9,7 +9,7 @@ Startup:
        the window shows even when the agent cannot start.
     2. A ``ServiceFactory`` builds the agent graph in a task on Kit's loop
        (``asyncio.ensure_future``), so MCP servers start without blocking the main
-       thread. ``DefaultServiceFactory`` loads the settings (``app.settings``) and calls
+       thread. ``DefaultServiceFactory`` loads the settings (``app.environment``) and calls
        ``app.compose.build_services`` with Kit's scene gateway, Python executor and the
        approval gate from step 1: the window then runs the real
        ``ToolCallingAgentLoop``. The executor is used only when the user turned on
@@ -24,10 +24,11 @@ Startup:
 
     3. Chat history (setting ``/exts/orlandodorival.lm_chat/saveHistory``, default
        true): a ``SessionManager`` over ``HistoryStore()`` (``$LM_CHAT_STORAGE_PATH``,
-       else ``~/.lm_chat/sessions``). Right after step 1, the window shows the newest
-       saved session; ``kit.window`` says when the controller saves the session. A bad file
-       never stops startup: a corrupt one is moved to the quarantine folder, and the
-       window shows a notice. The Kit tests turn the setting off, and the history tests
+       else ``~/.lm_chat/sessions``). A user with neither, as in a container, has no saved
+       chats: the window says so and works as with the setting off. Right after step 1, the
+       window shows the newest saved session; ``kit.window`` says when the controller saves
+       the session. A bad file never stops startup: a corrupt one is moved to the quarantine
+       folder, and the window shows a notice. The Kit tests turn the setting off, and the history tests
        turn it on with ``LM_CHAT_STORAGE_PATH`` set to a temporary folder.
 
     4. The gate and the controller share one ``SessionApproval``, whose stage is the one open
@@ -82,9 +83,9 @@ from ..app.compose import (
     build_services,
     close_resources,
 )
-from ..app.history import HistoryStore
-from ..app.sessions import SessionManager
-from ..app.settings import AppSettings, SettingsStore, default_settings_path
+from ..app.environment import load_settings
+from ..app.sessions import open_saved_chats
+from ..app.settings import AppSettings
 from ..domain.errors import LMChatError
 from ..providers.presets import create_provider
 from ..tools.mcp import kill_all_now
@@ -137,7 +138,8 @@ class DefaultServiceFactory(ServiceFactory):
 
     ``build_services`` offers ``run_python`` only when the settings allow it.
     ``settings`` None reads the settings file (``settings_path``, default
-    ``~/.omni_lm_chat/settings.json``). ``provider_factory`` replaces the HTTP adapter,
+    ``app.settings.default_settings_path``) and the environment variables that go over it
+    (``app.environment``), when it builds. ``provider_factory`` replaces the HTTP adapter,
     which is how the Kit tests run the real loop against a scripted provider.
     """
 
@@ -148,15 +150,15 @@ class DefaultServiceFactory(ServiceFactory):
         settings: AppSettings | None = None,
         provider_factory: ProviderFactory = create_provider,
     ) -> None:
-        self._settings_path = default_settings_path() if settings_path is None else settings_path
+        self._settings_path = settings_path
         self._settings = settings
         self._provider_factory = provider_factory
 
     def load_settings(self) -> AppSettings:
-        """The settings given to the constructor, else the user's settings file."""
+        """The settings given to the constructor, else the user's settings file and environment."""
         if self._settings is not None:
             return self._settings
-        return SettingsStore(self._settings_path).load()
+        return load_settings(self._settings_path)
 
     async def build(self, approval: ApprovalGate) -> Services:
         """See ``ServiceFactory.build``."""
@@ -226,10 +228,12 @@ class LMChatExtension(omni.ext.IExt):
         self._exit_done = False
         self._session_approval = SessionApproval(KitSceneGateway().stage_key)
         self._approval = KitApprovalGate(self._session_approval)
-        sessions = SessionManager(HistoryStore()) if _flag(SAVE_HISTORY_SETTING) else None
+        sessions, notice = open_saved_chats() if _flag(SAVE_HISTORY_SETTING) else (None, None)
         self._controller = ChatController(sessions, self._session_approval)
         self._window = ChatWindow(self._controller)
         self._controller.restore_latest()
+        if notice:
+            self._controller.notify(notice)
         dispatcher = get_eventdispatcher()
         self._quit_sub: object | None = dispatcher.observe_event(
             order=0,

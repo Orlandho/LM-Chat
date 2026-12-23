@@ -1,0 +1,194 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""The settings a host starts with: the settings file, and the environment variables over it. Kit-free.
+
+The Kit extension and the CLI both call ``load_settings``, so the same variables do the same in
+both, and a server or a container needs no file:
+
+    LM_CHAT_SETTINGS_PATH   the settings file (``app.settings.default_settings_path``)
+    LM_CHAT_PROVIDER        the profile to use: a name or an alias, as in ``--provider``
+    LM_CHAT_BASE_URL        the address of that profile's server
+    LM_CHAT_MODEL           the model of that profile
+
+Order: a command-line option, then the variable, then the file, then the built-in default. An empty
+or blank variable counts as not set. API keys have their own variables (``app.settings``).
+
+``LM_CHAT_BASE_URL`` and ``LM_CHAT_MODEL`` belong to the profile that the environment and the file
+choose. When ``--provider`` chooses another one they are left out, with a warning: the address would
+send the key of one provider to the server of another, and the model is not one of its models.
+
+``LM_CHAT_BASE_URL`` also takes the key of its profile to that address. That is what a gateway needs,
+and it is the user's decision; the CLI shows the address at the start. No message shows a value
+that can hold a password.
+
+The result builds the agent and is never written: ``SettingsStore.save`` would put into the user's
+file what holds only for this process.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from ..domain.errors import ConfigError
+from ._files import NoHomeError
+from .settings import (
+    SETTINGS_PATH_VARIABLE,
+    AppSettings,
+    ProviderProfile,
+    SettingsStore,
+    default_settings,
+)
+
+__all__ = [
+    "BASE_URL_VARIABLE",
+    "MODEL_VARIABLE",
+    "PROVIDER_VARIABLE",
+    "NoHomeError",
+    "apply_environment",
+    "load_settings",
+    "profile_key",
+    "variable",
+]
+
+_LOG = logging.getLogger(__name__)
+
+PROVIDER_VARIABLE = "LM_CHAT_PROVIDER"
+BASE_URL_VARIABLE = "LM_CHAT_BASE_URL"
+MODEL_VARIABLE = "LM_CHAT_MODEL"
+
+# Normalized name -> canonical key. Covers v1 profile names ("Claude API", ...).
+_ALIASES = {
+    "claude": "anthropic",
+    "claudeapi": "anthropic",
+    "anthropicapi": "anthropic",
+    "google": "gemini",
+    "googlegemini": "gemini",
+    "googlegeminiapi": "gemini",
+    "geminiapi": "gemini",
+    "geminiopenai": "geminiopenaicompatible",
+    "openaiapi": "openai",
+    "nvidiaspark": "nvidia",
+    "nemotron": "nvidia",
+}
+_NON_ALNUM = re.compile(r"[^a-z0-9]")
+
+
+def profile_key(name: str) -> str:
+    """``name`` normalized for matching: lower case, letters and digits only, aliases applied."""
+    key = _NON_ALNUM.sub("", name.lower())
+    return _ALIASES.get(key, key)
+
+
+def _find_profile(profiles: Sequence[ProviderProfile], name: str) -> ProviderProfile | None:
+    wanted = profile_key(name)
+    return next((p for p in (*profiles, *default_settings().profiles) if profile_key(p.name) == wanted), None)
+
+
+def _select(settings: AppSettings, name: str, source: str = "") -> AppSettings:
+    """``settings`` with the profile called ``name`` active: one of its own, else the built-in one.
+
+    Raises:
+        ConfigError: there is no such profile. The message starts with ``source``.
+    """
+    found = _find_profile(settings.profiles, name)
+    if found is None:
+        names = sorted({p.name for p in (*settings.profiles, *default_settings().profiles)})
+        raise ConfigError(f"{source}unknown provider {name!r}; choose one of: {', '.join(names)}")
+    known = settings.profiles
+    profiles = known if any(p is found for p in known) else (*known, found)
+    return replace(settings, profiles=profiles, active_profile=found.name)
+
+
+def variable(name: str, environ: Mapping[str, str]) -> str:
+    """The value of a variable without the spaces around it; "" when it is not set."""
+    return environ.get(name, "").strip()
+
+
+def _checked_base_url(value: str) -> str:
+    """``value``, if it is an address with a host. The error does not show it: it can hold a password."""
+    try:
+        parts = urlsplit(value)
+        valid = value.startswith(("http://", "https://")) and bool(parts.hostname) and parts.port != 0
+    except ValueError:  # such as a port that is not a number
+        valid = False
+    if not valid:
+        raise ConfigError(
+            f"{BASE_URL_VARIABLE} must be an http:// or https:// address with a host, "
+            "such as http://localhost:1234/v1"
+        )
+    return value
+
+
+def apply_environment(
+    settings: AppSettings, environ: Mapping[str, str] | None = None, *, provider: str | None = None
+) -> AppSettings:
+    """``settings`` with the variables applied (see the module docstring).
+
+    ``provider`` is the one that a command line names. It wins over ``LM_CHAT_PROVIDER``.
+
+    Raises:
+        ConfigError: no profile has the name, or ``LM_CHAT_BASE_URL`` is not a valid address.
+    """
+    env = os.environ if environ is None else environ
+    named, base_url, model = (
+        variable(name, env) for name in (PROVIDER_VARIABLE, BASE_URL_VARIABLE, MODEL_VARIABLE)
+    )
+    chosen = settings
+    if provider is not None:
+        chosen = _select(settings, provider)
+    elif named:
+        chosen = _select(settings, named, f"{PROVIDER_VARIABLE}: ")
+    if not (base_url or model):
+        return chosen
+    profile = chosen.profile()
+    if provider is not None:
+        owner = _find_profile(settings.profiles, named) if named else settings.profile()
+        if owner is None or owner.name != profile.name:
+            unused = " and ".join(
+                name for name, value in ((BASE_URL_VARIABLE, base_url), (MODEL_VARIABLE, model)) if value
+            )
+            _LOG.warning(
+                "settings: %s not used, because the provider asked for, %r, is another one",
+                unused,
+                profile.name,
+            )
+            return chosen
+    config = replace(profile.config, base_url=_checked_base_url(base_url)) if base_url else profile.config
+    changed = replace(profile, config=config, default_model=model or profile.default_model)
+    return replace(chosen, profiles=tuple(changed if p is profile else p for p in chosen.profiles))
+
+
+def load_settings(
+    path: Path | None = None, environ: Mapping[str, str] | None = None, *, provider: str | None = None
+) -> AppSettings:
+    """The settings file with the environment over it. Nothing is written.
+
+    ``path``: the file that the host was given, else ``default_settings_path``. A user with no
+    home folder has no such file: the built-in settings are used, with a warning in the log.
+    ``provider``: see ``apply_environment``.
+
+    Raises:
+        ConfigError: the file cannot be read, or a variable or ``provider`` is not valid.
+    """
+    try:
+        store = SettingsStore(path)
+    except NoHomeError as error:
+        _LOG.warning(
+            "settings: %s: no settings file was looked for, and the built-in settings are used", error
+        )
+        loaded = default_settings()
+    else:
+        loaded = store.load()
+        if path is None and variable(SETTINGS_PATH_VARIABLE, os.environ) and not store.path.is_file():
+            _LOG.warning(
+                "settings: %s names a file that does not exist, and the built-in settings are used: %s",
+                SETTINGS_PATH_VARIABLE,
+                store.path,
+            )
+    return apply_environment(loaded, environ, provider=provider)

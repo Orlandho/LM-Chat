@@ -28,6 +28,8 @@ Rules:
       is unchanged then.
     - The save after a turn never raises (``record_after_turn``): the turn ended well, whatever
       becomes of its file.
+    - With no home folder and no ``LM_CHAT_STORAGE_PATH`` there is no place for the files, and the
+      host keeps its chats in memory only (``open_saved_chats``).
     - Only messages are saved. Provider settings, and with them API keys and request
       headers, are never part of a session.
 """
@@ -53,7 +55,7 @@ from .history import (
     new_session_id,
 )
 
-__all__ = ["Clock", "SessionManager", "describe_session", "filter_sessions"]
+__all__ = ["Clock", "SessionManager", "describe_session", "filter_sessions", "open_saved_chats"]
 
 _LOG = logging.getLogger(__name__)
 
@@ -343,3 +345,15 @@ class SessionManager:
         except (ConfigError, ValueError) as exc:
             return f"That chat could not be read: {exc}"
         return f"That chat could not be read and was moved to {moved}."
+
+
+def open_saved_chats() -> tuple[SessionManager | None, str | None]:
+    """The saved chats of this user, for a host that starts.
+
+    When there is no place to save them (see the module docstring), None and a notice for the user.
+    """
+    try:
+        return SessionManager(HistoryStore()), None
+    except ConfigError as exc:
+        _LOG.warning("history: chats are not saved: %s", exc)
+        return None, f"Chats are not saved: {exc}."
