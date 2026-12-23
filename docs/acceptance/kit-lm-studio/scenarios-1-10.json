@@ -60,25 +60,7 @@
       "A USD (Universal Scene Description) layer is a fundamental building block of the USD scene graph. Think of it as a discrete file that contains a specific portion of a 3D scene\u2014such as geometry, materials, lighting, or animation data. \n\nThe true power of USD lies in \"layering\" and composition. Instead of maintaining one massive, monolithic file, different components are stored in separate layers and stacked on top of one another. This non-destructive workflow allows multiple artists to work simultaneously: one can handle a character's geometry, while another manages its textures, and a third handles the animation. Layers can be referenced, overridden, or inherited, enabling complex scenes to be assembled, reused, and modified efficiently without overwriting the original source data."
      ]
     ],
-    "status": "Ready. Model: google/gemma-4-12b-qat",
-    "frame_time": {
-     "frames": 1503,
-     "seconds": 13.16,
-     "median_ms": 8.64,
-     "p95_ms": 9.24,
-     "p99_ms": 9.41,
-     "max_ms": 14.08,
-     "over_16_6": 0
-    },
-    "frame_time_streaming": {
-     "frames": 383,
-     "seconds": 3.35,
-     "median_ms": 8.64,
-     "p95_ms": 9.22,
-     "p99_ms": 9.4,
-     "max_ms": 9.51,
-     "over_16_6": 0
-    }
+    "status": "Ready. Model: google/gemma-4-12b-qat"
    }
   },
   "3": {
@@ -127,25 +109,7 @@
         "The mass of `/World/DynamicPayloads/Payload_Blue` is 0.5."
        ]
       ],
-      "status": "Ready. Model: google/gemma-4-12b-qat",
-      "frame_time": {
-       "frames": 455,
-       "seconds": 3.99,
-       "median_ms": 8.66,
-       "p95_ms": 9.26,
-       "p99_ms": 9.44,
-       "max_ms": 9.75,
-       "over_16_6": 0
-      },
-      "frame_time_streaming": {
-       "frames": 49,
-       "seconds": 0.43,
-       "median_ms": 8.66,
-       "p95_ms": 9.4,
-       "p99_ms": 9.62,
-       "max_ms": 9.75,
-       "over_16_6": 0
-      }
+      "status": "Ready. Model: google/gemma-4-12b-qat"
      }
     ],
     "ok": true
@@ -206,24 +170,6 @@
        ]
       ],
       "status": "Ready. Model: google/gemma-4-12b-qat",
-      "frame_time": {
-       "frames": 733,
-       "seconds": 6.43,
-       "median_ms": 8.67,
-       "p95_ms": 9.24,
-       "p99_ms": 9.39,
-       "max_ms": 10.91,
-       "over_16_6": 0
-      },
-      "frame_time_streaming": {
-       "frames": 78,
-       "seconds": 0.69,
-       "median_ms": 8.66,
-       "p95_ms": 9.3,
-       "p99_ms": 9.41,
-       "max_ms": 10.91,
-       "over_16_6": 0
-      },
       "before": [
        1.0,
        -1.5,
@@ -353,24 +299,6 @@
        ]
       ],
       "status": "Ready. Model: google/gemma-4-12b-qat",
-      "frame_time": {
-       "frames": 9549,
-       "seconds": 83.72,
-       "median_ms": 8.66,
-       "p95_ms": 9.24,
-       "p99_ms": 9.39,
-       "max_ms": 12.39,
-       "over_16_6": 0
-      },
-      "frame_time_streaming": {
-       "frames": 1812,
-       "seconds": 15.87,
-       "median_ms": 8.65,
-       "p95_ms": 9.23,
-       "p99_ms": 9.37,
-       "max_ms": 12.39,
-       "over_16_6": 0
-      },
       "stage_unchanged": true
      }
     ],
@@ -417,24 +345,6 @@
      ]
     ],
     "status": "Stopped.",
-    "frame_time": {
-     "frames": 2646,
-     "seconds": 23.2,
-     "median_ms": 8.66,
-     "p95_ms": 9.2,
-     "p99_ms": 9.33,
-     "max_ms": 9.56,
-     "over_16_6": 0
-    },
-    "frame_time_streaming": {
-     "frames": 149,
-     "seconds": 1.3,
-     "median_ms": 8.64,
-     "p95_ms": 9.24,
-     "p99_ms": 9.35,
-     "max_ms": 9.48,
-     "over_16_6": 0
-    },
     "text_after_stop_grew": false,
     "next_turn": {
      "prompt": "Reply with the single word: ready. Do not use any tool.",
@@ -465,25 +375,7 @@
        "ready"
       ]
      ],
-     "status": "Ready. Model: google/gemma-4-12b-qat",
-     "frame_time": {
-      "frames": 298,
-      "seconds": 2.61,
-      "median_ms": 8.65,
-      "p95_ms": 9.19,
-      "p99_ms": 9.27,
-      "max_ms": 13.66,
-      "over_16_6": 0
-     },
-     "frame_time_streaming": {
-      "frames": 3,
-      "seconds": 0.03,
-      "median_ms": 9.03,
-      "p95_ms": 9.03,
-      "p99_ms": 9.03,
-      "max_ms": 13.66,
-      "over_16_6": 0
-     }
+     "status": "Ready. Model: google/gemma-4-12b-qat"
     }
    }
   },
@@ -546,24 +438,6 @@
        ]
       ],
       "status": "Ready. Model: google/gemma-4-12b-qat",
-      "frame_time": {
-       "frames": 628,
-       "seconds": 5.52,
-       "median_ms": 8.66,
-       "p95_ms": 9.24,
-       "p99_ms": 9.41,
-       "max_ms": 15.78,
-       "over_16_6": 0
-      },
-      "frame_time_streaming": {
-       "frames": 18,
-       "seconds": 0.16,
-       "median_ms": 8.66,
-       "p95_ms": 9.51,
-       "p99_ms": 9.51,
-       "max_ms": 15.78,
-       "over_16_6": 0
-      },
       "expected": 35,
       "stage_unchanged": true
      }
@@ -621,25 +495,7 @@
         "The tool lists 2 layers."
        ]
       ],
-      "status": "Ready. Model: google/gemma-4-12b-qat",
-      "frame_time": {
-       "frames": 219,
-       "seconds": 1.92,
-       "median_ms": 8.64,
-       "p95_ms": 9.21,
-       "p99_ms": 9.3,
-       "max_ms": 13.79,
-       "over_16_6": 0
-      },
-      "frame_time_streaming": {
-       "frames": 18,
-       "seconds": 0.16,
-       "median_ms": 8.69,
-       "p95_ms": 9.15,
-       "p99_ms": 9.15,
-       "max_ms": 13.79,
-       "over_16_6": 0
-      }
+      "status": "Ready. Model: google/gemma-4-12b-qat"
      }
     ],
     "ok": true,
@@ -681,17 +537,7 @@
        "Provider error (network): cannot reach 127.0.0.1:52315 (ClientConnectorError)"
       ]
      ],
-     "status": "Ready. Off: google/gemma-4-12b-qat",
-     "frame_time": {
-      "frames": 242,
-      "seconds": 2.13,
-      "median_ms": 8.68,
-      "p95_ms": 9.2,
-      "p99_ms": 9.31,
-      "max_ms": 9.52,
-      "over_16_6": 0
-     },
-     "frame_time_streaming": null
+     "status": "Ready. Off: google/gemma-4-12b-qat"
     },
     "no_model_named": {
      "connected": false,
@@ -733,25 +579,7 @@
        "word0 word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12 word13 word14 word15 word16 word17 word18 word19 word20 word21 word22 word23 word24 word25 word26 word27 word28 word29 word30 word31 word32 word33 word34 word35 word36 word37 word38 word39 "
       ]
      ],
-     "status": "Ready. Other: other-model",
-     "frame_time": {
-      "frames": 105,
-      "seconds": 0.93,
-      "median_ms": 8.67,
-      "p95_ms": 9.22,
-      "p99_ms": 9.38,
-      "max_ms": 15.69,
-      "over_16_6": 0
-     },
-     "frame_time_streaming": {
-      "frames": 95,
-      "seconds": 0.84,
-      "median_ms": 8.65,
-      "p95_ms": 9.27,
-      "p99_ms": 9.66,
-      "max_ms": 15.69,
-      "over_16_6": 0
-     }
+     "status": "Ready. Other: other-model"
     },
     "back": {
      "connected": true,
@@ -786,25 +614,7 @@
        "back"
       ]
      ],
-     "status": "Ready. Model: google/gemma-4-12b-qat",
-     "frame_time": {
-      "frames": 493,
-      "seconds": 4.33,
-      "median_ms": 8.64,
-      "p95_ms": 9.24,
-      "p99_ms": 9.43,
-      "max_ms": 13.55,
-      "over_16_6": 0
-     },
-     "frame_time_streaming": {
-      "frames": 2,
-      "seconds": 0.02,
-      "median_ms": 11.2,
-      "p95_ms": 8.84,
-      "p99_ms": 8.84,
-      "max_ms": 13.55,
-      "over_16_6": 0
-     }
+     "status": "Ready. Model: google/gemma-4-12b-qat"
     }
    }
   }
