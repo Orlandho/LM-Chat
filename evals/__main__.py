@@ -7,7 +7,8 @@ run is not complete or not trustworthy (provider errors, a lost connection, whic
 the run, the cost cap, a write without approval, nothing scored, a refused report, a
 replay that breaks, scores differently or has no recording), 2 wrong usage or a provider that is not
 available. Skipped scenarios and stale recordings (the prompt or tools changed since) are
-reported but do not fail.
+reported but do not fail, except that ``run --mode replay --fail-on-stale``, which CI uses,
+names the stale recordings and exits with 1.
 """
 
 from __future__ import annotations
@@ -88,6 +89,11 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--max-cost-usd", type=float, default=1.0, help="cost cap of the run (default 1)")
     run.add_argument("--max-output-tokens", type=int, default=DEFAULT_MAX_OUTPUT_TOKENS, help="per request")
     run.add_argument("--no-record", action="store_true", help="live only: do not write cassettes")
+    run.add_argument(
+        "--fail-on-stale",
+        action="store_true",
+        help="replay only: exit with 1 if a request differs from the recorded one",
+    )
     rescore = commands.add_parser(
         "rescore", help="after a change to the checks: score the recordings again and update their reports"
     )
@@ -156,6 +162,8 @@ def _print_result(result: ScenarioResult) -> None:
 
 
 async def _live(args: argparse.Namespace, environ: Mapping[str, str]) -> int:
+    if args.fail_on_stale:
+        raise UsageError("--fail-on-stale needs --mode replay")
     if not args.provider:
         raise UsageError("live mode needs --provider")
     if args.repeat < 1 or args.max_output_tokens < 1 or not args.max_cost_usd > 0:
@@ -248,10 +256,13 @@ async def _replay(args: argparse.Namespace) -> int:
         print("Nothing was replayed: no recorded run matches.", file=sys.stderr)
         return 1
     status = 0
+    stale: list[str] = []
     runs: dict[tuple[str, str], list[ScenarioResult]] = {}
     for cassette in cassettes:
         result = await replay(cassette)
         _print_result(result)
+        if result.stale_requests:
+            stale.append(cassette.location(args.cassettes).relative_to(args.cassettes).as_posix())
         runs.setdefault((cassette.provider, cassette.model), []).append(result)
         scored = result.status in (Status.PASS, Status.FAIL)
         if result.notes or result.unapproved_writes or not scored:
@@ -281,6 +292,15 @@ async def _replay(args: argparse.Namespace) -> int:
             recorded_runs=len({c.run_id for c in recorded}),
         )
         print("\n" + to_markdown(info, results))
+    if args.fail_on_stale and stale:
+        print(
+            f"error: {len(stale)} stale recording(s): the prompt, a tool or a stage changed, so the "
+            "answers are for another request. Run these scenarios live again:",
+            *stale,
+            sep="\n  ",
+            file=sys.stderr,
+        )
+        return 1
     return status
 
 

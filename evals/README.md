@@ -90,6 +90,7 @@ python -m evals run --provider anthropic                  # needs ANTHROPIC_API_
 python -m evals run --provider lm_studio --repeat 3       # local, free
 python -m evals run --provider openai --model gpt-6-luna --scenarios single_edit --max-cost-usd 0.10
 python -m evals run --mode replay                         # recorded runs: no network, no keys
+python -m evals run --mode replay --fail-on-stale         # the same, as CI runs it
 python -m evals rescore                                   # after a change to the checks, see below
 python -m evals table --write README.md                   # refresh the results table
 ```
@@ -145,7 +146,9 @@ result. 1: the run is not complete or cannot be trusted (provider errors, a lost
 the cost cap, a write without approval, nothing scored, a refused report, a broken replay, or a replay with no
 recording that matches). 2: wrong usage, provider not available, a cassette in the wrong
 place, or a damaged or old result file (the message names it). Skipped and stale
-scenarios do not change the status, but the output and the reports count them.
+scenarios do not change the status, but the output and the reports count them. With
+`--fail-on-stale`, for replays only, a stale recording gives 1, and the error output lists
+the file of each one.
 
 ## Metrics
 
@@ -170,8 +173,8 @@ Replay runs the current agent on the recorded responses. It proves that the adap
 loop, tools and scoring still handle real provider traffic the same way. It does **not**
 measure the model again: tokens and latencies are the recorded ones.
 
-- A replay that breaks, or scores differently, fails CI. The CI step is skipped while there
-  are no cassettes.
+- A replay that breaks, scores differently, or is stale, fails CI, on Linux and on Windows. The
+  CI step is skipped while there are no cassettes.
 - If a check changed and the score with it, the replay fails with "recorded as pass, replayed
   as fail". `python -m evals rescore` then scores the recordings again and updates them and
   their live report, which says so: the commit, and for each changed run what it was. Nothing
@@ -186,7 +189,10 @@ measure the model again: tokens and latencies are the recorded ones.
   results have no recordings of that model, or if CI looks in another folder, so the replay
   cannot stop running unnoticed.
 - If the prompt, a tool or a stage changed, the recorded answers are for another request.
-  The replay marks it `stale` and does not fail. Record it live again before quoting it.
+  The replay marks it `stale`, and fails with `--fail-on-stale`. So one changed word in the
+  headless system prompt or in the description of a scene tool fails CI until every scenario it
+  reaches has been recorded live again, with each recorded model. That costs money for the cloud
+  models, so make such changes together.
 - If the server refuses the option that asks for token usage, the adapter sends the request
   again without it. The recording holds both; the metrics count one request.
 - A cassette holds the request body, the response text, status, path and times. Headers and
