@@ -67,7 +67,7 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _has_ended(pid: int) -> bool:
+def has_ended(pid: int) -> bool:
     """For a process that is not our child: process 1 can take seconds to clear away one that ended."""
     if sys.platform == "linux":
         try:
@@ -848,13 +848,13 @@ async def test_the_children_of_a_server_end_with_it(tmp_path: Path, how: str, mo
             await started.hub.aclose()
         else:
             started.hub.kill_now(timeout_s=60.0)
-        await _until(lambda: _has_ended(child))
-        assert not _has_ended(others_child)  # only what this server started
+        await _until(lambda: has_ended(child))
+        assert not has_ended(others_child)  # only what this server started
         assert _pid_alive(_pid("other", tmp_path))
     finally:
         await started.hub.aclose()
         await other.hub.aclose()
-    await _until(lambda: _has_ended(others_child))
+    await _until(lambda: has_ended(others_child))
     assert kill_all_now() == 0
 
 
@@ -869,7 +869,7 @@ async def test_killing_after_the_server_ended_by_itself_ends_its_children(tmp_pa
     os.kill(connection.pid, signal.SIGKILL)
     await _until(lambda: not connection.is_running)
     connection.kill_now(timeout_s=60.0)
-    await _until(lambda: _has_ended(int(child.read_text(encoding="utf-8"))))
+    await _until(lambda: has_ended(int(child.read_text(encoding="utf-8"))))
 
 
 _AS_FIRST_PROCESS = """
