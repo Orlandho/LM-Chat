@@ -19,8 +19,9 @@ into the next round. The loop, not the tools, enforces the effect rules:
 Budgets (``AgentBudgets``) are counted separately. A tool round is a response that
 requests tools. A repair is a tool round with at least one invalid call: unknown
 tool, arguments that are not a JSON object, ``ToolArgumentError`` from ``preview`` or
-``run``, or any call of an answer that the output limit ended (``FinishReason.LENGTH``).
-No call of such an answer runs, whatever the provider (LMCHAT-47).
+``run``, or any call of an answer that the output limit (``FinishReason.LENGTH``) or the end
+of the context window (``CONTEXT_WINDOW``) cut. No call of such an answer runs, whatever the
+provider (LMCHAT-47).
 When ``max_tool_rounds`` is reached, or repairs exceed ``max_repairs``, the loop makes
 one final request whose tools cannot be called, so the user can still get an answer, and
 ends with the matching ``TurnEndReason``. If both run out in the same round, the repair
@@ -43,6 +44,20 @@ after a budget ran out, ends with ``TurnFinished.no_answer``.
 A request that fails before any output with a temporary server error is sent again, at most
 ``MAX_RETRIES`` times (``_retry``). ``RetryScheduled`` tells the host before the wait, which
 ends at once when the turn is cancelled.
+
+A turn that goes wrong does not spoil the next ones (LMCHAT-84; ``_conversation``)
+    - Refused: every message of a turn that ends with a REFUSAL error gets
+      ``Message.unsent``, and no later request carries it. A note of the app tells the model
+      which tools had already run in it.
+    - Does not fit: a request that fails with CONTEXT_LENGTH before any text or tool call is
+      sent again with the earlier turns as an outline, and then, if that fails too, with a
+      smaller outline and long tool results of this turn cut. ``HistoryShortened`` tells the
+      host. The turn keeps the form that worked. Nothing is stored: a later turn tries the
+      whole conversation first, so a chat saved by an older version works again too.
+    - Stopped: if the turn is cancelled once a WRITE or EXTERNAL call has started, a last
+      ``TurnFinished`` with ``TurnEndReason.STOPPED`` comes before the ``CancelledError``. Its
+      messages hold a result for every call, so that the next turn knows about the change.
+    - Cut: ``TurnFinished.cut_by`` says what ended an incomplete answer.
 
 Untrusted-data envelope
     Content produced by running an EXTERNAL tool (its output, or the text of the
@@ -74,8 +89,8 @@ Untrusted-data envelope
 Exceptions
     ``ToolError`` text goes back to the model as an error result. Any other exception
     from a tool is logged with its traceback and returned as a generic error.
-    ``asyncio.CancelledError`` always propagates; then no ``TurnFinished`` is emitted
-    and the caller's history is untouched.
+    ``asyncio.CancelledError`` always propagates. If no call that can change something had
+    started, no ``TurnFinished`` is emitted and the caller's history is untouched.
 
 Owner: work piece (c), agent and tools.
 """
@@ -89,7 +104,7 @@ import logging
 import re
 import unicodedata
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import count
 
 from ..domain.errors import ProviderErrorKind, SceneUnavailableError, ToolArgumentError, ToolError
@@ -111,11 +126,22 @@ from ..tools._text import HIDDEN_CLASS
 from ..tools.base import Tool
 from ..tools.scene_tools import format_snapshot
 from ._bad_arguments import limited_answer_text, not_an_object_text
+from ._conversation import (
+    INTERNAL_ERROR_TEXT,
+    STOPPED_NOT_RUN_TEXT,
+    STOPPED_RUNNING_TEXT,
+    TIMEOUT_TEXT,
+    Fit,
+    conversation,
+    shorter,
+)
 from ._raw_calls import is_only_raw_calls
 from ._retry import MAX_RETRIES, retry_delay
 from .approval import ApprovalDecision, ApprovalGate, ApprovalRequest
 from .events import (
     AgentEvent,
+    CutBy,
+    HistoryShortened,
     RetryScheduled,
     RoundStarted,
     ToolCallFinished,
@@ -148,6 +174,12 @@ FINAL_ROUND_NOTICE = (
     "reached, so no more tools can be used. Answer the user now with what is already known, and "
     "say what could not be checked."
 )
+_LIMITS = (FinishReason.LENGTH, FinishReason.CONTEXT_WINDOW)  # what can cut a tool call off
+_CUT_BY = {
+    FinishReason.LENGTH: CutBy.OUTPUT_LIMIT,
+    FinishReason.CONTEXT_WINDOW: CutBy.CONTEXT_WINDOW,
+    FinishReason.REFUSAL: CutBy.CONTENT_FILTER,
+}
 # A closing-tag candidate: "<", then "/", then the word, with whitespace or hidden
 # characters between the parts and hidden characters between the word's letters. The
 # small and fullwidth signs are the only characters NFKC folds to "<" or "/". The word
@@ -224,7 +256,7 @@ class _Ready:
 
 
 class _TurnState:
-    """Mutable bookkeeping of one turn: its messages, both budget counters and the denied calls."""
+    """Mutable bookkeeping of one turn: its messages, budget counters, denied calls and progress."""
 
     def __init__(self, user_message: Message, budgets: AgentBudgets) -> None:
         self.messages: list[Message] = [user_message]
@@ -233,6 +265,9 @@ class _TurnState:
         self.repairs = 0
         self.exhausted: TurnEndReason | None = None
         self.denied: set[tuple[str, str]] = set()  # _call_key of each call the user denied
+        self.fit = Fit()  # how the requests carry the conversation
+        self.acted = False  # a WRITE or EXTERNAL call has started
+        self.acting = False  # one runs now
 
     def end_tool_round(self, *, invalid: bool) -> None:
         """Count a finished tool round and decide whether the next request is the last."""
@@ -245,10 +280,29 @@ class _TurnState:
             self.exhausted = TurnEndReason.TOOL_BUDGET_EXHAUSTED
 
     def finished(
-        self, reason: TurnEndReason, error: StreamError | None = None, *, no_answer: bool = False
+        self,
+        reason: TurnEndReason,
+        error: StreamError | None = None,
+        *,
+        no_answer: bool = False,
+        cut_by: CutBy | None = None,
     ) -> TurnFinished:
         """Build the closing event from the messages so far."""
-        return TurnFinished(reason, tuple(self.messages), error=error, no_answer=no_answer)
+        messages = tuple(self.messages)
+        if error is not None and error.kind is ProviderErrorKind.REFUSAL:
+            messages = tuple(replace(message, unsent=True) for message in messages)
+        return TurnFinished(reason, messages, error=error, no_answer=no_answer, cut_by=cut_by)
+
+    def stopped(self) -> TurnFinished:
+        """The closing event of a cancelled turn, after a result for each call that has none."""
+        results = 0
+        while self.messages[-1 - results].tool_result is not None:
+            results += 1
+        for call in self.messages[-1 - results].tool_calls[results:]:
+            text = STOPPED_RUNNING_TEXT if self.acting else STOPPED_NOT_RUN_TEXT
+            self.acting = False  # the calls after it never started
+            self.messages.append(Message.tool(ToolResult(call.id, call.name, text, is_error=True)))
+        return self.finished(TurnEndReason.STOPPED)
 
 
 class _RoundTally:
@@ -288,6 +342,7 @@ class ToolCallingAgentLoop(AgentLoop):
             if name in self._by_name:
                 raise ValueError(f"duplicate tool name: {name}")
             self._by_name[name] = tool
+        self._effects = {name: tool.spec.effect for name, tool in self._by_name.items()}
 
     def run_turn(self, history: Sequence[Message], user_message: Message) -> AsyncIterator[AgentEvent]:
         """See ``AgentLoop.run_turn``.
@@ -300,28 +355,38 @@ class ToolCallingAgentLoop(AgentLoop):
             raise ValueError("user_message must be a USER message")
         if any(message.role is Role.SYSTEM for message in history):
             raise ValueError("history must not contain SYSTEM messages; the loop builds its own")
-        return self._turn(tuple(history), user_message)
+        return self._stoppable_turn(tuple(history), user_message)
 
     # ------------------------------------------------------------------ turn
 
-    async def _turn(self, history: tuple[Message, ...], user_message: Message) -> AsyncIterator[AgentEvent]:
+    async def _stoppable_turn(
+        self, history: tuple[Message, ...], user_message: Message
+    ) -> AsyncGenerator[AgentEvent, None]:
+        """The turn; when it is cancelled after a call that can change something, that is reported.
+
+        The cancellation goes on in every case. A host that closes the iterator at that last
+        event, instead of asking for the next one, gets it from ``aclose``.
+        """
         state = _TurnState(user_message, self._settings.budgets)
+        try:
+            async with contextlib.aclosing(self._turn(state, history)) as events:
+                async for event in events:
+                    yield event
+        except asyncio.CancelledError:
+            if state.acted:
+                with contextlib.suppress(GeneratorExit):
+                    yield state.stopped()
+            raise
+
+    async def _turn(
+        self, state: _TurnState, history: tuple[Message, ...]
+    ) -> AsyncGenerator[AgentEvent, None]:
         system = Message.system(self._system_text())
-        specs = tuple(tool.spec for tool in self._tools)
         round_index = 0
         while True:
-            final = state.exhausted is not None
-            yield RoundStarted(round_index, final_synthesis=final)
-            request = ChatRequest(
-                model=self._settings.model,
-                messages=(system, *history, *state.messages),
-                tools=() if final else specs,
-                closed_tools=specs if final else (),
-                closing_note=FINAL_ROUND_NOTICE if final else "",
-                temperature=self._settings.temperature,
-            )
+            yield RoundStarted(round_index, final_synthesis=state.exhausted is not None)
             terminal: Done | StreamError | None = None
-            async with contextlib.aclosing(self._request(request)) as events:
+            async with contextlib.aclosing(self._send(state, system, history)) as events:
                 async for event in events:
                     if isinstance(event, Done | StreamError):
                         terminal = event
@@ -331,7 +396,7 @@ class ToolCallingAgentLoop(AgentLoop):
             if finished is not None:
                 yield finished
                 return
-            limited = isinstance(terminal, Done) and terminal.finish_reason is FinishReason.LENGTH
+            limited = isinstance(terminal, Done) and terminal.finish_reason in _LIMITS
             tally = _RoundTally(cut_off=limited)
             async with contextlib.aclosing(self._run_calls(state, tally)) as call_events:
                 async for event in call_events:
@@ -344,17 +409,18 @@ class ToolCallingAgentLoop(AgentLoop):
         if not isinstance(terminal, Done):
             error = terminal or StreamError(ProviderErrorKind.PROTOCOL, "the provider stream ended early")
             return state.finished(TurnEndReason.PROVIDER_ERROR, error)
-        message = terminal.message
+        message, cut_by = terminal.message, _CUT_BY.get(terminal.finish_reason)
         if state.exhausted is not None:
             if message.tool_calls:  # tools were not offered: never run or store such calls
                 _log.warning("final synthesis requested %d tool call(s); dropped", len(message.tool_calls))
                 message = Message.assistant(message.content, reasoning=message.reasoning)
             state.messages.append(message)
-            empty = not message.content.strip()
-            return state.finished(state.exhausted, no_answer=empty or self._only_raw_calls(message))
+            no_answer = not message.content.strip() or self._only_raw_calls(message)
+            return state.finished(state.exhausted, no_answer=no_answer, cut_by=cut_by)
         state.messages.append(message)
         if not message.tool_calls:
-            return state.finished(TurnEndReason.COMPLETED, no_answer=self._only_raw_calls(message))
+            raw = self._only_raw_calls(message)
+            return state.finished(TurnEndReason.COMPLETED, no_answer=raw, cut_by=cut_by)
         return None
 
     def _only_raw_calls(self, message: Message) -> bool:
@@ -380,18 +446,64 @@ class ToolCallingAgentLoop(AgentLoop):
                     result, invalid = prepared.result, prepared.invalid
                 else:
                     yield ToolCallStarted(call, prepared.tool.spec.effect)
+                    state.acting = prepared.tool.spec.effect is not ToolEffect.READ
+                    state.acted = state.acted or state.acting
                     result, invalid = await self._execute(call, prepared)
+                    state.acting = False
                 tally.invalid = tally.invalid or invalid
             state.messages.append(Message.tool(result))
             yield ToolCallFinished(result)
 
+    async def _send(
+        self, state: _TurnState, system: Message, history: tuple[Message, ...]
+    ) -> AsyncGenerator[
+        TextDelta | ReasoningDelta | RetryScheduled | HistoryShortened | Done | StreamError, None
+    ]:
+        """Send the request of this round, and again in a shorter form while it does not fit.
+
+        Not once it has streamed text or a part of a tool call: the user has seen that already.
+        """
+        final = state.exhausted is not None
+        specs = tuple(tool.spec for tool in self._tools)
+        turn = tuple(state.messages)
+        while True:
+            request = ChatRequest(
+                model=self._settings.model,
+                messages=(system, *conversation(history, turn, state.fit, self._effects)),
+                tools=() if final else specs,
+                closed_tools=specs if final else (),
+                closing_note=FINAL_ROUND_NOTICE if final else "",
+                temperature=self._settings.temperature,
+            )
+            overflow: StreamError | None = None
+            answering = False
+            async with contextlib.aclosing(self._request(request)) as events:
+                async for event in events:
+                    if isinstance(event, StreamError) and event.kind is ProviderErrorKind.CONTEXT_LENGTH:
+                        overflow = event
+                        break
+                    answering = answering or isinstance(event, TextDelta | ToolCallDelta)
+                    if not isinstance(event, ToolCallDelta):
+                        yield event
+            if overflow is None:
+                return
+            fit = None if answering else shorter(history, turn, state.fit, self._effects)
+            if fit is None:
+                yield overflow
+                return
+            state.fit = fit
+            _log.info("the request does not fit the context window; sent again at step %d", fit.step)
+            yield HistoryShortened(fit.step, overflow)
+
     async def _request(
         self, request: ChatRequest
-    ) -> AsyncGenerator[TextDelta | ReasoningDelta | RetryScheduled | Done | StreamError, None]:
+    ) -> AsyncGenerator[
+        TextDelta | ReasoningDelta | ToolCallDelta | RetryScheduled | Done | StreamError, None
+    ]:
         """Send ``request``, again if it fails before any output with a temporary error (``_retry``).
 
-        The failed stream is closed before the wait. Yields display deltas, the retries and
-        the last terminal event.
+        The failed stream is closed before the wait. Yields the deltas, the retries and the
+        last terminal event.
         """
         for retry in count(1):
             error: StreamError | None = None
@@ -402,8 +514,7 @@ class ToolCallingAgentLoop(AgentLoop):
                         error = event
                         break
                     has_output = True
-                    if not isinstance(event, ToolCallDelta):
-                        yield event
+                    yield event
             if error is None:
                 return
             delay = retry_delay(error, retry)
@@ -532,11 +643,11 @@ class ToolCallingAgentLoop(AgentLoop):
         except ToolError as exc:
             content, is_error = f"Error: {exc}", True
         except TimeoutError:
-            content = f"Error: the tool did not finish within {timeout_s:g}s."
+            content = f"{TIMEOUT_TEXT} {timeout_s:g}s."
             is_error, from_tool = True, False
         except Exception as exc:
             _log.exception("tool %s raised an unexpected error", call.name)
-            content = f"Error: the tool failed with an internal error ({type(exc).__name__})."
+            content = f"{INTERNAL_ERROR_TEXT} ({type(exc).__name__})."
             is_error, from_tool = True, False
         content = _truncate(content)
         untrusted = external and from_tool

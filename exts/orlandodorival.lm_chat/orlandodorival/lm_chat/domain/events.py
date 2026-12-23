@@ -17,11 +17,17 @@ from .messages import Message
 
 
 class FinishReason(StrEnum):
-    """Why the model stopped generating."""
+    """Why the model stopped generating.
+
+    LENGTH is the output token limit and CONTEXT_WINDOW the end of the model's context
+    window. REFUSAL is a content filter of the provider that stopped an answer; a request that
+    was declined as a whole ends with a ``StreamError`` of kind REFUSAL instead.
+    """
 
     STOP = "stop"
     TOOL_CALLS = "tool_calls"
     LENGTH = "length"
+    CONTEXT_WINDOW = "context_window"
     REFUSAL = "refusal"
     OTHER = "other"
 

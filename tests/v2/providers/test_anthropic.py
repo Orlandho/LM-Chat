@@ -254,7 +254,7 @@ async def test_thinking_is_kept_only_for_the_tool_chain_after_the_last_user_mess
         ("stop_sequence", FinishReason.STOP),
         ("tool_use", FinishReason.TOOL_CALLS),
         ("max_tokens", FinishReason.LENGTH),
-        ("model_context_window_exceeded", FinishReason.LENGTH),
+        ("model_context_window_exceeded", FinishReason.CONTEXT_WINDOW),
         ("pause_turn", FinishReason.OTHER),
         ("a_later_reason", FinishReason.OTHER),
     ],

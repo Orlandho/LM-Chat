@@ -12,11 +12,13 @@ v2 file::
      "messages": [{"role", "content", "tool_calls": [{"id", "name", "arguments_json", "signature"}],
                    "tool_result": {"call_id", "tool_name", "content", "is_error", "trusted"},
                    "reasoning": [{"text", "signature"}],
-                   "blocks": [{"kind", "index", "text"}]}]}
+                   "blocks": [{"kind", "index", "text"}],
+                   "unsent": true}]}
 
 Empty message fields are left out. Reasoning signatures, the ``trusted`` flag of tool
 results and the block order are kept, so a restored conversation can be sent back to
-the provider unchanged.
+the provider unchanged. ``unsent`` marks the messages of a turn that the model refused and
+that no request carries; 2.0.0 does not know it, reads the file and sends them.
 
 v1 files (``session_id``, ISO times, messages with ``role``/``content``/``metadata``)
 are read too: user and assistant text is kept, other roles are dropped (v1 kept no
@@ -452,6 +454,8 @@ def _message_to_json(message: Message) -> JsonObject:
         data["reasoning"] = [{"text": r.text, "signature": r.signature} for r in message.reasoning]
     if message.blocks:
         data["blocks"] = [{"kind": b.kind.value, "index": b.index, "text": b.text} for b in message.blocks]
+    if message.unsent:
+        data["unsent"] = True
     return data
 
 
@@ -565,7 +569,8 @@ def _message_from_json(raw: JsonObject) -> Message:
         )
         for b in _objects(raw.get("blocks"), "blocks")
     )
-    return Message(role, _text(raw.get("content")), calls, result, reasoning, blocks)
+    unsent = raw.get("unsent") is True
+    return Message(role, _text(raw.get("content")), calls, result, reasoning, blocks, unsent)
 
 
 def session_from_json(data: JsonObject, fallback_id: str, fallback_time: float | None = None) -> ChatSession:
