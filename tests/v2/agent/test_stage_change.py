@@ -203,6 +203,27 @@ async def test_the_turn_goes_on_in_the_stage_that_its_approved_code_opened(
     assert _results(events)[1] == ToolResult("c2", "write", "ok")
 
 
+async def test_an_edit_denied_in_the_first_stage_asks_again_in_the_one_the_code_opened() -> None:
+    """Only an edit does. Other calls that the user denied, and an edit in the same stage, do not."""
+
+    class DenyingFirst(FakeGate):
+        async def request(self, request: ApprovalRequest) -> ApprovalDecision:
+            await super().request(request)
+            is_first = [r.tool_name for r in self.requests].count(request.tool_name) == 1
+            is_denied = is_first and request.tool_name != "open"
+            return ApprovalDecision.DENIED if is_denied else ApprovalDecision.APPROVED
+
+    scene, gate = StageScene(), DenyingFirst()
+    write, send = FakeTool("write", ToolEffect.WRITE), FakeTool("send", ToolEffect.EXTERNAL)
+    calls = ("write", "send", "write", "open", "write", "send")
+    provider = FakeProvider(
+        *(tool_round((f"c{number}", name, "{}")) for number, name in enumerate(calls)), text_round("Done.")
+    )
+    await _collect(_loop_with(provider, [write, send, OpeningTool(scene)], gate, scene))
+    assert [r.call_id for r in gate.requests] == ["c0", "c1", "c3", "c4"]
+    assert (len(write.calls), send.calls) == (1, [])
+
+
 async def test_a_stage_the_user_opens_after_that_is_refused() -> None:
     scene, tool = StageScene(), FakeTool("write", ToolEffect.WRITE)
 

@@ -27,7 +27,7 @@ import omni.usd
 from omni import ui
 from omni.kit import ui_test
 
-from ...agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest
+from ...agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest, SessionApproval
 from ...agent.events import NO_ANSWER_TEXT, SILENT_END_TEXT, RetryScheduled, retry_text
 from ...agent.loop import AgentSettings
 from ...agent.tool_calling_loop import UNTRUSTED_TAG, ToolCallingAgentLoop
@@ -38,7 +38,7 @@ from ...domain.tools import ToolEffect, ToolSpec
 from ...domain.values import JsonObject
 from ...providers.base import ChatProvider, ChatRequest, ModelInfo
 from ...tools.base import Tool
-from ..approval import PROMPT_TITLE
+from ..approval import PROMPT_TITLE, KitApprovalGate
 from ..extension import (
     AsyncClosable,
     LMChatExtension,
@@ -469,6 +469,16 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
         self.assertTrue(extension.window.session_approval_shown())
 
     # Approval gate rules and rendering.
+    async def test_a_closed_gate_denies_in_spite_of_the_session_approval(self) -> None:
+        """As when code that the user approved turns the extension off: its next edits do not run."""
+        session = SessionApproval()
+        session.remember(session.stage_key())
+        gate = KitApprovalGate(session)
+        request = ApprovalRequest("call-9", "apply_scene_ops", ToolEffect.WRITE, "1 scene op", "{}")
+        self.assertEqual(await gate.request(request), ApprovalDecision.APPROVED)
+        gate.close()
+        self.assertEqual(await gate.request(request), ApprovalDecision.DENIED)
+
     async def test_closing_the_prompt_denies_the_call(self) -> None:
         """Closing the prompt window counts as DENIED and the tool never runs."""
         call = ToolCall("call-2", "apply_scene_ops", '{"ops": []}')

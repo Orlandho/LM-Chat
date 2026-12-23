@@ -563,9 +563,14 @@ class ToolCallingAgentLoop(AgentLoop):
         probe = asyncio.get_running_loop().call_soon(suspended.set)
         outcome = await self._run_tool(call, ready)
         probe.cancel()
-        if not suspended.is_set():
-            state.stage = self._stage_key()
+        if not suspended.is_set() and (stage := self._stage_key()) != state.stage:
+            state.stage = stage
+            # An edit that the user denied for the first stage may be right in this one: it asks again.
+            state.denied = {key for key in state.denied if not self._is_edit(key[0])}
         return outcome
+
+    def _is_edit(self, name: str) -> bool:
+        return self._by_name[name].spec.effect is ToolEffect.WRITE
 
     async def _run_tool(self, call: ToolCall, ready: _Ready) -> tuple[ToolResult, bool]:
         """Run the tool. Returns the result and whether it was an invalid call."""
