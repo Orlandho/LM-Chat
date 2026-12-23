@@ -25,7 +25,7 @@ import omni.kit.undo
 import omni.usd
 
 from ...agent.approval import ApprovalDecision
-from ...agent.tool_calling_loop import DENIED_TEXT, ToolCallingAgentLoop
+from ...agent.tool_calling_loop import DENIED_TEXT, STAGE_CHANGED_TEXT, ToolCallingAgentLoop
 from ...app.settings import AppSettings, ProviderProfile
 from ...domain.events import Done, FinishReason, StreamEvent, TextDelta, ToolCallDelta
 from ...domain.messages import Message, Role, ToolCall, ToolResult
@@ -212,6 +212,66 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         self.assertEqual(len(results), 1)
         self.assertTrue(results[0].is_error)
         self.assertEqual(results[0].content, DENIED_TEXT)
+
+    async def _approve_after_opening_another_stage(self, call: ToolCall, effect: ToolEffect) -> None:
+        """The prompt waits, the user opens a new stage, then approves (and ticks "remember")."""
+        provider = ScriptedProvider([_tool_round(call), _text_round("Another stage is open.")])
+        await self._connect(provider)
+        approval = self._extension.approval
+        turn = _require(self._extension.controller.submit("Add it"), "turn task")
+        self.assertTrue(await _wait_until(lambda: approval.pending is not None), "no approval prompt")
+        self.assertEqual(_require(approval.pending, "request").effect, effect)
+
+        await omni.usd.get_context().new_stage_async()  # Kit closes the first one
+        omni.kit.undo.clear_stack()
+        approval.answer(_APPROVED, remember=True)
+        await asyncio.wait_for(turn, timeout=30)
+
+        for path in (_BOX, _BALL):
+            self.assertFalse(_prim_exists(path), path)
+        self.assertEqual(_undo_steps(), 0)
+        self.assertFalse(approval.remembers_writes)
+        results = _results_for(provider.requests[1], call)
+        self.assertEqual([(r.content, r.is_error) for r in results], [(STAGE_CHANGED_TEXT, True)])
+        shown = ("tool_error", f"{call.name} failed: {STAGE_CHANGED_TEXT}")
+        self.assertIn(shown, self._extension.window.transcript())
+
+    async def test_a_batch_approved_after_opening_another_stage_is_not_applied(self) -> None:
+        """apply_scene_ops: the stage that is open now stays as it was, and the window says why."""
+        call = ToolCall("call-scene-switch", "apply_scene_ops", _SCENE_OPS)
+        await self._approve_after_opening_another_stage(call, _WRITE)
+
+    async def test_python_approved_after_opening_another_stage_does_not_run(self) -> None:
+        """run_python: the same, because its code would get the stage that is open now."""
+        call = ToolCall("call-python-switch", "run_python", _PYTHON)
+        await self._approve_after_opening_another_stage(call, _EXTERNAL)
+
+    async def test_the_session_approval_covers_neither_another_stage_nor_a_host_path(self) -> None:
+        """With the opt-in, an edit runs, a URL asks, and so does any edit on a stage opened later."""
+        call = ToolCall("call-session", "apply_scene_ops", _SCENE_OPS)
+        url = (
+            f'{{"ops": [{{"action": "set_attribute", "path": "{_BOX}", '
+            '"name": "inputs:file", "value": "https://host.invalid/a.png"}]}'
+        )
+        texture = ToolCall("call-url", "apply_scene_ops", url)
+        done = _text_round("Done.")
+        rounds = [_tool_round(call), done, _tool_round(texture), done, _tool_round(call), done]
+        await self._connect(ScriptedProvider(rounds))
+        approval = self._extension.approval
+        turn = _require(self._extension.controller.submit("Make a box"), "turn task")
+        self.assertTrue(await _wait_until(lambda: approval.pending is not None), "no approval prompt")
+        approval.answer(_APPROVED, remember=True)
+        await asyncio.wait_for(turn, timeout=30)
+        self.assertTrue(_prim_exists(_BOX))
+        self.assertTrue(approval.remembers_writes)
+
+        await self._run_turn("Use this texture", _DENIED, _WRITE, texture.name)
+        self.assertTrue(approval.remembers_writes)
+
+        await omni.usd.get_context().new_stage_async()
+        self.assertFalse(approval.remembers_writes)
+        await self._run_turn("Make a box here", _DENIED, _WRITE, call.name)
+        self.assertFalse(_prim_exists(_BOX))
 
     async def test_run_python_needs_approval_and_is_one_undo_step(self) -> None:
         """run_python is EXTERNAL: it waits for approval, runs once, and one undo reverts both commands."""

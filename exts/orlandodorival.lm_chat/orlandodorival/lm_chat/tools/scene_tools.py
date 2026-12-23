@@ -60,6 +60,7 @@ from ..domain.scene import (
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject, JsonValue, Vec3
 from ..scene.gateway import SceneGateway
+from ..scene.host_names import names_host
 from ._text import one_line, quote_line, reveal_hidden
 from .base import Tool
 
@@ -432,6 +433,33 @@ def _op_text(op: SceneOp) -> str:  # noqa: PLR0911 - one return per SceneOp kind
             return "group_prims " + ", ".join(op.paths)
         case MovePrim():
             return f"move_prim {op.path} -> {op.new_path}"
+
+
+# --------------------------------------------------------------------------- always ask
+
+# Attributes of OmniGraph's Script Node that hold its code or choose it, in lower case. The
+# parts of a name are a cautious guess for other nodes: a false match only asks once more.
+_CODE_ATTRIBUTES = frozenset({"inputs:script", "inputs:scriptpath", "inputs:usepath"})
+_CODE_NAME_PARTS = ("script", "code")
+_CODE_REASON = "sets an attribute that may hold code or choose which code runs"
+_HOST_REASON = "sets a value that names another machine"
+_EXPRESSION_REASON = "sets a USD variable expression, which can stand for any path"
+
+
+def _must_ask_reasons(op: SceneOp) -> list[str]:
+    """Why ``op`` needs the user's own look: it can run code, or make USD contact another machine."""
+    if not isinstance(op, SetAttribute):
+        return []
+    reasons: list[str] = []
+    name = op.name.casefold()
+    if name in _CODE_ATTRIBUTES or any(part in name.rpartition(":")[2] for part in _CODE_NAME_PARTS):
+        reasons.append(_CODE_REASON)
+    if isinstance(op.value, str):
+        if names_host(op.value):
+            reasons.append(_HOST_REASON)
+        if op.value.startswith("`"):
+            reasons.append(_EXPRESSION_REASON)
+    return reasons
 
 
 # --------------------------------------------------------------------------- argument parsing
@@ -821,6 +849,14 @@ class _ApplySceneOpsTool(_SceneTool):
         lines = [f"{len(ops)} scene op(s), applied all or nothing as one undo step:"]
         lines.extend(f"{i + 1}. {describe_op(op)}" for i, op in enumerate(ops))
         return "\n".join(lines)
+
+    def must_ask(self, arguments: JsonObject) -> str:
+        """See ``Tool.must_ask``. Names the ops by their number in ``preview``."""
+        found: dict[str, list[str]] = {}
+        for number, op in enumerate(parse_scene_ops(arguments), start=1):
+            for reason in _must_ask_reasons(op):
+                found.setdefault(reason, []).append(str(number))
+        return "; ".join(f"it {reason} (op {', '.join(numbers)})" for reason, numbers in found.items())
 
     def _run(self, arguments: JsonObject) -> str:
         ops = parse_scene_ops(arguments)

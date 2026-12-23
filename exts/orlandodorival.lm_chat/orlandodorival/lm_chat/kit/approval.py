@@ -9,6 +9,9 @@ Rules (see ``agent.approval.ApprovalGate``):
       raw arguments are in a collapsed section.
     - EXTERNAL calls always ask. Only WRITE prompts offer "remember for this session",
       which is off by default. EXTERNAL approvals are never remembered.
+    - ``agent.approval.SessionApproval`` holds that opt-in and its rules: it ends with the
+      stage and with the chat, and a request with a ``must_ask`` reason still asks. Its
+      prompt says why, and does not offer again what the user already chose.
     - Closing the prompt, cancelling the waiting turn, or shutting the gate down counts
       as DENIED.
     - Requests are shown one at a time, in arrival order.
@@ -21,7 +24,7 @@ import json
 
 from omni import ui
 
-from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest
+from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest, SessionApproval
 from ..domain.tools import ToolEffect
 from ._display import displayable
 
@@ -51,10 +54,23 @@ def _pretty_arguments(arguments_json: str) -> str:
 
 
 class _Prompt:
-    """The omni.ui window for one request. Its future is resolved at most once."""
+    """The omni.ui window for one request. Its future is resolved at most once.
 
-    def __init__(self, request: ApprovalRequest, future: asyncio.Future[ApprovalDecision]) -> None:
+    ``stage`` is the key of the stage that was open when the request arrived. ``opted_in``
+    tells that WRITE calls are approved for the session, so only ``must_ask`` brought it here.
+    """
+
+    def __init__(
+        self,
+        request: ApprovalRequest,
+        future: asyncio.Future[ApprovalDecision],
+        *,
+        stage: object,
+        opted_in: bool,
+    ) -> None:
         self.request = request
+        self.stage = stage
+        self._opted_in = opted_in
         self._future = future
         self._remember = ui.SimpleBoolModel(False)
         self._closing = False
@@ -73,7 +89,7 @@ class _Prompt:
     def _build(self) -> None:
         """Build the prompt in the current omni.ui container."""
         request = self.request
-        allow_remember = request.effect == ToolEffect.WRITE
+        write = request.effect == ToolEffect.WRITE
         with ui.VStack(spacing=6, height=0, style=_STYLE):
             ui.Label(displayable(request.tool_name), name="title", height=0)
             ui.Label(
@@ -82,6 +98,14 @@ class _Prompt:
                 word_wrap=True,
                 height=0,
             )
+            if write and self._opted_in:
+                ui.Label(
+                    "Stage changes are approved for this session, but this one always asks: "
+                    f"{displayable(request.must_ask)}.",
+                    word_wrap=True,
+                    height=0,
+                    identifier="lm_chat_approval_reason",
+                )
             with ui.ScrollingFrame(height=ui.Pixel(180)):
                 ui.Label(displayable(request.summary), word_wrap=True, identifier="lm_chat_approval_summary")
             with ui.CollapsableFrame("Arguments", collapsed=True, height=0):
@@ -91,10 +115,10 @@ class _Prompt:
                     read_only=True,
                     height=ui.Pixel(140),
                 )
-            if allow_remember:
+            if write and not self._opted_in:
                 with ui.HStack(height=0, spacing=6):
                     ui.CheckBox(self._remember, width=20, identifier="lm_chat_approval_remember")
-                    ui.Label("Approve stage changes for the rest of this session")
+                    ui.Label("Approve stage changes for this session (this stage and chat only)")
             with ui.HStack(height=0, spacing=8):
                 ui.Spacer()
                 ui.Button(
@@ -142,16 +166,16 @@ class _Prompt:
 class KitApprovalGate(ApprovalGate):
     """Asks the user in a prompt window; may remember WRITE approvals for the session."""
 
-    def __init__(self) -> None:
+    def __init__(self, session: SessionApproval) -> None:
         self._lock = asyncio.Lock()
         self._prompt: _Prompt | None = None
-        self._remember_writes = False
+        self._session = session
         self._closed = False
 
     @property
     def remembers_writes(self) -> bool:
-        """True when the user opted in to approve WRITE calls for this session."""
-        return self._remember_writes
+        """True when the user opted in to approve WRITE calls for this session, on the open stage."""
+        return self._session.active
 
     @property
     def pending(self) -> ApprovalRequest | None:
@@ -160,7 +184,7 @@ class KitApprovalGate(ApprovalGate):
 
     def forget_session_approvals(self) -> None:
         """Ask again for every WRITE call from now on."""
-        self._remember_writes = False
+        self._session.forget()
 
     def answer(self, decision: ApprovalDecision, *, remember: bool = False) -> None:
         """Answer the open prompt, as its buttons do. No-op when nothing is pending.
@@ -171,7 +195,7 @@ class KitApprovalGate(ApprovalGate):
         if prompt is None:
             return
         if remember and decision == ApprovalDecision.APPROVED and prompt.request.effect == ToolEffect.WRITE:
-            self._remember_writes = True
+            self._session.remember(prompt.stage)
         prompt.answer(decision)
 
     def close(self) -> None:
@@ -188,13 +212,14 @@ class KitApprovalGate(ApprovalGate):
 
     async def request(self, request: ApprovalRequest) -> ApprovalDecision:
         """See ``ApprovalGate.request``."""
+        stage = self._session.stage_key()  # now: the user can open another one while this waits
         async with self._lock:
             if self._closed:
                 return ApprovalDecision.DENIED
-            if request.effect == ToolEffect.WRITE and self._remember_writes:
+            if self._session.covers(request):
                 return ApprovalDecision.APPROVED
             future: asyncio.Future[ApprovalDecision] = asyncio.get_running_loop().create_future()
-            prompt = _Prompt(request, future)
+            prompt = _Prompt(request, future, stage=stage, opted_in=self._session.active)
             self._prompt = prompt
             try:
                 decision = await future
@@ -202,5 +227,5 @@ class KitApprovalGate(ApprovalGate):
                 self._prompt = None
                 prompt.destroy()
             if decision == ApprovalDecision.APPROVED and prompt.remember:
-                self._remember_writes = True
+                self._session.remember(prompt.stage)
             return decision

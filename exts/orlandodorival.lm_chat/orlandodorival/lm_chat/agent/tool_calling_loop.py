@@ -506,9 +506,9 @@ class ToolCallingAgentLoop(AgentLoop):
         prepared = self._preview(call, ready, denied)
         if isinstance(prepared, _Rejected):
             return prepared
-        key, summary = prepared
+        key, summary, must_ask = prepared
         effect = ready.tool.spec.effect
-        request = ApprovalRequest(call.id, call.name, effect, summary, call.arguments_json)
+        request = ApprovalRequest(call.id, call.name, effect, summary, call.arguments_json, must_ask)
         try:
             decision = await self._approval.request(request)
         except Exception:
@@ -524,13 +524,13 @@ class ToolCallingAgentLoop(AgentLoop):
 
     def _preview(
         self, call: ToolCall, ready: _Ready, denied: set[tuple[str, str]]
-    ) -> tuple[tuple[str, str], str] | _Rejected:
-        """The key and the approval summary of a call, or why the user is not asked about it."""
+    ) -> tuple[tuple[str, str], str, str] | _Rejected:
+        """Key, summary and ``must_ask`` of a call to approve, or why the user is not asked about it."""
         try:
             key = _call_key(call.name, ready.arguments)
             if key in denied:
                 return _reject(call, REPEATED_DENIAL_TEXT, invalid=False)
-            return key, ready.tool.preview(ready.arguments)
+            return key, ready.tool.preview(ready.arguments), ready.tool.must_ask(ready.arguments)
         except ToolArgumentError as exc:
             return _reject(call, f"Error: invalid arguments: {exc}", invalid=True)
         except ToolError as exc:

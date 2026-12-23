@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Agent layer: turn loop, approval port and UI events."""
 
-from .approval import ApprovalDecision, ApprovalGate, ApprovalRequest
+from .approval import ApprovalDecision, ApprovalGate, ApprovalRequest, SessionApproval
 from .events import (
     AgentEvent,
     RetryScheduled,
@@ -25,6 +25,7 @@ __all__ = [
     "ApprovalRequest",
     "RetryScheduled",
     "RoundStarted",
+    "SessionApproval",
     "ToolCallFinished",
     "ToolCallStarted",
     "ToolCallingAgentLoop",
