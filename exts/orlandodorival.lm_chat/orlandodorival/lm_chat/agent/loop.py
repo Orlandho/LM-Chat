@@ -69,7 +69,8 @@ class AgentLoop(Protocol):
         5. A StreamError ends the turn with PROVIDER_ERROR and the messages so far, unless
            the request had no output and the error is a temporary one of the server: then
            the loop emits RetryScheduled, waits and sends the request again, twice at most.
-           If the model refused the turn, its messages have ``unsent`` set.
+           If the model refused the turn, its messages have ``unsent`` set. So have those of a
+           turn whose last answer a content filter stopped before any text.
         6. Messages of ``history`` with ``unsent`` set are not sent. The loop tells the model
            which tools had run in that turn, if any can change something.
         7. A request that does not fit the model's context window, and had no text or tool

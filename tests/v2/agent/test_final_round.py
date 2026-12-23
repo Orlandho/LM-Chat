@@ -18,7 +18,7 @@ from orlandodorival.lm_chat.agent import (
     TurnFinished,
 )
 from orlandodorival.lm_chat.agent._raw_calls import is_only_raw_calls
-from orlandodorival.lm_chat.agent.events import CUT_TEXTS, NO_ANSWER_TEXT, answer_notice
+from orlandodorival.lm_chat.agent.events import CUT_TEXTS, NO_ANSWER_TEXT, UNSENT_TEXT, answer_notice
 from orlandodorival.lm_chat.agent.tool_calling_loop import FINAL_ROUND_NOTICE
 from orlandodorival.lm_chat.domain import (
     Done,
@@ -223,7 +223,7 @@ async def test_a_cut_answer_of_the_final_round_says_why(text: str) -> None:
     end, _ = await _run(tool_round(("c1", "describe_prim", "{}")), cut)
     assert (end.reason, end.cut_by) == (TurnEndReason.TOOL_BUDGET_EXHAUSTED, CutBy.CONTENT_FILTER)
     expected = CUT_TEXTS[CutBy.CONTENT_FILTER]
-    assert answer_notice(end) == (expected if text else f"{NO_ANSWER_TEXT} {expected}")
+    assert answer_notice(end) == (expected if text else f"{NO_ANSWER_TEXT} {expected} {UNSENT_TEXT}")
 
 
 async def test_a_turn_that_ends_early_on_a_raw_call_is_no_answer_but_an_empty_one_is_accepted() -> None:

@@ -18,6 +18,7 @@ from orlandodorival.lm_chat.agent import (
     AgentBudgets,
     AgentEvent,
     AgentSettings,
+    CutBy,
     HistoryShortened,
     RetryScheduled,
     ToolCallingAgentLoop,
@@ -450,6 +451,22 @@ async def test_a_refused_turn_is_marked_and_any_other_error_is_not() -> None:
     assert [m.unsent for m in _end(events).new_messages] == [True] * 3
     events, _ = await _run(call, [replace(refusal, kind=ProviderErrorKind.SERVER)])
     assert [m.unsent for m in _end(events).new_messages] == [False] * 3
+
+
+async def test_a_turn_that_a_filter_left_without_text_is_marked_and_its_change_is_told() -> None:
+    def cut(text: str) -> list[StreamEvent]:
+        return [Done(Message.assistant(text), FinishReason.REFUSAL)]
+
+    call = tool_round(("c1", "write", "{}"))
+    events, _ = await _run(call, cut(" \n"))
+    end = _end(events)
+    assert (end.reason, end.cut_by) == (TurnEndReason.COMPLETED, CutBy.CONTENT_FILTER)
+    assert [m.unsent for m in end.new_messages] == [True] * 4
+    _, requests = await _run(text_round("ok"), history=end.new_messages)
+    assert requests[0].messages[1:] == (Message.user(f"{REFUSED_NOTE}\n- write: ok"), *NOW)
+
+    events, _ = await _run(call, cut("The cube"))
+    assert [m.unsent for m in _end(events).new_messages] == [False] * 4
 
 
 def test_the_text_for_the_user_names_what_is_shortened() -> None:

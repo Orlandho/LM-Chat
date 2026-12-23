@@ -17,7 +17,7 @@ v2 file::
 
 Empty message fields are left out. Reasoning signatures, the ``trusted`` flag of tool
 results and the block order are kept, so a restored conversation can be sent back to
-the provider unchanged. ``unsent`` marks the messages of a turn that the model refused and
+the provider unchanged. ``unsent`` marks the messages of a turn that was refused and
 that no request carries; 2.0.0 does not know it, reads the file and sends them.
 
 v1 files (``session_id``, ISO times, messages with ``role``/``content``/``metadata``)

@@ -19,6 +19,7 @@ from orlandodorival.lm_chat.agent import (
     AgentSettings,
     ApprovalDecision,
     ApprovalRequest,
+    CutBy,
     RoundStarted,
     ToolCallFinished,
     ToolCallingAgentLoop,
@@ -26,7 +27,12 @@ from orlandodorival.lm_chat.agent import (
     TurnEndReason,
     TurnFinished,
 )
-from orlandodorival.lm_chat.agent._bad_arguments import CUT_OFF_TEXT, NOT_RUN_TEXT
+from orlandodorival.lm_chat.agent._bad_arguments import (
+    CUT_OFF_TEXT,
+    CUT_OFF_TEXTS,
+    NOT_RUN_TEXT,
+    NOT_RUN_TEXTS,
+)
 from orlandodorival.lm_chat.agent._conversation import STOPPED_NOT_RUN_TEXT, STOPPED_RUNNING_TEXT
 from orlandodorival.lm_chat.agent.tool_calling_loop import (
     AUTO_DENIED_TEXT,
@@ -642,6 +648,35 @@ async def test_closing_the_iterator_in_the_middle_of_a_turn_reports_nothing() ->
     assert provider.closed_streams == 2
 
 
+async def test_a_host_that_is_cancelled_while_it_closes_the_iterator_ends_as_cancelled() -> None:
+    closing = asyncio.Event()
+
+    class SlowToClose(FakeProvider):
+        async def _play(self, script: Script) -> AsyncIterator[StreamEvent]:
+            try:
+                async for event in super()._play(script):
+                    yield event
+            finally:
+                if len(self.requests) == 2:
+                    closing.set()
+                    await asyncio.sleep(60)
+
+    loop = _loop(SlowToClose(WRITE_ROUND, text_round("I made it")), [_write()])
+
+    async def consume() -> None:
+        events = cast("AsyncGenerator[AgentEvent, None]", loop.run_turn((), USER))
+        async with contextlib.aclosing(events) as turn:
+            async for event in turn:
+                if isinstance(event, TextDelta):
+                    break  # the close waits for the stream
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(closing.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 5)
+
+
 # 8 ---------------------------------------------------------------------------------------
 
 
@@ -819,15 +854,34 @@ async def test_a_limited_answer_with_an_unknown_tool_names_the_tools() -> None:
     assert result.content == "Error: unknown tool 'nope'. Available tools: read."
 
 
-async def test_no_call_of_an_answer_that_filled_the_context_window_runs() -> None:
-    (result,), tool = await _broken_call_results(FinishReason.CONTEXT_WINDOW, '{"a": 1}')
-    assert result.is_error
+CUTS = {
+    FinishReason.LENGTH: (CutBy.OUTPUT_LIMIT, "the output token limit"),
+    FinishReason.CONTEXT_WINDOW: (CutBy.CONTEXT_WINDOW, "the end of the model's context window"),
+    FinishReason.REFUSAL: (CutBy.CONTENT_FILTER, "a content filter of the provider"),
+}
+each_cut = pytest.mark.parametrize("finish", CUTS)
+
+
+@each_cut
+@pytest.mark.parametrize("last", ["{}", '{"a": "SECRET', '{"a": 1}', '{"a": 1,}'])
+async def test_no_call_of_a_cut_answer_runs_and_the_model_is_told_why(
+    finish: FinishReason, last: str
+) -> None:
+    cut_by, words = CUTS[finish]
+    results, tool = await _broken_call_results(finish, '{"b": 2}', '{"b": "SECRET', last)
     assert tool.calls == []
+    assert results[0].content == NOT_RUN_TEXTS[cut_by]
+    assert results[2].content.startswith(CUT_OFF_TEXTS[cut_by]) is (last in ("{}", '{"a": "SECRET'))
+    told = " ".join(r.content for r in results)
+    assert [text for _, text in CUTS.values() if text in told] == [words]
+    # A quote of what the filter stopped could make it stop the next request too.
+    assert ("SECRET" in told) is (cut_by is not CutBy.CONTENT_FILTER)
 
 
-async def test_limited_answers_use_up_the_repair_budget() -> None:
+@each_cut
+async def test_cut_answers_use_up_the_repair_budget(finish: FinishReason) -> None:
     call = ToolCall("c1", "read", '{"a": 1}')
-    limited = Done(Message.assistant("", tool_calls=(call,)), FinishReason.LENGTH)
+    limited = Done(Message.assistant("", tool_calls=(call,)), finish)
     provider = FakeProvider([limited], [limited], [limited], text_round("sorry"))
     events = await _collect(_loop(provider, [FakeTool("read")], budgets=AgentBudgets(max_repairs=2)))
     assert _finished(events).reason is TurnEndReason.REPAIR_BUDGET_EXHAUSTED

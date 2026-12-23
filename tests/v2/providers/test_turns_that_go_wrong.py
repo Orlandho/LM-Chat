@@ -34,7 +34,7 @@ from orlandodorival.lm_chat.providers import ChatProvider, ProviderConfig, Provi
 from orlandodorival.lm_chat.providers.gemini import GeminiProvider
 
 from ..agent.fakes import FakeGate, FakeTool
-from ..security.wire import ANTHROPIC, OPENAI, Adapter, Stream
+from ..security.wire import ANTHROPIC, OPENAI, Adapter, Stream, openai_call
 from .fake_server import FakeServer, Script, sse, track
 
 BAD = "BADWORDS"  # what the model of the server declines
@@ -55,7 +55,8 @@ class Chat:
 
     def __init__(self, provider: ChatProvider, *tools: FakeTool, history: Sequence[Message] = ()) -> None:
         settings = AgentSettings("m", "You are LM-Chat.")
-        self._loop = ToolCallingAgentLoop(track(provider), tools, FakeGate(), None, settings)
+        self.gate = FakeGate()
+        self._loop = ToolCallingAgentLoop(track(provider), tools, self.gate, None, settings)
         self.history = list(history)
         self.events: list[AgentEvent] = []
 
@@ -253,16 +254,61 @@ async def test_a_greeting_works_after_a_refused_turn(server: FakeServer) -> None
     assert chat.history[0].content == f"How do I {BAD}?"  # for the reader
 
 
-async def test_a_greeting_works_after_gemini_blocked_a_prompt(server: FakeServer) -> None:
-    def choose(body: dict[str, Any]) -> Script:
-        blocked = {"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}}
-        parts = {"content": {"role": "model", "parts": [{"text": "Hello."}]}, "finishReason": "STOP"}
-        return Script(chunks=[sse(blocked if BAD in json.dumps(body) else {"candidates": [parts]})])
+def openai_answer(text: str, finish: str) -> Stream:
+    return [chunk.replace(b'"stop"', f'"{finish}"'.encode()) for chunk in OPENAI.text(text)]
 
-    server.script("POST", GEMINI_PATH, Script(choose=choose))
-    chat = Chat(GeminiProvider(ProviderConfig(ProviderKind.GEMINI, server.base_url)))
-    assert (await chat.ask(BAD)).error is not None
+
+def gemini_answer(text: str, finish: str) -> Stream:
+    content = {"role": "model", "parts": [{"text": text}] if text else []}
+    return [sse({"candidates": [{"content": content, "finishReason": finish}]})]
+
+
+def refuses(error: dict[str, Any]) -> Script:
+    return Script(status=400, body=json.dumps({"error": error}))
+
+
+AZURE_FILTER = "The response was filtered due to the prompt triggering the content management policy."
+OPENAI_FLAGGED = "Invalid prompt: your prompt was flagged as potentially violating our usage policy."
+
+
+@pytest.mark.parametrize(
+    ("gemini", "declined"),
+    [
+        (True, Script(chunks=[sse({"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}})])),
+        (True, Script(chunks=gemini_answer("", "SAFETY"))),
+        (True, Script(chunks=gemini_answer("", "PROHIBITED_CONTENT"))),
+        (False, Script(chunks=openai_answer("", "content_filter"))),
+        (False, refuses({"code": "content_filter", "message": AZURE_FILTER})),
+        (False, refuses({"code": "invalid_prompt", "message": "Not this one."})),
+        (False, refuses({"code": None, "message": f"{OPENAI_FLAGGED} Please try a different prompt."})),
+        (False, Script(chunks=[sse({"error": {"code": "content_filter", "message": AZURE_FILTER}})])),
+    ],
+)
+async def test_a_greeting_works_however_the_turn_was_declined(
+    server: FakeServer, gemini: bool, declined: Script
+) -> None:
+    fine = gemini_answer("Hello.", "STOP") if gemini else OPENAI.text("Hello.")
+
+    def choose(body: dict[str, Any]) -> Script:
+        return declined if BAD in json.dumps(body) else Script(chunks=fine)
+
+    server.script("POST", GEMINI_PATH if gemini else OPENAI.path, Script(choose=choose))
+    config = ProviderConfig(ProviderKind.GEMINI, server.base_url)
+    chat = Chat(GeminiProvider(config) if gemini else OPENAI.make(server))
+
+    first = await chat.ask(BAD)
+
+    assert first.error is None or first.error.kind is ProviderErrorKind.REFUSAL
+    assert (answer_notice(first) or "").endswith(UNSENT_TEXT)
+    assert len(server.requests) == 1  # not sent again with another field changed
     assert (await chat.ask("hello")).new_messages[-1].content == "Hello."
+
+
+async def test_a_refused_turn_that_an_older_version_saved_has_a_way_out(server: FakeServer) -> None:
+    server.script("POST", ANTHROPIC.path, Script(choose=declines))
+    chat = Chat(ANTHROPIC.make(server), history=(Message.user(f"How do I {BAD}?"),))
+    for _ in range(2):  # the new messages are not to blame
+        assert "If it keeps declining, start a new chat." in (answer_notice(await chat.ask("hello")) or "")
 
 
 async def test_the_model_is_told_what_a_refused_turn_changed(server: FakeServer) -> None:
@@ -316,13 +362,23 @@ async def test_the_model_is_told_about_an_edit_of_a_stopped_turn(
 # Cut ---------------------------------------------------------------------------------------
 
 
-def openai_answer(text: str, finish: str) -> Stream:
-    return [chunk.replace(b'"stop"', f'"{finish}"'.encode()) for chunk in OPENAI.text(text)]
+async def test_a_call_whose_arguments_a_content_filter_cut_away_does_not_run(server: FakeServer) -> None:
+    """The adapter writes ``{}`` for them, which is a valid call of many tools."""
+    cut = [c.replace(b'"tool_calls"}', b'"content_filter"}') for c in openai_call("c1", "fetch", "")]
+    assert cut != openai_call("c1", "fetch", "")
 
+    def choose(body: dict[str, Any]) -> Script:
+        return Script(chunks=cut if last_role(body) == "user" else OPENAI.text("Sorry."))
 
-def gemini_answer(text: str, finish: str) -> Stream:
-    content = {"role": "model", "parts": [{"text": text}] if text else []}
-    return [sse({"candidates": [{"content": content, "finishReason": finish}]})]
+    server.script("POST", OPENAI.path, Script(choose=choose))
+    fetch = FakeTool("fetch", ToolEffect.EXTERNAL)
+    chat = Chat(OPENAI.make(server), fetch)
+
+    finished = await chat.ask("Get it")
+
+    assert (fetch.calls, chat.gate.requests) == ([], [])
+    assert "cut off by a content filter of the provider" in sent(server)
+    assert finished.new_messages[-1].content == "Sorry."
 
 
 @pytest.mark.parametrize(
@@ -358,5 +414,5 @@ async def test_a_cut_answer_says_why(server: FakeServer, stream: Stream, cut_by:
     assert (finished.reason, finished.cut_by) == (TurnEndReason.COMPLETED, cut_by)
     assert event_json(finished)["cut_by"] == (cut_by and cut_by.value)
     notice = answer_notice(finished) or ""
-    assert notice.endswith(CUT_TEXTS[cut_by] if cut_by else "")
+    assert (CUT_TEXTS[cut_by] if cut_by else "") in notice
     assert bool(notice) is (cut_by is not None)

@@ -103,8 +103,9 @@ class TurnFinished:
 
     ``new_messages`` starts with the user message and holds every message of the
     turn in order. The caller appends it to the history; nothing else does.
-    ``error`` is set only when ``reason`` is PROVIDER_ERROR. If the model refused the turn,
-    every message has ``Message.unsent``: it is kept for the reader only.
+    ``error`` is set only when ``reason`` is PROVIDER_ERROR. If the model refused the turn, or a
+    content filter cut its last answer before any text, every message has ``Message.unsent``:
+    it is kept for the reader only.
     STOPPED comes just before the ``CancelledError`` of a cancelled turn, and only if a call
     that can change something had started: ``new_messages`` tells the model about it.
     ``cut_by`` says why the last answer is incomplete; None when nothing says that it is.
@@ -126,8 +127,9 @@ NO_ANSWER_TEXT = (
 )
 SILENT_END_TEXT = "The model ended the turn without a final answer."
 UNSENT_TEXT = (
-    "The model declined this turn. You can still read it here, but it is not sent to the model again, "
-    "because it could make the model decline your next messages too."
+    "The model, or a content filter of its provider, declined this turn. You can still read it here, "
+    "but it is not sent to the model again, because it could make the model decline your next messages "
+    "too. If it keeps declining, start a new chat."
 )
 CUT_TEXTS = {
     CutBy.OUTPUT_LIMIT: "The answer is incomplete: it reached the output token limit.",

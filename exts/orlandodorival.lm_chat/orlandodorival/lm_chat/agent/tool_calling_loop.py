@@ -19,9 +19,9 @@ into the next round. The loop, not the tools, enforces the effect rules:
 Budgets (``AgentBudgets``) are counted separately. A tool round is a response that
 requests tools. A repair is a tool round with at least one invalid call: unknown
 tool, arguments that are not a JSON object, ``ToolArgumentError`` from ``preview`` or
-``run``, or any call of an answer that the output limit (``FinishReason.LENGTH``) or the end
-of the context window (``CONTEXT_WINDOW``) cut. No call of such an answer runs, whatever the
-provider (LMCHAT-47).
+``run``, or any call of an answer that was cut: by the output limit (``FinishReason.LENGTH``),
+the end of the context window (``CONTEXT_WINDOW``) or a content filter (``REFUSAL``). No call of
+such an answer runs, whatever the provider: its arguments can be missing (LMCHAT-47, LMCHAT-84).
 When ``max_tool_rounds`` is reached, or repairs exceed ``max_repairs``, the loop makes
 one final request whose tools cannot be called, so the user can still get an answer, and
 ends with the matching ``TurnEndReason``. If both run out in the same round, the repair
@@ -35,7 +35,7 @@ right to (LMCHAT-47). Only the request carries it, never ``TurnFinished.new_mess
 The tools go in ``ChatRequest.closed_tools``, for an API that needs them declared.
 
 A call whose arguments are not a JSON object stays in the messages as the model wrote it.
-Its error result quotes the faulty part and says if the output limit cut it off
+Its error result quotes the faulty part and says what cut it off, if that is known
 (``_bad_arguments``), because the adapters send such a call back with empty arguments.
 
 A turn whose last message is only tool calls written as text (``_raw_calls``), or is empty
@@ -46,9 +46,9 @@ A request that fails before any output with a temporary server error is sent aga
 ends at once when the turn is cancelled.
 
 A turn that goes wrong does not spoil the next ones (LMCHAT-84; ``_conversation``)
-    - Refused: every message of a turn that ends with a REFUSAL error gets
-      ``Message.unsent``, and no later request carries it. A note of the app tells the model
-      which tools had already run in it.
+    - Refused: every message of a turn that ends with a REFUSAL error, or whose last answer a
+      content filter cut before any text, gets ``Message.unsent``, and no later request
+      carries it. A note of the app tells the model which tools had already run in it.
     - Does not fit: a request that fails with CONTEXT_LENGTH before any text or tool call is
       sent again with the earlier turns as an outline, and then, if that fails too, with a
       smaller outline and long tool results of this turn cut. ``HistoryShortened`` tells the
@@ -56,7 +56,8 @@ A turn that goes wrong does not spoil the next ones (LMCHAT-84; ``_conversation`
       whole conversation first, so a chat saved by an older version works again too.
     - Stopped: if the turn is cancelled once a WRITE or EXTERNAL call has started, a last
       ``TurnFinished`` with ``TurnEndReason.STOPPED`` comes before the ``CancelledError``. Its
-      messages hold a result for every call, so that the next turn knows about the change.
+      messages hold a result for every call, so that the next turn knows about the change. A
+      host that closes the iterator before the end gets no such event, cancelled or not.
     - Cut: ``TurnFinished.cut_by`` says what ended an incomplete answer.
 
 Untrusted-data envelope
@@ -125,7 +126,7 @@ from ..scene.gateway import SceneGateway
 from ..tools._text import HIDDEN_CLASS
 from ..tools.base import Tool
 from ..tools.scene_tools import format_snapshot
-from ._bad_arguments import limited_answer_text, not_an_object_text
+from ._bad_arguments import cut_answer_text, not_an_object_text
 from ._conversation import (
     INTERNAL_ERROR_TEXT,
     STOPPED_NOT_RUN_TEXT,
@@ -174,7 +175,6 @@ FINAL_ROUND_NOTICE = (
     "reached, so no more tools can be used. Answer the user now with what is already known, and "
     "say what could not be checked."
 )
-_LIMITS = (FinishReason.LENGTH, FinishReason.CONTEXT_WINDOW)  # what can cut a tool call off
 _CUT_BY = {
     FinishReason.LENGTH: CutBy.OUTPUT_LIMIT,
     FinishReason.CONTEXT_WINDOW: CutBy.CONTEXT_WINDOW,
@@ -289,7 +289,8 @@ class _TurnState:
     ) -> TurnFinished:
         """Build the closing event from the messages so far."""
         messages = tuple(self.messages)
-        if error is not None and error.kind is ProviderErrorKind.REFUSAL:
+        filtered = cut_by is CutBy.CONTENT_FILTER and not messages[-1].content.strip()
+        if filtered or (error is not None and error.kind is ProviderErrorKind.REFUSAL):
             messages = tuple(replace(message, unsent=True) for message in messages)
         return TurnFinished(reason, messages, error=error, no_answer=no_answer, cut_by=cut_by)
 
@@ -306,10 +307,10 @@ class _TurnState:
 
 
 class _RoundTally:
-    """Whether the output limit ended the current round, and whether any of its calls was invalid."""
+    """What cut the answer of the current round, if anything, and whether any of its calls was invalid."""
 
-    def __init__(self, *, cut_off: bool) -> None:
-        self.cut_off = cut_off
+    def __init__(self, cut_by: CutBy | None) -> None:
+        self.cut_by = cut_by
         self.invalid = False  # a repair
 
 
@@ -365,15 +366,21 @@ class ToolCallingAgentLoop(AgentLoop):
         """The turn; when it is cancelled after a call that can change something, that is reported.
 
         The cancellation goes on in every case. A host that closes the iterator at that last
-        event, instead of asking for the next one, gets it from ``aclose``.
+        event, instead of asking for the next one, gets it from ``aclose``. One that was already
+        closing the iterator when it was cancelled gets no last event.
         """
         state = _TurnState(user_message, self._settings.budgets)
+        closed = False
         try:
             async with contextlib.aclosing(self._turn(state, history)) as events:
                 async for event in events:
-                    yield event
+                    try:
+                        yield event
+                    except GeneratorExit:
+                        closed = True
+                        raise
         except asyncio.CancelledError:
-            if state.acted:
+            if state.acted and not closed:  # Python lets a generator that is being closed yield nothing
                 with contextlib.suppress(GeneratorExit):
                     yield state.stopped()
             raise
@@ -396,8 +403,7 @@ class ToolCallingAgentLoop(AgentLoop):
             if finished is not None:
                 yield finished
                 return
-            limited = isinstance(terminal, Done) and terminal.finish_reason in _LIMITS
-            tally = _RoundTally(cut_off=limited)
+            tally = _RoundTally(_CUT_BY.get(terminal.finish_reason) if isinstance(terminal, Done) else None)
             async with contextlib.aclosing(self._run_calls(state, tally)) as call_events:
                 async for event in call_events:
                     yield event
@@ -438,8 +444,8 @@ class ToolCallingAgentLoop(AgentLoop):
                 )
                 result = ToolResult(call.id, call.name, text, is_error=True)
             else:
-                if tally.cut_off:
-                    prepared = self._refuse_limited(call, last=position == len(calls) - 1)
+                if tally.cut_by is not None:
+                    prepared = self._refuse_cut(call, tally.cut_by, last=position == len(calls) - 1)
                 else:
                     prepared = await self._prepare(call, state.denied)
                 if isinstance(prepared, _Rejected):
@@ -560,11 +566,11 @@ class ToolCallingAgentLoop(AgentLoop):
 
     # ------------------------------------------------------------------ calls
 
-    def _refuse_limited(self, call: ToolCall, *, last: bool) -> _Rejected:
-        """Refuse a call of an answer that the output limit ended; an unknown tool is named first."""
+    def _refuse_cut(self, call: ToolCall, cut_by: CutBy, *, last: bool) -> _Rejected:
+        """Refuse a call of an answer that ``cut_by`` ended; an unknown tool is named first."""
         if call.name not in self._by_name:
             return self._reject_unknown(call)
-        return _reject(call, limited_answer_text(call, last=last), invalid=True)
+        return _reject(call, cut_answer_text(call, cut_by, last=last), invalid=True)
 
     async def _prepare(self, call: ToolCall, denied: set[tuple[str, str]]) -> _Ready | _Rejected:
         """Validate a call and, for WRITE and EXTERNAL tools, ask for approval."""

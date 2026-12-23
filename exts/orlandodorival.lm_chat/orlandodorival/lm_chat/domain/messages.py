@@ -120,8 +120,8 @@ class Message:
     means the canonical order: reasoning, then ``content``, then tool calls.
 
     ``unsent``: the message stays in the chat for the reader, and no request carries it. All
-    messages of a turn that the model refused have it, because a refused turn that is sent
-    again can make the model refuse the next ones too.
+    messages of a turn that the model refused, or that a content filter left without text, have
+    it, because such a turn, sent again, can make the model refuse the next ones too.
     """
 
     role: Role

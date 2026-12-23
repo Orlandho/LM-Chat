@@ -20,8 +20,8 @@ from evals.checks import (
 )
 from evals.probe import StageProbe
 from evals.scenario import Constraints
-from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalRequest
-from orlandodorival.lm_chat.agent._bad_arguments import CUT_OFF_TEXT, NOT_RUN_TEXT
+from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalRequest, CutBy
+from orlandodorival.lm_chat.agent._bad_arguments import CUT_OFF_TEXTS, NOT_RUN_TEXTS
 from orlandodorival.lm_chat.cli.session import open_stage
 from orlandodorival.lm_chat.domain import JsonObject, JsonValue, Message, ToolCall, ToolEffect, ToolResult
 from orlandodorival.lm_chat.domain.tools import ToolSpec
@@ -279,12 +279,13 @@ def test_a_repeated_call_id_is_not_valid_and_hides_no_call() -> None:
     assert [c.valid for c in tool_stats(alone * 2, scene_specs()).calls] == [True, True]
 
 
-def test_tool_stats_count_an_answer_that_the_output_limit_ended_as_a_repair() -> None:
+@pytest.mark.parametrize("cut_by", CutBy)
+def test_tool_stats_count_an_answer_that_was_cut_as_a_repair(cut_by: CutBy) -> None:
     snapshot = ("scene_snapshot", "{}")
-    before_arguments = exchange((*snapshot, CUT_OFF_TEXT))
+    before_arguments = exchange((*snapshot, CUT_OFF_TEXTS[cut_by]))
     stats = tool_stats(before_arguments, scene_specs())
     assert ([c.valid for c in stats.calls], stats.repairs) == ([False], 1)
-    stats = tool_stats(exchange((*snapshot, NOT_RUN_TEXT)), scene_specs())
+    stats = tool_stats(exchange((*snapshot, NOT_RUN_TEXTS[cut_by])), scene_specs())
     assert ([c.valid for c in stats.calls], stats.repairs) == ([True], 1)
 
 

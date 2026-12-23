@@ -4,8 +4,8 @@
 
 Two kinds of past turns spoil the next requests if they are sent as they were:
 
-- A turn that the model refused (``Message.unsent``) can make it refuse the next ones too,
-  so no request carries it:
+- A turn that the model or a content filter refused (``Message.unsent``) can make it refuse
+  the next ones too, so no request carries it:
   https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/handle-streaming-refusals
   If the turn may have changed something, a note takes its place. It names the tools, and it
   quotes neither the user nor the calls, because those words can be what was refused.
