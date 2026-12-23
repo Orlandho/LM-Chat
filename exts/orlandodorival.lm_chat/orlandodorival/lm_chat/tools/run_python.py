@@ -235,8 +235,9 @@ class PythonHost:
     """How ``run_python`` describes the process its code runs in.
 
     ``description`` is the tool description the model reads, ``code_help`` describes
-    the ``code`` field (the globals), and ``preview_title`` is the first line of the
-    approval preview. Each host states honestly that the code is not sandboxed.
+    the ``code`` field (the globals), and ``preview_title`` is what the approval preview
+    says above the code, where the user reads it without scrolling. Each host states
+    honestly that the code is not sandboxed, and Kit that Ctrl+Z may not undo what it does.
     ``process`` is the short name of the process, for the lint warnings. ``show_code``
     makes the code safe to show in the preview: it must leave no hidden character raw.
     """
@@ -254,7 +255,9 @@ KIT_HOST = PythonHost(
     "Globals: omni, stage. Output is what the code prints. Prefer apply_scene_ops for scene "
     "edits; use this only for what the typed tools cannot do.",
     code_help="Python source. Globals: omni, stage (the open Usd.Stage or None). print() output is returned.",
-    preview_title="Python code to run in the Kit process (full process rights, not sandboxed):",
+    preview_title="Ctrl+Z does not undo changes that this code makes with the USD API (pxr) directly, "
+    "nor changes to files, settings or the network.\n"
+    "Python code to run in the Kit process (full process rights, not sandboxed):",
 )
 
 

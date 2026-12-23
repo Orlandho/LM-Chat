@@ -7,7 +7,8 @@ The extension's ``DefaultServiceFactory`` builds the graph exactly as at startup
 ``KitSceneGateway``, real ``KitPythonExecutor``, the extension's ``KitApprovalGate``),
 with one stand-in: the provider, which replays scripted rounds and never opens a
 network connection. The approval prompt is answered programmatically, except where a test
-is about what its checkbox and its button do.
+is about what its checkbox and its button do. ``run_python`` is off by default, so its
+tests turn on ``allow_python_in_kit``.
 
 Flow under test: user message -> the provider asks for ``apply_scene_ops`` (create a
 prim, set its transform) -> the WRITE approval gate -> the Kit scene gateway applies
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable, Sequence
+from dataclasses import replace
 from typing import TypeVar, cast
 
 import omni.kit.app
@@ -96,10 +98,12 @@ def _text_round(text: str) -> tuple[StreamEvent, ...]:
     return (TextDelta(text), Done(Message.assistant(text), FinishReason.STOP))
 
 
-def _settings() -> AppSettings:
+def _settings(*, python: bool = False) -> AppSettings:
     # The URL is never contacted: the provider factory below replaces the HTTP adapter.
     config = ProviderConfig(ProviderKind.OPENAI_COMPAT, "http://127.0.0.1:9/v1")
-    return AppSettings((ProviderProfile("Scripted", config, default_model="scripted-model"),), "Scripted")
+    profile = ProviderProfile("Scripted", config, default_model="scripted-model")
+    settings = AppSettings((profile,), "Scripted")
+    return replace(settings, allow_python_in_kit=True) if python else settings
 
 
 def _undo_steps() -> int:
@@ -159,8 +163,9 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         if task is not None:
             await asyncio.gather(task, return_exceptions=True)
 
-    async def _connect(self, provider: ScriptedProvider) -> None:
-        factory = DefaultServiceFactory(settings=_settings(), provider_factory=lambda _config: provider)
+    async def _connect(self, provider: ScriptedProvider, *, python: bool = False) -> None:
+        settings = _settings(python=python)
+        factory = DefaultServiceFactory(settings=settings, provider_factory=lambda _config: provider)
         await self._extension.connect(factory)
         controller = self._extension.controller
         self.assertTrue(controller.connected, controller.status)
@@ -188,7 +193,7 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         detail = KitSceneGateway().describe_prim(_BOX)
         self.assertEqual(detail.world_bbox, ((0.0, 1.0, 2.0), (2.0, 3.0, 4.0)))  # size-2 cube at (1, 2, 3)
         offered = {spec.name for spec in provider.requests[0].tools}
-        self.assertTrue({"apply_scene_ops", "run_python", "describe_prim"} <= offered, sorted(offered))
+        self.assertTrue({"apply_scene_ops", "describe_prim"} <= offered, sorted(offered))
         # The tool result went back to the provider, then the final text ended the turn.
         self.assertEqual(len(provider.requests), 2)
         results = _results_for(provider.requests[1], call)
@@ -218,13 +223,33 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         self.assertTrue(results[0].is_error)
         self.assertEqual(results[0].content, DENIED_TEXT)
 
+    async def test_by_default_run_python_is_not_offered_and_cannot_run(self) -> None:
+        """No tool, no mention in the system prompt; a call anyway runs nothing and asks nobody."""
+        call = ToolCall("call-python-off", "run_python", _PYTHON)
+        provider = ScriptedProvider([_tool_round(call), _text_round("Python is turned off.")])
+        await self._connect(provider)
+
+        turn = _require(self._extension.controller.submit("Add a ball with Python"), "turn task")
+        await asyncio.wait_for(turn, timeout=30)  # it would time out with a prompt open
+
+        self.assertNotIn("run_python", {spec.name for spec in provider.requests[0].tools})
+        prompt = provider.requests[0].messages[0].content
+        self.assertNotIn("run_python", prompt)
+        self.assertIn("allow_python_in_kit", prompt)
+        results = _results_for(provider.requests[1], call)
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0].is_error)
+        self.assertIn("unknown tool", results[0].content)
+        self.assertFalse(_prim_exists(_BALL))
+        self.assertEqual(_undo_steps(), 0)
+
     async def _approve_after_opening_another_stage(self, call: ToolCall, effect: ToolEffect) -> None:
         """The prompt waits, the user opens a new stage, then ticks "remember" and clicks Approve.
 
         An EXTERNAL prompt has no checkbox, so there ``answer`` asks to remember.
         """
         provider = ScriptedProvider([_tool_round(call), _text_round("Another stage is open.")])
-        await self._connect(provider)
+        await self._connect(provider, python=True)
         approval = self._extension.approval
         turn = _require(self._extension.controller.submit("Add it"), "turn task")
         self.assertTrue(await _wait_until(lambda: approval.pending is not None), "no approval prompt")
@@ -268,7 +293,7 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         done = _text_round("Done.")
         rounds = [_tool_round(edit), done, _tool_round(opening), _tool_round(edit), done]
         provider = ScriptedProvider(rounds)
-        await self._connect(provider)
+        await self._connect(provider, python=True)
         approval = self._extension.approval
         turn = _require(self._extension.controller.submit("Make a box"), "turn task")
         self.assertTrue(await _wait_until(lambda: approval.pending is not None), "no approval prompt")
@@ -323,10 +348,11 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         """run_python is EXTERNAL: it waits for approval, runs once, and one undo reverts both commands."""
         call = ToolCall("call-python", "run_python", _PYTHON)
         provider = ScriptedProvider([_tool_round(call), _text_round("Ran it.")])
-        await self._connect(provider)
+        await self._connect(provider, python=True)
 
         await self._run_turn("Add a ball with Python", _APPROVED, _EXTERNAL, call.name)
 
+        self.assertIn("run_python", {spec.name for spec in provider.requests[0].tools})
         self.assertTrue(_prim_exists(_BALL))
         results = _results_for(provider.requests[1], call)
         self.assertEqual(len(results), 1)
@@ -345,7 +371,7 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         """A DENIED run_python call leaves the stage and the undo stack unchanged."""
         call = ToolCall("call-python-denied", "run_python", _PYTHON)
         provider = ScriptedProvider([_tool_round(call), _text_round("Not run.")])
-        await self._connect(provider)
+        await self._connect(provider, python=True)
 
         await self._run_turn("Add a ball with Python", _DENIED, _EXTERNAL, call.name)
 
