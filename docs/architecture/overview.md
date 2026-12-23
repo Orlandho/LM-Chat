@@ -164,10 +164,16 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
   that no more tools can be used; the notice is not stored.
 - `TurnFinished.no_answer` marks a turn whose last message is only tool calls written as
   text, or is empty after a budget ran out. The message itself is kept.
-- A `StreamError` ends the turn with `PROVIDER_ERROR` and the messages so far.
+- `TurnFinished.cut_by` says what ended an incomplete last answer: the output token limit, a
+  content filter or the context window.
+- A `StreamError` ends the turn with `PROVIDER_ERROR` and the messages so far. If the model
+  refused the turn, those messages are marked `unsent`, and no later request carries them.
+- A request that does not fit the model's context window is sent again in a shorter form, at
+  most twice (`agent/_conversation.py`). The history stays complete.
 - The last event is always `TurnFinished`, unless the turn is cancelled. Then
-  `CancelledError` propagates, no `TurnFinished` is sent, and the history does not
-  change. Scene changes already applied stay applied and can be undone.
+  `CancelledError` propagates. Scene changes already applied stay applied and can be undone.
+  If a WRITE or EXTERNAL call had started, `TurnFinished` with `STOPPED` comes first, so that
+  the history tells the model about the change; otherwise the history does not change.
 - `TurnFinished.new_messages` is the only way the history grows.
 
 ## Threading

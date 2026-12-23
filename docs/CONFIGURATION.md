@@ -60,6 +60,20 @@ no live OpenAI call has succeeded yet.
   which call was cut and which to send again, and the round counts as a repair. The broken
   arguments go back to the provider as empty ones; the saved chat keeps the original
   (`providers/_replay.py`).
+- If the output limit, a content filter of the provider or the end of the model's context window
+  cuts the final answer, a notice below it says which one.
+- If a request does not fit the model's context window, it is sent again with the earlier turns as a
+  short outline: what you wrote, the final answers and the changes made, with long texts cut and the
+  oldest turns left out. If that does not fit either, the outline gets shorter and long tool results of
+  the current turn are cut. A notice says so each time. The chat you see and the saved file stay
+  complete. This starts only after the provider has refused the request, so every message of a chat
+  that is too long costs a failed request first; a new chat avoids that (`agent/_conversation.py`).
+  A server that shortens a conversation by itself, without an error, gets it whole.
+- If the model declines a turn, the turn stays in the chat, with a notice, but it is not sent again:
+  otherwise the model could decline your next messages too. If tools had already changed something in
+  it, the model is told which tools ran, not what you wrote.
+- If you stop a turn after it changed something, or may have, the turn stays in the chat, so the model
+  knows about the change. If nothing had run, the turn leaves nothing.
 
 **Cost with Claude.** The adapter caches the tools and the system prompt between the requests of a
 turn (`providers/anthropic.py`). The CLI and the window do not report cost. The
@@ -114,9 +128,10 @@ turn (`providers/anthropic.py`). The CLI and the window do not report cost. The
 ## Saved chats in the Kit window
 
 - Saved chats can be filtered by title only; there is no search in message text.
-- A turn that is stopped is not saved. One that a provider error ends stays in the open chat and
-  is saved with the next turn that ends well, when you open another chat or start a new one, or
-  when Kit closes. It is lost if Kit crashes before that.
+- A turn that you stop is saved if a tool that can change something had started, and otherwise it
+  leaves nothing. This includes the turn that closing Kit stops. A turn that a provider error ends
+  stays in the open chat and is saved with the next turn that ends well, when you open another chat
+  or start a new one, or when Kit closes. It is lost if Kit crashes before that.
 - If a chat cannot be saved when you leave it, it stays open until you click "Discard and
   continue" or a save works; closing Kit then tries once more. If the chat's file is locked, it
   saves a separate copy. What is not saved is lost only if nothing can be written, for example on
