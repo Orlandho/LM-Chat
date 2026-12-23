@@ -213,6 +213,21 @@ def test_python_in_kit_stays_off_with_a_value_that_is_not_true_or_false(
     )  # it names the field, not the value
 
 
+@pytest.mark.parametrize("rest", ['"schema_version": 2', '"providers": {}'], ids=["v2", "v1"])
+@pytest.mark.parametrize(("first", "last"), [("false", "true"), ("true", "false"), ("true", "true")])
+def test_python_in_kit_stays_off_when_the_file_has_the_field_twice(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, first: str, last: str, rest: str
+) -> None:
+    """JSON takes the last one: a user who adds ``false`` at the top would not see the ``true`` at the end."""
+    path = tmp_path / "settings.json"
+    field = '"allow_python_in_kit": '
+    path.write_text(f"{{{field}{first}, {rest}, {field}{last}}}", encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        assert SettingsStore(path).load().allow_python_in_kit is False
+    (warning,) = [r.getMessage() for r in caplog.records if "allow_python_in_kit" in r.getMessage()]
+    assert warning == "settings: 'allow_python_in_kit' is in the file more than once; it stays off"
+
+
 @pytest.mark.parametrize("allowed", [True, False])
 def test_python_in_kit_round_trip(tmp_path: Path, allowed: bool) -> None:
     store = SettingsStore(tmp_path / "settings.json")

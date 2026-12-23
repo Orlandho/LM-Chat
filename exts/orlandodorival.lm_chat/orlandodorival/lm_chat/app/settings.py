@@ -23,9 +23,10 @@ newer schema is read for the fields this version knows. A missing file gives
 writes a skipped server back as it was.
 
 ``allow_python_in_kit`` offers ``run_python`` in Kit. Only the JSON value ``true`` turns it
-on. It is off when it is missing, so also with a file written before 2.0.1, and with any
-other value. It is read from a v1 file too, because the model tells the user to add it to
-the file they have. The CLI ignores it: its own switch is ``--enable-run-python``.
+on. It is off when it is missing, so also with a file written before 2.0.1, with any other
+value, and when the file has it more than once. It is read from a v1 file too, because the
+model tells the user to add it to the file they have. The CLI ignores it: its own switch is
+``--enable-run-python``.
 
 API keys: ``ProviderProfile.resolved_config`` takes the first non-empty environment
 variable named in ``api_key_env``, then the key stored in the file. ``save`` writes
@@ -210,7 +211,7 @@ class SettingsStore:
         Raises:
             ConfigError: the file exists but cannot be read or is not a JSON object.
         """
-        data = read_json_object(self._path)
+        data = read_json_object(self._path, object_pairs_hook=_python_field_once)
         if data is None:
             return default_settings()
         version = data.get("schema_version")
@@ -423,6 +424,15 @@ def _collect_servers(raw: JsonValue) -> tuple[tuple[McpServerConfig, ...], JsonV
             _LOG.warning("settings: MCP server %s skipped: %s", label, exc)
             skipped.append(entry)
     return tuple(servers), skipped or None
+
+
+def _python_field_once(pairs: list[tuple[str, JsonValue]]) -> JsonObject:
+    """An object of the file. A repeated ``allow_python_in_kit`` is off: JSON would silently take the last."""
+    data = dict(pairs)
+    if [key for key, _value in pairs].count("allow_python_in_kit") > 1:
+        _LOG.warning("settings: 'allow_python_in_kit' is in the file more than once; it stays off")
+        data["allow_python_in_kit"] = False
+    return data
 
 
 def _allow_python(data: JsonObject) -> bool:
