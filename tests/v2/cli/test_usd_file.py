@@ -8,6 +8,7 @@ The file on disk changes only through ``save``; two opens of one file do not sha
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -220,6 +221,8 @@ def test_a_read_only_file_is_not_replaced(tmp_path: Path) -> None:
     stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
     file.chmod(0o444)
     try:
+        if os.access(file, os.W_OK):
+            pytest.skip("this user can write every file")
         with pytest.raises(SceneError, match="read-only"):
             stage.save()
     finally:

@@ -18,6 +18,7 @@ import sys
 
 from orlandodorival.lm_chat.tools._mcp_rpc import INHERITED_ENV_VARS, server_environment
 
+from ..child_environment import names_added_by_the_child
 from .conftest import PLANTED_KEY_NAMES, Hostile
 from .harness import FAKE_KEY
 
@@ -35,7 +36,7 @@ async def test_the_child_sees_neither_the_names_nor_the_value_of_planted_keys(ho
     # Whatever else this machine has in its environment, the child got only the
     # allowlist and its own configured variable. On Windows the OS may add SYSTEMROOT.
     allowed = {_fold(name) for name in (*INHERITED_ENV_VARS, "MCP_CONFIGURED_VAR", "SYSTEMROOT")}
-    assert names <= allowed
+    assert names <= allowed | names_added_by_the_child()
     assert "MCP_CONFIGURED_VAR" in names
 
 
