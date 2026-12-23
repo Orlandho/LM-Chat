@@ -441,6 +441,18 @@ def _set(name: str, value: JsonValue) -> JsonValue:
         ("inputs:codeStr", "print(1)", _CODE),
         ("sourceCode", "x", _CODE),
         ("omni:scripting:scripts", "a.py", _CODE),
+        ("node:type", "omni.graph.scriptnode.ScriptNode", _CODE),
+        ("node:Type", "omni.graph.nodes.Add", _CODE),
+        *(
+            (f"inputs:{name}", "x", _CODE)
+            for name in (
+                *("scriptPath", "myScriptFile", "myscriptfile", "code", "python_script2", "SCRIPT", "scrIpt"),
+                # "description" is no code, but only as a word of its own.
+                *("descriptionScript", "scriptDescription", "description_code", "nodeScriptIOName"),
+                *("nodescriptioname", "nodescription", "deScription", "descriptionscript"),
+                "description\u017fcript",
+            )
+        ),
     ],
 )
 def test_hosts_and_code_must_be_asked_about(
@@ -461,6 +473,9 @@ def test_ordinary_changes_need_no_question_after_opting_in(scene: FakeScene) -> 
         _set("inputs:file", "./textures/wood.png"),
         _set("inputs:file", "C:/textures/wood.png"),
         _set("script:size", 2),
+        _set("ui:description", "Adds two numbers"),
+        _set("inputs:nodeDescription", "x"),
+        _set("node_descriptions2", "x"),
     ]
     assert tool.must_ask({"ops": ordinary}) == ""
     assert _tools(scene)["find_prims"].must_ask({}) == ""

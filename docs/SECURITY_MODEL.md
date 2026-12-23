@@ -67,8 +67,9 @@ Who enforces it:
     - a value that names another machine: a UNC path or any `scheme://` (`scene/host_names.py`);
     - a USD variable expression (it starts with a backtick), because it can stand for any path;
     - `inputs:script`, `inputs:scriptPath` and `inputs:usePath`, which hold or choose the code of
-      OmniGraph's Script Node, and, to be cautious, any attribute whose last name part contains
-      "script" or "code".
+      OmniGraph's Script Node, `node:type`, which can turn a node that already holds code into
+      one, and, to be cautious, any attribute whose last name part contains "script" or "code"
+      (the word "description" does not count).
   - An attribute name with a control character is refused, because USD ignores what follows a
     NUL: `inputs:usePath`, a NUL and `:x` would set `inputs:usePath` under another name.
 

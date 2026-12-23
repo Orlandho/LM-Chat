@@ -437,10 +437,13 @@ def _op_text(op: SceneOp) -> str:  # noqa: PLR0911 - one return per SceneOp kind
 
 # --------------------------------------------------------------------------- always ask
 
-# Attributes of OmniGraph's Script Node that hold its code or choose it, in lower case. The
-# parts of a name are a cautious guess for other nodes: a false match only asks once more.
-_CODE_ATTRIBUTES = frozenset({"inputs:script", "inputs:scriptpath", "inputs:usepath"})
+# Attributes of OmniGraph's Script Node that hold its code or choose it, in lower case, and the
+# type of a node, which can turn one into a Script Node. The parts of a name are a cautious
+# guess for other nodes: a false match only asks once more.
+_CODE_ATTRIBUTES = frozenset({"inputs:script", "inputs:scriptpath", "inputs:usepath", "node:type"})
 _CODE_NAME_PARTS = ("script", "code")
+# "description" contains "script". Only as a word of its own: "nodeScriptIOName" contains it too.
+_DESCRIPTION = re.compile(r"(?:(?<![A-Za-z])d|D)escriptions?(?![a-z])")
 _CODE_REASON = "sets an attribute that may hold code or choose which code runs"
 _HOST_REASON = "sets a value that names another machine"
 _EXPRESSION_REASON = "sets a USD variable expression, which can stand for any path"
@@ -451,8 +454,8 @@ def _must_ask_reasons(op: SceneOp) -> list[str]:
     if not isinstance(op, SetAttribute):
         return []
     reasons: list[str] = []
-    name = op.name.casefold()
-    if name in _CODE_ATTRIBUTES or any(part in name.rpartition(":")[2] for part in _CODE_NAME_PARTS):
+    last = _DESCRIPTION.sub(" ", op.name.rpartition(":")[2]).casefold()
+    if op.name.casefold() in _CODE_ATTRIBUTES or any(part in last for part in _CODE_NAME_PARTS):
         reasons.append(_CODE_REASON)
     if isinstance(op.value, str):
         if names_host(op.value):
