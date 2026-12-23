@@ -757,6 +757,21 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         for text in (offer, *notices):
             self.assertNotIn(self._folder.name, text)
 
+    async def test_a_save_that_breaks_does_not_make_a_good_turn_a_failed_one(self) -> None:
+        """Whatever stops the save, the answer stays, the window is ready, and a notice says it."""
+        await self._connect(ScriptedProvider([_answer("Here it is."), _answer("Again.")]))
+        with patch.object(HistoryStore, "save", side_effect=PermissionError(13, "Permission denied")):
+            await self._chat("Hello")
+        controller, window = self._extension.controller, self._extension.window
+        self.assertTrue(controller.status.startswith("Ready."), controller.status)
+        self.assertEqual([text for kind, text in window.transcript() if kind == "error"], [])
+        self.assertIn(("assistant", "Here it is."), window.transcript())
+        notices = [text for kind, text in window.transcript() if kind == "notice"]
+        self.assertEqual(notices, ["Chat history not saved: unexpected error. See the log for details."])
+
+        await self._chat("And now?")  # this save works, and has both turns
+        self.assertIn("Here it is.", self._files()[0].read_text(encoding="utf-8"))
+
     async def test_a_failed_save_does_not_stop_the_shutdown(self) -> None:
         """What was saved before is still there after the restart."""
         messages = await self._fail_a_turn()

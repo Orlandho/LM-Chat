@@ -172,6 +172,37 @@ def test_a_failed_write_leaves_the_previous_file_whole(folder: Path, monkeypatch
     assert [p.name for p in folder.iterdir()] == [path.name]  # no temporary file left
 
 
+# The save after a turn
+
+
+def test_the_save_after_a_turn_tells_why_it_failed_and_the_next_one_saves_all(tmp_path: Path) -> None:
+    """A chat folder that cannot be opened made the window show a turn that ended well as failed."""
+    folder = tmp_path / ("x" * 300)  # ``Path.exists`` raises OSError for it
+    manager = _manager(folder)
+    reason = manager.record_after_turn(FIRST)
+    assert reason is not None
+    assert reason.startswith("cannot create ")
+    assert manager.current.messages == FIRST
+    assert manager.summaries() == ()
+
+    good = _manager(tmp_path / "sessions")
+    assert good.record_after_turn(FIRST) is None
+    assert good.store.load(good.current.id).messages == FIRST
+
+
+def test_an_unexpected_error_does_not_leave_the_save_after_a_turn(
+    folder: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    class Broken(HistoryStore):
+        def save(self, session: ChatSession) -> ChatSession:
+            raise RuntimeError("a bug")
+
+    assert _manager(folder, Broken(folder)).record_after_turn(FIRST) == (
+        "unexpected error. See the log for details."
+    )
+    assert "a bug" in caplog.text
+
+
 # The save of a host that closes
 
 UNSAVED = (*FIRST, Message.user("Failed"))

@@ -8,6 +8,9 @@ directory, created ``0o600``, is flushed and fsynced, and then replaces the targ
 ``os.replace``, so a reader never sees a half-written file and a failed write leaves
 the old file in place. On Windows the POSIX modes are best effort (only the read-only
 bit exists); the files live in the user's profile, which other users cannot read.
+
+Two containers can share the folder and both run this program as process 1, so the name of
+a temporary file also has a random part, and creating it fails if there is one already.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from collections.abc import Callable, Generator
 from enum import Enum
 from pathlib import Path
@@ -36,7 +40,8 @@ JsonRepair = Callable[[str], str]  # from text that is not valid JSON to the tex
 DIR_MODE = 0o700
 FILE_MODE = 0o600
 STALE_TEMP_AGE_S = 60.0  # a write takes milliseconds: an older temporary file was abandoned
-_TEMP_NAME = re.compile(r"\..+\.json\.\d+\.tmp")  # the names write_json_atomic uses
+# The names write_json_atomic uses. Up to 2.0.1 they had no random part.
+_TEMP_NAME = re.compile(r"\..+\.json\.\d+(?:\.[0-9a-f]{32})?\.tmp")
 
 
 class CorruptFileError(ConfigError):
@@ -58,10 +63,11 @@ def ensure_private_dir(directory: Path) -> None:
     """
     missing: list[Path] = []
     current = directory
-    while not current.exists() and current.parent != current:
-        missing.append(current)
-        current = current.parent
     try:
+        # ``exists`` raises too, for example for a folder that this user may not enter.
+        while not current.exists() and current.parent != current:
+            missing.append(current)
+            current = current.parent
         directory.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
     except OSError as exc:
         raise file_error("create", directory, exc) from exc
@@ -99,10 +105,10 @@ def _encode(data: JsonObject) -> bytes:
 @contextlib.contextmanager
 def _temp_file(path: Path, payload: bytes) -> Generator[Path, None, None]:
     """A complete temporary file with ``payload``, ready to replace ``path``; deleted if left."""
-    temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+    temp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(temp, flags, FILE_MODE)  # not in the ``try``: a file that was there is not ours to delete
     try:
-        fd = os.open(temp, flags, FILE_MODE)
         with os.fdopen(fd, "wb") as handle:
             handle.write(payload)
             handle.flush()
