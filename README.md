@@ -33,7 +33,7 @@ release. What has not been done yet is in [Status and limits](#status-and-limits
 
 | Capability | Code | Proof |
 |---|---|---|
-| **Agent with tools.** A streaming loop with budgets for tool rounds, repairs of invalid calls and calls per round. The loop, not the prompt, asks the user before each call that changes the scene or acts outside it; only scene changes can be accepted for the whole session. | [`tool_calling_loop.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/agent/tool_calling_loop.py) | [`tests/v2/agent/`](tests/v2/agent), [live CLI runs](docs/acceptance/cli-lm-studio.md) |
+| **Agent with tools.** A streaming loop with budgets for tool rounds, repairs of invalid calls and calls per round. The loop, not the prompt, asks the user before each call that changes the scene or acts outside it; only scene changes can be accepted in advance. | [`tool_calling_loop.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/agent/tool_calling_loop.py) | [`tests/v2/agent/`](tests/v2/agent), [live CLI runs](docs/acceptance/cli-lm-studio.md) |
 | **OpenAI, Anthropic and Gemini APIs.** Streaming and parallel tool calls. Signed or encrypted reasoning is sent back where the API needs it. Official SDKs in TypeScript; plain HTTP in Python, because Kit bundles its own packages. The TypeScript agent uses OpenAI's Responses API. The OpenAI adapter in Python uses Chat Completions, so it also serves LM Studio and Ollama; with current OpenAI models it uses tools [without reasoning](docs/CONFIGURATION.md#providers), and models that take tools only in the Responses API do not work with it. | Python: [`providers/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/providers); TypeScript: [`src/providers/`](ts/agent/src/providers) | Python: [`tests/v2/providers/`](tests/v2/providers); TypeScript: [`tests/providers/`](ts/agent/tests/providers). Live with Claude and a local model only: [live runs](#live-runs) |
 | **MCP server.** The scene tools on the official Python SDK. Read-only unless started with `--allow-writes`; never writes the input file. | [`mcp_server/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/mcp_server) | [`tests/v2/mcp_server/`](tests/v2/mcp_server), [end-to-end tests](ts/agent/tests/lm-chat-server.e2e.ts) with the TypeScript agent, [live with Claude](ts/agent/README.md#claude) |
 | **MCP client for Kit.** Own stdio client, because the official SDK conflicts with packages Kit bundles. | [`tools/mcp.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/mcp.py) | [`test_mcp.py`](tests/v2/tools/test_mcp.py) |
@@ -62,21 +62,22 @@ this repository, failures included. In the 1 of 5, two attempts failed before th
 
 ### Test counts
 
-Measured in [CI on Linux](https://github.com/Orlandho/LM-Chat/actions/runs/51202363147) at commit
-`3b62291` (2026-12-22), the code of 2.0.0:
+Measured in [CI](https://github.com/Orlandho/LM-Chat/actions/runs/51448047951) on Linux at commit
+`394407b` (2026-12-23), the code of 2.0.1 before its version number was set:
 
 | Suite | Result | Reproduce |
 |---|---|---|
-| Python | 2,475 passed, 1 skipped; 96.3% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
+| Python | 3,154 passed, 1 skipped; 96.6% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
 | TypeScript | 178 passed, 1 skipped; 96.7% of lines | `npm run check` in `ts/agent` |
 | TypeScript agent with the MCP server | 26 passed | `npm run test:e2e` in `ts/agent` |
 
-On Windows, at the same commit, 2,473 Python tests passed and 3 were skipped, because they check
+On Windows, in the same run, 3,152 Python tests passed and 3 were skipped, because they check
 POSIX file permissions.
 
-The 66 Kit tests need a Kit SDK, so CI does not run them;
+The 88 Kit tests need a Kit SDK, so CI does not run them;
 [`scripts/run_kit_tests.ps1`](scripts/run_kit_tests.ps1) does. On Kit 107.3.7, on the maintainer's
-machine, all 66 passed at commit `3b62291` (2026-12-22).
+machine, all 88 passed at commit `6f81e24` (2026-12-23), before the last changes of 2.0.1: how the settings
+file is read, one error message of MCP tools, and the version that MCP servers are told. None is in `kit/`.
 
 ## Architecture
 
@@ -103,8 +104,8 @@ flowchart LR
 - In the Python package, only `kit/` imports Omniverse modules and only `scene/` imports
   `pxr`, so everything outside `kit/` runs and is tested without Omniverse.
   [Tests check these import rules](tests/v2/test_import_boundaries.py) on every module.
-- Not drawn: `run_python`, an external tool that runs code the user has approved. It is on in
-  Kit, off by default in the CLI, and never offered by the MCP server.
+- Not drawn: `run_python`, an external tool that runs code the user has approved. It is off by
+  default in Kit and in the CLI, and never offered by the MCP server.
 
 More detail: [architecture overview](docs/architecture/overview.md) and the decision record,
 [ADR-006](docs/architecture/ADR-006-core-v2.md).
@@ -238,17 +239,18 @@ Not done yet:
 - The MCP client has been used inside Kit with one server, LM Chat's own; not with other people's.
 - The Kit test suite has run on Kit 107.3.7 only. Kit 110: loads in Kit 110.1.x (maintainer check,
   2026-12-15); test suite not run.
-- Frame time in Kit meets the target of 16.6 ms at the 95th percentile only in part. The update loop
-  does, and so does the viewport while idle or streaming, once an earlier edit has settled. During
-  an edit the viewport takes 18.0 ms at Kit's default limit, and 18.1 ms for the same edit without
-  LM Chat ([measurements with Claude](docs/acceptance/kit-claude.md)).
+- Frame time in Kit meets the target, 60 frames per second at the 95th percentile, only in part. The
+  update loop does, and so does the viewport while idle or streaming, once an earlier edit has
+  settled. During an edit the viewport misses it at Kit's default limit, with LM Chat and without it
+  ([record with Claude](docs/acceptance/kit-claude.md)).
 
 Limits of the design:
 
 - Prompt injection can still steer the model. The control is the approval of each call, not
   the untrusted-data wrapper.
-- `run_python` is not a sandbox and has no timeout. Approved code runs with the full rights of
-  its process.
+- `run_python` is off by default ([turn it on in Kit](docs/CONFIGURATION.md#python-code-in-kit)). It is
+  not a sandbox and has no timeout. Approved code runs with the full rights of its process, and in Kit
+  Ctrl+Z does not undo everything that it can change.
 - The Kit window has no settings screen or model picker.
 - When LM Chat is the MCP server, asking the user before a call is the client's job. The server
   is read-only unless it is started with `--allow-writes`.

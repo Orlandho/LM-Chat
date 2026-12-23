@@ -56,10 +56,32 @@ no live OpenAI call has succeeded yet.
   at most twice. The wait is the one the server asks for, up to 60 s, or 2 s and 8 s. Ctrl-C or
   Stop ends it. A lost connection, a spend cap or an empty balance is not tried again
   (`agent/_retry.py`).
-- If the output limit ends an answer that has tool calls, none of them runs. The model is told
-  which call was cut and which to send again, and the round counts as a repair. The broken
-  arguments go back to the provider as empty ones; the saved chat keeps the original
-  (`providers/_replay.py`).
+- If the output limit or a content filter of the provider ends an answer that has tool calls, none of
+  them runs. The model is told what ended the answer and which call was cut, and the round counts as a
+  repair. The broken arguments go back to the provider as empty ones; the saved chat keeps the original
+  (`providers/_replay.py`). With Claude, a refusal or a full context window in the middle of a tool call
+  ends the turn with an error instead.
+- If the output limit, a content filter or the end of the model's context window cuts the final answer,
+  a notice below it says which one. The notice is not saved: when you open the chat again, the answer is
+  there without it.
+- If a request does not fit the model's context window, it is sent again with the earlier turns as a
+  short outline: what you wrote, the final answers and the changes made, with long texts cut and the
+  oldest turns left out. If that does not fit either, the outline gets shorter and long tool results of
+  the current turn are cut. A notice says so each time. The chat you see and the saved file stay
+  complete. This starts only after the provider has refused the request, so every message of a chat
+  that is too long costs a failed request first; a new chat avoids that (`agent/_conversation.py`).
+  A server that shortens a conversation by itself, without an error, gets it whole. If the provider
+  reports the full window as an error after the answer has started, the turn ends with that error and
+  nothing is sent again.
+  The next message then goes with the outline, or a later one if the provider starts to answer that
+  one before it fails.
+- If the model declines a turn, or a content filter of its provider stops the prompt or the answer
+  before any text, the turn stays in the chat, with a notice, but it is not sent again: otherwise the
+  model could decline your next messages too. If tools had already changed something in it, the model
+  is told which tools ran, not what you wrote. If it keeps declining, start a new chat: an older turn
+  can be the cause, for example in a chat that version 2.0.0 saved.
+- If you stop a turn after it changed something, or may have, the turn stays in the chat, so the model
+  knows about the change. If nothing had run, the turn leaves nothing.
 
 **Cost with Claude.** The adapter caches the tools and the system prompt between the requests of a
 turn (`providers/anthropic.py`). The CLI and the window do not report cost. The
@@ -78,7 +100,8 @@ turn (`providers/anthropic.py`). The CLI and the window do not report cost. The
    "profiles": [{"name": "LM Studio", "kind": "openai_compat",
                  "base_url": "http://localhost:1234/v1", "default_model": ""}],
    "mcp_servers": [{"name": "files", "command": "my-mcp-server", "args": [], "enabled": true}],
-   "budgets": {"max_tool_rounds": 8, "max_repairs": 2}}
+   "budgets": {"max_tool_rounds": 8, "max_repairs": 2},
+   "allow_python_in_kit": false}
   ```
 
   A v1 file is read too. A missing file gives built-in defaults with LM Studio active.
@@ -111,12 +134,57 @@ turn (`providers/anthropic.py`). The CLI and the window do not report cost. The
   Kit window opens and its status reads "Not connected: …" with the reason, or with a pointer
   to the Kit log for an unexpected error. The CLI prints the reason and exits with 1.
 
+## Python code in Kit
+
+`run_python` lets the model run Python code inside Omniverse, for what no other tool can do. It is off
+by default: the model is not offered it, and it is told to say so, and how to turn it on, when you ask
+for something that needs it. In 2.0.0 it was always on; after an update from 2.0.0 it is off until you
+turn it on.
+
+To turn it on, set `allow_python_in_kit` to `true` in the settings file, and keep the rest of the file.
+If the field is already there, change it. If it is not, add it as the first line, after the `{` and with
+a comma at its end, like this:
+
+```text
+{"allow_python_in_kit": true,
+ ... the rest of your file, as it was
+```
+
+If you have no settings file, create `.omni_lm_chat/settings.json` in your home folder (on Windows,
+`%USERPROFILE%\.omni_lm_chat\settings.json`) with only this. The rest keeps its defaults:
+
+```json
+{"schema_version": 2, "allow_python_in_kit": true}
+```
+
+In Notepad, choose "All files" when you save it. A file named `settings.json.txt` is not read, and nothing
+says so.
+
+Then turn the LM Chat extension off and on in **Window > Extensions**, or restart Kit.
+
+- To turn it off again, set the field to `false` or remove it, and turn the extension off and on, or
+  restart Kit, here too. The file is read only then: until you do it, the model still has Python.
+- Only `true`, without quotes, turns it on. With any other value, or if the field is in the file twice,
+  it stays off, and the Kit log has a warning unless the value is `false`.
+- With the value `true` or `false`, a comma that is missing before or after this field, or one too many after
+  it, does no harm: the file is read as if it were right, and the Kit log has a warning. LM Chat does not
+  change the file, so correct it, because other programs may refuse it.
+- With any other error that makes the file invalid JSON, LM Chat does not connect, and the window says so. For
+  example, a comma is missing somewhere else, or the value is `True`, as in Python, in place of `true`.
+- Each run still asks you first and shows the code. The code has every right of the Kit process, and it
+  is not a sandbox. Ctrl+Z does not undo changes that it makes with the USD API directly, nor changes to
+  files, settings or the network. See the
+  [security model](SECURITY_MODEL.md#run_python-is-trusted-code-not-a-sandbox).
+- The CLI reads the same file but ignores this field. It has its own switch,
+  [`--enable-run-python`](CLI.md).
+
 ## Saved chats in the Kit window
 
 - Saved chats can be filtered by title only; there is no search in message text.
-- A turn that is stopped is not saved. One that a provider error ends stays in the open chat and
-  is saved with the next turn that ends well, when you open another chat or start a new one, or
-  when Kit closes. It is lost if Kit crashes before that.
+- A turn that you stop is saved if a tool that can change something had started, and otherwise it
+  leaves nothing. This includes the turn that closing Kit stops. A turn that a provider error ends
+  stays in the open chat and is saved with the next turn that ends well, when you open another chat
+  or start a new one, or when Kit closes. It is lost if Kit crashes before that.
 - If a chat cannot be saved when you leave it, it stays open until you click "Discard and
   continue" or a save works; closing Kit then tries once more. If the chat's file is locked, it
   saves a separate copy. What is not saved is lost only if nothing can be written, for example on

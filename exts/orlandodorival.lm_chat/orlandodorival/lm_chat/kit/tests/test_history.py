@@ -17,30 +17,34 @@ import logging
 import os
 import shutil
 import tempfile
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import AbstractContextManager
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from functools import partial
 from pathlib import Path
 from typing import TypeVar, cast
 from unittest.mock import patch
 
 import carb.settings
+import omni.kit.app
 import omni.kit.test
 from omni import ui
 from omni.kit import ui_test
 
-from ...agent.events import AgentEvent, TurnFinished
+from ...agent.approval import ApprovalDecision
+from ...agent.events import UNSENT_TEXT, AgentEvent, ToolCallFinished, ToolCallStarted, TurnFinished
 from ...agent.tool_calling_loop import ToolCallingAgentLoop
 from ...app.history import QUARANTINE_DIR, STORAGE_PATH_VARIABLE, ChatSession, HistoryStore
 from ...app.sessions import SessionManager
 from ...app.settings import AppSettings, ProviderProfile
 from ...domain.errors import ConfigError, ProviderErrorKind
-from ...domain.events import Done, FinishReason, StreamError, StreamEvent, TextDelta
-from ...domain.messages import Message
+from ...domain.events import Done, FinishReason, StreamError, StreamEvent, TextDelta, ToolCallDelta
+from ...domain.messages import Message, Role, ToolCall
+from ...domain.tools import ToolEffect
 from ...providers.base import ProviderConfig, ProviderKind
+from ...tools.base import Tool
 from ..extension import SAVE_HISTORY_SETTING, DefaultServiceFactory, LMChatExtension, get_extension
 from ..window import WINDOW_TITLE, ChatWindow
-from .test_smoke import FakeServiceFactory, ScriptedProvider
+from .test_smoke import FakeServiceFactory, RecordingTool, ScriptedProvider
 
 _T = TypeVar("_T")
 
@@ -132,8 +136,8 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
     def _files(self) -> list[Path]:
         return sorted(self._folder.glob("*.json"))
 
-    async def _connect(self, provider: ScriptedProvider) -> None:
-        await self._extension.connect(FakeServiceFactory(provider))
+    async def _connect(self, provider: ScriptedProvider, tools: Sequence[Tool] = ()) -> None:
+        await self._extension.connect(FakeServiceFactory(provider, tools))
         self.assertTrue(self._extension.controller.connected, self._extension.controller.status)
 
     async def _chat(self, text: str) -> None:
@@ -202,6 +206,41 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         self.assertEqual(self._extension.controller.history, ())  # it was the open chat
         self.assertEqual(window.transcript(), ())
 
+    async def test_another_chat_ends_the_session_approval(self) -> None:
+        """Opening a saved chat and deleting the open one both ask again before the next edit."""
+        call = ToolCall("c1", "apply_scene_ops", '{"ops": []}')
+        delta = ToolCallDelta(0, call.id, call.name, call.arguments_json)
+        edit = (delta, Done(Message.assistant(tool_calls=(call,)), FinishReason.TOOL_CALLS))
+        provider = ScriptedProvider([_answer("A1"), edit, _answer("B1"), edit, _answer("A2")])
+        tool = RecordingTool(call.name, ToolEffect.WRITE)
+        extension = self._extension
+        await extension.connect(FakeServiceFactory(provider, (tool,)))
+        await self._chat("First topic")
+        older = extension.window.listed_sessions()[0]
+        await ui_test.find(_NEW).click()
+
+        async def edit_and_opt_in(text: str) -> None:
+            turn = _require(extension.controller.submit(text), "turn task")
+            for _ in range(100):
+                if extension.approval.pending is not None:
+                    break
+                await ui_test.human_delay()
+            extension.approval.answer(ApprovalDecision.APPROVED, remember=True)
+            await asyncio.wait_for(turn, timeout=10)
+            self.assertTrue(extension.window.session_approval_shown())
+
+        await edit_and_opt_in("Second topic")
+        self.assertTrue(extension.controller.open_session(extension.window.listed_sessions()[0]))
+        self.assertTrue(extension.approval.remembers_writes)  # it is the open chat
+        self.assertTrue(extension.controller.open_session(older))
+        self.assertFalse(extension.approval.remembers_writes)
+        self.assertFalse(extension.window.session_approval_shown())
+
+        await edit_and_opt_in("Go on")
+        self.assertTrue(extension.controller.delete_session(older))
+        self.assertFalse(extension.approval.remembers_writes)
+        self.assertFalse(extension.window.session_approval_shown())
+
     async def test_chats_cannot_change_while_a_turn_runs(self) -> None:
         """New chat, Open and Delete are refused until the turn ends."""
         await self._connect(ScriptedProvider([_answer("Saved.")]))
@@ -221,7 +260,8 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
 
         controller.stop()
         await asyncio.gather(turn, return_exceptions=True)
-        self.assertEqual(controller.history[-1], Message.assistant("Saved."))  # a stop saves nothing
+        # A stop before any change saves nothing.
+        self.assertEqual(controller.history[-1], Message.assistant("Saved."))
 
     async def test_a_corrupt_file_is_quarantined_with_a_notice(self) -> None:
         """A broken file is moved aside at startup; the window shows why and keeps working."""
@@ -317,6 +357,85 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         self.assertIn("First try", saved)
         self.assertIn("Back.", saved)
 
+    async def _change_and_hang(self) -> asyncio.Task[None]:
+        """Start a turn that changes the stage and then waits for the provider; returns its task."""
+        call = ToolCall("c1", "apply_scene_ops", "{}")
+        done = Done(Message.assistant(tool_calls=(call,)), FinishReason.TOOL_CALLS)
+        provider = ScriptedProvider([(done,)], hang=True)
+        await self._connect(provider, (RecordingTool("apply_scene_ops", ToolEffect.WRITE, "applied"),))
+        turn = _require(self._extension.controller.submit("Make a cube"), "turn task")
+        for _ in range(300):
+            if self._extension.approval.pending is not None:
+                break
+            await omni.kit.app.get_app().next_update_async()
+        self._extension.approval.answer(ApprovalDecision.APPROVED)
+        await asyncio.wait_for(provider.hanging.wait(), timeout=10)
+        return turn
+
+    def _assert_change_kept(self, history: Sequence[Message]) -> None:
+        self.assertEqual([m.role for m in history[-3:]], [Role.USER, Role.ASSISTANT, Role.TOOL])
+        self.assertEqual(_require(history[-1].tool_result, "tool result").content, "applied")
+
+    async def test_a_turn_stopped_after_a_change_is_saved(self) -> None:
+        """It comes back after a restart, so the model still knows about the change."""
+        turn = await self._change_and_hang()
+        self.assertEqual(self._files(), [])
+        self._extension.controller.stop()
+        await asyncio.gather(turn, return_exceptions=True)
+        self.assertEqual(len(self._files()), 1)
+        await _restart(self._extension)
+        self._assert_change_kept(self._extension.controller.history)
+
+    async def test_connecting_again_keeps_the_turn_that_it_stops(self) -> None:
+        """The new connection goes on with a chat that knows about the change."""
+        turn = await self._change_and_hang()
+        provider = ScriptedProvider([_answer("A cube.")])
+        await self._connect(provider)
+        self.assertTrue(turn.cancelled())
+        self._assert_change_kept(self._extension.controller.history)
+        self.assertEqual(len(self._files()), 1)
+        await self._chat("What did you change?")
+        self.assertIn("applied", repr(provider.requests[0].messages))
+
+    async def test_closing_saves_the_turn_that_it_stops(self) -> None:
+        """That turn ends after the window is gone, and it is saved once."""
+        turn = await self._change_and_hang()
+        await _restart(self._extension)
+        self.assertTrue(turn.cancelled())
+        self.assertEqual(len(self._files()), 1)
+        self._assert_change_kept(self._extension.controller.history)
+
+    async def test_closing_during_a_turn_keeps_the_turns_another_app_saved(self) -> None:
+        """The stopped turn goes to a separate chat, as every other save at closing."""
+        await self._connect(ScriptedProvider([_answer("Saved.")]))
+        await self._chat("First")
+        path = self._files()[0]
+        await self._change_and_hang()
+        theirs = self._change_elsewhere(path)
+        written = path.read_bytes()
+
+        await _restart(self._extension)
+
+        self.assertEqual(path.read_bytes(), written)
+        self.assertEqual(len(self._files()), 2)
+        controller = self._extension.controller
+        self._assert_change_kept(controller.history)  # the copy is the newest chat
+        self.assertEqual(controller.history[0], Message.user("First"))
+        self.assertTrue(controller.open_session(path.stem))
+        self.assertEqual(controller.history, theirs)
+
+    async def test_a_declined_turn_says_so_again_after_a_reload(self) -> None:
+        """The mark that keeps it out of the requests is in the file."""
+        refusal = StreamError(ProviderErrorKind.REFUSAL, "the model declined this request")
+        await self._connect(ScriptedProvider([(refusal,), _answer("Hello.")]))
+        await self._chat("Declined words")
+        await self._chat("Hi")
+        await _restart(self._extension)
+
+        transcript = self._extension.window.transcript()
+        self.assertEqual(transcript[1:3], (("user", "Declined words"), ("notice", UNSENT_TEXT)))
+        self.assertEqual([m.unsent for m in self._extension.controller.history], [True, False, False])
+
     async def _fail_a_turn(self) -> tuple[Message, ...]:
         """One saved turn, then one a provider error ends; returns the three messages."""
         error = StreamError(ProviderErrorKind.SERVER, "Down.")
@@ -373,6 +492,25 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
 
         store = _require(self._extension.controller.sessions, "sessions").store
         return patch.multiple(store, save=fail, save_if_unchanged=fail)
+
+    @contextmanager
+    def _window_refuses(self, *kinds: type[AgentEvent]) -> Generator[None]:
+        """While active, the window raises when it is told to show an event of ``kinds``."""
+        window = self._extension.window
+        show = window.show_event
+
+        def refuse(event: AgentEvent) -> None:
+            if isinstance(event, kinds):
+                raise TypeError("refused")
+            show(event)
+
+        logger = logging.getLogger(ChatWindow.__module__)
+        logger.disabled = True  # the traceback is expected; Kit fails tests that log errors
+        try:
+            with patch.object(window, "show_event", refuse):
+                yield
+        finally:
+            logger.disabled = False
 
     async def _two_chats(self) -> tuple[str, tuple[Message, ...]]:
         """Make a saved chat, then an open one with an unsaved turn.
@@ -629,22 +767,25 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
     async def test_a_turn_is_saved_even_if_its_end_cannot_be_shown(self) -> None:
         """The file is written before the final event is rendered."""
         await self._connect(ScriptedProvider([_answer("Kept.")]))
-        window = self._extension.window
-        show = window.show_event
-
-        def refuse_the_end(event: AgentEvent) -> None:
-            if isinstance(event, TurnFinished):
-                raise TypeError("refused")
-            show(event)
-
-        logger = logging.getLogger(ChatWindow.__module__)
-        logger.disabled = True  # the traceback is expected; Kit fails tests that log errors
-        try:
-            with patch.object(window, "show_event", refuse_the_end):
-                await self._chat("Save me")
-        finally:
-            logger.disabled = False
+        with self._window_refuses(TurnFinished):
+            await self._chat("Save me")
         self.assertIn("Kept.", self._files()[0].read_text(encoding="utf-8"))
+
+    async def test_a_change_that_cannot_be_shown_does_not_end_the_turn(self) -> None:
+        """The turn goes on and is kept, and one notice says that a part is missing."""
+        with self._window_refuses(ToolCallStarted, ToolCallFinished):
+            turn = await self._change_and_hang()
+        self._extension.controller.stop()
+        await asyncio.gather(turn, return_exceptions=True)
+        self.assertTrue(turn.cancelled())
+        self._assert_change_kept(self._extension.controller.history)
+        notices = [text for kind, text in self._extension.window.transcript() if kind == "notice"]
+        self.assertEqual(len([text for text in notices if "could not be shown" in text]), 1)
+
+        provider = ScriptedProvider([_answer("A cube.")])
+        await self._connect(provider)
+        await self._chat("What did you change?")
+        self.assertIn("applied", repr(provider.requests[0].messages))
 
     async def test_api_keys_are_never_written(self) -> None:
         """The real agent graph with an API key in its settings saves no trace of it."""

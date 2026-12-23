@@ -1,8 +1,8 @@
 # LM Chat
 
 Chat with a language model about the USD scene that is open in Omniverse, and let it edit the scene for you.
-Every edit needs your approval. Edits made with the scene tools can be undone, and you can approve those for the
-whole session.
+Every edit needs your approval. Edits made with the scene tools can be undone, and you can approve those in
+advance, until you open another stage or another chat.
 
 It can connect to models on your own computer (LM Studio, Ollama) and in the cloud (Claude, and the APIs of
 Google Gemini, OpenAI and NVIDIA). It can also use the tools of MCP servers that you add.
@@ -23,8 +23,11 @@ Settings: https://github.com/Orlandho/LM-Chat/blob/main/docs/CONFIGURATION.md
 ## Before you use it
 
 - A cloud provider receives your messages, a snapshot of the scene and the results of the tools.
-- Approving `run_python` runs that code in Omniverse with all of your permissions. It is not a sandbox, and what
-  it does may not be undoable.
+- LM Chat cannot run Python code unless you turn that on: set `"allow_python_in_kit": true` in the settings file
+  (a new file holds only `{"allow_python_in_kit": true}`), then turn the extension off and on. It then asks you
+  before each run of its `run_python` tool. Code that you approve runs in Omniverse with all of your
+  permissions. It is not a sandbox, and Ctrl+Z does not undo changes made with the USD API directly, nor
+  changes to files, settings or the network.
 - It is tested in Kit 107.3.7. In Kit 110.1 it loads, but its tests have not been run there.
 - It has been used live only with LM Studio and Claude. Ollama and NVIDIA are untested, and no live call to
   OpenAI or Gemini has succeeded yet.

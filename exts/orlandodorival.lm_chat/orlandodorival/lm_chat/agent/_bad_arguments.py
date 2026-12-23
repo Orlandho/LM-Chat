@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""What the model is told about calls with broken arguments, or that the output limit stopped.
+"""What the model is told about calls with broken arguments, or in an answer that was cut.
 
 The provider adapters send broken arguments back as an empty object, because servers
 refuse a history that they cannot parse (``providers/_replay.py``). The error result is
 then the only place where the model can see what it wrote, so it quotes the part that
-matters.
+matters. The exception is an answer that a content filter stopped: a quote could make the
+filter stop the next request too.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import sys
 from ..domain.errors import ToolArgumentError
 from ..domain.messages import ToolCall
 from ..tools._text import quote_line
+from .events import CutBy
 
 CUT_OFF_TEXT = (
     "Error: the call was not executed: its arguments were cut off by the output token limit. "
@@ -27,6 +29,35 @@ NOT_RUN_TEXT = (
     "Error: the call was not executed: the output token limit ended this answer before it was "
     "finished. Send this call again, with fewer calls per answer."
 )
+# Both texts, by what cut the answer. The advice for a filter is not to try the same again.
+CUT_OFF_TEXTS = {
+    CutBy.OUTPUT_LIMIT: CUT_OFF_TEXT,
+    CutBy.CONTEXT_WINDOW: (
+        "Error: the call was not executed: its arguments were cut off by the end of the model's context "
+        "window. Send a shorter call, or split the work into several calls."
+    ),
+    CutBy.CONTENT_FILTER: (
+        "Error: the call was not executed: its arguments were cut off by a content filter of the "
+        "provider. Do not send the same call again: go on without it, or tell the user that the filter "
+        "stopped it."
+    ),
+}
+NOT_RUN_TEXTS = {
+    CutBy.OUTPUT_LIMIT: NOT_RUN_TEXT,
+    CutBy.CONTEXT_WINDOW: (
+        "Error: the call was not executed: the end of the model's context window ended this answer "
+        "before it was finished. Send this call again, with fewer calls per answer."
+    ),
+    CutBy.CONTENT_FILTER: (
+        "Error: the call was not executed: a content filter of the provider ended this answer before it "
+        "was finished. Do not send the same answer again: go on without what the filter stopped, or "
+        "tell the user about it."
+    ),
+}
+_LIMITS = {
+    CutBy.OUTPUT_LIMIT: "the output token limit",
+    CutBy.CONTEXT_WINDOW: "the end of the model's context window",
+}
 
 _EXCERPT = 80  # characters of the arguments that are quoted
 _ESCAPE_MAX = 10  # the longest escape of one character, so that quote_line never cuts
@@ -41,34 +72,39 @@ _CUT_ESCAPE = re.compile(r"\\u[0-9a-fA-F]{0,4}")  # json.loads refuses four digi
 _TOKENS = re.compile(r'"(?:[^"\\]|\\.)*"|[\[\]{}]', re.DOTALL)
 
 
-def limited_answer_text(call: ToolCall, *, last: bool) -> str:
-    """For each call of an answer that the output limit ended: none of them runs.
+def cut_answer_text(call: ToolCall, cut_by: CutBy, *, last: bool) -> str:
+    """For each call of an answer that ``cut_by`` ended: none of them runs.
 
     Only the ``last`` call can be cut off. Its arguments can also be missing (the adapters
-    then write ``{}``) or be complete, with the limit reached just after them.
+    then write ``{}``) or be complete, with the answer ended just after them.
     """
     if last and call.arguments_json.strip() in ("", "{}"):
-        return CUT_OFF_TEXT
+        return CUT_OFF_TEXTS[cut_by]
     try:
         call.parse_arguments()
     except ToolArgumentError as error:
-        if last and _stops_early(call.arguments_json, error.__cause__):
-            return f"{CUT_OFF_TEXT} What you sent ended with {_ending(call)}. {_EMPTY_NOTE}"
-        return not_an_object_text(call, error)
-    return NOT_RUN_TEXT
+        cut_off = last and _stops_early(call.arguments_json, error.__cause__)
+        if cut_by is CutBy.CONTENT_FILTER:
+            return (CUT_OFF_TEXTS if cut_off else NOT_RUN_TEXTS)[cut_by]
+        if cut_off:
+            return f"{CUT_OFF_TEXTS[cut_by]} What you sent ended with {_ending(call)}. {_EMPTY_NOTE}"
+        return not_an_object_text(call, error, _LIMITS[cut_by])
+    return NOT_RUN_TEXTS[cut_by]
 
 
-def not_an_object_text(call: ToolCall, error: ToolArgumentError) -> str:
+def not_an_object_text(
+    call: ToolCall, error: ToolArgumentError, limit: str = _LIMITS[CutBy.OUTPUT_LIMIT]
+) -> str:
     """For any other call that ``ToolCall.parse_arguments`` refused with ``error``.
 
     Some servers report a normal end for an answer that the limit cut off, so arguments
-    that stop before their JSON ends are said to be possibly cut off.
+    that stop before their JSON ends are said to be possibly cut off, by ``limit``.
     """
     sent, cause = call.arguments_json, error.__cause__
     if _stops_early(sent, cause):
         return (
             f"Error: {error}. The arguments stop before the JSON ends, so they may have been cut off by "
-            "the output token limit. Send a shorter call, with the arguments as one JSON object. "
+            f"{limit}. Send a shorter call, with the arguments as one JSON object. "
             f"What you sent ended with {_ending(call)}. {_EMPTY_NOTE}"
         )
     start = max(0, _fault_position(sent, cause) - _EXCERPT // 2)

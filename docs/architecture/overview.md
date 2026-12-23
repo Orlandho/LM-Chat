@@ -60,7 +60,7 @@ flowchart TD
     subgraph TOOLS["tools/"]
         ReadTools["READ: scene_snapshot, describe_prim, find_prims,<br/>audit_missing_assets, get_layer_stack"]
         ApplyOps["WRITE: apply_scene_ops"]
-        RunPython["EXTERNAL: run_python"]
+        RunPython["EXTERNAL: run_python<br/>(off by default)"]
         McpTools["EXTERNAL: mcp__server__tool"]
     end
 
@@ -116,7 +116,7 @@ sequenceDiagram
 
     User->>Window: type a prompt, press Send
     Window->>Agent: run_turn(history, user message) in an asyncio task
-    Agent->>Scene: snapshot(limits) for the system message
+    Agent->>Scene: stage_key(), then snapshot(limits) for the system message
     Agent->>Provider: stream(ChatRequest with tools)
     Provider-->>Agent: TextDelta and ReasoningDelta events
     Agent-->>Window: deltas, rendered as they arrive
@@ -127,6 +127,7 @@ sequenceDiagram
     alt user approves
         User-->>Gate: Approve
         Gate-->>Agent: APPROVED
+        Agent->>Scene: stage_key(), to refuse the call if another stage is open now
         Agent->>Tool: run(arguments)
         Tool->>Scene: apply(ops)
         Scene->>Undo: begin_group, Kit commands for each op, end_group
@@ -164,10 +165,17 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
   that no more tools can be used; the notice is not stored.
 - `TurnFinished.no_answer` marks a turn whose last message is only tool calls written as
   text, or is empty after a budget ran out. The message itself is kept.
-- A `StreamError` ends the turn with `PROVIDER_ERROR` and the messages so far.
+- `TurnFinished.cut_by` says what ended an incomplete last answer: the output token limit, a
+  content filter or the context window. No tool call of an answer that one of them cut runs.
+- A `StreamError` ends the turn with `PROVIDER_ERROR` and the messages so far. If the model
+  refused the turn, or a content filter stopped its last answer before any text, the messages
+  are marked `unsent`, and no later request carries them.
+- A request that does not fit the model's context window is sent again in a shorter form, at
+  most twice (`agent/_conversation.py`). The history stays complete.
 - The last event is always `TurnFinished`, unless the turn is cancelled. Then
-  `CancelledError` propagates, no `TurnFinished` is sent, and the history does not
-  change. Scene changes already applied stay applied and can be undone.
+  `CancelledError` propagates. Scene changes already applied stay applied and can be undone.
+  If a WRITE or EXTERNAL call had started, `TurnFinished` with `STOPPED` comes first, so that
+  the history tells the model about the change; otherwise the history does not change.
 - `TurnFinished.new_messages` is the only way the history grows.
 
 ## Threading
@@ -189,8 +197,9 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 2. `DefaultServiceFactory.build` then runs in a task on Kit's loop. It loads the
    settings (`app/settings.py`) and calls `build_services` with Kit's scene gateway,
    Python executor and approval gate. `build_services` creates the provider (API key:
-   environment variable first, then the file), the tools (scene tools, `run_python`,
-   and the tools of every enabled MCP server, which start here), picks the model, and
+   environment variable first, then the file), the tools (scene tools, `run_python` if the
+   setting `allow_python_in_kit` is on, and the tools of every enabled MCP server, which
+   start here) and the system prompt that goes with them, picks the model, and
    builds the real `ToolCallingAgentLoop`. A failure closes what was built and shows
    "Not connected: …" in the window status; it is not raised.
 3. When the extension is disabled it cancels the running turn, denies any open approval

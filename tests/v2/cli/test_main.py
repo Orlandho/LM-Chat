@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from orlandodorival.lm_chat.agent import CutBy, HistoryShortened
+from orlandodorival.lm_chat.agent.events import CUT_TEXTS, UNSENT_TEXT, shortened_text
 from orlandodorival.lm_chat.cli import main as cli_main
 from orlandodorival.lm_chat.cli.console import (
     EXIT_ERROR,
@@ -28,9 +30,13 @@ from orlandodorival.lm_chat.cli.console import (
     EXIT_USAGE,
 )
 from orlandodorival.lm_chat.cli.main import main
+from orlandodorival.lm_chat.cli.session import headless_system_prompt
 from orlandodorival.lm_chat.domain import (
     ConfigError,
+    Done,
+    FinishReason,
     JsonObject,
+    Message,
     ProviderErrorKind,
     StreamError,
     StreamEvent,
@@ -211,6 +217,16 @@ def test_run_python_is_offered_only_when_enabled(tmp_path: Path) -> None:
     assert "run_python: on (asks every call)" in run.err.getvalue()
 
 
+def test_the_kit_setting_for_python_does_not_turn_it_on_here(tmp_path: Path) -> None:
+    """Both hosts read the same file, and only ``--enable-run-python`` counts in this one."""
+    provider = FakeProvider(text_round("hi"))
+    run = Run(tmp_path, provider)
+    run.settings = write_settings(tmp_path / "settings.json", allow_python_in_kit=True)
+    assert run("--prompt", "hi") == EXIT_OK
+    assert "run_python" not in offered_tools(provider)
+    assert provider.requests[0].messages[0].content.startswith(headless_system_prompt(python=False))
+
+
 def test_save_reports_edits_in_other_layers_as_not_saved(tmp_path: Path) -> None:
     provider = FakeProvider(
         tool_round(("p1", "run_python", json.dumps({"code": EDIT_SUBLAYER}))), text_round("ok")
@@ -272,6 +288,7 @@ def test_json_output_is_one_object_per_line(tmp_path: Path) -> None:
         "reason": "completed",
         "answer": "Added.",
         "raw_answer": None,
+        "cut_by": None,
         "error": None,
     }
     assert lines[-1] == {
@@ -328,6 +345,62 @@ def test_a_retry_in_json(tmp_path: Path) -> None:
             "error": {"kind": "server", "message": "HTTP 529: Overloaded", "status": 529},
         }
     ]
+
+
+FULL = StreamError(ProviderErrorKind.CONTEXT_LENGTH, "prompt is too long", 400)
+LONG_TURN = text_round("x" * 50_000)
+
+
+def test_a_conversation_that_does_not_fit_is_said_and_the_run_succeeds(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider(LONG_TURN, [FULL], text_round("Hello.")))
+
+    assert run("--prompt", "write a lot", "--prompt", "hello") == EXIT_OK
+
+    assert f"[{shortened_text(HistoryShortened(1, FULL))}]\n" in run.err.getvalue()
+    assert run.out.getvalue().endswith("Hello.\n")
+
+
+def test_a_conversation_that_does_not_fit_in_json(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider(LONG_TURN, [FULL], text_round("Hello.")))
+
+    assert run("--prompt", "write a lot", "--prompt", "hello", "--json") == EXIT_OK
+
+    error = {"kind": "context_length", "message": "prompt is too long", "status": 400}
+    shortened = [line for line in run.json_lines() if line["type"] == "history_shortened"]
+    assert shortened == [{"type": "history_shortened", "step": 1, "error": error}]
+
+
+CUT_ANSWER: list[StreamEvent] = [
+    TextDelta("The robot"),
+    Done(Message.assistant("The robot"), FinishReason.LENGTH),
+]
+
+
+def test_a_cut_answer_is_said_with_the_reason_and_succeeds(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider(CUT_ANSWER))
+
+    assert run("--prompt", "Describe the robot") == EXIT_OK
+
+    assert run.out.getvalue() == f"The robot\n[{CUT_TEXTS[CutBy.OUTPUT_LIMIT]}]\n"
+
+
+def test_a_cut_answer_in_json(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider(CUT_ANSWER))
+
+    assert run("--prompt", "Describe the robot", "--json") == EXIT_OK
+
+    finished = next(line for line in run.json_lines() if line["type"] == "turn_finished")
+    assert (finished["answer"], finished["cut_by"]) == ("The robot", "output_limit")
+
+
+def test_a_declined_turn_says_that_it_is_not_sent_again(tmp_path: Path) -> None:
+    refusal = StreamError(ProviderErrorKind.REFUSAL, "the model declined this request")
+    run = Run(tmp_path, FakeProvider([refusal]))
+
+    assert run("--prompt", "hi") == EXIT_ERROR
+
+    assert f"[{UNSENT_TEXT}]\n" in run.out.getvalue()
+    assert "[provider error (refusal): the model declined this request]" in run.err.getvalue()
 
 
 RAW_CALL = '<|tool_call>call:describe_prim{path:<|"|>/World<|"|>}<tool_call|>'
@@ -728,6 +801,17 @@ def test_sigint_cancels_the_turn_and_saves_nothing(tmp_path: Path) -> None:
     assert run.untouched
     assert len(provider.requests) == 2  # the second prompt never ran
     assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_sigint_after_a_change_in_json_reports_the_stopped_turn(tmp_path: Path) -> None:
+    provider = FakeProvider(tool_round(apply_call("c1", CREATE_CRATE)), _ctrl_c_then_hang)
+    run = Run(tmp_path, provider)
+
+    assert run("--prompt", "go", "--approve-writes", "--json") == EXIT_INTERRUPTED
+
+    ends = [line for line in run.json_lines() if line["type"] in ("turn_finished", "cancelled")]
+    assert [line["type"] for line in ends] == ["turn_finished", "cancelled"]
+    assert (ends[0]["reason"], ends[0]["error"]) == ("stopped", None)
 
 
 def test_sigint_during_the_wait_before_a_retry_cancels_the_turn(tmp_path: Path) -> None:

@@ -101,6 +101,12 @@ def _rotate_ops(path: str) -> list[str]:
     return [str(name) for name in prim.GetAttribute("xformOpOrder").Get() or () if "rotate" in str(name)]
 
 
+def _write_stage(folder: str) -> str:
+    path = Path(folder, "scene.usda")
+    path.write_text('#usda 1.0\ndef Xform "World" {}\n', encoding="utf-8")
+    return path.as_posix()
+
+
 class TestKitSceneGateway(omni.kit.test.AsyncTestCase):
     """``KitSceneGateway`` on a new stage in the default ``UsdContext``."""
 
@@ -124,6 +130,30 @@ class TestKitSceneGateway(omni.kit.test.AsyncTestCase):
         paths = sorted(self._gateway.find_prims(PrimQuery(root=_ROOT)))
         details = (self._gateway.describe_prim(path) for path in paths)
         return tuple(replace(detail, children=tuple(sorted(detail.children))) for detail in details)
+
+    async def test_the_stage_key_changes_only_with_the_stage(self) -> None:
+        """The same while the stage is edited, another one after opening a stage, None without one."""
+        context = omni.usd.get_context()
+        first = self._gateway.stage_key()
+        self.assertIsNotNone(first)
+        self._gateway.apply([CreatePrim(f"{_ROOT}/Cone", "Cone")])
+        self.assertEqual(self._gateway.stage_key(), first)
+        await context.new_stage_async()
+        self.assertNotIn(self._gateway.stage_key(), (None, first))
+        await context.close_stage_async()
+        self.assertIsNone(self._gateway.stage_key())
+        await context.new_stage_async()  # tearDown closes one
+
+    async def test_the_same_file_opened_again_has_another_stage_key(self) -> None:
+        """The edits of the first one are gone, so an approval for it must not reach the second."""
+        with tempfile.TemporaryDirectory(prefix="lm_chat_stage_") as folder:
+            path = _write_stage(folder)
+            context = omni.usd.get_context()
+            await context.open_stage_async(path)
+            first = self._gateway.stage_key()
+            await context.open_stage_async(path)
+            self.assertNotIn(self._gateway.stage_key(), (None, first))
+            await context.new_stage_async()  # lets go of the file
 
     async def test_each_op_runs_through_its_command(self) -> None:
         """Every op is recorded as its Kit command, inside one undo group."""

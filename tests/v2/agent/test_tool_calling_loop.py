@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from typing import cast
 
 import pytest
 
@@ -16,6 +18,8 @@ from orlandodorival.lm_chat.agent import (
     AgentEvent,
     AgentSettings,
     ApprovalDecision,
+    ApprovalRequest,
+    CutBy,
     RoundStarted,
     ToolCallFinished,
     ToolCallingAgentLoop,
@@ -23,7 +27,13 @@ from orlandodorival.lm_chat.agent import (
     TurnEndReason,
     TurnFinished,
 )
-from orlandodorival.lm_chat.agent._bad_arguments import CUT_OFF_TEXT, NOT_RUN_TEXT
+from orlandodorival.lm_chat.agent._bad_arguments import (
+    CUT_OFF_TEXT,
+    CUT_OFF_TEXTS,
+    NOT_RUN_TEXT,
+    NOT_RUN_TEXTS,
+)
+from orlandodorival.lm_chat.agent._conversation import STOPPED_NOT_RUN_TEXT, STOPPED_RUNNING_TEXT
 from orlandodorival.lm_chat.agent.tool_calling_loop import (
     AUTO_DENIED_TEXT,
     DENIED_TEXT,
@@ -39,6 +49,7 @@ from orlandodorival.lm_chat.domain import (
     ProviderErrorKind,
     ReasoningDelta,
     Role,
+    SceneError,
     SceneUnavailableError,
     StreamEvent,
     TextDelta,
@@ -124,6 +135,16 @@ async def test_snapshot_is_omitted_without_scene_and_noted_without_stage() -> No
     provider = FakeProvider(text_round("b"))
     await _collect(_loop(provider, scene=scene))
     assert "No USD stage is open." in provider.requests[0].messages[0].content
+
+
+async def test_a_snapshot_that_fails_is_not_reported_as_a_missing_stage() -> None:
+    """The model would tell the user to open a stage that is already open."""
+    scene = FakeScene()
+    scene.fail_with = SceneError("broken")
+    provider = FakeProvider(text_round("a"))
+    finished = _finished(await _collect(_loop(provider, scene=scene)))
+    assert finished.reason is TurnEndReason.COMPLETED
+    assert provider.requests[0].messages[0].content.endswith("\nThe scene snapshot is not available.")
 
 
 # 2 ---------------------------------------------------------------------------------------
@@ -478,6 +499,234 @@ async def test_cancellation_inside_a_tool_propagates() -> None:
         await task
 
 
+class _Hang:
+    """A round that streams a word and then waits until the turn is cancelled."""
+
+    def __init__(self, cleanup_s: float = 0.0) -> None:
+        self.started = asyncio.Event()
+        self.cleaning = asyncio.Event()
+        self._cleanup_s = cleanup_s
+
+    async def __call__(self) -> AsyncIterator[StreamEvent]:
+        try:
+            yield TextDelta("I made")
+            self.started.set()
+            await asyncio.Event().wait()
+        finally:
+            self.cleaning.set()
+            if self._cleanup_s:
+                await asyncio.sleep(self._cleanup_s)
+
+
+async def _stopped(loop: ToolCallingAgentLoop, when: asyncio.Event) -> list[AgentEvent]:
+    """The events of a turn that is cancelled at ``when``, and that has to end as cancelled."""
+    seen: list[AgentEvent] = []
+
+    async def consume() -> None:
+        async for event in loop.run_turn((), USER):
+            seen.append(event)
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(when.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 5)
+    return seen
+
+
+WRITE_ROUND = tool_round(("c1", "write", "{}"))
+WRITTEN = (
+    USER,
+    Message.assistant(tool_calls=(ToolCall("c1", "write", "{}"),)),
+    Message.tool(ToolResult("c1", "write", "made it")),
+)
+
+
+def _write() -> FakeTool:
+    return FakeTool("write", ToolEffect.WRITE, output="made it")
+
+
+async def test_a_turn_stopped_after_a_change_reports_it_and_stays_cancelled() -> None:
+    hang = _Hang()
+    end = _finished(await _stopped(_loop(FakeProvider(WRITE_ROUND, hang), [_write()]), hang.started))
+    assert (end.reason, end.error) == (TurnEndReason.STOPPED, None)
+    assert end.new_messages == WRITTEN
+
+
+@pytest.mark.parametrize("effect", [ToolEffect.WRITE, ToolEffect.EXTERNAL])
+async def test_a_call_that_ran_when_the_turn_stopped_may_have_changed_something(effect: ToolEffect) -> None:
+    slow = FakeTool("slow", effect, sleep_s=60)
+    calls = tool_round(("c1", "read", "{}"), ("c2", "slow", "{}"), ("c3", "slow", "{}"), ("c3", "read", "{}"))
+    end = _finished(await _stopped(_loop(FakeProvider(calls), [FakeTool("read"), slow]), slow.started))
+    assert end.reason is TurnEndReason.STOPPED
+    results = [m.tool_result for m in end.new_messages[2:]]
+    assert [(r.call_id, r.content, r.is_error, r.trusted) for r in results if r is not None] == [
+        ("c1", "ok", False, True),
+        ("c2", STOPPED_RUNNING_TEXT, True, True),
+        ("c3", STOPPED_NOT_RUN_TEXT, True, True),
+        ("c3", STOPPED_NOT_RUN_TEXT, True, True),
+    ]
+
+
+async def test_a_read_after_a_change_does_not_hide_the_change_from_a_stop() -> None:
+    hang = _Hang()
+    calls = tool_round(("c1", "write", "{}"), ("c2", "read", "{}"))
+    events = await _stopped(_loop(FakeProvider(calls, hang), [_write(), FakeTool("read")]), hang.started)
+    end = _finished(events)
+    assert end.reason is TurnEndReason.STOPPED
+    assert [m.tool_result.content for m in end.new_messages if m.tool_result] == ["made it", "ok"]
+
+
+async def test_a_stop_that_comes_while_a_call_keeps_the_loop_busy_stops_the_next_call() -> None:
+    """As code that draws frames: the user presses Stop, and the rest of the answer must not run."""
+
+    class Busy(FakeTool):
+        async def run(self, arguments: JsonObject) -> str:
+            stop()
+            return await super().run(arguments)
+
+    write = _write()
+    calls = tool_round(("c1", "busy", "{}"), ("c2", "write", "{}"))
+    loop = _loop(FakeProvider(calls), [Busy("busy", ToolEffect.EXTERNAL), write])
+    seen: list[AgentEvent] = []
+
+    async def read() -> None:
+        async for event in loop.run_turn((), Message.user("hi")):
+            seen.append(event)
+
+    turn = asyncio.create_task(read())
+
+    def stop() -> None:
+        turn.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    assert write.calls == []
+    results = [m.tool_result.content for m in _finished(seen).new_messages if m.tool_result is not None]
+    assert len(results) == 2
+    assert results[1] == STOPPED_NOT_RUN_TEXT
+
+
+async def test_a_call_that_waited_for_approval_when_the_turn_stopped_never_ran() -> None:
+    second = asyncio.Event()
+
+    class BlocksTheSecond(FakeGate):
+        async def request(self, request: ApprovalRequest) -> ApprovalDecision:
+            if self.requests:
+                self.block = True
+                second.set()
+            return await super().request(request)
+
+    calls = tool_round(("c1", "write", '{"a": 1}'), ("c2", "write", '{"a": 2}'))
+    end = _finished(await _stopped(_loop(FakeProvider(calls), [_write()], BlocksTheSecond()), second))
+    results = [m.tool_result.content for m in end.new_messages if m.tool_result is not None]
+    assert results == ["made it", STOPPED_NOT_RUN_TEXT]
+
+
+@pytest.mark.parametrize("ran", ["nothing", "a READ call", "a denied call"])
+async def test_a_turn_stopped_before_any_change_reports_nothing(ran: str) -> None:
+    hang = _Hang()
+    rounds: dict[str, list[Script]] = {
+        "nothing": [hang],
+        "a READ call": [tool_round(("c1", "read", "{}")), hang],
+        "a denied call": [WRITE_ROUND, hang],
+    }
+    loop = _loop(FakeProvider(*rounds[ran]), [FakeTool("read"), _write()], FakeGate(ApprovalDecision.DENIED))
+    assert not any(isinstance(e, TurnFinished) for e in await _stopped(loop, hang.started))
+
+
+async def test_a_second_cancellation_while_the_turn_unwinds_loses_nothing() -> None:
+    hang = _Hang(cleanup_s=60)
+    loop = _loop(FakeProvider(WRITE_ROUND, hang), [_write()])
+    seen: list[AgentEvent] = []
+
+    async def consume() -> None:
+        async for event in loop.run_turn((), USER):
+            seen.append(event)
+
+    task = asyncio.create_task(consume())
+    await hang.started.wait()
+    task.cancel()
+    await hang.cleaning.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 5)
+    assert _finished(seen).new_messages == WRITTEN
+
+
+async def test_a_time_limit_around_a_turn_still_raises_timeout_error() -> None:
+    hang = _Hang()
+    loop = _loop(FakeProvider(WRITE_ROUND, hang), [_write()])
+    seen: list[AgentEvent] = []
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            async for event in loop.run_turn((), USER):
+                seen.append(event)
+    assert _finished(seen).reason is TurnEndReason.STOPPED
+
+
+async def test_a_host_that_stops_reading_at_the_last_event_is_cancelled_all_the_same() -> None:
+    hang = _Hang()
+    loop = _loop(FakeProvider(WRITE_ROUND, hang), [_write()])
+    reached: list[str] = []
+
+    async def consume() -> None:
+        events = cast("AsyncGenerator[AgentEvent, None]", loop.run_turn((), USER))
+        async with contextlib.aclosing(events) as turn:
+            async for event in turn:
+                if isinstance(event, TurnFinished):
+                    reached.append(event.reason.value)
+                    break
+        reached.append("went on")
+
+    task = asyncio.create_task(consume())
+    await hang.started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert reached == ["stopped"]
+
+
+async def test_closing_the_iterator_in_the_middle_of_a_turn_reports_nothing() -> None:
+    provider = FakeProvider(WRITE_ROUND, text_round("never read to its end"))
+    events = _loop(provider, [_write()]).run_turn((), USER)
+    assert isinstance(events, AsyncGenerator)
+    async for event in events:
+        if isinstance(event, TextDelta):
+            break
+    await events.aclose()  # raises nothing
+    assert provider.closed_streams == 2
+
+
+async def test_a_host_that_is_cancelled_while_it_closes_the_iterator_ends_as_cancelled() -> None:
+    closing = asyncio.Event()
+
+    class SlowToClose(FakeProvider):
+        async def _play(self, script: Script) -> AsyncIterator[StreamEvent]:
+            try:
+                async for event in super()._play(script):
+                    yield event
+            finally:
+                if len(self.requests) == 2:
+                    closing.set()
+                    await asyncio.sleep(60)
+
+    loop = _loop(SlowToClose(WRITE_ROUND, text_round("I made it")), [_write()])
+
+    async def consume() -> None:
+        events = cast("AsyncGenerator[AgentEvent, None]", loop.run_turn((), USER))
+        async with contextlib.aclosing(events) as turn:
+            async for event in turn:
+                if isinstance(event, TextDelta):
+                    break  # the close waits for the stream
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(closing.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 5)
+
+
 # 8 ---------------------------------------------------------------------------------------
 
 
@@ -655,9 +904,34 @@ async def test_a_limited_answer_with_an_unknown_tool_names_the_tools() -> None:
     assert result.content == "Error: unknown tool 'nope'. Available tools: read."
 
 
-async def test_limited_answers_use_up_the_repair_budget() -> None:
+CUTS = {
+    FinishReason.LENGTH: (CutBy.OUTPUT_LIMIT, "the output token limit"),
+    FinishReason.CONTEXT_WINDOW: (CutBy.CONTEXT_WINDOW, "the end of the model's context window"),
+    FinishReason.REFUSAL: (CutBy.CONTENT_FILTER, "a content filter of the provider"),
+}
+each_cut = pytest.mark.parametrize("finish", CUTS)
+
+
+@each_cut
+@pytest.mark.parametrize("last", ["{}", '{"a": "SECRET', '{"a": 1}', '{"a": 1,}'])
+async def test_no_call_of_a_cut_answer_runs_and_the_model_is_told_why(
+    finish: FinishReason, last: str
+) -> None:
+    cut_by, words = CUTS[finish]
+    results, tool = await _broken_call_results(finish, '{"b": 2}', '{"b": "SECRET', last)
+    assert tool.calls == []
+    assert results[0].content == NOT_RUN_TEXTS[cut_by]
+    assert results[2].content.startswith(CUT_OFF_TEXTS[cut_by]) is (last in ("{}", '{"a": "SECRET'))
+    told = " ".join(r.content for r in results)
+    assert [text for _, text in CUTS.values() if text in told] == [words]
+    # A quote of what the filter stopped could make it stop the next request too.
+    assert ("SECRET" in told) is (cut_by is not CutBy.CONTENT_FILTER)
+
+
+@each_cut
+async def test_cut_answers_use_up_the_repair_budget(finish: FinishReason) -> None:
     call = ToolCall("c1", "read", '{"a": 1}')
-    limited = Done(Message.assistant("", tool_calls=(call,)), FinishReason.LENGTH)
+    limited = Done(Message.assistant("", tool_calls=(call,)), finish)
     provider = FakeProvider([limited], [limited], [limited], text_round("sorry"))
     events = await _collect(_loop(provider, [FakeTool("read")], budgets=AgentBudgets(max_repairs=2)))
     assert _finished(events).reason is TurnEndReason.REPAIR_BUDGET_EXHAUSTED

@@ -16,8 +16,9 @@ MCP server) use it directly::
 and, only when ``enable_python`` is set, a ``run_python`` that runs in this process.
 
 Turns follow the ``AgentLoop`` contract: only ``TurnFinished.new_messages`` changes the
-history, and a cancelled turn leaves the history as it was. Scene changes a cancelled
-turn already made stay on the stage until ``undo``.
+history. Scene changes a cancelled turn already made stay on the stage until ``undo``, and
+then its messages stay in the history too, so that the model knows of them; a cancelled turn
+that ran nothing leaves the history as it was.
 
 Undo: before each turn the session takes a checkpoint of the stage (every layer it can
 change, and the edit target) and notes the history length. ``undo`` puts the last one
@@ -251,7 +252,8 @@ class StageSession:
         """Run one turn for ``text`` and stream its events.
 
         The undo step is recorded before the turn starts, so a cancelled turn can be
-        reverted too. The history grows only when ``TurnFinished`` arrives.
+        reverted too. The history grows only when ``TurnFinished`` arrives, which for a
+        cancelled turn is just before the ``CancelledError``, if at all.
         """
         self._undo.append(_UndoStep(self._stage.checkpoint(), len(self._history)))
         events = self._loop.run_turn(tuple(self._history), Message.user(text))
@@ -269,7 +271,8 @@ class StageSession:
 
         Raises:
             LMChatError: the agent loop ended without ``TurnFinished`` (a broken loop).
-            asyncio.CancelledError: the turn was cancelled; the history is unchanged.
+            asyncio.CancelledError: the turn was cancelled. The history has its messages only
+                if a call that can change something had started.
         """
         finished: TurnFinished | None = None
         turn = self.run_turn(text)

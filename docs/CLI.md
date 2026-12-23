@@ -32,7 +32,7 @@ python -m orlandodorival.lm_chat.cli --stage scene.usda --provider gemini --mode
 | `--approve-writes`, `--deny-all` | Approve stage changes without asking, or deny every change. |
 | `--save`, `--save-as FILE` | At the end, write the changes back to the stage file, or to another file. |
 | `--overwrite` | Let `--save-as` and `/save FILE` replace an existing file. |
-| `--enable-run-python` | Offer `run_python`, run in the CLI process. Off by default. |
+| `--enable-run-python` | Offer `run_python`, run in the CLI process. Off by default. The field `allow_python_in_kit` of the settings file is only for Kit: it does not turn it on here. |
 | `--json` | One JSON object per event on stdout (format in `cli/output.py`). |
 
 **Approvals.** READ tools run without asking. Each WRITE call (`apply_scene_ops`) and each
@@ -45,7 +45,18 @@ bidirectional and invisible characters in a preview are shown as escapes (`\u202
 **Saving and undo.** The stage is opened in memory, and the file is written only when you
 ask: `--save`, `--save-as`, or `/save [FILE]` in the REPL. The REPL also has `/undo`, which
 reverts the last turn as a whole (every batch it applied, and its messages), and `/help`.
-Ctrl-C cancels the running turn; at the prompt it ends the session without saving.
+Ctrl-C cancels the running turn; at the prompt it ends the session without saving. A cancelled
+turn that had started a stage change or an EXTERNAL call stays in the conversation, so the model
+knows about it, until you revert it with `/undo`.
+
+**Notices.** A line in brackets says when an answer is incomplete and why (output limit, content
+filter, context window), when the conversation did not fit the model and was sent again shortened,
+and when the model declined a turn, which is then not sent again. The details are in
+[CONFIGURATION.md](CONFIGURATION.md). With `--json`, the first is `cut_by` in `turn_finished`, the
+second is the object `history_shortened`, and the third is the error kind `refusal`. The first two
+do not change the exit code. A declined turn is a failed one, as before. A content filter that stops
+the answer before any text gives no error: `cut_by` is then `content_filter` and `answer` is empty,
+and that turn is not sent again either.
 
 **Exit codes.**
 
@@ -94,8 +105,17 @@ world, as Kit does, and update what points to it in the edited layer (`scene/usd
 relationships such as material bindings, connections, inherits, specializes, internal references
 and payloads, path expressions such as those of collections, relocates, the default prim and the
 render settings prim. A move that cannot keep the position, for example of an animated prim,
-fails and changes nothing. Other layers are not edited: the result names those that still point to
-the old path, and the prims that reference a moved prim and may have moved with it.
+fails and changes nothing. So does one after which a moved prim would lose or change what it takes
+from another prim, layer or file, such as a child, its type or an attribute: if `/Copy` references
+`/Chair`, a group of `/Chair/Leg` and `/Copy` fails, because `/Copy` would lose its leg, also when
+the content of the leg comes from another file. What does not show is not lost: a value that the
+copy overrides, or a leg that it has deactivated.
+
+Other layers are not edited. The result names those that still point to the old path, such as a
+material binding in a sublayer, and the prims that reference a moved prim and may have moved with
+it. But the move fails when a reference, an inherit or another arc in such a layer or in a file
+gives a moved prim its content from the old path, and when another layer, such as the session
+layer, also has the prim to move.
 
 A move does not update, and does not report:
 
@@ -105,9 +125,10 @@ A move does not update, and does not report:
   the predicate on what is below the prim, is updated;
 - the names in `reorder nameChildren`;
 - other files that name the prim by its path, and a reference that names the edited file itself;
-- copies of a part: if `/Copy` references `/Chair`, moving `/Chair/Leg` out of `/Chair`, alone or in a
-  group, takes the leg out of `/Copy` too. If `/Copy` changes the leg, those changes stay at the old
-  path, on a prim without type or content. The leg that moves keeps its content.
+- copies of a part, when they do not move with it: if `/Copy` references `/Chair`, moving
+  `/Chair/Leg` out of `/Chair`, alone or in a group, takes the leg out of `/Copy` too. If `/Copy`
+  changes the leg, those changes stay at the old path, on a prim without type or content. The leg
+  that moves keeps its content.
 
 A default prim that a move puts below another prim is saved as a path (`/Group/World`), and the
 result says so. USD reads that since version 24.08. An older one, such as that of Kit 107.3.7,

@@ -12,7 +12,9 @@ Startup:
        thread. ``DefaultServiceFactory`` loads the settings (``app.settings``) and calls
        ``app.compose.build_services`` with Kit's scene gateway, Python executor and the
        approval gate from step 1: the window then runs the real
-       ``ToolCallingAgentLoop``. A failure is shown in the window status, not raised.
+       ``ToolCallingAgentLoop``. The executor is used only when the user turned on
+       ``allow_python_in_kit`` in the settings. A failure is shown in the window status, not
+       raised.
 
     The setting ``/exts/orlandodorival.lm_chat/connectOnStartup`` (default true) runs
     the default factory at startup. The Kit tests turn it off, so they never read the
@@ -28,14 +30,19 @@ Startup:
        window shows a notice. The Kit tests turn the setting off, and the history tests
        turn it on with ``LM_CHAT_STORAGE_PATH`` set to a temporary folder.
 
+    4. The gate and the controller share one ``SessionApproval``, whose stage is the one open
+       in Kit. The extension observes the stage events OPENED and CLOSED only to refresh what
+       the window says about it: the opt-in itself compares stages when it is used.
+
 Shutdown (extension disabled): cancel the running turn, deny any open approval prompt,
 close the window, then await ``McpHub.aclose`` and ``ChatProvider.aclose`` in a task on
 Kit's loop (``LMChatExtension.closing``), and unregister the Kit command of
 ``kit.scene_gateway``. No undo group can be open at that point: ``atomic_undo_group``
 opens and closes its group within one synchronous call, with no ``await`` in between.
 A turn that is not saved yet (a provider error ended it, or its save failed) is saved
-first, in ``ChatController.close``, but never over what another Kit app did to that chat; a
-cancelled turn changes nothing. The application exit below does the same.
+first, in ``ChatController.close``, but never over what another Kit app did to that chat.
+The cancelled turn ends while the services close, and if it had run a call that can change
+something it is saved then, with the same care. The application exit below does the same.
 
 Application exit: Kit stops updating its loop, and ``omni.kit.async_engine`` cancels
 every task left when it shuts down, which would cut ``aclose`` short and could leave MCP
@@ -63,9 +70,10 @@ from typing import Protocol, cast
 import carb.settings
 import omni.ext
 import omni.kit.app
+import omni.usd
 from carb.eventdispatcher import get_eventdispatcher
 
-from ..agent.approval import ApprovalGate
+from ..agent.approval import ApprovalGate, SessionApproval
 from ..app.compose import (
     SYSTEM_PROMPT,
     AsyncClosable,
@@ -127,6 +135,7 @@ class ServiceFactory(Protocol):
 class DefaultServiceFactory(ServiceFactory):
     """Kit's scene gateway and Python executor plus ``app.compose.build_services``.
 
+    ``build_services`` offers ``run_python`` only when the settings allow it.
     ``settings`` None reads the settings file (``settings_path``, default
     ``~/.omni_lm_chat/settings.json``). ``provider_factory`` replaces the HTTP adapter,
     which is how the Kit tests run the real loop against a scripted provider.
@@ -215,9 +224,10 @@ class LMChatExtension(omni.ext.IExt):
         self._releases: list[asyncio.Task[None]] = []
         self._quitting = False
         self._exit_done = False
-        self._approval = KitApprovalGate()
+        self._session_approval = SessionApproval(KitSceneGateway().stage_key)
+        self._approval = KitApprovalGate(self._session_approval)
         sessions = SessionManager(HistoryStore()) if _flag(SAVE_HISTORY_SETTING) else None
-        self._controller = ChatController(sessions)
+        self._controller = ChatController(sessions, self._session_approval)
         self._window = ChatWindow(self._controller)
         self._controller.restore_latest()
         dispatcher = get_eventdispatcher()
@@ -233,6 +243,19 @@ class LMChatExtension(omni.ext.IExt):
             on_event=self._on_pre_shutdown,
             observer_name="orlandodorival.lm_chat pre shutdown",
         )
+        usd_context = omni.usd.get_context()
+        self._stage_subs: tuple[object, ...] = tuple(
+            cast(
+                object,
+                dispatcher.observe_event(
+                    order=0,
+                    event_name=usd_context.stage_event_name(event),
+                    on_event=self._on_stage_event,
+                    observer_name="orlandodorival.lm_chat stage",
+                ),
+            )
+            for event in (omni.usd.StageEventType.OPENED, omni.usd.StageEventType.CLOSED)
+        )
         _running.append(self)
         if _flag(CONNECT_ON_STARTUP_SETTING):
             self.connect(DefaultServiceFactory())
@@ -241,6 +264,7 @@ class LMChatExtension(omni.ext.IExt):
         """Release every resource created in ``on_startup``."""
         self._quit_sub = None
         self._pre_shutdown_sub = None
+        self._stage_subs = ()
         self._release_services()
         if self._quitting:
             self._close_for_exit()
@@ -281,6 +305,9 @@ class LMChatExtension(omni.ext.IExt):
         # Only noted: a quit can still be cancelled (``try_cancel_shutdown``), so the
         # services stay up until pre-shutdown or ``on_shutdown``.
         self._quitting = True
+
+    def _on_stage_event(self, _event: object) -> None:
+        self._session_approval.check_stage()
 
     def _on_pre_shutdown(self, _event: object) -> None:
         self._quitting = True

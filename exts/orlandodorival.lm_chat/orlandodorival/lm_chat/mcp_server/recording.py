@@ -42,6 +42,10 @@ class RecordingGateway(SceneGateway):
         last, self._last = self._last, None
         return last
 
+    def stage_key(self) -> object:
+        """See ``SceneGateway.stage_key``. No tool returns it, so it is not remembered."""
+        return self._inner.stage_key()
+
     def snapshot(self, limits: SnapshotLimits) -> SceneSnapshot:
         """See ``SceneGateway.snapshot``."""
         result = self._inner.snapshot(limits)

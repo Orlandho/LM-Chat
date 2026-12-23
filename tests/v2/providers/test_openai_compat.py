@@ -760,6 +760,16 @@ async def test_error_payload_inside_a_stream(server: FakeServer) -> None:
     assert (error.kind, error.message) == (ProviderErrorKind.RATE_LIMIT, "slow down")
 
 
+async def test_an_error_inside_a_stream_can_be_plain_text(server: FakeServer) -> None:
+    """LM Studio. Its text is redacted and cut like any other."""
+    payload = {"error": f"bad key {SENTINEL_KEY} " + "x" * 1_000}
+    server.script("POST", PATH, Script(chunks=[sse(payload, event="error")]))
+    error = terminal_of(await collect(make(server), request()))
+    assert isinstance(error, StreamError)
+    assert error.message.startswith("bad key [redacted] xxx")
+    assert len(error.message) == 300
+
+
 async def test_closing_the_iterator_releases_the_connection(server: FakeServer) -> None:
     server.script("POST", PATH, Script(chunks=[chunk({"content": "a"})], hold_open=True))
     provider = make(server)
