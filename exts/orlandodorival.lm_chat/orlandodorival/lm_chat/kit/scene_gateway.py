@@ -169,6 +169,12 @@ class KitSceneGateway(SceneGateway):
         self._context = omni.usd.get_context(usd_context_name)
         self._unrecorded = False
 
+    def stage_key(self) -> object:
+        """See ``SceneGateway.stage_key``. It is the id in ``Usd.StageCache``, which is never reused."""
+        if cast("object", self._context.get_stage()) is None:
+            return None
+        return cast("object", self._context.get_stage_id())
+
     def snapshot(self, limits: SnapshotLimits) -> SceneSnapshot:
         """See ``SceneGateway.snapshot``. Includes the Kit selection."""
         stage = self._stage()

@@ -88,6 +88,9 @@ class SetAttribute:
         _check_prim_path(self.path)
         if not self.name:
             raise ValueError("attribute name is required")
+        # USD ignores everything after a NUL: the user would approve another name than the one set.
+        if has_control_characters(self.name):
+            raise ValueError(f"control characters are not allowed in an attribute name: {self.name!r}")
 
 
 @dataclass(frozen=True, slots=True)

@@ -95,19 +95,25 @@ contract text is in each docstring.
   - Reads: `snapshot(limits)`, `describe_prim(path)`, `find_prims(query)`, and (added
     by LMCHAT-17) `audit_missing_assets(limits)` and `layer_stack()`.
   - Writes: `apply(ops: Sequence[SceneOp]) -> ApplyResult`, all or nothing.
+  - `stage_key()` (added by LMCHAT-83) is the identity of the open stage: another value after
+    another stage was opened, also when it is the same file. None when the host never changes stage.
   - Every method is synchronous and runs on the main thread.
   - In Kit, a batch is one undo step. Each command runs inside the undo group with no
     `await` in between, and a `(False, _)` result counts as a failure.
   - On failure, the ops already applied are reverted and `SceneApplyError` is raised.
-- **`Tool`**: `spec` (a `ToolSpec` with an `effect`), `preview(arguments)` and
-  `async run(arguments) -> str`.
-- **`ApprovalGate`**: `async request(ApprovalRequest) -> ApprovalDecision`.
+- **`Tool`**: `spec` (a `ToolSpec` with an `effect`, and `on_stage` for an `EXTERNAL` tool that
+  also acts on the stage), `preview(arguments)`, `must_ask(arguments)` (why the user must be
+  asked even after approving changes in advance; "" by default) and `async run(arguments) -> str`.
+- **`ApprovalGate`**: `async request(ApprovalRequest) -> ApprovalDecision`. `SessionApproval`
+  holds the opt-in to approve `WRITE` calls for the session, without Kit.
 - **`AgentLoop`**: `run_turn(history, user_message) -> AsyncIterator[AgentEvent]`.
   - `AgentBudgets` has separate limits: `max_tool_rounds`, `max_repairs` and
     `max_calls_per_round`.
   - When a budget is exhausted, the loop makes one final request with no tools, so
     the user always gets an answer.
   - `TurnFinished.new_messages` is the only way to update the history.
+  - A call that acts on the stage runs only on the stage that was open when the turn started, or
+    on one that approved `run_python` code of the same turn opened.
   - `TurnFinished.cut_by` says why the last answer is incomplete: the output token limit, a
     content filter of the provider or the model's context window. No tool call of an answer
     that one of them cut runs (LMCHAT-84).
@@ -145,13 +151,27 @@ terminal event.
 2. **Every tool declares an effect**, and the agent loop enforces it. The approval
    gate only asks the user.
    - `READ`: never asks for approval.
-   - `WRITE`: asks for approval. The gate may remember a per-session opt-in.
+   - `WRITE`: asks for approval. The gate may remember a per-session opt-in. Since LMCHAT-83
+     the opt-in is for one stage and one chat, the window shows it and withdraws it with one
+     click, and a change whose attribute name or value shows that it can run code or reach another
+     machine asks in spite of it. That is a check of text, with known misses (see "What is not
+     protected" in `docs/SECURITY_MODEL.md`). The command line, with one stage and maybe nobody to
+     ask, keeps its opt-in for every `WRITE`.
    - `EXTERNAL`: asks for approval on every call. It is never remembered.
+   - An approval is for the stage that was open when the turn started. On another one, a call that
+     acts on the stage is refused, before asking and again right before it runs. The exception is a
+     stage that an approved `EXTERNAL` call that acts on the stage (`run_python`) opened itself: the
+     turn goes on in it, and the opt-in does not. The loop accepts it only if the call never
+     suspended, because then the user could not have opened it.
 3. **`run_python` runs trusted code. It is not a sandbox.**
    - The code runs in the Kit process with every right that process has: files,
      network, subprocesses, Kit settings and extensions.
    - Its effect is `EXTERNAL`, so every call is confirmed. The user sees the full
-     code plus lint warnings before approving.
+     code plus lint warnings before approving. Since 2.0.1 the prompt in Kit also says
+     what Ctrl+Z does not undo.
+   - It is off unless the user turns it on: in Kit with `allow_python_in_kit` in the
+     settings file (since 2.0.1; it was always on in 2.0.0), in the CLI with
+     `--enable-run-python`. While it is off, the system prompt does not name it.
    - The lint is a usability aid, not a security control. There is no import
      allowlist.
    - Real isolation would need a separate process that we can kill and that has no

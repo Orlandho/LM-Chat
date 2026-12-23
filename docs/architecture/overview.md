@@ -60,7 +60,7 @@ flowchart TD
     subgraph TOOLS["tools/"]
         ReadTools["READ: scene_snapshot, describe_prim, find_prims,<br/>audit_missing_assets, get_layer_stack"]
         ApplyOps["WRITE: apply_scene_ops"]
-        RunPython["EXTERNAL: run_python"]
+        RunPython["EXTERNAL: run_python<br/>(off by default)"]
         McpTools["EXTERNAL: mcp__server__tool"]
     end
 
@@ -116,7 +116,7 @@ sequenceDiagram
 
     User->>Window: type a prompt, press Send
     Window->>Agent: run_turn(history, user message) in an asyncio task
-    Agent->>Scene: snapshot(limits) for the system message
+    Agent->>Scene: stage_key(), then snapshot(limits) for the system message
     Agent->>Provider: stream(ChatRequest with tools)
     Provider-->>Agent: TextDelta and ReasoningDelta events
     Agent-->>Window: deltas, rendered as they arrive
@@ -127,6 +127,7 @@ sequenceDiagram
     alt user approves
         User-->>Gate: Approve
         Gate-->>Agent: APPROVED
+        Agent->>Scene: stage_key(), to refuse the call if another stage is open now
         Agent->>Tool: run(arguments)
         Tool->>Scene: apply(ops)
         Scene->>Undo: begin_group, Kit commands for each op, end_group
@@ -196,8 +197,9 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 2. `DefaultServiceFactory.build` then runs in a task on Kit's loop. It loads the
    settings (`app/settings.py`) and calls `build_services` with Kit's scene gateway,
    Python executor and approval gate. `build_services` creates the provider (API key:
-   environment variable first, then the file), the tools (scene tools, `run_python`,
-   and the tools of every enabled MCP server, which start here), picks the model, and
+   environment variable first, then the file), the tools (scene tools, `run_python` if the
+   setting `allow_python_in_kit` is on, and the tools of every enabled MCP server, which
+   start here) and the system prompt that goes with them, picks the model, and
    builds the real `ToolCallingAgentLoop`. A failure closes what was built and shows
    "Not connected: …" in the window status; it is not raised.
 3. When the extension is disabled it cancels the running turn, denies any open approval

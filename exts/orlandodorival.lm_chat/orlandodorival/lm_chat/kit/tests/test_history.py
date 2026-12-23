@@ -37,7 +37,7 @@ from ...app.history import QUARANTINE_DIR, STORAGE_PATH_VARIABLE, ChatSession, H
 from ...app.sessions import SessionManager
 from ...app.settings import AppSettings, ProviderProfile
 from ...domain.errors import ConfigError, ProviderErrorKind
-from ...domain.events import Done, FinishReason, StreamError, StreamEvent, TextDelta
+from ...domain.events import Done, FinishReason, StreamError, StreamEvent, TextDelta, ToolCallDelta
 from ...domain.messages import Message, Role, ToolCall
 from ...domain.tools import ToolEffect
 from ...providers.base import ProviderConfig, ProviderKind
@@ -205,6 +205,41 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         self.assertEqual(self._files(), [])
         self.assertEqual(self._extension.controller.history, ())  # it was the open chat
         self.assertEqual(window.transcript(), ())
+
+    async def test_another_chat_ends_the_session_approval(self) -> None:
+        """Opening a saved chat and deleting the open one both ask again before the next edit."""
+        call = ToolCall("c1", "apply_scene_ops", '{"ops": []}')
+        delta = ToolCallDelta(0, call.id, call.name, call.arguments_json)
+        edit = (delta, Done(Message.assistant(tool_calls=(call,)), FinishReason.TOOL_CALLS))
+        provider = ScriptedProvider([_answer("A1"), edit, _answer("B1"), edit, _answer("A2")])
+        tool = RecordingTool(call.name, ToolEffect.WRITE)
+        extension = self._extension
+        await extension.connect(FakeServiceFactory(provider, (tool,)))
+        await self._chat("First topic")
+        older = extension.window.listed_sessions()[0]
+        await ui_test.find(_NEW).click()
+
+        async def edit_and_opt_in(text: str) -> None:
+            turn = _require(extension.controller.submit(text), "turn task")
+            for _ in range(100):
+                if extension.approval.pending is not None:
+                    break
+                await ui_test.human_delay()
+            extension.approval.answer(ApprovalDecision.APPROVED, remember=True)
+            await asyncio.wait_for(turn, timeout=10)
+            self.assertTrue(extension.window.session_approval_shown())
+
+        await edit_and_opt_in("Second topic")
+        self.assertTrue(extension.controller.open_session(extension.window.listed_sessions()[0]))
+        self.assertTrue(extension.approval.remembers_writes)  # it is the open chat
+        self.assertTrue(extension.controller.open_session(older))
+        self.assertFalse(extension.approval.remembers_writes)
+        self.assertFalse(extension.window.session_approval_shown())
+
+        await edit_and_opt_in("Go on")
+        self.assertTrue(extension.controller.delete_session(older))
+        self.assertFalse(extension.approval.remembers_writes)
+        self.assertFalse(extension.window.session_approval_shown())
 
     async def test_chats_cannot_change_while_a_turn_runs(self) -> None:
         """New chat, Open and Delete are refused until the turn ends."""

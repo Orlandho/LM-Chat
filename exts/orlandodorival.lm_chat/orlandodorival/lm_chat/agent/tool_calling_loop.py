@@ -15,6 +15,15 @@ into the next round. The loop, not the tools, enforces the effect rules:
   JSON) in the same turn gets ``REPEATED_DENIAL_TEXT`` without asking again (LMCHAT-47).
   A different call still asks. The next turn starts with nothing remembered, and
   approvals, AUTO_DENIED and gate failures are never remembered.
+- A call that acts on the stage (every WRITE call, and an EXTERNAL one whose spec says
+  ``on_stage``) runs only on the stage that was open when the turn started
+  (``SceneGateway.stage_key``). On another one it gets ``STAGE_CHANGED_TEXT``, which is
+  neither a denial nor a repair: before the user is asked, and again right before the tool
+  runs, because the user can open a stage while the prompt waits (LMCHAT-83).
+- A stage that such an EXTERNAL call (``run_python``) opens becomes the one of the turn, so
+  that "make a new stage and build a table" works. Only if the call never suspended: then
+  nothing else ran, so the approved code opened it (``kit/python_executor.py`` tells of the
+  one exception). There, a WRITE call that the user denied on the stage before asks again.
 
 Budgets (``AgentBudgets``) are counted separately. A tool round is a response that
 requests tools. A repair is a tool round with at least one invalid call: unknown
@@ -170,6 +179,13 @@ REPEATED_DENIAL_TEXT = (
     "Denied automatically: the user already denied this same call in this turn, and was not asked "
     "again. The tool call was not executed. Do not retry it unless the user asks."
 )
+# The window shows this text to the user too.
+STAGE_CHANGED_TEXT = (
+    "Not run: another stage was opened, or the stage was closed, after this turn started. A turn can "
+    "change another stage only if its own approved Python code opened it, and it was open when that "
+    "code ended. This call changed nothing in any stage. Do not retry it in this turn. Tell the user "
+    "to send the request again if they want it on the stage that is open now."
+)
 FINAL_ROUND_NOTICE = (
     "[LM-Chat] This note comes from the app, not from a tool: the tool limit of this turn was "
     "reached, so no more tools can be used. Answer the user now with what is already known, and "
@@ -256,10 +272,11 @@ class _Ready:
 
 
 class _TurnState:
-    """Mutable bookkeeping of one turn: its messages, budget counters, denied calls and progress."""
+    """Mutable bookkeeping of one turn: its messages, budget counters, stage, denied calls and progress."""
 
-    def __init__(self, user_message: Message, budgets: AgentBudgets) -> None:
+    def __init__(self, user_message: Message, budgets: AgentBudgets, stage: object) -> None:
         self.messages: list[Message] = [user_message]
+        self.stage = stage  # SceneGateway.stage_key when the turn started, or after its code opened one
         self.budgets = budgets
         self.tool_rounds = 0
         self.repairs = 0
@@ -369,7 +386,7 @@ class ToolCallingAgentLoop(AgentLoop):
         event, instead of asking for the next one, gets it from ``aclose``. One that was already
         closing the iterator when it was cancelled gets no last event.
         """
-        state = _TurnState(user_message, self._settings.budgets)
+        state = _TurnState(user_message, self._settings.budgets, self._stage_key())
         closed = False
         try:
             async with contextlib.aclosing(self._turn(state, history)) as events:
@@ -448,14 +465,14 @@ class ToolCallingAgentLoop(AgentLoop):
                     prepared = self._refuse_cut(call, tally.cut_by, last=position == len(calls) - 1)
                 else:
                     await asyncio.sleep(0)  # a Stop that came while the last call kept the loop busy
-                    prepared = await self._prepare(call, state.denied)
+                    prepared = await self._prepare(call, state)
                 if isinstance(prepared, _Rejected):
                     result, invalid = prepared.result, prepared.invalid
                 else:
                     yield ToolCallStarted(call, prepared.tool.spec.effect)
                     state.acting = prepared.tool.spec.effect is not ToolEffect.READ
                     state.acted = state.acted or state.acting
-                    result, invalid = await self._execute(call, prepared)
+                    result, invalid = await self._execute(call, prepared, state)
                     state.acting = False
                 tally.invalid = tally.invalid or invalid
             state.messages.append(Message.tool(result))
@@ -573,12 +590,23 @@ class ToolCallingAgentLoop(AgentLoop):
             return self._reject_unknown(call)
         return _reject(call, cut_answer_text(call, cut_by, last=last), invalid=True)
 
-    async def _prepare(self, call: ToolCall, denied: set[tuple[str, str]]) -> _Ready | _Rejected:
+    async def _prepare(self, call: ToolCall, state: _TurnState) -> _Ready | _Rejected:
         """Validate a call and, for WRITE and EXTERNAL tools, ask for approval."""
         resolved = self._resolve(call)
         if isinstance(resolved, _Rejected) or resolved.tool.spec.effect is ToolEffect.READ:
             return resolved
-        return await self._approve(call, resolved, denied)
+        if self._is_on_another_stage(resolved.tool, state.stage):  # do not ask about what cannot run
+            return _reject(call, STAGE_CHANGED_TEXT, invalid=False)
+        return await self._approve(call, resolved, state.denied)
+
+    def _stage_key(self) -> object:
+        return None if self._scene is None else self._scene.stage_key()
+
+    def _is_on_another_stage(self, tool: Tool, stage: object) -> bool:
+        """Whether ``tool`` would change a stage other than ``stage``, the one of the turn."""
+        spec = tool.spec
+        on_stage = spec.effect is ToolEffect.WRITE or (spec.effect is ToolEffect.EXTERNAL and spec.on_stage)
+        return on_stage and self._stage_key() != stage
 
     def _reject_unknown(self, call: ToolCall) -> _Rejected:
         available = ", ".join(sorted(self._by_name)) or "none"
@@ -601,9 +629,9 @@ class ToolCallingAgentLoop(AgentLoop):
         prepared = self._preview(call, ready, denied)
         if isinstance(prepared, _Rejected):
             return prepared
-        key, summary = prepared
+        key, summary, must_ask = prepared
         effect = ready.tool.spec.effect
-        request = ApprovalRequest(call.id, call.name, effect, summary, call.arguments_json)
+        request = ApprovalRequest(call.id, call.name, effect, summary, call.arguments_json, must_ask)
         try:
             decision = await self._approval.request(request)
         except Exception:
@@ -619,13 +647,13 @@ class ToolCallingAgentLoop(AgentLoop):
 
     def _preview(
         self, call: ToolCall, ready: _Ready, denied: set[tuple[str, str]]
-    ) -> tuple[tuple[str, str], str] | _Rejected:
-        """The key and the approval summary of a call, or why the user is not asked about it."""
+    ) -> tuple[tuple[str, str], str, str] | _Rejected:
+        """Key, summary and ``must_ask`` of a call to approve, or why the user is not asked about it."""
         try:
             key = _call_key(call.name, ready.arguments)
             if key in denied:
                 return _reject(call, REPEATED_DENIAL_TEXT, invalid=False)
-            return key, ready.tool.preview(ready.arguments)
+            return key, ready.tool.preview(ready.arguments), ready.tool.must_ask(ready.arguments)
         except ToolArgumentError as exc:
             return _reject(call, f"Error: invalid arguments: {exc}", invalid=True)
         except ToolError as exc:
@@ -635,8 +663,35 @@ class ToolCallingAgentLoop(AgentLoop):
             text = f"Error: the call could not be prepared ({type(exc).__name__})."
             return _reject(call, text, invalid=False)
 
-    async def _execute(self, call: ToolCall, ready: _Ready) -> tuple[ToolResult, bool]:
-        """Run an approved call. Returns the result and whether it was an invalid call."""
+    async def _execute(self, call: ToolCall, ready: _Ready, state: _TurnState) -> tuple[ToolResult, bool]:
+        """Run an approved call, on the stage of the turn if it acts on one.
+
+        Returns the result and whether it was an invalid call. A stage that the code of an
+        EXTERNAL call opened becomes the one of the turn.
+        """
+        # Nothing suspends between this check and the tool: entering the timeout does not.
+        if self._is_on_another_stage(ready.tool, state.stage):
+            return ToolResult(call.id, call.name, STAGE_CHANGED_TEXT, is_error=True), False
+        spec = ready.tool.spec
+        if spec.effect is not ToolEffect.EXTERNAL or not spec.on_stage:
+            return await self._run_tool(call, ready)
+        # Callbacks run in order, so if the call suspends, this one runs before the call goes on.
+        # If it never ran, the user could not act meanwhile, so the code opened the stage.
+        suspended = asyncio.Event()
+        probe = asyncio.get_running_loop().call_soon(suspended.set)
+        outcome = await self._run_tool(call, ready)
+        probe.cancel()
+        if not suspended.is_set() and (stage := self._stage_key()) != state.stage:
+            state.stage = stage
+            # An edit that the user denied for the first stage may be right in this one: it asks again.
+            state.denied = {key for key in state.denied if not self._is_edit(key[0])}
+        return outcome
+
+    def _is_edit(self, name: str) -> bool:
+        return self._by_name[name].spec.effect is ToolEffect.WRITE
+
+    async def _run_tool(self, call: ToolCall, ready: _Ready) -> tuple[ToolResult, bool]:
+        """Run the tool. Returns the result and whether it was an invalid call."""
         external = ready.tool.spec.effect is ToolEffect.EXTERNAL
         timeout_s = self._settings.budgets.tool_timeout_s
         invalid = False

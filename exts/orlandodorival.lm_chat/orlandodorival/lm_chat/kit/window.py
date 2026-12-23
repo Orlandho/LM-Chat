@@ -35,6 +35,9 @@ Saved chats (``app.sessions.SessionManager``, when chat history is on):
       omni.ui cannot show: text goes through ``displayable``, and any other error is
       logged and reported in a notice (``ChatController._render``). The same holds for
       an event of the running turn, which goes on: it may have changed the stage.
+
+Session approval (``agent.approval.SessionApproval``): while stage changes are approved for the
+session, a row says so and "Ask again" withdraws it. Showing another chat withdraws it too.
 """
 
 from __future__ import annotations
@@ -48,6 +51,7 @@ from typing import Protocol
 
 from omni import ui
 
+from ..agent.approval import SessionApproval
 from ..agent.events import (
     UNSENT_TEXT,
     AgentEvent,
@@ -135,6 +139,10 @@ class ChatView(Protocol):
         """Offer ``ChatController.discard_and_continue``, explained by ``text``; "" hides it."""
         ...
 
+    def show_session_approval(self, active: bool) -> None:
+        """Say whether stage changes are approved for this session, and offer ``ask_again``."""
+        ...
+
 
 def _name_turns(messages: Sequence[Message]) -> str:
     """The turns in ``messages`` by their prompts: '2 turns ("Make a cube", "Now a sphere")'."""
@@ -152,10 +160,13 @@ class ChatController:
     """Owns the conversation history and the running turn. Has no omni.ui code.
 
     ``sessions`` None turns chat history off: nothing is read or saved, and only
-    "New chat" is available.
+    "New chat" is available. ``approval`` is the opt-in to approve stage changes for the
+    session: the controller shows it, and forgets it when another chat is shown.
     """
 
-    def __init__(self, sessions: SessionManager | None = None) -> None:
+    def __init__(
+        self, sessions: SessionManager | None = None, approval: SessionApproval | None = None
+    ) -> None:
         self._loop: AgentLoop | None = None
         self._history: list[Message] = []
         self._task: asyncio.Task[None] | None = None
@@ -165,6 +176,8 @@ class ChatController:
         self._sessions = sessions
         self._saved = 0  # how many messages of the history are in the session file
         self._refused: Callable[[], bool] | None = None  # what ``discard_and_continue`` would do
+        self._approval = SessionApproval() if approval is None else approval
+        self._approval.on_change = self._show_approval
         self._closed = False
 
     @property
@@ -202,6 +215,7 @@ class ChatController:
         self._view = view
         if view is not None:
             view.set_status(self._status)
+            self._show_approval()
 
     def set_status(self, text: str) -> None:
         """Update the status line."""
@@ -245,6 +259,14 @@ class ChatController:
         self.withdraw_discard()
         if self._task is not None and not self._task.done():
             self._task.cancel()
+
+    def ask_again(self) -> None:
+        """Withdraw the approval of stage changes for the session: the next one asks."""
+        self.withdraw_discard()
+        self._approval.forget()
+
+    def _show_approval(self) -> None:
+        self._render(lambda view: view.show_session_approval(self._approval.active))
 
     def close(self) -> asyncio.Task[None] | None:
         """Stop updating the view, cancel the running turn and save what is not saved yet.
@@ -392,6 +414,7 @@ class ChatController:
 
     def _replace_history(self, messages: Sequence[Message]) -> None:
         """Show ``messages``, those of the session that is now current."""
+        self._approval.forget()  # the user approved the changes of the chat they were in
         self._history = list(messages)
         self._saved = len(self._history)
         self._show_current()
@@ -572,6 +595,14 @@ class ChatWindow(ChatView):
                         clicked_fn=controller.withdraw_discard,
                     )
                     ui.Button(_DISCARD, width=160, identifier="lm_chat_discard", clicked_fn=self._on_discard)
+            self._approval_row = ui.HStack(
+                height=0, spacing=8, visible=False, identifier="lm_chat_session_approval"
+            )
+            with self._approval_row:
+                ui.Label("Stage changes are approved for this session.", name="notice", word_wrap=True)
+                ui.Button(
+                    "Ask again", width=90, identifier="lm_chat_ask_again", clicked_fn=controller.ask_again
+                )
             self._status = ui.Label("", name="status", height=0, word_wrap=True, identifier="lm_chat_status")
             ui.StringField(self._prompt, multiline=True, height=ui.Pixel(72), identifier="lm_chat_prompt")
             with ui.HStack(height=0, spacing=8):
@@ -627,6 +658,11 @@ class ChatWindow(ChatView):
         """The text next to "Discard and continue"; empty when it is not on offer."""
         text: str = self._discard_text.text
         return text
+
+    def session_approval_shown(self) -> bool:
+        """True while the window says that stage changes are approved for this session."""
+        shown: bool = self._approval_row.visible
+        return shown
 
     def show(self) -> None:
         """Make the window visible and focused."""
@@ -732,6 +768,10 @@ class ChatWindow(ChatView):
         """See ``ChatView.show_discard_offer``."""
         self._discard_text.text = displayable(text)
         self._discard_offer.visible = bool(text)
+
+    def show_session_approval(self, active: bool) -> None:
+        """See ``ChatView.show_session_approval``."""
+        self._approval_row.visible = active
 
     # Rendering
 

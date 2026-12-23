@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from orlandodorival.lm_chat.domain.errors import SceneError
-from orlandodorival.lm_chat.scene import list_stage_files, usd_file, usd_layers
+from orlandodorival.lm_chat.scene import host_names, list_stage_files, usd_file, usd_layers
 from orlandodorival.lm_chat.scene.list_stage_files import is_remote, list_files, path_key
 from orlandodorival.lm_chat.scene.usd_file import UsdFileStage
 from orlandodorival.lm_chat.scene.usd_layers import StageFiles
@@ -467,6 +467,11 @@ def test_a_device_prefix_does_not_make_a_local_path_remote() -> None:
     if os.name == "nt":
         for path in (f"{SHARE}/a", r"\\?\UNC\host\share\a", "//?/C:/../UNC/host/share"):
             assert is_remote(path), path
+
+
+def test_names_host_has_the_same_pattern_for_local_disks() -> None:
+    # ``list_stage_files`` runs on its own, so ``host_names`` keeps a copy.
+    assert vars(host_names)["_LOCAL_DEVICE"] == vars(list_stage_files)["_LOCAL_DEVICE"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="only Windows has this prefix")
