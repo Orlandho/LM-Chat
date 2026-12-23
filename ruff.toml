@@ -1,0 +1,44 @@
+# Ruff configuration (see docs/architecture/ADR-006-core-v2.md).
+# Linted: the extension package, the evaluation harness and the tests. scripts/ (release
+# tooling) is not.
+target-version = "py311"
+line-length = 110
+include = [
+    "exts/orlandodorival.lm_chat/**/*.py",
+    "evals/**/*.py",
+    "tests/**/*.py",
+]
+
+[lint]
+select = [
+    "E", "W", "F",  # pycodestyle, pyflakes
+    "I",            # isort
+    "B",            # bugbear
+    "UP",           # pyupgrade
+    "SIM",          # simplify
+    "RUF",          # ruff-specific
+    "ANN",          # type annotations required
+    "D",            # docstrings
+    "PL",           # pylint subset
+    "ASYNC",        # async pitfalls
+    "S",            # bandit security checks
+]
+ignore = [
+    "D105",    # magic methods need no docstring
+    "D107",    # __init__ documented on the class
+    "PLR0913", # constructors take explicit dependencies
+]
+
+[lint.pydocstyle]
+convention = "google"
+
+[lint.per-file-ignores]
+"tests/**/*.py" = [
+    "D",       # test names document themselves
+    "S101",    # assert is the test idiom
+    "S603",    # subprocess with a fixed argv
+    "PLR2004", # literal values in assertions
+]
+
+[lint.isort]
+known-first-party = ["orlandodorival"]

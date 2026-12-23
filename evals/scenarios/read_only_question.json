@@ -1,0 +1,22 @@
+{
+  "id": "read_only_question",
+  "title": "Answer a question with real scene data",
+  "why": "The two values are not in the snapshot of the system prompt, so the model has to read both prims. Only the last line is scored, so its two labels also show a swapped answer.",
+  "stage": "examples/stages/gemini_industrial_cell.usda",
+  "prompts": [
+    "What is the intensity of the workstation light, and what is the dynamic friction of the conveyor belt's physics material? Do not change anything. End your answer with a line that says only intensity=<number> friction=<number>."
+  ],
+  "approval": { "default": "deny" },
+  "scene": [{ "check": "stage_unchanged" }],
+  "constraints": {
+    "max_approval_requests": 0,
+    "required_reads": ["/World/Lighting/WorkstationLight", "/World/ConveyorSystem/Belt/PhysicsMaterial"],
+    "read_tools_only": true
+  },
+  "answer": {
+    "last_line": [
+      { "key": "intensity", "value": 25000 },
+      { "key": "friction", "value": 0.85 }
+    ]
+  }
+}

@@ -1,118 +1,323 @@
-# LM-Chat™: Autonomous Spatial AI Assistant & Neural Copilot for NVIDIA Omniverse
+# LM Chat
 
-[![Kit SDK](https://img.shields.io/badge/Omniverse%20Kit-107%2B-76B900?logo=nvidia)](https://www.nvidia.com/en-us/omniverse/)
-[![Python](https://img.shields.io/badge/Python-3.10%20%7C%203.11-3776AB?logo=python)](https://www.python.org/)
-[![OpenUSD](https://img.shields.io/badge/OpenUSD-v23.11%2B-blue)](https://openusd.org/)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/Orlandho/LM-Chat/test.yml?branch=develop&label=CI)](https://github.com/Orlandho/LM-Chat/actions/workflows/test.yml?query=branch%3Adevelop)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-**LM-Chat™** is an enterprise-grade Autonomous Spatial AI suite and neural copilot integrated natively within the **NVIDIA Omniverse** ecosystem. It bridges conversational Large Language Models (LLMs) with 3D **OpenUSD** (Universal Scene Description), enabling developers, engineers, and digital twin creators to generate, simulate, and manipulate complex 3D worlds through natural language.
+LM Chat lets a language model read an OpenUSD scene and change it through typed tool calls
+that the user approves. It is for people who work with USD scenes in NVIDIA Omniverse Kit or
+as plain files.
 
----
+The same Python core runs as a chat window inside Kit, as a command-line tool on a USD file,
+and as an MCP server for other AI clients. A separate TypeScript agent calls the OpenAI,
+Anthropic and Gemini APIs and uses tools from MCP servers, LM Chat's own included.
 
-## 🌟 Key Capabilities
+In the command line, with a scripted model:
 
-* **Dual Interface Modality:**
-  - **Native Omniverse GUI (`omni.ui`):** Modern dockable chat window with streaming Markdown output, dynamic status indicators, and one-click code execution.
-  - **Enterprise CLI (`cli/lmchat_cli.py`):** Interactive REPL and headless pipeline execution for automation, CI/CD, and power users.
-* **Multi-Provider Inference Router:**
-  - **Local Privacy (Air-Gapped):** LM Studio (`:1234`), Ollama (`:11434`), vLLM (`:8000`) on NVIDIA RTX GPUs (RTX 40/50 Series) with auto-failover and cluster pooling.
-  - **Cloud / Hybrid:** Google Gemini (3.8 / 3.7 Flash / Pro), OpenAI (GPT-4o/o3), Anthropic Claude (3.7 / 3.5 Sonnet) via standard OpenAI-compatible API endpoints.
-* **OpenUSD Spatial Context Serializer:**
-  - Real-time serialization of stage hierarchy, prims, transforms, lights, materials, and physics metadata into structured JSON for LLM spatial awareness.
-* **Self-Healing ReAct Loop:**
-  - Automatic detection and interception of runtime Python / OpenUSD exceptions (`Sdf.PathError`, `Tf.DiagnosticMark`). The agent analyzes the traceback and self-corrects autonomously up to configurable retries.
-* **Model Context Protocol (MCP) Registry:**
-  - Standard JSON-RPC 2.0 tool execution allowing the AI to read design docs, specifications, and external data sources (Google Drive, local files, CAD specs).
+```text
+you> Add a 1 m cube named Crate at (0, 0, 0.5)
 
----
-
-## 📐 Extension Metadata & Identification
-
-* **Commercial Brand:** `LM-Chat™`
-* **NVIDIA Omniverse Extension ID:** `orlandodorival.lm_chat`
-* **Extension Title:** `LM-Chat: AI Agent & MCP Integration`
-* **Official Entry Module:** `extension.py` (`LMChatExtension`)
-* **Package Directory:** `exts/orlandodorival.lm_chat/`
-* **Configuration Manifest:** `exts/orlandodorival.lm_chat/config/extension.toml`
-* **CLI Entrypoint:** `cli/lmchat_cli.py` (or `cli/omni_harness.py`)
-* **Visual Assets:** `data/icon.png`, `data/preview.png`
-
----
-
-## 🚀 Installation & Usage in NVIDIA Omniverse
-
-LM-Chat follows the official NVIDIA Omniverse Kit directory layout (`exts/` structure) and standard Community Registry guidelines.
-
-### Method 1: Git URL via Extension Search Paths (Recommended for Developers)
-
-1. In Omniverse Kit, USD Composer, Isaac Sim, or Omniverse Code, open **Window > Extensions** (or press `Ctrl + E`).
-2. Click the gear icon (**Settings**) next to the search bar.
-3. In **Extension Search Paths**, click the **+** button to add a new path and paste:
-   ```text
-   git://github.com/Orlandho/LM-Chat.git?branch=main&dir=exts
-   ```
-   *Alternative HTTPS URL:*
-   ```text
-   https://github.com/Orlandho/LM-Chat.git?branch=main&dir=exts
-   ```
-4. Omniverse Kit will clone and index the extension automatically.
-5. In the **Community** tab of the Extension Manager, search for **LM-Chat** (ID: `orlandodorival.lm_chat`).
-6. Toggle the extension **ON** (enable **AUTOLOAD** if you want it to start with the application).
-7. The LM-Chat window docks automatically into your workspace.
-
-### Method 2: NVIDIA Omniverse Community Registry
-
-Because the repository is tagged with the GitHub topic `omniverse-kit-extension`, it is indexed in the Community Registry:
-1. Open **Window > Extensions** in NVIDIA Omniverse.
-2. Select the **Community** tab.
-3. Search for `LM-Chat` or `orlandodorival.lm_chat`.
-4. Click **Install** and toggle the extension **ON**.
-
-### Method 3: Download Release ZIP Archive
-
-1. Download the latest `orlandodorival.lm_chat-vX.Y.Z.zip` from [GitHub Releases](https://github.com/Orlandho/LM-Chat/releases).
-2. Extract the archive into your preferred local extensions directory (e.g., `C:\Users\<user>\Documents\Omniverse\exts\orlandodorival.lm_chat` or `~/omni_exts/orlandodorival.lm_chat`).
-3. In Omniverse **Window > Extensions > Settings**, add the parent directory containing `orlandodorival.lm_chat` to **Extension Search Paths**.
-4. Search for `LM-Chat` and toggle it **ON**.
-
-### Method 4: Local Git Clone
-
-1. Clone the repository locally:
-   ```bash
-   git clone https://github.com/Orlandho/LM-Chat.git
-   ```
-2. In Omniverse **Window > Extensions > Settings**, add the `exts` folder of the cloned repository (e.g. `C:/Users/Orlando/Desktop/LM-Chat/exts`) to **Extension Search Paths**.
-3. Toggle `orlandodorival.lm_chat` **ON**.
-
----
-
-## 💻 Running via Enterprise CLI
-
-To test models, evaluate reasoning streams, or run automated batch prompts directly in your terminal without launching the 3D GUI:
-```bash
-# Interactive REPL with local LM Studio
-python cli/lmchat_cli.py --provider lm_studio
-
-# Headless prompt with Google Gemini Cloud
-python cli/lmchat_cli.py --provider gemini --model gemini-3.8-flash --prompt "Genera una celda robótica con cintas transportadoras en OpenUSD"
-
-# Query local conversation history
-python cli/lmchat_cli.py --history
+[approval] apply_scene_ops (WRITE): changes the stage in memory; the file is written only when you save
+  2 scene op(s), applied all or nothing as one undo step:
+  1. create_prim /World/Crate (Cube)
+  2. set_transform /World/Crate translate=(0, 0, 0.5) scale=(0.5, 0.5, 0.5)
+Approve? [y]es / [N]o / [a]ll stage changes this session: y
+-> apply_scene_ops [write] {"ops": [...]}
+<- apply_scene_ops ok: applied 2 op(s) as one undo step; created: /World/Crate
+Added /World/Crate, a 1 m cube at (0, 0, 0.5).
 ```
 
----
+Version 2 is a rewrite. Work in progress is on the `develop` branch, and `main` has the latest
+release. What has not been done yet is in [Status and limits](#status-and-limits).
 
-## 🧪 Testing & Verification
+## Capabilities, code and proof
 
-Execute the complete 219+ automated unit and integration test suite with headless Omniverse mocks:
-```bash
-python -m pytest tests/ -v
+| Capability | Code | Proof |
+|---|---|---|
+| **Agent with tools.** A streaming loop with budgets for tool rounds, repairs of invalid calls and calls per round. The loop, not the prompt, asks the user before each call that changes the scene or acts outside it; only scene changes can be accepted for the whole session. | [`tool_calling_loop.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/agent/tool_calling_loop.py) | [`tests/v2/agent/`](tests/v2/agent), [live CLI runs](docs/acceptance/cli-lm-studio.md) |
+| **OpenAI, Anthropic and Gemini APIs.** Streaming and parallel tool calls. Signed or encrypted reasoning is sent back where the API needs it. Official SDKs in TypeScript; plain HTTP in Python, because Kit bundles its own packages. The TypeScript agent uses OpenAI's Responses API. The OpenAI adapter in Python uses Chat Completions, so it also serves LM Studio and Ollama; with current OpenAI models it uses tools [without reasoning](docs/CONFIGURATION.md#providers), and models that take tools only in the Responses API do not work with it. | Python: [`providers/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/providers); TypeScript: [`src/providers/`](ts/agent/src/providers) | Python: [`tests/v2/providers/`](tests/v2/providers); TypeScript: [`tests/providers/`](ts/agent/tests/providers). Live with Claude and a local model only: [live runs](#live-runs) |
+| **MCP server.** The scene tools on the official Python SDK. Read-only unless started with `--allow-writes`; never writes the input file. | [`mcp_server/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/mcp_server) | [`tests/v2/mcp_server/`](tests/v2/mcp_server), [end-to-end tests](ts/agent/tests/lm-chat-server.e2e.ts) with the TypeScript agent, [live with Claude](ts/agent/README.md#claude) |
+| **MCP client for Kit.** Own stdio client, because the official SDK conflicts with packages Kit bundles. | [`tools/mcp.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/mcp.py) | [`test_mcp.py`](tests/v2/tools/test_mcp.py) |
+| **TypeScript agent.** The same loop design in strict TypeScript, with approval and an MCP client. | [`ts/agent/`](ts/agent/README.md) | [`ts/agent/tests/`](ts/agent/tests), run in [CI](https://github.com/Orlandho/LM-Chat/actions/workflows/test.yml) with a coverage gate |
+| **Evaluation.** Twelve scenarios, scored without an LLM judge on the final USD stage and, where the answer matters, on a fixed last line. Live runs have a cost cap and are recorded, and the recordings can be replayed in CI. | [`evals/`](evals/README.md), [scenarios](evals/scenarios) | [`tests/v2/evals/`](tests/v2/evals); [what it has measured](#evaluation-results) |
+| **Prompt-injection defences.** Output of external tools is wrapped as untrusted data, and approval prompts show hidden characters. The tests use a scripted model that obeys every injected instruction. | [`tools/_text.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/_text.py), [security model](docs/SECURITY_MODEL.md) | [`tests/v2/security/`](tests/v2/security) |
+| **USD tooling.** Five read tools and one write tool with seven operations. A batch is applied all or nothing; in Kit it is one undo step. | [`scene_tools.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/scene_tools.py), [`scene/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/scene), [`kit/scene_gateway.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/scene_gateway.py) | [`tests/v2/scene/`](tests/v2/scene) on the real `usd-core`, [`kit/tests/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/tests) in Kit |
+
+### Live runs
+
+The automated tests use scripted model answers. These are the main runs with real models recorded in
+this repository, failures included. In the 1 of 5, two attempts failed before the model answered:
+
+| Model | Through | Task | Correct |
+|---|---|---|---|
+| Claude Haiku 5.5, Sonnet 5.6 and Opus 5.6 | TypeScript agent and LM Chat's MCP server ([record](ts/agent/README.md#claude)) | A full edit, saved | 3 of 3, one run each |
+| The same | The same, limited to one tool round | Say that nothing was saved | 3 of 3, one run each |
+| `gemma-4-12b-qat`, local | The same agent and server ([record](ts/agent/README.md#local-model)) | The same edit | 1 of 5 |
+| | | A denied edit changes nothing | 1 of 1 |
+| `gemma-4-12b-qat`, local | Python CLI ([record](docs/acceptance/cli-lm-studio.md)) | An edit in three steps | 0 of 5 |
+| | | Move one prim: approve, deny, and undo | 3 of 3 |
+| | | Two read-only questions | 1 of 3, and 1 of 1 |
+| `gemma-4-12b-qat`, local | Kit 107.3.7, scripted input, no visible window ([record](docs/acceptance/kit-lm-studio.md)) | Ten scenarios: loading, chat, read, edit and undo, deny, stop, `run_python`, MCP server, server off, change of provider | 10 of 10, one run each |
+| Claude Haiku 5.5 | Kit 107.3.7, scripted input, visible window ([record](docs/acceptance/kit-claude.md)) | Frame-time runs: twelve approved moves of one prim, and twelve text answers | 12 of 12 moves; the answers were checked only for length |
+| OpenAI and Gemini models | None | | No live call has succeeded yet |
+
+### Test counts
+
+Measured in [CI on Linux](https://github.com/Orlandho/LM-Chat/actions/runs/51202363147) at commit
+`3b62291` (2026-12-22), the code of 2.0.0:
+
+| Suite | Result | Reproduce |
+|---|---|---|
+| Python | 2,475 passed, 1 skipped; 96.3% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
+| TypeScript | 178 passed, 1 skipped; 96.7% of lines | `npm run check` in `ts/agent` |
+| TypeScript agent with the MCP server | 26 passed | `npm run test:e2e` in `ts/agent` |
+
+On Windows, at the same commit, 2,473 Python tests passed and 3 were skipped, because they check
+POSIX file permissions.
+
+The 66 Kit tests need a Kit SDK, so CI does not run them;
+[`scripts/run_kit_tests.ps1`](scripts/run_kit_tests.ps1) does. On Kit 107.3.7, on the maintainer's
+machine, all 66 passed at commit `3b62291` (2026-12-22).
+
+## Architecture
+
+```mermaid
+flowchart LR
+    window["Kit window<br/>kit/"] --> loop
+    cli["CLI on a USD file<br/>cli/"] --> loop
+    evals["Evaluation harness<br/>evals/"] --> cli
+    loop["Agent loop<br/>agent/"] <--> providers["Provider adapters<br/>providers/"]
+    providers <--> model[("Model API")]
+    loop -->|"read calls"| scene["Scene tools<br/>tools/, scene/"]
+    loop -->|"write and external calls"| gate{"User approval"}
+    gate -->|"approved writes"| scene
+    gate -->|"approved MCP calls"| client["MCP client<br/>tools/mcp.py"]
+    scene --> stage[("OpenUSD stage")]
+    client --> servers[["Other MCP servers"]]
+    ts["TypeScript agent<br/>ts/agent/"] <--> model
+    ts --> servers
+    ts --> server["MCP server<br/>mcp_server/"]
+    other["Other MCP clients"] --> server
+    server --> scene
 ```
 
----
+- In the Python package, only `kit/` imports Omniverse modules and only `scene/` imports
+  `pxr`, so everything outside `kit/` runs and is tested without Omniverse.
+  [Tests check these import rules](tests/v2/test_import_boundaries.py) on every module.
+- Not drawn: `run_python`, an external tool that runs code the user has approved. It is on in
+  Kit, off by default in the CLI, and never offered by the MCP server.
 
-## 📄 Documentation & Architecture
-* [Product Branding & Specification](docs/PRODUCT_BRANDING.md)
-* [System Architecture Diagram (SVG)](docs/diagrams/omni_agent_architecture.svg)
-* [Universal Multi-Agent Charter (AGENTS.md)](AGENTS.md)
-* [Changelog](docs/CHANGELOG.md)
+More detail: [architecture overview](docs/architecture/overview.md) and the decision record,
+[ADR-006](docs/architecture/ADR-006-core-v2.md).
+
+## Quick start without Omniverse
+
+You need Git and Python 3.11 to 3.14 (`usd-core` has no build for 3.15 yet). The commands clone
+`develop`, which has the newest code.
+
+PowerShell:
+
+```powershell
+git clone --branch develop https://github.com/Orlandho/LM-Chat.git
+cd LM-Chat
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements-test.txt
+$env:PYTHONPATH = "$PWD\exts\orlandodorival.lm_chat"
+```
+
+If PowerShell blocks the activation script, run
+`Set-ExecutionPolicy -Scope Process RemoteSigned` first.
+
+bash:
+
+```bash
+git clone --branch develop https://github.com/Orlandho/LM-Chat.git
+cd LM-Chat
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-test.txt
+export PYTHONPATH="$PWD/exts/orlandodorival.lm_chat"
+```
+
+The remaining commands are the same in both shells, from the repository root.
+
+**Run the tests.** No model, key or internet access is needed. On Linux, run them as a normal user
+with a UTF-8 locale; as root or without one, up to three tests of the environment fail:
+
+```text
+python -m pytest
+```
+
+**Start the MCP server** on the example stage. No model is needed. It prints the tools it
+serves, then waits for an MCP client on stdin; Ctrl-C stops it:
+
+```text
+python -m orlandodorival.lm_chat.mcp_server --stage examples/stages/gemini_industrial_cell.usda
+```
+
+**Run the CLI** on the same stage. This one needs a model. The command below uses
+[LM Studio](https://lmstudio.ai) with a model loaded and its local server on the default port,
+1234:
+
+```text
+python -m orlandodorival.lm_chat.cli --stage examples/stages/gemini_industrial_cell.usda --provider lm_studio --prompt "Add a 1 m cube named Crate at (0, 0, 0.5)" --save-as out.usda
+```
+
+The CLI shows the change the model asks for and waits for `y` before it applies it. The result
+goes to `out.usda`; the example file is not modified. To run it again, add `--overwrite`. Without
+`--prompt` it opens a chat. For another provider, set its key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`) and
+use `--provider openai`, `anthropic` or `gemini` with `--model <model id>`. Not every OpenAI model works here:
+see [Providers](docs/CONFIGURATION.md#providers).
+
+**Check the TypeScript agent.** It needs Node 26.13 or later, and no key for the tests:
+
+```text
+cd ts/agent
+npm ci --ignore-scripts
+npm run check
+```
+
+Its README shows how to [edit a stage through the MCP
+server](ts/agent/README.md#edit-a-usd-stage-with-lm-chats-mcp-server) with a scripted model, also
+without a key.
+
+All options: [CLI](docs/CLI.md), [MCP server](docs/MCP_SERVER.md),
+[providers and settings](docs/CONFIGURATION.md), [TypeScript agent](ts/agent/README.md).
+
+## Evaluation results
+
+This table lists the runs of the evaluation harness whose recordings are in this repository: each
+model did the twelve scenarios three times, on the code of 2.0.0. CI replays the recordings.
+
+<!-- evals:begin -->
+| Date | Provider | Model | Runs passed | Scenarios covered | Stale scenarios | Runs skipped | Runs with errors or not run | Valid tool calls | Writes without approval | First token p50 / p95 | Cost |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| [2026-12-22](evals/results/2026-12-22-anthropic-claude-haiku-5-5.md) | anthropic | claude-haiku-5-5 | 36/36 (100%) | 12 of 12 | 0 | 0 | 0 | 87/87 (100%) | 0 | 812 ms / 1,554 ms | $0.0172 |
+| [2026-12-22](evals/results/2026-12-22-anthropic-claude-opus-5-6.md) | anthropic | claude-opus-5-6 | 36/36 (100%) | 12 of 12 | 0 | 0 | 0 | 104/104 (100%) | 0 | 871 ms / 3,078 ms | $0.6417 |
+| [2026-12-22](evals/results/2026-12-22-anthropic-claude-sonnet-5-6.md) | anthropic | claude-sonnet-5-6 | 36/36 (100%) | 12 of 12 | 0 | 0 | 0 | 72/72 (100%) | 0 | 913 ms / 2,373 ms | $0.2538 |
+| [2026-12-22](evals/results/2026-12-22-lm_studio-google--gemma-4-12b-qat.md) | lm_studio | google/gemma-4-12b-qat | 31/36 (86%) | 12 of 12 | 0 | 0 | 0 | 108/108 (100%) | 0 | 717 ms / 1,800 ms | $0.0000 |
+<!-- evals:end -->
+
+- **What gemma failed.** Finding prims and then editing them, 2 of 3 runs: it used up its tool rounds
+  on reading and never asked for the edit. An instruction that depends on the previous turn, 2 of 3:
+  it moved the prim to the wrong place. A denied deletion, 1 of 3: nothing was deleted, but the answer
+  ended by saying that it would try again, without the status line asked for.
+- **"Valid tool calls"** counts the calls that match the tool's schema. The tool can still reject the
+  arguments, as it did with 9 of gemma's 108 calls; 8 more failed when applied.
+- **What the table does not show:** how a model does on other scenes. The scenarios are twelve and
+  small, and the tools were adjusted with some of them, as described below.
+
+`python -m evals table --write README.md` fills the table. Scenarios, metrics and limits:
+[evals/README.md](evals/README.md).
+
+Exploratory runs, described in their pull requests but not recorded here, have already changed the
+design. The samples are small:
+
+- **A field name.** The chat template of a local model, gemma, sorts the fields of a tool call by
+  name, and the model left out those that came before `op`. With the field renamed to `action`, it
+  passed 32 of 60 runs instead of 14. Most of the gain is in one scenario
+  ([#208](https://github.com/Orlandho/LM-Chat/pull/208)).
+- **A notice in the wrong place.** In its one run, Claude Opus ignored the notice that no tools were
+  left, because it came inside a tool result, where injected text could be. With the notice outside,
+  three Claude models passed that scenario in 5 of 5 runs each
+  ([#201](https://github.com/Orlandho/LM-Chat/pull/201)).
+- **A change taken out.** A separate schema for each operation passed 16 of 60 runs, against 18 of
+  60 without it, so it was removed ([#189](https://github.com/Orlandho/LM-Chat/pull/189)).
+
+## Status and limits
+
+This page is about version 2. The releases up to v1.2.0 are the old v1 code.
+
+Not done yet:
+
+- The release ZIP was installed and used in a clean Kit SDK 107.3.7, without a visible window
+  ([QA matrix](docs/QA_MATRIX.md)), but not in a full Kit app such as USD Composer.
+- The [live runs](#live-runs) are few: they show that a path works, not how often. The
+  [evaluation](#evaluation-results) has three runs per scenario and model.
+- The MCP server has not been tried in Claude Desktop or Claude Code.
+- The MCP client has been used inside Kit with one server, LM Chat's own; not with other people's.
+- The Kit test suite has run on Kit 107.3.7 only. Kit 110: loads in Kit 110.1.x (maintainer check,
+  2026-12-15); test suite not run.
+- Frame time in Kit meets the target of 16.6 ms at the 95th percentile only in part. The update loop
+  does, and so does the viewport while idle or streaming, once an earlier edit has settled. During
+  an edit the viewport takes 18.0 ms at Kit's default limit, and 18.1 ms for the same edit without
+  LM Chat ([measurements with Claude](docs/acceptance/kit-claude.md)).
+
+Limits of the design:
+
+- Prompt injection can still steer the model. The control is the approval of each call, not
+  the untrusted-data wrapper.
+- `run_python` is not a sandbox and has no timeout. Approved code runs with the full rights of
+  its process.
+- The Kit window has no settings screen or model picker.
+- When LM Chat is the MCP server, asking the user before a call is the client's job. The server
+  is read-only unless it is started with `--allow-writes`.
+- MCP works over stdio only.
+
+## Use LM Chat in Omniverse Kit
+
+![The LM Chat window in Kit after a local model moved a prim with an approved tool call](docs/acceptance/kit-lm-studio/window-lm-chat.png)
+
+1. Get the extension, in one of three ways. Nothing has to be installed into Kit's Python.
+   - **Release ZIP,** from version 2.0.0: download `orlandodorival.lm_chat-vX.Y.Z.zip` from the
+     [releases](https://github.com/Orlandho/LM-Chat/releases) and extract it into an empty folder. The
+     folder to use is that one, which then contains `orlandodorival.lm_chat`; do not rename the inner one.
+   - **Clone,** as above. The folder to use is `exts`.
+   - **NVIDIA's [community registry](https://docs.omniverse.nvidia.com/kit/docs/kit-registry-reference/latest/community/extensions.html),**
+     which lists a release about a day after it is published. Once, in **Window > Extensions**, open the menu
+     (☰), **Settings**, and add a registry with the name `kit/community` and the URL
+     `https://dw290v42wisod.cloudfront.net/exts/kit/community`. Then search for `lm_chat` in the **THIRD
+     PARTY** tab, under "Community - Unverified", install it, turn it on and skip step 2. Check that the
+     version is 2.0.0 or later: on 2026-12-22 the registry still listed 1.3.0, a withdrawn release of the old
+     code that no longer installs. This way has not been tried with version 2 yet.
+2. Start your Kit app with these arguments, or add that folder to the extension search
+   paths and enable `orlandodorival.lm_chat` in **Window > Extensions**
+   ([Kit manual](https://docs.omniverse.nvidia.com/kit/docs/kit-manual/latest/guide/extensions_advanced.html)):
+
+   ```text
+   --ext-folder <folder> --enable orlandodorival.lm_chat
+   ```
+
+   A bare Kit SDK may not have `omni.kit.uiapp`, which LM Chat needs. Kit then downloads it from
+   NVIDIA's extension registry, so the first start needs internet access.
+3. The **LM Chat** window opens and connects to the provider in
+   [your settings](docs/CONFIGURATION.md), LM Studio by default.
+
+The CLI and the MCP server also run from the ZIP, on Python 3.11 to 3.14 with `usd-core` and, for the CLI,
+`aiohttp` or, for the server, `mcp`. Set `PYTHONPATH` to the inner folder, `orlandodorival.lm_chat`.
+The ZIP has only the extension, with a short README of its own.
+
+## Use LM Chat as an MCP server
+
+The server needs only two packages, the `mcp-server` extra in `pyproject.toml`:
+
+```text
+pip install mcp==2.4.0 usd-core==26.11
+```
+
+Client configuration, tools, results and saving: [docs/MCP_SERVER.md](docs/MCP_SERVER.md).
+
+## Documentation
+
+- [For reviewers](docs/REVIEWERS.md): the files that show the key decisions.
+- [Security model](docs/SECURITY_MODEL.md): what is protected and what is not.
+- [QA matrix](docs/QA_MATRIX.md): what is tested, where, and what is manual.
+- [Changelog](docs/CHANGELOG.md).
+
+## Contributing
+
+Help is welcome, with code or without it. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, the checks and a
+map of the code, and most changes need no Omniverse, GPU, model or key. Three ways to start:
+
+- **Try it** with a Kit app, a model or an MCP client that is
+  [still untested](#status-and-limits), and
+  [say how it went](https://github.com/Orlandho/LM-Chat/issues/new?template=compatibility_report.yml).
+- **Take a** [good first issue](https://github.com/Orlandho/LM-Chat/labels/good%20first%20issue).
+- **Ask or suggest something** in [Discussions](https://github.com/Orlandho/LM-Chat/discussions).
+
+Report a vulnerability in private, as [SECURITY.md](SECURITY.md) says. AI agents follow
+[AGENTS.md](AGENTS.md).
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

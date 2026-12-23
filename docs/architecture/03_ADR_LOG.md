@@ -1,39 +1,28 @@
-# Registro de Decisiones Arquitectónicas (ADR Log)
+# Architecture decision log
 
-Este archivo consolida las decisiones arquitectónicas clave del Agente Híbrido en NVIDIA Omniverse, para mantener la transparencia en la evolución técnica del ecosistema. Todo nuevo patrón de diseño o alteración estructural debe ser registrado usando la siguiente plantilla.
+Key architecture decisions of LM-Chat. Add a new decision as its own file,
+`ADR-NNN-<short-name>.md`, and list it here.
 
----
+| ID | Date | Status | Decision |
+|---|---|---|---|
+| ADR-001 | 2024-05-08 | Superseded by ADR-006 | Split the v1 code into `ui/` and `logic/`. |
+| ADR-002 to ADR-005 | | Not on `develop` | Drafts exist only on an unmerged branch (`fix/lmchat-execution-integrity`). They describe v1 and are not part of this log. |
+| [ADR-006](ADR-006-core-v2.md) | 2026-12-14 | Accepted | Core v2: one package in nine layers (`domain`, `providers`, `scene`, `tools`, `agent`, `app`, `cli`, `mcp_server`, `kit`), typed tools with per-call approval, `run_python` as trusted code that is not a sandbox, MCP output as untrusted data. Target release 2.0.0. |
 
-### Plantilla ADR
+## ADR-001 (superseded)
 
-*Para registrar un nuevo cambio, añade una nueva entrada usando el formato a continuación:*
+- **Context:** the v1 agent needed a home that would not block Kit's main thread.
+- **Decision:** separate the UI (`ui/`) from agent and USD logic (`logic/`).
+- **Why it was superseded:** `logic/` still imported `omni` and `pxr` behind fallbacks
+  (ADR-006, context), so the split did not isolate Kit. v2 replaces it with layers whose
+  import rules are enforced by tests. The v1 directories were removed in 2.0.0.
 
-**ID:** `ADR-XXX`
-**Fecha:** `YYYY-MM-DD`
-**Estado:** `[Propuesto | Aceptado | Obsoleto]`
+## Documents replaced in 2.0.0
 
-**Contexto:**
-> *Descripción del problema que motivó la decisión técnica o el cambio.*
+The v1 architecture notes (`01_MACRO_ARCHITECTURE.md`, `02_SYSTEM_DESIGN.md`,
+`docs/patterns/`, `docs/standards/`, `docs/diagrams/`) described the removed v1 modules.
+They were deleted. Their current counterparts:
 
-**Decisión Tomada:**
-> *Qué se decidió implementar de forma estricta (Patrones, Librerías, Cambios en Capas).*
-
-**Consecuencias:**
-> *Ventajas operativas y técnicas obtenidas, así como los compromisos (trade-offs) asumidos tras aplicar el cambio.*
-
----
-
-## Entradas ADR
-
-### ADR-001
-**Fecha:** 2024-05-08
-**Estado:** Aceptado
-
-**Contexto:**
-> Durante el arranque del diseño de la extensión, surgió la necesidad de definir dónde viviría el agente IA local y cómo interactuaría con el sistema sin bloquear el proceso principal del motor, evitando un diseño monolítico propenso a fallas.
-
-**Decisión Tomada:**
-> Establecer de forma permanente la división modular del código base imponiendo la Separación de Preocupaciones (SoC). Se decidió dividir el repositorio estructuralmente en los directorios `ui/` y `logic/`. El componente visual (`ui/`) será completamente independiente de las operaciones, orquestaciones del agente y modificaciones a USD, tareas que recaerán exclusivamente bajo la estructura subyacente en `logic/`.
-
-**Consecuencias:**
-> El entorno alcanza el cumplimiento ISO/IEC 25010 en mantenibilidad. Permite modificar las librerías o interacciones del Agente ReAct en la capa `logic/` sin temor a romper los flujos renderizados de `omni.ui`. Sin embargo, esto requiere una disciplina estricta de inyección de dependencias y callbacks (Dependency Injection) para establecer la comunicación asincrónica sin generar un acoplamiento directo entre los archivos.
+- architecture and diagrams: [overview.md](overview.md);
+- trust model: [../SECURITY_MODEL.md](../SECURITY_MODEL.md);
+- contribution, style and release rules: [AGENTS.md](../../AGENTS.md).

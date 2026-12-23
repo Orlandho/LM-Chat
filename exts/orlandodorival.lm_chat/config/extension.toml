@@ -1,9 +1,9 @@
 [package]
-title = "LM-Chat: AI Agent & MCP Integration"
-description = "Autonomous Spatial AI Copilot for NVIDIA Omniverse with MCP, reasoning models, and cluster support."
-version = "1.2.0"
-category = "AI"
-keywords = ["ai", "llm", "mcp", "chat", "usd", "omniverse", "agent"]
+title = "LM Chat"
+description = "Edit your USD scene by chatting with AI. Nothing changes until you approve it. Works with local and cloud models."
+version = "2.0.0"
+category = "other"  # Kit documents a fixed list of categories, without one for AI
+keywords = ["lm chat", "ai", "llm", "chat", "assistant", "agent", "mcp", "usd", "openusd", "claude", "lm studio"]
 changelog = "docs/CHANGELOG.md"
 readme = "README.md"
 preview_image = "data/preview.png"
@@ -14,9 +14,43 @@ repository = "https://github.com/Orlandho/LM-Chat"
 [package.write_protect]
 enabled = false
 
+# The single IExt (see docs/architecture/ADR-006-core-v2.md, cutover steps).
 [[python.module]]
-name = "orlandodorival.lm_chat"
+name = "orlandodorival.lm_chat.kit.extension"
+
+# Listed so that omni.kit.test discovers orlandodorival.lm_chat.kit.tests.
+[[python.module]]
+name = "orlandodorival.lm_chat.kit"
 
 [dependencies]
+"omni.kit.pip_archive" = {}  # bundles aiohttp, used by the provider adapters
 "omni.kit.uiapp" = {}
+"omni.kit.commands" = {}
+"omni.kit.usd_undo" = {}  # UsdLayerUndo, for the exact undo of SetTransform
 "omni.usd" = {}
+
+[settings]
+# Build the agent from the user's settings when the extension starts.
+exts."orlandodorival.lm_chat".connectOnStartup = true
+# Save each chat session and restore the newest one at startup (app/history.py).
+exts."orlandodorival.lm_chat".saveHistory = true
+
+# Kit tests never read the user's settings or chat history, nor start MCP servers: they
+# connect fakes, and the history tests use a temporary folder.
+# Run them with scripts/run_kit_tests.ps1.
+[[test]]
+name = "startup"
+args = [
+    "--/exts/orlandodorival.lm_chat/connectOnStartup=false",
+    "--/exts/orlandodorival.lm_chat/saveHistory=false",
+]
+
+[[test]]
+args = [
+    "--no-window",
+    "--/app/window/dpiScaleOverride=1.0",
+    "--/app/window/scaleToMonitor=false",
+    "--/exts/orlandodorival.lm_chat/connectOnStartup=false",
+    "--/exts/orlandodorival.lm_chat/saveHistory=false",
+]
+dependencies = ["omni.kit.ui_test"]

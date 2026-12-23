@@ -1,0 +1,52 @@
+{
+  "include": [
+    "exts/orlandodorival.lm_chat/orlandodorival/lm_chat",
+    "evals",
+    "tests"
+  ],
+  "extraPaths": ["exts/orlandodorival.lm_chat"],
+  "pythonVersion": "3.11",
+  "typeCheckingMode": "strict",
+  "reportMissingTypeStubs": "none",
+  "executionEnvironments": [
+    {
+      "root": "exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit",
+      "extraPaths": ["exts/orlandodorival.lm_chat"],
+      "reportMissingImports": "none",
+      "reportUnknownMemberType": "none",
+      "reportUnknownVariableType": "none",
+      "reportUntypedBaseClass": "none"
+    },
+    {
+      "root": "exts/orlandodorival.lm_chat/orlandodorival/lm_chat/scene",
+      "extraPaths": ["exts/orlandodorival.lm_chat"],
+      "reportMissingImports": "none",
+      "reportAttributeAccessIssue": "none",
+      "reportUnknownMemberType": "none",
+      "reportUnknownParameterType": "none",
+      "reportUnknownArgumentType": "none",
+      "reportUnknownVariableType": "none"
+    },
+    {
+      "root": "exts/orlandodorival.lm_chat/orlandodorival/lm_chat",
+      "extraPaths": ["exts/orlandodorival.lm_chat"]
+    },
+    {
+      "root": "evals/probe",
+      "extraPaths": ["exts/orlandodorival.lm_chat", "."],
+      "reportAttributeAccessIssue": "none",
+      "reportUnknownMemberType": "none",
+      "reportUnknownParameterType": "none",
+      "reportUnknownArgumentType": "none",
+      "reportUnknownVariableType": "none"
+    },
+    {
+      "root": "evals",
+      "extraPaths": ["exts/orlandodorival.lm_chat", "."]
+    },
+    {
+      "root": "tests",
+      "extraPaths": ["exts/orlandodorival.lm_chat", "."]
+    }
+  ]
+}

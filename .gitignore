@@ -22,5 +22,16 @@ uv.lock
 # Pytest y archivos de desarrollo local
 .pytest_cache/
 .pytest_temp/
+.coverage
+.coverage.*
+coverage.xml
+junit.xml
 scratch/
 
+.jules/
+docs/.obsidian/
+
+# Agente TypeScript (ts/agent)
+node_modules/
+ts/agent/dist/
+ts/agent/coverage/

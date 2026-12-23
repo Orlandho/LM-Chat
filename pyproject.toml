@@ -1,10 +1,10 @@
 [project]
 name = "omni-lm-chat"
-version = "1.2.0"
-description = "LM-Chat™: Autonomous Spatial AI Assistant & Neural Copilot for NVIDIA Omniverse"
+version = "2.0.0"
+description = "LM-Chat: an Omniverse Kit extension where a language model reads the open OpenUSD stage and, with the user's approval, edits it through typed tool calls"
 readme = "README.md"
-requires-python = ">=3.10"
-license = { text = "MIT" }
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
 authors = [
     { name = "Orlando Dorival" }
 ]
@@ -12,24 +12,42 @@ keywords = [
     "ai", "llm", "mcp", "chat", "usd", "omniverse", "agent"
 ]
 
-[tool.commitizen]
-name = "cz_conventional_commits"
-tag_format = "v$version"
-version_scheme = "semver"
-version_provider = "pep621"
-update_changelog_on_bump = true
-changelog_file = "docs/CHANGELOG.md"
-version_files = [
-    "exts/orlandodorival.lm_chat/config/extension.toml:^version = \"(?P<current>.*)\"",
-    "exts/orlandodorival.lm_chat/__init__.py:^__version__ = \"(?P<current>.*)\"",
-    "exts/orlandodorival.lm_chat/orlandodorival/lm_chat/__init__.py:^__version__ = \"(?P<current>.*)\"",
-    "CITATION.cff:^version: (?P<current>.*)"
-]
+# What `python -m orlandodorival.lm_chat.mcp_server` needs (README, "Use LM Chat as an MCP
+# server"). The Kit extension does not use it. Keep the pins equal to requirements-test.txt.
+[project.optional-dependencies]
+mcp-server = ["mcp==2.4.0", "usd-core==26.11"]
+
+# Versions are bumped only with scripts/release.py. The pre-commit commitizen hook just
+# checks that commit messages follow Conventional Commits; it does not bump anything.
 
 [tool.pytest.ini_options]
 minversion = "7.0"
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 python_files = ["test_*.py"]
 pythonpath = ["exts/orlandodorival.lm_chat", "."]
 addopts = "-ra --basetemp=.pytest_temp"
+
+# Coverage is opt-in (pytest --cov, see .github/workflows/test.yml). The measured core is the
+# whole package except kit/, which only runs inside Kit (covered by scripts/run_kit_tests.ps1).
+[tool.coverage.run]
+source = ["exts/orlandodorival.lm_chat/orlandodorival/lm_chat", "evals"]
+branch = true
+relative_files = true
+omit = [
+    "*/orlandodorival/lm_chat/kit/*",
+    "*/tests/*",
+    "*/test_*.py",
+]
+
+[tool.coverage.report]
+fail_under = 80
+precision = 1
+show_missing = true
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "@(abc\\.)?abstractmethod",
+    "\\.\\.\\.$",
+]

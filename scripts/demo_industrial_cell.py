@@ -1,5 +1,5 @@
-# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival. All rights reserved.
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Orlando Dorival
 """
 Célula Robótica Autónoma de Manufactura y Clasificación con Gemelo Digital
 Generado mediante Google Gemini 3.6 Flash (Free Tier) vía OmniAgent Inference Router.

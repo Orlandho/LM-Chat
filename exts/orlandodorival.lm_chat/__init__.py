@@ -1,20 +1,12 @@
-# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival. All rights reserved.
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Orlando Dorival
 
+"""Extension folder marker for LM-Chat (``orlandodorival.lm_chat``).
+
+Kit loads the extension from ``orlandodorival.lm_chat.kit.extension`` (see
+``config/extension.toml``). This file only carries the version string that
+``scripts/release.py`` keeps in sync with ``extension.toml``, ``pyproject.toml``,
+``CITATION.cff`` and the package ``__init__``.
 """
-LM-Chat™: Autonomous Spatial AI Assistant & Neural Copilot for NVIDIA Omniverse.
-"""
 
-__version__ = "1.2.0"
-
-try:
-    from .extension import *
-except (ImportError, ModuleNotFoundError):
-    try:
-        from extension import *
-    except (ImportError, ModuleNotFoundError):
-        pass
-
-
-def some_public_function(x: int) -> int:
-    return x ** 4
+__version__ = "2.0.0"

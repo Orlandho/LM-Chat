@@ -1,0 +1,540 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""Shared HTTP plumbing for the provider adapters (aiohttp).
+
+Owns the client session, the failure taxonomy of ADR-006 / work piece (a), and secret
+redaction. Adapters never see an aiohttp exception: they get ``HttpFailure``.
+Owner: work piece (a).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections.abc import AsyncGenerator, Iterable, Mapping
+from contextlib import aclosing
+from http import HTTPStatus
+from typing import Any, Protocol, cast
+from urllib.parse import urlsplit
+
+import aiohttp
+
+from ..domain.errors import ProviderError, ProviderErrorKind
+from ..domain.events import Done, StreamError, StreamEvent, Usage
+from ..domain.values import JsonObject
+from ._sse import SseEvent, SseProtocolError, iter_sse
+from .base import ProviderConfig
+
+_LOG = logging.getLogger(__name__)
+
+_MAX_ERROR_TEXT = 300
+_MAX_ERROR_BODY = 64 * 1024
+_MAX_JSON_BODY = 8 * 1024 * 1024
+
+_STATUS_KINDS: dict[int, ProviderErrorKind] = {
+    HTTPStatus.UNAUTHORIZED: ProviderErrorKind.AUTH,
+    HTTPStatus.PAYMENT_REQUIRED: ProviderErrorKind.AUTH,
+    HTTPStatus.FORBIDDEN: ProviderErrorKind.AUTH,
+    HTTPStatus.NOT_FOUND: ProviderErrorKind.NOT_FOUND,
+    HTTPStatus.TOO_MANY_REQUESTS: ProviderErrorKind.RATE_LIMIT,
+    HTTPStatus.REQUEST_TIMEOUT: ProviderErrorKind.TIMEOUT,
+    HTTPStatus.GATEWAY_TIMEOUT: ProviderErrorKind.TIMEOUT,
+}
+_RETRYABLE = frozenset({ProviderErrorKind.RATE_LIMIT, ProviderErrorKind.SERVER, ProviderErrorKind.TIMEOUT})
+
+_CONTEXT_MARKERS = (
+    "context_length_exceeded",
+    "context length",
+    "context window",
+    "maximum context",
+    "prompt is too long",
+    "too many tokens",
+    "exceeds the context",
+    "input is too long",
+    # Gemini: "The input token count (N) exceeds the maximum number of tokens allowed (M)."
+    # Not in the API reference; wording from errors quoted on Google's developer forum:
+    # https://discuss.ai.google.dev/t/70784
+    "exceeds the maximum number of tokens allowed",
+)
+
+# Gemini answers an invalid key with 400 (https://firebase.google.com/docs/ai-logic/error-codes)
+# or 401 (seen live), so the status alone is not enough.
+_INVALID_KEY_MARKERS = ("api key not valid", "api_key_invalid")
+
+# A 429 can also mean that a spend cap or the balance is used up; waiting a moment does not
+# help then. The codes are from https://platform.claude.com/docs/en/api/errors and
+# https://developers.openai.com/api/docs/guides/error-codes. Gemini documents no code for
+# it, so the last ones match the wording; a wrong match only means no retry.
+_MONEY_MARKERS = (
+    "enforced_spend_limit_reached",
+    "insufficient_quota",
+    "credit_balance_exhausted",
+    "spend_limit_exceeded",
+    "organization_usage_limit_exceeded",
+    "spend cap",
+    "spending cap",
+    "spend limit",
+    "spending limit",
+    "credit balance",
+    "prepaid credits",
+    "prepayment credits",
+)
+_SECONDS = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,9})?")
+
+
+class HttpFailure(Exception):
+    """A failed HTTP exchange, already normalized and free of secrets."""
+
+    def __init__(
+        self,
+        kind: ProviderErrorKind,
+        message: str,
+        *,
+        status: int | None = None,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+        self.status = status
+        self.retryable = retryable
+        self.usage: Usage | None = None  # set by a parser that rejects a finished response
+        self.retry_after_s: float | None = None
+
+
+def protocol_failure(message: str) -> HttpFailure:
+    """Build the failure for malformed SSE or JSON."""
+    return HttpFailure(ProviderErrorKind.PROTOCOL, message)
+
+
+def output_limit_failure(usage: Usage | None) -> HttpFailure:
+    """Build the failure for a response that hit the output limit with no text and no tool call.
+
+    ``usage`` is what the response used: it is billed all the same.
+    """
+    text = "the response reached the output token limit (max_tokens) before any answer; thinking counts too"
+    failure = HttpFailure(ProviderErrorKind.OUTPUT_LIMIT, text)
+    failure.usage = usage
+    return failure
+
+
+def to_stream_error(failure: HttpFailure) -> StreamError:
+    """Convert a failure into the terminal stream event."""
+    return StreamError(
+        failure.kind,
+        failure.message,
+        status=failure.status,
+        retryable=failure.retryable,
+        usage=failure.usage,
+        retry_after_s=failure.retry_after_s,
+    )
+
+
+def to_provider_error(failure: HttpFailure) -> ProviderError:
+    """Convert a failure into the exception raised by ``list_models``."""
+    return ProviderError(failure.kind, failure.message, status=failure.status, retryable=failure.retryable)
+
+
+def parse_event_json(data: str) -> JsonObject:
+    """Parse the ``data`` of one SSE event as a JSON object.
+
+    Raises:
+        HttpFailure: PROTOCOL failure when it is not a JSON object.
+    """
+    try:
+        parsed: object = json.loads(data)
+    except (ValueError, RecursionError):  # RecursionError: nested too deeply
+        raise protocol_failure("stream event is not valid JSON") from None
+    if not isinstance(parsed, dict):
+        raise protocol_failure("stream event is not a JSON object")
+    return cast("JsonObject", parsed)
+
+
+def as_dict(value: object) -> JsonObject:
+    """Return ``value`` when it is a JSON object, else an empty dict."""
+    return cast("JsonObject", value) if isinstance(value, dict) else {}
+
+
+def as_list(value: object) -> list[object]:
+    """Return ``value`` when it is a JSON array, else an empty list."""
+    return cast("list[object]", value) if isinstance(value, list) else []
+
+
+def as_int(value: object) -> int | None:
+    """Return ``value`` when it is a real int (not a bool), else None."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def failure_from_error_payload(error: object, secrets: tuple[str, ...]) -> HttpFailure:
+    """Classify an error object sent inside a 200 stream (both wire formats).
+
+    Anthropic: https://platform.claude.com/docs/en/api/errors (``error.type`` values).
+    OpenAI-style servers send ``{"error": {"message", "type", "code"}}``.
+    """
+    obj = as_dict(error)
+    raw_type = obj.get("type")
+    raw_code = obj.get("code")
+    label = f"{raw_type or ''} {raw_code or ''}".lower()
+    message = obj.get("message")
+    text = redact(message if isinstance(message, str) else "", secrets)[:_MAX_ERROR_TEXT]
+    if looks_like_invalid_key(f"{label} {text}"):
+        kind, retryable = ProviderErrorKind.AUTH, False
+    elif looks_like_context_overflow(f"{label} {text}"):
+        kind, retryable = ProviderErrorKind.CONTEXT_LENGTH, False
+    elif "rate_limit" in label:
+        kind, retryable = ProviderErrorKind.RATE_LIMIT, True
+    elif any(w in label for w in ("authentication", "permission", "invalid_api_key", "billing")):
+        kind, retryable = ProviderErrorKind.AUTH, False
+    elif "not_found" in label:
+        kind, retryable = ProviderErrorKind.NOT_FOUND, False
+    elif "invalid_request" in label or "request_too_large" in label:
+        kind, retryable = ProviderErrorKind.BAD_REQUEST, False
+    elif "timeout" in label:
+        kind, retryable = ProviderErrorKind.TIMEOUT, True
+    elif any(w in label for w in ("overloaded", "api_error", "server_error")):
+        kind, retryable = ProviderErrorKind.SERVER, True
+    else:
+        kind, retryable = ProviderErrorKind.UNKNOWN, False
+    retryable = retryable and not _is_out_of_money(json.dumps(obj))
+    return HttpFailure(kind, text or "the server reported an error mid-stream", retryable=retryable)
+
+
+def redact(text: str, secrets: tuple[str, ...]) -> str:
+    """Replace every occurrence of a secret in ``text`` with a placeholder."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "[redacted]")
+    return text
+
+
+def secrets_of(config: ProviderConfig) -> tuple[str, ...]:
+    """Values that must never appear in messages, logs or events."""
+    values = [config.api_key, *(v for _, v in config.extra_headers)]
+    return tuple(v for v in values if v)
+
+
+def looks_like_context_overflow(text: str) -> bool:
+    """True when an error body says the prompt exceeded the context window."""
+    lowered = text.lower()
+    return any(marker in lowered for marker in _CONTEXT_MARKERS)
+
+
+def looks_like_invalid_key(text: str) -> bool:
+    """True when an error body says the API key itself was rejected."""
+    lowered = text.lower()
+    return any(marker in lowered for marker in _INVALID_KEY_MARKERS)
+
+
+def _is_out_of_money(body: str) -> bool:
+    """True when an error body says that a spend cap or the balance is used up."""
+    lowered = body.lower()
+    return any(marker in lowered for marker in _MONEY_MARKERS)
+
+
+def _retry_after(header: str, body: str) -> float | None:
+    """The wait in seconds from ``Retry-After``, or from a ``google.rpc.RetryInfo`` in a Gemini body.
+
+    That one looks like ``"retryDelay": "37s"``. A date in the header is ignored.
+    """
+    if _SECONDS.fullmatch(header):
+        return float(header)
+    try:
+        parsed: object = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    for detail in as_list(as_dict(as_dict(parsed).get("error")).get("details")):
+        delay = as_dict(detail).get("retryDelay")
+        if isinstance(delay, str) and delay.endswith("s") and _SECONDS.fullmatch(delay[:-1]):
+            return float(delay[:-1])
+    return None
+
+
+def failure_from_status(
+    status: int,
+    body: str,
+    secrets: tuple[str, ...],
+    retry_after: str = "",
+    should_retry: str = "",
+) -> HttpFailure:
+    """Classify a non-2xx response (table in the work breakdown, piece (a)).
+
+    ``retry_after`` and ``should_retry`` are the ``Retry-After`` and ``x-should-retry``
+    headers. A wait in seconds also goes into the message; "false" means no retry.
+    """
+    if status < HTTPStatus.BAD_REQUEST:  # a redirect; its body can hold a full URL, so it is not shown
+        text = f"HTTP {status}: the server sent a redirect, which is not followed; check the base URL"
+        return HttpFailure(ProviderErrorKind.UNKNOWN, text, status=status)
+    # LMCHAT-20: redact first, then cut. Cutting first left the start of a secret that
+    # straddled the cut, where ``redact`` could no longer find it.
+    detail = redact(_error_text(body), secrets)[:_MAX_ERROR_TEXT]
+    suffix = f": {detail}" if detail else ""
+    kind = ProviderErrorKind.AUTH if looks_like_invalid_key(body) else _STATUS_KINDS.get(status)
+    if kind is None:
+        if status >= HTTPStatus.INTERNAL_SERVER_ERROR:  # includes Anthropic 529 (overloaded)
+            kind = ProviderErrorKind.SERVER
+        else:
+            overflow = looks_like_context_overflow(body)
+            kind = ProviderErrorKind.CONTEXT_LENGTH if overflow else ProviderErrorKind.BAD_REQUEST
+    retryable = kind in _RETRYABLE and should_retry.lower() != "false" and not _is_out_of_money(body)
+    wait = _retry_after(retry_after, body)
+    note = "" if wait is None else f" (retry after {wait:g} s)"
+    failure = HttpFailure(kind, f"HTTP {status}{note}{suffix}", status=status, retryable=retryable)
+    failure.retry_after_s = wait
+    return failure
+
+
+def failure_from_exception(exc: BaseException, config: ProviderConfig) -> HttpFailure:
+    """Classify a transport exception. ``CancelledError`` must not reach this."""
+    if isinstance(exc, aiohttp.InvalidURL):  # before ``_endpoint``, which may not be able to parse it either
+        return HttpFailure(ProviderErrorKind.NETWORK, "the base URL is not a valid URL; check it")
+    where = _endpoint(config)
+    if isinstance(exc, TimeoutError):  # asyncio.TimeoutError is TimeoutError on 3.11+
+        return HttpFailure(ProviderErrorKind.TIMEOUT, f"request to {where} timed out", retryable=True)
+    if isinstance(exc, aiohttp.ClientError):
+        return HttpFailure(
+            ProviderErrorKind.NETWORK,
+            f"cannot reach {where} ({type(exc).__name__})",
+            retryable=True,
+        )
+    return HttpFailure(ProviderErrorKind.UNKNOWN, f"unexpected {type(exc).__name__} talking to {where}")
+
+
+def _endpoint(config: ProviderConfig) -> str:
+    """Host and port only: never userinfo, path or query."""
+    parts = urlsplit(config.base_url)
+    host = parts.hostname or "?"
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    return f"{host}:{port}" if port else host
+
+
+def _error_text(body: str) -> str:
+    """Pick the human message out of an error body; fall back to the whole body.
+
+    Not cut here: the caller redacts secrets before it cuts the text.
+    """
+    body = body.strip()
+    if not body:
+        return ""
+    try:
+        parsed: object = json.loads(body)
+    except (ValueError, RecursionError):
+        return body
+    message = _message_in(parsed)
+    return message if message else body
+
+
+def _message_in(parsed: object) -> str:
+    if not isinstance(parsed, dict):
+        return ""
+    obj = cast("JsonObject", parsed)
+    error = obj.get("error")
+    if isinstance(error, dict):
+        message = error.get("message")
+        if isinstance(message, str):
+            return message
+    elif isinstance(error, str):
+        return error
+    message = obj.get("message")
+    return message if isinstance(message, str) else ""
+
+
+class HttpClient:
+    """Lazily created aiohttp session bound to one ``ProviderConfig``.
+
+    Redirects are not followed: aiohttp would send the keys in custom headers (``x-api-key``)
+    to the new host too, and turn a POST into a GET after a 302.
+    """
+
+    def __init__(self, config: ProviderConfig, default_headers: Mapping[str, str]) -> None:
+        self._config = config
+        self._secrets = secrets_of(config)
+        self._headers = {**default_headers, **dict(config.extra_headers)}
+        self._session: aiohttp.ClientSession | None = None
+        self._generation = 0
+        self._open: set[aiohttp.ClientResponse] = set()
+
+    @property
+    def generation(self) -> int:
+        """Incremented each time ``aclose`` closes a live session."""
+        return self._generation
+
+    @property
+    def secrets(self) -> tuple[str, ...]:
+        """Secret values to scrub from any text built from server output."""
+        return self._secrets
+
+    def url(self, path: str) -> str:
+        """Join ``path`` to the configured base URL."""
+        return f"{self._config.base_url.rstrip('/')}/{path.lstrip('/')}"
+
+    def _get_session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession()
+        return self._session
+
+    async def open_stream(self, path: str, body: Mapping[str, Any]) -> aiohttp.ClientResponse:
+        """POST ``body`` as JSON and return the open 2xx response.
+
+        The caller owns the response and must ``release()`` it. ``sock_read`` bounds
+        the wait for the first byte and the silence between chunks; a long answer is
+        not cut off while data keeps flowing.
+
+        Raises:
+            HttpFailure: transport failure or a non-2xx status.
+        """
+        timeout = aiohttp.ClientTimeout(
+            total=None,
+            connect=self._config.connect_timeout_s,
+            sock_read=self._config.request_timeout_s,
+        )
+        headers = {"Content-Type": "application/json", "Accept": "text/event-stream", **self._headers}
+        try:
+            response = await self._get_session().post(
+                self.url(path),
+                data=json.dumps(body),
+                headers=headers,
+                timeout=timeout,
+                allow_redirects=False,
+            )
+        except Exception as exc:
+            raise failure_from_exception(exc, self._config) from None
+        if response.status >= HTTPStatus.MULTIPLE_CHOICES:
+            try:
+                raise await self._status_failure(response)
+            finally:
+                response.release()
+        _LOG.debug("POST %s -> %d", path, response.status)
+        self._open.add(response)
+        return response
+
+    def forget(self, response: aiohttp.ClientResponse) -> None:
+        """Stop tracking a response the caller has finished with."""
+        self._open.discard(response)
+
+    async def get_json(self, path: str, params: Mapping[str, str] | None = None) -> JsonObject:
+        """GET ``path`` and return the JSON object body.
+
+        Raises:
+            HttpFailure: transport failure, non-2xx status, or a body that is not a JSON object.
+        """
+        timeout = aiohttp.ClientTimeout(
+            total=self._config.request_timeout_s, connect=self._config.connect_timeout_s
+        )
+        headers = {"Accept": "application/json", **self._headers}
+        try:
+            async with self._get_session().get(
+                self.url(path), headers=headers, params=params, timeout=timeout, allow_redirects=False
+            ) as response:
+                if response.status >= HTTPStatus.MULTIPLE_CHOICES:
+                    raise await self._status_failure(response)
+                raw, truncated = await _read_capped(response, _MAX_JSON_BODY)
+        except HttpFailure:
+            raise
+        except Exception as exc:
+            raise failure_from_exception(exc, self._config) from None
+        if truncated:
+            raise protocol_failure("response body is too large")
+        try:
+            parsed: object = json.loads(raw)
+        except (ValueError, RecursionError):
+            raise protocol_failure("response is not valid JSON") from None
+        if not isinstance(parsed, dict):
+            raise protocol_failure("response is not a JSON object")
+        return cast("JsonObject", parsed)
+
+    async def _status_failure(self, response: aiohttp.ClientResponse) -> HttpFailure:
+        try:
+            raw, _ = await _read_capped(response, _MAX_ERROR_BODY)
+            text = raw.decode("utf-8", errors="replace")
+        except (aiohttp.ClientError, TimeoutError):
+            text = ""
+        retry_after = response.headers.get("Retry-After", "")
+        should_retry = response.headers.get("x-should-retry", "")
+        return failure_from_status(response.status, text, self._secrets, retry_after, should_retry)
+
+    async def aclose(self) -> None:
+        """Close the session. Idempotent."""
+        session, self._session = self._session, None
+        if session is not None:
+            self._generation += 1
+            # Closing the session alone does not end a read that is waiting for data.
+            for response in list(self._open):
+                response.close()
+            self._open.clear()
+            await session.close()
+
+
+class StreamParser(Protocol):
+    """Wire-format state machine that turns SSE events into stream events."""
+
+    def feed(self, event: SseEvent) -> Iterable[StreamEvent]:
+        """Consume one SSE event. Yield display deltas, then a terminal event when the stream is over.
+
+        Raises:
+            HttpFailure: the event is malformed.
+        """
+        ...
+
+    def end_of_stream(self) -> Iterable[StreamEvent]:
+        """Called when the bytes end without a terminal event; must yield exactly one."""
+        ...
+
+
+async def stream_events(
+    http: HttpClient, config: ProviderConfig, path: str, body: Mapping[str, Any], parser: StreamParser
+) -> AsyncGenerator[StreamEvent, None]:
+    """Run one streaming request and yield events, ending with exactly one terminal event.
+
+    Never raises for transport or protocol failures (they become ``StreamError``);
+    ``CancelledError`` and early close release the connection and propagate.
+    """
+    response: aiohttp.ClientResponse | None = None
+    fully_read = False
+    generation = http.generation
+    try:
+        response = await http.open_stream(path, body)
+        async with aclosing(iter_sse(response.content.iter_any())) as events:
+            async for sse in events:
+                for event in parser.feed(sse):
+                    yield event
+                    if isinstance(event, Done | StreamError):
+                        return
+        fully_read = True
+        for event in parser.end_of_stream():
+            yield event
+    except Exception as exc:
+        if http.generation != generation:
+            yield StreamError(ProviderErrorKind.NETWORK, "the provider was closed during the request")
+        else:
+            yield to_stream_error(_failure_of(exc, config))
+    finally:
+        if response is not None:
+            http.forget(response)
+            if fully_read:
+                response.release()
+            else:
+                response.close()
+
+
+def _failure_of(exc: Exception, config: ProviderConfig) -> HttpFailure:
+    if isinstance(exc, HttpFailure):
+        return exc
+    if isinstance(exc, SseProtocolError):
+        return protocol_failure(str(exc))
+    return failure_from_exception(exc, config)
+
+
+async def _read_capped(response: aiohttp.ClientResponse, limit: int) -> tuple[bytes, bool]:
+    """Read the body up to ``limit`` bytes. Returns the bytes and whether more remained."""
+    parts: list[bytes] = []
+    size = 0
+    async for chunk in response.content.iter_any():
+        size += len(chunk)
+        parts.append(chunk)
+        if size > limit:
+            return b"".join(parts)[:limit], True
+    return b"".join(parts), False

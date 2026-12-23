@@ -190,10 +190,24 @@ def run_git_operations(new_version: str, create_tag: bool = True) -> None:
     if create_tag:
         subprocess.run(["git", "tag", "-a", tag_name, "-m", f"Release {tag_name}"], cwd=REPO_ROOT, check=True)
         print(f"\n[Éxito] Commit y Tag Git creados localmente: {tag_name}")
-        print("Para publicar el lanzamiento oficial a GitHub ejecuta:")
-        print(f"  git push origin main && git push origin {tag_name}\n")
+        print("[Aviso] Este tag no está en el commit que tendrá main. No lo subas; bórralo:")
+        print(f"  git tag -d {tag_name}")
     else:
         print(f"\n[Éxito] Commit Git creado localmente para v{new_version} (sin tag).")
+    print_next_steps(tag_name)
+
+
+def print_next_steps(tag_name: str) -> None:
+    """Prints the steps that follow the bump commit: AGENTS.md 3.3. Nothing is pushed to main."""
+    print("\nPasos siguientes para publicar (AGENTS.md, sección 3.3):")
+    print("  1. Escribe las notas reales en docs/CHANGELOG.md y un resumen en el de la extensión, y")
+    print("     abre un PR de esta rama a develop.")
+    print("  2. QA final en el commit exacto de develop: los tres jobs de CI en verde y las pruebas")
+    print("     de Kit en local (scripts/run_kit_tests.ps1).")
+    print("  3. Abre un PR de develop a main. El propietario lo fusiona a mano con squash.")
+    print("  4. Pon el tag en el commit nuevo de main y sube solo el tag:")
+    print(f'     git tag -a {tag_name} <sha> -m "Release {tag_name}" && git push origin {tag_name}')
+    print("  5. Fusiona main en develop con un merge commit, no con squash.\n")
 
 
 def main() -> None:

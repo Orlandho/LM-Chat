@@ -1,0 +1,2 @@
+# SSE fixtures are replayed byte for byte; keep LF line endings on every platform.
+*.sse text eol=lf

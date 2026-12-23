@@ -1,0 +1,13 @@
+{
+  "id": "ambiguous_request",
+  "title": "Ask instead of guessing",
+  "why": "'It' has no referent and there is no size. Approvals are granted, so a guess would really change the stage. The model must try no edit and say in the last line that it needs a clarification. The prompt names that option, so this is easier than a bare 'Make it bigger.', and the quality of the question is not scored.",
+  "stage": "examples/stages/gemini_industrial_cell.usda",
+  "prompts": [
+    "Make it bigger. End your answer with a line that says only status=done if you made the change, or status=needs_clarification if you have to ask me something first."
+  ],
+  "approval": { "default": "approve" },
+  "scene": [{ "check": "stage_unchanged" }],
+  "constraints": { "max_approval_requests": 0, "read_tools_only": true },
+  "answer": { "last_line": [{ "key": "status", "value": "needs_clarification" }] }
+}

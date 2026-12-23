@@ -1,127 +1,151 @@
-# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival. All rights reserved.
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Orlando Dorival
+"""Repository layout, extension metadata and version synchronisation.
 
-"""
-Tests for NVIDIA Omniverse Kit Layout & Community Registry compliance.
-Validates directory structure, extension.toml metadata, namespace invariants,
-and visual asset integrity.
+These checks need no Kit: they read files and import the plain-Python package.
 """
 
-import os
+from __future__ import annotations
+
+import importlib
 import re
 import struct
-import unittest
-import importlib
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
+import tomllib
+from pathlib import Path
 
-REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-EXT_DIR = os.path.join(REPO_ROOT, "exts", "orlandodorival.lm_chat")
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+EXT_DIR = REPO_ROOT / "exts" / "orlandodorival.lm_chat"
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+SEMVER = re.compile(r"^\d+\.\d+\.\d+")
 
 
-class TestOmniverseExtensionLayout(unittest.TestCase):
-    """Verifica el cumplimiento de las especificaciones de NVIDIA Omniverse Kit y Community Registry."""
+def test_layout_has_the_required_folders_and_files() -> None:
+    required = [
+        EXT_DIR / "README.md",
+        EXT_DIR / "config" / "extension.toml",
+        EXT_DIR / "data" / "icon.png",
+        EXT_DIR / "data" / "preview.png",
+        EXT_DIR / "docs" / "CHANGELOG.md",
+        EXT_DIR / "orlandodorival" / "__init__.py",
+        EXT_DIR / "orlandodorival" / "lm_chat" / "__init__.py",
+        EXT_DIR / "orlandodorival" / "lm_chat" / "kit" / "extension.py",
+    ]
+    missing = [str(path.relative_to(REPO_ROOT)) for path in required if not path.is_file()]
+    assert not missing, f"Missing required files: {missing}"
 
-    def test_directory_layout_structure(self):
-        """Verifica que la extensión resida en exts/orlandodorival.lm_chat con sus componentes obligatorios."""
-        self.assertTrue(os.path.isdir(EXT_DIR), f"El directorio {EXT_DIR} no existe.")
 
-        expected_dirs = ["config", "ui", "logic", "mcp", "core", "data", "orlandodorival"]
-        for d in expected_dirs:
-            p = os.path.join(EXT_DIR, d)
-            self.assertTrue(os.path.isdir(p), f"Falta el subdirectorio requerido: {p}")
+def test_v1_code_is_gone() -> None:
+    removed = [
+        EXT_DIR / "core",
+        EXT_DIR / "logic",
+        EXT_DIR / "mcp",
+        EXT_DIR / "ui",
+        EXT_DIR / "extension.py",
+        REPO_ROOT / "cli",
+    ]
+    present = [str(path.relative_to(REPO_ROOT)) for path in removed if path.exists()]
+    assert not present, f"v1 paths came back: {present}"
 
-        expected_files = [
-            os.path.join(EXT_DIR, "extension.py"),
-            os.path.join(EXT_DIR, "__init__.py"),
-            os.path.join(EXT_DIR, "config", "extension.toml"),
-            os.path.join(EXT_DIR, "data", "icon.png"),
-            os.path.join(EXT_DIR, "data", "preview.png"),
-            os.path.join(EXT_DIR, "orlandodorival", "__init__.py"),
-            os.path.join(EXT_DIR, "orlandodorival", "lm_chat", "__init__.py"),
-        ]
-        for f in expected_files:
-            self.assertTrue(os.path.isfile(f), f"Falta el archivo requerido: {f}")
 
-    def test_extension_toml_mandatory_metadata(self):
-        """Valida que extension.toml contenga todos los metadatos exigidos por el Extension Manager."""
-        toml_path = os.path.join(EXT_DIR, "config", "extension.toml")
-        with open(toml_path, "rb") as f:
-            data = tomllib.load(f)
+def test_extension_toml_metadata() -> None:
+    with (EXT_DIR / "config" / "extension.toml").open("rb") as handle:
+        data = tomllib.load(handle)
 
-        self.assertIn("package", data)
-        pkg = data["package"]
+    package = data["package"]
+    assert package["title"] == "LM Chat"
+    assert package["repository"] == "https://github.com/Orlandho/LM-Chat"
+    assert package["changelog"] == "docs/CHANGELOG.md"
+    assert package["readme"] == "README.md"
+    assert package["preview_image"] == "data/preview.png"
+    assert package["icon"] == "data/icon.png"
+    assert SEMVER.match(package["version"])
 
-        self.assertEqual(pkg.get("title"), "LM-Chat: AI Agent & MCP Integration")
-        self.assertEqual(
-            pkg.get("description"),
-            "Autonomous Spatial AI Copilot for NVIDIA Omniverse with MCP, reasoning models, and cluster support."
-        )
-        self.assertEqual(pkg.get("repository"), "https://github.com/Orlandho/LM-Chat")
-        self.assertEqual(pkg.get("changelog"), "docs/CHANGELOG.md")
-        self.assertEqual(pkg.get("readme"), "README.md")
-        self.assertEqual(pkg.get("preview_image"), "data/preview.png")
-        self.assertEqual(pkg.get("icon"), "data/icon.png")
-        self.assertTrue(re.match(r"^\d+\.\d+\.\d+", pkg.get("version", "")), f"Versión inválida en toml: {pkg.get('version')}")
+    # Kit loads the single IExt; every module stays under the extension's own namespace.
+    names = [module["name"] for module in data["python"]["module"]]
+    assert names == ["orlandodorival.lm_chat.kit.extension", "orlandodorival.lm_chat.kit"]
+    assert all(name.startswith("orlandodorival.lm_chat") for name in names)
 
-        expected_keywords = ["ai", "llm", "mcp", "chat", "usd", "omniverse", "agent"]
-        self.assertEqual(pkg.get("keywords"), expected_keywords)
 
-        # Namespace invariant: Debe ser orlandodorival.lm_chat, nunca omni.*
-        self.assertIn("python", data)
-        self.assertIn("module", data["python"])
-        modules = data["python"]["module"]
-        self.assertTrue(len(modules) > 0)
-        mod_name = modules[0].get("name")
-        self.assertEqual(mod_name, "orlandodorival.lm_chat")
-        self.assertFalse(mod_name.startswith("omni."), "Terceros no deben usar el namespace reservado omni.*")
+def test_extension_changelog_has_the_current_version() -> None:
+    """The Extensions window shows this short file, not ``docs/CHANGELOG.md`` of the repository."""
+    with (EXT_DIR / "config" / "extension.toml").open("rb") as handle:
+        version = tomllib.load(handle)["package"]["version"]
+    text = (EXT_DIR / "docs" / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert re.search(rf"^## {re.escape(version)}$", text, re.MULTILINE)
 
-    def test_visual_assets_png_integrity(self):
-        """Verifica que icon.png y preview.png sean archivos PNG válidos con cabecera y dimensiones estándar."""
-        png_magic = b"\x89PNG\r\n\x1a\n"
 
-        icon_path = os.path.join(EXT_DIR, "data", "icon.png")
-        with open(icon_path, "rb") as f:
-            content = f.read()
-            self.assertTrue(content.startswith(png_magic), "icon.png no es un PNG válido")
-            self.assertGreater(len(content), 64, "icon.png está vacío o corrupto")
-            w, h = struct.unpack(">II", content[16:24])
-            self.assertEqual((w, h), (256, 256), f"icon.png dimensiones inesperadas: {w}x{h}, esperado 256x256")
+@pytest.mark.parametrize(
+    ("name", "size"),
+    [("icon.png", (256, 256)), ("preview.png", (800, 450))],
+)
+def test_visual_assets_are_valid_pngs(name: str, size: tuple[int, int]) -> None:
+    content = (EXT_DIR / "data" / name).read_bytes()
+    assert content.startswith(PNG_MAGIC), f"{name} is not a PNG"
+    width, height = struct.unpack(">II", content[16:24])
+    assert (width, height) == size
 
-        preview_path = os.path.join(EXT_DIR, "data", "preview.png")
-        with open(preview_path, "rb") as f:
-            content = f.read()
-            self.assertTrue(content.startswith(png_magic), "preview.png no es un PNG válido")
-            self.assertGreater(len(content), 64, "preview.png está vacío o corrupto")
-            w, h = struct.unpack(">II", content[16:24])
-            self.assertEqual((w, h), (800, 450), f"preview.png dimensiones inesperadas: {w}x{h}, esperado 800x450")
 
-    def test_orlandodorival_lm_chat_import_and_public_function(self):
-        """Verifica la importabilidad real del namespace orlandodorival.lm_chat."""
-        mod = importlib.import_module("orlandodorival.lm_chat")
-        self.assertTrue(hasattr(mod, "some_public_function"))
-        self.assertEqual(mod.some_public_function(3), 81)
+def test_package_imports_from_the_extension_folder() -> None:
+    module = importlib.import_module("orlandodorival.lm_chat")
+    assert module.__file__ is not None
+    assert Path(module.__file__).resolve().is_relative_to(EXT_DIR)
+    assert SEMVER.match(module.__version__)
 
-        # Garantizar que se cargó el módulo real desde el sistema de archivos y no un mock huérfano
-        self.assertTrue(hasattr(mod, "__file__"), "El módulo importado carece de __file__")
-        self.assertIn("exts", mod.__file__.replace("\\", "/"), "El módulo no proviene de la ruta exts/")
-        self.assertTrue(hasattr(mod, "LMChatExtension"), "Falta la clase principal LMChatExtension en el paquete")
-        self.assertTrue(hasattr(mod, "__version__"), "Falta __version__ en orlandodorival.lm_chat")
-        self.assertTrue(re.match(r"^\d+\.\d+\.\d+", mod.__version__), f"Versión inválida: {mod.__version__}")
 
-    def test_version_synchronization_across_targets(self):
-        """Garantiza la sincronización 100% estricta de versiones SemVer 2.0.0."""
-        from scripts.release import check_version_sanity
-        version = check_version_sanity()
-        self.assertTrue(re.match(r"^\d+\.\d+\.\d+", version), f"Versión inválida: {version}")
+def test_versions_are_synchronised_across_targets() -> None:
+    from scripts.release import check_version_sanity  # noqa: PLC0415
 
-    def test_citation_metadata_integrity(self):
-        """Verifica que CITATION.cff contenga los metadatos de autoría personal de Orlando Dorival sin afiliaciones indebidas."""
-        cff_path = os.path.join(REPO_ROOT, "CITATION.cff")
-        with open(cff_path, "r", encoding="utf-8") as f:
-            cff_text = f.read()
-        self.assertIn("Orlando Jesús", cff_text)
-        self.assertIn("Dorival Castañeda", cff_text)
-        self.assertNotIn("Universidad", cff_text, "El proyecto LM-Chat es 100% personal e independiente")
+    assert SEMVER.match(check_version_sanity())
+
+
+@pytest.mark.parametrize(
+    ("current", "bump", "expected"),
+    [
+        ("1.2.0", "patch", "1.2.1"),
+        ("1.2.0", "minor", "1.3.0"),
+        ("1.2.0", "major", "2.0.0"),
+        ("v1.2.3", "patch", "1.2.4"),
+    ],
+)
+def test_release_bump_arithmetic(current: str, bump: str, expected: str) -> None:
+    from scripts.release import calculate_bump  # noqa: PLC0415
+
+    assert calculate_bump(current, bump) == expected
+
+
+@pytest.mark.parametrize("create_tag", [True, False])
+def test_release_prints_the_steps_of_agents_md(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], create_tag: bool
+) -> None:
+    from scripts import release  # noqa: PLC0415
+
+    commands: list[list[str]] = []
+
+    def record(command: list[str], **_options: object) -> None:
+        commands.append(command)
+
+    monkeypatch.setattr(release.subprocess, "run", record)
+    release.run_git_operations("9.8.7", create_tag=create_tag)
+
+    assert [command[1] for command in commands] == ["add", "commit", "tag"][: 3 if create_tag else 2]
+    printed = capsys.readouterr().out
+    assert "push origin main" not in printed  # main only changes through a pull request
+    steps = ["PR de esta rama a develop", "QA final", "PR de develop a main", "git tag -a v9.8.7 <sha>"]
+    steps += ["git push origin v9.8.7", "Fusiona main en develop"]
+    positions = [printed.find(step) for step in steps]
+    assert -1 not in positions
+    assert positions == sorted(positions)
+    # The tag of the script is on the bump commit, not on the commit main will have.
+    assert ("git tag -d v9.8.7" in printed) == create_tag
+
+
+def test_v1_documents_are_gone() -> None:
+    assert not (REPO_ROOT / "docs" / "LM_Chat_Product_Specification.docx").exists()
+
+
+def test_citation_metadata() -> None:
+    text = (REPO_ROOT / "CITATION.cff").read_text(encoding="utf-8")
+    assert "Orlando Jesús" in text
+    assert "Dorival Castañeda" in text

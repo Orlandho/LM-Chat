@@ -1,0 +1,1306 @@
+{
+ "phases": [
+  {
+   "phase": "idle, LM-Chat disabled",
+   "limit": "120",
+   "from": 1797970756.876136,
+   "to": 1797970761.875897,
+   "frames": 568,
+   "seconds": 5.0,
+   "p50": 8.7,
+   "p95": 9.27,
+   "max": 9.58,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 568,
+    "seconds": 5.0,
+    "p50": 8.69,
+    "p95": 9.27,
+    "max": 9.58,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 114.1,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  },
+  {
+   "phase": "plain edit, LM-Chat disabled",
+   "limit": "120",
+   "from": 1797970766.8733146,
+   "to": 1797970767.8733146,
+   "frames": 113,
+   "seconds": 1.0,
+   "p50": 8.66,
+   "p95": 9.71,
+   "max": 11.66,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 80,
+    "seconds": 1.0,
+    "p50": 9.12,
+    "p95": 18.2,
+    "max": 26.24,
+    "over_16_6": 31
+   },
+   "viewport": {
+    "fps": 102.2,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  },
+  {
+   "phase": "idle, LM-Chat window open",
+   "limit": "120",
+   "from": 1797970778.123449,
+   "to": 1797970783.12313,
+   "frames": 566,
+   "seconds": 5.0,
+   "p50": 8.75,
+   "p95": 9.38,
+   "max": 10.0,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 566,
+    "seconds": 5.0,
+    "p50": 8.74,
+    "p95": 9.36,
+    "max": 9.96,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 112.4,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  },
+  {
+   "phase": "streaming",
+   "limit": "120",
+   "from": 1797970789.2926557,
+   "to": 1797970791.1651518,
+   "frames": 212,
+   "seconds": 1.87,
+   "p50": 8.75,
+   "p95": 9.33,
+   "max": 10.7,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 212,
+    "seconds": 1.87,
+    "p50": 8.74,
+    "p95": 9.33,
+    "max": 10.71,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 113.2,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true,
+   "kinds": [
+    "role",
+    "user",
+    "role",
+    "assistant"
+   ],
+   "answer_words": 209,
+   "errors": [],
+   "whole_turn": {
+    "frames": 336,
+    "seconds": 2.97,
+    "p50": 8.76,
+    "p95": 9.37,
+    "max": 10.7,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 336,
+     "seconds": 2.97,
+     "p50": 8.76,
+     "p95": 9.35,
+     "max": 10.71,
+     "over_16_6": 0
+    }
+   }
+  },
+  {
+   "phase": "edit through LM-Chat",
+   "limit": "120",
+   "from": 1797970797.2145634,
+   "to": 1797970798.2145634,
+   "frames": 113,
+   "seconds": 1.0,
+   "p50": 8.74,
+   "p95": 9.64,
+   "max": 10.94,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 84,
+    "seconds": 1.0,
+    "p50": 9.06,
+    "p95": 17.96,
+    "max": 25.86,
+    "over_16_6": 27
+   },
+   "viewport": {
+    "fps": 86.6,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true,
+   "moved_to": [
+    1.0,
+    2.0,
+    0.8
+   ],
+   "kinds": [
+    "role",
+    "user",
+    "tool",
+    "tool_result",
+    "role",
+    "assistant"
+   ],
+   "answer_words": 8,
+   "errors": [],
+   "whole_turn": {
+    "frames": 186,
+    "seconds": 1.64,
+    "p50": 8.74,
+    "p95": 9.52,
+    "max": 10.94,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 167,
+     "seconds": 1.64,
+     "p50": 8.76,
+     "p95": 17.65,
+     "max": 25.86,
+     "over_16_6": 18
+    }
+   }
+  },
+  {
+   "phase": "idle, LM-Chat disabled",
+   "limit": "off",
+   "from": 1797970808.6208377,
+   "to": 1797970813.6200504,
+   "frames": 2826,
+   "seconds": 5.0,
+   "p50": 1.61,
+   "p95": 2.46,
+   "max": 3.16,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 567,
+    "seconds": 5.0,
+    "p50": 8.69,
+    "p95": 10.34,
+    "max": 12.14,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 113.4,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  },
+  {
+   "phase": "edit through LM-Chat",
+   "limit": "off",
+   "from": 1797970819.9123003,
+   "to": 1797970820.9123003,
+   "frames": 495,
+   "seconds": 1.0,
+   "p50": 1.95,
+   "p95": 2.99,
+   "max": 10.39,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 82,
+    "seconds": 1.0,
+    "p50": 11.56,
+    "p95": 15.79,
+    "max": 34.05,
+    "over_16_6": 4
+   },
+   "viewport": {
+    "fps": 98.6,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true,
+   "moved_to": [
+    1.0,
+    2.0,
+    0.8
+   ],
+   "kinds": [
+    "role",
+    "user",
+    "tool",
+    "tool_result",
+    "role",
+    "assistant"
+   ],
+   "answer_words": 8,
+   "errors": [],
+   "whole_turn": {
+    "frames": 927,
+    "seconds": 1.89,
+    "p50": 1.97,
+    "p95": 2.94,
+    "max": 10.39,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 189,
+     "seconds": 1.89,
+     "p50": 9.56,
+     "p95": 14.29,
+     "max": 34.05,
+     "over_16_6": 4
+    }
+   }
+  },
+  {
+   "phase": "streaming",
+   "limit": "off",
+   "from": 1797970831.6258557,
+   "to": 1797970833.971063,
+   "frames": 1097,
+   "seconds": 2.35,
+   "p50": 2.07,
+   "p95": 2.97,
+   "max": 11.06,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 266,
+    "seconds": 2.35,
+    "p50": 8.9,
+    "p95": 10.68,
+    "max": 17.16,
+    "over_16_6": 1
+   },
+   "viewport": {
+    "fps": 113.2,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true,
+   "kinds": [
+    "role",
+    "user",
+    "role",
+    "assistant"
+   ],
+   "answer_words": 238,
+   "errors": [],
+   "whole_turn": {
+    "frames": 1413,
+    "seconds": 2.97,
+    "p50": 2.05,
+    "p95": 2.96,
+    "max": 11.06,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 337,
+     "seconds": 2.97,
+     "p50": 8.86,
+     "p95": 10.64,
+     "max": 17.16,
+     "over_16_6": 1
+    }
+   }
+  },
+  {
+   "phase": "idle, LM-Chat window open",
+   "limit": "off",
+   "from": 1797970838.9951003,
+   "to": 1797970843.9952712,
+   "frames": 2505,
+   "seconds": 5.0,
+   "p50": 1.97,
+   "p95": 2.83,
+   "max": 3.87,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 568,
+    "seconds": 5.0,
+    "p50": 8.8,
+    "p95": 10.73,
+    "max": 12.23,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 114.0,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  },
+  {
+   "phase": "plain edit, LM-Chat disabled",
+   "limit": "off",
+   "from": 1797970849.0748084,
+   "to": 1797970850.0748084,
+   "frames": 543,
+   "seconds": 1.0,
+   "p50": 1.57,
+   "p95": 2.61,
+   "max": 8.48,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 82,
+    "seconds": 1.0,
+    "p50": 11.64,
+    "p95": 16.13,
+    "max": 23.69,
+    "over_16_6": 4
+   },
+   "viewport": {
+    "fps": 99.1,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  },
+  {
+   "phase": "idle, LM-Chat window open",
+   "limit": "off",
+   "from": 1797970860.2308962,
+   "to": 1797970865.230513,
+   "frames": 2628,
+   "seconds": 5.0,
+   "p50": 1.9,
+   "p95": 2.61,
+   "max": 3.63,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 566,
+    "seconds": 5.0,
+    "p50": 8.77,
+    "p95": 10.71,
+    "max": 11.7,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 113.8,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  },
+  {
+   "phase": "streaming",
+   "limit": "off",
+   "from": 1797970871.1645162,
+   "to": 1797970873.3999147,
+   "frames": 1064,
+   "seconds": 2.24,
+   "p50": 2.04,
+   "p95": 2.92,
+   "max": 10.25,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 252,
+    "seconds": 2.24,
+    "p50": 8.8,
+    "p95": 10.81,
+    "max": 11.89,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 113.2,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true,
+   "kinds": [
+    "role",
+    "user",
+    "role",
+    "assistant"
+   ],
+   "answer_words": 234,
+   "errors": [],
+   "whole_turn": {
+    "frames": 1508,
+    "seconds": 3.11,
+    "p50": 2.0,
+    "p95": 2.92,
+    "max": 10.25,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 350,
+     "seconds": 3.11,
+     "p50": 8.81,
+     "p95": 10.81,
+     "max": 12.52,
+     "over_16_6": 0
+    }
+   }
+  },
+  {
+   "phase": "edit through LM-Chat",
+   "limit": "off",
+   "from": 1797970879.4837613,
+   "to": 1797970880.4837613,
+   "frames": 490,
+   "seconds": 1.0,
+   "p50": 1.95,
+   "p95": 2.77,
+   "max": 13.83,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 82,
+    "seconds": 1.0,
+    "p50": 11.65,
+    "p95": 16.39,
+    "max": 27.54,
+    "over_16_6": 4
+   },
+   "viewport": {
+    "fps": 107.0,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true,
+   "moved_to": [
+    1.0,
+    2.0,
+    0.8
+   ],
+   "kinds": [
+    "role",
+    "user",
+    "tool",
+    "tool_result",
+    "role",
+    "assistant"
+   ],
+   "answer_words": 8,
+   "errors": [],
+   "whole_turn": {
+    "frames": 915,
+    "seconds": 1.84,
+    "p50": 1.95,
+    "p95": 2.92,
+    "max": 11.01,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 182,
+     "seconds": 1.84,
+     "p50": 9.67,
+     "p95": 14.36,
+     "max": 21.4,
+     "over_16_6": 3
+    }
+   }
+  },
+  {
+   "phase": "idle, LM-Chat disabled",
+   "limit": "off",
+   "from": 1797970890.6217666,
+   "to": 1797970895.6205556,
+   "frames": 2792,
+   "seconds": 5.0,
+   "p50": 1.62,
+   "p95": 2.48,
+   "max": 3.95,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 565,
+    "seconds": 5.0,
+    "p50": 8.75,
+    "p95": 10.59,
+    "max": 15.76,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 113.5,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  },
+  {
+   "phase": "plain edit, LM-Chat disabled",
+   "limit": "off",
+   "from": 1797970900.6830664,
+   "to": 1797970901.6830664,
+   "frames": 550,
+   "seconds": 1.0,
+   "p50": 1.57,
+   "p95": 2.54,
+   "max": 11.35,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 82,
+    "seconds": 1.0,
+    "p50": 11.66,
+    "p95": 16.2,
+    "max": 31.74,
+    "over_16_6": 4
+   },
+   "viewport": {
+    "fps": 111.0,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  },
+  {
+   "phase": "idle, LM-Chat window open",
+   "limit": "120",
+   "from": 1797970911.875028,
+   "to": 1797970916.8703632,
+   "frames": 567,
+   "seconds": 5.0,
+   "p50": 8.72,
+   "p95": 9.36,
+   "max": 9.84,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 543,
+    "seconds": 5.0,
+    "p50": 8.74,
+    "p95": 9.51,
+    "max": 18.54,
+    "over_16_6": 24
+   },
+   "viewport": {
+    "fps": 114.4,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  },
+  {
+   "phase": "plain edit, LM-Chat disabled",
+   "limit": "120",
+   "from": 1797970921.9835348,
+   "to": 1797970922.9835348,
+   "frames": 114,
+   "seconds": 1.0,
+   "p50": 8.73,
+   "p95": 9.61,
+   "max": 9.81,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 84,
+    "seconds": 1.0,
+    "p50": 9.06,
+    "p95": 17.93,
+    "max": 25.91,
+    "over_16_6": 28
+   },
+   "viewport": {
+    "fps": 89.0,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  },
+  {
+   "phase": "idle, LM-Chat disabled",
+   "limit": "120",
+   "from": 1797970933.2051177,
+   "to": 1797970938.2046962,
+   "frames": 566,
+   "seconds": 5.0,
+   "p50": 8.76,
+   "p95": 9.32,
+   "max": 10.8,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 561,
+    "seconds": 5.0,
+    "p50": 8.76,
+    "p95": 9.32,
+    "max": 18.7,
+    "over_16_6": 5
+   },
+   "viewport": {
+    "fps": 113.3,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  },
+  {
+   "phase": "edit through LM-Chat",
+   "limit": "120",
+   "from": 1797970945.0812297,
+   "to": 1797970946.0812297,
+   "frames": 113,
+   "seconds": 1.0,
+   "p50": 8.68,
+   "p95": 9.67,
+   "max": 17.18,
+   "over_16_6": 1,
+   "viewport_frames": {
+    "frames": 82,
+    "seconds": 1.0,
+    "p50": 9.07,
+    "p95": 17.86,
+    "max": 25.92,
+    "over_16_6": 31
+   },
+   "viewport": {
+    "fps": 86.2,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true,
+   "moved_to": [
+    1.0,
+    2.0,
+    0.8
+   ],
+   "kinds": [
+    "role",
+    "user",
+    "tool",
+    "tool_result",
+    "role",
+    "assistant"
+   ],
+   "answer_words": 8,
+   "errors": [],
+   "whole_turn": {
+    "frames": 269,
+    "seconds": 2.37,
+    "p50": 8.76,
+    "p95": 9.44,
+    "max": 9.95,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 245,
+     "seconds": 2.37,
+     "p50": 8.8,
+     "p95": 17.35,
+     "max": 25.92,
+     "over_16_6": 23
+    }
+   }
+  },
+  {
+   "phase": "streaming",
+   "limit": "120",
+   "from": 1797970957.2729406,
+   "to": 1797970959.3951697,
+   "frames": 241,
+   "seconds": 2.12,
+   "p50": 8.71,
+   "p95": 9.3,
+   "max": 10.68,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 241,
+    "seconds": 2.12,
+    "p50": 8.71,
+    "p95": 9.28,
+    "max": 10.68,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 113.6,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true,
+   "kinds": [
+    "role",
+    "user",
+    "role",
+    "assistant"
+   ],
+   "answer_words": 225,
+   "errors": [],
+   "whole_turn": {
+    "frames": 312,
+    "seconds": 2.75,
+    "p50": 8.72,
+    "p95": 9.32,
+    "max": 10.68,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 312,
+     "seconds": 2.75,
+     "p50": 8.72,
+     "p95": 9.3,
+     "max": 10.68,
+     "over_16_6": 0
+    }
+   }
+  },
+  {
+   "phase": "edit through LM-Chat",
+   "limit": "120",
+   "from": 1797970965.678635,
+   "to": 1797970966.678635,
+   "frames": 113,
+   "seconds": 1.0,
+   "p50": 8.64,
+   "p95": 9.74,
+   "max": 17.57,
+   "over_16_6": 1,
+   "viewport_frames": {
+    "frames": 82,
+    "seconds": 1.0,
+    "p50": 9.04,
+    "p95": 17.99,
+    "max": 26.59,
+    "over_16_6": 31
+   },
+   "viewport": {
+    "fps": 99.6,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true,
+   "moved_to": [
+    1.0,
+    2.0,
+    0.8
+   ],
+   "kinds": [
+    "role",
+    "user",
+    "tool",
+    "tool_result",
+    "role",
+    "assistant"
+   ],
+   "answer_words": 8,
+   "errors": [],
+   "whole_turn": {
+    "frames": 229,
+    "seconds": 2.01,
+    "p50": 8.72,
+    "p95": 9.46,
+    "max": 9.85,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 200,
+     "seconds": 2.01,
+     "p50": 8.76,
+     "p95": 17.61,
+     "max": 26.59,
+     "over_16_6": 28
+    }
+   }
+  },
+  {
+   "phase": "idle, LM-Chat disabled",
+   "limit": "120",
+   "from": 1797970977.4088638,
+   "to": 1797970982.4023733,
+   "frames": 566,
+   "seconds": 4.99,
+   "p50": 8.73,
+   "p95": 9.33,
+   "max": 10.05,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 566,
+    "seconds": 4.99,
+    "p50": 8.74,
+    "p95": 9.32,
+    "max": 10.04,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 113.7,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  },
+  {
+   "phase": "plain edit, LM-Chat disabled",
+   "limit": "120",
+   "from": 1797970987.4836335,
+   "to": 1797970988.4836335,
+   "frames": 114,
+   "seconds": 1.0,
+   "p50": 8.68,
+   "p95": 9.56,
+   "max": 9.98,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 82,
+    "seconds": 1.0,
+    "p50": 8.9,
+    "p95": 17.92,
+    "max": 26.76,
+    "over_16_6": 30
+   },
+   "viewport": {
+    "fps": 89.1,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  },
+  {
+   "phase": "idle, LM-Chat window open",
+   "limit": "120",
+   "from": 1797970998.8307784,
+   "to": 1797971003.8293366,
+   "frames": 567,
+   "seconds": 5.0,
+   "p50": 8.73,
+   "p95": 9.34,
+   "max": 9.62,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 567,
+    "seconds": 5.0,
+    "p50": 8.72,
+    "p95": 9.32,
+    "max": 9.62,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 113.1,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  },
+  {
+   "phase": "streaming",
+   "limit": "120",
+   "from": 1797971009.8702297,
+   "to": 1797971012.400431,
+   "frames": 287,
+   "seconds": 2.53,
+   "p50": 8.74,
+   "p95": 9.3,
+   "max": 11.53,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 282,
+    "seconds": 2.53,
+    "p50": 8.73,
+    "p95": 9.3,
+    "max": 17.93,
+    "over_16_6": 5
+   },
+   "viewport": {
+    "fps": 113.4,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true,
+   "kinds": [
+    "role",
+    "user",
+    "role",
+    "assistant"
+   ],
+   "answer_words": 250,
+   "errors": [],
+   "whole_turn": {
+    "frames": 388,
+    "seconds": 3.42,
+    "p50": 8.74,
+    "p95": 9.34,
+    "max": 11.53,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 383,
+     "seconds": 3.42,
+     "p50": 8.73,
+     "p95": 9.39,
+     "max": 17.93,
+     "over_16_6": 5
+    }
+   }
+  },
+  {
+   "phase": "edit through LM-Chat",
+   "limit": "off",
+   "from": 1797971018.513876,
+   "to": 1797971019.513876,
+   "frames": 468,
+   "seconds": 1.0,
+   "p50": 1.97,
+   "p95": 2.9,
+   "max": 24.12,
+   "over_16_6": 1,
+   "viewport_frames": {
+    "frames": 82,
+    "seconds": 1.0,
+    "p50": 11.76,
+    "p95": 18.82,
+    "max": 30.25,
+    "over_16_6": 5
+   },
+   "viewport": {
+    "fps": 110.1,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true,
+   "moved_to": [
+    1.0,
+    2.0,
+    0.8
+   ],
+   "kinds": [
+    "role",
+    "user",
+    "tool",
+    "tool_result",
+    "role",
+    "assistant"
+   ],
+   "answer_words": 8,
+   "errors": [],
+   "whole_turn": {
+    "frames": 869,
+    "seconds": 1.77,
+    "p50": 1.95,
+    "p95": 2.9,
+    "max": 10.86,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 175,
+     "seconds": 1.77,
+     "p50": 9.55,
+     "p95": 15.15,
+     "max": 30.25,
+     "over_16_6": 4
+    }
+   }
+  },
+  {
+   "phase": "streaming",
+   "limit": "off",
+   "from": 1797971030.2540374,
+   "to": 1797971032.1642346,
+   "frames": 919,
+   "seconds": 1.91,
+   "p50": 2.02,
+   "p95": 2.94,
+   "max": 9.28,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 216,
+    "seconds": 1.91,
+    "p50": 8.68,
+    "p95": 10.95,
+    "max": 12.23,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 113.6,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true,
+   "kinds": [
+    "role",
+    "user",
+    "role",
+    "assistant"
+   ],
+   "answer_words": 200,
+   "errors": [],
+   "whole_turn": {
+    "frames": 1228,
+    "seconds": 2.53,
+    "p50": 1.99,
+    "p95": 2.94,
+    "max": 9.28,
+    "over_16_6": 0,
+    "viewport_frames": {
+     "frames": 286,
+     "seconds": 2.53,
+     "p50": 8.68,
+     "p95": 10.84,
+     "max": 12.23,
+     "over_16_6": 0
+    }
+   }
+  },
+  {
+   "phase": "idle, LM-Chat window open",
+   "limit": "off",
+   "from": 1797971037.276603,
+   "to": 1797971042.2775538,
+   "frames": 2632,
+   "seconds": 5.0,
+   "p50": 1.87,
+   "p95": 2.64,
+   "max": 3.39,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 568,
+    "seconds": 5.0,
+    "p50": 8.73,
+    "p95": 10.71,
+    "max": 12.27,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 113.4,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  },
+  {
+   "phase": "plain edit, LM-Chat disabled",
+   "limit": "off",
+   "from": 1797971047.4032993,
+   "to": 1797971048.4032993,
+   "frames": 548,
+   "seconds": 1.0,
+   "p50": 1.58,
+   "p95": 2.59,
+   "max": 8.28,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 84,
+    "seconds": 1.0,
+    "p50": 11.57,
+    "p95": 15.05,
+    "max": 28.11,
+    "over_16_6": 3
+   },
+   "viewport": {
+    "fps": 104.7,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  },
+  {
+   "phase": "idle, LM-Chat disabled",
+   "limit": "off",
+   "from": 1797971058.5266607,
+   "to": 1797971063.527021,
+   "frames": 2842,
+   "seconds": 5.0,
+   "p50": 1.6,
+   "p95": 2.41,
+   "max": 3.18,
+   "over_16_6": 0,
+   "viewport_frames": {
+    "frames": 567,
+    "seconds": 5.0,
+    "p50": 8.71,
+    "p95": 10.35,
+    "max": 11.78,
+    "over_16_6": 0
+   },
+   "viewport": {
+    "fps": 113.8,
+    "resolution": [
+     1280,
+     720
+    ],
+    "renderer": "rtx",
+    "stage": true
+   },
+   "ok": true
+  }
+ ],
+ "turns": 12,
+ "requests": 18,
+ "provider_errors": 0,
+ "run_loops": {
+  "main": {
+   "rateLimitEnabled": true,
+   "rateLimitFrequency": 120,
+   "rateLimitUseBusyLoop": false,
+   "update": {
+    "enabled": true
+   },
+   "rateLimitUsePrecisionSleep": false,
+   "syncToPresent": true
+  },
+  "rendering_0": {
+   "rateLimitEnabled": true,
+   "rateLimitFrequency": 120,
+   "rateLimitUseBusyLoop": false,
+   "update": {
+    "enabled": true
+   },
+   "rateLimitUsePrecisionSleep": false,
+   "syncToPresent": true
+  },
+  "present": {
+   "rateLimitEnabled": true,
+   "rateLimitFrequency": 120,
+   "rateLimitUseBusyLoop": false,
+   "update": {
+    "enabled": true
+   },
+   "rateLimitUsePrecisionSleep": false,
+   "syncToPresent": true
+  }
+ },
+ "viewport_found": true,
+ "viewport_ready_s": 2.3,
+ "settings": {
+  "/app/vsync": false,
+  "/app/runLoops/main/rateLimitEnabled": true,
+  "/app/runLoops/main/rateLimitFrequency": 120,
+  "/app/runLoopsGlobal/syncToPresent": false,
+  "/app/asyncRendering": true,
+  "/app/hydraEngine/waitIdle": false,
+  "/renderer/active": "rtx",
+  "/app/window/width": 1280,
+  "/app/window/height": 720,
+  "/rtx/post/dlss/execMode": 3,
+  "/rtx/rendermode": "RaytracedLighting"
+ },
+ "kit": "107.3.7+production.285824.9f6d3f04.gl",
+ "status": "Ready. Claude: claude-haiku-5-5",
+ "done": true,
+ "tag": "claude2",
+ "kind": "claude",
+ "provider": "Anthropic API, claude-haiku-5-5",
+ "window": "real, 1280x720",
+ "pause_s": 5.0,
+ "pause_after_edit_s": 10.0,
+ "before": {
+  "free_gpu_mib": 14150,
+  "models_loaded_in_lm_studio": null
+ },
+ "after": {
+  "free_gpu_mib": 14149,
+  "models_loaded_in_lm_studio": null
+ },
+ "stage_file_unchanged": true,
+ "log_errors": 0,
+ "rule_sha256": "b3deaa25bbb187f512443bce4cf1d71b348e891c24f1499989c412fb0b659c44",
+ "sampling_cost_cpu_pct": 0.1,
+ "docker_counters": 3
+}

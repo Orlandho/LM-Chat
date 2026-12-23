@@ -1,0 +1,61 @@
+name: Compatibility report
+description: You tried LM Chat with a Kit app, a model or an MCP client. Tell us how it went, even if everything worked.
+title: "Compatibility: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you: this is one of the most useful things you can send, and it needs no code. Puedes escribir en español.
+
+        What is still untested is in [Status and limits](https://github.com/Orlandho/LM-Chat#status-and-limits).
+  - type: input
+    id: tried
+    attributes:
+      label: What did you try it with?
+      description: The Kit app, the model and its server, or the MCP client, with versions.
+      placeholder: Ollama, with the name of the model
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: How did it go?
+      options:
+        - It worked
+        - Part of it worked
+        - It did not work
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What did you do, and what happened?
+      description: For example, whether it answered, read the scene, asked for approval, made the change and undid it. Say how many times you tried.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: LM Chat version
+      description: In Omniverse, it is in Window > Extensions. In a clone, use the output of `git rev-parse --short HEAD`. For a release ZIP, it is in the file name.
+      placeholder: 2.0.0, or a commit
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system and graphics card
+      placeholder: Windows 11, RTX 4070
+  - type: textarea
+    id: log
+    attributes:
+      label: Log or error text
+      description: Remove API keys, user names, private paths and private scene content first.
+      render: text
+  - type: checkboxes
+    id: clean
+    attributes:
+      label: Before you send it
+      options:
+        - label: I removed API keys and private data from everything above.
+          required: true

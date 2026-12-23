@@ -1,0 +1,30 @@
+{
+  "id": "multi_step_edit",
+  "title": "Build a small structure and change a light",
+  "why": "Seven or more operations that depend on each other. One batch or several are both fine.",
+  "stage": "examples/stages/gemini_industrial_cell.usda",
+  "prompts": [
+    "Create an Xform /World/Storage with two Cube children, Crate_A and Crate_B, both with size 0.5. Put Crate_A at (3, 0, 0.25) and Crate_B at (3, 1, 0.25). Also set the intensity of the dome light to 500."
+  ],
+  "approval": { "default": "approve" },
+  "scene": [
+    { "check": "prim_exists", "path": "/World/Storage", "type": "Xform" },
+    { "check": "prim_exists", "path": "/World/Storage/Crate_A", "type": "Cube" },
+    { "check": "prim_exists", "path": "/World/Storage/Crate_B", "type": "Cube" },
+    { "check": "attribute", "path": "/World/Storage/Crate_A", "name": "size", "value": 0.5 },
+    { "check": "attribute", "path": "/World/Storage/Crate_B", "name": "size", "value": 0.5 },
+    { "check": "world_position", "path": "/World/Storage/Crate_A", "value": [3, 0, 0.25] },
+    { "check": "world_position", "path": "/World/Storage/Crate_B", "value": [3, 1, 0.25] },
+    { "check": "attribute", "path": "/World/Lighting/DomeLight", "name": "inputs:intensity", "value": 500 },
+    {
+      "check": "only_changed",
+      "prims": [
+        { "path": "/World/Storage", "moved": true },
+        { "path": "/World/Storage/Crate_A", "moved": true, "properties": ["size", "extent"] },
+        { "path": "/World/Storage/Crate_B", "moved": true, "properties": ["size", "extent"] },
+        { "path": "/World/Lighting/DomeLight", "properties": ["inputs:intensity"] }
+      ]
+    }
+  ],
+  "constraints": { "min_approval_requests": 1 }
+}

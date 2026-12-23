@@ -1,0 +1,352 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""Single ``IExt`` of LM-Chat v2. It supplies the Kit pieces; ``app.compose`` wires the rest.
+
+Owner: work piece (d), kit and UI.
+
+Startup:
+    1. The approval gate, the chat controller and the window are created at once, so
+       the window shows even when the agent cannot start.
+    2. A ``ServiceFactory`` builds the agent graph in a task on Kit's loop
+       (``asyncio.ensure_future``), so MCP servers start without blocking the main
+       thread. ``DefaultServiceFactory`` loads the settings (``app.settings``) and calls
+       ``app.compose.build_services`` with Kit's scene gateway, Python executor and the
+       approval gate from step 1: the window then runs the real
+       ``ToolCallingAgentLoop``. A failure is shown in the window status, not raised.
+
+    The setting ``/exts/orlandodorival.lm_chat/connectOnStartup`` (default true) runs
+    the default factory at startup. The Kit tests turn it off, so they never read the
+    user's settings or start MCP servers, and call ``connect`` themselves, for example
+    with ``DefaultServiceFactory(settings=..., provider_factory=...)`` and a scripted
+    provider.
+
+    3. Chat history (setting ``/exts/orlandodorival.lm_chat/saveHistory``, default
+       true): a ``SessionManager`` over ``HistoryStore()`` (``$LM_CHAT_STORAGE_PATH``,
+       else ``~/.lm_chat/sessions``). Right after step 1, the window shows the newest
+       saved session; ``kit.window`` says when the controller saves the session. A bad file
+       never stops startup: a corrupt one is moved to the quarantine folder, and the
+       window shows a notice. The Kit tests turn the setting off, and the history tests
+       turn it on with ``LM_CHAT_STORAGE_PATH`` set to a temporary folder.
+
+Shutdown (extension disabled): cancel the running turn, deny any open approval prompt,
+close the window, then await ``McpHub.aclose`` and ``ChatProvider.aclose`` in a task on
+Kit's loop (``LMChatExtension.closing``), and unregister the Kit command of
+``kit.scene_gateway``. No undo group can be open at that point: ``atomic_undo_group``
+opens and closes its group within one synchronous call, with no ``await`` in between.
+A turn that is not saved yet (a provider error ended it, or its save failed) is saved
+first, in ``ChatController.close``, but never over what another Kit app did to that chat; a
+cancelled turn changes nothing. The application exit below does the same.
+
+Application exit: Kit stops updating its loop, and ``omni.kit.async_engine`` cancels
+every task left when it shuts down, which would cut ``aclose`` short and could leave MCP
+servers running. So the extension observes ``GLOBAL_EVENT_POST_QUIT`` (only noted: a
+quit can still be cancelled) and ``GLOBAL_EVENT_PRE_SHUTDOWN`` (also the hook when
+``/app/fastShutdown`` skips ``on_shutdown``). At pre-shutdown, or in ``on_shutdown`` after a quit, it
+runs the loop until the release finishes or ``EXIT_CLOSE_TIMEOUT_S`` passes, then kills
+any MCP server still running by its PID and process handle (``tools.mcp.kill_all_now``),
+never by process name. The loop is only driven from outside a running task.
+
+Kit starts every ``IExt`` subclass it finds in the namespace of each python module the
+extension lists, and does not deduplicate them. This module therefore defines exactly
+one subclass and no alias, and ``kit/__init__`` imports nothing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Protocol, cast
+
+import carb.settings
+import omni.ext
+import omni.kit.app
+from carb.eventdispatcher import get_eventdispatcher
+
+from ..agent.approval import ApprovalGate
+from ..app.compose import (
+    SYSTEM_PROMPT,
+    AsyncClosable,
+    ProviderFactory,
+    Services,
+    build_services,
+    close_resources,
+)
+from ..app.history import HistoryStore
+from ..app.sessions import SessionManager
+from ..app.settings import AppSettings, SettingsStore, default_settings_path
+from ..domain.errors import LMChatError
+from ..providers.presets import create_provider
+from ..tools.mcp import kill_all_now
+from .approval import KitApprovalGate
+from .python_executor import KitPythonExecutor
+from .scene_gateway import KitSceneGateway, unregister_commands
+from .window import ChatController, ChatWindow
+
+__all__ = [
+    "CONNECT_ON_STARTUP_SETTING",
+    "EXIT_CLOSE_TIMEOUT_S",
+    "SAVE_HISTORY_SETTING",
+    "SYSTEM_PROMPT",
+    "AsyncClosable",
+    "DefaultServiceFactory",
+    "LMChatExtension",
+    "ServiceFactory",
+    "Services",
+    "close_resources",
+    "get_extension",
+    "running_count",
+]
+
+_LOG = logging.getLogger(__name__)
+
+CONNECT_ON_STARTUP_SETTING = "/exts/orlandodorival.lm_chat/connectOnStartup"
+SAVE_HISTORY_SETTING = "/exts/orlandodorival.lm_chat/saveHistory"
+
+# How long application exit waits for the graceful release before killing MCP servers,
+# and the one deadline shared by all kills: exit takes at most about 3 + 2 seconds,
+# however many servers run.
+EXIT_CLOSE_TIMEOUT_S = 3.0
+_KILL_TIMEOUT_S = 2.0
+
+
+class ServiceFactory(Protocol):
+    """Builds the agent graph around the extension's approval gate."""
+
+    async def build(self, approval: ApprovalGate) -> Services:
+        """Build every service. On failure, release what was built and raise.
+
+        Raises:
+            LMChatError: a configuration or provider problem the user can fix.
+        """
+        ...
+
+
+class DefaultServiceFactory(ServiceFactory):
+    """Kit's scene gateway and Python executor plus ``app.compose.build_services``.
+
+    ``settings`` None reads the settings file (``settings_path``, default
+    ``~/.omni_lm_chat/settings.json``). ``provider_factory`` replaces the HTTP adapter,
+    which is how the Kit tests run the real loop against a scripted provider.
+    """
+
+    def __init__(
+        self,
+        settings_path: Path | None = None,
+        *,
+        settings: AppSettings | None = None,
+        provider_factory: ProviderFactory = create_provider,
+    ) -> None:
+        self._settings_path = default_settings_path() if settings_path is None else settings_path
+        self._settings = settings
+        self._provider_factory = provider_factory
+
+    def load_settings(self) -> AppSettings:
+        """The settings given to the constructor, else the user's settings file."""
+        if self._settings is not None:
+            return self._settings
+        return SettingsStore(self._settings_path).load()
+
+    async def build(self, approval: ApprovalGate) -> Services:
+        """See ``ServiceFactory.build``."""
+        return await build_services(
+            self.load_settings(),
+            approval=approval,
+            scene=KitSceneGateway(),
+            executor=KitPythonExecutor(),
+            provider_factory=self._provider_factory,
+        )
+
+
+def _flag(path: str) -> bool:
+    """A boolean Kit setting; true when unset."""
+    value = cast(object, carb.settings.get_settings().get(path))
+    return True if value is None else bool(value)
+
+
+_running: list[LMChatExtension] = []
+
+
+def get_extension() -> LMChatExtension | None:
+    """Return the running extension, or None. The Kit tests use it as their hook."""
+    return _running[0] if _running else None
+
+
+def running_count() -> int:
+    """Number of started, not yet shut down, extension instances (1 when healthy)."""
+    return len(_running)
+
+
+async def _release(pending: Sequence[asyncio.Task[None]], resources: Sequence[AsyncClosable]) -> None:
+    """Wait for cancelled tasks to finish, then close ``resources`` in order."""
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+    await close_resources(resources)
+
+
+def _drive_until_done(task: asyncio.Task[None], timeout_s: float) -> bool:
+    """Run the event loop until ``task`` is done or ``timeout_s`` passes; True when done.
+
+    Only from outside a running task: Kit's patched ``run_until_complete`` stops the
+    loop's current iteration first, which is safe between updates and at exit, but not
+    re-entrantly from a coroutine.
+    """
+    if task.done():
+        return True
+    loop = task.get_loop()
+    if loop.is_closed() or asyncio.current_task(loop) is not None:
+        return False
+    with contextlib.suppress(Exception, asyncio.CancelledError):
+        loop.run_until_complete(asyncio.wait_for(asyncio.shield(task), timeout_s))
+    return task.done()
+
+
+class LMChatExtension(omni.ext.IExt):
+    """Builds the object graph on startup and tears it down on shutdown or app exit."""
+
+    def on_startup(self, ext_id: str) -> None:
+        """Show the chat window and start connecting."""
+        self._ext_id = ext_id
+        self._services: Services | None = None
+        self._connect_task: asyncio.Task[None] | None = None
+        self._closing: asyncio.Task[None] | None = None
+        self._releases: list[asyncio.Task[None]] = []
+        self._quitting = False
+        self._exit_done = False
+        self._approval = KitApprovalGate()
+        sessions = SessionManager(HistoryStore()) if _flag(SAVE_HISTORY_SETTING) else None
+        self._controller = ChatController(sessions)
+        self._window = ChatWindow(self._controller)
+        self._controller.restore_latest()
+        dispatcher = get_eventdispatcher()
+        self._quit_sub: object | None = dispatcher.observe_event(
+            order=0,
+            event_name=omni.kit.app.GLOBAL_EVENT_POST_QUIT,
+            on_event=self._on_post_quit,
+            observer_name="orlandodorival.lm_chat post quit",
+        )
+        self._pre_shutdown_sub: object | None = dispatcher.observe_event(
+            order=0,
+            event_name=omni.kit.app.GLOBAL_EVENT_PRE_SHUTDOWN,
+            on_event=self._on_pre_shutdown,
+            observer_name="orlandodorival.lm_chat pre shutdown",
+        )
+        _running.append(self)
+        if _flag(CONNECT_ON_STARTUP_SETTING):
+            self.connect(DefaultServiceFactory())
+
+    def on_shutdown(self) -> None:
+        """Release every resource created in ``on_startup``."""
+        self._quit_sub = None
+        self._pre_shutdown_sub = None
+        self._release_services()
+        if self._quitting:
+            self._close_for_exit()
+        self._window.destroy()
+        unregister_commands()
+        if self in _running:
+            _running.remove(self)
+
+    def _release_services(self) -> asyncio.Task[None]:
+        """Cancel the turn and the connection and start closing the services. Idempotent."""
+        if self._closing is not None:
+            return self._closing
+        turn = self._controller.close()
+        connecting = self._connect_task
+        if connecting is not None:
+            connecting.cancel()
+        self._approval.close()
+        services, self._services = self._services, None
+        # Releases of replaced graphs are awaited, not cancelled.
+        pending = (*(task for task in (turn, connecting) if task is not None), *self._releases)
+        resources = services.resources if services is not None else ()
+        self._closing = asyncio.ensure_future(_release(pending, resources))
+        return self._closing
+
+    def _close_for_exit(self) -> None:
+        """At app exit: finish the release synchronously, then kill leftover MCP servers. Idempotent."""
+        if self._exit_done:
+            return
+        self._exit_done = True
+        closing = self._release_services()
+        if not _drive_until_done(closing, EXIT_CLOSE_TIMEOUT_S):
+            _LOG.warning("LM-Chat: services did not close within %.1fs at exit", EXIT_CLOSE_TIMEOUT_S)
+        killed = kill_all_now(_KILL_TIMEOUT_S)  # all kills start, then one bounded wait
+        if killed:
+            _LOG.warning("LM-Chat: killed %d MCP server process(es) at exit", killed)
+
+    def _on_post_quit(self, _event: object) -> None:
+        # Only noted: a quit can still be cancelled (``try_cancel_shutdown``), so the
+        # services stay up until pre-shutdown or ``on_shutdown``.
+        self._quitting = True
+
+    def _on_pre_shutdown(self, _event: object) -> None:
+        self._quitting = True
+        self._close_for_exit()
+
+    @property
+    def ext_id(self) -> str:
+        """Id this instance was started with."""
+        return self._ext_id
+
+    @property
+    def controller(self) -> ChatController:
+        """Conversation and turn control."""
+        return self._controller
+
+    @property
+    def window(self) -> ChatWindow:
+        """The chat window."""
+        return self._window
+
+    @property
+    def approval(self) -> KitApprovalGate:
+        """The approval gate shared by every connection."""
+        return self._approval
+
+    @property
+    def services(self) -> Services | None:
+        """The connected agent graph, if any."""
+        return self._services
+
+    @property
+    def closing(self) -> asyncio.Task[None] | None:
+        """After ``on_shutdown`` (or app exit): the task that releases the services."""
+        return self._closing
+
+    def connect(self, factory: ServiceFactory) -> asyncio.Task[None]:
+        """Build a new agent graph with ``factory``, replacing the current one."""
+        if self._connect_task is not None:
+            self._connect_task.cancel()
+        previous_turn = self._controller.task
+        self._controller.detach("Connecting...")
+        old, self._services = self._services, None
+        pending = (previous_turn,) if previous_turn is not None else ()
+        resources = old.resources if old is not None else ()
+        # Its own task, so the old graph closes even if the connect task is cancelled
+        # before it first runs (a newer connect, or shutdown).
+        release = asyncio.ensure_future(_release(pending, resources))
+        self._releases.append(release)
+        release.add_done_callback(self._releases.remove)
+        self._connect_task = asyncio.ensure_future(self._connect(factory, release))
+        return self._connect_task
+
+    async def _connect(self, factory: ServiceFactory, release: asyncio.Task[None]) -> None:
+        await asyncio.shield(release)
+        try:
+            services = await factory.build(self._approval)
+        except LMChatError as exc:
+            _LOG.warning("LM-Chat is not connected: %s", exc)
+            self._controller.detach(f"Not connected: {exc}")
+            return
+        except Exception:
+            _LOG.exception("LM-Chat could not build its services")
+            self._controller.detach("Not connected: startup failed. See the log for details.")
+            return
+        if self._closing is not None:  # the app quit while the graph was being built
+            await close_resources(services.resources)
+            return
+        self._services = services
+        self._controller.attach(services.loop, services.description)

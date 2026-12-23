@@ -1,0 +1,2 @@
+data: {"candidates": [{"content": {"parts": [{"functionCall": {"id": "fc-gem-1","name": "mcp__lmchat-test__get_weather","args": {"city": "Paris"}},"thoughtSignature": "CiQB0e2Kb-signature-gem-1"}],"role": "model"},"finishReason": "STOP","index": 0}],"usageMetadata": {"promptTokenCount": 140,"candidatesTokenCount": 12,"totalTokenCount": 190,"thoughtsTokenCount": 38},"modelVersion": "gemini-3.5-flash-lite","responseId": "resp-gem-fc-1"}
+
