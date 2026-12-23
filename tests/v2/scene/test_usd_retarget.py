@@ -139,6 +139,42 @@ def test_each_kind_of_opinion_of_a_sublayer_is_reported(
     assert sub.ExportToString() == before
 
 
+def test_a_follower_that_a_variant_holds_is_named_without_the_variant(usd: UsdApi) -> None:
+    """The stage has no prim at ``/Copy{look=a}Inner``, so that path would name none."""
+    layer = _layer(
+        usd,
+        """
+def Xform "Room"
+{
+    double3 xformOp:translate = (5, 0, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+def Xform "Chair"
+{
+}
+def Xform "Copy" (
+    variants = {
+        string look = "a"
+    }
+    prepend variantSets = "look"
+)
+{
+    variantSet "look" = {
+        "a" {
+            def Xform "Inner" (
+                prepend references = </Chair>
+            )
+            {
+            }
+        }
+    }
+}
+""",
+    )
+    result = _apply(usd, layer, MovePrim("/Chair", "/Room/Chair"))
+    assert result.followers == ("/Copy/Inner",)  # the chair got new ops to stay where it was
+
+
 @pytest.mark.parametrize("name", _ARCS + _TARGETS)
 def test_an_explicit_empty_list_and_another_file_stay_as_they_are(usd: UsdApi, name: str) -> None:
     layer = _layer(usd, _user("def") + _PRIMS)
