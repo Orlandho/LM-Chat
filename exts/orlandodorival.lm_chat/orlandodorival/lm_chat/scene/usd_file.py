@@ -6,11 +6,18 @@
 ``UsdSceneGateway`` and stay in memory: the file on disk changes only through ``save``
 (back to the same file) or ``export`` (to another path).
 
-Undo: ``checkpoint`` copies the root layer, its sublayers and the session layer as text,
-and notes the edit target; ``restore`` puts them back. Code that runs against the stage
-(``run_python``) can also edit a referenced layer: those layers can be large, so they
-are copied only when they hold unsaved edits, and are otherwise put back by reading
-their file again. A checkpoint is an opaque string: compare it or restore it, only.
+Undo: ``checkpoint`` names the version that the root layer, its sublayers and the session
+layer have now, and the edit target; ``restore`` puts them back. ``layer_history`` keeps the
+versions: of a change by a scene operation only what it replaced, of any other change the
+whole layer as it was. Code that runs against the stage (``run_python``) can also edit a
+referenced layer: those are kept only when they hold unsaved edits, and are otherwise put
+back by reading their file again.
+
+A checkpoint is an opaque string: compare it or restore it, only. Two are equal when the
+stage had the same content, also when it was changed and changed back in between. Hold the
+object that ``checkpoint`` returned for as long as it may be restored: its versions are freed
+with it, and a plain copy of its text does not hold them. ``undo_bytes`` says how much memory
+the checkpoints that are still held take.
 
 Saving: only the root layer is written. ``changed_sublayers`` names the other layers with
 edits, so that a host can say those are not saved. A save writes a temporary file next to
@@ -34,6 +41,7 @@ exported to another folder points at a path relative to that folder.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -48,6 +56,7 @@ from pxr import Sdf, Usd
 from ..domain.errors import SceneError, SceneUnavailableError
 from .file_lock import retry_while_locked
 from .gateway import SceneGateway
+from .layer_history import LayerHistory, Version
 from .list_stage_files import is_remote, path_key
 from .session_argument import SESSION_ARGUMENT, without_session_argument
 from .usd_gateway import UsdSceneGateway
@@ -57,6 +66,26 @@ _LOGGER = logging.getLogger(__name__)
 _CRATE_MAGIC = b"PXR-USDC"
 
 _Stamp = tuple[int, int]
+
+
+class _Checkpoint(str):
+    """The text of a checkpoint, with the versions that it needs, so that they are not freed."""
+
+    __slots__ = ("stage", "versions")
+
+    stage: UsdFileStage
+    versions: dict[str, Version]
+
+    def __eq__(self, other: object) -> bool:
+        if str.__eq__(self, other):
+            return True
+        return isinstance(other, _Checkpoint) and self.stage is other.stage and self.stage.same(self, other)
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
+
+    def __hash__(self) -> int:
+        return hash(_Checkpoint)  # two with another text can be equal
 
 
 class UsdFileStage:
@@ -70,12 +99,12 @@ class UsdFileStage:
         self._path = path
         self._stamp = stamp
         self._opened_at = opened_at
-        self._gateway = UsdSceneGateway(stage)
-        # Text of each local layer as on disk (the session layer: as opened), by identifier.
-        self._saved: dict[str, str] = {}
         # pxr hands out weak layer handles: these keep edited layers alive if code drops them.
         self._held: dict[str, Sdf.Layer] = {}
-        self._saved = self._local_texts()
+        self._histories: dict[str, LayerHistory] = {}
+        self._gateway = UsdSceneGateway(stage, self._history(layer))
+        # Digest of each local layer as on disk (the session layer: as opened), by identifier.
+        self._saved = {item.identifier: self._history(item).digest() for item in self._local_layers()}
 
     @classmethod
     def open(cls, path: str | os.PathLike[str]) -> UsdFileStage:
@@ -110,7 +139,12 @@ class UsdFileStage:
 
     @property
     def usd_stage(self) -> object:
-        """The ``pxr.Usd.Stage`` itself, for code that runs against it (``run_python``)."""
+        """The ``pxr.Usd.Stage`` itself, for code that runs against it (``run_python``).
+
+        Ask for it again before each run: what the code changes is then looked for in every layer.
+        """
+        for history in self._histories.values():
+            history.distrust()
         return self._stage
 
     @property
@@ -121,15 +155,48 @@ class UsdFileStage:
     # ------------------------------------------------------------------ undo
 
     def checkpoint(self) -> str:
-        """The layers' contents and the edit target, for ``restore`` (an opaque string)."""
+        """The layers' versions and the edit target, for ``restore`` (an opaque string: hold it)."""
         self._note_layers_saved_by_code()
-        texts = self._local_texts()
-        for layer in self._other_layers():
-            if layer.dirty or layer.anonymous:
-                texts[layer.identifier] = layer.ExportToString()
-                self._hold(layer)
+        layers = {layer.identifier: layer for layer in (*self._local_layers(), *self._edited_other_layers())}
+        versions = {name: self._history(layers[name]).version() for name in sorted(layers)}
+        numbers = {name: version.number for name, version in versions.items()}
+        checkpoint = _Checkpoint(json.dumps({"edit_target": self._edit_target(), "layers": numbers}))
+        checkpoint.stage, checkpoint.versions = self, versions
+        return checkpoint
+
+    def same(self, first: _Checkpoint, second: _Checkpoint) -> bool:
+        """Whether the stage had the same content at two checkpoints with another text."""
+        if json.loads(first)["edit_target"] != json.loads(second)["edit_target"]:
+            return False
+        if first.versions.keys() != second.versions.keys():
+            return False
+        try:
+            return all(
+                self._histories[name].same(version, second.versions[name])
+                for name, version in first.versions.items()
+            )
+        except SceneError:
+            _LOGGER.warning("cannot compare two checkpoints: taking them as different", exc_info=True)
+            return False
+
+    def content_id(self) -> str:
+        """Tells what the stage holds now from any other content, without keeping it as a checkpoint does.
+
+        It reads every layer, so it is slow for a large one.
+        """
+        layers = (*self._local_layers(), *self._edited_other_layers())
+        digests = {layer.identifier: self._history(layer).digest() for layer in layers}
+        text = json.dumps([self._edit_target(), digests], sort_keys=True)
+        return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+    @property
+    def undo_bytes(self) -> int:
+        """The memory that the checkpoints still held take, without the working copy of each layer."""
+        return sum(history.size for history in self._histories.values())
+
+    def _edit_target(self) -> str | None:
         target = self._stage.GetEditTarget().GetLayer()
-        return json.dumps({"edit_target": target.identifier if target else None, "layers": texts})
+        return target.identifier if target else None
 
     def restore(self, checkpoint: str) -> None:
         """Put the layers and the edit target back to ``checkpoint``.
@@ -142,11 +209,11 @@ class UsdFileStage:
         self._note_layers_saved_by_code()
         try:
             state = json.loads(checkpoint)
-            texts = cast("dict[str, str]", state["layers"])
-            for identifier, text in texts.items():
-                self._restore_layer(identifier, text)
+            numbers = cast("dict[str, object]", state["layers"])
+            for identifier, number in numbers.items():
+                self._restore_layer(identifier, number)
             for layer in self._other_layers():
-                if layer.identifier not in texts and layer.dirty and not layer.Reload(force=True):
+                if layer.identifier not in numbers and layer.dirty and not layer.Reload(force=True):
                     name = self._layer_name(layer)
                     raise SceneError(f"could not restore the stage: {name} cannot be read again")
             target = self._find_layer(state["edit_target"] or self._layer.identifier)
@@ -156,15 +223,13 @@ class UsdFileStage:
         except Exception as error:  # not a checkpoint, or pxr refused
             raise SceneError(f"could not restore the stage: {_first_line(error)}") from error
 
-    def _restore_layer(self, identifier: str, text: str) -> None:
-        layer = self._find_layer(identifier)
-        if layer.ExportToString() == text:
-            return
-        imported = layer.ImportFromString(text)
-        if imported and not layer.dirty:
-            _mark_edited(layer)
-        if not imported or layer.ExportToString() != text:
-            raise SceneError(f"could not restore the stage: layer {without_session_argument(identifier)}")
+    def _restore_layer(self, identifier: str, number: object) -> None:
+        history = self._history(self._find_layer(identifier))
+        version = history.find(number)
+        if version is None:
+            name = without_session_argument(identifier)
+            raise SceneError(f"could not restore the stage: that version of layer {name} is no longer kept")
+        history.restore(version)
 
     def _find_layer(self, identifier: str) -> Sdf.Layer:
         layer = self._held.get(identifier) or Sdf.Layer.FindOrOpen(identifier)
@@ -179,7 +244,7 @@ class UsdFileStage:
     def changed(self) -> bool:
         """True when the root layer differs from its file (as opened, or as last saved)."""
         self._note_layers_saved_by_code()
-        return self._layer.ExportToString() != self._saved[self._layer.identifier]
+        return self._history(self._layer).digest() != self._saved[self._layer.identifier]
 
     @property
     def changed_sublayers(self) -> tuple[str, ...]:
@@ -189,11 +254,10 @@ class UsdFileStage:
         """
         self._note_layers_saved_by_code()
         names: list[str] = []
-        for identifier, text in self._local_texts().items():
-            layer = self._find_layer(identifier)
-            if identifier == self._layer.identifier or not (layer.dirty or layer.anonymous):
+        for layer in self._local_layers():
+            if layer == self._layer or not (layer.dirty or layer.anonymous):
                 continue
-            if text != self._saved.get(identifier):
+            if self._history(layer).digest() != self._saved.get(layer.identifier):
                 names.append(self._layer_name(layer))
         names.extend(self._layer_name(layer) for layer in self._other_layers() if layer.dirty)
         return tuple(sorted(names))
@@ -211,25 +275,26 @@ class UsdFileStage:
         local = {layer.identifier for layer in self._local_layers()}
         return [layer for layer in self._stage.GetUsedLayers() if layer.identifier not in local]
 
-    def _local_texts(self) -> dict[str, str]:
-        layers = {layer.identifier: layer for layer in self._local_layers()}
-        for layer in layers.values():
-            self._hold(layer)
-        return {identifier: layers[identifier].ExportToString() for identifier in sorted(layers)}
+    def _edited_other_layers(self) -> list[Sdf.Layer]:
+        return [layer for layer in self._other_layers() if layer.dirty or layer.anonymous]
 
-    def _hold(self, layer: Sdf.Layer) -> None:
-        if layer.identifier not in self._held:
-            self._held[layer.identifier] = Sdf.Layer.FindOrOpen(layer.identifier) or layer
+    def _history(self, layer: Sdf.Layer) -> LayerHistory:
+        """The versions of ``layer``, which is held from now on."""
+        name = layer.identifier
+        if name not in self._histories:
+            self._held[name] = Sdf.Layer.FindOrOpen(name) or layer
+            self._histories[name] = LayerHistory(self._held[name])
+        return self._histories[name]
 
     def _note_layers_saved_by_code(self) -> None:
         """A file layer without unsaved edits equals its file: code may have saved it itself."""
         for layer in self._local_layers():
             if layer.dirty or layer.anonymous:
                 continue
-            text = layer.ExportToString()
-            if text == self._saved.get(layer.identifier):
+            digest = self._history(layer).digest()
+            if digest == self._saved.get(layer.identifier):
                 continue
-            self._saved[layer.identifier] = text
+            self._saved[layer.identifier] = digest
             if layer.identifier == self._layer.identifier:
                 self._stamp = _stamp(self._path)
 
@@ -262,7 +327,7 @@ class UsdFileStage:
         if not reloaded:
             raise SceneError(f"saved {self._path}, but could not read it again")
         self._stamp = _stamp(self._path)
-        self._saved[self._layer.identifier] = self._layer.ExportToString()
+        self._saved[self._layer.identifier] = self._history(self._layer).digest()
         return self._path
 
     def export(self, path: str | os.PathLike[str]) -> Path:
@@ -314,25 +379,6 @@ class UsdFileStage:
         finally:
             with contextlib.suppress(OSError):  # it must not hide why the write failed
                 retry_while_locked(lambda: temporary.unlink(missing_ok=True))
-
-
-def _mark_edited(layer: Sdf.Layer) -> None:
-    """Make ``layer.dirty`` true without changing the content.
-
-    ``ImportFromString`` leaves a clean crate layer clean although its content no longer
-    matches its file (a text layer becomes dirty). A clean layer counts as saved here, so
-    the restored content would be taken for what is on disk. Any edit sets the flag: this
-    one changes the layer's comment and puts it back.
-    """
-    root = layer.pseudoRoot
-    had_comment = root.HasInfo("comment")
-    comment = layer.comment
-    with Sdf.ChangeBlock():
-        layer.comment = f"{comment} "
-        if had_comment:
-            layer.comment = comment
-        else:
-            root.ClearInfo("comment")
 
 
 def _stamp(path: Path) -> _Stamp | None:

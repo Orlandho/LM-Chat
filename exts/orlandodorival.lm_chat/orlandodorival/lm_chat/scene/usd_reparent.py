@@ -65,6 +65,7 @@ from typing import Any
 
 from pxr import Gf, Pcp, Sdf, Usd, UsdGeom
 
+from .layer_history import Edits
 from .usd_values import from_vec3, set_common_ops
 
 _NOW = Usd.TimeCode.Default()
@@ -113,7 +114,9 @@ class _Before:
 class PrimMover:
     """Moves prims in ``layer``, the current edit target, for one batch of ops."""
 
-    def __init__(self, stage: Usd.Stage, layer: Sdf.Layer) -> None:
+    def __init__(self, stage: Usd.Stage, layer: Sdf.Layer, edits: Edits) -> None:
+        self.edits = edits
+        """Every place in ``layer`` that a move may have changed, and what the caller adds."""
         self._stage = stage
         self._layer = layer
         self._steps: list[_Moves] = []
@@ -146,11 +149,13 @@ class PrimMover:
             before.update(self._read(source, paths, edges))
         edit = Sdf.BatchNamespaceEdit()
         for source, target in paths.items():
+            self.edits.subtree(source)
+            self.edits.subtree(target)
             edit.Add(source, target)
         with Sdf.ChangeBlock():  # the stage never sees an internal reference to an old path
             if not self._layer.CanApply(edit) or not self._layer.Apply(edit):
                 raise ValueError(f"{cannot} in the root layer")
-            found = _retarget(self._layer, [paths], write=True)
+            found = _retarget(self._layer, [paths], self.edits)
             _retarget_metadata(self._layer, paths)
         self._steps.append(paths)
         for target in paths.values():
@@ -261,7 +266,7 @@ class PrimMover:
         """Identifiers of the other local layers that point to a path a prim no longer has."""
         layers = self._stage.GetLayerStack(includeSessionLayers=True) if self._steps else []
         others = [layer for layer in layers if layer != self._layer]
-        return tuple(str(other.identifier) for other in others if _retarget(other, self._steps, write=False))
+        return tuple(str(other.identifier) for other in others if _retarget(other, self._steps, None))
 
 
 def _names(moves: _Moves) -> str:
@@ -559,9 +564,11 @@ def _owner(spec_path: Sdf.Path) -> Sdf.Path:
 
 
 def _retarget(
-    layer: Sdf.Layer, steps: Sequence[_Moves], *, write: bool
+    layer: Sdf.Layer, steps: Sequence[_Moves], edits: Edits | None
 ) -> list[tuple[str, Sdf.Path, Sdf.Path]]:
-    """Find what points to a moved prim or below it; ``write``: point it to the new path.
+    """Find what points to a moved prim or below it.
+
+    With ``edits``, point it to the new path, and note there what is written.
 
     Covers relationship targets, attribute connections, inherits, specializes, internal
     references and payloads, and path expressions, in every variant, and the layer's
@@ -590,27 +597,31 @@ def _retarget(
             spec = spec.primSpec
         if spec is None:  # one target of a property, which has them all in its list
             continue
+        holder = spec_path.GetPrimOrPrimVariantSelectionPath()
         if (
             isinstance(spec, Sdf.AttributeSpec)
             and spec.typeName in _EXPRESSIONS
-            and _retarget_expressions(layer, spec, steps, write=write)
+            and _retarget_expressions(layer, spec, steps, write=edits is not None)
         ):
+            if edits is not None:
+                edits.prim(holder, spec.name)
             found.append(("pathExpression", _owner(spec_path), Sdf.Path.emptyPath))
         for name, field in (_ARCS if isinstance(spec, Sdf.PrimSpec) else _TARGETS).items():
             if not spec.HasInfo(field):
                 continue
-            edits = spec.GetInfo(field)
+            authored = spec.GetInfo(field)
             groups = ("explicit", "added", "prepended", "appended", "deleted", "ordered")
-            items = [item for group in groups for item in getattr(edits, f"{group}Items")]
+            items = [item for group in groups for item in getattr(authored, f"{group}Items")]
             changed = [new for new, item in ((new_item(item), item) for item in items) if new != item]
-            if changed and write:
+            if changed and edits is not None:
+                edits.prim(holder, *([spec.name] if name in _TARGETS else []))
                 getattr(spec, name).ModifyItemEdits(new_item)
             for new in changed:
                 found.append((name, _owner(spec_path), new if isinstance(new, Sdf.Path) else new.primPath))
     relocates = [(old, new) for old, new in layer.relocates]
     changed = [(_moved(old, steps), _moved(new, steps)) for old, new in relocates]
     if changed != relocates:
-        if write:
+        if edits is not None:  # it always holds the fields of the layer itself
             layer.relocates = changed
         found += [("relocates", Sdf.Path.absoluteRootPath, new) for _, new in changed]
     return found
