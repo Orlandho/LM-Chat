@@ -53,6 +53,15 @@ runs the loop until the release finishes or ``EXIT_CLOSE_TIMEOUT_S`` passes, the
 any MCP server still running by its PID and process handle (``tools.mcp.kill_all_now``),
 never by process name. The loop is only driven from outside a running task.
 
+Kit versions: nothing here asks which Kit this is. Kit itself says when an extension that
+``config/extension.toml`` requires is missing. Anything else that a Kit version may lack is
+looked for where it is used, and what does not need it goes on:
+
+- an event above: ``_observe`` logs what is lost. Without the pre-shutdown event, turning the
+  extension off also finishes the release at once, because it may be the exit;
+- undo groups (``kit.undo``), a Kit command and the folders of the asset resolver
+  (``kit.scene_gateway``): the tools that need them fail with a message that names what is missing.
+
 Kit starts every ``IExt`` subclass it finds in the namespace of each python module the
 extension lists, and does not deduplicate them. This module therefore defines exactly
 one subclass and no alias, and ``kit/__init__`` imports nothing.
@@ -63,7 +72,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Protocol, cast
 
@@ -71,7 +81,6 @@ import carb.settings
 import omni.ext
 import omni.kit.app
 import omni.usd
-from carb.eventdispatcher import get_eventdispatcher
 
 from ..agent.approval import ApprovalGate, SessionApproval
 from ..app.compose import (
@@ -195,6 +204,31 @@ async def _release(pending: Sequence[asyncio.Task[None]], resources: Sequence[As
     await close_resources(resources)
 
 
+def _stage_event_name(event: str) -> object:
+    """The name under which Kit sends ``omni.usd.StageEventType.<event>``."""
+    kinds = cast(object, omni.usd.StageEventType)
+    return cast(object, omni.usd.get_context().stage_event_name(getattr(kinds, event)))
+
+
+def _observe(name: Callable[[], object], on_event: Callable[[object], None], *, use: str) -> object | None:
+    """Observe a Kit event for as long as the result is kept. None if this Kit version has no such event.
+
+    ``name`` is called here, because looking it up can fail too. ``use`` says in the log what is lost.
+    """
+    try:
+        from carb.eventdispatcher import get_eventdispatcher  # noqa: PLC0415 - may be missing
+
+        return cast(
+            object,
+            get_eventdispatcher().observe_event(
+                order=0, event_name=name(), on_event=on_event, observer_name=f"orlandodorival.lm_chat: {use}"
+            ),
+        )
+    except Exception:
+        _LOG.warning("LM-Chat cannot %s: this Kit version lacks the event", use, exc_info=True)
+        return None
+
+
 def _drive_until_done(task: asyncio.Task[None], timeout_s: float) -> bool:
     """Run the event loop until ``task`` is done or ``timeout_s`` passes; True when done.
 
@@ -230,31 +264,23 @@ class LMChatExtension(omni.ext.IExt):
         self._controller = ChatController(sessions, self._session_approval)
         self._window = ChatWindow(self._controller)
         self._controller.restore_latest()
-        dispatcher = get_eventdispatcher()
-        self._quit_sub: object | None = dispatcher.observe_event(
-            order=0,
-            event_name=omni.kit.app.GLOBAL_EVENT_POST_QUIT,
-            on_event=self._on_post_quit,
-            observer_name="orlandodorival.lm_chat post quit",
+        self._quit_sub = _observe(
+            lambda: cast(object, omni.kit.app.GLOBAL_EVENT_POST_QUIT),
+            self._on_post_quit,
+            use="notice that Kit is closing",
         )
-        self._pre_shutdown_sub: object | None = dispatcher.observe_event(
-            order=0,
-            event_name=omni.kit.app.GLOBAL_EVENT_PRE_SHUTDOWN,
-            on_event=self._on_pre_shutdown,
-            observer_name="orlandodorival.lm_chat pre shutdown",
+        self._pre_shutdown_sub = _observe(
+            lambda: cast(object, omni.kit.app.GLOBAL_EVENT_PRE_SHUTDOWN),
+            self._on_pre_shutdown,
+            use="close its services before Kit exits",
         )
-        usd_context = omni.usd.get_context()
-        self._stage_subs: tuple[object, ...] = tuple(
-            cast(
-                object,
-                dispatcher.observe_event(
-                    order=0,
-                    event_name=usd_context.stage_event_name(event),
-                    on_event=self._on_stage_event,
-                    observer_name="orlandodorival.lm_chat stage",
-                ),
+        self._stage_subs = tuple(
+            _observe(
+                partial(_stage_event_name, event),
+                self._on_stage_event,
+                use=f"refresh its window when a stage is {event.lower()}",
             )
-            for event in (omni.usd.StageEventType.OPENED, omni.usd.StageEventType.CLOSED)
+            for event in ("OPENED", "CLOSED")
         )
         _running.append(self)
         if _flag(CONNECT_ON_STARTUP_SETTING):
@@ -262,11 +288,12 @@ class LMChatExtension(omni.ext.IExt):
 
     def on_shutdown(self) -> None:
         """Release every resource created in ``on_startup``."""
+        may_be_exit = self._quitting or self._pre_shutdown_sub is None
         self._quit_sub = None
         self._pre_shutdown_sub = None
         self._stage_subs = ()
         self._release_services()
-        if self._quitting:
+        if may_be_exit:
             self._close_for_exit()
         self._window.destroy()
         unregister_commands()
