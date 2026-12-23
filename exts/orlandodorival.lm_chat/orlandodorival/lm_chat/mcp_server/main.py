@@ -46,6 +46,8 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 
 PROGRAM = "python -m orlandodorival.lm_chat.mcp_server"
+COMMAND = "lmchat-mcp"
+"""The same program where the Python package is installed (``[project.scripts]`` of pyproject.toml)."""
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
@@ -54,10 +56,10 @@ EXIT_INTERRUPTED = 130
 _INTERRUPTS = tuple(getattr(signal, name) for name in ("SIGINT", "SIGBREAK") if hasattr(signal, name))
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """The command-line options."""
+def build_parser(program: str = PROGRAM) -> argparse.ArgumentParser:
+    """The command-line options. ``program`` is how the user started the server."""
     parser = argparse.ArgumentParser(
-        prog=PROGRAM,
+        prog=program,
         description="Serve LM-Chat's USD scene tools for one stage file over MCP (stdio).",
     )
     parser.add_argument("--stage", type=Path, required=True, metavar="FILE", help="USD file to open")
@@ -81,12 +83,17 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def run_command() -> int:
+    """The command ``lmchat-mcp``: ``main``, with that name in the help and in the errors."""
+    return main(program=COMMAND)
+
+
+def main(argv: Sequence[str] | None = None, *, program: str = PROGRAM) -> int:
     """Run the server until the client disconnects and return the exit code.
 
     Owns the process: it redirects file descriptor 1 and does not put it back.
     """
-    args = build_parser().parse_args(argv)
+    args = build_parser(program).parse_args(argv)
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     let_signals_stop_the_start()
     client = _take_stdout()
@@ -95,14 +102,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         return EXIT_INTERRUPTED
     except ModuleNotFoundError as error:
-        # The optional packages load here, so --help works without them.
-        return _fail(
-            EXIT_ERROR, f"missing package {error.name!r}; install the mcp-server extra (see README.md)"
-        )
+        # These packages load here, so --help works without them. A clone and the ZIP come without them.
+        reason = f"missing package {error.name!r}; install LM Chat's Python package again or, in a clone or "
+        reason += "with the ZIP, the packages of the mcp-server extra (see README.md)"
+        return _fail(program, EXIT_ERROR, reason)
     except SceneUnavailableError as error:
-        return _fail(EXIT_ERROR, str(error))
+        return _fail(program, EXIT_ERROR, str(error))
     except ConfigError as error:
-        return _fail(EXIT_USAGE, str(error))
+        return _fail(program, EXIT_USAGE, str(error))
 
 
 def _take_stdout() -> int:
@@ -238,6 +245,6 @@ class _ClientOutput(io.TextIOWrapper):
             self._on_closed()
 
 
-def _fail(code: int, message: str) -> int:
-    print(f"{PROGRAM}: error: {message}", file=sys.stderr)
+def _fail(program: str, code: int, message: str) -> int:
+    print(f"{program}: error: {message}", file=sys.stderr)
     return code

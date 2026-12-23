@@ -1,5 +1,6 @@
 # Archivos de compilacion y cache de Omniverse
 _build/
+dist/
 _compiler/
 _data/
 *.kit
