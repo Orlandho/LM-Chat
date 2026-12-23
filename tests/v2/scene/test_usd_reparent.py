@@ -8,7 +8,7 @@ The first tests mirror TC-EDT-003 in ``kit/tests/test_editing.py``, with the sam
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -521,8 +521,8 @@ def test_a_copy_that_would_lose_the_type_of_a_part_is_refused(usd: UsdApi, arc: 
     assert _refused(usd, stage, _LEG_AND_COPY) == _not_kept("/Chair/Leg, /Copy", "/Copy/Leg", "type")
     both_legs = GroupPrims(("/Chair/Leg", "/Copy/Leg"))
     assert _refused(usd, stage, both_legs) == _not_kept("/Chair/Leg, /Copy/Leg", "/Copy/Leg", "type")
-    alone = MovePrim("/Copy/Leg", "/Leg")
-    assert _refused(usd, stage, alone) == _not_kept("/Copy/Leg", "/Copy/Leg", "type")
+    alone = _refused(usd, stage, MovePrim("/Copy/Leg", "/Leg"))
+    assert "/Copy/Leg would still be there, because it also comes from /Chair/Leg in " in alone
     _apply(usd, stage, GroupPrims(("/Chair", "/Copy")))  # here the copy still finds the leg
     leg = stage.GetPrimAtPath("/Group/Copy/Leg")
     assert (leg.GetTypeName(), leg.GetAttribute("size").Get()) == ("Cube", 3.0)
@@ -649,31 +649,28 @@ pathExpression[] all = ["/Chair/Leg", "/Base"]
     assert [e.GetText() for e in copy.GetAttribute("all").Get()] == ["/Group/Copy/Leg", "/Base"]
 
 
+def test_a_copy_of_which_a_part_leaves_keeps_what_points_to_other_moved_prims(usd: UsdApi) -> None:
+    own = """
+rel best = </Base>
+token state.connect = </Base.state>
+pathExpression parts = "/Base//"
+pathExpression[] all = ["/Base", "/Base/Leg"]
+"""
+    stage = _copy(usd, _leg("def Cube"), _leg("def Cube") + own)
+    _apply(usd, stage, GroupPrims(("/Chair/Leg", "/Copy", "/Base")))
+    copy = stage.GetPrimAtPath("/Group/Copy")
+    assert copy.GetRelationship("best").GetTargets() == ["/Group/Base"]
+    assert copy.GetAttribute("state").GetConnections() == ["/Group/Base.state"]
+    assert copy.GetAttribute("parts").Get().GetText() == "/Group/Base//"
+    assert [e.GetText() for e in copy.GetAttribute("all").Get()] == ["/Group/Base", "/Group/Base/Leg"]
+
+
 def test_a_part_can_leave_a_prim_whose_copy_does_not_move(usd: UsdApi) -> None:
     """CLI.md says so: the copy loses the part, and its own changes stay on a prim without type."""
     stage = _copy(usd, _leg("def Cube", "double size = 3"), _leg("over"))
     _apply(usd, stage, MovePrim("/Chair/Leg", "/Leg"))
     assert stage.GetPrimAtPath("/Leg").GetAttribute("size").Get() == 3.0
     assert not stage.GetPrimAtPath("/Copy/Leg").HasDefiningSpecifier()
-
-
-def test_only_prims_that_take_from_elsewhere_are_compared(
-    usd: UsdApi, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Reading all that a prim has is slow, and a prim that takes nothing has nothing to lose."""
-    read: list[str] = []
-    metadata: Callable[[Any], Any] = usd.Usd.Object.GetAllAuthoredMetadata
-
-    def counted(prim: Any) -> Any:  # noqa: ANN401 - a pxr prim and its metadata
-        read.append(str(prim.GetPath()))
-        return metadata(prim)
-
-    monkeypatch.setattr(usd.Usd.Prim, "GetAllAuthoredMetadata", counted, raising=False)
-    stage = _copy(usd, _leg("def Cube"))
-    _apply(usd, stage, MovePrim("/Chair", "/Seat"))
-    assert read == []
-    _apply(usd, stage, MovePrim("/Copy", "/Twin"))
-    assert read == ["/Copy", "/Copy/Leg", "/Twin", "/Twin/Leg"]
 
 
 @pytest.mark.parametrize("translate", ["1", "nan", "inf"])

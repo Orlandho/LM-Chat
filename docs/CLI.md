@@ -95,10 +95,16 @@ relationships such as material bindings, connections, inherits, specializes, int
 and payloads, path expressions such as those of collections, relocates, the default prim and the
 render settings prim. A move that cannot keep the position, for example of an animated prim,
 fails and changes nothing. So does one after which a moved prim would lose or change what it takes
-from another prim, such as a child, its type or an attribute: if `/Copy` references `/Chair`, a
-group of `/Chair/Leg` and `/Copy` fails, because `/Copy` would lose its leg. Other layers are not
-edited: the result names those that still point to the old path, and the prims that reference a
-moved prim and may have moved with it.
+from another prim, layer or file, such as a child, its type or an attribute: if `/Copy` references
+`/Chair`, a group of `/Chair/Leg` and `/Copy` fails, because `/Copy` would lose its leg, also when
+the content of the leg comes from another file. What does not show is not lost: a value that the
+copy overrides, or a leg that it has deactivated.
+
+Other layers are not edited. The result names those that still point to the old path, such as a
+material binding in a sublayer, and the prims that reference a moved prim and may have moved with
+it. But the move fails when a reference, an inherit or another arc in such a layer or in a file
+gives a moved prim its content from the old path, and when another layer, such as the session
+layer, also has the prim to move.
 
 A move does not update, and does not report:
 
