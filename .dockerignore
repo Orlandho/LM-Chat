@@ -1,0 +1,8 @@
+# Only what the Dockerfile copies: nothing else of the clone, such as keys or scenes, reaches Docker.
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!exts/orlandodorival.lm_chat/orlandodorival
+exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit
+**/__pycache__
