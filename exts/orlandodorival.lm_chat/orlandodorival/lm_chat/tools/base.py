@@ -34,6 +34,14 @@ class Tool(Protocol):
         """
         ...
 
+    def must_ask(self, arguments: JsonObject) -> str:
+        """Say why the user must be asked about ``arguments`` even after approving WRITE calls in advance.
+
+        Empty when there is no such reason, as this default says. The text goes in the approval
+        dialog, so it quotes nothing from ``arguments``. Raises as ``preview`` does.
+        """
+        return ""
+
     async def run(self, arguments: JsonObject) -> str:
         """Execute the tool and return the text sent back to the model.
 

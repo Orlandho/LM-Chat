@@ -246,6 +246,7 @@ async def test_audit_counts_every_write_that_was_not_approved() -> None:
 def test_audited_stage_still_reads_and_never_saves() -> None:
     stage = AuditedStage(open_stage(EXAMPLE_STAGE), ScriptedGate((), NO))
     assert stage.gateway.describe_prim(BLUE).type_name == "Cube"
+    assert stage.gateway.stage_key() is None  # the loop asks for it before each write
     assert stage.path == open_stage(EXAMPLE_STAGE).path
     with pytest.raises(PermissionError):
         stage.save()

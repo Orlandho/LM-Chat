@@ -117,7 +117,8 @@ class TerminalApprovalGate(ApprovalGate):
     Rules (see ``agent.approval.ApprovalGate``):
         - The prompt shows the tool name, its effect and the ``Tool.preview`` summary.
         - ``ApprovalPolicy.APPROVE_WRITES``, or the answer "a", approves WRITE calls for
-          the rest of the session. EXTERNAL calls are never approved without asking.
+          the rest of the session, also those with a ``must_ask`` reason: there may be
+          nobody to ask. EXTERNAL calls are never approved without asking.
         - When stdin is not a terminal there is nobody to ask: those calls are AUTO_DENIED.
         - ``ApprovalPolicy.DENY_ALL`` answers AUTO_DENIED to every call, without asking.
         - Any answer other than y/yes (or a/all for WRITE), and the end of the input,

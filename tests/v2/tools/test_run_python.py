@@ -25,6 +25,7 @@ def test_spec_is_external_and_honest() -> None:
     spec = RunPythonTool(FakeExecutor(ExecutionOutcome("", None, 0.0))).spec
     assert spec.name == "run_python"
     assert spec.effect is ToolEffect.EXTERNAL
+    assert spec.on_stage  # so the agent loop refuses it on a stage opened after the turn started
     assert "not sandboxed" in spec.description
     assert spec.parameters()["required"] == ["code"]
 

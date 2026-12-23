@@ -6,8 +6,9 @@ The extension's ``DefaultServiceFactory`` builds the graph exactly as at startup
 (``app.compose.build_services``: real ``ToolCallingAgentLoop``, real
 ``KitSceneGateway``, real ``KitPythonExecutor``, the extension's ``KitApprovalGate``),
 with one stand-in: the provider, which replays scripted rounds and never opens a
-network connection. The approval prompt is answered programmatically. ``run_python`` is
-off by default, so its tests turn on ``allow_python_in_kit``.
+network connection. The approval prompt is answered programmatically, except where a test
+is about what its checkbox and its button do. ``run_python`` is off by default, so its
+tests turn on ``allow_python_in_kit``.
 
 Flow under test: user message -> the provider asks for ``apply_scene_ops`` (create a
 prim, set its transform) -> the WRITE approval gate -> the Kit scene gateway applies
@@ -25,19 +26,23 @@ import omni.kit.app
 import omni.kit.test
 import omni.kit.undo
 import omni.usd
+from omni.kit import ui_test
 
 from ...agent.approval import ApprovalDecision
-from ...agent.tool_calling_loop import DENIED_TEXT, ToolCallingAgentLoop
+from ...agent.tool_calling_loop import DENIED_TEXT, STAGE_CHANGED_TEXT, ToolCallingAgentLoop
 from ...app.settings import AppSettings, ProviderProfile
 from ...domain.events import Done, FinishReason, StreamEvent, TextDelta, ToolCallDelta
 from ...domain.messages import Message, Role, ToolCall, ToolResult
 from ...domain.tools import ToolEffect
 from ...providers.base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig, ProviderKind
+from ..approval import PROMPT_TITLE
 from ..extension import DefaultServiceFactory, LMChatExtension, get_extension
 from ..scene_gateway import KitSceneGateway
 
 _T = TypeVar("_T")
 
+_APPROVE = f"{PROMPT_TITLE}//Frame/**/Button[*].identifier=='lm_chat_approval_approve'"
+_REMEMBER = f"{PROMPT_TITLE}//Frame/**/CheckBox[*].identifier=='lm_chat_approval_remember'"
 _BOX = "/AcceptanceBox"
 _BALL = "/AcceptanceBall"
 _SCENE_OPS = (
@@ -237,6 +242,107 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         self.assertIn("unknown tool", results[0].content)
         self.assertFalse(_prim_exists(_BALL))
         self.assertEqual(_undo_steps(), 0)
+
+    async def _approve_after_opening_another_stage(self, call: ToolCall, effect: ToolEffect) -> None:
+        """The prompt waits, the user opens a new stage, then ticks "remember" and clicks Approve.
+
+        An EXTERNAL prompt has no checkbox, so there ``answer`` asks to remember.
+        """
+        provider = ScriptedProvider([_tool_round(call), _text_round("Another stage is open.")])
+        await self._connect(provider, python=True)
+        approval = self._extension.approval
+        turn = _require(self._extension.controller.submit("Add it"), "turn task")
+        self.assertTrue(await _wait_until(lambda: approval.pending is not None), "no approval prompt")
+        self.assertEqual(_require(approval.pending, "request").effect, effect)
+
+        await omni.usd.get_context().new_stage_async()  # Kit closes the first one
+        omni.kit.undo.clear_stack()
+        await ui_test.human_delay()
+        if effect is _WRITE:
+            await ui_test.find(_REMEMBER).click()
+            await ui_test.find(_APPROVE).click()
+        else:
+            self.assertIsNone(ui_test.find(_REMEMBER))
+            approval.answer(_APPROVED, remember=True)
+        await asyncio.wait_for(turn, timeout=30)
+
+        for path in (_BOX, _BALL):
+            self.assertFalse(_prim_exists(path), path)
+        self.assertEqual(_undo_steps(), 0)
+        self.assertFalse(approval.remembers_writes)
+        results = _results_for(provider.requests[1], call)
+        self.assertEqual([(r.content, r.is_error) for r in results], [(STAGE_CHANGED_TEXT, True)])
+        shown = ("tool_error", f"{call.name} failed: {STAGE_CHANGED_TEXT}")
+        self.assertIn(shown, self._extension.window.transcript())
+
+    async def test_a_batch_approved_after_opening_another_stage_is_not_applied(self) -> None:
+        """apply_scene_ops: the stage that is open now stays as it was, and the window says why."""
+        call = ToolCall("call-scene-switch", "apply_scene_ops", _SCENE_OPS)
+        await self._approve_after_opening_another_stage(call, _WRITE)
+
+    async def test_python_approved_after_opening_another_stage_does_not_run(self) -> None:
+        """run_python: the same, because its code would get the stage that is open now."""
+        call = ToolCall("call-python-switch", "run_python", _PYTHON)
+        await self._approve_after_opening_another_stage(call, _EXTERNAL)
+
+    async def test_a_turn_goes_on_in_the_stage_that_its_python_opened(self) -> None:
+        """The code makes a stage and the next edit lands in it, but asks in spite of the opt-in."""
+        edit = ToolCall("call-edit", "apply_scene_ops", _SCENE_OPS)
+        code = '{"code": "omni.usd.get_context().new_stage()"}'
+        opening = ToolCall("call-new-stage", "run_python", code)
+        done = _text_round("Done.")
+        rounds = [_tool_round(edit), done, _tool_round(opening), _tool_round(edit), done]
+        provider = ScriptedProvider(rounds)
+        await self._connect(provider, python=True)
+        approval = self._extension.approval
+        turn = _require(self._extension.controller.submit("Make a box"), "turn task")
+        self.assertTrue(await _wait_until(lambda: approval.pending is not None), "no approval prompt")
+        approval.answer(_APPROVED, remember=True)
+        await asyncio.wait_for(turn, timeout=30)
+        self.assertTrue(approval.remembers_writes)
+        first = KitSceneGateway().stage_key()
+
+        turn = _require(self._extension.controller.submit("Make a new stage with a box"), "turn task")
+        for call in (opening, edit):
+            asked = await _wait_until(
+                lambda name=call.name: approval.pending is not None and approval.pending.tool_name == name
+            )
+            self.assertTrue(asked, f"no approval prompt for {call.name}")
+            self.assertEqual(_prim_exists(_BOX), call is opening)  # the new stage is empty
+            approval.answer(_APPROVED)
+        await asyncio.wait_for(turn, timeout=30)
+
+        self.assertNotIn(KitSceneGateway().stage_key(), (None, first))
+        self.assertTrue(_prim_exists(_BOX))
+        self.assertFalse(approval.remembers_writes)
+        self.assertFalse(_results_for(provider.requests[-1], edit)[-1].is_error)
+
+    async def test_the_session_approval_covers_neither_another_stage_nor_a_host_path(self) -> None:
+        """With the opt-in, an edit runs, a URL asks, and so does any edit on a stage opened later."""
+        call = ToolCall("call-session", "apply_scene_ops", _SCENE_OPS)
+        url = (
+            f'{{"ops": [{{"action": "set_attribute", "path": "{_BOX}", '
+            '"name": "inputs:file", "value": "https://host.invalid/a.png"}]}'
+        )
+        texture = ToolCall("call-url", "apply_scene_ops", url)
+        done = _text_round("Done.")
+        rounds = [_tool_round(call), done, _tool_round(texture), done, _tool_round(call), done]
+        await self._connect(ScriptedProvider(rounds))
+        approval = self._extension.approval
+        turn = _require(self._extension.controller.submit("Make a box"), "turn task")
+        self.assertTrue(await _wait_until(lambda: approval.pending is not None), "no approval prompt")
+        approval.answer(_APPROVED, remember=True)
+        await asyncio.wait_for(turn, timeout=30)
+        self.assertTrue(_prim_exists(_BOX))
+        self.assertTrue(approval.remembers_writes)
+
+        await self._run_turn("Use this texture", _DENIED, _WRITE, texture.name)
+        self.assertTrue(approval.remembers_writes)
+
+        await omni.usd.get_context().new_stage_async()
+        self.assertFalse(approval.remembers_writes)
+        await self._run_turn("Make a box here", _DENIED, _WRITE, call.name)
+        self.assertFalse(_prim_exists(_BOX))
 
     async def test_run_python_needs_approval_and_is_one_undo_step(self) -> None:
         """run_python is EXTERNAL: it waits for approval, runs once, and one undo reverts both commands."""

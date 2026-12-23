@@ -116,7 +116,7 @@ sequenceDiagram
 
     User->>Window: type a prompt, press Send
     Window->>Agent: run_turn(history, user message) in an asyncio task
-    Agent->>Scene: snapshot(limits) for the system message
+    Agent->>Scene: stage_key(), then snapshot(limits) for the system message
     Agent->>Provider: stream(ChatRequest with tools)
     Provider-->>Agent: TextDelta and ReasoningDelta events
     Agent-->>Window: deltas, rendered as they arrive
@@ -127,6 +127,7 @@ sequenceDiagram
     alt user approves
         User-->>Gate: Approve
         Gate-->>Agent: APPROVED
+        Agent->>Scene: stage_key(), to refuse the call if another stage is open now
         Agent->>Tool: run(arguments)
         Tool->>Scene: apply(ops)
         Scene->>Undo: begin_group, Kit commands for each op, end_group
