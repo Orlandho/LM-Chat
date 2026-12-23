@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 
@@ -238,6 +239,75 @@ def test_failed_batch_restores_the_root_layer(usd: UsdApi, failed_index: int, fa
     assert raised.value.rolled_back is True
     assert raised.value.reason
     assert stage.GetRootLayer().ExportToString() == before
+
+
+def test_a_rollback_that_leaves_the_stage_changed_is_not_reported_as_done(usd: UsdApi) -> None:
+    """Other code can react to the rollback itself, as an extension that listens to the stage does."""
+    stage = usd.new_world()
+    layer = stage.GetRootLayer()
+    before = layer.ExportToString()
+
+    def on_change(_notice: object, _stage: object) -> None:
+        if not stage.GetPrimAtPath("/World/New"):
+            layer.comment = "written by a listener"
+
+    listener = usd.Tf.Notice.Register(usd.Usd.Notice.ObjectsChanged, on_change, stage)
+    try:
+        with pytest.raises(SceneApplyError) as raised:
+            usd.gateway.UsdSceneGateway(stage).apply(
+                [CreatePrim("/World/New", "Cube"), DeletePrims(("/World/Missing",))]
+            )
+    finally:
+        listener.Revoke()
+    assert raised.value.failed_index == 1
+    assert raised.value.rolled_back is False
+    assert layer.ExportToString() != before
+
+
+def _under_another_layer(usd: UsdApi) -> Any:  # noqa: ANN401 - a pxr Usd.Stage; pxr has no stubs
+    """``new_world`` with opinions that an edit of the root layer cannot change.
+
+    A sublayer also defines ``/World/Cube``, and the session layer, which is stronger, binds
+    ``/World/Sphere`` to another material.
+    """
+    stage = usd.new_world()
+    sub = usd.Sdf.Layer.CreateAnonymous("sub.usda")
+    sub.ImportFromString('#usda 1.0\ndef "World"\n{\n    def Cube "Cube"\n    {\n    }\n}\n')
+    stage.GetRootLayer().subLayerPaths.append(sub.identifier)
+    blue = usd.UsdShade.Material.Define(stage, "/World/Looks/Blue")
+    with usd.Usd.EditContext(stage, stage.GetSessionLayer()):
+        usd.UsdShade.MaterialBindingAPI.Apply(stage.GetPrimAtPath("/World/Sphere")).Bind(blue)
+    return stage
+
+
+@pytest.mark.parametrize(
+    ("op", "reason"),
+    [
+        (DeletePrims(("/World/Cube",)), "prims still exist after deleting them: ['/World/Cube']"),
+        (
+            BindMaterial("/World/Sphere", "/World/Looks/Red"),
+            "/World/Sphere is not bound to /World/Looks/Red",
+        ),
+        (MovePrim("/World/Cube", "/World/Box"), "/World/Cube was not moved to /World/Box"),
+    ],
+    ids=["delete", "bind", "move"],
+)
+def test_an_op_without_its_effect_fails_and_is_rolled_back(usd: UsdApi, op: SceneOp, reason: str) -> None:
+    """The edit of the root layer works, but the stage does not show it: never report it as applied."""
+    stage = _under_another_layer(usd)
+    before = stage.GetRootLayer().ExportToString()
+    with pytest.raises(SceneApplyError) as raised:
+        usd.gateway.UsdSceneGateway(stage).apply([op])
+    assert (raised.value.reason, raised.value.rolled_back) == (reason, True)
+    assert stage.GetRootLayer().ExportToString() == before
+
+
+@pytest.mark.parametrize("new_path", ["/World/Looks", "/World/Looks/Inner", "/World/Looks/Red/Inner"])
+def test_a_move_to_itself_or_below_itself_says_so(usd: UsdApi, new_path: str) -> None:
+    """Refused by name before anything is edited, not by whatever the layer says of it."""
+    with pytest.raises(SceneApplyError) as raised:
+        usd.gateway.UsdSceneGateway(usd.new_world()).apply([MovePrim("/World/Looks", new_path)])
+    assert raised.value.reason == "cannot move /World/Looks to itself or below itself"
 
 
 def test_good_ops_apply_together(usd: UsdApi) -> None:
