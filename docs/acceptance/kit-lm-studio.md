@@ -100,13 +100,14 @@ renders the viewport asynchronously, so the two can differ. Target: 60 frames pe
 
 - **Cost of LM-Chat in the update loop,** with its window open and while streaming: small next to the time that one frame
   has at 60 frames per second.
-- **Single slow updates.** A few single updates missed the target, at both settings. Most were idle; two were in edits
+- **Single slow updates.** A few single updates took longer than 16.6 ms, at both settings. Most were idle; two were in edits
   through LM-Chat and two in plain edits. In the run without a window, one fell in a streaming turn, before the answer's
   first text.
 - **Edits.** With gemma, an edit through LM-Chat took the viewport longer than a plain edit. With the limit off, the plain
-  edits of that run met the target and those through LM-Chat did not. Without a model both took about the same. This
-  suggests that the extra time comes from the model working during the edit. It was not isolated: no plain edit was
-  measured while gemma was answering, GPU and CPU use were not measured, and streaming alone did not slow the viewport.
+  edits of that run met the target and those through LM-Chat did not. Without a model both took about the same at the
+  default limit, and with the limit off LM-Chat's edits were no slower than plain ones. This suggests that the extra time
+  comes from the model working during the edit. It was not isolated: no plain edit was measured while gemma was
+  answering, GPU and CPU use were not measured, and streaming alone did not slow the viewport.
 - **What remains without LM-Chat.** At the default limit every kind of edit misses the target: a frame that is not ready
   for one update waits for the next.
 - **Idle is not a steady pass.** At the default limit, the idle phases of the rehearsal passed. With a visible window,

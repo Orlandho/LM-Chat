@@ -46,13 +46,13 @@ they show.
 | Kit's default limit | **Pass** in every phase | **Fail** during an edit, with and without LM-Chat |
 | The main loop's limit off | **Pass** in every phase | **Fail** during an edit through LM-Chat, by a narrow margin; a plain edit passes |
 
-- **It is the slowest frames that miss it.** On average the viewport stayed above 60 frames per second during an edit,
+- **It is the slower frames that miss it, and they are not rare.** On average the viewport stayed above 60 frames per second during an edit,
   with and without LM-Chat. The average does not replace the target.
 - **At the default limit, LM-Chat makes little difference to the viewport during an edit.** In run 2 the 95th percentile
   was about the same as for the same move made by a Kit command with LM-Chat disabled. In run 1 it was very slightly
   higher.
-- **LM-Chat does add single slow updates to an edit.** In run 2, three updates of the main loop missed the target in edits
-  through LM-Chat, and none in plain edits. The update loop still passes.
+- **LM-Chat does add single slow updates to an edit.** In run 2, three updates of the main loop took longer than 16.6 ms in
+  edits through LM-Chat, and none in plain edits. The update loop still passes.
 - **With the limit off,** an edit through LM-Chat was slightly slower than a plain one in both runs. In run 2 the
   difference was smaller than the spread between repetitions.
 - **Idle and streaming pass** once the renderer has settled after an edit.
