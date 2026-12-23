@@ -44,7 +44,13 @@ Who enforces it:
     runs, with nothing in between. So if the user opens another stage (or the same file
     again) while a prompt waits and then approves, neither stage changes, and the window says
     why. This covers `apply_scene_ops` and `run_python` (`ToolSpec.on_stage`), not MCP tools.
-    It lasts for the rest of the turn, also when approved code is what opened the other stage.
+    It lasts for the rest of the turn.
+  - There is one way to another stage within a turn: approved `run_python` code that opens it, as
+    in "make a new stage and build a table". The turn goes on in the stage that is open when the
+    code ends, and its next edit asks, because an approval for the session ended with the first
+    stage. The loop does this only if nothing else ran between the start and the end of the call,
+    so a stage that the user opened while a call waited is refused. So is one opened by any other
+    tool, or by code that only schedules the opening for later.
 - **The approval contract.** `ApprovalRequest` refuses a READ effect (`agent/approval.py`).
 - **The gate** (`kit/approval.py`, `KitApprovalGate`). It shows the tool name, the
   effect, the preview and, on demand, the raw arguments. Only WRITE prompts offer
@@ -297,7 +303,8 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
   and the code that runs is the code that was shown. The tests keep their own copy of
   the table (`tests/v2/security/invisible.py`).
 - With two real stages, approving `apply_scene_ops` or `run_python` after opening the second
-  one changes neither.
+  one changes neither. When approved code opens the second one, the next edit asks, also with
+  an approval for the session, and changes only that one.
 - MCP server processes see neither the names nor the values of provider keys planted in
   the test's environment.
 
@@ -313,6 +320,9 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
   is told by the attribute's name and value alone. So it misses code that a node reads from an
   attribute with another name (for example, one connected to `inputs:script`), a drive letter
   mapped to a share, and a local link to one.
+- **Approved code that draws frames.** `run_python` code that calls Kit's `app.update()` lets the
+  user act while it runs. A stage that the user opens in that time passes for one that the code
+  opened, so the turn goes on in it. Its next edit still asks.
 - **The command line's approvals in advance.** `--approve-writes`, and the answer `a`, approve every
   WRITE call of the run, also those that always ask in the window. The flag is for runs where
   there may be nobody to ask. The CLI has one stage and one chat, so neither can change under it.

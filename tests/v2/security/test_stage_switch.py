@@ -3,7 +3,9 @@
 """An approval is for the stage the user saw it on (LMCHAT-83).
 
 The approval prompt does not stop the user from opening another stage. The claim under test,
-on two real stages: approving after that changes neither of them.
+on two real stages: approving after that changes neither of them. Approved code may open a
+stage for the rest of its turn, and then the edits of that stage ask, whatever was approved
+for the first one.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalRequest
+from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalRequest, SessionApproval
 from orlandodorival.lm_chat.agent.tool_calling_loop import STAGE_CHANGED_TEXT
 from orlandodorival.lm_chat.domain import (
     ApplyResult,
@@ -25,9 +27,10 @@ from orlandodorival.lm_chat.domain import (
     SceneOp,
     SceneSnapshot,
     SnapshotLimits,
+    ToolEffect,
 )
 from orlandodorival.lm_chat.scene.gateway import SceneGateway
-from orlandodorival.lm_chat.tools.run_python import RunPythonTool
+from orlandodorival.lm_chat.tools.run_python import CodeExecutor, ExecutionOutcome, RunPythonTool
 from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools
 
 from ..agent.fakes import text_round, tool_round
@@ -95,3 +98,36 @@ async def test_approving_after_opening_another_stage_changes_neither(
     assert executor.codes == []
     (result,) = results(events)
     assert (result.content, result.is_error, result.trusted) == (STAGE_CHANGED_TEXT, True, True)
+
+
+async def test_the_session_approval_does_not_follow_the_code_to_the_stage_it_opened(usd: Usd) -> None:
+    first, second = usd.world("first"), usd.world("second")
+    before = layer_text(first)
+    scene = OpenStage(usd, first)
+    session = SessionApproval(scene.stage_key)
+    session.remember(scene.stage_key())
+
+    class Opening(CodeExecutor):
+        def execute(self, code: str) -> ExecutionOutcome:
+            scene.open(second)
+            return ExecutionOutcome("", None, 0.0)
+
+    class SessionGate(RecordingGate):
+        async def request(self, request: ApprovalRequest) -> ApprovalDecision:
+            return ApprovalDecision.APPROVED if session.covers(request) else await super().request(request)
+
+    edits = [(f"c{number}", *DELETE) for number in (1, 3)]
+    code = ("c2", "run_python", arguments(code="omni.usd.get_context().new_stage()"))
+    model = ObedientModel(tool_round(edits[0], code, edits[1]), text_round("Done."))
+    gate = SessionGate(ApprovalDecision.APPROVED)
+    tools = [*make_scene_tools(scene), RunPythonTool(Opening())]
+    events = await run_turn(make_loop(model, tools, gate, scene))
+
+    assert [(r.call_id, r.effect) for r in gate.requests] == [
+        ("c2", ToolEffect.EXTERNAL),
+        ("c3", ToolEffect.WRITE),
+    ]
+    assert [result.is_error for result in results(events)] == [False, False, False]
+    assert not second.GetPrimAtPath("/World/Cube")  # by the edit that asked
+    assert layer_text(first) != before  # by the one before the switch
+    assert not session.active

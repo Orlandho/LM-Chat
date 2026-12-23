@@ -24,7 +24,9 @@ Behavior:
 - ``print`` output is captured with ``contextlib.redirect_stdout``. ``sys.stdout`` is
   process-wide, so output written by other code during the run is captured too.
 - ``stage`` is the stage open when the code runs. The agent loop makes sure that it is the
-  one the turn started with (``ToolSpec.on_stage``).
+  one of the turn (``ToolSpec.on_stage``). If the code opens another one before it ends, that
+  one becomes the turn's. Code that calls ``app.update()`` lets the user act meanwhile, so a
+  stage that the user opens then passes for the code's; its next edit still asks.
 - A long-running or endless loop blocks Kit's main thread; there is no timeout for
   synchronous code.
 """

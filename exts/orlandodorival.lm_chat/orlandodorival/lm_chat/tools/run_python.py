@@ -320,7 +320,11 @@ class RunPythonTool(Tool):
         return "\n".join(parts)
 
     async def run(self, arguments: JsonObject) -> str:
-        """See ``Tool.run``. A failing run raises ``ToolExecutionError`` with its stdout."""
+        """See ``Tool.run``. A failing run raises ``ToolExecutionError`` with its stdout.
+
+        Never suspends, so the agent loop can tell a stage that the code opened from one that
+        the user opened meanwhile.
+        """
         code = _code_argument(arguments)
         outcome = self._executor.execute(code)
         if outcome.error is not None:

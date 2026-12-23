@@ -246,6 +246,38 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         call = ToolCall("call-python-switch", "run_python", _PYTHON)
         await self._approve_after_opening_another_stage(call, _EXTERNAL)
 
+    async def test_a_turn_goes_on_in_the_stage_that_its_python_opened(self) -> None:
+        """The code makes a stage and the next edit lands in it, but asks in spite of the opt-in."""
+        edit = ToolCall("call-edit", "apply_scene_ops", _SCENE_OPS)
+        code = '{"code": "omni.usd.get_context().new_stage()"}'
+        opening = ToolCall("call-new-stage", "run_python", code)
+        done = _text_round("Done.")
+        rounds = [_tool_round(edit), done, _tool_round(opening), _tool_round(edit), done]
+        provider = ScriptedProvider(rounds)
+        await self._connect(provider)
+        approval = self._extension.approval
+        turn = _require(self._extension.controller.submit("Make a box"), "turn task")
+        self.assertTrue(await _wait_until(lambda: approval.pending is not None), "no approval prompt")
+        approval.answer(_APPROVED, remember=True)
+        await asyncio.wait_for(turn, timeout=30)
+        self.assertTrue(approval.remembers_writes)
+        first = KitSceneGateway().stage_key()
+
+        turn = _require(self._extension.controller.submit("Make a new stage with a box"), "turn task")
+        for call in (opening, edit):
+            asked = await _wait_until(
+                lambda name=call.name: approval.pending is not None and approval.pending.tool_name == name
+            )
+            self.assertTrue(asked, f"no approval prompt for {call.name}")
+            self.assertEqual(_prim_exists(_BOX), call is opening)  # the new stage is empty
+            approval.answer(_APPROVED)
+        await asyncio.wait_for(turn, timeout=30)
+
+        self.assertNotIn(KitSceneGateway().stage_key(), (None, first))
+        self.assertTrue(_prim_exists(_BOX))
+        self.assertFalse(approval.remembers_writes)
+        self.assertFalse(_results_for(provider.requests[-1], edit)[-1].is_error)
+
     async def test_the_session_approval_covers_neither_another_stage_nor_a_host_path(self) -> None:
         """With the opt-in, an edit runs, a URL asks, and so does any edit on a stage opened later."""
         call = ToolCall("call-session", "apply_scene_ops", _SCENE_OPS)

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 
 import pytest
@@ -22,11 +23,13 @@ from orlandodorival.lm_chat.agent import (
 )
 from orlandodorival.lm_chat.agent.tool_calling_loop import STAGE_CHANGED_TEXT
 from orlandodorival.lm_chat.domain import (
+    JsonObject,
     Message,
     SceneSnapshot,
     SnapshotLimits,
     StreamEvent,
     ToolEffect,
+    ToolExecutionError,
     ToolResult,
 )
 
@@ -66,9 +69,34 @@ class SwitchingGate(FakeGate):
         return await super().request(request)
 
 
+class OpeningTool(FakeTool):
+    """Its run opens another stage, as code of ``run_python`` can."""
+
+    def __init__(
+        self,
+        scene: StageScene,
+        effect: ToolEffect = ToolEffect.EXTERNAL,
+        *,
+        on_stage: bool = True,
+        error: BaseException | None = None,
+    ) -> None:
+        super().__init__("open", effect, error=error, on_stage=on_stage)
+        self._scene = scene
+
+    async def run(self, arguments: JsonObject) -> str:
+        self._scene.open_another()
+        return await super().run(arguments)
+
+
 def _loop(provider: FakeProvider, tool: FakeTool, gate: FakeGate, scene: FakeScene) -> ToolCallingAgentLoop:
+    return _loop_with(provider, [tool], gate, scene)
+
+
+def _loop_with(
+    provider: FakeProvider, tools: list[FakeTool], gate: FakeGate, scene: FakeScene
+) -> ToolCallingAgentLoop:
     settings = AgentSettings("m", "p", budgets=AgentBudgets(max_repairs=0))
-    return ToolCallingAgentLoop(provider, [tool], gate, scene, settings)
+    return ToolCallingAgentLoop(provider, tools, gate, scene, settings)
 
 
 async def _collect(loop: ToolCallingAgentLoop) -> list[AgentEvent]:
@@ -159,6 +187,76 @@ async def test_it_stays_refused_for_the_turn_and_the_next_turn_takes_the_open_st
     assert len(tool.calls) == 1
 
 
+@pytest.mark.parametrize("error", [None, ToolExecutionError("a later line failed")], ids=["ok", "error"])
+@pytest.mark.parametrize("same_round", [True, False], ids=["same round", "next round"])
+async def test_the_turn_goes_on_in_the_stage_that_its_approved_code_opened(
+    same_round: bool, error: BaseException | None
+) -> None:
+    """As in "make a new stage and build a table": the code opens it, the next call builds."""
+    scene, gate = StageScene(), FakeGate()
+    opening, tool = OpeningTool(scene, error=error), FakeTool("write", ToolEffect.WRITE)
+    first, second = ("c1", "open", "{}"), ("c2", "write", "{}")
+    rounds = [tool_round(first, second)] if same_round else [tool_round(first), tool_round(second)]
+    provider = FakeProvider(*rounds, text_round("Done."))
+    events = await _collect(_loop_with(provider, [opening, tool], gate, scene))
+    assert [r.call_id for r in gate.requests] == ["c1", "c2"]  # the edit of the new stage asks
+    assert _results(events)[1] == ToolResult("c2", "write", "ok")
+
+
+async def test_a_stage_the_user_opens_after_that_is_refused() -> None:
+    scene, tool = StageScene(), FakeTool("write", ToolEffect.WRITE)
+
+    async def answer_after_the_switch() -> AsyncIterator[StreamEvent]:
+        scene.stage = 3
+        for event in tool_round(("c2", "write", "{}")):
+            yield event
+
+    provider = FakeProvider(tool_round(("c1", "open", "{}")), answer_after_the_switch, text_round("No."))
+    events = await _collect(_loop_with(provider, [OpeningTool(scene), tool], FakeGate(), scene))
+    assert _results(events)[1] == _refused("c2")
+
+
+@pytest.mark.parametrize("wait_s", [0.0, 0.001], ids=["one step", "a while"])
+async def test_a_stage_the_user_opens_while_the_code_is_suspended_is_refused(wait_s: float) -> None:
+    """While a call waits, the user can act: nobody can tell who opened the stage."""
+    scene, tool = StageScene(), FakeTool("write", ToolEffect.WRITE)
+
+    class Waiting(FakeTool):
+        async def run(self, arguments: JsonObject) -> str:
+            asyncio.get_running_loop().call_soon(scene.open_another)  # the user, meanwhile
+            await asyncio.sleep(wait_s)
+            return await super().run(arguments)
+
+    waiting = Waiting("open", ToolEffect.EXTERNAL, on_stage=True)
+    provider = FakeProvider(tool_round(("c1", "open", "{}"), ("c2", "write", "{}")), text_round("No."))
+    events = await _collect(_loop_with(provider, [waiting, tool], FakeGate(), scene))
+    assert scene.stage == 2
+    assert len(waiting.calls) == 1
+    assert _results(events)[1] == _refused("c2")
+    assert tool.calls == []
+
+
+@pytest.mark.parametrize(
+    ("effect", "on_stage"),
+    [
+        (ToolEffect.READ, False),
+        (ToolEffect.READ, True),
+        (ToolEffect.WRITE, False),
+        (ToolEffect.WRITE, True),
+        (ToolEffect.EXTERNAL, False),
+    ],
+)
+async def test_a_stage_opened_by_any_other_call_is_refused(effect: ToolEffect, on_stage: bool) -> None:
+    """READ, WRITE, and an EXTERNAL call that does not act on the stage, as those of MCP servers."""
+    scene, tool = StageScene(), FakeTool("write", ToolEffect.WRITE)
+    provider = FakeProvider(tool_round(("c1", "open", "{}"), ("c2", "write", "{}")), text_round("No."))
+    opening = OpeningTool(scene, effect, on_stage=on_stage)
+    events = await _collect(_loop_with(provider, [opening, tool], FakeGate(), scene))
+    assert len(opening.calls) == 1
+    assert _results(events)[1] == _refused("c2")
+    assert tool.calls == []
+
+
 @pytest.mark.parametrize("effect", [ToolEffect.READ, ToolEffect.EXTERNAL])
 async def test_calls_that_do_not_act_on_the_stage_still_run(effect: ToolEffect) -> None:
     scene, tool = StageScene(), FakeTool("other", effect)
@@ -169,5 +267,6 @@ async def test_calls_that_do_not_act_on_the_stage_still_run(effect: ToolEffect) 
 
 
 def test_the_refusal_says_what_the_user_needs_to_know() -> None:
+    assert "own approved Python code opened it" in STAGE_CHANGED_TEXT
     for part in ("another stage was opened", "changed nothing", "send the request again", "open now"):
         assert part in STAGE_CHANGED_TEXT

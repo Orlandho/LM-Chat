@@ -109,7 +109,8 @@ contract text is in each docstring.
   - When a budget is exhausted, the loop makes one final request with no tools, so
     the user always gets an answer.
   - `TurnFinished.new_messages` is the only way to update the history.
-  - A call that acts on the stage runs only on the stage that was open when the turn started.
+  - A call that acts on the stage runs only on the stage that was open when the turn started, or
+    on one that approved `run_python` code of the same turn opened.
 
 ### Error model
 
@@ -142,7 +143,10 @@ terminal event.
      command line, with one stage and maybe nobody to ask, keeps its opt-in for every `WRITE`.
    - `EXTERNAL`: asks for approval on every call. It is never remembered.
    - An approval is for the stage that was open when the turn started. On another one, a call that
-     acts on the stage is refused, before asking and again right before it runs.
+     acts on the stage is refused, before asking and again right before it runs. The exception is a
+     stage that an approved `EXTERNAL` call that acts on the stage (`run_python`) opened itself: the
+     turn goes on in it, and the opt-in does not. The loop accepts it only if the call never
+     suspended, because then the user could not have opened it.
 3. **`run_python` runs trusted code. It is not a sandbox.**
    - The code runs in the Kit process with every right that process has: files,
      network, subprocesses, Kit settings and extensions.

@@ -20,6 +20,10 @@ into the next round. The loop, not the tools, enforces the effect rules:
   (``SceneGateway.stage_key``). On another one it gets ``STAGE_CHANGED_TEXT``, which is
   neither a denial nor a repair: before the user is asked, and again right before the tool
   runs, because the user can open a stage while the prompt waits (LMCHAT-83).
+- A stage that such an EXTERNAL call (``run_python``) opens becomes the one of the turn, so
+  that "make a new stage and build a table" works. Only if the call never suspended: then
+  nothing else ran, so the approved code opened it (``kit/python_executor.py`` tells of the
+  one exception).
 
 Budgets (``AgentBudgets``) are counted separately. A tool round is a response that
 requests tools. A repair is a tool round with at least one invalid call: unknown
@@ -150,9 +154,10 @@ REPEATED_DENIAL_TEXT = (
 )
 # The window shows this text to the user too.
 STAGE_CHANGED_TEXT = (
-    "Not run: another stage was opened, or the stage was closed, after this turn started. This call "
-    "changed nothing in any stage. Do not retry it in this turn. Tell the user to send the request "
-    "again if they want it on the stage that is open now."
+    "Not run: another stage was opened, or the stage was closed, after this turn started. A turn can "
+    "change another stage only if its own approved Python code opened it, and it was open when that "
+    "code ended. This call changed nothing in any stage. Do not retry it in this turn. Tell the user "
+    "to send the request again if they want it on the stage that is open now."
 )
 FINAL_ROUND_NOTICE = (
     "[LM-Chat] This note comes from the app, not from a tool: the tool limit of this turn was "
@@ -239,7 +244,7 @@ class _TurnState:
 
     def __init__(self, user_message: Message, budgets: AgentBudgets, stage: object) -> None:
         self.messages: list[Message] = [user_message]
-        self.stage = stage  # SceneGateway.stage_key when the turn started
+        self.stage = stage  # SceneGateway.stage_key when the turn started, or after its code opened one
         self.budgets = budgets
         self.tool_rounds = 0
         self.repairs = 0
@@ -392,7 +397,7 @@ class ToolCallingAgentLoop(AgentLoop):
                     result, invalid = prepared.result, prepared.invalid
                 else:
                     yield ToolCallStarted(call, prepared.tool.spec.effect)
-                    result, invalid = await self._execute(call, prepared, state.stage)
+                    result, invalid = await self._execute(call, prepared, state)
                 tally.invalid = tally.invalid or invalid
             state.messages.append(Message.tool(result))
             yield ToolCallFinished(result)
@@ -540,11 +545,30 @@ class ToolCallingAgentLoop(AgentLoop):
             text = f"Error: the call could not be prepared ({type(exc).__name__})."
             return _reject(call, text, invalid=False)
 
-    async def _execute(self, call: ToolCall, ready: _Ready, stage: object) -> tuple[ToolResult, bool]:
-        """Run an approved call. Returns the result and whether it was an invalid call."""
+    async def _execute(self, call: ToolCall, ready: _Ready, state: _TurnState) -> tuple[ToolResult, bool]:
+        """Run an approved call, on the stage of the turn if it acts on one.
+
+        Returns the result and whether it was an invalid call. A stage that the code of an
+        EXTERNAL call opened becomes the one of the turn.
+        """
         # Nothing suspends between this check and the tool: entering the timeout does not.
-        if self._is_on_another_stage(ready.tool, stage):
+        if self._is_on_another_stage(ready.tool, state.stage):
             return ToolResult(call.id, call.name, STAGE_CHANGED_TEXT, is_error=True), False
+        spec = ready.tool.spec
+        if spec.effect is not ToolEffect.EXTERNAL or not spec.on_stage:
+            return await self._run_tool(call, ready)
+        # Callbacks run in order, so if the call suspends, this one runs before the call goes on.
+        # If it never ran, the user could not act meanwhile, so the code opened the stage.
+        suspended = asyncio.Event()
+        probe = asyncio.get_running_loop().call_soon(suspended.set)
+        outcome = await self._run_tool(call, ready)
+        probe.cancel()
+        if not suspended.is_set():
+            state.stage = self._stage_key()
+        return outcome
+
+    async def _run_tool(self, call: ToolCall, ready: _Ready) -> tuple[ToolResult, bool]:
+        """Run the tool. Returns the result and whether it was an invalid call."""
         external = ready.tool.spec.effect is ToolEffect.EXTERNAL
         timeout_s = self._settings.budgets.tool_timeout_s
         invalid = False
