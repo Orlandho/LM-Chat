@@ -331,6 +331,20 @@ def test_a_refused_turn_without_changes_leaves_nothing() -> None:
     assert conversation(history, NOW, Fit(), EFFECTS) == (*other, *other, *NOW)
 
 
+@pytest.mark.parametrize("fit", STEPS)
+def test_no_form_of_a_conversation_has_the_words_of_a_refused_turn(fit: Fit) -> None:
+    args = json.dumps({"path": "/World/BAD"})
+    refused = (
+        Message.user("BAD"),
+        *_used("write", "applied 1 op(s) as one undo step; created: /World/BAD", args=args),
+        Message.assistant("BAD"),
+    )
+    history = (Message.user("q" * 9_000), Message.assistant("a"), *_refused(refused))
+    sent = conversation(history, NOW, fit, EFFECTS)
+    assert "BAD" not in repr(sent)
+    assert sent[-2].content == f"{REFUSED_NOTE}\n- write: applied 1 op(s) as one undo step"
+
+
 def test_the_note_of_a_refused_turn_quotes_neither_the_user_nor_the_calls() -> None:
     args = json.dumps({"ops": [{"path": "/World/BAD", "values": {"a": ["Evil Words"]}}]})
     turn = (
@@ -397,6 +411,16 @@ async def test_a_request_is_shortened_twice_at_most() -> None:
     result = end.new_messages[-1].tool_result
     assert result is not None
     assert result.content == "r" * 9_000  # the chat keeps it whole
+
+
+async def test_the_chat_keeps_a_result_whole_that_later_rounds_send_cut() -> None:
+    first, second = tool_round(("c1", "read", "{}")), tool_round(("c2", "read", "{}"))
+    events, requests = await _run(first, [FULL], second, text_round("ok"), history=(), output="r" * 9_000)
+    assert _steps(events) == [2]
+    sent = [m.tool_result.content for m in requests[-1].messages if m.tool_result is not None]
+    assert ["characters left out here" in content for content in sent] == [True, True]
+    stored = [m.tool_result.content for m in _end(events).new_messages if m.tool_result is not None]
+    assert stored == ["r" * 9_000] * 2
 
 
 async def test_a_request_with_nothing_to_shorten_is_not_sent_again() -> None:

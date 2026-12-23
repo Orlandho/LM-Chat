@@ -557,6 +557,15 @@ async def test_a_call_that_ran_when_the_turn_stopped_may_have_changed_something(
     ]
 
 
+async def test_a_read_after_a_change_does_not_hide_the_change_from_a_stop() -> None:
+    hang = _Hang()
+    calls = tool_round(("c1", "write", "{}"), ("c2", "read", "{}"))
+    events = await _stopped(_loop(FakeProvider(calls, hang), [_write(), FakeTool("read")]), hang.started)
+    end = _finished(events)
+    assert end.reason is TurnEndReason.STOPPED
+    assert [m.tool_result.content for m in end.new_messages if m.tool_result] == ["made it", "ok"]
+
+
 async def test_a_call_that_waited_for_approval_when_the_turn_stopped_never_ran() -> None:
     second = asyncio.Event()
 
