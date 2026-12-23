@@ -22,7 +22,7 @@ Every tool declares one effect in its `ToolSpec` (`domain/tools.py`, `ToolEffect
 | Effect | Meaning | Tools | Approval |
 |---|---|---|---|
 | `READ` | Reads the stage or app state. | `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack` | Never asked. |
-| `WRITE` | Changes the open stage through `SceneGateway.apply`, as one undo step. | `apply_scene_ops` | Asked before each call. The prompt offers "Approve stage changes for the rest of this session", off by default. |
+| `WRITE` | Changes the open stage through `SceneGateway.apply`, as one undo step. | `apply_scene_ops` | Asked before each call. The prompt offers "Approve stage changes for this session (this stage and chat only)", off by default. Some changes ask even then (see the gate, below). |
 | `EXTERNAL` | May act beyond the stage: files, network, processes, Kit settings. | `run_python`, every MCP tool (`mcp__<server>__<tool>`) | Asked before every call. Never remembered. |
 
 Who enforces it:
@@ -39,11 +39,32 @@ Who enforces it:
   - That refusal is not a decision of the user, and nothing records it as one. Its result
     starts with "Denied automatically: the user already denied this same call in this
     turn", in the CLI and in the Kit window; `--json` emits no `approval` object for it.
+  - A call acts on the stage that was open when the turn started, or not at all. The loop
+    compares `SceneGateway.stage_key` before it asks the user, and again right before the tool
+    runs, with nothing in between. So if the user opens another stage (or the same file
+    again) while a prompt waits and then approves, neither stage changes, and the window says
+    why. This covers `apply_scene_ops` and `run_python` (`ToolSpec.on_stage`), not MCP tools.
+    It lasts for the rest of the turn, also when approved code is what opened the other stage.
 - **The approval contract.** `ApprovalRequest` refuses a READ effect (`agent/approval.py`).
 - **The gate** (`kit/approval.py`, `KitApprovalGate`). It shows the tool name, the
   effect, the preview and, on demand, the raw arguments. Only WRITE prompts offer
   "remember". Closing the prompt, cancelling the turn or shutting the extension down
   counts as `DENIED`. Requests are shown one at a time.
+- **The approval for the session** (`agent/approval.py`, `SessionApproval`). While it is
+  active, the window shows "Stage changes are approved for this session." with an "Ask again"
+  button that withdraws it.
+  - It ends when another stage is open, compared at each call, and when the user opens another
+    chat, starts a new one or deletes the open one. Ticking "remember" in a prompt that was
+    shown for a stage that is no longer open approves nothing in advance.
+  - It does not cover a `set_attribute` that can run code or make USD contact another machine
+    (`Tool.must_ask`). The prompt then says why it asks. Those are:
+    - a value that names another machine: a UNC path or any `scheme://` (`scene/host_names.py`);
+    - a USD variable expression (it starts with a backtick), because it can stand for any path;
+    - `inputs:script`, `inputs:scriptPath` and `inputs:usePath`, which hold or choose the code of
+      OmniGraph's Script Node, and, to be cautious, any attribute whose last name part contains
+      "script" or "code".
+  - An attribute name with a control character is refused, because USD ignores what follows a
+    NUL: `inputs:usePath`, a NUL and `:x` would set `inputs:usePath` under another name.
 
 ## `run_python` is trusted code, not a sandbox
 
@@ -275,6 +296,8 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
 - The approval summary shows the characters of the hidden-character table as escapes,
   and the code that runs is the code that was shown. The tests keep their own copy of
   the table (`tests/v2/security/invisible.py`).
+- With two real stages, approving `apply_scene_ops` or `run_python` after opening the second
+  one changes neither.
 - MCP server processes see neither the names nor the values of provider keys planted in
   the test's environment.
 
@@ -286,7 +309,13 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
   the settings file reaches that server, and the allowlisted variables (such as `PATH`
   and the user profile paths) reach every server.
 - **Remembered WRITE approvals.** After the user opts in, `apply_scene_ops` runs without
-  asking for the rest of the session. The changes stay undoable.
+  asking, deletions included, until the opt-in ends. The changes stay undoable. What always asks
+  is told by the attribute's name and value alone. So it misses code that a node reads from an
+  attribute with another name (for example, one connected to `inputs:script`), a drive letter
+  mapped to a share, and a local link to one.
+- **The command line's approvals in advance.** `--approve-writes`, and the answer `a`, approve every
+  WRITE call of the run, also those that always ask in the window. The flag is for runs where
+  there may be nobody to ask. The CLI has one stage and one chat, so neither can change under it.
 - **Prompt injection.** Scene text (prim names, attribute values, asset paths, layer
   identifiers) and tool output can steer the model. READ results, including scene text,
   are not wrapped in the envelope. `audit_missing_assets` and `get_layer_stack` write
