@@ -6,7 +6,8 @@ The extension's ``DefaultServiceFactory`` builds the graph exactly as at startup
 (``app.compose.build_services``: real ``ToolCallingAgentLoop``, real
 ``KitSceneGateway``, real ``KitPythonExecutor``, the extension's ``KitApprovalGate``),
 with one stand-in: the provider, which replays scripted rounds and never opens a
-network connection. The approval prompt is answered programmatically.
+network connection. The approval prompt is answered programmatically, except where a test
+is about what its checkbox and its button do.
 
 Flow under test: user message -> the provider asks for ``apply_scene_ops`` (create a
 prim, set its transform) -> the WRITE approval gate -> the Kit scene gateway applies
@@ -23,6 +24,7 @@ import omni.kit.app
 import omni.kit.test
 import omni.kit.undo
 import omni.usd
+from omni.kit import ui_test
 
 from ...agent.approval import ApprovalDecision
 from ...agent.tool_calling_loop import DENIED_TEXT, STAGE_CHANGED_TEXT, ToolCallingAgentLoop
@@ -31,11 +33,14 @@ from ...domain.events import Done, FinishReason, StreamEvent, TextDelta, ToolCal
 from ...domain.messages import Message, Role, ToolCall, ToolResult
 from ...domain.tools import ToolEffect
 from ...providers.base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig, ProviderKind
+from ..approval import PROMPT_TITLE
 from ..extension import DefaultServiceFactory, LMChatExtension, get_extension
 from ..scene_gateway import KitSceneGateway
 
 _T = TypeVar("_T")
 
+_APPROVE = f"{PROMPT_TITLE}//Frame/**/Button[*].identifier=='lm_chat_approval_approve'"
+_REMEMBER = f"{PROMPT_TITLE}//Frame/**/CheckBox[*].identifier=='lm_chat_approval_remember'"
 _BOX = "/AcceptanceBox"
 _BALL = "/AcceptanceBall"
 _SCENE_OPS = (
@@ -214,7 +219,10 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         self.assertEqual(results[0].content, DENIED_TEXT)
 
     async def _approve_after_opening_another_stage(self, call: ToolCall, effect: ToolEffect) -> None:
-        """The prompt waits, the user opens a new stage, then approves (and ticks "remember")."""
+        """The prompt waits, the user opens a new stage, then ticks "remember" and clicks Approve.
+
+        An EXTERNAL prompt has no checkbox, so there ``answer`` asks to remember.
+        """
         provider = ScriptedProvider([_tool_round(call), _text_round("Another stage is open.")])
         await self._connect(provider)
         approval = self._extension.approval
@@ -224,7 +232,13 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
 
         await omni.usd.get_context().new_stage_async()  # Kit closes the first one
         omni.kit.undo.clear_stack()
-        approval.answer(_APPROVED, remember=True)
+        await ui_test.human_delay()
+        if effect is _WRITE:
+            await ui_test.find(_REMEMBER).click()
+            await ui_test.find(_APPROVE).click()
+        else:
+            self.assertIsNone(ui_test.find(_REMEMBER))
+            approval.answer(_APPROVED, remember=True)
         await asyncio.wait_for(turn, timeout=30)
 
         for path in (_BOX, _BALL):
