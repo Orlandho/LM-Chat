@@ -9,6 +9,7 @@ environment variables to ``PID_FILE.env``.
 
 ``TOOLS`` is the text of a JSON list. A modern server lists it, exactly as written, instead of
 its own tools. Calling one of them gives the text of the argument ``answer``, also as written.
+Without that argument the call gets no answer, and its id is written to ``PID_FILE.unanswered``.
 
 Modes:
     modern         answers ``server/discover``; requires modern ``_meta`` on every request.
@@ -34,7 +35,8 @@ Modes:
     +exit          exits at once with code 7.
 
 While a file ``PID_FILE.hold`` exists, the server waits before it reads anything. The ``slow``
-tool creates ``PID_FILE.busy`` when it starts.
+tool creates ``PID_FILE.busy`` when it starts. The id that a ``notifications/cancelled`` names is
+written to ``PID_FILE.cancelled``.
 """
 
 from __future__ import annotations
@@ -97,10 +99,17 @@ def error(request_id: RequestId, code: int, message: str, data: dict[str, Any] |
     send({"jsonrpc": "2.0", "id": request_id, "error": body})
 
 
+def write_note(suffix: str, request_id: RequestId) -> None:
+    with open(f"{sys.argv[2]}.{suffix}", "w", encoding="utf-8") as note:
+        note.write(json.dumps(request_id))
+
+
 def call_tool(request_id: RequestId, params: dict[str, Any]) -> None:
     name = params.get("name")
     arguments = params.get("arguments", {})
-    if name in RAW_NAMES:
+    if name in RAW_NAMES and "answer" not in arguments:
+        write_note("unanswered", request_id)
+    elif name in RAW_NAMES:
         reply_as_written(request_id, arguments["answer"])
     elif name == "echo":
         reply(request_id, {"content": [{"type": "text", "text": json.dumps(arguments, sort_keys=True)}]})
@@ -144,6 +153,8 @@ def handle_modern(message: dict[str, Any]) -> None:
     request_id = message.get("id")
     method = message.get("method")
     params: dict[str, Any] = message.get("params") or {}
+    if method == "notifications/cancelled":
+        write_note("cancelled", params.get("requestId"))
     if request_id is None or (MODE == "modern-odd" and method == "server/discover"):
         return
     meta: dict[str, Any] = params.get("_meta") or {}
