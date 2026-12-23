@@ -9,6 +9,7 @@ import os
 import stat
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -64,6 +65,19 @@ def test_round_trip_keeps_tool_calls_results_reasoning_and_blocks(tmp_path: Path
     store = HistoryStore(tmp_path / "sessions")
     store.save(SESSION)
     assert store.load("abc-123") == SESSION
+
+
+def test_the_mark_of_a_refused_turn_is_stored_only_when_it_is_set(tmp_path: Path) -> None:
+    store = HistoryStore(tmp_path)
+    refused = replace(SESSION, messages=tuple(replace(m, unsent=True) for m in MESSAGES))
+    store.save(refused)
+    assert store.load("abc-123") == refused
+    stored = json.loads((tmp_path / "abc-123.json").read_text(encoding="utf-8"))["messages"]
+    assert [m["unsent"] for m in stored] == [True] * len(MESSAGES)
+
+    store.save(SESSION)
+    stored = json.loads((tmp_path / "abc-123.json").read_text(encoding="utf-8"))["messages"]
+    assert not any("unsent" in m for m in stored)
 
 
 def test_list_is_newest_first_and_skips_bad_files(tmp_path: Path) -> None:

@@ -131,9 +131,9 @@ Each failure becomes a `StreamError`, or a `ProviderError` for `list_models`:
 |---|---|---|
 | HTTP 401 or 403 | AUTH | no |
 | HTTP 404 | NOT_FOUND | no |
-| HTTP 400 or 422 | BAD_REQUEST, or CONTEXT_LENGTH when the body says so | no |
+| HTTP 400 or 422 | BAD_REQUEST, or CONTEXT_LENGTH when the body says so; with 400, REFUSAL when the body says that a content filter stopped the prompt | no |
 | HTTP 429 | RATE_LIMIT | yes |
-| HTTP 5xx or 529 | SERVER | yes |
+| HTTP 5xx or 529 | SERVER, or CONTEXT_LENGTH (not retryable) when the body says outright that the prompt did not fit | yes |
 | Connection error | NETWORK | yes |
 | Timeout | TIMEOUT | yes |
 | Malformed SSE or JSON | PROTOCOL | no |

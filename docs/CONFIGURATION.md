@@ -56,10 +56,29 @@ no live OpenAI call has succeeded yet.
   at most twice. The wait is the one the server asks for, up to 60 s, or 2 s and 8 s. Ctrl-C or
   Stop ends it. A lost connection, a spend cap or an empty balance is not tried again
   (`agent/_retry.py`).
-- If the output limit ends an answer that has tool calls, none of them runs. The model is told
-  which call was cut and which to send again, and the round counts as a repair. The broken
-  arguments go back to the provider as empty ones; the saved chat keeps the original
-  (`providers/_replay.py`).
+- If the output limit, a content filter of the provider or the end of the model's context window
+  ends an answer that has tool calls, none of them runs. The model is told what ended the answer and
+  which call was cut, and the round counts as a repair. The broken arguments go back to the provider as
+  empty ones; the saved chat keeps the original (`providers/_replay.py`).
+- If one of the same three cuts the final answer, a notice below it says which one. The notice is
+  not saved: when you open the chat again, the answer is there without it.
+- If a request does not fit the model's context window, it is sent again with the earlier turns as a
+  short outline: what you wrote, the final answers and the changes made, with long texts cut and the
+  oldest turns left out. If that does not fit either, the outline gets shorter and long tool results of
+  the current turn are cut. A notice says so each time. The chat you see and the saved file stay
+  complete. This starts only after the provider has refused the request, so every message of a chat
+  that is too long costs a failed request first; a new chat avoids that (`agent/_conversation.py`).
+  A server that shortens a conversation by itself, without an error, gets it whole. If the context
+  window fills up after the answer has started, the turn ends with the error and nothing is sent again.
+  The next message then goes with the outline, or a later one if the provider starts to answer that
+  one before it fails.
+- If the model declines a turn, or a content filter of its provider stops the prompt or the answer
+  before any text, the turn stays in the chat, with a notice, but it is not sent again: otherwise the
+  model could decline your next messages too. If tools had already changed something in it, the model
+  is told which tools ran, not what you wrote. If it keeps declining, start a new chat: an older turn
+  can be the cause, for example in a chat that version 2.0.0 saved.
+- If you stop a turn after it changed something, or may have, the turn stays in the chat, so the model
+  knows about the change. If nothing had run, the turn leaves nothing.
 
 **Cost with Claude.** The adapter caches the tools and the system prompt between the requests of a
 turn (`providers/anthropic.py`). The CLI and the window do not report cost. The
@@ -154,9 +173,10 @@ Then turn the LM Chat extension off and on in **Window > Extensions**, or restar
 ## Saved chats in the Kit window
 
 - Saved chats can be filtered by title only; there is no search in message text.
-- A turn that is stopped is not saved. One that a provider error ends stays in the open chat and
-  is saved with the next turn that ends well, when you open another chat or start a new one, or
-  when Kit closes. It is lost if Kit crashes before that.
+- A turn that you stop is saved if a tool that can change something had started, and otherwise it
+  leaves nothing. This includes the turn that closing Kit stops. A turn that a provider error ends
+  stays in the open chat and is saved with the next turn that ends well, when you open another chat
+  or start a new one, or when Kit closes. It is lost if Kit crashes before that.
 - If a chat cannot be saved when you leave it, it stays open until you click "Discard and
   continue" or a save works; closing Kit then tries once more. If the chat's file is locked, it
   saves a separate copy. What is not saved is lost only if nothing can be written, for example on

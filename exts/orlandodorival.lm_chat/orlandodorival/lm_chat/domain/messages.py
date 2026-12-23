@@ -118,6 +118,10 @@ class Message:
     ``blocks`` keeps the model's block order (interleaved thinking: reasoning, text,
     tool call, reasoning, ...), which the Anthropic API needs back unchanged. Empty
     means the canonical order: reasoning, then ``content``, then tool calls.
+
+    ``unsent``: the message stays in the chat for the reader, and no request carries it. All
+    messages of a turn that the model refused, or that a content filter left without text, have
+    it, because such a turn, sent again, can make the model refuse the next ones too.
     """
 
     role: Role
@@ -126,6 +130,7 @@ class Message:
     tool_result: ToolResult | None = None
     reasoning: tuple[ReasoningBlock, ...] = ()
     blocks: tuple[ContentBlock, ...] = ()
+    unsent: bool = False
 
     def __post_init__(self) -> None:
         if self.role == Role.TOOL:

@@ -45,7 +45,18 @@ bidirectional and invisible characters in a preview are shown as escapes (`\u202
 **Saving and undo.** The stage is opened in memory, and the file is written only when you
 ask: `--save`, `--save-as`, or `/save [FILE]` in the REPL. The REPL also has `/undo`, which
 reverts the last turn as a whole (every batch it applied, and its messages), and `/help`.
-Ctrl-C cancels the running turn; at the prompt it ends the session without saving.
+Ctrl-C cancels the running turn; at the prompt it ends the session without saving. A cancelled
+turn that had started a stage change or an EXTERNAL call stays in the conversation, so the model
+knows about it, until you revert it with `/undo`.
+
+**Notices.** A line in brackets says when an answer is incomplete and why (output limit, content
+filter, context window), when the conversation did not fit the model and was sent again shortened,
+and when the model declined a turn, which is then not sent again. The details are in
+[CONFIGURATION.md](CONFIGURATION.md). With `--json`, the first is `cut_by` in `turn_finished`, the
+second is the object `history_shortened`, and the third is the error kind `refusal`. The first two
+do not change the exit code. A declined turn is a failed one, as before. A content filter that stops
+the answer before any text gives no error: `cut_by` is then `content_filter` and `answer` is empty,
+and that turn is not sent again either.
 
 **Exit codes.**
 

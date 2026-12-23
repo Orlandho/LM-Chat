@@ -20,6 +20,15 @@ class TurnEndReason(StrEnum):
     TOOL_BUDGET_EXHAUSTED = "tool_budget_exhausted"
     REPAIR_BUDGET_EXHAUSTED = "repair_budget_exhausted"
     PROVIDER_ERROR = "provider_error"
+    STOPPED = "stopped"
+
+
+class CutBy(StrEnum):
+    """What ended the last answer of a turn before the model had finished it."""
+
+    OUTPUT_LIMIT = "output_limit"
+    CONTENT_FILTER = "content_filter"
+    CONTEXT_WINDOW = "context_window"
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +61,28 @@ def retry_text(event: RetryScheduled) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class HistoryShortened:
+    """The request of this round did not fit the model's context window (``error``).
+
+    It is sent again, shorter, and so is every later request of the turn. ``step`` 1: the
+    earlier turns go as an outline. ``step`` 2: long tool results of this turn are cut too.
+    The chat itself does not change.
+    """
+
+    step: int
+    error: StreamError
+
+
+def shortened_text(event: HistoryShortened) -> str:
+    """What the hosts show for ``event``."""
+    what = "the earlier turns" if event.step == 1 else "the earlier turns and long tool results"
+    return (
+        f"The conversation does not fit the model's context window. Trying again with {what} "
+        "shortened. The chat itself stays complete."
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class ToolCallStarted:
     """A tool call passed validation (and approval, if needed) and is running."""
 
@@ -72,7 +103,12 @@ class TurnFinished:
 
     ``new_messages`` starts with the user message and holds every message of the
     turn in order. The caller appends it to the history; nothing else does.
-    ``error`` is set only when ``reason`` is PROVIDER_ERROR.
+    ``error`` is set only when ``reason`` is PROVIDER_ERROR. If the model refused the turn, or a
+    content filter cut its last answer before any text, every message has ``Message.unsent``:
+    it is kept for the reader only.
+    STOPPED comes just before the ``CancelledError`` of a cancelled turn, and only if a call
+    that can change something had started: ``new_messages`` tells the model about it.
+    ``cut_by`` says why the last answer is incomplete; None when nothing says that it is.
     ``no_answer`` is True when the turn ended without an error but its last message is no
     answer: only tool calls written as text, or nothing after a budget ran out. That
     message stays in ``new_messages`` as received; hosts show ``NO_ANSWER_TEXT`` with it.
@@ -82,6 +118,7 @@ class TurnFinished:
     new_messages: tuple[Message, ...]
     error: StreamError | None = None
     no_answer: bool = False
+    cut_by: CutBy | None = None
 
 
 NO_ANSWER_TEXT = (
@@ -89,18 +126,34 @@ NO_ANSWER_TEXT = (
     "which was not run."
 )
 SILENT_END_TEXT = "The model ended the turn without a final answer."
+UNSENT_TEXT = (
+    "The model, or a content filter of its provider, declined this turn. You can still read it here, "
+    "but it is not sent to the model again, because it could make the model decline your next messages "
+    "too. If it keeps declining, start a new chat."
+)
+CUT_TEXTS = {
+    CutBy.OUTPUT_LIMIT: "The answer is incomplete: it reached the output token limit.",
+    CutBy.CONTENT_FILTER: "The answer is incomplete: a content filter of the provider stopped it.",
+    CutBy.CONTEXT_WINDOW: "The answer is incomplete: it filled the model's context window.",
+}
 
 
 def answer_notice(event: TurnFinished) -> str | None:
-    """What a host shows when the turn has no answer; None when it has one, or an error.
+    """What a host shows when the turn has no answer or a cut one, or was refused; else None.
 
     A model may end a turn with an empty message, usually after a tool result. The turn is
     COMPLETED and ``no_answer`` stays False, but the user would see nothing.
     """
+    notices: list[str] = []
     if event.no_answer:
-        return NO_ANSWER_TEXT
-    silent = event.reason is TurnEndReason.COMPLETED and not event.new_messages[-1].content.strip()
-    return SILENT_END_TEXT if silent else None
+        notices.append(NO_ANSWER_TEXT)
+    elif event.reason is TurnEndReason.COMPLETED and not event.new_messages[-1].content.strip():
+        notices.append(SILENT_END_TEXT)
+    if event.cut_by is not None:
+        notices.append(CUT_TEXTS[event.cut_by])
+    if any(message.unsent for message in event.new_messages):
+        notices.append(UNSENT_TEXT)
+    return " ".join(notices) or None
 
 
 AgentEvent: TypeAlias = (
@@ -108,6 +161,7 @@ AgentEvent: TypeAlias = (
     | ReasoningDelta
     | RoundStarted
     | RetryScheduled
+    | HistoryShortened
     | ToolCallStarted
     | ToolCallFinished
     | TurnFinished
