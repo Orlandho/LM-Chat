@@ -33,7 +33,8 @@ Saved chats (``app.sessions.SessionManager``, when chat history is on):
     - Storage problems (a corrupt file moved to quarantine, a failed save) become
       notices in the transcript; they never raise into omni.ui. Neither does a chat that
       omni.ui cannot show: text goes through ``displayable``, and any other error is
-      logged and reported in a notice (``ChatController._render``).
+      logged and reported in a notice (``ChatController._render``). The same holds for
+      an event of the running turn, which goes on: it may have changed the stage.
 """
 
 from __future__ import annotations
@@ -420,6 +421,10 @@ class ChatController:
             return False
         return True
 
+    def _render_event(self, event: AgentEvent) -> bool:
+        """``_render`` for one event of the running turn, which goes on if it cannot be shown."""
+        return self._render(lambda view: view.show_event(event))
+
     def _has_unsaved(self) -> bool:
         return self._sessions is not None and self._saved < len(self._history)
 
@@ -476,6 +481,7 @@ class ChatController:
         if self._view is not None:
             self._view.turn_started(user_message.content)
         self.set_status("Thinking...")
+        all_shown = True
         try:
             async for event in loop.run_turn(tuple(self._history), user_message):
                 finished = isinstance(event, TurnFinished)
@@ -486,8 +492,9 @@ class ChatController:
                         self._save_at_exit()
                     elif event.reason != TurnEndReason.PROVIDER_ERROR and (error := self._save()):
                         self.notify(f"Chat history not saved: {error}")
-                if self._view is not None:
-                    self._view.show_event(event)
+                if not self._render_event(event) and all_shown:
+                    all_shown = False  # one notice is enough for the turn
+                    self.notify("Part of this turn could not be shown. See the log for details.")
         except asyncio.CancelledError:
             if self._view is not None:
                 self._view.turn_stopped()

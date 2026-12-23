@@ -17,8 +17,8 @@ import logging
 import os
 import shutil
 import tempfile
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import AbstractContextManager
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from functools import partial
 from pathlib import Path
 from typing import TypeVar, cast
@@ -31,7 +31,7 @@ from omni import ui
 from omni.kit import ui_test
 
 from ...agent.approval import ApprovalDecision
-from ...agent.events import UNSENT_TEXT, AgentEvent, TurnFinished
+from ...agent.events import UNSENT_TEXT, AgentEvent, ToolCallFinished, ToolCallStarted, TurnFinished
 from ...agent.tool_calling_loop import ToolCallingAgentLoop
 from ...app.history import QUARANTINE_DIR, STORAGE_PATH_VARIABLE, ChatSession, HistoryStore
 from ...app.sessions import SessionManager
@@ -458,6 +458,25 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         store = _require(self._extension.controller.sessions, "sessions").store
         return patch.multiple(store, save=fail, save_if_unchanged=fail)
 
+    @contextmanager
+    def _window_refuses(self, *kinds: type[AgentEvent]) -> Generator[None]:
+        """While active, the window raises when it is told to show an event of ``kinds``."""
+        window = self._extension.window
+        show = window.show_event
+
+        def refuse(event: AgentEvent) -> None:
+            if isinstance(event, kinds):
+                raise TypeError("refused")
+            show(event)
+
+        logger = logging.getLogger(ChatWindow.__module__)
+        logger.disabled = True  # the traceback is expected; Kit fails tests that log errors
+        try:
+            with patch.object(window, "show_event", refuse):
+                yield
+        finally:
+            logger.disabled = False
+
     async def _two_chats(self) -> tuple[str, tuple[Message, ...]]:
         """Make a saved chat, then an open one with an unsaved turn.
 
@@ -713,22 +732,25 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
     async def test_a_turn_is_saved_even_if_its_end_cannot_be_shown(self) -> None:
         """The file is written before the final event is rendered."""
         await self._connect(ScriptedProvider([_answer("Kept.")]))
-        window = self._extension.window
-        show = window.show_event
-
-        def refuse_the_end(event: AgentEvent) -> None:
-            if isinstance(event, TurnFinished):
-                raise TypeError("refused")
-            show(event)
-
-        logger = logging.getLogger(ChatWindow.__module__)
-        logger.disabled = True  # the traceback is expected; Kit fails tests that log errors
-        try:
-            with patch.object(window, "show_event", refuse_the_end):
-                await self._chat("Save me")
-        finally:
-            logger.disabled = False
+        with self._window_refuses(TurnFinished):
+            await self._chat("Save me")
         self.assertIn("Kept.", self._files()[0].read_text(encoding="utf-8"))
+
+    async def test_a_change_that_cannot_be_shown_does_not_end_the_turn(self) -> None:
+        """The turn goes on and is kept, and one notice says that a part is missing."""
+        with self._window_refuses(ToolCallStarted, ToolCallFinished):
+            turn = await self._change_and_hang()
+        self._extension.controller.stop()
+        await asyncio.gather(turn, return_exceptions=True)
+        self.assertTrue(turn.cancelled())
+        self._assert_change_kept(self._extension.controller.history)
+        notices = [text for kind, text in self._extension.window.transcript() if kind == "notice"]
+        self.assertEqual(len([text for text in notices if "could not be shown" in text]), 1)
+
+        provider = ScriptedProvider([_answer("A cube.")])
+        await self._connect(provider)
+        await self._chat("What did you change?")
+        self.assertIn("applied", repr(provider.requests[0].messages))
 
     async def test_api_keys_are_never_written(self) -> None:
         """The real agent graph with an API key in its settings saves no trace of it."""
