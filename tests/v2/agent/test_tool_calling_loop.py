@@ -39,6 +39,7 @@ from orlandodorival.lm_chat.domain import (
     ProviderErrorKind,
     ReasoningDelta,
     Role,
+    SceneError,
     SceneUnavailableError,
     StreamEvent,
     TextDelta,
@@ -124,6 +125,16 @@ async def test_snapshot_is_omitted_without_scene_and_noted_without_stage() -> No
     provider = FakeProvider(text_round("b"))
     await _collect(_loop(provider, scene=scene))
     assert "No USD stage is open." in provider.requests[0].messages[0].content
+
+
+async def test_a_snapshot_that_fails_is_not_reported_as_a_missing_stage() -> None:
+    """The model would tell the user to open a stage that is already open."""
+    scene = FakeScene()
+    scene.fail_with = SceneError("broken")
+    provider = FakeProvider(text_round("a"))
+    finished = _finished(await _collect(_loop(provider, scene=scene)))
+    assert finished.reason is TurnEndReason.COMPLETED
+    assert provider.requests[0].messages[0].content.endswith("\nThe scene snapshot is not available.")
 
 
 # 2 ---------------------------------------------------------------------------------------
