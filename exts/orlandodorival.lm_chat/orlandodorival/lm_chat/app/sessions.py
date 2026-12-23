@@ -26,6 +26,10 @@ Rules:
     - An operation the user asked for that fails (a save, opening or deleting a chat)
       raises ``ConfigError`` with a message the host shows as is. The current session
       is unchanged then.
+    - The save after a turn never raises (``record_after_turn``): the turn ended well, whatever
+      becomes of its file.
+    - With no home folder and no ``LM_CHAT_STORAGE_PATH`` there is no place for the files, and the
+      host keeps its chats in memory only (``open_saved_chats``).
     - Only messages are saved. Provider settings, and with them API keys and request
       headers, are never part of a session.
 """
@@ -51,7 +55,7 @@ from .history import (
     new_session_id,
 )
 
-__all__ = ["Clock", "SessionManager", "describe_session", "filter_sessions"]
+__all__ = ["Clock", "SessionManager", "describe_session", "filter_sessions", "open_saved_chats"]
 
 _LOG = logging.getLogger(__name__)
 
@@ -232,6 +236,22 @@ class SessionManager:
         self._current = self._store.save(self._current)
         self._index[self._current.id] = _summary(self._current)
 
+    def record_after_turn(self, messages: Sequence[Message]) -> str | None:
+        """``record`` once a turn has ended. Returns why the chat was not saved, or None.
+
+        It never raises: the answer is there and the changes are made, so the host reports the
+        turn as it ended and shows the reason in a notice.
+        """
+        try:
+            self.record(messages)
+        except ConfigError as exc:
+            _LOG.warning("history: the chat was not saved: %s", exc)
+            return str(exc)
+        except Exception:
+            _LOG.exception("history: the chat was not saved")
+            return "unexpected error. See the log for details."
+        return None
+
     def record_at_exit(self, messages: Sequence[Message]) -> None:
         """``record`` for a host that closes: the user did not ask for this save.
 
@@ -325,3 +345,15 @@ class SessionManager:
         except (ConfigError, ValueError) as exc:
             return f"That chat could not be read: {exc}"
         return f"That chat could not be read and was moved to {moved}."
+
+
+def open_saved_chats() -> tuple[SessionManager | None, str | None]:
+    """The saved chats of this user, for a host that starts.
+
+    When there is no place to save them (see the module docstring), None and a notice for the user.
+    """
+    try:
+        return SessionManager(HistoryStore()), None
+    except ConfigError as exc:
+        _LOG.warning("history: chats are not saved: %s", exc)
+        return None, f"Chats are not saved: {exc}."

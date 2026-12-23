@@ -195,7 +195,8 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 1. On startup the extension creates the approval gate, the chat controller and the
    window, so the window shows even if the agent cannot start.
 2. `DefaultServiceFactory.build` then runs in a task on Kit's loop. It loads the
-   settings (`app/settings.py`) and calls `build_services` with Kit's scene gateway,
+   settings (`app/environment.py`: the file, then the `LM_CHAT_` variables over it, as in the
+   CLI) and calls `build_services` with Kit's scene gateway,
    Python executor and approval gate. `build_services` creates the provider (API key:
    environment variable first, then the file), the tools (scene tools, `run_python` if the
    setting `allow_python_in_kit` is on, and the tools of every enabled MCP server, which

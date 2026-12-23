@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Command-line options of the CLI and the settings they select.
 
-Settings come from the same file as the Kit extension, ``~/.omni_lm_chat/settings.json``,
+Settings come from the same file and variables as in the Kit extension (``app.environment``),
 or from ``--settings FILE``. A missing file gives the built-in profiles (keys from the
 environment). ``--provider`` picks a profile by name, ignoring case and punctuation,
 with a few aliases (``claude`` for Anthropic, ``google`` for Gemini, and the v1 profile
@@ -13,24 +13,19 @@ name. ``--model``, ``--max-rounds`` and ``--no-mcp`` then adjust the result.
 from __future__ import annotations
 
 import argparse
-import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn, TextIO
 
-from ..app.settings import (
-    AppSettings,
-    ProviderProfile,
-    SettingsStore,
-    default_settings,
-    default_settings_path,
-)
-from ..domain.errors import ConfigError
+from ..app.environment import load_settings, profile_key
+from ..app.settings import AppSettings, default_settings_path
 from .terminal import ApprovalPolicy
 
 if TYPE_CHECKING:
     from _typeshed import SupportsWrite
+
+__all__ = ["EPILOG", "PROG", "CliOptions", "build_parser", "parse_args", "profile_key", "resolve_settings"]
 
 PROG = "lmchat"
 
@@ -59,6 +54,14 @@ providers (--provider):
   ANTHROPIC_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY, NVIDIA_API_KEY) or the file.
   Keys are never printed.
 
+environment (for a server or a container; an option wins, then the variable, then the file):
+  LM_CHAT_SETTINGS_PATH  the settings file, as --settings
+  LM_CHAT_PROVIDER       the provider, as --provider
+  LM_CHAT_BASE_URL       the address of that provider's server; its key is sent there
+  LM_CHAT_MODEL          the model of that provider, as --model
+  HTTP_PROXY, HTTPS_PROXY and NO_PROXY apply to the connection with the model, except when
+  it runs on this machine.
+
 saving:
   The stage file is never written unless you ask: --save writes the changes back to it
   at the end, --save-as FILE writes another file, and /save does it during a session.
@@ -85,22 +88,6 @@ example:
     --approve-writes --save-as out.usda
 """
 
-# Normalized name -> canonical key. Covers v1 profile names ("Claude API", ...).
-_ALIASES = {
-    "claude": "anthropic",
-    "claudeapi": "anthropic",
-    "anthropicapi": "anthropic",
-    "google": "gemini",
-    "googlegemini": "gemini",
-    "googlegeminiapi": "gemini",
-    "geminiapi": "gemini",
-    "geminiopenai": "geminiopenaicompatible",
-    "openaiapi": "openai",
-    "nvidiaspark": "nvidia",
-    "nemotron": "nvidia",
-}
-_NON_ALNUM = re.compile(r"[^a-z0-9]")
-
 
 @dataclass(frozen=True, slots=True)
 class CliOptions:
@@ -122,7 +109,10 @@ class CliOptions:
 
     @property
     def settings_path(self) -> Path:
-        """The settings file to read: ``--settings``, else the one the Kit extension uses."""
+        """The settings file to read: ``--settings``, else the one the Kit extension uses.
+
+        Raises: as ``default_settings_path``, when there is no ``--settings``.
+        """
         return self.settings if self.settings is not None else default_settings_path()
 
 
@@ -188,7 +178,8 @@ def build_parser(out: TextIO, err: TextIO) -> argparse.ArgumentParser:
         "--settings",
         type=Path,
         metavar="FILE",
-        help="LM-Chat settings file (default: ~/.omni_lm_chat/settings.json, as in Kit)",
+        help="LM-Chat settings file (default: $LM_CHAT_SETTINGS_PATH, else "
+        "~/.omni_lm_chat/settings.json, as in Kit)",
     )
     parser.add_argument("--no-mcp", action="store_true", help="do not start the MCP servers of the settings")
     parser.add_argument(
@@ -254,42 +245,21 @@ def parse_args(argv: Sequence[str] | None, *, out: TextIO, err: TextIO) -> CliOp
     )
 
 
-def profile_key(name: str) -> str:
-    """``name`` normalized for matching: lower case, letters and digits only, aliases applied."""
-    key = _NON_ALNUM.sub("", name.lower())
-    return _ALIASES.get(key, key)
-
-
-def _find_profile(profiles: Sequence[ProviderProfile], wanted: str) -> ProviderProfile | None:
-    return next((p for p in profiles if profile_key(p.name) == wanted), None)
-
-
-def resolve_settings(options: CliOptions) -> AppSettings:
-    """The settings to build the agent from: profile, model, budgets and MCP servers applied.
+def resolve_settings(options: CliOptions, environ: Mapping[str, str] | None = None) -> AppSettings:
+    """The settings to build the agent from: file, environment, then the options over both.
 
     Raises:
-        ConfigError: the settings file cannot be read, or no profile has that name.
+        ConfigError: the settings file cannot be read, a variable is not valid, or no profile
+            has the name asked for.
     """
-    base = SettingsStore(options.settings_path).load()
-    profiles = list(base.profiles)
-    if options.provider is None:
-        profile = base.profile()
-    else:
-        wanted = profile_key(options.provider)
-        found = _find_profile(profiles, wanted)
-        if found is None:
-            found = _find_profile(default_settings().profiles, wanted)
-            if found is None:
-                names = sorted({p.name for p in (*profiles, *default_settings().profiles)})
-                raise ConfigError(f"unknown provider {options.provider!r}; choose one of: {', '.join(names)}")
-            profiles.append(found)
-        profile = found
+    base = load_settings(options.settings, environ, provider=options.provider)
+    profile = base.profile()
+    profiles = base.profiles
     if options.model:
         chosen = replace(profile, default_model=options.model)
-        profiles = [chosen if p is profile else p for p in profiles]
-        profile = chosen
+        profiles = tuple(chosen if p is profile else p for p in profiles)
     budgets = base.budgets
     if options.max_rounds is not None:
         budgets = replace(budgets, max_tool_rounds=options.max_rounds)
     servers = () if options.no_mcp else base.mcp_servers
-    return AppSettings(tuple(profiles), profile.name, servers, budgets)
+    return AppSettings(profiles, profile.name, servers, budgets)

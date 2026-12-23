@@ -46,6 +46,9 @@ claude mcp add --env PYTHONPATH=<path-to-clone>/exts/orlandodorival.lm_chat --tr
 
 On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
 
+On a server or in a container it needs no home folder, no settings and no environment variables. Without a
+home folder, a path that starts with `~` is an error: write it in full.
+
 **Tools.** Names, descriptions and input schemas are the agent's own
 (`tools/scene_tools.py`):
 
