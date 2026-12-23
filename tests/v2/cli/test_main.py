@@ -28,6 +28,7 @@ from orlandodorival.lm_chat.cli.console import (
     EXIT_USAGE,
 )
 from orlandodorival.lm_chat.cli.main import main
+from orlandodorival.lm_chat.cli.session import headless_system_prompt
 from orlandodorival.lm_chat.domain import (
     ConfigError,
     JsonObject,
@@ -209,6 +210,16 @@ def test_run_python_is_offered_only_when_enabled(tmp_path: Path) -> None:
     run("--prompt", "hi", "--enable-run-python")
     assert offered_tools(enabled)[-1] == "run_python"
     assert "run_python: on (asks every call)" in run.err.getvalue()
+
+
+def test_the_kit_setting_for_python_does_not_turn_it_on_here(tmp_path: Path) -> None:
+    """Both hosts read the same file, and only ``--enable-run-python`` counts in this one."""
+    provider = FakeProvider(text_round("hi"))
+    run = Run(tmp_path, provider)
+    run.settings = write_settings(tmp_path / "settings.json", allow_python_in_kit=True)
+    assert run("--prompt", "hi") == EXIT_OK
+    assert "run_python" not in offered_tools(provider)
+    assert provider.requests[0].messages[0].content.startswith(headless_system_prompt(python=False))
 
 
 def test_save_reports_edits_in_other_layers_as_not_saved(tmp_path: Path) -> None:

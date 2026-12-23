@@ -78,7 +78,8 @@ turn (`providers/anthropic.py`). The CLI and the window do not report cost. The
    "profiles": [{"name": "LM Studio", "kind": "openai_compat",
                  "base_url": "http://localhost:1234/v1", "default_model": ""}],
    "mcp_servers": [{"name": "files", "command": "my-mcp-server", "args": [], "enabled": true}],
-   "budgets": {"max_tool_rounds": 8, "max_repairs": 2}}
+   "budgets": {"max_tool_rounds": 8, "max_repairs": 2},
+   "allow_python_in_kit": false}
   ```
 
   A v1 file is read too. A missing file gives built-in defaults with LM Studio active.
@@ -110,6 +111,45 @@ turn (`providers/anthropic.py`). The CLI and the window do not report cost. The
 - If the provider cannot be reached at startup (for example, LM Studio is not running), the
   Kit window opens and its status reads "Not connected: …" with the reason, or with a pointer
   to the Kit log for an unexpected error. The CLI prints the reason and exits with 1.
+
+## Python code in Kit
+
+`run_python` lets the model run Python code inside Omniverse, for what no other tool can do. It is off
+by default: the model is not offered it, and it is told to say so, and how to turn it on, when you ask
+for something that needs it. In 2.0.0 it was always on; after an update from 2.0.0 it is off until you
+turn it on.
+
+To turn it on, set `allow_python_in_kit` to `true` in the settings file, and keep the rest of the file.
+If the field is already there, change it. If it is not, add it as the first line, after the `{` and with
+a comma at its end, like this:
+
+```json
+{"allow_python_in_kit": true,
+ "schema_version": 2,
+ "active_profile": "LM Studio"}
+```
+
+If you have no settings file, create `.omni_lm_chat/settings.json` in your home folder (on Windows,
+`%USERPROFILE%\.omni_lm_chat\settings.json`) with only this. The rest keeps its defaults:
+
+```json
+{"schema_version": 2, "allow_python_in_kit": true}
+```
+
+Then turn the LM Chat extension off and on in **Window > Extensions**, or restart Kit.
+
+- To turn it off again, set the field to `false` or remove it, and turn the extension off and on, or
+  restart Kit, here too. The file is read only then: until you do it, the model still has Python.
+- Only `true`, without quotes, turns it on. With any other value, or if the field is in the file twice,
+  it stays off, and the Kit log has a warning unless the value is `false`.
+- With a file that is not valid JSON, LM Chat does not connect, and the window says so. For example, a
+  comma is missing or there is one too many, or the value is `True`, as in Python, in place of `true`.
+- Each run still asks you first and shows the code. The code has every right of the Kit process, and it
+  is not a sandbox. Ctrl+Z does not undo changes that it makes with the USD API directly, nor changes to
+  files, settings or the network. See the
+  [security model](SECURITY_MODEL.md#run_python-is-trusted-code-not-a-sandbox).
+- The CLI reads the same file but ignores this field. It has its own switch,
+  [`--enable-run-python`](CLI.md).
 
 ## Saved chats in the Kit window
 

@@ -12,7 +12,9 @@ Startup:
        thread. ``DefaultServiceFactory`` loads the settings (``app.settings``) and calls
        ``app.compose.build_services`` with Kit's scene gateway, Python executor and the
        approval gate from step 1: the window then runs the real
-       ``ToolCallingAgentLoop``. A failure is shown in the window status, not raised.
+       ``ToolCallingAgentLoop``. The executor is used only when the user turned on
+       ``allow_python_in_kit`` in the settings. A failure is shown in the window status, not
+       raised.
 
     The setting ``/exts/orlandodorival.lm_chat/connectOnStartup`` (default true) runs
     the default factory at startup. The Kit tests turn it off, so they never read the
@@ -127,6 +129,7 @@ class ServiceFactory(Protocol):
 class DefaultServiceFactory(ServiceFactory):
     """Kit's scene gateway and Python executor plus ``app.compose.build_services``.
 
+    ``build_services`` offers ``run_python`` only when the settings allow it.
     ``settings`` None reads the settings file (``settings_path``, default
     ``~/.omni_lm_chat/settings.json``). ``provider_factory`` replaces the HTTP adapter,
     which is how the Kit tests run the real loop against a scripted provider.

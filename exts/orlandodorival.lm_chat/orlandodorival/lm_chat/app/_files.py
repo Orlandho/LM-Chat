@@ -19,16 +19,18 @@ import logging
 import os
 import re
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from enum import Enum
 from pathlib import Path
 from typing import cast
 
 from ..domain.errors import ConfigError
-from ..domain.values import JsonObject
+from ..domain.values import JsonObject, JsonValue
 from ..scene.file_lock import retry_while_locked
 
 _LOG = logging.getLogger(__name__)
+
+ObjectPairsHook = Callable[[list[tuple[str, JsonValue]]], JsonObject]  # what json.loads calls for each object
 
 DIR_MODE = 0o700
 FILE_MODE = 0o600
@@ -196,19 +198,24 @@ def remove_stale_temp_files(directory: Path) -> int:
     return removed
 
 
-def read_json_object(path: Path, *, wait_for_lock: bool = False) -> JsonObject | None:
+def read_json_object(
+    path: Path, *, wait_for_lock: bool = False, object_pairs_hook: ObjectPairsHook | None = None
+) -> JsonObject | None:
     """Read a JSON object from ``path``; None when the file does not exist.
 
-    Raises: see ``read_json_with_digest``.
+    ``object_pairs_hook`` and raises: see ``read_json_with_digest``.
     """
-    found = read_json_with_digest(path, wait_for_lock=wait_for_lock)
+    found = read_json_with_digest(path, wait_for_lock=wait_for_lock, object_pairs_hook=object_pairs_hook)
     return None if found is None else found[0]
 
 
-def read_json_with_digest(path: Path, *, wait_for_lock: bool = False) -> tuple[JsonObject, str] | None:
+def read_json_with_digest(
+    path: Path, *, wait_for_lock: bool = False, object_pairs_hook: ObjectPairsHook | None = None
+) -> tuple[JsonObject, str] | None:
     """Read a JSON object and the digest of the bytes it came from; None when there is no file.
 
-    ``wait_for_lock``: see ``retry_while_locked``. Error messages name the file and the
+    ``wait_for_lock``: see ``retry_while_locked``. ``object_pairs_hook`` makes each object from its
+    fields, repeated ones included; without it, the last one wins. Error messages name the file and the
     problem, never its content. The digest is for ``replace_json_if_unchanged``.
 
     Raises:
@@ -223,7 +230,7 @@ def read_json_with_digest(path: Path, *, wait_for_lock: bool = False) -> tuple[J
     except OSError as exc:
         raise file_error("read", path, exc) from exc
     try:
-        decoded: object = json.loads(raw.decode("utf-8-sig"))
+        decoded: object = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=object_pairs_hook)
     except UnicodeDecodeError as exc:
         raise _corrupt(path, "is not UTF-8 text") from exc
     except json.JSONDecodeError as exc:

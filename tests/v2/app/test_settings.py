@@ -172,6 +172,71 @@ def test_default_settings_round_trip_every_provider_kind(tmp_path: Path) -> None
     assert store.load() == default_settings()
 
 
+@pytest.mark.parametrize(
+    "file",
+    [
+        {"schema_version": SCHEMA_VERSION, "active_profile": "LM Studio"},
+        V1_FILE,
+        {},  # a file that the user creates only for this setting
+    ],
+    ids=["v2", "v1", "nothing else"],
+)
+def test_python_in_kit_is_off_until_the_file_says_true(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, file: dict[str, object]
+) -> None:
+    assert default_settings().allow_python_in_kit is False  # a new installation
+    path = tmp_path / "settings.json"
+    with caplog.at_level(logging.WARNING):
+        _write(path, file)
+        off = SettingsStore(path).load()
+        _write(path, {**file, "allow_python_in_kit": False})
+        assert SettingsStore(path).load() == off
+        _write(path, {**file, "allow_python_in_kit": True})
+        on = SettingsStore(path).load()
+    assert off.allow_python_in_kit is False
+    assert on == replace(off, allow_python_in_kit=True)
+    assert "allow_python_in_kit" not in caplog.text
+
+
+@pytest.mark.parametrize("file", [{"schema_version": SCHEMA_VERSION}, V1_FILE], ids=["v2", "v1"])
+@pytest.mark.parametrize("value", ["true", 1, 1.0, None, ["true"], {"on": True}, PLACEHOLDER], ids=repr)
+def test_python_in_kit_stays_off_with_a_value_that_is_not_true_or_false(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, file: dict[str, object], value: object
+) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, {**file, "allow_python_in_kit": value})
+    with caplog.at_level(logging.WARNING):
+        assert SettingsStore(path).load().allow_python_in_kit is False
+    (warning,) = [r.getMessage() for r in caplog.records if "allow_python_in_kit" in r.getMessage()]
+    assert warning == (
+        "settings: 'allow_python_in_kit' must be true or false, without quotes; it stays off"
+    )  # it names the field, not the value
+
+
+@pytest.mark.parametrize("rest", ['"schema_version": 2', '"providers": {}'], ids=["v2", "v1"])
+@pytest.mark.parametrize(("first", "last"), [("false", "true"), ("true", "false"), ("true", "true")])
+def test_python_in_kit_stays_off_when_the_file_has_the_field_twice(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, first: str, last: str, rest: str
+) -> None:
+    """JSON takes the last one: a user who adds ``false`` at the top would not see the ``true`` at the end."""
+    path = tmp_path / "settings.json"
+    field = '"allow_python_in_kit": '
+    path.write_text(f"{{{field}{first}, {rest}, {field}{last}}}", encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        assert SettingsStore(path).load().allow_python_in_kit is False
+    (warning,) = [r.getMessage() for r in caplog.records if "allow_python_in_kit" in r.getMessage()]
+    assert warning == "settings: 'allow_python_in_kit' is in the file more than once; it stays off"
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_python_in_kit_round_trip(tmp_path: Path, allowed: bool) -> None:
+    store = SettingsStore(tmp_path / "settings.json")
+    settings = replace(_sample(), allow_python_in_kit=allowed)
+    store.save(settings)
+    assert json.loads(store.path.read_text(encoding="utf-8"))["allow_python_in_kit"] is allowed
+    assert store.load() == settings
+
+
 def test_env_var_wins_over_the_file_key(monkeypatch: pytest.MonkeyPatch) -> None:
     profile = _sample().profile("Cloud")
     monkeypatch.delenv("LMCHAT_TEST_KEY", raising=False)

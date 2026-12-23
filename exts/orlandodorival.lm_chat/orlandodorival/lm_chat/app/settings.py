@@ -13,13 +13,20 @@ v2 format::
      "profiles": [{"name", "kind", "base_url", "api_key", "api_key_env": [...],
                    "default_model", "request_timeout_s", "connect_timeout_s"}],
      "mcp_servers": [{"name", "command", "args": [...], "env": {...}, "enabled"}],
-     "budgets": {"max_tool_rounds", "max_repairs", "max_calls_per_round", "tool_timeout_s"}}
+     "budgets": {"max_tool_rounds", "max_repairs", "max_calls_per_round", "tool_timeout_s"},
+     "allow_python_in_kit": false}
 
 Tolerant load: unknown fields are ignored; a profile, server or budget entry that is
 not valid is skipped with a warning that names the entry, never a value; a file from a
 newer schema is read for the fields this version knows. A missing file gives
 ``default_settings()``. A file that is not a JSON object raises ``ConfigError``. ``save``
 writes a skipped server back as it was.
+
+``allow_python_in_kit`` offers ``run_python`` in Kit. Only the JSON value ``true`` turns it
+on. It is off when it is missing, so also with a file written before 2.0.1, with any other
+value, and when the file has it more than once. It is read from a v1 file too, because the
+model tells the user to add it to the file they have. The CLI ignores it: its own switch is
+``--enable-run-python``.
 
 API keys: ``ProviderProfile.resolved_config`` takes the first non-empty environment
 variable named in ``api_key_env``, then the key stored in the file. ``save`` writes
@@ -134,7 +141,7 @@ class AppSettings:
 
     ``skipped_mcp_servers`` is what ``load`` could not use of ``mcp_servers``, as it was in
     the file, so that ``save`` does not lose it. It is not in ``repr``: an ``env`` in it may
-    hold a secret.
+    hold a secret. ``allow_python_in_kit`` is off unless the user turned it on.
     """
 
     profiles: tuple[ProviderProfile, ...]
@@ -142,6 +149,7 @@ class AppSettings:
     mcp_servers: tuple[McpServerConfig, ...] = ()
     budgets: AgentBudgets = field(default_factory=AgentBudgets)
     skipped_mcp_servers: JsonValue = field(default=None, repr=False, hash=False)
+    allow_python_in_kit: bool = False
 
     def profile(self, name: str | None = None) -> ProviderProfile:
         """The profile ``name`` (default: the active one).
@@ -203,7 +211,7 @@ class SettingsStore:
         Raises:
             ConfigError: the file exists but cannot be read or is not a JSON object.
         """
-        data = read_json_object(self._path)
+        data = read_json_object(self._path, object_pairs_hook=_python_field_once)
         if data is None:
             return default_settings()
         version = data.get("schema_version")
@@ -254,6 +262,7 @@ def to_json(settings: AppSettings) -> JsonObject:
             "max_calls_per_round": budgets.max_calls_per_round,
             "tool_timeout_s": budgets.tool_timeout_s,
         },
+        "allow_python_in_kit": settings.allow_python_in_kit,
     }
 
 
@@ -417,8 +426,26 @@ def _collect_servers(raw: JsonValue) -> tuple[tuple[McpServerConfig, ...], JsonV
     return tuple(servers), skipped or None
 
 
+def _python_field_once(pairs: list[tuple[str, JsonValue]]) -> JsonObject:
+    """An object of the file. A repeated ``allow_python_in_kit`` is off: JSON would silently take the last."""
+    data = dict(pairs)
+    if [key for key, _value in pairs].count("allow_python_in_kit") > 1:
+        _LOG.warning("settings: 'allow_python_in_kit' is in the file more than once; it stays off")
+        data["allow_python_in_kit"] = False
+    return data
+
+
+def _allow_python(data: JsonObject) -> bool:
+    """``allow_python_in_kit``: on only for the JSON value ``true``. Nothing is guessed from another type."""
+    value = data.get("allow_python_in_kit", False)
+    if not isinstance(value, bool):
+        _LOG.warning("settings: 'allow_python_in_kit' must be true or false, without quotes; it stays off")
+        return False
+    return value
+
+
 def _finish(
-    profiles: tuple[ProviderProfile, ...], active: str, raw_servers: JsonValue, budgets: AgentBudgets
+    profiles: tuple[ProviderProfile, ...], active: str, data: JsonObject, budgets: AgentBudgets
 ) -> AppSettings:
     if not profiles:
         _LOG.warning("settings: no valid provider profile; using the default profiles")
@@ -430,8 +457,8 @@ def _finish(
         if active:
             _LOG.warning("settings: active profile %r is not defined; using %r", active, fallback)
         active = fallback
-    servers, skipped = _collect_servers(raw_servers)
-    return AppSettings(profiles, active, servers, budgets, skipped)
+    servers, skipped = _collect_servers(data.get("mcp_servers"))
+    return AppSettings(profiles, active, servers, budgets, skipped, _allow_python(data))
 
 
 def _from_v2(data: JsonObject) -> AppSettings:
@@ -444,7 +471,7 @@ def _from_v2(data: JsonObject) -> AppSettings:
     return _finish(
         _collect_profiles(entries),
         _str(data.get("active_profile")),
-        data.get("mcp_servers"),
+        data,
         _budgets(data.get("budgets")),
     )
 
@@ -509,4 +536,4 @@ def _from_v1(data: JsonObject) -> AppSettings:
                 entries.append((repr(name), exc))
     profiles = _collect_profiles(entries)
     active = _v1_active(_str(data.get("default_provider")), {p.name for p in profiles})
-    return _finish(profiles, active, data.get("mcp_servers"), AgentBudgets())
+    return _finish(profiles, active, data, AgentBudgets())
