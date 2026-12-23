@@ -9,7 +9,7 @@ This document establishes the universal development laws, architectural invarian
 
 ## 🌟 1. Core Mission & Technical Identity
 
-- **Name:** `LM-Chat`
+- **Name:** LM Chat (repository `LM-Chat`)
 - **NVIDIA Omniverse Extension ID:** `orlandodorival.lm_chat`
 - **Target Runtime:** NVIDIA Omniverse Kit SDK. The Kit test suite passes on Kit 107.3.7; the extension also loads in Kit 110. Earlier Kit versions are not tested.
 - **Primary Interface:** Native `omni.ui` dockable chat window (GUI).
@@ -75,10 +75,10 @@ The software version MUST remain 100% identical across all target files:
 ### 3.3. How to cut a release
 The ruleset of `main` blocks deletion and force pushes. It takes changes only through a PR, squash merged, that is up to date with `main` and green in the `test` check. Nobody can bypass it.
 
-1. **Version and changelog, in a normal PR to `develop`.** On a branch from `develop`: `python scripts/release.py <patch|minor|major> --no-tag`. It syncs the version in every file above, sets the date in `CITATION.cff`, adds a placeholder section to `docs/CHANGELOG.md` and makes one local commit. Example: `major` takes `1.2.0` to `2.0.0`. Then edit the changelog: replace the placeholder with real release notes. If the version already has an `unreleased` section, put the date on that one and delete the placeholder; with both, the GitHub release would publish both.
+1. **Version and changelog, in a normal PR to `develop`.** On a branch from `develop`: `python scripts/release.py <patch|minor|major> --no-tag`. It syncs the version in every file above, sets the date in `CITATION.cff`, adds a placeholder section to `docs/CHANGELOG.md` and makes one local commit. Example: `major` takes `1.2.0` to `2.0.0`. Then edit the changelog: replace the placeholder with real release notes. If the version already has an `unreleased` section, put the date on that one and delete the placeholder; with both, the GitHub release would publish both. Last, add a `## X.Y.Z` section (no brackets or date) with the main changes to `exts/orlandodorival.lm_chat/docs/CHANGELOG.md`, the short one that Omniverse shows; a test requires it.
 2. **Final QA on the exact `develop` commit to release.** Its three CI jobs must be green (`test`, `ts-agent` and `ts-agent-e2e`; the ruleset only checks `test`), and the Kit tests must pass locally (`scripts/run_kit_tests.ps1`); they cannot run on GitHub runners.
 3. **PR from `develop` to `main`.** The owner squash merges it by hand.
-4. **Tag the new commit on `main`** and push the tag: `git tag -a v2.0.0 <sha> -m "Release v2.0.0" && git push origin v2.0.0`.
+4. **Tag the new commit on `main`** and push the tag: `git tag -a v2.0.0 <sha> -m "Release v2.0.0" && git push origin v2.0.0`. Never delete the tag of a published release: NVIDIA's community registry installs the extension from it, and without the tag the installation fails.
 5. **Merge `main` back into `develop`** with a merge commit, not a squash. Otherwise `develop` does not contain the squash commit, and the next release PR is not up to date with `main`.
 
 `.github/workflows/release.yml` runs when the tag is pushed. It refuses a tag whose commit is not reachable from `main`, or that does not match the version in `extension.toml`. It requires the full CI workflow to pass, builds `orlandodorival.lm_chat-vX.Y.Z.zip`, and publishes the GitHub release with that version's `docs/CHANGELOG.md` section as notes.

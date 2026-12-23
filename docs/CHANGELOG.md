@@ -314,6 +314,9 @@ The entries below 2.0.0 describe the v1 code, which this release removes.
 - The README is shorter and written for reviewers. The CLI, MCP server and configuration
   references moved to `docs/CLI.md`, `docs/MCP_SERVER.md` and `docs/CONFIGURATION.md`.
   (LMCHAT-34)
+- In Omniverse the extension is called **LM Chat**: its title in the Extensions window, the chat window
+  and the approval prompt. It has a new description, icon and preview image, and a short page and changelog
+  of its own instead of the repository's. The extension ID is still `orlandodorival.lm_chat`. (LMCHAT-78)
 
 ### Security
 

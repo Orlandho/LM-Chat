@@ -25,7 +25,7 @@ from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest
 from ..domain.tools import ToolEffect
 from ._display import displayable
 
-PROMPT_TITLE = "LM-Chat: approve tool call"
+PROMPT_TITLE = "LM Chat: approve tool call"
 
 _EFFECT_NOTES: dict[ToolEffect, str] = {
     ToolEffect.WRITE: "Changes the open stage. The whole batch is one undo step.",

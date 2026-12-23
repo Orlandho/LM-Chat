@@ -1,0 +1,38 @@
+# LM Chat
+
+Chat with a language model about the USD scene that is open in Omniverse, and let it edit the scene for you.
+Every edit needs your approval. Edits made with the scene tools can be undone, and you can approve those for the
+whole session.
+
+It can connect to models on your own computer (LM Studio, Ollama) and in the cloud (Claude, and the APIs of
+Google Gemini, OpenAI and NVIDIA). It can also use the tools of MCP servers that you add.
+
+## Start
+
+1. Start LM Studio on this computer, load a model and start its server. By default, LM Chat connects to it at
+   `http://localhost:1234` and uses the first model it lists, which may not be the one you loaded. To choose
+   one, set `default_model` in the settings file.
+2. Turn the extension on. The LM Chat window opens. If it says "Not connected", fix the cause, then turn the
+   extension off and on.
+
+To use another model, create or edit the settings file, `.omni_lm_chat/settings.json` in your home folder,
+then turn the extension off and on. There is no settings screen yet.
+
+Settings: https://github.com/Orlandho/LM-Chat/blob/main/docs/CONFIGURATION.md
+
+## Before you use it
+
+- A cloud provider receives your messages, a snapshot of the scene and the results of the tools.
+- Approving `run_python` runs that code in Omniverse with all of your permissions. It is not a sandbox, and what
+  it does may not be undoable.
+- It is tested in Kit 107.3.7. In Kit 110.1 it loads, but its tests have not been run there.
+- It has been used live only with LM Studio and Claude. Ollama and NVIDIA are untested, and no live call to
+  OpenAI or Gemini has succeeded yet.
+
+What works and what does not: https://github.com/Orlandho/LM-Chat#status-and-limits
+
+## About
+
+By Orlando Dorival. Apache-2.0 license. Not affiliated with or endorsed by NVIDIA.
+
+Code, documentation and issues: https://github.com/Orlandho/LM-Chat
