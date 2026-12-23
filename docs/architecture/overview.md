@@ -165,9 +165,10 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 - `TurnFinished.no_answer` marks a turn whose last message is only tool calls written as
   text, or is empty after a budget ran out. The message itself is kept.
 - `TurnFinished.cut_by` says what ended an incomplete last answer: the output token limit, a
-  content filter or the context window.
+  content filter or the context window. No tool call of an answer that one of them cut runs.
 - A `StreamError` ends the turn with `PROVIDER_ERROR` and the messages so far. If the model
-  refused the turn, those messages are marked `unsent`, and no later request carries them.
+  refused the turn, or a content filter stopped its last answer before any text, the messages
+  are marked `unsent`, and no later request carries them.
 - A request that does not fit the model's context window is sent again in a shorter form, at
   most twice (`agent/_conversation.py`). The history stays complete.
 - The last event is always `TurnFinished`, unless the turn is cancelled. Then

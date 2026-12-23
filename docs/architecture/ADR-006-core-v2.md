@@ -77,8 +77,9 @@ contract text is in each docstring.
     domain value is deeply immutable and hashable.
   - `ToolCall.arguments_json` is kept exactly as the model sent it, even when it is
     not valid JSON. The agent needs it as-is to ask for a repair.
-  - `Message.unsent` marks the messages of a turn that the model refused. They stay in the
-    chat for the reader, and no request carries them (LMCHAT-84).
+  - `Message.unsent` marks the messages of a turn that the model refused, or that a content
+    filter of the provider left without any text. They stay in the chat for the reader, and
+    no request carries them (LMCHAT-84).
 - **`StreamEvent`** is the union `TextDelta | ReasoningDelta | ToolCallDelta | Done | StreamError`.
   - A stream ends with exactly one terminal event, `Done` or `StreamError`.
   - `Done.message` is the complete assistant message, including tool calls and
@@ -108,7 +109,8 @@ contract text is in each docstring.
     the user always gets an answer.
   - `TurnFinished.new_messages` is the only way to update the history.
   - `TurnFinished.cut_by` says why the last answer is incomplete: the output token limit, a
-    content filter of the provider or the model's context window (LMCHAT-84).
+    content filter of the provider or the model's context window. No tool call of an answer
+    that one of them cut runs (LMCHAT-84).
   - The loop decides what a request carries of the history. A refused turn is left out; if a
     tool that can change something had run in it, a note of the app names the tool. A request
     that does not fit the model's context window is sent again with the earlier turns as an
