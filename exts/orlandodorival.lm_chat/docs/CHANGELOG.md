@@ -3,6 +3,25 @@
 The main changes of each version. The full list is at
 https://github.com/Orlandho/LM-Chat/blob/main/docs/CHANGELOG.md
 
+## 2.0.1
+
+Fixes for 2.0.0.
+
+- Python code is off until you turn it on. If you used `run_python` in 2.0.0, add `"allow_python_in_kit": true` to
+  `.omni_lm_chat/settings.json` in your home folder, or create that file with `{"allow_python_in_kit": true}`. Then
+  turn the extension off and on.
+- An approval is good only for the scene it was asked for. The approval for the session ends with the scene or the
+  chat, the window shows it, and "Ask again" withdraws it.
+- The chat goes on after a turn that the model declined or that did not fit its context window.
+- When you stop a turn after an edit, the model knows about the edit.
+- An answer that was cut says so.
+
+Known gaps
+
+- Moving or grouping part of a prim can take that part from another prim that references it, and the result does not
+  say so. You can undo it.
+- When a chat almost fills the context of a model in LM Studio, answers can be cut. A new chat helps.
+
 ## 2.0.0
 
 A rewrite of the extension.

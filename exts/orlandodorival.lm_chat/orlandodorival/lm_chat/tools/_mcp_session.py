@@ -54,6 +54,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, cast
 
+import orlandodorival.lm_chat as package
+
 from ..domain.values import JsonObject, JsonValue
 from ._mcp_rpc import McpConnectionClosed, McpError, McpRpcError, StdioConnection
 from ._text import replace_lone_surrogates
@@ -63,7 +65,7 @@ _log = logging.getLogger(__name__)
 MODERN_VERSIONS: tuple[str, ...] = ("2026-07-28",)
 LEGACY_VERSIONS: tuple[str, ...] = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 UNSUPPORTED_PROTOCOL_VERSION = -32022
-CLIENT_INFO: JsonObject = {"name": "lm-chat", "version": "2.0.0"}
+CLIENT_INFO: JsonObject = {"name": "lm-chat", "version": package.__version__}
 _MAX_TOOL_PAGES = 50
 # How long the probe's answer may follow a refused initialize. The server is up by then.
 _REFUSED_GRACE_S = 5.0

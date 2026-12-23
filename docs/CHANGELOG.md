@@ -6,6 +6,66 @@ y este proyecto se adhiere a [Semantic Versioning (SemVer 2.0.0)](https://semver
 
 ---
 
+## [2.0.1] - 2026-12-23
+
+Fixes for 2.0.0. Python code in Omniverse is now off until you turn it on.
+
+### Changed
+
+- `run_python` is off by default in Kit. If you used it in 2.0.0, add `"allow_python_in_kit": true` to
+  `.omni_lm_chat/settings.json` in your home folder, or create that file with
+  `{"allow_python_in_kit": true}`. Then turn the extension off and on. While it is off, the model says so and
+  how to turn it on. While it is on, it still asks before each run, and the prompt says what Ctrl+Z does not
+  undo. A comma missing next to that field, or one too many after it, does no harm. The CLI keeps its own
+  switch, `--enable-run-python`. See `docs/CONFIGURATION.md`. (LMCHAT-85, #226)
+- In the window, the approval of stage changes for the session ends with the stage or the chat. The window
+  shows it while it is on, and "Ask again" withdraws it. An edit that writes the address of another machine,
+  or an attribute that can hold code, asks in spite of it. The CLI's `--approve-writes` still covers every
+  stage change. (LMCHAT-83, #227)
+- The CLI and the MCP server refuse a move or a grouping after which a moved prim would lose what it takes
+  from another prim, and say what it would lose. 2.0.0 made some of these moves without saying so.
+  (LMCHAT-77, #225)
+- CLI: a cancelled turn that had started a change stays in the conversation until `/undo`. With `--json`,
+  `turn_finished` has a new field, `cut_by`, and there is a new object, `history_shortened`. See
+  `docs/CLI.md`. (LMCHAT-84, #228)
+
+### Fixed
+
+- An approval is good only for the stage it was asked for. If another stage is opened while the prompt waits,
+  the approved edit or Python code does not run, and the window says why. Send the request again to work on
+  the new stage. (LMCHAT-83, #227)
+- The chat goes on after a turn that did not fit the model's context window, or that the model declined. In
+  2.0.0 later messages could fail too. A request that does not fit is sent again with less of the earlier
+  turns, and a declined turn is not sent again. The chat and its file stay complete. A turn that was declined
+  in 2.0.0 is still sent: if the model keeps declining, start a new chat. (LMCHAT-84, #228)
+- When a turn is stopped after an edit, Python code or an MCP call, also by closing Kit or turning the
+  extension off, the chat keeps it and the model is told about it. (LMCHAT-84, #228)
+- An answer that was cut says so and why. No tool call of an answer cut by a content filter or a full context
+  window runs, as was already so for the output limit. (LMCHAT-84, #228)
+- When the answer of an MCP tool has a number that JSON does not allow, such as `NaN`, the error says that the
+  tool call may have run. Thanks to Paradoxicaly. (#229, #234)
+- Moving and grouping prims in big files is fast with the CLI and the MCP server: one prim in a file of
+  100,000 took 2 to 2.5 s in place of 43 s on the test machine. (LMCHAT-86, #224)
+
+### For contributors
+
+- CI runs the Python tests on Windows too, and fails when a recorded evaluation is out of date. A change to
+  what is sent to the model, such as a prompt or a tool, means recording it again. (LMCHAT-87, #223)
+
+### Known gaps
+
+- Moving part of a prim still takes that part from the prims that reference it and do not move, and the result
+  does not say so. The move can be undone.
+- In Kit, grouping part of a prim together with another prim that references it can still leave that other
+  prim without the part: it is Kit's own `GroupPrims` command. The grouping can be undone. (LMCHAT-77)
+- When a conversation almost fills the context window of a model in LM Studio, answers can be cut turn after
+  turn. LM-Chat names the output limit as the cause and does not shorten the conversation. A new chat, or a
+  larger context in LM Studio, helps.
+- `omni.kit.commands` 1.6.1 and later limit the undo stack, to 10,000 entries by default. With a full stack,
+  simulated on Kit 107.3.7, every edit is refused. Not tried on a Kit that has the limit.
+- The approval prompt is narrower than intended. Its text can be read in full.
+- Version 2.0.0 opens the chats that this one saves, but sends the declined turns again.
+
 ## [2.0.0] - 2026-12-23
 
 A rewrite of the extension core. Design and rationale: `docs/architecture/ADR-006-core-v2.md`.
