@@ -46,10 +46,11 @@ exts."orlandodorival.lm_chat".saveHistory = true
 
 # Kit tests never read the user's settings or chat history, nor start MCP servers: they
 # connect fakes, and the history tests use a temporary folder.
-# Run them with scripts/run_kit_tests.ps1.
+# Run them with scripts/run_kit_tests.ps1 on Windows, or scripts/run_kit_tests.sh on Linux.
 [[test]]
 name = "startup"
 args = [
+    "--no-window",
     "--/exts/orlandodorival.lm_chat/connectOnStartup=false",
     "--/exts/orlandodorival.lm_chat/saveHistory=false",
 ]
