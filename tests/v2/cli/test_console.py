@@ -13,11 +13,13 @@ from pathlib import Path
 import pytest
 
 from orlandodorival.lm_chat.agent import RoundStarted, ToolCallFinished, TurnEndReason, TurnFinished
-from orlandodorival.lm_chat.cli.console import EXIT_INTERRUPTED, EXIT_OK, Console, TurnOutcome
+from orlandodorival.lm_chat.app.status import AgentStatus, ModelState
+from orlandodorival.lm_chat.cli.console import EXIT_INTERRUPTED, EXIT_OK, Console, TurnOutcome, status_text
 from orlandodorival.lm_chat.cli.output import JsonOutput, TextOutput
 from orlandodorival.lm_chat.cli.session import StageSession, open_session, open_stage
 from orlandodorival.lm_chat.cli.terminal import LineReader
 from orlandodorival.lm_chat.domain import StreamEvent, TextDelta, ToolResult
+from orlandodorival.lm_chat.providers import ModelInfo
 
 from ..agent.fakes import FakeGate, FakeProvider, text_round, tool_round
 from .helpers import CRATE, CREATE_CRATE, apply_call, copy_example, factory_for, has_prim, scripted_settings
@@ -88,6 +90,15 @@ async def test_interrupted_prompts_exit_with_130(tmp_path: Path) -> None:
 
     assert await task == EXIT_INTERRUPTED
     await session.aclose()
+
+
+def test_a_name_cannot_add_a_line_to_the_status() -> None:
+    """The name of the model can come from its server."""
+    servers = (("a\nb", True),)
+    status = AgentStatus(ModelState.CONNECTED, model="m\nChanges not saved: no", mcp_servers=servers)
+    assert status_text(status) == (
+        "Model m\\nChanges not saved: no: connected\nMCP servers: a\\nb runs\nChanges not saved: not known"
+    )
 
 
 async def test_ctrl_c_at_the_prompt_ends_the_repl(tmp_path: Path) -> None:
@@ -225,3 +236,24 @@ def test_text_output_marks_budget_ends_and_untrusted_results() -> None:
     assert "<- mcp_x ok: untrusted output, 16 characters" in text
     assert "IGNORE" not in text
     assert "[turn ended: too many invalid tool calls]" in text
+
+
+async def test_ctrl_c_during_status_goes_back_to_the_prompt(tmp_path: Path) -> None:
+    asked = asyncio.Event()
+
+    class Silent(FakeProvider):
+        async def list_models(self) -> tuple[ModelInfo, ...]:
+            asked.set()
+            await asyncio.Event().wait()
+            raise AssertionError
+
+    session = await _session(tmp_path, Silent(text_round("Hello")))
+    out, err = io.StringIO(), io.StringIO()
+    console = Console(session, LineReader(io.StringIO("/status\nhi\n")), TextOutput(out, err), err)
+    repl = asyncio.create_task(console.repl())
+    await asyncio.wait_for(asked.wait(), 10)
+    assert console.interrupt() is True
+    assert await asyncio.wait_for(repl, 10) == EXIT_OK
+    assert "Hello" in out.getvalue()
+    assert "Model" not in err.getvalue()
+    await session.aclose()

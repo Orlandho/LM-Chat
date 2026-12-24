@@ -43,11 +43,16 @@ its traceback. ``asyncio.CancelledError`` always propagates.
 
 Undo is not here: a host that keeps checkpoints takes them around ``ReadyCall.run``, also for
 when it raises. Nor are budgets and events, which are those of a turn.
+
+An observer (``CallObserver``) hears of each call once, when it has ended: with its outcome, who or what
+decided about it, and how long the tool ran (LMCHAT-106). It hears of a cancelled one too, whose outcome
+nobody else gets. It changes nothing: if it raises, that is logged and the call goes on.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -63,7 +68,7 @@ from ..domain.values import JsonObject
 from ..tools.base import Tool
 from ._bad_arguments import not_an_object_text
 from ._conversation import INTERNAL_ERROR_TEXT, TIMEOUT_TEXT
-from .approval import ApprovalDecision, ApprovalGate, ApprovalRequest
+from .approval import ApprovalDecision, ApprovalGate, ApprovalRequest, DecidedBy
 from .untrusted import wrap_untrusted
 
 _log = logging.getLogger(__name__)
@@ -116,6 +121,8 @@ class OutcomeKind(StrEnum):
     TIMEOUT = "timeout"
     UNEXPECTED = "unexpected"
     """The tool raised an exception that is not a ``ToolError``."""
+    CANCELLED = "cancelled"
+    """The host cancelled the call, before or while the tool ran. Only a ``CallObserver`` gets it."""
 
 
 _INVALID = frozenset({OutcomeKind.UNKNOWN_TOOL, OutcomeKind.NOT_AN_OBJECT, OutcomeKind.INVALID_ARGUMENTS})
@@ -191,8 +198,33 @@ def _truncate(text: str) -> str:
     return text[:MAX_RESULT_CHARS] + f"\n[... {len(text) - MAX_RESULT_CHARS} more characters truncated]"
 
 
+@dataclass(frozen=True, slots=True)
+class CallReport:
+    """What a ``CallObserver`` hears about a call that ended. ``run_s`` is None if the tool did not run."""
+
+    outcome: ToolOutcome
+    decided_by: DecidedBy
+    run_s: float | None
+
+
+CallObserver = Callable[[CallReport], None]
+
+
 class _UnansweredError(Exception):
     """The time to approve a call ran out."""
+
+
+class _Decision:
+    """Who or what decided about one call. ``by`` is None while the gate, which was asked, has not said it."""
+
+    def __init__(self) -> None:
+        self.by: DecidedBy | None = DecidedBy.NOT_ASKED
+        self.asking = False
+
+    def tell(self, by: DecidedBy) -> None:
+        """``ApprovalRequest.tell``. What the gate says once it is not asked any more does not count."""
+        if self.asking:
+            self.by = by
 
 
 class CallScope:
@@ -241,6 +273,7 @@ class _Prepared:
     arguments: JsonObject
     scope: CallScope
     stage: object
+    decision: _Decision
 
 
 class ToolExecutor:
@@ -249,7 +282,8 @@ class ToolExecutor:
     The spec of each tool is read once, so the rules apply to what the model was offered.
     ``stage_key`` is ``SceneGateway.stage_key``. ``timeout_s`` stops a tool that awaits, not one
     that is synchronous. ``approval_timeout_s`` is how long the gate may take to answer about one
-    call, with the time that the question waits for others. None means no limit.
+    call, with the time that the question waits for others. None means no limit. ``on_call`` is the
+    observer.
     """
 
     def __init__(
@@ -260,6 +294,7 @@ class ToolExecutor:
         *,
         timeout_s: float | None,
         approval_timeout_s: float | None = None,
+        on_call: CallObserver | None = None,
     ) -> None:
         """Take ``tools``.
 
@@ -276,6 +311,7 @@ class ToolExecutor:
         self._stage_key = stage_key
         self._timeout_s = timeout_s
         self._approval_timeout_s = approval_timeout_s
+        self._on_call = on_call
         self._prepared: WeakKeyDictionary[ReadyCall, _Prepared] = WeakKeyDictionary()
         self.specs: tuple[ToolSpec, ...] = tuple(spec for _, spec in self._tools.values())
         """What to offer to the model, in the order of ``tools``."""
@@ -293,12 +329,25 @@ class ToolExecutor:
 
         Returns the call, ready to run, or the outcome of one that will not run.
         """
+        decision = _Decision()
+        try:
+            prepared = await self._prepare(call, scope, decision)
+        except BaseException:  # the gate waited when the host cancelled the call
+            self._report(self._cancelled(call), decision)
+            raise
+        if isinstance(prepared, ToolOutcome):
+            self._report(prepared, decision)
+        return prepared
+
+    async def _prepare(
+        self, call: ToolCall, scope: CallScope, decision: _Decision
+    ) -> ReadyCall | ToolOutcome:
         unknown = self.unknown_tool(call)
         if unknown is not None:
             return unknown
         tool, spec = self._tools[call.name]
         try:
-            prepared = _Prepared(tool, spec, call, call.parse_arguments(), scope, scope.stage)
+            prepared = _Prepared(tool, spec, call, call.parse_arguments(), scope, scope.stage, decision)
         except ToolArgumentError as exc:
             text = not_an_object_text(call, exc)
             return ToolOutcome(OutcomeKind.NOT_AN_OBJECT, call, text, spec.effect, exc)
@@ -308,6 +357,8 @@ class ToolExecutor:
             refusal = await self._approve(prepared)
             if refusal is not None:
                 return refusal
+        else:
+            decision.by = DecidedBy.NOT_NEEDED
         ready = ReadyCall(call, spec.effect, self._run)
         self._prepared[ready] = prepared
         return ready
@@ -332,16 +383,24 @@ class ToolExecutor:
         if isinstance(shown, ToolOutcome):
             return shown
         key, summary, must_ask = shown
-        call, effect = prepared.call, prepared.spec.effect
-        request = ApprovalRequest(call.id, call.name, effect, summary, call.arguments_json, must_ask)
+        call, effect, decided = prepared.call, prepared.spec.effect, prepared.decision
+        request = ApprovalRequest(
+            call.id, call.name, effect, summary, call.arguments_json, must_ask, tell=decided.tell
+        )
+        decided.by, decided.asking = None, True
         try:
             decision = await self._ask(request)
         except _UnansweredError:
+            decided.by = DecidedBy.NOBODY  # whatever the gate said too late
             return ToolOutcome(OutcomeKind.UNANSWERED, call, UNANSWERED_TEXT, effect)
         except Exception as exc:
             # Not remembered: the user did not answer.
             _log.exception("approval gate failed for %s; treated as denied", call.name)
+            decided.by = DecidedBy.GATE_FAILED
             return ToolOutcome(OutcomeKind.DENIED, call, DENIED_TEXT, effect, exc)
+        finally:
+            decided.asking = False
+        decided.by = decided.by or DecidedBy.UNKNOWN
         if decision is ApprovalDecision.APPROVED:
             return None
         if decision is ApprovalDecision.AUTO_DENIED:
@@ -402,13 +461,25 @@ class ToolExecutor:
     # ------------------------------------------------------------------ the tool
 
     async def _run(self, ready: ReadyCall) -> ToolOutcome:
-        """Run the call of ``ready``, on the stage that it is for if it acts on one.
-
-        A stage that the code of an EXTERNAL call opened becomes the one of the scope.
-        """
+        """Run the call of ``ready``, and report it to the observer."""
         prepared = self._prepared.pop(ready, None)
         if prepared is None:
             raise RuntimeError("a call runs once, and only if ToolExecutor.prepare gave it out")
+        clock = asyncio.get_running_loop().time
+        start = clock()
+        try:
+            outcome = await self._run_prepared(prepared)
+        except BaseException:
+            self._report(self._cancelled(prepared.call, ran=True), prepared.decision, clock() - start)
+            raise
+        self._report(outcome, prepared.decision, clock() - start if outcome.ran else None)
+        return outcome
+
+    async def _run_prepared(self, prepared: _Prepared) -> ToolOutcome:
+        """Run the tool, on the stage that the call is for if it acts on one.
+
+        A stage that the code of an EXTERNAL call opened becomes the one of the scope.
+        """
         spec, scope = prepared.spec, prepared.scope
         # Nothing suspends between this check and the tool: entering the timeout does not.
         if self._is_on_another_stage(prepared):
@@ -449,6 +520,23 @@ class ToolExecutor:
             text = f"{INTERNAL_ERROR_TEXT} ({type(exc).__name__})."
             return ToolOutcome(OutcomeKind.UNEXPECTED, call, text, effect, exc, ran=True)
         return ToolOutcome(OutcomeKind.OK, call, text, effect, ran=True)
+
+    # ------------------------------------------------------------------ the observer
+
+    def _cancelled(self, call: ToolCall, *, ran: bool = False) -> ToolOutcome:
+        return ToolOutcome(OutcomeKind.CANCELLED, call, "", self.effects.get(call.name), ran=ran)
+
+    def _report(self, outcome: ToolOutcome, decision: _Decision, run_s: float | None = None) -> None:
+        """Tell the observer how a call ended. What goes wrong there stays there."""
+        if self._on_call is None:
+            return
+        by = decision.by or DecidedBy.NOBODY  # the call was cancelled while the gate was asked
+        try:
+            self._on_call(CallReport(outcome, by, run_s))
+        except Exception as exc:
+            # Not its text, which can quote the call. The host may have nothing that hides a key.
+            with contextlib.suppress(Exception):  # what fails can be the log itself
+                _log.warning("a tool call could not be recorded: %s", type(exc).__name__)
 
 
 def _stops() -> int:

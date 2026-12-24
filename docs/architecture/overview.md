@@ -16,7 +16,7 @@ listed for it.
 | `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests and the CLI); `UsdFileStage` (a stage opened from a file, with checkpoints and saving); `LayerHistory` (what undo keeps of each layer). | `domain` |
 | `tools/` | `Tool` port; scene tools, `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
 | `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; `ToolExecutor`, the only code that runs a tool; UI events. | `domain`, `providers`, `scene`, `tools` |
-| `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), atomic owner-only JSON files, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, `LogView` (the view of an app without a window: the log), and `build_services`, the Kit-free composition of the agent graph. | `domain`, `providers`, `scene`, `tools`, `agent` |
+| `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), atomic owner-only JSON files, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, `LogView` (the view of an app without a window: the log), `ActivityRecord` (a line of the log for each turn and each tool call), `StatusProbe` (the state of the agent, when asked), and `build_services`, the Kit-free composition of the agent graph. | `domain`, `providers`, `scene`, `tools`, `agent` |
 | `cli/` | The command-line host: the headless `StageSession` API (`open_stage`, `open_session`), the terminal approval gate, the REPL and `--json` output, and `run_python` in the CLI process (off by default). | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
 | `mcp_server/` | The MCP server on a USD file: the scene tools with annotations and structured results, `undo_last`, `save_stage`, and the stdio command. | `domain`, `scene`, `tools`, `agent` |
 | `live_server/` | An MCP server over HTTP for the stage that is open in Omniverse: the protocol, the token and the limits, and the `LiveStage` port for its host. Not connected to Kit yet. | `domain`, `tools`, `agent` |
@@ -227,8 +227,9 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    rule of the setting `approval_without_window`), picks the model, and creates the tools (scene
    tools, `run_python` if the setting `allow_python_in_kit` is on, and the tools of every enabled
    MCP server, which start here), the system prompt that goes with them and the real
-   `ToolCallingAgentLoop`. `McpHub` goes on trying to start a server that fails: when it runs, the
-   next turn gets a new loop with its tools too. A failure to build
+   `ToolCallingAgentLoop`, with the `ActivityRecord` around it unless the settings turn it off.
+   `McpHub` goes on trying to start a server that fails: when it runs, the next turn gets a new
+   loop with its tools too. A failure to build
    closes what was built and shows "Not connected: …" in the window status; it is not raised.
 3. If the server of the model is not there, `Connection` tries step 2 again in the background, and
    at once when the user sends a message. The model comes before the MCP servers, so such a try is one

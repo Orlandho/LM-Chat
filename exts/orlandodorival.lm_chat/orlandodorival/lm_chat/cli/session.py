@@ -48,6 +48,7 @@ from ..agent.events import AgentEvent, TurnFinished
 from ..agent.loop import AgentLoop
 from ..app.compose import AsyncClosable, ProviderFactory, Sleep, build_services, close_resources
 from ..app.settings import AppSettings
+from ..app.status import AgentStatus, ModelState, StatusProbe
 from ..domain.errors import LMChatError
 from ..domain.messages import Message, Role
 from ..providers.presets import create_provider
@@ -190,6 +191,7 @@ class StageSession:
         model: str = "",
         list_tool_names: Callable[[], tuple[str, ...]] = lambda: (),
         resources: Sequence[AsyncClosable] = (),
+        status: StatusProbe | None = None,
     ) -> None:
         self._loop = loop
         self._stage = stage
@@ -199,6 +201,8 @@ class StageSession:
         self._model = model
         self._list_tool_names = list_tool_names
         self._resources = tuple(resources)
+        self._status = status
+        self._running: AsyncIterator[AgentEvent] | None = None  # the turn that runs
         self._history: list[Message] = []
         self._undo: deque[_UndoStep] = deque()
         self._dropped = 0
@@ -272,6 +276,21 @@ class StageSession:
         """True when the last turn that was not undone, finished or not, changed the stage."""
         return bool(self._undo) and self._stage.checkpoint() != self._undo[-1].checkpoint
 
+    async def status(self) -> AgentStatus:
+        """Whether the server of the model answers now, which MCP servers run, and what is not saved.
+
+        It works during a turn too. It costs nothing, and takes ``STATUS_TIMEOUT_S`` at most. A closed session
+        asks nobody.
+        """
+        running, changed = self._running is not None, self.changed
+        if self._closed:
+            why = "the session is closed"
+            return AgentStatus(ModelState.NOT_CONNECTED, why, self._model, unsaved_changes=changed)
+        if self._status is None:
+            unknown = ModelState.UNKNOWN
+            return AgentStatus(unknown, model=self._model, turn_running=running, unsaved_changes=changed)
+        return await self._status.ask(turn_running=running, unsaved_changes=changed)
+
     async def run_turn(self, text: str) -> AsyncIterator[AgentEvent]:
         """Run one turn for ``text`` and stream its events.
 
@@ -280,13 +299,15 @@ class StageSession:
         cancelled turn is just before the ``CancelledError``, if at all.
         """
         self._undo.append(_UndoStep(self._stage.checkpoint(), len(self._history)))
-        events = self._loop.run_turn(tuple(self._history), Message.user(text))
+        self._running = events = self._loop.run_turn(tuple(self._history), Message.user(text))
         try:
             async for event in events:
                 if isinstance(event, TurnFinished):
                     self._history.extend(event.new_messages)
                 yield event
         finally:
+            if self._running is events:  # else a script dropped this turn and started another one
+                self._running = None
             if isinstance(events, AsyncGenerator):
                 await events.aclose()
             if (layers := self._layers) is not None:
@@ -389,4 +410,5 @@ async def open_session(
         model=services.model,
         list_tool_names=services.list_tool_names,
         resources=services.resources,
+        status=services.status,
     )

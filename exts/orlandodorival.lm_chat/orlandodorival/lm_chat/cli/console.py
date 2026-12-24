@@ -32,11 +32,13 @@ from pathlib import Path
 from typing import Any, TextIO, TypeVar
 
 from ..agent.events import AgentEvent, ToolCallFinished, ToolCallStarted, TurnEndReason
+from ..app.status import AgentStatus, ModelState
 from ..domain.errors import LMChatError, SceneError
 from ..domain.tools import ToolEffect
 from ..domain.values import JsonValue
 from ..scene.stopping import UnsavedChanges, changes_were
 from ..scene.user_path import expand_user
+from ..tools._text import one_line
 from .output import EventSink
 from .session import StageSession
 from .terminal import LineReader
@@ -56,6 +58,7 @@ Commands:
   /undo         revert the last turn: the stage and the conversation (repeatable)
   /save [FILE]  write the stage to FILE, else to the --save-as file, else back to the stage file;
                 /save --overwrite FILE replaces an existing file
+  /status       say whether the model answers, which MCP servers run, and whether changes are not saved
   /help         show this help
   /quit         end the session (also Ctrl-D, or Ctrl-Z then Enter on Windows)
 Ctrl-C cancels a running turn; at the prompt it ends the session without saving."""
@@ -83,6 +86,7 @@ class _Mark(Enum):
 
 
 OVERWRITE_FLAG = "--overwrite"
+PROMPT = "\nyou> "
 _PYTHON_TOOL = "run_python"  # the only EXTERNAL tool that can change the stage
 _QUOTES = "\"'"
 
@@ -98,6 +102,25 @@ def _unquoted(text: str) -> str:
     return text[1:-1] if quoted else text
 
 
+_CONNECTION_TEXTS = {
+    ModelState.CONNECTED: "connected",
+    ModelState.NOT_CONNECTED: "not connected",
+    ModelState.UNKNOWN: "not known: its server gives no list of models",
+}
+
+
+def status_text(status: AgentStatus) -> str:
+    """``status`` for a person, one thing on each line."""
+    why = f" ({status.why})" if status.why else ""
+    servers = [f"{one_line(name)} {'runs' if runs else 'does not run'}" for name, runs in status.mcp_servers]
+    unsaved = {True: "yes", False: "no", None: "not known"}[status.unsaved_changes]
+    return (
+        f"Model {one_line(status.model)}: {_CONNECTION_TEXTS[status.connection]}{why}\n"
+        f"MCP servers: {', '.join(servers) or 'none'}\n"
+        f"Changes not saved: {unsaved}"
+    )
+
+
 class Console:
     """Runs a ``StageSession`` from a terminal or a script."""
 
@@ -111,6 +134,7 @@ class Console:
         save_in_place: bool = False,
         save_as: Path | None = None,
         overwrite: bool = False,
+        prompt: str = PROMPT,
     ) -> None:
         self._session = session
         self._reader = reader
@@ -119,6 +143,7 @@ class Console:
         self._save_in_place = save_in_place
         self._save_as = save_as
         self._overwrite = overwrite
+        self._prompt_text = prompt
         self._written: dict[Path, tuple[int, int]] = {}  # files this session exported, with their stamps
         self._exported: tuple[str, Path] | None = None  # the content last exported, and where
         self._current: asyncio.Future[Any] | None = None
@@ -217,7 +242,7 @@ class Console:
     async def repl(self) -> int:
         """Read prompts until /quit or the end of the input (0), or Ctrl-C at the prompt (130)."""
         while True:
-            self._prompt("\nyou> ")
+            self._prompt(self._prompt_text)
             try:
                 line = await self._guarded(self._reader.readline())
             except _Interrupted:
@@ -228,6 +253,10 @@ class Console:
                 return EXIT_OK
             text = line.strip()
             if not text:
+                continue
+            if text.split()[0].lower() == "/status":
+                with contextlib.suppress(_Interrupted):  # Ctrl-C goes back to the prompt
+                    await self._guarded(self.status())
                 continue
             if text.startswith("/"):
                 if not self.command(text):
@@ -250,6 +279,11 @@ class Console:
         else:
             self._sink.notice("info", f"Unknown command {command}. Type /help.")
         return True
+
+    async def status(self) -> None:
+        """``/status``: say how the agent is doing. It asks the server of the model."""
+        status = await self._session.status()
+        self._sink.notice("status", status_text(status), **status.to_json())
 
     def undo(self) -> bool:
         """Revert the last turn (stage and conversation); False when there is nothing to undo."""
