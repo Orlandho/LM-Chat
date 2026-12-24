@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 
 from ..agent.tool_calling_loop import wrap_untrusted
 from ..domain.errors import SceneError, ToolArgumentError, ToolError
@@ -66,11 +67,20 @@ class CallRunner:
         self._running: dict[asyncio.Task[CallDone | CallRefused], LiveCall] = {}
         self._closed = False
 
-    def new_call(self, client: LiveClient, tool: ToolSpec, arguments: JsonObject) -> LiveCall:
+    def new_call(
+        self, client: LiveClient, tool: ToolSpec, arguments: JsonObject, has_hung_up: Callable[[], bool]
+    ) -> LiveCall:
         """A call whose time starts now. ``run`` runs it."""
         self._made += 1
-        deadline = self._clock.time() + self._limits.call_seconds
-        return LiveCall(f"live-{self._made}", client, tool, arguments, deadline=deadline, clock=self._clock)
+        return LiveCall(
+            f"live-{self._made}",
+            client,
+            tool,
+            arguments,
+            deadline=self._clock.time() + self._limits.call_seconds,
+            clock=self._clock,
+            has_hung_up=has_hung_up,
+        )
 
     async def run(self, call: LiveCall) -> JsonObject:
         """Give ``call`` to the host and return the result for the client.

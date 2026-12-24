@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import socket
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -22,6 +24,7 @@ from orlandodorival.lm_chat.live_server.port import (
     CallDone,
     CallEndedError,
     CallRefused,
+    Ending,
     LiveCall,
     LiveClient,
 )
@@ -39,6 +42,7 @@ from .support import (
     modern,
     modern_call,
     open_session,
+    port_of,
     serving,
     session_call,
     until,
@@ -223,6 +227,30 @@ async def test_hanging_up_ends_the_call(host: Host) -> None:
     assert not host.has_crate
 
 
+async def test_an_approval_after_the_client_left_does_nothing_even_before_the_loop_knows(host: Host) -> None:
+    """Omniverse can stand still while it opens a stage: the client gives up, and the user clicks."""
+    async with serving(host) as server:
+        with socket.create_connection(("127.0.0.1", port_of(server))) as client:
+            client.sendall(modern_call(server, "apply_scene_ops", MAKE_CRATE))
+            question = await host.question()
+        time.sleep(0.2)  # noqa: ASYNC251 - the loop stands still, as in Omniverse
+        question.answer.set_result(True)
+        await until(lambda: question.call.started or question.call.ending is not None)
+        assert question.call.ending is Ending.HUNG_UP
+    assert not host.has_crate
+
+
+async def test_hanging_up_is_seen_behind_many_requests_that_came_at_once(host: Host) -> None:
+    """aiohttp 3.14 stops reading a connection that sent some dozens of requests together."""
+    async with serving(host) as server:
+        async with connected(server) as wire:
+            wire.send(modern_call(server, "apply_scene_ops", MAKE_CRATE) + 100 * modern(server, "tools/list"))
+            question = await host.question()
+        await until(lambda: host.gone == 1)
+        assert question.call.ending is Ending.HUNG_UP
+    assert not host.has_crate
+
+
 @pytest.mark.parametrize("ends", ["cancelled", "delete"])
 async def test_a_session_ends_only_its_own_calls(host: Host, ends: str) -> None:
     """Two clients use the same request id, as the SDKs do: each one counts from zero."""
@@ -359,7 +387,7 @@ async def test_a_long_error_is_cut(host: Host, monkeypatch: pytest.MonkeyPatch) 
 async def test_nothing_runs_after_the_close(host: Host, clock: ManualClock) -> None:
     runner = CallRunner(host, clock, Limits())
     [tool] = [tool for tool in host.tools() if tool.name == "find_prims"]
-    call = runner.new_call(LiveClient("", ""), tool, {})
+    call = runner.new_call(LiveClient("", ""), tool, {}, lambda: False)
     runner.close()
     result = await runner.run(call)
     assert result["isError"] is True

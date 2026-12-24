@@ -23,7 +23,7 @@ import base64
 import binascii
 import secrets
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 from multidict import CIMultiDictProxy
@@ -109,13 +109,13 @@ class McpProtocol:
         self._limits = limits
         self._sessions: OrderedDict[str, _Session] = OrderedDict()  # the one used longest ago first
 
-    async def post(self, headers: Headers, body: bytes) -> Answer:
-        """Answer one message. Cancel it when the client hangs up."""
+    async def post(self, headers: Headers, body: bytes, has_hung_up: Callable[[], bool]) -> Answer:
+        """Answer one message. Cancel it when the client hangs up, which ``has_hung_up`` tells sooner."""
         try:
             message = read_message(body)
             if self._is_without_sessions(headers, message):
-                return await self._post_without_session(headers, message)
-            return await self._post_in_session(headers, message)
+                return await self._post_without_session(headers, message, has_hung_up)
+            return await self._post_in_session(headers, message, has_hung_up)
         except RpcError as error:
             return Answer(error.status, error_message(error))
 
@@ -164,7 +164,7 @@ class McpProtocol:
             ]
         }
 
-    def _new_call(self, request: Request, client: LiveClient) -> LiveCall:
+    def _new_call(self, request: Request, client: LiveClient, has_hung_up: Callable[[], bool]) -> LiveCall:
         name = request.params.get("name")
         arguments = request.params.get("arguments")
         if not isinstance(name, str):
@@ -174,7 +174,7 @@ class McpProtocol:
         elif (spec := self._served().get(name)) is None:
             fault = f"Unknown tool: {quote_line(name, MAX_SHOWN_NAME)}"
         else:
-            return self._calls.new_call(client, spec, arguments or {})
+            return self._calls.new_call(client, spec, arguments or {}, has_hung_up)
         raise RpcError(INVALID_PARAMS, fault, request_id=request.id, status=200)
 
     def _about(self) -> JsonObject:
@@ -189,7 +189,9 @@ class McpProtocol:
 
     # ------------------------------------------------------------------ 2026-07-28
 
-    async def _post_without_session(self, headers: Headers, message: Request | Notification) -> Answer:
+    async def _post_without_session(
+        self, headers: Headers, message: Request | Notification, has_hung_up: Callable[[], bool]
+    ) -> Answer:
         if isinstance(message, Notification):
             # This version defines none over HTTP. A cancellation is ignored: without a session, nothing
             # tells whose call it means.
@@ -205,7 +207,7 @@ class McpProtocol:
         elif message.method == "tools/list":
             result = self._list_tools(message) | _NOT_CACHED
         elif message.method == "tools/call":
-            result = await self._calls.run(self._new_call(message, client))
+            result = await self._calls.run(self._new_call(message, client, has_hung_up))
         else:
             raise _unknown_method(message, status=404)
         meta: JsonObject = {f"{_META}serverInfo": self._about()}
@@ -213,7 +215,9 @@ class McpProtocol:
 
     # ------------------------------------------------------------------ 2025-11-25 and 2025-06-18
 
-    async def _post_in_session(self, headers: Headers, message: Request | Notification) -> Answer:
+    async def _post_in_session(
+        self, headers: Headers, message: Request | Notification, has_hung_up: Callable[[], bool]
+    ) -> Answer:
         if message.method == "initialize" and isinstance(message, Request):
             return self._initialize(message)
         _, session = self._session(headers, message.id if isinstance(message, Request) else None)
@@ -228,7 +232,7 @@ class McpProtocol:
         elif message.method == "tools/list":
             result = self._list_tools(message)
         elif message.method == "tools/call":
-            call = self._new_call(message, session.client)
+            call = self._new_call(message, session.client, has_hung_up)
             session.calls[message.id] = call
             try:
                 result = await self._calls.run(call)

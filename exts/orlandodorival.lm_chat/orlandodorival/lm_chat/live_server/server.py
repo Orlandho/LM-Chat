@@ -13,7 +13,7 @@ limit of bytes for it, and no second request while the first one waits. It cuts 
 without an answer.
 
 A connection that closes while its call waits cancels the handler (``handler_cancellation``), and that
-ends the call. So nothing else has to watch for a client that went away.
+ends the call. It takes some turns of the loop, so ``LiveCall.start`` also asks the connection itself.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import selectors
 import socket
 import struct
 import sys
@@ -208,7 +209,7 @@ class _Running:
         if isinstance(body, Answer):
             return body
         connection.work()
-        return await self._protocol.post(request.headers, body)
+        return await self._protocol.post(request.headers, body, connection.has_hung_up)
 
     async def _body(self, request: web.BaseRequest) -> bytes | Answer:
         """The whole body, or the refusal of it. ``_Connection`` limits the time that it can take."""
@@ -256,6 +257,21 @@ class _Connection(web.RequestHandler):
         """The request is complete: from here on the call has its own time limit."""
         self.is_working = True
         self._set_timer(None)
+        if self._link is not None:
+            # aiohttp stops reading when many requests came at once, and then nobody would see the client go.
+            self._link.resume_reading()
+
+    def has_hung_up(self) -> bool:
+        """Whether the client went away, asked of the system: the loop learns it some turns later.
+
+        In Omniverse a turn is a frame, and a frame can take many seconds while a stage opens. Only for a
+        request that is being answered: nothing else may come then, so what there is to read is the end.
+        """
+        if self._link is None or self._link.is_closing():
+            return True
+        with selectors.DefaultSelector() as selector:
+            selector.register(self._link.get_extra_info("socket"), selectors.EVENT_READ)
+            return bool(selector.select(0))
 
     def rest(self) -> None:
         """The request is answered, and another one may come."""

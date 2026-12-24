@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Protocol
@@ -87,6 +87,7 @@ class LiveCall:
         *,
         deadline: float,
         clock: Clock,
+        has_hung_up: Callable[[], bool],
     ) -> None:
         self.id = call_id
         self.client = client
@@ -94,6 +95,7 @@ class LiveCall:
         self.arguments = arguments
         self.deadline = deadline
         self._clock = clock
+        self._has_hung_up = has_hung_up
         self._started = False
         self._ending: Ending | None = None
         self._ended = asyncio.Event()
@@ -119,6 +121,8 @@ class LiveCall:
         """
         if self._clock.time() >= self.deadline:
             self.end(Ending.TIME)
+        elif self._has_hung_up():  # asked now: the loop can need a few frames to tell of it
+            self.end(Ending.HUNG_UP)
         if self._ending is not None:
             raise CallEndedError(f"the call of {self.tool.name} ended before it could start")
         self._started = True
@@ -167,6 +171,10 @@ class LiveStage(Protocol):
         The host asks the user before a change, and refuses it when there is nobody to ask. What the
         user allowed in the chat does not count here. Right before a WRITE tool acts, the host calls
         ``call.start()``, and lets its error pass.
+
+        The user can open another stage while the question waits. The server cannot see that, so the host
+        remembers which stage it asks about and refuses the call when another one is open at the end
+        (``SceneGateway.stage_key``, as the agent does), after its last ``await`` and before ``call.start()``.
 
         The task is cancelled when the call ends without having started: any open question to the user
         must then go away. Several calls can wait at the same time.
