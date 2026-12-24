@@ -190,8 +190,11 @@ too, and lower case wins.
 - Each MCP server has 60 s in total to start and list its tools (`tools/mcp.py`). One that does
   not is stopped and skipped, with a message, and the others still work. LM Chat goes on trying to
   start it in the background, first after 5 s and then less and less often, up to once every 5 minutes.
-  Each try runs its `command` again. So a server that opens a page to sign in when it starts opens it
-  each time, until it can start or you turn it off with `"enabled": false`.
+  When it runs, the model has its tools from the next message on.
+- Each try runs the server's `command` again. A server that runs but does not answer in those 60 s is
+  started 3 times in a row at most, because it may open a page to sign in each time (`npx mcp-remote`
+  does). A warning then says so. Finish the sign-in, or run the command once in a terminal if it has
+  something to download, and turn the LM Chat extension off and on, or restart the command line.
 - An MCP server that goes down later is started again when one of its tools is called next, up to 3
   times in 10 minutes. The call that was running when it went down fails and is not sent again,
   because it may have done its work.

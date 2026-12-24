@@ -310,6 +310,69 @@ async def test_only_new_reasons_are_logged_and_only_a_few(
     assert len(set(skipped)) == len(skipped) == 5
 
 
+GIVEN_UP = (
+    "It was started 3 times and never answered in time, so LM Chat does not start it again. To try again, "
+    "turn the LM Chat extension off and on, or restart the command line"
+)
+
+
+@pytest.mark.parametrize("silent", ["the handshake", "the list of tools"])
+async def test_a_server_that_never_answers_is_started_only_three_times(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, silent: str
+) -> None:
+    """Each start may open a page to sign in (``npx mcp-remote``)."""
+    handshake = silent == "the handshake"
+    time = Time()
+    hub = _hub(time, _server("s", tmp_path, mode="modern+mute" if handshake else "modern+listless"))
+    if handshake:  # how far a start gets in this time does not matter: it ends because the time ran out
+        hub.start_timeout_s = 0.3
+        why = "MCP server 's' is running but answered nothing within 0.3 s"
+    else:
+        hub.request_timeout_s = 0.05
+        why = "it started, but did not list its tools in time"
+    others = asyncio.all_tasks()
+    with caplog.at_level(logging.INFO):
+        try:
+            assert await hub.start() == ()
+            await _until(lambda: asyncio.all_tasks() == others)  # it tries no more, with the hub open
+            assert time.waits == [5, 10]
+            assert len(_lines("s", "starts", tmp_path)) <= 3
+            first, last = (text for text in _logged(caplog, logging.WARNING) if "skipped" in text)
+            assert first.startswith(f"MCP server 's' skipped: {why}")
+            assert first.endswith("; LM Chat goes on trying to start it")
+            assert last.startswith(f"MCP server 's' skipped: {why}")
+            assert last.endswith(f". {GIVEN_UP}")
+        finally:
+            await hub.aclose()
+    assert kill_all_now() == 0
+
+
+async def test_only_silent_starts_in_a_row_count(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A server that exits is no reason to give up, and it starts the count again."""
+    config, script = _late("s", tmp_path, mode="modern+listless")
+    shutil.copy(SERVER, script)
+    waits: list[float] = []
+
+    async def sleep(delay: float) -> None:
+        waits.append(delay)
+        if len(waits) == 2:  # the third start exits, and the next three are silent again
+            script.write_text(BROKEN_SERVER, encoding="utf-8")
+        else:
+            shutil.copy(SERVER, script)
+
+    hub = McpHub([config], sleep=sleep)
+    hub.probe_timeout_s = hub.start_timeout_s = 120.0
+    hub.request_timeout_s = 0.05
+    others = asyncio.all_tasks()
+    try:
+        await hub.start()
+        await _until(lambda: asyncio.all_tasks() == others)
+        assert waits == [5, 10, 20, 40, 80]
+        assert _logged(caplog, logging.WARNING)[-1].endswith(GIVEN_UP)
+    finally:
+        await hub.aclose()
+
+
 async def test_a_key_that_cannot_be_given_to_a_server_is_not_logged(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
