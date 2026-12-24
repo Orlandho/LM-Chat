@@ -15,6 +15,8 @@ AIs read the stage, and every change is refused, because there is nobody to ask.
       Nothing of this module raises into the window, the chat or the start of the extension.
     - The token is shown only after the user asks for it. A new one closes the server and starts it again,
       which ends every connection.
+    - The log has a line for each call of another AI, as for those of the chat (``app.activity``), because the
+      section shows only the last ones. The settings for it are read when the server starts.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from ..agent.tool_executor import CallObserver, CallReport
 from ..domain.errors import ConfigError
 from ..live_server.host import SceneHost
 from ..live_server.limits import Limits
@@ -36,9 +39,12 @@ from ..live_server.security import LOOPBACK
 from ..live_server.server import PATH, LiveServer
 from ..scene.gateway import SceneGateway
 from ._files import NoHomeError
+from .activity import OTHER_AI
+from .compose import activity_record
+from .environment import load_settings
 from .live_setup import SetupLines, setup_lines
 from .live_token import TOKEN_FILE, TokenStore
-from .settings import LIVE_SERVER_PORT, SettingsStore
+from .settings import LIVE_SERVER_PORT, ActivityLog, SettingsStore, default_settings
 
 __all__ = ["LiveController", "LiveState", "LiveView"]
 
@@ -99,7 +105,10 @@ class LiveController:
         self._clock = clock or LoopClock()
         self._limits = limits
         self._windows = windows
-        self._host = SceneHost(scene, chat_is_busy, clock=self._clock, on_change=self._show)
+        self._host = SceneHost(
+            scene, chat_is_busy, clock=self._clock, on_change=self._show, on_call=self._call_ended
+        )
+        self._record: CallObserver | None = None  # writes the lines of the log, if the settings want them
         self._view: LiveView | None = None
         self._server: LiveServer | None = None
         self._task: asyncio.Task[None] | None = None
@@ -255,6 +264,7 @@ class LiveController:
         self._restart = False  # before the token is read: a newer one starts the server again
         self._host.forget()
         try:
+            self._record = self._new_record()
             token = self._tokens().read_or_make()
             server = LiveServer(
                 self._host, token=token, port=self._port, limits=self._limits, clock=self._clock
@@ -272,6 +282,18 @@ class LiveController:
             _LOG.info("LM Chat serves the open stage to other AIs at %s", server.url)
             return
         _LOG.warning("the MCP server for the open stage is not running: %s", self._error)
+
+    def _new_record(self) -> CallObserver | None:
+        """What writes the line of each call, as the settings and the environment say."""
+        try:
+            settings = load_settings(self._settings_path)
+        except ConfigError:  # the chat says what is wrong with them
+            settings = default_settings()
+        return activity_record(settings, "", ActivityLog.TEXT, None, asked_by=OTHER_AI).on_call
+
+    def _call_ended(self, report: CallReport) -> None:
+        if self._record is not None:
+            self._record(report)
 
     def _tokens(self) -> TokenStore:
         """The file of the token. Raises NoHomeError."""

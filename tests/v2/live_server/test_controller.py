@@ -17,13 +17,16 @@ from pathlib import Path
 
 import pytest
 
+from orlandodorival.lm_chat.app.activity import ACTIVITY_LOGGER
 from orlandodorival.lm_chat.app.live import LiveController, LiveState, LiveView
 from orlandodorival.lm_chat.app.live_setup import HIDDEN_TOKEN
 from orlandodorival.lm_chat.app.live_token import TOKEN_FILE, TokenStore
 from orlandodorival.lm_chat.app.settings import SettingsStore
+from orlandodorival.lm_chat.domain.values import JsonObject
 from orlandodorival.lm_chat.live_server.host import NOT_ASKED_TEXTS
 from orlandodorival.lm_chat.live_server.questions import NotAsked
 
+from ..cli.helpers import CREATE_LID
 from .host_support import RecordingView, TwoStages, User
 from .support import (
     MAKE_CRATE,
@@ -376,6 +379,74 @@ async def test_without_a_view_others_read_and_every_change_is_refused(kit: Kit) 
     reply = await kit.ask(call.replace(TOKEN.encode(), kit.token.encode(), 1))
     assert reply.text == NOT_ASKED_TEXTS[NotAsked.NOBODY]
     assert kit.stages.crates() == [False, False]
+
+
+# ------------------------------------------------------------------------------- the log
+
+
+async def _some_calls(kit: Kit, caplog: pytest.LogCaptureFixture) -> list[str]:
+    """A read, a change that the user approves, one that they deny, and the same again. Gives the lines."""
+    caplog.set_level(logging.INFO)
+    kit.live.switch(on=True)
+    await kit.settled()
+
+    def call(tool: str, arguments: JsonObject) -> bytes:
+        request = modern(kit.port, "tools/call", {"name": tool, "arguments": arguments})
+        return request.replace(TOKEN.encode(), kit.token.encode(), 1)
+
+    await kit.ask(call("find_prims", {"name_contains": "crate"}))
+    lid: JsonObject = {"ops": [CREATE_LID]}
+    for count, (arguments, approve) in enumerate([(MAKE_CRATE, True), (lid, False)], start=1):
+        asking = asyncio.create_task(kit.ask(call("apply_scene_ops", arguments)))
+        await kit.user.answers(approve=approve, count=count)
+        await asking
+    await kit.ask(call("apply_scene_ops", lid))
+    return [record.getMessage() for record in caplog.records if record.name == ACTIVITY_LOGGER]
+
+
+async def test_the_log_has_a_line_for_each_call_of_another_ai(
+    kit: Kit, caplog: pytest.LogCaptureFixture
+) -> None:
+    lines = await _some_calls(kit, caplog)
+    write = "LM-Chat tool: turn=- tool=apply_scene_ops effect=write"
+    starts = [
+        "LM-Chat tool: turn=- tool=find_prims effect=read outcome=ok ran=true decided_by=not_needed",
+        f"{write} outcome=ok ran=true decided_by=user",
+        f"{write} outcome=denied ran=false decided_by=user",
+        f"{write} outcome=repeated_denial ran=false decided_by=not_asked",
+    ]
+    assert all(line.startswith(start) for line, start in zip(lines, starts, strict=True))
+    assert all(line.endswith(" asked_by=other_ai") for line in lines)
+    for private in ("Crate", "crate", "Lid", "test client", kit.token):
+        assert private not in "".join(lines)
+
+
+async def test_the_line_says_when_nobody_was_asked_or_answered(
+    kit: Kit, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LM_CHAT_ACTIVITY_LOG", "json")
+    caplog.set_level(logging.INFO)
+    kit.live.switch(on=True)
+    await kit.settled()
+    call = modern(kit.port, "tools/call", {"name": "apply_scene_ops", "arguments": MAKE_CRATE})
+    call = call.replace(TOKEN.encode(), kit.token.encode(), 1)
+    asking = asyncio.create_task(kit.ask(call))
+    await kit.user.sees()
+    kit.clock.advance(50)
+    await asking
+    await until(lambda: kit.view.question is None)
+    kit.live.bind_view(None)
+    await kit.ask(call)
+    lines = [json.loads(r.getMessage()) for r in caplog.records if r.name == ACTIVITY_LOGGER]
+    assert [(line["outcome"], line["decided_by"], line["asked_by"]) for line in lines] == [
+        ("cancelled", "nobody", "other_ai"),
+        ("auto_denied", "not_asked", "other_ai"),
+    ]
+
+
+async def test_the_log_of_the_calls_can_be_turned_off(kit: Kit, caplog: pytest.LogCaptureFixture) -> None:
+    kit.settings.write_text('{"live_server": {"port": 0}, "activity_log": "off"}', "utf-8")
+    assert await _some_calls(kit, caplog) == []
 
 
 # ------------------------------------------------------------------------------- the end

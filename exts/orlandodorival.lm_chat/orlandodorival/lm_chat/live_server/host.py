@@ -36,7 +36,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 
-from ..agent.tool_executor import CallScope, OutcomeKind, ReadyCall, ToolExecutor, ToolOutcome
+from ..agent.tool_executor import (
+    CallObserver,
+    CallScope,
+    OutcomeKind,
+    ReadyCall,
+    ToolExecutor,
+    ToolOutcome,
+)
 from ..domain.errors import ToolError
 from ..domain.messages import ToolCall
 from ..domain.tools import ToolEffect, ToolSpec
@@ -153,7 +160,8 @@ class SceneHost(LiveStage):
     """The scene tools on the stage that ``scene`` has open (see the module docstring).
 
     ``chat_is_busy`` tells whether a turn of the chat runs. ``clock`` is that of the server.
-    ``on_change`` is called when ``calls`` or ``clients`` changed.
+    ``on_change`` is called when ``calls`` or ``clients`` changed. ``on_call`` is the observer of the
+    executor: it hears how each call ended, but not of one that the user approved too late.
     """
 
     def __init__(
@@ -163,6 +171,7 @@ class SceneHost(LiveStage):
         *,
         clock: Clock | None = None,
         on_change: Callable[[], None] = _nothing,
+        on_call: CallObserver | None = None,
     ) -> None:
         self.questions = Questions(clock or LoopClock(), chat_is_busy)
         self._chat_is_busy = chat_is_busy
@@ -173,6 +182,7 @@ class SceneHost(LiveStage):
             self.questions,
             self._gateway.stage_key,
             timeout_s=None,
+            on_call=on_call,
         )
         self._scope = self._executor.new_scope()
         self._calls: deque[CallNote] = deque(maxlen=MAX_CALLS_SHOWN)

@@ -446,6 +446,7 @@ your log system keep them.
 | `decided_by` | Who or what approved or refused it, see below |
 | `run_s` | How many seconds the tool took, without the wait for the approval |
 | `error` | The kind of the error |
+| `asked_by` | Only in the lines of [another AI, on the stage open in Omniverse](MCP_SERVER.md#for-the-stage-open-in-omniverse): `other_ai`. They have no `turn`. The name that it gives itself is not in them, because it can be any text. A change that you approved after the other AI stopped waiting was not made, and has no line |
 
 | `decided_by` | |
 |---|---|
@@ -456,7 +457,7 @@ your log system keep them.
 | `option:--deny-all`, `option:--approve-writes` | The option of the CLI |
 | `no_terminal` | The CLI had no terminal to ask in |
 | `nobody` | Nobody answered: the time ran out, the turn was stopped or LM Chat was closing |
-| `not_asked` | The call was wrong, the user had already denied it in this turn, or another stage was open |
+| `not_asked` | The call was wrong, the user had already denied it in this turn, or another stage was open. For another AI also: there is no window, the chat was working, there was a pause after several questions, or the change was too long to show |
 | `gate_failed`, `unknown` | The code that asks failed, or did not say it |
 
 | Field of a turn | |

@@ -51,7 +51,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Protocol
 
-from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest
+from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest, DecidedBy
 from ..tools._text import quote_line, reveal_hidden
 from .port import Clock, Ending, LiveCall, LiveClient
 
@@ -189,6 +189,7 @@ class Questions(ApprovalGate):
         turn.not_asked = self._reason_not_to_ask(request)
         view = self.view
         if view is None or turn.not_asked is not None:
+            request.tell(DecidedBy.NOT_ASKED)
             return ApprovalDecision.AUTO_DENIED
         self._asked += 1
         shown = _Open(self._asked, turn.call.deadline)
@@ -199,6 +200,7 @@ class Questions(ApprovalGate):
             view.show_question(question)
             decision = await self._answer_to(shown)
             if decision is None:
+                request.tell(DecidedBy.NOBODY)
                 turn.not_asked, notice = NotAsked.CHAT, _CHAT_NOTICE
                 return ApprovalDecision.AUTO_DENIED
         except asyncio.CancelledError:
@@ -211,6 +213,7 @@ class Questions(ApprovalGate):
             self._open = None
             self._put_away(notice)
         self._count(approved=decision is ApprovalDecision.APPROVED)
+        request.tell(DecidedBy.USER)
         return decision
 
     def tell(self, notice: str) -> None:

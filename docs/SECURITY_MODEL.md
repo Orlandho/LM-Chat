@@ -321,7 +321,7 @@ until the user turns it on. Nothing of its part in Kit has run in Omniverse yet.
 - **The token is in the configuration of the clients:** Claude Code keeps it in `~/.claude.json`, and for
   Codex it is in an environment variable, which every program of the user can see.
 - **What the other AI reads goes where that AI goes.** A cloud model gets the parts of the stage that it
-  reads. Reading brings no question; the section of the window shows the last calls.
+  reads. Reading brings no question; the section of the window shows the last calls, and the log has a line for each.
 - **The other AI can be steered** by the text of the scene, or be another program than it says. What comes
   from the stage goes to it inside the untrusted-data envelope, which helps and is not a boundary. The control
   is what the user reads before the click.
