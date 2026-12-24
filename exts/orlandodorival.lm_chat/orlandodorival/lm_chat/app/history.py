@@ -66,6 +66,7 @@ from ._files import (
     read_json_with_digest,
     remove_stale_temp_files,
     replace_json_if_unchanged,
+    user_path,
     write_json_atomic,
 )
 
@@ -102,9 +103,11 @@ _UNSAFE_ID_CHARS = re.compile(r"[^A-Za-z0-9_-]")
 
 
 def default_history_dir() -> Path:
-    """``$LM_CHAT_STORAGE_PATH`` when set, else ``~/.lm_chat/sessions``."""
-    override = os.environ.get(STORAGE_PATH_VARIABLE, "").strip()
-    return Path(override).expanduser() if override else Path.home() / ".lm_chat" / "sessions"
+    """``$LM_CHAT_STORAGE_PATH`` when set, else ``~/.lm_chat/sessions``.
+
+    Raises: as ``user_path``.
+    """
+    return user_path(STORAGE_PATH_VARIABLE, ".lm_chat", "sessions")
 
 
 def safe_session_id(session_id: str) -> str:

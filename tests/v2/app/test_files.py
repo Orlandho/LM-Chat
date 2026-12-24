@@ -8,6 +8,7 @@ import os
 import stat
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
@@ -176,18 +177,77 @@ def test_the_content_is_checked_again_after_every_wait_for_a_lock(
 
 def test_only_abandoned_temporary_files_are_deleted(tmp_path: Path) -> None:
     old = time.time() - STALE_TEMP_AGE_S - 60
-    stale = tmp_path / ".abc.json.123.tmp"
-    others = [tmp_path / name for name in (".notes.tmp", "abc.json", "abc.json.123.tmp", ".x.json.tmp")]
-    for path in (stale, *others):
+    unique = uuid.uuid4().hex
+    stale = tmp_path / ".abc.json.123.tmp"  # as up to 2.0.1
+    stale_too = tmp_path / f".abc.json.123.{unique}.tmp"
+    others = [
+        tmp_path / name
+        for name in (".notes.tmp", "abc.json", "abc.json.123.tmp", ".x.json.tmp", f".x.json.{unique}.tmp")
+    ]
+    for path in (stale, stale_too, *others):
         path.write_text("{", encoding="utf-8")
         os.utime(path, (old, old))
-    young = tmp_path / ".abc.json.456.tmp"  # maybe a write of another process
-    young.write_text("{", encoding="utf-8")
+    young = [tmp_path / ".abc.json.456.tmp", tmp_path / f".abc.json.456.{unique}.tmp"]
+    for path in young:  # maybe writes of other processes
+        path.write_text("{", encoding="utf-8")
 
-    assert remove_stale_temp_files(tmp_path) == 1
+    assert remove_stale_temp_files(tmp_path) == 2
     assert not stale.exists()
-    assert all(path.exists() for path in (young, *others))
+    assert not stale_too.exists()
+    assert all(path.exists() for path in (*young, *others))
     assert remove_stale_temp_files(tmp_path / "missing") == 0
+
+
+def test_two_containers_can_write_the_same_file_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both are process 1 of their container, so the number alone gave both the same temporary file."""
+    path = tmp_path / "f.json"
+    monkeypatch.setattr(_files.os, "getpid", lambda: 1)
+    replace = os.replace
+    names: list[str] = []
+
+    def the_other_writes_first(source: Path, target: Path) -> None:
+        names.append(source.name)
+        if len(names) == 1:
+            write_json_atomic(path, {"from": "the other"})
+            assert read_json_object(path) == {"from": "the other"}
+        replace(source, target)
+
+    monkeypatch.setattr(_files.os, "replace", the_other_writes_first)
+    write_json_atomic(path, {"from": "us"})
+    assert read_json_object(path) == {"from": "us"}
+    assert len(set(names)) == 2
+    assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def test_a_temporary_file_that_is_already_there_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixed = uuid.uuid4()
+    monkeypatch.setattr(_files.uuid, "uuid4", lambda: fixed)
+    taken = tmp_path / f".f.json.{os.getpid()}.{fixed.hex}.tmp"
+    taken.write_text("of another process", encoding="utf-8")
+    with pytest.raises(ConfigError, match=r"cannot write f\.json"):
+        write_json_atomic(tmp_path / "f.json", {"n": 1})
+    assert taken.read_text(encoding="utf-8") == "of another process"
+
+
+def test_a_folder_that_cannot_be_looked_at_is_a_config_error(tmp_path: Path) -> None:
+    """``Path.exists`` raises for some errors, such as this name; it did so out of every handler."""
+    with pytest.raises(ConfigError, match="cannot create "):
+        ensure_private_dir(tmp_path / ("x" * 300) / "sessions")
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs a user that a mode can stop")
+def test_a_folder_that_this_user_may_not_enter_is_a_config_error(tmp_path: Path) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0)
+    try:
+        with pytest.raises(ConfigError, match="cannot create sessions: Permission denied"):
+            ensure_private_dir(locked / "sessions")
+    finally:
+        locked.chmod(0o700)
 
 
 def test_bad_bytes_are_corrupt_but_io_errors_are_not(tmp_path: Path) -> None:

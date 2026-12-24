@@ -401,6 +401,16 @@ def test_usage_and_stage_errors(tmp_path: Path, capsys: pytest.CaptureFixture[st
     assert capsys.readouterr().out == ""
 
 
+@pytest.mark.usefixtures("stdout_restored", "no_home")
+def test_with_no_home_a_path_with_a_tilde_is_a_clear_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--stage", "~/scene.usda"]) == 1
+    assert "error: no home folder is known for '~' in " in capsys.readouterr().err
+    assert main(["--stage", str(copy_example(tmp_path)), "--allow-writes", "--save-to", "~/out.usda"]) == 2
+    assert "error: no home folder is known for '~' in " in capsys.readouterr().err
+
+
 @pytest.mark.usefixtures("stdout_restored")
 def test_a_missing_sdk_is_explained(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

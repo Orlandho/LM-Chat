@@ -3,7 +3,8 @@
 """Shared HTTP plumbing for the provider adapters (aiohttp).
 
 Owns the client session, the failure taxonomy of ADR-006 / work piece (a), and secret
-redaction. Adapters never see an aiohttp exception: they get ``HttpFailure``.
+redaction. Adapters never see an aiohttp exception: they get ``HttpFailure``. Requests go
+through the proxy that the environment names (``_proxy``).
 Owner: work piece (a).
 """
 
@@ -23,6 +24,7 @@ import aiohttp
 from ..domain.errors import ProviderError, ProviderErrorKind
 from ..domain.events import Done, StreamError, StreamEvent, Usage
 from ..domain.values import JsonObject
+from ._proxy import Proxy, ProxyError, proxy_for
 from ._sse import SseEvent, SseProtocolError, iter_sse
 from .base import ProviderConfig
 
@@ -328,12 +330,21 @@ def failure_from_status(
     return failure
 
 
-def failure_from_exception(exc: BaseException, config: ProviderConfig) -> HttpFailure:
+def failure_from_exception(
+    exc: BaseException, config: ProviderConfig, proxy: Proxy | None = None
+) -> HttpFailure:
     """Classify a transport exception. ``CancelledError`` must not reach this."""
     _forget_frames(exc)
     if isinstance(exc, aiohttp.InvalidURL):  # before ``_endpoint``, which may not be able to parse it either
         return HttpFailure(ProviderErrorKind.NETWORK, "the base URL is not a valid URL; check it")
     where = _endpoint(config)
+    if proxy is not None:
+        if isinstance(exc, aiohttp.ClientHttpProxyError):  # its answer to the request for a tunnel
+            return _proxy_refusal(exc.status, config, proxy)
+        if isinstance(exc, aiohttp.ClientProxyConnectionError):
+            where = proxy.name
+        else:
+            where = f"{where} through {proxy.name}"
     if isinstance(exc, TimeoutError):  # asyncio.TimeoutError is TimeoutError on 3.11+
         return HttpFailure(ProviderErrorKind.TIMEOUT, f"request to {where} timed out", retryable=True)
     if isinstance(exc, aiohttp.ClientError):
@@ -343,6 +354,18 @@ def failure_from_exception(exc: BaseException, config: ProviderConfig) -> HttpFa
             retryable=True,
         )
     return HttpFailure(ProviderErrorKind.UNKNOWN, f"unexpected {type(exc).__name__} talking to {where}")
+
+
+def _proxy_refusal(status: int, config: ProviderConfig, proxy: Proxy) -> HttpFailure:
+    """The proxy answered instead of the server. A 5xx can pass, as one of the server's can."""
+    if status == HTTPStatus.PROXY_AUTHENTICATION_REQUIRED:
+        text = f"{proxy.name} asks for a user and a password, or does not accept the ones in its address"
+    else:
+        text = f"{proxy.name} did not connect to {_endpoint(config)}"
+    retryable = status >= HTTPStatus.INTERNAL_SERVER_ERROR
+    return HttpFailure(
+        ProviderErrorKind.NETWORK, f"{text} (HTTP {status})", status=status, retryable=retryable
+    )
 
 
 def _forget_frames(exc: BaseException) -> None:
@@ -421,7 +444,13 @@ class HttpClient:
 
     def __init__(self, config: ProviderConfig, default_headers: Mapping[str, str]) -> None:
         self._config = config
-        self._secrets = secrets_of(config)
+        self._proxy: Proxy | None = None
+        self._proxy_problem = ""
+        try:
+            self._proxy = proxy_for(config.base_url)
+        except ProxyError as exc:  # told by each request: creating a provider does not fail
+            self._proxy_problem = str(exc)
+        self._secrets = (*secrets_of(config), *(self._proxy.secrets if self._proxy is not None else ()))
         self._headers = {**default_headers, **dict(config.extra_headers)}
         self._session: aiohttp.ClientSession | None = None
         self._generation = 0
@@ -440,6 +469,23 @@ class HttpClient:
     def url(self, path: str) -> str:
         """Join ``path`` to the configured base URL."""
         return f"{self._config.base_url.rstrip('/')}/{path.lstrip('/')}"
+
+    def _routed(self, headers: dict[str, str]) -> dict[str, Any]:
+        """The arguments of a request with ``headers``: those, and the proxy if there is one.
+
+        Raises:
+            HttpFailure: the environment names a proxy that cannot be used.
+        """
+        if self._proxy_problem:
+            raise HttpFailure(ProviderErrorKind.NETWORK, self._proxy_problem)
+        proxy = self._proxy
+        if proxy is None:
+            return {"headers": headers}
+        return {
+            "headers": {**headers, **proxy.request_headers},
+            "proxy": proxy.url,
+            "proxy_headers": proxy.connect_headers,
+        }
 
     def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -462,16 +508,17 @@ class HttpClient:
             sock_read=self._config.request_timeout_s,
         )
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream", **self._headers}
+        routed = self._routed(headers)
         try:
             response = await self._get_session().post(
                 self.url(path),
                 data=json.dumps(body),
-                headers=headers,
                 timeout=timeout,
                 allow_redirects=False,
+                **routed,
             )
         except Exception as exc:
-            raise failure_from_exception(exc, self._config) from None
+            raise failure_from_exception(exc, self._config, self._proxy) from None
         if response.status >= HTTPStatus.MULTIPLE_CHOICES:
             try:
                 raise await self._status_failure(response)
@@ -495,9 +542,10 @@ class HttpClient:
             total=self._config.request_timeout_s, connect=self._config.connect_timeout_s
         )
         headers = {"Accept": "application/json", **self._headers}
+        routed = self._routed(headers)
         try:
             async with self._get_session().get(
-                self.url(path), headers=headers, params=params, timeout=timeout, allow_redirects=False
+                self.url(path), params=params, timeout=timeout, allow_redirects=False, **routed
             ) as response:
                 if response.status >= HTTPStatus.MULTIPLE_CHOICES:
                     raise await self._status_failure(response)
@@ -505,7 +553,7 @@ class HttpClient:
         except HttpFailure:
             raise
         except Exception as exc:
-            raise failure_from_exception(exc, self._config) from None
+            raise failure_from_exception(exc, self._config, self._proxy) from None
         if truncated:
             raise protocol_failure("response body is too large")
         try:
@@ -517,6 +565,8 @@ class HttpClient:
         return cast("JsonObject", parsed)
 
     async def _status_failure(self, response: aiohttp.ClientResponse) -> HttpFailure:
+        if self._proxy is not None and response.status == HTTPStatus.PROXY_AUTHENTICATION_REQUIRED:
+            return _proxy_refusal(response.status, self._config, self._proxy)
         try:
             raw, _ = await _read_capped(response, _MAX_ERROR_BODY)
             text = raw.decode("utf-8", errors="replace")

@@ -22,7 +22,12 @@ from orlandodorival.lm_chat.app.history import (
     SessionScan,
     SessionSummary,
 )
-from orlandodorival.lm_chat.app.sessions import SessionManager, describe_session, filter_sessions
+from orlandodorival.lm_chat.app.sessions import (
+    SessionManager,
+    describe_session,
+    filter_sessions,
+    open_saved_chats,
+)
 from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
 from orlandodorival.lm_chat.domain import ConfigError, JsonObject, Message, ToolCall, ToolResult
 from orlandodorival.lm_chat.providers import ChatProvider, ProviderConfig, ProviderKind
@@ -170,6 +175,74 @@ def test_a_failed_write_leaves_the_previous_file_whole(folder: Path, monkeypatch
         manager.record(SECOND)
     assert path.read_bytes() == saved
     assert [p.name for p in folder.iterdir()] == [path.name]  # no temporary file left
+
+
+# The save after a turn
+
+
+def test_the_save_after_a_turn_tells_why_it_failed_and_the_next_one_saves_all(tmp_path: Path) -> None:
+    """A chat folder that cannot be opened made the window show a turn that ended well as failed."""
+    folder = tmp_path / ("x" * 300)  # ``Path.exists`` raises OSError for it
+    manager = _manager(folder)
+    reason = manager.record_after_turn(FIRST)
+    assert reason is not None
+    assert reason.startswith("cannot create ")
+    assert manager.current.messages == FIRST
+    assert manager.summaries() == ()
+
+    good = _manager(tmp_path / "sessions")
+    assert good.record_after_turn(FIRST) is None
+    assert good.store.load(good.current.id).messages == FIRST
+
+
+def test_an_unexpected_error_does_not_leave_the_save_after_a_turn(
+    folder: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    class Broken(HistoryStore):
+        def save(self, session: ChatSession) -> ChatSession:
+            raise RuntimeError("a bug")
+
+    assert _manager(folder, Broken(folder)).record_after_turn(FIRST) == (
+        "unexpected error. See the log for details."
+    )
+    assert "a bug" in caplog.text
+
+
+# Where the chats of a user are
+
+
+def test_saved_chats_are_in_the_home_folder_or_where_the_variable_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager, notice = open_saved_chats()
+    assert manager is not None
+    assert (manager.store.directory, notice) == (Path.home() / ".lm_chat" / "sessions", None)
+
+    monkeypatch.setenv("LM_CHAT_STORAGE_PATH", str(tmp_path / "chats"))
+    manager, notice = open_saved_chats()
+    assert manager is not None
+    assert (manager.store.directory, notice) == (tmp_path / "chats", None)
+
+
+@pytest.mark.usefixtures("no_home")
+def test_with_no_home_folder_chats_are_not_saved_and_a_notice_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert open_saved_chats() == (
+        None,
+        "Chats are not saved: this user has no home folder, and LM_CHAT_STORAGE_PATH is not set.",
+    )
+
+    monkeypatch.setenv("LM_CHAT_STORAGE_PATH", "~/chats")
+    manager, notice = open_saved_chats()
+    assert manager is None
+    assert notice is not None
+    assert "LM_CHAT_STORAGE_PATH: no home folder is known for '~'" in notice
+
+    monkeypatch.setenv("LM_CHAT_STORAGE_PATH", str(tmp_path / "chats"))
+    manager, notice = open_saved_chats()
+    assert manager is not None
+    assert notice is None
 
 
 # The save of a host that closes

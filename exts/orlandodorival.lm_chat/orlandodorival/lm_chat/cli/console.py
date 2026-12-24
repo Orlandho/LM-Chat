@@ -36,6 +36,7 @@ from ..domain.errors import LMChatError, SceneError
 from ..domain.tools import ToolEffect
 from ..domain.values import JsonValue
 from ..scene.stopping import UnsavedChanges, changes_were
+from ..scene.user_path import expand_user
 from .output import EventSink
 from .session import StageSession
 from .terminal import LineReader
@@ -299,7 +300,7 @@ class Console:
 
     def _check_overwrite(self, target: Path, *, overwrite: bool) -> None:
         """Raise SceneError when ``target`` holds something that may not be replaced."""
-        file = target.expanduser().resolve()
+        file = expand_user(target, SceneError).resolve()
         if overwrite or not file.is_file() or file.samefile(self._session.stage.path):
             return  # the stage itself refuses a stage file that changed on disk
         if self._written.get(file) != _file_stamp(file):

@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Persistent app settings, Kit-free (port of v1 ``logic/settings_manager.py``).
 
-File: ``~/.omni_lm_chat/settings.json`` (``default_settings_path``), the same file as
-v1. ``SettingsStore.load`` reads the v1 format and the v2 format; ``save`` always
-writes v2 (``SCHEMA_VERSION``), atomically and owner-only (``_files``).
+File: ``$LM_CHAT_SETTINGS_PATH`` when set, else ``~/.omni_lm_chat/settings.json``, the same
+file as v1 (``default_settings_path``). ``SettingsStore.load`` reads the v1 format and the
+v2 format; ``save`` always writes v2 (``SCHEMA_VERSION``), atomically and owner-only
+(``_files``). A host gets its settings from ``app.environment``, which puts the environment
+variables for provider, address and model over the file.
 
 v2 format::
 
@@ -58,11 +60,12 @@ from ..domain.errors import ConfigError
 from ..domain.values import JsonObject, JsonValue
 from ..providers.base import ProviderConfig, ProviderKind
 from ..tools.mcp import McpServerConfig
-from ._files import read_json_object, write_json_atomic
+from ._files import read_json_object, user_path, write_json_atomic
 
 _LOG = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 2
+SETTINGS_PATH_VARIABLE = "LM_CHAT_SETTINGS_PATH"
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
 # v1 shipped these as factory defaults; none is a real model id.
@@ -102,8 +105,11 @@ _V1_ALIASES = {
 
 
 def default_settings_path() -> Path:
-    """``~/.omni_lm_chat/settings.json``, the file v1 used too."""
-    return Path.home() / ".omni_lm_chat" / "settings.json"
+    """``$LM_CHAT_SETTINGS_PATH`` when set, else ``~/.omni_lm_chat/settings.json``, the file v1 used too.
+
+    Raises: as ``user_path``.
+    """
+    return user_path(SETTINGS_PATH_VARIABLE, ".omni_lm_chat", "settings.json")
 
 
 @dataclass(frozen=True, slots=True)

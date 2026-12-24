@@ -1,6 +1,7 @@
 # Configuration
 
-The Kit window and the CLI read the same settings file. Paths in this page are relative to
+The Kit window and the CLI read the same settings file and the same
+[environment variables](#environment-variables). Paths in this page are relative to
 `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/` unless they start with `scripts/` or
 `tests/`.
 
@@ -92,11 +93,70 @@ turn (`providers/anthropic.py`). The CLI and the window do not report cost. The
 [evaluation harness](../evals/README.md#run-it) does, from the reported tokens and
 [`prices.json`](../evals/prices.json), and stops at a cost cap.
 
+## Environment variables
+
+The window and the CLI read the same variables, so a server or a container needs no settings file
+(`app/environment.py`). An empty or blank variable counts as not set.
+
+| Variable | What it sets | CLI option |
+|---|---|---|
+| `LM_CHAT_SETTINGS_PATH` | The settings file, instead of `~/.omni_lm_chat/settings.json` | `--settings` |
+| `LM_CHAT_PROVIDER` | The profile to use: one of the settings file, or a name of the table above. The aliases of `--provider` work too, such as `claude` | `--provider` |
+| `LM_CHAT_BASE_URL` | The address of that profile's server, `http://` or `https://`, with its version path, such as `/v1` | none |
+| `LM_CHAT_MODEL` | The model of that profile | `--model` |
+| `LM_CHAT_STORAGE_PATH` | The folder of the saved chats, instead of `~/.lm_chat/sessions`. The CLI saves no chats | none |
+| `OPENAI_API_KEY` and the others of the table above, or those in `api_key_env` | API keys | none |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | The [proxy](#proxy) for the connection to the model | none |
+
+- **Order:** a CLI option wins, then the variable, then the settings file, then the built-in default.
+  What a variable sets holds for that run and is never written to the settings file. Set the variables
+  before you start Omniverse or the CLI: a running program does not see a later change.
+- **`LM_CHAT_BASE_URL` also says where the key goes.** The key of the profile is sent to that address,
+  as a gateway needs. The CLI shows the address at the start, without a user or a password in it.
+  For your own OpenAI-compatible server, `LM_CHAT_PROVIDER=lm_studio` sends no key, and
+  `LM_CHAT_PROVIDER=openai` sends `OPENAI_API_KEY`.
+- **With another `--provider`,** `LM_CHAT_BASE_URL` and `LM_CHAT_MODEL` are not used, and a warning
+  says so: they belong to the provider of the variables or of the settings file, and one provider's
+  key must not go to the server of another.
+- An unknown provider or an address that is not valid is an error: the CLI exits with 2, and the window
+  says "Not connected" with the reason. If the file of `LM_CHAT_SETTINGS_PATH` does not exist, the built-in
+  settings are used, with a warning.
+
+In a container:
+
+```bash
+export LM_CHAT_PROVIDER=openai LM_CHAT_BASE_URL=http://vllm:8000/v1 LM_CHAT_MODEL="<model id>"
+export OPENAI_API_KEY="<key of that server>"
+python -m orlandodorival.lm_chat.cli --stage scene.usda --prompt "How many lights are there?"
+```
+
+**With no home folder,** as for a container's user that has no `HOME` and that the system does not
+know, both work with the built-in settings and a warning, unless `LM_CHAT_SETTINGS_PATH` names a file.
+Chats are not saved unless `LM_CHAT_STORAGE_PATH` names a folder; the window says so, and keeps them in
+memory. Only a path that starts with `~` is an error then: write it in full. The CLI and the MCP
+server also run on a read-only disk; only saving needs one that can be written.
+
+### Proxy
+
+The connection to the model goes through the proxy that the environment names (`providers/_proxy.py`):
+`HTTP_PROXY` for `http://` servers and `HTTPS_PROXY` for `https://` ones. The names work in lower case
+too, and lower case wins.
+
+- **A server on this machine never uses it:** `localhost`, `127.0.0.0/8`, `::1` and `0.0.0.0`. A server in
+  your own network does, unless `NO_PROXY` names it.
+- `NO_PROXY` is a list with commas or spaces: a name such as `corp.example`, which covers its subdomains
+  too, a `host:port`, an address, a network such as `10.0.0.0/8`, or `*` for every server.
+- The proxy is an `http://` or `https://` one, such as `http://user:password@proxy.example:3128`. In the user
+  and the password, write characters such as `@`, `/` and `#` as `%40`, `%2F` and `%23`. SOCKS proxies
+  are not supported: the error says so.
+- `ALL_PROXY`, the proxy settings of Windows and macOS, and `~/.netrc` are not read.
+- MCP servers do not get these variables. Put them in the server's own `env` if it needs them.
+
 ## Settings file and keys
 
-- At startup the extension reads `~/.omni_lm_chat/settings.json`
-  (`default_settings_path` in `app/settings.py`), the same file v1 used. A v2 file looks
-  like this (the module docstring of `app/settings.py` has the full schema):
+- At startup the extension reads `~/.omni_lm_chat/settings.json`, or the file that
+  `LM_CHAT_SETTINGS_PATH` names (`default_settings_path` in `app/settings.py`). By default it is
+  the same file v1 used. A v2 file looks like this (the module docstring of `app/settings.py` has the full schema):
 
   ```json
   {"schema_version": 2,
@@ -123,7 +183,8 @@ turn (`providers/anthropic.py`). The CLI and the window do not report cost. The
 - Settings and history files are written atomically with mode `0o600` in a `0o700`
   directory (`app/_files.py`; best effort on Windows). Chat sessions go to
   `~/.lm_chat/sessions`, or `$LM_CHAT_STORAGE_PATH` when set (`app/history.py`). They
-  hold messages only, never API keys or headers. A session file that is not valid JSON
+  hold messages only, never API keys or headers. If a chat cannot be saved after a turn, the
+  turn stays as it ended and a notice says why. A session file that is not valid JSON
   (v1 files too), or a v2 file that is not a valid session, is moved unchanged to
   `quarantine/` in that folder, and the window names it. v1 chats can be opened, but the
   content of their files is never changed: going on with one saves a copy as a new chat. Set
@@ -154,7 +215,8 @@ a comma at its end, like this:
  ... the rest of your file, as it was
 ```
 
-If you have no settings file, create `.omni_lm_chat/settings.json` in your home folder (on Windows,
+If `LM_CHAT_SETTINGS_PATH` is set, the settings file is the one it names. If you have no settings file,
+create `.omni_lm_chat/settings.json` in your home folder (on Windows,
 `%USERPROFILE%\.omni_lm_chat\settings.json`) with only this. The rest keeps its defaults:
 
 ```json
@@ -193,8 +255,8 @@ Then turn the LM Chat extension off and on in **Window > Extensions**, or restar
   continue" or a save works; closing Kit then tries once more. If the chat's file is locked, it
   saves a separate copy. What is not saved is lost only if nothing can be written, for example on
   a full disk.
-- Run one Kit app with LM-Chat per history folder at a time. A second one opens the same newest
-  chat.
+- Run one Kit app with LM-Chat per history folder at a time, containers that share the folder
+  included. A second one opens the same newest chat. No file is damaged, but:
   - Not protected: the save after each turn that ends well. The last save of the chat wins, so
     turns the other app added are lost, and a chat it deleted comes back.
   - Protected: the save of an unsaved turn when you leave the chat or when Kit closes. If the

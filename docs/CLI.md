@@ -27,13 +27,18 @@ python -m orlandodorival.lm_chat.cli --stage scene.usda --provider gemini --mode
 | Option | Effect |
 |---|---|
 | `--provider NAME`, `--model ID` | Profile (`lm_studio`, `ollama`, `openai`, `anthropic`, `gemini`, `gemini_openai`, `nvidia`, or one from the settings file) and model. Keys come from the environment, as in [CONFIGURATION.md](CONFIGURATION.md). |
-| `--settings FILE`, `--no-mcp` | Settings file (default: the one Kit uses); do not start its MCP servers. |
+| `--settings FILE`, `--no-mcp` | Settings file (default: `$LM_CHAT_SETTINGS_PATH`, else the one Kit uses); do not start its MCP servers. |
 | `--prompt TEXT` | Run this turn and exit instead of the REPL. Repeat it for more turns. |
 | `--approve-writes`, `--deny-all` | Approve stage changes without asking, or deny every change. |
 | `--save`, `--save-as FILE` | At the end, write the changes back to the stage file, or to another `.usda`, `.usdc` or `.usd` file. |
 | `--overwrite` | Let `--save-as` and `/save FILE` replace an existing file. |
 | `--enable-run-python` | Offer `run_python`, run in the CLI process. Off by default. The field `allow_python_in_kit` of the settings file is only for Kit: it does not turn it on here. |
 | `--json` | One JSON object per event on stdout (format in `cli/output.py`). |
+
+**Servers and containers.** `LM_CHAT_PROVIDER`, `LM_CHAT_BASE_URL`, `LM_CHAT_MODEL` and
+`LM_CHAT_SETTINGS_PATH` replace the settings file, and `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` name
+the proxy: see [CONFIGURATION.md](CONFIGURATION.md#environment-variables). An option wins over its
+variable. The CLI needs no home folder and no disk that can be written, except to save.
 
 **Approvals.** READ tools run without asking. Each WRITE call (`apply_scene_ops`) and each
 EXTERNAL call (`run_python`, MCP) shows the tool, its effect and a preview, then asks

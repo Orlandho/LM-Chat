@@ -50,7 +50,7 @@ def _gemini_stream(part: dict[str, object]) -> list[bytes]:
 
 
 class ChatServer:
-    """Answers each chat request with the next scripted stream; records paths and bodies.
+    """Answers each chat request with the next scripted stream; records paths, bodies and keys.
 
     It has the routes of the OpenAI-compatible and the Gemini streaming APIs.
     """
@@ -59,6 +59,7 @@ class ChatServer:
         self.streams = list(streams)
         self.paths: list[str] = []
         self.bodies: list[dict[str, object]] = []
+        self.keys: list[str | None] = []
         self._server = TestServer(self._app(), host="127.0.0.1")
 
     def _app(self) -> web.Application:
@@ -70,6 +71,7 @@ class ChatServer:
     async def _chat(self, request: web.Request) -> web.StreamResponse:
         self.paths.append(request.path)
         self.bodies.append(await request.json())
+        self.keys.append(request.headers.get("Authorization"))
         if not self.streams:
             return web.Response(
                 status=500, text='{"error": "no more scripts"}', content_type="application/json"
@@ -104,6 +106,35 @@ async def crate_server() -> AsyncIterator[ChatServer]:
         await server.stop()
 
 
+# A container: a user that the system does not know, with no HOME, and a disk that is read-only. The
+# audit hook refuses what Python would write, for every user and on every system. It runs before the
+# package is imported, so it covers the import too.
+CONTAINER = """
+import errno, os, runpy, sys
+try:
+    import pwd
+except ImportError:  # Windows
+    pass
+else:
+    def unknown(uid):
+        raise KeyError(f"getpwuid(): uid not found: {uid}")
+    pwd.getpwuid = unknown
+CHANGES = ("os.mkdir", "os.rename", "os.remove", "os.rmdir", "os.link", "os.symlink", "os.truncate")
+def read_only(event, args):
+    writes = event == "open" and not isinstance(args[0], int) and args[0] != os.devnull and (
+        args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT))
+    if writes or event in CHANGES:
+        raise OSError(errno.EROFS, os.strerror(errno.EROFS), str(args[0]))
+sys.addaudithook(read_only)
+runpy.run_module("orlandodorival.lm_chat.cli", run_name="__main__", alter_sys=True)
+"""
+HOME_VARIABLES = ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH")
+
+
+def _files(folder: Path) -> list[Path]:
+    return sorted(folder.rglob("*"))
+
+
 def _environment() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(EXTENSION_ROOT), os.environ.get("PYTHONPATH")]))
@@ -111,16 +142,20 @@ def _environment() -> dict[str, str]:
     return env
 
 
-async def _run_cli(*args: str, stdin: bytes = b"") -> tuple[int, str, str]:
+async def _run_cli(
+    *args: str,
+    stdin: bytes = b"",
+    program: tuple[str, ...] = ("-m", "orlandodorival.lm_chat.cli"),
+    env: dict[str, str] | None = None,
+) -> tuple[int, str, str]:
     process = await asyncio.create_subprocess_exec(
         sys.executable,
-        "-m",
-        "orlandodorival.lm_chat.cli",
+        *program,
         *args,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        env=_environment(),
+        env=_environment() if env is None else env,
     )
     out, err = await asyncio.wait_for(process.communicate(stdin), TIMEOUT_S)
     assert process.returncode is not None
@@ -207,6 +242,61 @@ async def test_python_m_without_a_terminal_denies_the_write(tmp_path: Path, crat
     assert "denied: stdin is not a terminal" in err
     assert "Denied automatically" in out
     assert stage.read_text(encoding="utf-8") == original
+
+
+async def test_a_container_with_no_home_and_a_read_only_disk_completes_a_turn(
+    tmp_path: Path, crate_server: ChatServer
+) -> None:
+    """Provider, address, model and key come from variables only, and no file is written."""
+    stage = copy_example(tmp_path)
+    key = "sk-SENTINEL-0123456789"
+    env = {name: value for name, value in _environment().items() if name.upper() not in HOME_VARIABLES}
+    env |= {
+        "LM_CHAT_PROVIDER": "openai",
+        "LM_CHAT_BASE_URL": crate_server.base_url,
+        "LM_CHAT_MODEL": "m-env",
+        "OPENAI_API_KEY": key,
+        "HTTP_PROXY": "http://127.0.0.1:9",  # not for a server on this machine
+    }
+    before = _files(tmp_path)
+
+    code, out, err = await _run_cli(
+        "--stage",
+        str(stage),
+        "--prompt",
+        "Add a crate",
+        "--approve-writes",
+        program=("-c", CONTAINER),
+        env=env,
+    )
+
+    assert code == 0, err
+    assert "Added /World/Crate." in out
+    assert [body["model"] for body in crate_server.bodies] == ["m-env"] * 2
+    assert crate_server.keys == [f"Bearer {key}"] * 2
+    assert key not in out + err
+    assert "this user has no home folder, and LM_CHAT_SETTINGS_PATH is not set" in err
+    assert "settings: built-in (this user has no home folder)" in err
+    assert f"server: {crate_server.base_url} (LM_CHAT_BASE_URL)" in err
+    assert _files(tmp_path) == before
+
+
+async def test_the_container_of_the_tests_refuses_to_write(tmp_path: Path) -> None:
+    """Without this, the test above could pass although the disk of its container is not read-only."""
+    env = {name: value for name, value in _environment().items() if name.upper() not in HOME_VARIABLES}
+    probe = CONTAINER.partition("runpy.run_module")[0] + "\n".join(
+        [
+            "import pathlib",
+            "new = sys.argv[1]",
+            "for attempt in (pathlib.Path.home, lambda: open(new, 'w'), lambda: os.mkdir(new)):",
+            "    try:",
+            "        attempt()",
+            "    except Exception as error:",
+            "        print(type(error).__name__)",
+        ]
+    )
+    code, out, err = await _run_cli(str(tmp_path / "new"), program=("-c", probe), env=env)
+    assert (code, out.split()) == (0, ["RuntimeError", "OSError", "OSError"]), err
 
 
 class SilentServer(ChatServer):

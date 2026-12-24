@@ -453,16 +453,11 @@ class ChatController:
         return self._sessions is not None and self._saved < len(self._history)
 
     def _save(self) -> str | None:
-        """Save the current session. Returns why it failed, or None."""
+        """Save the current session after a turn. Returns why it failed, or None; it never raises."""
         if self._sessions is None:
             return None
-        error: str | None = None
-        try:
-            self._sessions.record(self._history)
-        except ConfigError as exc:
-            _LOG.warning("LM-Chat: chat history not saved: %s", exc)
-            error = str(exc)
-        else:
+        error = self._sessions.record_after_turn(self._history)
+        if error is None:
             self._saved = len(self._history)
         self._show_sessions()
         return error

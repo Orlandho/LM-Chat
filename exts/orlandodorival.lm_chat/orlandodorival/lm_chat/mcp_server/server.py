@@ -74,6 +74,7 @@ from ..domain.tools import ToolEffect
 from ..domain.values import JsonObject
 from ..scene.gateway import SceneGateway
 from ..scene.stopping import UnsavedChanges
+from ..scene.user_path import expand_user
 from ..tools._text import quote_line
 from ..tools.base import Tool
 from ..tools.scene_tools import make_scene_tools
@@ -157,9 +158,10 @@ def check_save_target(stage: ServedStage, files: StageFiles, save_to: Path) -> P
 
     Raises:
         ConfigError: it is the input file (also through a link) or a layer the stage has
-            open, it does not have a USD extension, or its folder does not exist.
+            open, it does not have a USD extension, its folder does not exist, or it starts
+            with ``~`` and there is no home folder.
     """
-    target = save_to.expanduser().resolve()
+    target = expand_user(save_to, ConfigError).resolve()
     if _same_file(target, stage.path):
         raise ConfigError(f"--save-to must not be the --stage file: {target}")
     if files.opened(target):

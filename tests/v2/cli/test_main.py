@@ -544,6 +544,101 @@ def test_start_failure_exits_with_1(tmp_path: Path) -> None:
     assert "could not start the agent: no usable key" in err.getvalue()
 
 
+def _main_with(
+    provider: FakeProvider, environ: dict[str, str], *args: str, typed: str = ""
+) -> tuple[int, str, list[ProviderConfig]]:
+    """Run ``main`` with these variables: the exit code, stderr and what the provider was built from."""
+    err = io.StringIO()
+    built: list[ProviderConfig] = []
+
+    def factory(config: ProviderConfig) -> ChatProvider:
+        built.append(config)
+        return provider
+
+    code = main(
+        args,
+        stdin=Terminal(typed),
+        stdout=io.StringIO(),
+        stderr=err,
+        environ=environ,
+        provider_factory=factory,
+    )
+    return code, err.getvalue(), built
+
+
+def test_the_banner_shows_the_address_of_the_environment_without_its_password(tmp_path: Path) -> None:
+    environ = {
+        "LM_CHAT_PROVIDER": "openai",
+        "LM_CHAT_BASE_URL": "https://bob:pw-SENTINEL@gw.example/v1?key=SENTINEL",
+        "LM_CHAT_MODEL": "m-env",
+        "OPENAI_API_KEY": "sk-SENTINEL",
+    }
+    stage = str(copy_example(tmp_path))
+    code, err, built = _main_with(
+        FakeProvider(text_round("Hi.")), environ, "--stage", stage, "--prompt", "hi"
+    )
+
+    assert code == EXIT_OK
+    assert (built[0].base_url, built[0].api_key) == (environ["LM_CHAT_BASE_URL"], "sk-SENTINEL")
+    assert "LM-Chat CLI | OpenAI: m-env | key: env:OPENAI_API_KEY" in err
+    assert "server: https://gw.example/v1 (LM_CHAT_BASE_URL)" in err
+    assert "SENTINEL" not in err
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "message"),
+    [
+        (
+            "LM_CHAT_PROVIDER",
+            "nope",
+            "error: LM_CHAT_PROVIDER: unknown provider 'nope'; choose one of: Anthropic,",
+        ),
+        ("LM_CHAT_BASE_URL", "gw.example", "error: LM_CHAT_BASE_URL must be an http:// or https:// address"),
+    ],
+)
+def test_a_variable_that_is_not_valid_is_a_usage_error(
+    tmp_path: Path, name: str, value: str, message: str
+) -> None:
+    code, err, built = _main_with(FakeProvider(), {name: value}, "--stage", str(copy_example(tmp_path)))
+    assert code == EXIT_USAGE
+    assert message in err
+    assert built == []
+
+
+@pytest.mark.usefixtures("no_home")
+def test_with_no_home_only_a_path_with_a_tilde_is_an_error(tmp_path: Path) -> None:
+    stage = str(copy_example(tmp_path))
+    out = str(tmp_path / "out.usda")
+    provider = FakeProvider(text_round("Hi."))
+    code, err, _ = _main_with(
+        provider, {}, "--stage", stage, "--model", "m", "--prompt", "hi", "--save-as", out
+    )
+    assert code == EXIT_OK
+    assert "settings: built-in (this user has no home folder)" in err
+
+    for arguments, message in (
+        (("--stage", "~/s.usda"), "error: --stage: no home folder is known for '~' in "),
+        (
+            ("--stage", stage, "--save-as", "~/o.usda"),
+            "error: --save-as: no home folder is known for '~' in ",
+        ),
+        (("--stage", "~/s.usda", "--save-as", out, "--overwrite"), "error: --stage: no home folder is known"),
+    ):
+        code, err, _ = _main_with(FakeProvider(), {}, *arguments)
+        assert code == EXIT_USAGE
+        assert message in err
+
+
+@pytest.mark.usefixtures("no_home")
+def test_with_no_home_saving_to_a_tilde_does_not_end_the_session(tmp_path: Path) -> None:
+    stage = str(copy_example(tmp_path))
+    typed = f"/save ~/o.usda\n/save {tmp_path / 'o.usda'}\n/quit\n"
+    code, err, _ = _main_with(FakeProvider(), {}, "--stage", stage, "--model", "m", typed=typed)
+    assert code == EXIT_OK
+    assert "no home folder is known for '~' in " in err
+    assert (tmp_path / "o.usda").is_file()
+
+
 def test_repl_with_approval_undo_and_save(tmp_path: Path) -> None:
     script = "\n".join(["Add a crate", "y", "/save", "/undo", "/undo", "/help", "/bogus", "", "/quit"]) + "\n"
     run = Run(tmp_path, _crate_turn("Added it."), stdin=Terminal(script))

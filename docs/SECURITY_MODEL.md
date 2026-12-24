@@ -304,8 +304,20 @@ Other limits:
   environment variable named in the profile's `api_key_env` wins, then the key stored in
   the settings file. Saving writes only the stored key, never one read from the
   environment. Keys are never logged.
+- **Where a key goes:** to the base URL of its profile. `LM_CHAT_BASE_URL` changes that address, for a
+  gateway or for your own server, so whoever sets the environment of the process decides who gets the
+  key (`app/environment.py`). It changes only the profile that the variables or the settings file choose:
+  with another `--provider` it is not used, so a key does not follow an address set for another provider.
+  The CLI shows the address in use, without user, password or query. An address that is not valid is
+  refused with an error that does not repeat it.
+- **Proxies** (`providers/_proxy.py`): through `HTTPS_PROXY`, the proxy sees only the name of the server,
+  because the request, with its key, goes inside a TLS tunnel. Through `HTTP_PROXY`, for `http://` servers,
+  it sees everything: the key, the messages and the answers. A server on this machine is never reached
+  through a proxy. The user and the password of a proxy go only to the proxy, and they are in no error,
+  log or `repr`; an error page of the proxy is redacted. `~/.netrc` is not read, because aiohttp would send
+  a password from it to the model server.
 - The settings file and chat session files are written atomically, with mode `0o600` in
-  a `0o700` directory (`app/_files.py`). On Windows these modes are best effort; the
+  a `0o700` directory (`app/_files.py`). Two processes that share the folder never use the same temporary file. On Windows these modes are best effort; the
   files live in the user's profile.
 - Keys stored in the settings file are plain text. Prefer `api_key_env`.
 
@@ -383,4 +395,5 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
 - **Edits outside Kit's undo stack.** Direct USD API writes in `run_python` cannot be
   undone or rolled back. The approval prompt warns about it, but does not detect such writes.
 - **Plain HTTP.** Local presets (LM Studio, Ollama) use `http://`. The adapters accept any
-  `http` or `https` base URL.
+  `http` or `https` base URL. The key and the messages to an `http://` server on another machine can be
+  read on the way, by the proxy of `HTTP_PROXY` too.
