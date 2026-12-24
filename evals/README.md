@@ -173,7 +173,7 @@ Replay runs the current agent on the recorded responses. It proves that the adap
 loop, tools and scoring still handle real provider traffic the same way. It does **not**
 measure the model again: tokens and latencies are the recorded ones.
 
-- A replay that breaks, scores differently, or is stale, fails CI, on Linux and on Windows. The
+- A replay that breaks, scores differently, or is stale, fails CI, on every system it runs on. The
   CI step is skipped while there are no cassettes.
 - If a check changed and the score with it, the replay fails with "recorded as pass, replayed
   as fail". `python -m evals rescore` then scores the recordings again and updates them and

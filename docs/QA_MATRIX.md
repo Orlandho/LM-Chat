@@ -7,9 +7,9 @@ repository root.
 Where it runs:
 
 - **CI**: GitHub Actions (`.github/workflows/test.yml`): `pytest` on plain Python 3.11, on Linux
-  and on Windows, and `vitest` on Node 26 for the TypeScript agent, on Linux. The tests of the code
-  that runs inside Kit, except `kit/`, also run with the Python, USD and aiohttp versions of Kit
-  107.3.7 and 110.4.2.
+  (x64 and ARM64), Windows and macOS (Apple silicon), and `vitest` on Node 26 for the TypeScript
+  agent, on Linux x64. The tests of the code that runs inside Kit, except `kit/`, also run with the
+  Python, USD and aiohttp versions of Kit 107.3.7 and 110.4.2, on Linux x64.
 - **Kit**: local Kit 107.3.7, 110.4.1 and 110.4.2 with `scripts/run_kit_tests.ps1` (needs a Kit SDK
   and a desktop; not run by CI).
 - **Manual**: outside the automated suites, with a real model or a real install. The input may be scripted.

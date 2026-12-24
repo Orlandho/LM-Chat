@@ -81,7 +81,7 @@ The ruleset of `main` blocks deletion and force pushes. It takes changes only th
 4. **Tag the new commit on `main`** and push the tag: `git tag -a v2.0.0 <sha> -m "Release v2.0.0" && git push origin v2.0.0`. Never delete the tag of a published release: NVIDIA's community registry installs the extension from it, and without the tag the installation fails.
 5. **Merge `main` back into `develop`** with a merge commit, not a squash. Otherwise `develop` does not contain the squash commit, and the next release PR is not up to date with `main`.
 
-`.github/workflows/release.yml` runs when the tag is pushed. It refuses a tag whose commit is not reachable from `main`, or that does not match the version in `extension.toml`. It requires the full CI workflow to pass, builds the ZIP files with `scripts/package_extension.py`, and publishes the GitHub release with that version's `docs/CHANGELOG.md` section as notes.
+`.github/workflows/release.yml` runs when the tag is pushed. It refuses a tag whose commit is not reachable from `main`, or that does not match the version in `extension.toml`. It requires the full CI workflow to pass, so a failure on Windows, Linux ARM64 or macOS stops the release too. Then it builds the ZIP files with `scripts/package_extension.py`, and publishes the GitHub release with that version's `docs/CHANGELOG.md` section as notes.
 
 ### 3.4. Packaging for NVIDIA Omniverse
 `scripts/package_extension.py` builds the three ZIP files of a release, with the same extension in all of them:
@@ -97,7 +97,7 @@ The manifest pins no version of Kit, Python or another extension, so that a newe
 
 - **CI Must Be Green:** No Pull Request shall be merged unless all the jobs of `.github/workflows/test.yml` pass:
   - `test`, on Python 3.11. Locally: `pip install -r requirements-test.txt`, then `ruff check`, `ruff format --check`, `pyright` (strict), `python -m pytest` and `python -m evals run --mode replay --fail-on-stale`.
-  - `test-windows`, the same tests and replay on Windows, without lint, types and coverage.
+  - `test-other-systems`, three jobs: the same tests and replay on Windows, Linux ARM64 and macOS, without lint, types and coverage.
   - `test-kit-libraries`, the tests of the code that runs inside Kit, once with the Python, USD and aiohttp versions of each tested Kit. It is no substitute for the Kit tests.
   - `ts-agent`, on Node 26. Locally, in `ts/agent`: `npm ci --ignore-scripts`, `npm run check` and `npm run build`.
   - `ts-agent-e2e`, the TypeScript agent against the Python MCP server. Locally, in `ts/agent`: `npm run test:e2e`. It needs the packages of both jobs above, and is skipped locally if it finds no Python with `mcp` and `usd-core`.
