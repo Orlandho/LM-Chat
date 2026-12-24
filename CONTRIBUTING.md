@@ -8,7 +8,7 @@ También puedes escribir en español, en issues, discussions y pull requests.
 ## Ways to help
 
 - **Try it and tell us how it went.** There is no record yet of a run in a full Kit app such as USD
-  Composer, of the test suite on a Kit version that the README does not name, of a model in Ollama, or of
+  Composer, of the Kit tests on Linux or on a Kit version that the README does not name, of a model in Ollama, or of
   an MCP client such as Claude Desktop, and no call to an OpenAI or Gemini model has succeeded. Send a
   [compatibility report](https://github.com/Orlandho/LM-Chat/issues/new?template=compatibility_report.yml),
   even if everything worked.
@@ -102,12 +102,21 @@ The last command builds the agent and tests it against the Python MCP server, wi
 active. Check that its tests passed: if it finds no Python with `mcp` and `usd-core`, it skips them all and
 ends without an error.
 
-**Code in `kit/`,** on a Windows desktop with a Kit SDK. The suite has passed on Kit 107.3.7, 110.4.1 and 110.4.2. CI cannot run
-it. Use the path of your own SDK:
+**Code in `kit/`,** with a Kit SDK. The suite has passed on Kit 107.3.7, 110.4.1 and 110.4.2, on Windows. CI cannot run
+it. Use the path of your own SDK, on a Windows desktop:
 
 ```powershell
 ./scripts/run_kit_tests.ps1 -KitExe C:\kit-sdk\kit.exe
 ```
+
+Or on Linux, which needs no display. Nobody has done this with a real Kit yet:
+[what the server needs](docs/LINUX_SERVER.md#test-the-extension-in-omniverse-kit).
+
+```bash
+./scripts/run_kit_tests.sh --kit ~/kit-sdk/kit
+```
+
+Both count the tests in `kit/tests/` and fail when fewer ran, so a new test needs no number anywhere.
 
 If you have no Kit SDK, say so in the pull request, and the maintainer runs the suite.
 
