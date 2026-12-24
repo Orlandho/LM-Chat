@@ -97,6 +97,54 @@ def test_a_failed_undo_keeps_what_usd_cannot_read(tmp_path: Path) -> None:
     assert root.ExportToString() == text
 
 
+@pytest.mark.parametrize(
+    "prim",
+    [
+        'def Xform "Señal"\n{\n    custom pathExpression e = "Lamp"\n}\n',
+        'def Xform "World" (\n    variants = { string v = "one" }\n    prepend variantSets = "v"\n)\n{\n'
+        '    variantSet "v" = {\n        "one" {\n            def Xform "Room"\n            {\n'
+        '                custom pathExpression e = "Lamp"\n            }\n        }\n    }\n}\n',
+    ],
+    ids=["accent", "variant"],
+)
+def test_a_good_file_that_usd_would_write_unreadable_is_kept(tmp_path: Path, prim: str) -> None:
+    """USD keeps a relative expression with the whole path, and in these two that is not readable text."""
+    file = tmp_path / "stage.usda"
+    file.write_text(f"#usda 1.0\n{prim}", encoding="utf-8")
+    original = file.read_bytes()
+    stage = open_stage(file)
+    root = usd_stage(stage).GetRootLayer()
+    before = root.ExportToString()
+    with pytest.raises(SceneApplyError) as raised:
+        stage.gateway.apply((CreatePrim("/New", "Cube"), DeletePrims(("/Nope",))))
+    assert raised.value.rolled_back
+    assert root.ExportToString() == before
+
+    stage.gateway.apply((CreatePrim("/New", "Cube"),))
+    with pytest.raises(SceneError, match="USD cannot read what it would hold, so no file changed"):
+        stage.save()
+    assert file.read_bytes() == original
+
+
+def test_an_undo_that_cannot_restore_one_layer_changes_none(tmp_path: Path) -> None:
+    (tmp_path / "a.usda").write_text('#usda 1.0\ndef "Sub"\n{\n}\n', encoding="utf-8")
+    file = tmp_path / "root.usda"
+    file.write_text(
+        "#usda 1.0\n(\n    subLayers = [@./a.usda@]\n)\n"
+        'def Xform "Señal"\n{\n    custom pathExpression e = "Lamp"\n}\n',
+        encoding="utf-8",
+    )
+    stage = open_stage(file)
+    layers = usd_stage(stage).GetLayerStack(includeSessionLayers=False)
+    before = stage.checkpoint()
+    for layer in layers:
+        pxr("Sdf").CreatePrimInLayer(layer, "/New")
+    edited = [layer.ExportToString() for layer in layers]
+    with pytest.raises(SceneError, match="could not restore the stage: USD cannot read what"):
+        stage.restore(before)
+    assert [layer.ExportToString() for layer in layers] == edited
+
+
 @pytest.mark.parametrize("name", ["broken.usda", "broken.usdc"])
 def test_a_file_that_usd_cannot_read_is_unavailable(tmp_path: Path, name: str) -> None:
     """As text USD cannot open it. As a crate file it can, and then cannot read the value."""

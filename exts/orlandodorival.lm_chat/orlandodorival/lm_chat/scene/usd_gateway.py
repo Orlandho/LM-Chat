@@ -114,7 +114,7 @@ class UsdSceneGateway(SceneGateway):
             return ApplyResult(applied=0)
         layer = self._stage.GetRootLayer()
         saved = layer.ExportToString()
-        copy = _copy(layer) if unreadable(saved) else None
+        copy = _copy(layer) if unreadable(saved, quick=True) else None
         created: list[str] = []
         mover = PrimMover(self._stage, layer)
         try:

@@ -143,8 +143,16 @@ class UsdFileStage:
         try:
             state = json.loads(checkpoint)
             texts = cast("dict[str, str]", state["layers"])
-            for identifier, text in texts.items():
-                self._restore_layer(identifier, text)
+            layers = {identifier: self._find_layer(identifier) for identifier in texts}
+            changed = [name for name, layer in layers.items() if layer.ExportToString() != texts[name]]
+            for identifier in changed:  # before any layer changes: to import it would empty the expression
+                if reason := unreadable(texts[identifier]):
+                    name = self._layer_name(layers[identifier])
+                    raise SceneError(
+                        f"could not restore the stage: USD cannot read what {name} held: {reason}"
+                    )
+            for identifier in changed:
+                self._restore_layer(layers[identifier], texts[identifier])
             for layer in self._other_layers():
                 if layer.identifier not in texts and layer.dirty and not layer.Reload(force=True):
                     name = self._layer_name(layer)
@@ -156,18 +164,13 @@ class UsdFileStage:
         except Exception as error:  # not a checkpoint, or pxr refused
             raise SceneError(f"could not restore the stage: {_first_line(error)}") from error
 
-    def _restore_layer(self, identifier: str, text: str) -> None:
-        layer = self._find_layer(identifier)
-        if layer.ExportToString() == text:
-            return
-        if reason := unreadable(text):  # to import it would empty what USD cannot read
-            name = self._layer_name(layer)
-            raise SceneError(f"could not restore the stage: USD cannot read what {name} held: {reason}")
+    def _restore_layer(self, layer: Sdf.Layer, text: str) -> None:
         imported = layer.ImportFromString(text)
         if imported and not layer.dirty:
             _mark_edited(layer)
         if not imported or layer.ExportToString() != text:
-            raise SceneError(f"could not restore the stage: layer {without_session_argument(identifier)}")
+            name = without_session_argument(str(layer.identifier))
+            raise SceneError(f"could not restore the stage: layer {name}")
 
     def _find_layer(self, identifier: str) -> Sdf.Layer:
         layer = self._held.get(identifier) or Sdf.Layer.FindOrOpen(identifier)
