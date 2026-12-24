@@ -31,7 +31,7 @@ from dataclasses import dataclass, replace
 from ..domain.errors import ProviderErrorKind
 from ..domain.events import Done, FinishReason, StreamError, Usage
 from ..domain.messages import Message
-from ..providers.base import ChatProvider
+from ._budget import AskWindow
 from ._conversation import Effects, Fit, shorter, size_at
 
 NO_ROOM_TEXT = "the model's context window was full before any answer; thinking counts too"
@@ -61,11 +61,10 @@ def fills_window(usage: Usage | None) -> bool:
 
 
 class WindowWatch:
-    """What one loop knows about the context window of its model."""
+    """What one loop knows about the context window of its model. ``ask`` tells its size right now."""
 
-    def __init__(self, provider: ChatProvider, model: str, effects: Effects) -> None:
-        self._provider = provider
-        self._model = model
+    def __init__(self, ask: AskWindow, effects: Effects) -> None:
+        self._ask = ask
         self._effects = effects
         self._full: _Full | None = None
 
@@ -100,7 +99,7 @@ class WindowWatch:
         """The window of the model if ``usage`` reaches it; None if it does not, or nobody says."""
         if usage is None or usage.input_tokens is None or usage.output_tokens is None:
             return None
-        window = await self._provider.context_window(self._model)
+        window = await self._ask()
         used = usage.input_tokens + usage.output_tokens
         return window if window is not None and used + _COUNT_SLACK >= window else None
 
@@ -110,7 +109,7 @@ class WindowWatch:
         if full is None or fit.step > full.step or not _starts_with((*history, *turn), full.messages):
             return fit
         if full.window is not None:
-            window = await self._provider.context_window(self._model)
+            window = await self._ask()
             if window is not None and window > full.window:
                 self._full = None
                 return fit
@@ -119,7 +118,7 @@ class WindowWatch:
         limit = full.size if fit.step == full.step else full.size * 3 // 4
         tried = fit
         for step in range(fit.step, full.step + 1):
-            tried = fit if step == fit.step else Fit(step, plain=len(turn))
+            tried = fit if step == fit.step else replace(fit, step=step, plain=len(turn))
             if size_at(history, turn, tried, self._effects) < limit:
                 return tried
         return shorter(history, turn, tried, self._effects) or tried

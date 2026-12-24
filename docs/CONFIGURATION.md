@@ -74,15 +74,33 @@ no live OpenAI call has succeeded yet.
   outline described below, and a notice says so. They go whole again when the server says that the model
   has more context than before, for example because you loaded it again in LM Studio. LM Chat forgets this
   when you close it or change the settings (`agent/_window.py`).
+- **A long conversation is shortened before it is too long** (`agent/_budget.py`). Before each request, LM
+  Chat estimates its tokens. Over the limit, older content is left out until the conversation takes half of
+  its room: first the text of old tool results, from the oldest on, then the oldest turns but the last two,
+  which go as the outline described below, and then the tool results of those two, which go as an outline
+  too if the window has no room for the rest. What the model read in
+  this turn stays, because a model that has to read the same again may never answer; if the server refuses
+  the request, it goes in a shorter form, as described below. In the place of a result, a line tells the
+  model what was left out: it can call a tool that only reads again, and it is told not to repeat an
+  external call only to see its output. The next messages go on in the same form. A notice says what is left
+  out the first time, and again when it is twice as much. The chat you see and the saved file stay complete.
+- **The limit** is the context window of the model minus a quarter for the answer (at most 32,000 tokens),
+  and 60,000 tokens at most, so that a chat does not cost more and more with a model that takes a million.
+  LM Chat asks the server for the window, about once per message, less often if it does not tell, and only
+  when the conversation is not short. Claude and Gemini tell it, and so do LM Studio, Ollama for a model
+  that is loaded, and a server whose model list has it, like vLLM or OpenRouter. If nobody tells, it
+  counts on 32,000 tokens, or 128,000 for `api.openai.com`, and on less once the server refused a shorter
+  request. `context_window` in the [profile](#settings-file-and-keys) wins over all of that. Load a model
+  again with more context, and the chat goes whole again.
 - If thinking fills most of the window and no answer comes, the turn ends with an error that says so. The
   chat is not to blame, so it is neither sent again nor shortened.
-- If a request does not fit the model's context window, it is sent again with the earlier turns as a
-  short outline: what you wrote, the final answers and the changes made, with long texts cut and the
-  oldest turns left out. If that does not fit either, the outline gets shorter and long tool results of
-  the current turn are cut. A notice says so each time. The chat you see and the saved file stay
-  complete. This starts only after the provider has refused the request, so every message of a chat
-  that is too long costs a failed request first; a new chat avoids that (`agent/_conversation.py`).
-  A server that shortens a conversation by itself, without an error, gets it whole. If the provider
+- If a request does not fit the model's context window all the same, it is sent again with the earlier
+  turns as a short outline: what you wrote, the final answers and the changes made, with long texts cut and
+  the oldest turns left out. If that does not fit either, the outline gets shorter and long tool results of
+  the current turn are cut, and at last the results of this turn that the model has seen are left out. A
+  notice says so each time. The chat you see and the saved file stay complete (`agent/_conversation.py`).
+  Some servers, like Ollama, do not refuse a conversation that is too long: they drop its oldest messages
+  without a word. There, only the limit above helps, and it does not shorten what one turn reads. If the provider
   reports the full window as an error after the answer has started, the turn ends with that error and
   nothing is sent again.
   The next message then goes with the outline, or a later one if the provider starts to answer that
@@ -99,8 +117,14 @@ no live OpenAI call has succeeded yet.
   not in the saved chat. Whether Omniverse closes in order when the system stops it (SIGTERM on Linux) has
   not been checked yet.
 
-**Cost with Claude.** The adapter caches the tools and the system prompt between the requests of a
-turn (`providers/anthropic.py`). The CLI and the window do not report cost. The
+**Cost with Claude.** The adapter caches the tools, the system prompt and the conversation, so each request
+pays in full only for what is new (`providers/anthropic.py`). The cache lasts five minutes. A change of the
+stage changes the system prompt, which holds a summary of the scene, so the next message writes the
+conversation to the cache again. Writing costs a quarter more than sending without a cache. It is paid for
+nothing if no other request comes in time, as when you wait longer after an answer that used no tools. A
+server that refuses to cache the conversation, as Amazon Bedrock can, gets it without that mark. The CLI
+and the window do not report cost.
+`python scripts/measure_context.py` calculates it for long chats, with simulated answers. The
 [evaluation harness](../evals/README.md#run-it) does, from the reported tokens and
 [`prices.json`](../evals/prices.json), and stops at a cost cap.
 
@@ -208,6 +232,10 @@ too, and lower case wins.
   key sends no auth header.
 - With no `default_model`, the first model the provider lists is used
   (`choose_model` in `app/compose.py`).
+- `context_window` in a profile, a whole number like `32768`, says how many tokens a request and its answer
+  can have together. Set it when the server does not tell it, or to keep requests shorter. It belongs to the
+  profile, so change it when you use another model there. A value above the real window makes long chats
+  cost a refused request again.
 - Settings and history files have mode `0o600` in a `0o700` directory (`app/_files.py`; best
   effort on Windows), and a write that stops half-way leaves what was there before. Chat
   sessions go to `~/.lm_chat/sessions`, or `$LM_CHAT_STORAGE_PATH` when set, in the files that

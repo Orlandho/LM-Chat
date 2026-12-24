@@ -131,7 +131,7 @@ class _LoopWithMcp(AgentLoop):
 
     Each turn gets the tools that there are when it starts, and keeps them to its end. When there are
     new ones, ``build`` makes a new loop. All that is lost with the old one is what it remembers about
-    a full context window (``agent/_window.py``).
+    a full context window (``agent/_window.py``) and a long conversation (``agent/_budget.py``).
 
     It asks the hub at each turn, and the hub does not know it: the hub and its servers hold each
     other, so a hub that held this loop would keep the provider and the approval prompt in memory
@@ -265,7 +265,12 @@ async def build_services(
         tools, hub = await build_tools(settings, scene, python, extra_tools)
         if hub is not None:
             resources.append(hub)
-        agent_settings = AgentSettings(model=model, system_prompt=system_prompt, budgets=settings.budgets)
+        agent_settings = AgentSettings(
+            model=model,
+            system_prompt=system_prompt,
+            budgets=settings.budgets,
+            context_window=profile.context_window,
+        )
         record = activity_record(settings, model, activity_log, environ)
         watched = record.watch_provider(provider)
 
