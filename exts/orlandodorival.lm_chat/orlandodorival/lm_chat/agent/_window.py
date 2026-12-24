@@ -15,6 +15,10 @@ limit. Every later message then got a cut answer too, with a notice about the wr
   from the start, also in later turns. Another chat is not affected. Nor is this one once the
   model has a larger window: the user can load it again with more context.
 
+A model can also think without end, and only the window stops it. If that took more of the window
+than the request (``fills_window``), the conversation is not to blame. A shorter request would take
+as long and end the same way, so none is sent, and the chat goes on whole.
+
 An answer that ends by length stays one of an output limit when the provider does not know the
 window or reports no usage.
 """
@@ -44,22 +48,34 @@ class _Full:
     window: int | None  # None when the provider does not tell
 
 
+def fills_window(usage: Usage | None) -> bool:
+    """Whether a request took at least as much of the window as the answer that ended there.
+
+    ``usage`` None, or without a count: yes, because a server that refuses a request reports none.
+    """
+    if usage is None or usage.input_tokens is None or usage.output_tokens is None:
+        return True
+    return usage.input_tokens >= usage.output_tokens
+
+
 class WindowWatch:
     """What one loop knows about the context window of its model."""
 
-    def __init__(self, provider: ChatProvider, model: str) -> None:
+    def __init__(self, provider: ChatProvider, model: str, effects: Effects) -> None:
         self._provider = provider
         self._model = model
+        self._effects = effects
         self._full: _Full | None = None
 
     async def end_of(
-        self, messages: tuple[Message, ...], fit: Fit, end: Done | StreamError
+        self, history: tuple[Message, ...], turn: tuple[Message, ...], fit: Fit, end: Done | StreamError
     ) -> Done | StreamError:
-        """``end``, which ended the answer to ``messages`` sent as ``fit`` says, with the right cause.
+        """``end``, which ended the answer to these messages sent as ``fit`` says, with the right cause.
 
         If it blames the output limit and it was the window, it names the window instead.
         """
         window: int | None = None
+        text = end.message.content if isinstance(end, Done) else ""
         if isinstance(end, Done):
             if end.finish_reason is FinishReason.LENGTH:
                 window = await self._reached(end.usage)
@@ -72,8 +88,9 @@ class WindowWatch:
             is_full = window is not None
             if is_full:
                 end = replace(end, kind=ProviderErrorKind.CONTEXT_LENGTH, message=NO_ROOM_TEXT)
-        if is_full:
-            self._full = _Full(messages, fit.step, window)
+        is_long = fills_window(end.usage)
+        if is_full and (is_long or text):
+            self._full = _Full((*history, *turn), fit.step, window)
         return end
 
     async def _reached(self, usage: Usage | None) -> int | None:
@@ -84,9 +101,7 @@ class WindowWatch:
         used = usage.input_tokens + usage.output_tokens
         return window if window is not None and used + _COUNT_SLACK >= window else None
 
-    async def next_fit(
-        self, history: tuple[Message, ...], turn: tuple[Message, ...], fit: Fit, effects: Effects
-    ) -> Fit:
+    async def next_fit(self, history: tuple[Message, ...], turn: tuple[Message, ...], fit: Fit) -> Fit:
         """``fit``, or a shorter one if these messages go on with those that filled the window."""
         full = self._full
         if full is None or fit.step > full.step or not _starts_with((*history, *turn), full.messages):
@@ -97,7 +112,7 @@ class WindowWatch:
                 self._full = None
                 return fit
         tried = fit if fit.step == full.step else Fit(full.step, plain=len(turn))
-        return shorter(history, turn, tried, effects) or tried
+        return shorter(history, turn, tried, self._effects) or tried
 
 
 def _starts_with(messages: tuple[Message, ...], start: tuple[Message, ...]) -> bool:

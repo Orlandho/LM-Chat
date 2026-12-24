@@ -264,6 +264,24 @@ async def test_thinking_that_fills_the_window_is_asked_for_again_with_more_room(
     assert [r.method for r in server.requests[asked:]] == ["GET", "POST"]  # no second loss of time
 
 
+async def test_endless_thinking_is_not_asked_for_again_and_the_chat_stays_whole(server: FakeServer) -> None:
+    model = LMStudio(server)
+    chat = Chat(OPENAI.make(server))
+    await chat.ask(PASTED)  # less than half of the window
+    model.thinks = "hm, " * WINDOW
+
+    asked = len(server.requests)
+    finished = await chat.ask("hello")
+
+    assert finished.error is not None
+    assert (finished.error.kind, finished.error.message) == (ProviderErrorKind.CONTEXT_LENGTH, NO_ROOM_TEXT)
+    assert [r.method for r in server.requests[asked:]] == ["POST", "GET"]
+    model.thinks = ""
+    await chat.ask("and now?")
+    assert shortened(chat) == []
+    assert PASTED in sent(server)
+
+
 async def test_a_first_message_with_no_room_for_an_answer_says_why(server: FakeServer) -> None:
     LMStudio(server).thinks = "hm, " * WINDOW
     finished = await Chat(OPENAI.make(server)).ask("hello")

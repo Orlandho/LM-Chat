@@ -74,6 +74,8 @@ no live OpenAI call has succeeded yet.
   outline described below, and a notice says so. They go whole again when the server says that the model
   has more context than before, for example because you loaded it again in LM Studio. LM Chat forgets this
   when you close it or change the settings (`agent/_window.py`).
+- If thinking fills most of the window and no answer comes, the turn ends with an error that says so. The
+  chat is not to blame, so it is neither sent again nor shortened.
 - If a request does not fit the model's context window, it is sent again with the earlier turns as a
   short outline: what you wrote, the final answers and the changes made, with long texts cut and the
   oldest turns left out. If that does not fit either, the outline gets shorter and long tool results of
