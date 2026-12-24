@@ -255,7 +255,7 @@ async def test_a_turn_saved_in_another_chat_is_in_the_log_by_its_id(
 
     await server.chat("More of my secret plan")
     (copy,) = (saved.id for saved in store.list_sessions() if saved.id != chat.id)
-    (line,) = (line for line in lines(log, logging.INFO) if chat.id in line)
+    (line,) = (line for line in lines(log, logging.INFO) + lines(log, logging.WARNING) if chat.id in line)
     assert copy in line
     assert "secret" not in log.text
 

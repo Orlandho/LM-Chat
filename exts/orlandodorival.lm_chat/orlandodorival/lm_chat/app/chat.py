@@ -500,7 +500,7 @@ class ChatController:
         return True
 
     def _show_notice(self, text: str) -> None:
-        """``notify`` for a text that quotes a chat: ``SessionManager`` logged it with the ids instead."""
+        """``notify`` for a text that quotes a chat: what saves the chats logged it with the ids instead."""
         self._render(lambda view: view.show_notice(text))
 
     def _render_event(self, event: AgentEvent) -> bool:

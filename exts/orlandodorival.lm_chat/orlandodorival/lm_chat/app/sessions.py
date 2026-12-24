@@ -226,7 +226,6 @@ class SessionManager:
         """Keep the notice, if ``saved``, the current session as a save left it, is another chat now."""
         old_id = self._current.id
         if saved.id != old_id and not goes_on_in(old_id, saved.id):
-            _LOG.info("history: another host changed chat %s; this one goes on as %s", old_id, saved.id)
             self._split = (
                 f'"{saved.title}" had changed in another window, so yours goes on as a separate chat.'
             )
