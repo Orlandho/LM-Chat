@@ -30,14 +30,13 @@ from ..agent.events import (
     RoundStarted,
     ToolCallFinished,
     ToolCallStarted,
-    TurnEndReason,
     TurnFinished,
     answer_notice,
     retry_text,
     saved_turn_notice,
     shortened_text,
 )
-from ..app.chat import DISCARD_LABEL, ChatController, ChatView
+from ..app.chat import DISCARD_LABEL, END_NOTICES, ChatController, ChatView
 from ..app.history import SessionSummary
 from ..app.sessions import describe_session, filter_sessions
 from ..domain.events import ReasoningDelta, TextDelta
@@ -45,11 +44,6 @@ from ..domain.messages import Message, Role, ToolResult
 from ._display import displayable
 
 WINDOW_TITLE = "LM Chat"
-
-_END_NOTICES: dict[TurnEndReason, str] = {
-    TurnEndReason.TOOL_BUDGET_EXHAUSTED: "Stopped calling tools: the tool round limit was reached.",
-    TurnEndReason.REPAIR_BUDGET_EXHAUSTED: "Stopped calling tools: too many invalid tool calls.",
-}
 
 _STYLE = {
     "Label::role": {"color": 0xFFB0B0B0, "font_size": 14},
@@ -367,7 +361,7 @@ class ChatWindow(ChatView):
             self._add(f"Provider error ({event.error.kind.value}): {event.error.message}", "error", "error")
         if missing := answer_notice(event):
             self._add(missing, "notice", style_name="notice")
-        notice = _END_NOTICES.get(event.reason)
+        notice = END_NOTICES.get(event.reason)
         if notice:
             self._add(notice, "notice", style_name="notice")
 
