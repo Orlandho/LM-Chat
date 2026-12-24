@@ -37,6 +37,7 @@ from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
 from types import FrameType
 from typing import Any, TextIO
+from urllib.parse import urljoin
 
 from ..app.activity import ACTIVITY_LOGGER
 from ..app.compose import ProviderFactory
@@ -267,8 +268,9 @@ class _Runner:
             f"tools: {', '.join(session.tool_names)}",
         ]
         if variable(BASE_URL_VARIABLE, self._environ) == profile.config.base_url:
-            # The key goes there too, so the user sees where. ``redact_url`` leaves out a password.
-            lines.insert(1, f"server: {redact_url(profile.config.base_url)} ({BASE_URL_VARIABLE})")
+            # The key goes there too, so the user sees where. Only the server: the path can hold a key.
+            server = redact_url(urljoin(profile.config.base_url, "/")).removesuffix("/")
+            lines.insert(1, f"server: {server} ({BASE_URL_VARIABLE})")
         if not self._options.prompts:
             lines.append("Type a request, /help for commands, /quit to exit.")
         self._err.write("\n".join(lines) + "\n")

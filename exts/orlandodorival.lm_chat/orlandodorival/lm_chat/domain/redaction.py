@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import base64
 import re
-from collections.abc import Iterable
-from urllib.parse import unquote, unquote_plus, urlsplit
+from collections.abc import Iterable, Iterator
+from urllib.parse import quote, unquote, unquote_plus, urlsplit
 
 REDACTED = "[redacted]"
 SHORTEST = 4
@@ -61,12 +61,36 @@ def url_secrets(url: str) -> tuple[str, ...]:
         pair = f"{unquote(user)}:{unquote(password)}"
         found.append(base64.b64encode(pair.encode(errors="surrogateescape")).decode())
     if parts.netloc:
-        found += filter(_KEY_IN_A_PATH.fullmatch, parts.path.split("/"))
+        found += _path_secrets(parts.path)
     for field in parts.query.split("&"):
         name, _, value = field.partition("=")
         shortest = SHORTEST if _NAMES_A_SECRET.search(name) else MIN_LENGTH
         found += [form for form in (value, unquote_plus(value)) if len(form) >= shortest]
     return tuple(dict.fromkeys(found))
+
+
+def _path_secrets(path: str) -> Iterator[str]:
+    """The parts of ``path`` that hold what looks like a key.
+
+    The key can have a ``/`` with an escape, and be next to a name, as in ``bot123:KEY`` or ``v1;key=KEY``.
+    A JWT has points, which the name of a file has too. A server can quote the whole part or only the key.
+    """
+    for part in path.split("/"):
+        plain = unquote(part)
+        between = "[.:;,]" if "eyJ" in plain else "[:;,]"
+        keys = [key for key in re.split(between, plain) if _KEY_IN_A_PATH.fullmatch(key.replace("/", ""))]
+        if keys:
+            yield part
+            for text in (plain, *keys):
+                yield from _with_escapes(text)
+
+
+def _with_escapes(text: str) -> Iterator[str]:
+    """``text`` as it is, and as programs write it in an address: they escape more or less, in either case."""
+    yield text
+    for safe in ("", "/", "=+:;,@", "/=+:;,@"):
+        escaped = quote(text, safe=safe, errors="replace")
+        yield from (escaped, re.sub("%..", lambda escape: escape[0].lower(), escaped))
 
 
 def named_secrets(pairs: Iterable[tuple[str, str]]) -> tuple[str, ...]:

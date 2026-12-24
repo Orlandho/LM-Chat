@@ -150,8 +150,9 @@ The window and the CLI read the same variables, so a server or a container needs
   What a variable sets holds for that run and is never written to the settings file. Set the variables
   before you start Omniverse or the CLI: a running program does not see a later change.
 - **`LM_CHAT_BASE_URL` also says where the key goes.** The key of the profile is sent to that address,
-  as a gateway needs. The CLI shows the address at the start, without a user or a password in it.
-  For your own OpenAI-compatible server, `LM_CHAT_PROVIDER=lm_studio` sends no key, and
+  as a gateway needs. The CLI shows that server at the start, without the rest of the address, which can hold
+  a key. In a user or a password, write `@`, `/`, `?` and `#` as `%40`, `%2F`, `%3F` and `%23`. After the
+  host, write `@` as `%40`. For your own OpenAI-compatible server, `LM_CHAT_PROVIDER=lm_studio` sends no key, and
   `LM_CHAT_PROVIDER=openai` sends `OPENAI_API_KEY`.
 - **With another `--provider`,** `LM_CHAT_BASE_URL` and `LM_CHAT_MODEL` are not used, and a warning
   says so: they belong to the provider of the variables or of the settings file, and one provider's

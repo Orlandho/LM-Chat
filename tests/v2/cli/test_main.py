@@ -594,7 +594,22 @@ def test_the_banner_shows_the_address_of_the_environment_without_its_password(tm
     assert code == EXIT_OK
     assert (built[0].base_url, built[0].api_key) == (environ["LM_CHAT_BASE_URL"], "sk-SENTINEL")
     assert "LM-Chat CLI | OpenAI: m-env | key: env:OPENAI_API_KEY" in err
-    assert "server: https://gw.example/v1 (LM_CHAT_BASE_URL)" in err
+    assert "server: https://gw.example (LM_CHAT_BASE_URL)" in err
+    assert "SENTINEL" not in err
+
+
+@pytest.mark.parametrize(
+    "path", ["k3ySENTINEL1234567890/v1", "k3y%2FSENTINEL%3D/v1", "SENTINEL", "v1;key=SENTINEL"]
+)
+def test_the_banner_does_not_show_the_path_of_the_address(tmp_path: Path, path: str) -> None:
+    environ = {"LM_CHAT_BASE_URL": f"https://gw.example:8443/{path}", "LM_CHAT_MODEL": "m-env"}
+    code, err, built = _main_with(
+        FakeProvider(text_round("Hi.")), environ, "--stage", str(copy_example(tmp_path)), "--prompt", "hi"
+    )
+
+    assert code == EXIT_OK
+    assert built[0].base_url == environ["LM_CHAT_BASE_URL"]  # the request still goes to the whole address
+    assert "server: https://gw.example:8443 (LM_CHAT_BASE_URL)" in err
     assert "SENTINEL" not in err
 
 
