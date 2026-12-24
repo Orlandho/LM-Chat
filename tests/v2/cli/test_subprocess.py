@@ -277,7 +277,7 @@ async def test_a_container_with_no_home_and_a_read_only_disk_completes_a_turn(
     assert key not in out + err
     assert "this user has no home folder, and LM_CHAT_SETTINGS_PATH is not set" in err
     assert "settings: built-in (this user has no home folder)" in err
-    assert f"server: {crate_server.base_url} (LM_CHAT_BASE_URL)" in err
+    assert f"server: {crate_server.base_url.removesuffix('/v1')} (LM_CHAT_BASE_URL)" in err
     assert _files(tmp_path) == before
 
 

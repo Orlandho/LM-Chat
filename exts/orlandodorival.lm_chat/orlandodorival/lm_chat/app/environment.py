@@ -130,12 +130,23 @@ def variable(name: str, environ: Mapping[str, str]) -> str:
 
 
 def _checked_base_url(value: str) -> str:
-    """``value``, if it is an address with a host. The error does not show it: it can hold a password."""
+    """``value``, if it is an address with a host. The error does not show it: it can hold a password.
+
+    An ``@`` after the host is refused: in ``http://bob:12/pw@gw/v1`` the ``/`` of the password ends the host,
+    so ``bob`` would get the request and the rest of the password would pass for a path.
+    """
+    late_at = False
     try:
         parts = urlsplit(value)
+        late_at = bool(parts.netloc) and "@" in f"{parts.path}{parts.query}{parts.fragment}"
         valid = value.startswith(("http://", "https://")) and bool(parts.hostname) and parts.port != 0
     except ValueError:  # such as a port that is not a number
         valid = False
+    if late_at:
+        raise ConfigError(
+            f"{BASE_URL_VARIABLE} has an @ after its host: in a user or a password, write the characters "
+            "@, /, ? and # as %40, %2F, %3F and %23, and after the host, write @ as %40"
+        )
     if not valid:
         raise ConfigError(
             f"{BASE_URL_VARIABLE} must be an http:// or https:// address with a host, "
