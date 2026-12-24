@@ -55,17 +55,29 @@ Deliberate choices:
       with empty text whose ``signature`` is ``"redacted_thinking:" + data``, an encoding
       private to this adapter, and is sent back as the original block. Server-tool blocks
       are not representable in the domain model and are dropped.
-    - Two of the four ``cache_control`` breakpoints that a request may have are used: the last
-      tool and the ``system`` block. The cached prefix follows the order ``tools``,
-      ``system``, ``messages``. Within a turn both parts are the same, so the 5-minute cache
-      serves them; on a new user turn the fresh scene snapshot changes ``system`` only, and
-      the tools are still read. Writing costs 1.25 times the input price and reading a tenth
-      or less, so a turn with one tool round already costs less; a breakpoint itself is free.
-      A prefix below the model's minimum length is not cached, without an error:
+    - Three of the four ``cache_control`` breakpoints that a request may have are used: the last
+      tool, the ``system`` block, and one at the top level of the body ("automatic caching"),
+      which the API puts on the last block of the conversation. The cached prefix follows the
+      order ``tools``, ``system``, ``messages``.
+      Within a turn nothing before the new messages changes, so each request reads the one
+      before from the 5-minute cache and writes only what is new. On a new user turn, the fresh
+      scene snapshot changes ``system`` if the stage changed: the tools are still read, and the
+      rest is written again. If it did not change, the messages are read too, up to the last
+      turn if that one had thinking, which does not go back.
+      Writing costs 1.25 times the input price and reading a tenth or less, so one later request
+      pays for it; a breakpoint itself is free. What the last request of a turn wrote is lost if
+      the stage changes or the user waits for more than five minutes. A prefix below the model's
+      minimum length is not cached, without an error:
       https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+      The breakpoint is the automatic one, and not one on the last block here, because it does the
+      same and leaves the messages as they are. The API looks for what was written at most 20
+      blocks before a breakpoint, and counts the calls of one answer as one block, and their
+      results too. So a round adds four at most (thinking, text, calls and results).
     - ``ChatRequest.closed_tools`` (the agent's final request, after its tool budget) are
       declared exactly as before with ``tool_choice: none``, so the thinking of the turn
-      stays valid and is sent, and a cached ``tools`` and ``system`` prefix is still read.
+      stays valid and is sent, and a cached ``tools`` and ``system`` prefix is still read. The
+      cached messages are not, because another ``tool_choice`` invalidates them. For the same
+      reason the next turn could not read those of this request, so it does not write them.
     - ``ChatRequest.closing_note`` is a text block after the ``tool_result`` blocks of the
       same user message. The docs require that order (text before them is a 400 error), and
       nothing before the turn's thinking changes, so it stays valid. They also warn that
@@ -266,6 +278,8 @@ def build_body(request: ChatRequest) -> dict[str, Any]:
         "messages": wire,
         "stream": True,
     }
+    if not (request.closed_tools or stub_tools):
+        body["cache_control"] = {"type": "ephemeral"}
     if system:
         body["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
     if declared:

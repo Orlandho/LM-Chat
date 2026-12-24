@@ -476,7 +476,8 @@ async def test_request_body_and_headers(server: FakeServer) -> None:
     body = sent.body
     assert body is not None
     assert body["system"] == [{"type": "text", "text": "be brief", "cache_control": {"type": "ephemeral"}}]
-    assert json.dumps(body).count("cache_control") == 2  # the last tool and the system block
+    assert body["cache_control"] == {"type": "ephemeral"}  # the API puts it on the last message
+    assert json.dumps(body).count("cache_control") == 3  # and the last tool and the system block
     assert body["stream"] is True
     assert "temperature" not in body  # rejected by API version 2026-10-21
     assert body["max_tokens"] == DEFAULT_MAX_TOKENS
@@ -534,6 +535,19 @@ def test_a_new_scene_snapshot_keeps_the_cached_tools() -> None:
     assert before["tools"] == after["tools"]
     assert ["cache_control" in tool for tool in before["tools"]] == [False, True]
     assert before["system"] != after["system"]
+
+
+def test_the_conversation_is_cached_unless_the_next_request_cannot_read_it() -> None:
+    call = Message.assistant(tool_calls=(ToolCall("t1", TOOL.name, "{}"),))
+    chain = (Message.user("hi"), call, Message.tool(ToolResult("t1", TOOL.name, "sunny")))
+    asks = build_body(ChatRequest("claude", chain, tools=(TOOL,)))
+    answers = build_body(ChatRequest("claude", chain[:1]))
+    closes = build_body(ChatRequest("claude", chain, closed_tools=(TOOL,)))  # with tool_choice "none"
+    stubs = build_body(ChatRequest("claude", chain))
+    assert asks["cache_control"] == answers["cache_control"] == {"type": "ephemeral"}
+    assert "cache_control" not in closes
+    assert "cache_control" not in stubs
+    assert closes["tools"] == asks["tools"]
 
 
 async def test_max_tokens_always_sent_and_temperature_omitted(server: FakeServer) -> None:

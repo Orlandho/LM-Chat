@@ -48,6 +48,7 @@ _LEAKS = re.compile(
 # As made by ``_id_prefix`` in the OpenAI-compatible and Gemini adapters.
 _GENERATED_ID = re.compile(r"(?:gemini_)?call_[0-9a-f]{12}_\d+")
 _ID_KEYS = frozenset({"id", "tool_call_id"})
+_CACHE_MARK = ("cache_control", {"type": "ephemeral"})
 # USD names an anonymous layer by its memory address, which differs in every process.
 _ANONYMOUS_LAYER = re.compile(r"\banon:(?:0x)?[0-9a-f]+", re.IGNORECASE)
 
@@ -114,13 +115,16 @@ def stable_ids(request: JsonValue) -> JsonValue:
     A server that sends no id gets a random one from the adapter, different in each run. These
     are numbered in order of appearance, which keeps which result belongs to which call. Ids of
     the server stay as they are. The address in the name of an anonymous layer is replaced
-    wherever it appears, because a recorded answer may repeat the one of its own run.
+    wherever it appears, because a recorded answer may repeat the one of its own run. Where the
+    adapter marks what the provider may cache is left out too: the model does not read it, and the
+    documentation says that its answer is the same without it
+    (https://platform.claude.com/docs/en/build-with-claude/prompt-caching). Everything else counts.
     """
     numbers: dict[str, str] = {}
 
     def clean(value: JsonValue, key: str = "") -> JsonValue:
         if isinstance(value, dict):
-            return {name: clean(item, name) for name, item in value.items()}
+            return {name: clean(item, name) for name, item in value.items() if (name, item) != _CACHE_MARK}
         if isinstance(value, list):
             return [clean(item) for item in value]
         if isinstance(value, str) and key in _ID_KEYS and _GENERATED_ID.fullmatch(value):

@@ -125,7 +125,7 @@ the match is somewhere else, such as the model name. Read them before you commit
 **Cost.** `--max-cost-usd` (default 1) is checked before each request against its worst
 case: a high estimate of the prompt (one token per byte, plus the output of the earlier
 answers, because their thinking goes back) and the full output cap (`--max-output-tokens`,
-default 4096). For Claude, whose adapter caches the tools and the system prompt, the prompt
+default 4096). For Claude, whose adapter caches the whole prompt, the prompt
 is taken at the cache-write price. Claude in the US region costs 1.1 times as much. Every
 request is checked and charged at that price, unless its answer reports the region `global`
 and no answer of the run has reported `us`. Thinking counts as output, so give models that
@@ -156,7 +156,7 @@ the file of each one.
 |---|---|
 | Passed | Scenario runs with every check met, over runs that were scored. Provider errors, skipped and unfinished runs are not scored and are shown apart. With a 95% Wilson interval. A stream with no text, tool call or usage is a provider error. A refusal, or an output limit reached before a usable answer, is a result of the model: the scenario fails and the reason names it |
 | Scenarios covered | Different scenarios with a score, over all that exist, also when the run asked for fewer |
-| Stale | In the results table: scored scenarios whose file or stage changed after the run. In a replay: runs whose requests differ from the recorded ones (this also sees a changed prompt or tool). Tool-call ids that the adapter makes up, and the memory address in the name of an anonymous layer, differ in every run, so they are ignored |
+| Stale | In the results table: scored scenarios whose file or stage changed after the run. In a replay: runs whose requests differ from the recorded ones (this also sees a changed prompt or tool). Tool-call ids that the adapter makes up, and the memory address in the name of an anonymous layer, differ in every run, so they are ignored. So is the mark for the prompt cache (`cache_control`), which the model does not read |
 | Schema-valid tool calls | Calls to an offered tool whose arguments match its JSON Schema and whose id is not repeated in the round, over all calls |
 | Repairs | Tool rounds with an invalid call, or with arguments the tool rejected |
 | Tool errors | Calls that returned an error, denials included |
