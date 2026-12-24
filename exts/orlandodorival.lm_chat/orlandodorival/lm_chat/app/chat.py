@@ -73,6 +73,7 @@ CLOSE_WAIT_S = 2.0
 such as a network folder that is gone, takes longer, and Omniverse must not hang on it."""
 
 _CANNOT_SEND = "Cannot send yet."
+_NOT_ALL_SHOWN = "Part of this turn could not be shown. See the log for details."
 _MAX_NAMED_TURNS = 5
 _MAX_NAME_CHARS = 60
 
@@ -496,10 +497,10 @@ class ChatController:
         return end.reason != TurnEndReason.PROVIDER_ERROR
 
     async def _run_turn(self, loop: AgentLoop, user_message: Message) -> None:
-        if self._view is not None:
-            self._view.turn_started(user_message.content)
         self.set_status("Thinking...")
-        all_shown = True
+        all_shown = self._render(lambda view: view.turn_started(user_message.content))
+        if not all_shown:
+            self.notify(_NOT_ALL_SHOWN)
         to_save = False
         try:
             async for event in loop.run_turn(tuple(self._history), user_message):
@@ -507,7 +508,7 @@ class ChatController:
                     to_save = self._keep(event)
                 if not self._render_event(event) and all_shown:
                     all_shown = False  # one notice is enough for the turn
-                    self.notify("Part of this turn could not be shown. See the log for details.")
+                    self.notify(_NOT_ALL_SHOWN)
         except asyncio.CancelledError:
             if self._view is not None:
                 self._view.turn_stopped()

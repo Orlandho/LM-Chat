@@ -291,8 +291,12 @@ Then turn the LM Chat extension off and on in **Window > Extensions**, or restar
     with an unsaved turn saves it as a new chat, and a notice says so. Closing Kit saves nothing, so a
     deleted chat stays deleted. The exception is a damaged chat that was moved to quarantine: closing
     saves it too.
+- Of a long chat, the window shows only the newest turns, and its first line says so. When there are more than
+  400 blocks of text (headings, messages, tool calls and results) or 400,000 characters, the oldest turns go
+  until half of that is left: about 20 turns with three tool calls each. The chat itself stays complete: its
+  file and what the model gets do not change. The limits are in `kit/_transcript.py`; there is no setting.
 - `scripts/measure_turns.py` runs a chat of 500 turns without Omniverse, with a simulated model and the real
-  tools, stage and files. On a Linux container with 4 cores, a save took 0.5 ms at turn 50 and 0.6 ms at
-  turn 500, where 2.0.2 took 8 ms and 52 ms. The whole turn, without the time of the model, took 1.1 to 1.5
-  times as long at turn 500 as at turn 50; what still grows is the building of the request. The memory of the
-  process grew by 2%.
+  chat logic, tools, stage and files. On a Linux container with 4 cores, the chat was on the disk 1 ms after
+  the end of a turn, at turn 50 and at turn 500. 2.0.2 took 8 ms and 52 ms, and the window waited for it. The
+  whole turn, without the time of the model, took 1.1 to 1.4 times as long at turn 500 as at turn 50; what
+  still grows is the building of the request. The memory of the process grew by 2%.

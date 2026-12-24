@@ -93,6 +93,7 @@ class RecordingView(ChatView):
             self.ready.clear()
 
     def turn_started(self, user_text: str) -> None:
+        self._check("turn_started")
         self.transcript.append(("user", user_text))
 
     def show_event(self, event: AgentEvent) -> None:
@@ -548,6 +549,15 @@ async def test_a_change_that_cannot_be_shown_does_not_end_the_turn(app: App) -> 
     assert app.controller.history[-1] == Message.assistant("A cube.")
     notices = app.view.notices()
     assert notices == ["Part of this turn could not be shown. See the log for details."]  # once a turn
+
+
+async def test_a_turn_whose_start_cannot_be_shown_runs(app: App) -> None:
+    app.view.broken = ("turn_started",)
+    app.view.unshown = (TextDelta,)
+    app.connect(text_round("Hi."))
+    await app.chat("Hello")
+    assert app.controller.history[-1] == Message.assistant("Hi.")
+    assert app.view.notices() == ["Part of this turn could not be shown. See the log for details."]  # once
 
 
 async def test_with_chat_history_off_nothing_is_saved() -> None:
