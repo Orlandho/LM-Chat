@@ -21,7 +21,7 @@ import pytest
 from mcp import Client, MCPError
 from mcp.types import CallToolResult, TextContent
 
-from orlandodorival.lm_chat.agent.tool_calling_loop import UNTRUSTED_FOOTER
+from orlandodorival.lm_chat.agent.untrusted import UNTRUSTED_FOOTER
 from orlandodorival.lm_chat.domain import (
     ApplyResult,
     ConfigError,

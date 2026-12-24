@@ -42,7 +42,8 @@ from ...agent.events import (
     shortened_text,
 )
 from ...agent.loop import AgentSettings
-from ...agent.tool_calling_loop import UNTRUSTED_TAG, ToolCallingAgentLoop
+from ...agent.tool_calling_loop import ToolCallingAgentLoop
+from ...agent.untrusted import UNTRUSTED_TAG
 from ...domain.errors import ProviderErrorKind
 from ...domain.events import Done, FinishReason, StreamError, StreamEvent, TextDelta, ToolCallDelta
 from ...domain.messages import Message, Role, ToolCall

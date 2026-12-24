@@ -37,13 +37,8 @@ from orlandodorival.lm_chat.agent._bad_arguments import (
 )
 from orlandodorival.lm_chat.agent._conversation import STOPPED_NOT_RUN_TEXT, STOPPED_RUNNING_TEXT
 from orlandodorival.lm_chat.agent.events import UNFINISHED_TEXT, UNSENT_TEXT, saved_turn_notice
-from orlandodorival.lm_chat.agent.tool_calling_loop import (
-    AUTO_DENIED_TEXT,
-    DENIED_TEXT,
-    REPEATED_DENIAL_TEXT,
-    UNTRUSTED_FOOTER,
-    wrap_untrusted,
-)
+from orlandodorival.lm_chat.agent.tool_calling_loop import AUTO_DENIED_TEXT, DENIED_TEXT, REPEATED_DENIAL_TEXT
+from orlandodorival.lm_chat.agent.untrusted import UNTRUSTED_FOOTER, wrap_untrusted
 from orlandodorival.lm_chat.app.history import HistoryStore
 from orlandodorival.lm_chat.app.sessions import SessionManager
 from orlandodorival.lm_chat.domain import (

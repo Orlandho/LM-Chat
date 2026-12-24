@@ -69,7 +69,7 @@ from mcp.types import Tool as McpTool
 
 import orlandodorival.lm_chat as package
 
-from ..agent.tool_calling_loop import wrap_untrusted
+from ..agent.untrusted import wrap_untrusted
 from ..domain.errors import ConfigError, SceneError, ToolArgumentError, ToolError
 from ..domain.tools import ToolEffect
 from ..domain.values import JsonObject
