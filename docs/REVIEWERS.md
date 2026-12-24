@@ -37,6 +37,7 @@ rewrite. This page is the short path through it. Package paths are relative to
 | The two languages tested together: the TypeScript agent edits a USD file through the Python MCP server | `ts/agent/tests/lm-chat-server.e2e.ts` |
 | Evaluation on the final USD stage, without an LLM judge; wrong runs must fail and other correct runs must pass | `evals/checks.py`, `evals/scenarios/`, `tests/v2/evals/test_scenarios.py` |
 | Kit-free composition: settings in, a running loop out; secrets from the environment first | `app/compose.py`, `app/settings.py` |
+| Connecting again by itself: what is tried again and what never is, and no process or client left at any moment | `app/connection.py`, `tests/v2/app/test_connection.py` |
 | One `IExt`, start-up in a task, shutdown and exit order, MCP servers killed by PID and handle | `kit/extension.py`, `tools/_mcp_rpc.py` |
 | End-to-end test in Kit: scripted provider, real loop, scene gateway and approval | `kit/tests/test_acceptance.py` |
 

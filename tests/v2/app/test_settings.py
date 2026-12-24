@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from orlandodorival.lm_chat.agent import AgentBudgets
+from orlandodorival.lm_chat.agent import AgentBudgets, ApprovalRule
 from orlandodorival.lm_chat.app.settings import (
     SCHEMA_VERSION,
     AppSettings,
@@ -364,6 +364,130 @@ def test_python_in_kit_round_trip(tmp_path: Path, allowed: bool) -> None:
     store.save(settings)
     assert json.loads(store.path.read_text(encoding="utf-8"))["allow_python_in_kit"] is allowed
     assert store.load() == settings
+
+
+# What a host with nobody to ask answers
+
+
+DENIES = "without a window, 'deny-all' is used"  # the command line reads the file too, and its options decide
+NOT_VALID = f"settings: 'approval_without_window' must be 'deny-all' or 'approve-writes'; {DENIES}"
+TWICE = f"settings: 'approval_without_window' is in the file more than once; {DENIES}"
+
+
+def _rule_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [m for m in caplog.messages if "approval_without_window" in m]
+
+
+@pytest.mark.parametrize("file", [{"schema_version": SCHEMA_VERSION}, V1_FILE], ids=["v2", "v1"])
+def test_changes_without_a_window_are_refused_until_the_file_approves_them(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, file: dict[str, object]
+) -> None:
+    assert default_settings().approval_without_window is ApprovalRule.DENY_ALL  # a new installation
+    path = tmp_path / "settings.json"
+    _write(path, file)  # as an older version wrote it
+    denies = SettingsStore(path).load()
+    assert denies.approval_without_window is ApprovalRule.DENY_ALL
+    _write(path, {**file, "approval_without_window": "deny-all"})
+    assert SettingsStore(path).load() == denies
+    _write(path, {**file, "approval_without_window": "approve-writes"})
+    assert SettingsStore(path).load() == replace(denies, approval_without_window=ApprovalRule.APPROVE_WRITES)
+    assert _rule_warnings(caplog) == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Approve-Writes",
+        " approve-writes",
+        "approve_writes",
+        "APPROVE_WRITES",
+        "approve-all",
+        "ask",
+        "",
+        True,
+        1,
+        None,
+        ["approve-writes"],
+        {"approve-writes": True},
+        PLACEHOLDER,
+    ],
+    ids=repr,
+)
+def test_a_rule_that_is_not_one_of_them_refuses_changes(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: object
+) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, {"schema_version": SCHEMA_VERSION, "approval_without_window": value})
+    assert SettingsStore(path).load().approval_without_window is ApprovalRule.DENY_ALL
+    assert _rule_warnings(caplog) == [NOT_VALID]  # it names the valid values, not the one of the file
+
+
+@pytest.mark.parametrize(
+    ("values", "rule", "warnings"),
+    [
+        (('"deny-all"', '"approve-writes"'), ApprovalRule.DENY_ALL, [TWICE]),
+        (('"approve-writes"', '"deny-all"'), ApprovalRule.DENY_ALL, [TWICE]),
+        (("null", '"approve-writes"', '"approve-writes"'), ApprovalRule.DENY_ALL, [TWICE]),
+        (('"approve-writes"', '"approve-writes"'), ApprovalRule.APPROVE_WRITES, []),
+    ],
+)
+def test_a_rule_that_the_file_has_twice_refuses_changes_unless_all_approve(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    values: tuple[str, ...],
+    rule: ApprovalRule,
+    warnings: list[str],
+) -> None:
+    path = tmp_path / "settings.json"
+    fields = ", ".join(f'"approval_without_window": {value}' for value in values)
+    path.write_text(f'{{"schema_version": 2, {fields}}}', encoding="utf-8")
+    assert SettingsStore(path).load().approval_without_window is rule
+    assert _rule_warnings(caplog) == warnings
+
+
+@pytest.mark.parametrize("rule", ApprovalRule)
+@pytest.mark.parametrize("limit", [None, 50.0])
+def test_the_rule_and_the_limit_to_answer_round_trip(
+    tmp_path: Path, rule: ApprovalRule, limit: float | None
+) -> None:
+    store = SettingsStore(tmp_path / "settings.json")
+    settings = replace(
+        _sample(), approval_without_window=rule, budgets=AgentBudgets(approval_timeout_s=limit)
+    )
+    store.save(settings)
+    written = json.loads(store.path.read_text(encoding="utf-8"))
+    assert written["approval_without_window"] == rule.value
+    assert written["budgets"]["approval_timeout_s"] == limit
+    assert store.load() == settings
+
+
+@pytest.mark.parametrize(
+    ("value", "limit"),
+    [
+        (50, 50.0),
+        (0.5, 0.5),
+        (None, None),
+        (0, None),
+        (-1, None),
+        ("50", None),
+        (True, None),
+        (10**400, None),
+    ],
+    ids=lambda value: repr(value)[:20],
+)
+def test_the_limit_to_answer_comes_from_the_budgets(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: object, limit: float | None
+) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, {"schema_version": SCHEMA_VERSION, "budgets": {"approval_timeout_s": value}})
+    assert SettingsStore(path).load().budgets == AgentBudgets(approval_timeout_s=limit)
+    assert ("'budgets'" in caplog.text) is (limit is None and value is not None)
+
+
+def test_a_limit_to_answer_added_to_a_v1_file_counts(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, {**V1_FILE, "budgets": {"approval_timeout_s": 50}})
+    assert SettingsStore(path).load().budgets == AgentBudgets(approval_timeout_s=50.0)
 
 
 def test_env_var_wins_over_the_file_key(monkeypatch: pytest.MonkeyPatch) -> None:
