@@ -46,6 +46,7 @@ from orlandodorival.lm_chat.domain import (
     StreamError,
     StreamEvent,
     TextDelta,
+    ToolCall,
     ToolEffect,
     ToolExecutionError,
     Usage,
@@ -348,6 +349,20 @@ async def test_an_error_of_the_model_is_a_warning_with_its_kind(
     assert shown.endswith("...")
 
 
+async def test_a_key_that_the_cut_goes_through_leaves_no_part(log: pytest.LogCaptureFixture) -> None:
+    key = "sk-fake-key-0123456789"
+    record = ActivityRecord(ActivityLog.JSON, model=f"m-{key}", detail=True, secrets=(key,))
+    provider = record.watch_provider(
+        FakeProvider([StreamError(ProviderErrorKind.AUTH, "x" * 290 + key)]),
+    )
+    loop = record.watch_loop(ToolCallingAgentLoop(provider, [], FakeGate(), None, AgentSettings("m", "p")))
+    async for _ in loop.run_turn((), Message.user("hi")):
+        pass
+    _, (turn,) = lines_of(log)
+    assert turn["model"] == "m-[redacted]"
+    assert turn["error_text"] == "x" * 290 + "[redacted]"
+
+
 async def _stop(host: Host, begun: asyncio.Event) -> list[AgentEvent]:
     events: list[AgentEvent] = []
 
@@ -484,6 +499,19 @@ async def test_a_call_that_the_loop_refuses_has_its_line(log: pytest.LogCaptureF
     ]
     assert {line["effect"] for line in calls} == {"write"}
     assert (turn["tool_calls"], len(tool.calls)) == (3, 1)
+
+
+async def test_a_stopped_call_does_not_hide_the_first_one_of_the_next_turn(
+    log: pytest.LogCaptureFixture,
+) -> None:
+    tool = FakeTool("t", WRITE, sleep_s=60)
+    cut = Done(Message.assistant(tool_calls=(ToolCall("c2", "t", '{"a"'),)), FinishReason.LENGTH)
+    host = Host([tool_round(("c1", "t", "{}")), [cut], text_round("Done.")], [tool])
+    await _stop(host, tool.started)
+    await host.turn()
+    calls, turns = lines_of(log)
+    assert [line["outcome"] for line in calls] == ["cancelled", "not_executed"]
+    assert [turn["tool_calls"] for turn in turns] == [1, 1]
 
 
 @pytest.mark.parametrize("detail", [False, True])
