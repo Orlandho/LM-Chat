@@ -171,6 +171,28 @@ def test_the_kit_prompt_without_python_says_that_it_is_off_and_has_the_model_tel
     assert "turn the LM Chat extension off and on" in prompt
 
 
+@pytest.mark.parametrize("window", [True, False])
+async def test_the_kit_prompt_sends_the_user_only_to_what_can_help(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, window: bool
+) -> None:
+    """Not to a file that LM Chat does not read, nor to a setting that does nothing without a window."""
+    monkeypatch.setenv("LM_CHAT_SETTINGS_PATH", str(tmp_path / "mine.json"))
+    provider = FakeProvider(text_round("No."))
+    services = await build_services(
+        _settings(),
+        approval=FakeGate() if window else None,
+        scene=FakeScene(),
+        executor=Executor(),
+        provider_factory=Recorder(provider),
+    )
+    await _run(services, "Export the stage as glTF")
+    prompt = provider.requests[0].messages[0].content
+    assert ".omni_lm_chat" not in prompt
+    assert ("LM_CHAT_SETTINGS_PATH" in prompt, "allow_python_in_kit" in prompt) == (window, window)
+    assert "mine.json" not in prompt  # a path can have the name of the user
+    assert ("Python code cannot run here" in prompt) is not window
+
+
 @pytest.mark.parametrize("before", ["no file", "no field", "false"])
 def test_what_the_kit_prompt_quotes_turns_python_on_when_it_is_typed_as_it_is(before: str) -> None:
     """The braces and the comma come from the prompt: with a file that is not valid JSON, nothing connects."""

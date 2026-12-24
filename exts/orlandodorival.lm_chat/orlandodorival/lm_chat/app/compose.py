@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
@@ -48,27 +49,40 @@ from ..tools.mcp import McpHub
 from ..tools.run_python import CodeExecutor, RunPythonTool
 from ..tools.scene_tools import make_scene_tools
 from .activity import ActivityRecord, known_secrets
-from .settings import ActivityLog, AppSettings, ProviderProfile
+from .settings import SETTINGS_PATH_VARIABLE, ActivityLog, AppSettings, ProviderProfile
 from .status import StatusProbe
 
 _LOG = logging.getLogger(__name__)
 
 
-def kit_system_prompt(*, python: bool) -> str:
+def kit_system_prompt(*, python: bool, window: bool = True, usual_file: bool = True) -> str:
     """The system prompt in Kit; ``python`` says whether ``run_python`` is offered.
 
     When it is not, the prompt does not name the tool, so that the model does not call it, and
     says how the user can turn it on (``app.settings``, which also explains the file). What the
     user has to type is in backticks, braces and comma included: a file that is not valid JSON
     does not connect. A model may still drop the comma; ``SettingsStore.load`` allows for that.
+
+    Without a ``window``, turning it on does not help, because nobody can approve the code.
+    ``usual_file`` False: a variable names the settings file, so the prompt names that variable.
     """
     if python:
         python_line = "Use run_python only when no typed tool fits."
+    elif not window:
+        python_line = (
+            "Python code cannot run here, because there is no window where the user could approve it. If "
+            "the user asks for something that no tool can do, say so."
+        )
     else:
+        file = (
+            "file .omni_lm_chat/settings.json in their home folder"
+            if usual_file
+            else f"settings file, the one that the environment variable {SETTINGS_PATH_VARIABLE} names"
+        )
         python_line = (
             "Python code is turned off here. If the user asks for something that no tool can do, "
-            "say so and tell them how to turn Python on in the file .omni_lm_chat/settings.json in "
-            'their home folder. If they have no such file, they create it with `{"allow_python_in_kit": '
+            f"say so and tell them how to turn Python on in the {file}. "
+            'If they have no such file, they create it with `{"allow_python_in_kit": '
             'true}`. If they have one, they keep the rest and add `"allow_python_in_kit": true,` after '
             "the first `{`, or change that field to `true` if it is there. Then they turn the LM Chat "
             "extension off and on."
@@ -262,7 +276,11 @@ async def build_services(
     resources: list[AsyncClosable] = []
     python = executor if settings.allow_python_in_kit else None
     if system_prompt is None:
-        system_prompt = kit_system_prompt(python=python is not None)
+        system_prompt = kit_system_prompt(
+            python=python is not None,
+            window=approval is not None,
+            usual_file=not os.environ.get(SETTINGS_PATH_VARIABLE, "").strip(),
+        )
     if approval is None:
         approval = RuleApproval(settings.approval_without_window)
     try:

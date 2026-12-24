@@ -191,7 +191,10 @@ def build_parser(out: TextIO, err: TextIO) -> argparse.ArgumentParser:
     )
     parser.add_argument("--no-mcp", action="store_true", help="do not start the MCP servers of the settings")
     parser.add_argument(
-        "--max-rounds", type=_positive_int, metavar="N", help="tool rounds per turn (default: 8)"
+        "--max-rounds",
+        type=_positive_int,
+        metavar="N",
+        help="tool rounds per turn (default: max_tool_rounds of the settings, else 8)",
     )
     approvals = parser.add_mutually_exclusive_group()
     approvals.add_argument(

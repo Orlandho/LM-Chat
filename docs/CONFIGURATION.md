@@ -213,6 +213,7 @@ too, and lower case wins.
   ```
 
   A v1 file is read too. A missing file gives built-in defaults with LM Studio active.
+  Fields that you leave out keep their defaults, so the file can hold only what you change.
   Invalid entries are skipped with a warning that names the entry, never a value.
   `mcp_servers` is a list. In each server, `args` holds only strings, `env` has only string
   values (`"8080"`, not `8080`), and `enabled` is `true` or `false` without quotes. A server
@@ -220,7 +221,8 @@ too, and lower case wins.
 - `live_server` is the MCP server for the stage open in Omniverse, for other AIs
   ([what it is](MCP_SERVER.md#for-the-stage-open-in-omniverse)). The switch in the window writes `enabled`; only the JSON
   value `true` turns it on. `port` can be changed only here, to a number from 1024 to 65535: then turn the switch
-  off and on. The CLI ignores it. Its token is in a file of its own, `live_server_token.json`, in the same folder,
+  off and on. With `0`, the system gives a free port, another one at each start, so clients lose the address. The
+  CLI ignores it. Its token is in a file of its own, `live_server_token.json`, in the same folder,
   written like the settings file. To replace it, press **New token** in the window.
 - Each MCP server has 60 s in total to start and list its tools (`tools/mcp.py`). One that does
   not is stopped and skipped, with a message, and the others still work. LM Chat goes on trying to
@@ -238,6 +240,21 @@ too, and lower case wins.
   key sends no auth header.
 - With no `default_model`, the first model the provider lists is used
   (`choose_model` in `app/compose.py`).
+- `request_timeout_s` in a profile, 120 by default, is how many seconds LM Chat waits for each new piece of an
+  answer. `connect_timeout_s`, 10 by default, is for reaching the server. A value that is not a number above 0
+  counts as the default, with a warning.
+- `budgets` holds the limits of a turn. If one of its values is not valid, all of them go back to their defaults,
+  with a warning in the log:
+
+  | Field | Default | What it limits |
+  |---|---|---|
+  | `max_tool_rounds` | 8 | Answers of the model that ask for tools |
+  | `max_repairs` | 2 | Those answers with a call that is not valid |
+  | `max_calls_per_round` | 8 | Calls that run from one answer |
+  | `tool_timeout_s` | 120 | Seconds for a call to an MCP server |
+  | `approval_timeout_s` | `null`, no limit | [Seconds to answer a request for approval](#approvals-without-a-window) |
+
+  [What happens at each limit](SECURITY_MODEL.md#budgets-and-limits).
 - `context_window` in a profile, a whole number like `32768`, says how many tokens a request and its answer
   can have together. Set it when the server does not tell it, or to keep requests shorter. It belongs to the
   profile, so change it when you use another model there. A value above the real window makes long chats
@@ -255,9 +272,11 @@ too, and lower case wins.
   `McpServerConfig` shows only how many `args` and `env` entries it has. Provider error
   text is redacted (`providers/_http.py`).
 - The Kit setting `/exts/orlandodorival.lm_chat/connectOnStartup` (default `true`) builds
-  the agent at startup. The Kit tests turn it off.
+  the agent at startup, and starts the MCP server for the open stage if its switch is on. With `false`, neither
+  starts by itself. The Kit tests turn it off.
 - There is no settings screen, except the switch of the MCP server. Edit the file, then re-enable the extension or
-  restart the CLI.
+  restart the CLI. That switch writes its own field and keeps the content of the others. If the settings file is a
+  link, the file that it leads to is written, and the link stays.
 - If the provider cannot be reached at startup (for example, LM Studio is not running), the
   Kit window opens and its status reads "Not connected: …" with the reason, or with a pointer
   to the Kit log for an unexpected error. The CLI prints the reason and exits with 1.
@@ -293,12 +312,14 @@ wins over the file:
   set the variable and restart Omniverse.
 - With a window, the prompt asks as always, and this setting does nothing. The CLI ignores it too: its options
   [`--approve-writes` and `--deny-all`](CLI.md) decide.
+- It is for the chat only. [Other AIs](MCP_SERVER.md#for-the-stage-open-in-omniverse) can change nothing without a
+  window, also with `approve-writes`: they only read.
 
 **A time limit.** `approval_timeout_s`, in `budgets`, is how many seconds a request for approval waits for an
 answer. By default it is `null`: the prompt waits until somebody answers. When the time runs out, the prompt closes,
 the call does not run, and the model is told that nobody answered. An approval after that changes nothing. It is
 not a denial, so the model may ask again. The CLI has no such limit: a line that you type late would answer its next
-question.
+question. The questions of other AIs do not use it: they always wait 50 seconds at most.
 
 ## Python code in Kit
 
@@ -335,7 +356,8 @@ Then turn the LM Chat extension off and on in **Window > Extensions**, or restar
   it stays off, and the Kit log has a warning unless the value is `false`.
 - With the value `true` or `false`, a comma that is missing before or after this field, or one too many after
   it, does no harm: the file is read as if it were right, and the Kit log has a warning. LM Chat does not
-  change the file, so correct it, because other programs may refuse it.
+  correct the file, unless you use the switch of the MCP server, which writes it. So correct it yourself, because
+  other programs may refuse it.
 - With any other error that makes the file invalid JSON, LM Chat does not connect, and the window says so. For
   example, a comma is missing somewhere else, or the value is `True`, as in Python, in place of `true`.
 - Each run still asks you first and shows the code. The code has every right of the Kit process, and it
@@ -359,6 +381,8 @@ The Kit setting `/exts/orlandodorival.lm_chat/window` says whether LM Chat creat
 `.kit` file of your app or when you start it, for example with `--/exts/orlandodorival.lm_chat/window=off`. It
 is read when the extension starts. If you turn on the interface of a running app later, turn LM Chat off and
 on to get its window.
+
+> **Not tried in Omniverse yet.** Its tests for Kit have not run ([QA matrix](QA_MATRIX.md)).
 
 - `--no-window` hides the window of an app, but the app keeps its interface, so `auto` still creates the chat
   window and LM Chat waits for an approval that nobody can give. For such an app on a server, use `off`.

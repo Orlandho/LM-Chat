@@ -732,6 +732,53 @@ def test_no_valid_profile_falls_back_to_defaults(tmp_path: Path) -> None:
     assert SettingsStore(path).load().profiles == default_settings().profiles
 
 
+@pytest.mark.parametrize("profiles", [[], {}, "LM Studio", ["LM Studio"], [{"name": "Mine"}]])
+def test_profiles_that_cannot_be_used_have_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, profiles: object
+) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, {"schema_version": 2, "profiles": profiles})
+    assert SettingsStore(path).load().profiles == default_settings().profiles
+    assert "no valid provider profile" in caplog.text
+    assert ("provider profile #1 skipped" in caplog.text) is (isinstance(profiles, list) and profiles != [])
+
+
+@pytest.mark.parametrize("file", [{}, {"allow_python_in_kit": True}, {"budgets": {"max_tool_rounds": 3}}])
+def test_a_file_with_only_what_the_user_changed_has_no_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, file: dict[str, object]
+) -> None:
+    """The prompt of Kit tells the user to make such a file."""
+    path = tmp_path / "settings.json"
+    _write(path, file)
+    assert SettingsStore(path).load().profiles == default_settings().profiles
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("value", [True, "30", 0, -1, [], pytest.param(10**400, id="huge")])
+@pytest.mark.parametrize("field", ["request_timeout_s", "connect_timeout_s"])
+def test_a_time_of_a_profile_that_is_not_valid_is_the_default_with_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, field: str, value: object
+) -> None:
+    path = tmp_path / "settings.json"
+    profile = {"name": "Mine", "base_url": "http://localhost:1/v1"}
+    _write(path, {"schema_version": 2, "profiles": [profile]})
+    usual = SettingsStore(path).load()
+    assert not caplog.records
+    _write(path, {"schema_version": 2, "profiles": [{**profile, field: value}]})
+    assert SettingsStore(path).load() == usual
+    assert f"'{field}' of a provider profile must be a number above 0" in caplog.text
+
+
+@pytest.mark.parametrize("field", ["tool_timeout_s", "approval_timeout_s"])
+def test_true_is_not_a_limit_of_one_second(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, field: str
+) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, {"schema_version": 2, "budgets": {field: True}})
+    assert SettingsStore(path).load().budgets == AgentBudgets()
+    assert "'budgets' has a value of the wrong type" in caplog.text
+
+
 def test_unknown_profile_raises_config_error() -> None:
     with pytest.raises(ConfigError, match="not defined"):
         default_settings().profile("Nope")

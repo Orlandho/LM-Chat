@@ -32,7 +32,8 @@ python -m orlandodorival.lm_chat.mcp_server --stage scene.usda \
 
 The client normally starts this command itself. Use absolute paths in its configuration.
 The server has been used live from the [TypeScript agent](../ts/agent/README.md#live-edit-runs).
-The two configurations below follow each client's documentation and have not been tried yet.
+Claude Code has connected to it on Windows and listed its tools; an edit asked from there has not been tried yet. The
+configuration for Claude Desktop follows its documentation and has not been tried.
 
 **Claude Desktop.** Add the server to `claude_desktop_config.json`
 ([where it is](https://modelcontextprotocol.io/docs/develop/connect-local-servers)), then
@@ -263,7 +264,8 @@ you too, before it sends the change. That is its own question: only the one in L
 - **New token** disconnects every AI. Then give it to them again: for Claude Code,
   `claude mcp remove lm-chat-live` and the new line; for Codex, the line of the variable.
 - The section shows the last five calls. The log of Omniverse has a line for each one, with the tool, how it ended and
-  whether you approved it, and without what it changed ([fields](CONFIGURATION.md#what-the-agent-did)).
+  whether you approved it, and without what it changed ([fields](CONFIGURATION.md#what-the-agent-did)), unless
+  `activity_log` is `off`.
 - To take a client away, turn the switch off, or run `claude mcp remove lm-chat-live` or
   `codex mcp remove lm-chat-live`.
 - The port is 28411. If another program uses it, the section says so, and the rest of LM Chat works. A second
