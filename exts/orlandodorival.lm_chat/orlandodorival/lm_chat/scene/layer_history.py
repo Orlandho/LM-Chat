@@ -30,7 +30,8 @@ what tells two versions apart (``same``).
 Limits: a change that sends no notice is not seen until ``distrust`` is called. ``UsdFileStage``
 calls it each time it gives its stage to other code. USD reads the large arrays of a crate file
 from the file on demand, also for the copy: a program that writes into that file in place, and not
-to a new file that takes its name, changes them in the layer and in what undo puts back.
+to a new file that takes its name, changes them in the layer and in what undo puts back. USD takes
+0 and -0 for the same value, and two layer offsets closer than 0.000001: undo may leave either.
 """
 
 from __future__ import annotations
@@ -154,7 +155,7 @@ class WayBack:
     """All that ``LayerHistory.restore`` puts back to get from ``start`` to ``version``, already read."""
 
     version: Version
-    start: Version | None
+    start: Version
     steps: tuple[tuple[Version, _Content], ...]
 
 
@@ -251,8 +252,7 @@ class LayerHistory:
             UnreadableVersionError: USD cannot read it.
             SceneError: the version is no longer kept.
         """
-        self.version()  # finds the changes that nobody told
-        return self._way_to(version)
+        return self._way(self.version(), version)  # ``version`` finds the changes that nobody told
 
     def restore(self, version: Version, way: WayBack | None = None) -> None:
         """Give the layer the content of ``version``. ``way`` is what ``way_back`` returned for it.
@@ -264,14 +264,14 @@ class LayerHistory:
         if version is current:
             return
         if way is None or way.version is not version or way.start is not current:
-            way = self._way_to(version)  # the layer changed since it was read
+            way = self._way(current, version)  # the layer changed since it was read
         self._go(way)
         self._seen = -1  # until the layer has it too: if that fails, the next look finds the difference
         try:
             self._fill_layer()
         except Exception:
             with contextlib.suppress(SceneError):  # without it, the next look finds the difference
-                self._go(self._way_to(current))
+                self._go(self._way(version, current))
             raise
 
     def distrust(self) -> None:
@@ -337,7 +337,7 @@ class LayerHistory:
             return True
         try:
             self._fill_layer()
-        except Exception:  # the layer may refuse edits, and then no operation changed it
+        except Exception:  # the comparison below says whether it did
             _LOGGER.exception("could not restore the root layer after a failed batch")
         if self._layer.ExportToString() != self._the_copy().ExportToString():
             self.distrust()
@@ -408,9 +408,22 @@ class LayerHistory:
         self._seen = self._changes.count
 
     def _fill_layer(self) -> None:
-        """Give the layer the content of the copy. That also makes it dirty, whatever its format."""
-        copy, start = self._the_copy(), self._changes.count
-        self._layer.TransferContent(copy)
+        """Give the layer the content of the copy. That also makes it dirty, whatever its format.
+
+        Code can leave a layer that refuses edits. That must not stop an undo.
+        """
+        copy, layer = self._the_copy(), self._layer
+        if layer.IsMuted():  # then USD keeps its content aside, and would bring it back later
+            layer.SetMuted(False)
+        locked = not layer.permissionToEdit
+        if locked:
+            layer.SetPermissionToEdit(True)
+        start = self._changes.count
+        try:
+            layer.TransferContent(copy)
+        finally:
+            if locked:
+                layer.SetPermissionToEdit(False)
         # One notice is ours. With more, other code has answered it with a change of its own.
         if self._changes.count > start + 1 and self._layer.ExportToString() != copy.ExportToString():
             raise SceneError("could not restore the stage: other code changes it at the same time")
@@ -428,10 +441,13 @@ class LayerHistory:
             node = node.next
         return path
 
-    def _way_to(self, version: Version) -> WayBack:
-        """Every patch is read before the copy changes, so that one that USD cannot read loses nothing."""
+    def _way(self, start: Version, version: Version) -> WayBack:
+        """From the current version, which is ``start``, to ``version``.
+
+        Every patch is read before the copy changes, so that one that USD cannot read loses nothing.
+        """
         steps = tuple((node, _read(node.patch)) for node in reversed(self._path_to(version)) if node.patch)
-        return WayBack(version, self._current() if self._current else None, steps)
+        return WayBack(version, start, steps)
 
     def _go(self, way: WayBack) -> None:
         """Give the copy the content of ``way.version``, which becomes the current one."""

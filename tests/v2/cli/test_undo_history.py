@@ -277,13 +277,67 @@ def test_an_undo_that_the_layer_refuses_can_be_tried_again(
     stage: UsdFileStage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     before, text = _move_that_usd_cannot_read_again(stage, monkeypatch)
-    root_layer(stage).SetPermissionToEdit(False)
-    with pytest.raises(SceneError, match=r"could not restore the stage: (?!USD cannot read)"):
-        stage.restore(before)
+
+    def refuse(_: object) -> None:
+        raise SceneError("could not restore the stage: no")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(layer_history.LayerHistory, "_fill_layer", refuse)
+        with pytest.raises(
+            SceneError, match="could not restore the stage: no"
+        ):  # not that USD cannot read it
+            stage.restore(before)
     assert root_text(stage) != text
-    root_layer(stage).SetPermissionToEdit(True)
     stage.restore(before)
     assert root_text(stage) == text
+
+
+@pytest.mark.parametrize("name", ["a.usda", "a.usdc"])
+@pytest.mark.parametrize("refuse", ["SetPermissionToEdit(False)", "SetMuted(True)"])
+def test_code_that_leaves_layers_that_refuse_edits_can_be_undone(
+    tmp_path: Path, name: str, refuse: str
+) -> None:
+    sdf = pxr("Sdf")
+    part = sdf.Layer.CreateAnonymous(".usda")
+    sdf.CreatePrimInLayer(part, "/Part")
+    part.Export(str(tmp_path / name))
+    file = tmp_path / "root.usda"
+    file.write_text(f'#usda 1.0\n(\n    subLayers = [@./{name}@]\n)\ndef "World"\n{{\n}}\n', encoding="utf-8")
+    stage = UsdFileStage.open(file)
+    layers = usd_stage(stage).GetLayerStack(includeSessionLayers=False)
+    before, texts = stage.checkpoint(), [layer.ExportToString() for layer in layers]
+    code = (
+        "from pxr import Sdf\nlayers = stage.GetLayerStack(includeSessionLayers=False)\n"
+        f"for layer in layers:\n    Sdf.CreatePrimInLayer(layer, '/New')\n    layer.{refuse}\n"
+    )
+    failed = StagePythonExecutor(stage).execute(f"{code}raise ValueError('stop')")
+    assert "rolled back to how it was before the run" in str(failed.error)
+    assert [layer.ExportToString() for layer in layers] == texts
+
+    for layer in layers:
+        layer.SetPermissionToEdit(True)
+    run(stage, code)
+    stage.restore(before)
+    assert [layer.ExportToString() for layer in layers] == texts
+    for layer in layers:  # nothing that USD kept aside comes back
+        layer.SetMuted(False)
+    assert [layer.ExportToString() for layer in layers] == texts
+
+
+def test_an_undo_reads_what_it_puts_back_once(stage: UsdFileStage, monkeypatch: pytest.MonkeyPatch) -> None:
+    before = stage.checkpoint()
+    run(stage, "stage.GetRootLayer().comment = 'x'")
+    layer_type: Any = pxr("Sdf").Layer
+    read: Callable[[object, str], bool] = layer_type.ImportFromString
+    texts: list[str] = []
+
+    def count(layer: object, text: str) -> bool:
+        texts.append(text)
+        return read(layer, text)
+
+    monkeypatch.setattr(layer_type, "ImportFromString", count)
+    stage.restore(before)
+    assert len(texts) == 1
 
 
 def test_a_crate_file_with_a_large_array_is_saved_twice_and_undone(tmp_path: Path) -> None:
