@@ -30,7 +30,8 @@ from orlandodorival.lm_chat.agent._conversation import (
     shorter,
 )
 from orlandodorival.lm_chat.agent.events import shortened_text
-from orlandodorival.lm_chat.agent.tool_calling_loop import STAGE_CHANGED_TEXT, wrap_untrusted
+from orlandodorival.lm_chat.agent.tool_executor import STAGE_CHANGED_TEXT
+from orlandodorival.lm_chat.agent.untrusted import wrap_untrusted
 from orlandodorival.lm_chat.cli.output import event_json
 from orlandodorival.lm_chat.cli.session import open_stage
 from orlandodorival.lm_chat.domain import (

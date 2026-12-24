@@ -1,58 +1,28 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""Chat window (omni.ui) and the controller that runs one turn at a time.
+"""Chat window (omni.ui): it draws the chat and passes the clicks on to ``app.chat.ChatController``.
 
 Owner: work piece (d), kit and UI.
 
-Threading and async (ADR-006, concurrency model):
-    - Everything here runs on Kit's main thread and Kit's asyncio loop.
-    - omni.ui callbacks have no running loop, so ``ChatController.submit`` starts the
-      turn with ``asyncio.ensure_future`` and keeps the task; Stop cancels it.
-    - Nothing here blocks: the loop streams events and the window renders each one.
-
-Saved chats (``app.sessions.SessionManager``, when chat history is on):
-    - The controller saves the session after every turn that ends without a provider
-      error. A stopped turn is kept and saved if a call that can change something had
-      started, so that the model knows of the change (ADR-006); otherwise it leaves nothing.
-      A turn that a provider error ends stays in the open chat but is not saved by
-      itself: the next turn that ends well, leaving the chat (Open, New chat), or
-      closing the extension saves it too. Those last two saves never replace a file that
-      another Kit app changed: the chat is saved as a separate one. If its file is
-      gone, leaving saves a new chat, and closing saves nothing unless a damaged version
-      of it is in quarantine. A notice says what leaving saved. The save after a
-      turn replaces the file in any case.
-    - Closing stops the running turn, which ends only when the loop runs again: what it
-      leaves is saved at that point, with the same care as the other saves at closing. When
-      the chat is opened again, a notice says that the turn did not finish.
-    - If the save before Open or New chat fails, the chat stays open and the window
-      offers "Discard and continue", a separate button, for that one action. Clicking
-      the original control again only tries to save again, and any other action
-      withdraws the offer. Nothing unsaved is dropped without that button.
+What sending, Stop, saving and changing chats do is in ``app.chat``, without Kit, where pytest covers
+it. Here is only what the user sees:
+    - Everything runs on Kit's main thread, and nothing blocks: each event is rendered as it arrives.
     - "Saved chats" lists past sessions, newest first, with a title filter, Refresh,
       Open and Delete (two clicks: Delete, then Confirm). "New chat" starts an empty
       session. None of them runs while a turn is running.
-    - Storage problems (a corrupt file moved to quarantine, a failed save) become
-      notices in the transcript; they never raise into omni.ui. Neither does a chat that
-      omni.ui cannot show: text goes through ``displayable``, and any other error is
-      logged and reported in a notice (``ChatController._render``). The same holds for
-      an event of the running turn, which goes on: it may have changed the stage.
-
-Session approval (``agent.approval.SessionApproval``): while stage changes are approved for the
-session, a row says so and "Ask again" withdraws it. Showing another chat withdraws it too.
+    - omni.ui cannot show some text: all of it goes through ``displayable``. Any other error is
+      logged and reported in a notice by the controller (``ChatController._render``).
+    - While stage changes are approved for the session, a row says so and "Ask again" withdraws it.
 """
 
 from __future__ import annotations
 
-import asyncio
-import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from functools import partial
 from itertools import zip_longest
-from typing import Protocol
 
 from omni import ui
 
-from ..agent.approval import SessionApproval
 from ..agent.events import (
     AgentEvent,
     HistoryShortened,
@@ -67,22 +37,14 @@ from ..agent.events import (
     saved_turn_notice,
     shortened_text,
 )
-from ..agent.loop import AgentLoop
+from ..app.chat import DISCARD_LABEL, ChatController, ChatView
 from ..app.history import SessionSummary
-from ..app.sessions import SessionManager, describe_session, filter_sessions
-from ..domain.errors import ConfigError
+from ..app.sessions import describe_session, filter_sessions
 from ..domain.events import ReasoningDelta, TextDelta
 from ..domain.messages import Message, Role, ToolResult
 from ._display import displayable
 
-_LOG = logging.getLogger(__name__)
-
 WINDOW_TITLE = "LM Chat"
-
-_CANNOT_SEND = "Cannot send yet."
-_DISCARD = "Discard and continue"
-_MAX_NAMED_TURNS = 5
-_MAX_NAME_CHARS = 60
 
 _END_NOTICES: dict[TurnEndReason, str] = {
     TurnEndReason.TOOL_BUDGET_EXHAUSTED: "Stopped calling tools: the tool round limit was reached.",
@@ -99,434 +61,6 @@ _STYLE = {
     "Label::notice": {"color": 0xFF40C0FF},
     "Button::current_session": {"background_color": 0xFF5A4A2A},
 }
-
-
-class ChatView(Protocol):
-    """What the controller tells the window. All calls happen on the main thread."""
-
-    def set_status(self, text: str) -> None:
-        """Show ``text`` as the connection or turn status."""
-        ...
-
-    def turn_started(self, user_text: str) -> None:
-        """A turn started with the user message ``user_text``."""
-        ...
-
-    def show_event(self, event: AgentEvent) -> None:
-        """Render one agent event."""
-        ...
-
-    def turn_stopped(self) -> None:
-        """The user cancelled the running turn."""
-        ...
-
-    def turn_failed(self, message: str) -> None:
-        """The turn failed outside the agent contract (a bug); ``message`` has no secrets."""
-        ...
-
-    def show_notice(self, text: str) -> None:
-        """Show a note about the app itself (for example, about the chat history)."""
-        ...
-
-    def show_messages(self, messages: Sequence[Message]) -> None:
-        """Clear the transcript and render ``messages`` (an opened or new session)."""
-        ...
-
-    def show_sessions(self, sessions: Sequence[SessionSummary], current_id: str) -> None:
-        """List the saved sessions, newest first; ``current_id`` is the one shown."""
-        ...
-
-    def show_discard_offer(self, text: str) -> None:
-        """Offer ``ChatController.discard_and_continue``, explained by ``text``; "" hides it."""
-        ...
-
-    def show_session_approval(self, active: bool) -> None:
-        """Say whether stage changes are approved for this session, and offer ``ask_again``."""
-        ...
-
-
-def _name_turns(messages: Sequence[Message]) -> str:
-    """The turns in ``messages`` by their prompts: '2 turns ("Make a cube", "Now a sphere")'."""
-    prompts = [" ".join(m.content.split()) for m in messages if m.role == Role.USER]
-    named = [
-        f'"{p if len(p) <= _MAX_NAME_CHARS else p[:_MAX_NAME_CHARS] + "..."}"'
-        for p in prompts[:_MAX_NAMED_TURNS]
-    ]
-    if len(prompts) > len(named):
-        named.append(f"and {len(prompts) - len(named)} more")
-    return f"{len(prompts)} turn{'' if len(prompts) == 1 else 's'} ({', '.join(named)})"
-
-
-class ChatController:
-    """Owns the conversation history and the running turn. Has no omni.ui code.
-
-    ``sessions`` None turns chat history off: nothing is read or saved, and only
-    "New chat" is available. ``approval`` is the opt-in to approve stage changes for the
-    session: the controller shows it, and forgets it when another chat is shown.
-    """
-
-    def __init__(
-        self, sessions: SessionManager | None = None, approval: SessionApproval | None = None
-    ) -> None:
-        self._loop: AgentLoop | None = None
-        self._history: list[Message] = []
-        self._task: asyncio.Task[None] | None = None
-        self._view: ChatView | None = None
-        self._status = "Not connected."
-        self._ready_status = "Ready."
-        self._sessions = sessions
-        self._saved = 0  # how many messages of the history are in the session file
-        self._refused: Callable[[], bool] | None = None  # what ``discard_and_continue`` would do
-        self._approval = SessionApproval() if approval is None else approval
-        self._approval.on_change = self._show_approval
-        self._closed = False
-
-    @property
-    def history(self) -> tuple[Message, ...]:
-        """Messages of the current session, in order: every finished turn, and what stopped ones left."""
-        return tuple(self._history)
-
-    @property
-    def sessions(self) -> SessionManager | None:
-        """The saved chats; None when chat history is off."""
-        return self._sessions
-
-    @property
-    def busy(self) -> bool:
-        """True while a turn is running."""
-        return self._task is not None and not self._task.done()
-
-    @property
-    def connected(self) -> bool:
-        """True when an agent loop is attached."""
-        return self._loop is not None
-
-    @property
-    def task(self) -> asyncio.Task[None] | None:
-        """The task of the current or last turn."""
-        return self._task
-
-    @property
-    def status(self) -> str:
-        """Current status line."""
-        return self._status
-
-    def bind_view(self, view: ChatView | None) -> None:
-        """Send updates to ``view`` (None stops them)."""
-        self._view = view
-        if view is not None:
-            view.set_status(self._status)
-            self._show_approval()
-
-    def set_status(self, text: str) -> None:
-        """Update the status line."""
-        self._status = text
-        if self._view is not None:
-            self._view.set_status(text)
-
-    def notify(self, text: str) -> None:
-        """Show ``text`` as a notice in the transcript."""
-        _LOG.info("LM-Chat: %s", text)
-        self._render(lambda view: view.show_notice(text))
-
-    def attach(self, loop: AgentLoop, description: str) -> None:
-        """Use ``loop`` for the next turns."""
-        self.withdraw_discard()
-        self._loop = loop
-        self._ready_status = f"Ready. {description}".strip()
-        self.set_status(self._ready_status)
-
-    def detach(self, reason: str) -> None:
-        """Stop the running turn and drop the loop; ``reason`` becomes the status."""
-        self.stop()
-        self._loop = None
-        self.set_status(reason)
-
-    def submit(self, text: str) -> asyncio.Task[None] | None:
-        """Start a turn for ``text``. Returns None when it cannot start now."""
-        self.withdraw_discard()
-        text = text.strip()
-        if not text or self.busy:
-            return None
-        if self._loop is None:
-            if not self._status.endswith(_CANNOT_SEND):
-                self.set_status(f"{self._status} {_CANNOT_SEND}")
-            return None
-        self._task = asyncio.ensure_future(self._run_turn(self._loop, Message.user(text)))
-        return self._task
-
-    def stop(self) -> None:
-        """Cancel the running turn, if any."""
-        self.withdraw_discard()
-        if self._task is not None and not self._task.done():
-            self._task.cancel()
-
-    def ask_again(self) -> None:
-        """Withdraw the approval of stage changes for the session: the next one asks."""
-        self.withdraw_discard()
-        self._approval.forget()
-
-    def _show_approval(self) -> None:
-        self._render(lambda view: view.show_session_approval(self._approval.active))
-
-    def close(self) -> asyncio.Task[None] | None:
-        """Stop updating the view, cancel the running turn and save what is not saved yet.
-
-        Returns the task of that turn, which has not ended yet: if it leaves something, it
-        saves that itself, in the same way.
-        """
-        self._view = None
-        self._closed = True
-        self.stop()
-        self._save_at_exit()
-        return self._task
-
-    def _save_at_exit(self) -> None:
-        """Save what is not saved yet, once the window is closing.
-
-        It writes one small file and never replaces what another Kit app did to this chat
-        (``SessionManager.record_at_exit``). A failure is only logged.
-        """
-        if self._sessions is None or not self._has_unsaved():
-            return
-        try:
-            self._sessions.record_at_exit(self._history)
-            self._saved = len(self._history)
-        except ConfigError as exc:
-            _LOG.warning("LM-Chat: chat history not saved: %s", exc)
-        except Exception:
-            # Boundary: a bug in the history code must not stop the shutdown.
-            _LOG.exception("LM-Chat could not save the chat at shutdown")
-
-    # Saved chats
-
-    def restore_latest(self) -> None:
-        """At startup: show the newest saved session (none: an empty one) and the list."""
-        if self._sessions is None or self.busy or self._history:
-            return
-        try:
-            notice = self._sessions.restore_latest()
-        except Exception:
-            # Boundary of the UI: a bug in the history code must not stop the window.
-            _LOG.exception("LM-Chat could not restore the chat history")
-            self._sessions.start_new()
-            notice = "Chat history could not be read. See the log for details. Starting a new chat."
-        self._replace_history(self._sessions.current.messages)
-        if notice:
-            self.notify(notice)
-
-    def refresh_sessions(self) -> None:
-        """Re-read the saved sessions from disk and list them again."""
-        self.withdraw_discard()
-        if self._sessions is None:
-            return
-        try:
-            notice = self._sessions.refresh()
-        except ConfigError as exc:
-            notice = f"Chat history could not be read: {exc}"
-        self._show_sessions()
-        if notice:
-            self.notify(notice)
-
-    def open_session(self, session_id: str) -> bool:
-        """Show the saved session ``session_id``. False when refused or it cannot be read.
-
-        The session on screen stays as it is, with any turn that is not saved yet. See
-        ``_leave`` for what happens when it cannot be saved.
-        """
-        self.withdraw_discard()
-        if self._sessions is None or self._refused_while_busy("open another chat"):
-            return False
-        if session_id == self._sessions.current.id:
-            return True
-        titles = {s.id: s.title for s in self._sessions.summaries()}
-        return self._leave(
-            partial(self._open, session_id),
-            then=f'opens "{titles.get(session_id, session_id)}"',
-            again="Clicking that chat again",
-        )
-
-    def _open(self, session_id: str) -> bool:
-        if self._sessions is None:
-            return False
-        try:
-            session = self._sessions.open(session_id)
-        except ConfigError as exc:
-            self._show_sessions()
-            self.notify(str(exc))
-            return False
-        self._replace_history(session.messages)
-        return True
-
-    def new_chat(self) -> bool:
-        """Start an empty session. False when a turn runs or the open chat cannot be saved."""
-        self.withdraw_discard()
-        if self._refused_while_busy("start a new chat"):
-            return False
-        return self._leave(self._start_new, then="starts a new chat", again="Clicking New chat again")
-
-    def _start_new(self) -> bool:
-        if self._sessions is not None:
-            self._sessions.start_new()
-        self._replace_history(())
-        if self._loop is not None:
-            self.set_status(self._ready_status)
-        return True
-
-    def discard_and_continue(self) -> bool:
-        """Do the last refused Open or New chat without saving; False when none is on offer.
-
-        If the other chat cannot be opened, the open one stays, with its unsaved turns.
-        """
-        go = self._refused
-        self.withdraw_discard()
-        return go is not None and go()
-
-    def withdraw_discard(self) -> None:
-        """Take back the offer of ``discard_and_continue``: the user did something else."""
-        if self._refused is not None:
-            self._refused = None
-            self._render(lambda view: view.show_discard_offer(""))
-
-    def delete_session(self, session_id: str) -> bool:
-        """Delete the saved session ``session_id``. False when refused or it failed.
-
-        Deleting the session on screen starts a new, empty one.
-        """
-        self.withdraw_discard()
-        if self._sessions is None or self._refused_while_busy("delete a chat"):
-            return False
-        try:
-            was_current = self._sessions.delete(session_id)
-        except ConfigError as exc:
-            self.notify(f"The chat could not be deleted: {exc}")
-            return False
-        if was_current:
-            self._replace_history(())
-        else:
-            self._show_sessions()
-        return True
-
-    def _refused_while_busy(self, action: str) -> bool:
-        if not self.busy:
-            return False
-        self.set_status(f"Stop the running turn to {action}.")
-        return True
-
-    def _replace_history(self, messages: Sequence[Message]) -> None:
-        """Show ``messages``, those of the session that is now current."""
-        self._approval.forget()  # the user approved the changes of the chat they were in
-        self._history = list(messages)
-        self._saved = len(self._history)
-        self._show_current()
-
-    def _show_current(self) -> None:
-        if not self._render(lambda view: view.show_messages(tuple(self._history))):
-            self.notify("Part of this chat could not be shown. See the log for details.")
-        self._show_sessions()
-
-    def _show_sessions(self) -> None:
-        sessions = self._sessions
-        if sessions is not None:
-            self._render(lambda view: view.show_sessions(sessions.summaries(), sessions.current.id))
-
-    def _render(self, show: Callable[[ChatView], None]) -> bool:
-        """Call ``show`` with the view, if there is one. False when it failed.
-
-        Boundary of the UI: content that omni.ui refuses must not stop the extension
-        from starting, or a click from finishing.
-        """
-        if self._view is None:
-            return True
-        try:
-            show(self._view)
-        except Exception:
-            _LOG.exception("LM-Chat could not update the window")
-            return False
-        return True
-
-    def _render_event(self, event: AgentEvent) -> bool:
-        """``_render`` for one event of the running turn, which goes on if it cannot be shown."""
-        return self._render(lambda view: view.show_event(event))
-
-    def _has_unsaved(self) -> bool:
-        return self._sessions is not None and self._saved < len(self._history)
-
-    def _save(self) -> str | None:
-        """Save the current session after a turn. Returns why it failed, or None; it never raises."""
-        if self._sessions is None:
-            return None
-        error = self._sessions.record_after_turn(self._history)
-        if error is None:
-            self._saved = len(self._history)
-        self._show_sessions()
-        return error
-
-    def _leave(self, go: Callable[[], bool], *, then: str, again: str) -> bool:
-        """Save what the open chat has unsaved, then ``go``; returns what ``go`` returns.
-
-        If another Kit app changed the chat, or its file is gone, it is saved as a separate one and
-        a notice says so. If the save fails, the chat stays open (False) and the window
-        offers ``discard_and_continue`` for ``go``. ``then`` says what ``go`` does and
-        ``again`` how to retry it.
-        """
-        error: str | None = None
-        notice: str | None = None
-        if self._sessions is not None and self._has_unsaved():
-            try:
-                notice = self._sessions.record_before_leaving(self._history)
-            except ConfigError as exc:
-                _LOG.warning("LM-Chat: chat history not saved: %s", exc)
-                error = str(exc)
-            else:
-                self._saved = len(self._history)
-            self._show_sessions()
-        if error is None:
-            done = go()
-            if notice:  # after ``go``, which clears the transcript
-                self.notify(notice)
-            return done
-        self._refused = go
-        turns = _name_turns(self._history[self._saved :])
-        text = (
-            f"This chat stays open because it could not be saved: {error}\n"
-            f'Not saved: {turns}. "{_DISCARD}" deletes what is not saved for good and {then}. '
-            f"{again} tries to save first."
-        )
-        self._render(lambda view: view.show_discard_offer(text))
-        return False
-
-    async def _run_turn(self, loop: AgentLoop, user_message: Message) -> None:
-        if self._view is not None:
-            self._view.turn_started(user_message.content)
-        self.set_status("Thinking...")
-        all_shown = True
-        try:
-            async for event in loop.run_turn(tuple(self._history), user_message):
-                finished = isinstance(event, TurnFinished)
-                if finished:
-                    self._history.extend(event.new_messages)
-                    # Before rendering: an error there must not leave the turn unsaved.
-                    if self._closed:
-                        self._save_at_exit()
-                    elif event.reason != TurnEndReason.PROVIDER_ERROR and (error := self._save()):
-                        self.notify(f"Chat history not saved: {error}")
-                if not self._render_event(event) and all_shown:
-                    all_shown = False  # one notice is enough for the turn
-                    self.notify("Part of this turn could not be shown. See the log for details.")
-        except asyncio.CancelledError:
-            if self._view is not None:
-                self._view.turn_stopped()
-                self.set_status("Stopped.")
-            raise
-        except Exception:
-            # Boundary of the UI: a bug in the loop must not take the window down.
-            _LOG.exception("agent turn failed")
-            if self._view is not None:
-                self._view.turn_failed("The turn failed unexpectedly. See the log for details.")
-            self.set_status("Error.")
-            return
-        self.set_status(self._ready_status)
 
 
 class TranscriptEntry:
@@ -590,7 +124,12 @@ class ChatWindow(ChatView):
                         identifier="lm_chat_keep",
                         clicked_fn=controller.withdraw_discard,
                     )
-                    ui.Button(_DISCARD, width=160, identifier="lm_chat_discard", clicked_fn=self._on_discard)
+                    ui.Button(
+                        DISCARD_LABEL,
+                        width=160,
+                        identifier="lm_chat_discard",
+                        clicked_fn=self._on_discard,
+                    )
             self._approval_row = ui.HStack(
                 height=0, spacing=8, visible=False, identifier="lm_chat_session_approval"
             )
