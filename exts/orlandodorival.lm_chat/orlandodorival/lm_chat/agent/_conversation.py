@@ -104,12 +104,17 @@ def shorter(
     history: tuple[Message, ...], turn: tuple[Message, ...], fit: Fit, effects: Effects
 ) -> Fit | None:
     """The next step after ``fit`` that makes the request shorter; None when there is none."""
-    size = _size(conversation(history, turn, fit, effects))
+    size = size_at(history, turn, fit, effects)
     for step in range(fit.step + 1, len(_OUTLINE_ROOM)):
         following = Fit(step, plain=len(turn))
-        if _size(conversation(history, turn, following, effects)) < size:
+        if size_at(history, turn, following, effects) < size:
             return following
     return None
+
+
+def size_at(history: tuple[Message, ...], turn: tuple[Message, ...], fit: Fit, effects: Effects) -> int:
+    """About how many characters the messages of ``conversation`` take."""
+    return _size(conversation(history, turn, fit, effects))
 
 
 def _size(messages: Iterable[Message]) -> int:

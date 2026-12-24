@@ -16,7 +16,8 @@ script can follow a turn. Every object has a ``type``:
   ``turn_finished``): the request failed before any output and is sent again after the wait;
 - ``history_shortened``: ``step`` and ``error`` (as above): the request did not fit the
   model's context window and is sent again with the earlier turns as an outline (``step`` 1),
-  or also with long tool results of this turn cut (2). The later requests of the turn too;
+  or also with long tool results of this turn cut (2). The later requests of the turn too.
+  ``error`` is null when no request failed: an earlier answer had filled the window;
 - ``text_delta`` and ``reasoning_delta``: ``text``;
 - ``approval``: ``call_id``, ``tool``, ``effect``, ``decision`` (``approved`` or
   ``denied``) and ``source`` (``user``, ``policy``, ``session`` or ``no_terminal``). One

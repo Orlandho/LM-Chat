@@ -10,10 +10,11 @@ limit. Every later message then got a cut answer too, with a notice about the wr
 
 - When such an answer ends, it asks the provider for the context that the model has now. If the
   tokens of the request and the answer reach it, the window ended the answer.
-- It remembers the conversation that filled the window. A request that goes on with the same
-  conversation cannot fit any better, so it goes in the next shorter form (``_conversation``)
-  from the start, also in later turns. Another chat is not affected. Nor is this one once the
-  model has a larger window: the user can load it again with more context.
+- It remembers the conversation that filled the window, and how long it was. A request that goes
+  on with the same conversation, and is not shorter than that, cannot fit any better. So it goes
+  in the next shorter form (``_conversation``) from the start, also in later turns. Another chat
+  is not affected. Nor is this one once the model has a larger window: the user can load it again
+  with more context.
 
 A model can also think without end, and only the window stops it. If that took more of the window
 than the request (``fills_window``), the conversation is not to blame. A shorter request would take
@@ -31,7 +32,7 @@ from ..domain.errors import ProviderErrorKind
 from ..domain.events import Done, FinishReason, StreamError, Usage
 from ..domain.messages import Message
 from ..providers.base import ChatProvider
-from ._conversation import Effects, Fit, shorter
+from ._conversation import Effects, Fit, shorter, size_at
 
 NO_ROOM_TEXT = "the model's context window was full before any answer; thinking counts too"
 # Servers do not count alike: an example in LM Studio's documentation reports 9 tokens for a limit of 10.
@@ -45,6 +46,7 @@ class _Full:
 
     messages: tuple[Message, ...]
     step: int
+    size: int  # characters of the messages as they went, and of the answer if that took most of the window
     window: int | None  # None when the provider does not tell
 
 
@@ -90,7 +92,8 @@ class WindowWatch:
                 end = replace(end, kind=ProviderErrorKind.CONTEXT_LENGTH, message=NO_ROOM_TEXT)
         is_long = fills_window(end.usage)
         if is_full and (is_long or text):
-            self._full = _Full((*history, *turn), fit.step, window)
+            size = size_at(history, turn, fit, self._effects) + (0 if is_long else len(text))
+            self._full = _Full((*history, *turn), fit.step, size, window)
         return end
 
     async def _reached(self, usage: Usage | None) -> int | None:
@@ -111,7 +114,14 @@ class WindowWatch:
             if window is not None and window > full.window:
                 self._full = None
                 return fit
-        tried = fit if fit.step == full.step else Fit(full.step, plain=len(turn))
+        # A later turn does not have to go as short if the long tool results of the full one are gone.
+        # But if it were only a little shorter than what filled the window, its answer could be cut too.
+        limit = full.size if fit.step == full.step else full.size * 3 // 4
+        tried = fit
+        for step in range(fit.step, full.step + 1):
+            tried = fit if step == fit.step else Fit(step, plain=len(turn))
+            if size_at(history, turn, tried, self._effects) < limit:
+                return tried
         return shorter(history, turn, tried, self._effects) or tried
 
 

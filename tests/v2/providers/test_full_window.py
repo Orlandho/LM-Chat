@@ -9,6 +9,7 @@ for an output limit alike.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -40,12 +41,13 @@ class LMStudio:
 
     def __init__(self, server: FakeServer, *, cap: int | None = None) -> None:
         self.window = WINDOW
+        self.uncounted = 0  # tokens of the answer that the usage leaves out
         self.leaves: int | None = None  # the next request sets a window with this much room for the answer
         self.cap = cap
         self.says = HELLO
         self.thinks = ""
         self.refused = 0
-        server.script("POST", OPENAI.path, Script(choose=self._answer))
+        server.script("POST", OPENAI.path, Script(choose=self.answer))
         server.script("GET", LOADED, Script(choose=lambda _body: Script(body=self._models())))
 
     def _models(self) -> str:
@@ -53,7 +55,7 @@ class LMStudio:
         model = {"type": "llm", "key": "m", "loaded_instances": [{"id": "m", "config": config}]}
         return json.dumps({"models": [{**model, "max_context_length": 262_144}]})
 
-    def _answer(self, body: dict[str, Any]) -> Script:
+    def answer(self, body: dict[str, Any]) -> Script:
         prompt = len(json.dumps(body["messages"])) // CHARS
         if self.leaves is not None:
             self.window, self.leaves = prompt + self.leaves, None
@@ -65,7 +67,7 @@ class LMStudio:
             room = min(room, self.cap)
         thinking, text = self.thinks[: room * CHARS], self.says[: max(0, room * CHARS - len(self.thinks))]
         is_cut = len(self.thinks) + len(self.says) > room * CHARS
-        used = room if is_cut else (len(self.thinks) + len(self.says)) // CHARS
+        used = (room if is_cut else (len(self.thinks) + len(self.says)) // CHARS) - self.uncounted
         finish: dict[str, Any] = {"delta": {}, "finish_reason": "length" if is_cut else "stop"}
         usage = {"prompt_tokens": prompt, "completion_tokens": used, "total_tokens": prompt + used}
         return Script(
@@ -92,10 +94,10 @@ async def _until_cut(chat: Chat) -> TurnFinished:
     raise AssertionError("nothing was cut")
 
 
-async def _full_chat(server: FakeServer) -> tuple[LMStudio, Chat]:
+async def _full_chat(server: FakeServer, *tools: FakeTool) -> tuple[LMStudio, Chat]:
     """A chat whose last answer had room for a few tokens only."""
     model = LMStudio(server)
-    chat = Chat(OPENAI.make(server))
+    chat = Chat(OPENAI.make(server), *tools)
     await chat.ask(PASTED)
     await chat.ask(PASTED)
     model.leaves = ROOM
@@ -106,8 +108,10 @@ async def _full_chat(server: FakeServer) -> tuple[LMStudio, Chat]:
 # The notice --------------------------------------------------------------------------------
 
 
-async def test_an_answer_that_fills_the_window_names_the_window(server: FakeServer) -> None:
-    LMStudio(server).says = "robot " * 4_000
+@pytest.mark.parametrize("uncounted", [0, 1])
+async def test_an_answer_that_fills_the_window_names_the_window(server: FakeServer, uncounted: int) -> None:
+    model = LMStudio(server)
+    model.says, model.uncounted = "robot " * 4_000, uncounted
     finished = await _until_cut(Chat(OPENAI.make(server)))
 
     assert (finished.reason, finished.cut_by) == (TurnEndReason.COMPLETED, CutBy.CONTEXT_WINDOW)
@@ -189,6 +193,58 @@ async def test_it_gets_shorter_still_if_that_fills_the_window_too(server: FakeSe
     assert [e.step for e in shortened(chat)] == [2]
 
 
+async def test_the_same_message_after_an_undo_goes_with_the_earlier_turns_shortened(
+    server: FakeServer,
+) -> None:
+    _, chat = await _full_chat(server)
+    del chat.history[-2:]  # what the undo of the command line does
+    finished = await chat.ask("ok")
+    assert (finished.cut_by, shortened(chat)) == (None, [HistoryShortened(1)])
+
+
+@pytest.mark.parametrize(("rows", "step"), [(400, 1), (40, 2)])
+async def test_a_later_turn_goes_shorter_still_unless_a_long_tool_result_was_to_blame(
+    server: FakeServer, rows: int, step: int
+) -> None:
+    tool = FakeTool("read", output="a row of the result; " * rows)
+    model, chat = await _full_chat(server, tool)
+    calls = [openai_call("c1", "read", "{}")]
+    model.leaves = ROOM  # after the tool result
+    choose = Script(choose=lambda body: Script(chunks=calls.pop()) if calls else model.answer(body))
+    server.script("POST", OPENAI.path, choose)
+
+    cut = await chat.ask("How many robots are there?")
+    assert (cut.cut_by, [e.step for e in shortened(chat)]) == (CutBy.CONTEXT_WINDOW, [1])
+    tool.output = tool.output[: len(tool.output) * 3 // 4]
+    calls.append(openai_call("c2", "read", "{}"))
+    finished = await chat.ask("And how many cones?")
+
+    assert (finished.cut_by, [e.step for e in shortened(chat)]) == (None, [step])
+    assert tool.output in sent(server)
+
+
+async def test_a_turn_that_fills_the_window_in_the_shortest_form_does_not_bind_the_later_ones(
+    server: FakeServer,
+) -> None:
+    model, chat = await _full_chat(server, FakeTool("read", output="a row of the result; " * 800))
+    calls = [openai_call("c2", "read", "{}"), openai_call("c1", "read", "{}")]
+
+    def answer(body: dict[str, Any]) -> Script:
+        if calls:
+            return Script(chunks=calls.pop())
+        if model.refused:  # with both results; now they go cut
+            model.leaves, model.refused = ROOM, 0
+        return model.answer(body)
+
+    server.script("POST", OPENAI.path, Script(choose=answer))
+    cut = await chat.ask("How many robots are there?")
+    assert (cut.cut_by, [e.step for e in shortened(chat)]) == (CutBy.CONTEXT_WINDOW, [1, 2])
+
+    finished = await chat.ask("thanks")
+
+    assert (finished.cut_by, [e.step for e in shortened(chat)]) == (None, [1])
+
+
 async def test_the_chat_goes_whole_again_once_the_model_has_a_larger_window(server: FakeServer) -> None:
     model, chat = await _full_chat(server)
     model.window = 4 * WINDOW
@@ -208,6 +264,26 @@ async def test_another_chat_goes_whole(server: FakeServer) -> None:
 
     assert shortened(chat) == []
     assert PASTED in sent(server)
+
+
+async def test_an_endless_answer_shortens_only_a_chat_that_has_it(server: FakeServer) -> None:
+    model = LMStudio(server)
+    model.says = "robot " * 4_000
+    chat = Chat(OPENAI.make(server))
+    cut = await chat.ask(PASTED)
+    assert cut.cut_by is CutBy.CONTEXT_WINDOW
+    model.says = HELLO
+    with_it, chat.history = chat.history, []
+
+    for text in (PASTED, "hello"):  # the user starts again with the same words
+        await chat.ask(text)
+        assert shortened(chat) == []
+    assert PASTED in sent(server)
+
+    chat.history = with_it
+    await chat.ask("hello")
+    assert shortened(chat) == [HistoryShortened(1)]
+    assert model.refused == 0
 
 
 async def test_a_tool_call_that_fills_the_window_is_asked_for_again_with_more_room(
@@ -343,7 +419,8 @@ async def test_a_server_that_does_not_answer_is_not_waited_for(
     monkeypatch.setattr("orlandodorival.lm_chat.providers.openai_compat._WINDOW_WAIT_S", 0.1)
     server.script("GET", LOADED, Script(body="{}", delay_s=30.0))
     provider = OPENAI.make(server)
-    assert await provider.context_window("m") is None
+    async with asyncio.timeout(5):
+        assert await provider.context_window("m") is None
     await provider.aclose()
 
 
