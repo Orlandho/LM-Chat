@@ -770,8 +770,13 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
     async def test_a_save_that_breaks_does_not_make_a_good_turn_a_failed_one(self) -> None:
         """Whatever stops the save, the answer stays, the window is ready, and a notice says it."""
         await self._connect(ScriptedProvider([_answer("Here it is."), _answer("Again.")]))
-        with patch.object(HistoryStore, "save", side_effect=PermissionError(13, "Permission denied")):
-            await self._chat("Hello")
+        logger = logging.getLogger(SessionManager.__module__)
+        logger.disabled = True  # the traceback is expected; Kit fails tests that log errors
+        try:
+            with patch.object(HistoryStore, "save", side_effect=PermissionError(13, "Permission denied")):
+                await self._chat("Hello")
+        finally:
+            logger.disabled = False
         controller, window = self._extension.controller, self._extension.window
         self.assertTrue(controller.status.startswith("Ready."), controller.status)
         self.assertEqual([text for kind, text in window.transcript() if kind == "error"], [])
