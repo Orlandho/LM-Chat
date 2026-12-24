@@ -234,6 +234,7 @@ async def test_a_server_that_cannot_be_used_is_skipped_with_the_reason(
     mode: str,
     message: str,
 ) -> None:
+    _wait_long_for_the_reason(monkeypatch)
     if mode == "modern-odd":  # the probe's answer never follows
         monkeypatch.setattr(_mcp_session, "_REFUSED_GRACE_S", 0.01)
     hub = McpHub([_config("bad", mode, tmp_path)])
@@ -246,6 +247,68 @@ async def test_a_server_that_cannot_be_used_is_skipped_with_the_reason(
     assert message in caplog.text
     assert kill_all_now() == 0  # nothing left running
     await hub.aclose()
+
+
+def _wait_long_for_the_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A busy machine can take seconds to end a process. These limits only end a broken test."""
+    monkeypatch.setattr(_mcp_rpc, "_EXIT_CODE_WAIT_S", 60.0)
+    monkeypatch.setattr(_mcp_rpc, "_EXIT_REASON_WAIT_S", 60.0)
+
+
+def _close_stdin(connection: StdioConnection) -> None:
+    stdin = connection._process.stdin  # pyright: ignore[reportPrivateUsage]
+    assert stdin is not None
+    stdin.close()
+
+
+async def test_a_request_to_a_server_that_has_ended_says_how_it_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also before its output was read to the end, which a child of the server can hold open."""
+
+    async def never_read(_self: StdioConnection) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(StdioConnection, "_read_stdout", never_read)
+    config = _config("bad", "modern+exit", tmp_path)
+    connection = await StdioConnection.start(config.name, config.command, config.args, {})
+    try:
+        await _until(lambda: not connection.is_running)
+        with pytest.raises(McpConnectionClosed, match="the MCP server 'bad' exited with code 7"):
+            await connection.request("server/discover", {}, 60)
+    finally:
+        await connection.aclose(0.5)
+
+
+@pytest.mark.parametrize("send", ["request", "notify"])
+async def test_a_message_to_a_server_that_ends_says_how_it_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, send: str
+) -> None:
+    """Its input is closed, and its exit is not known yet."""
+    _wait_long_for_the_reason(monkeypatch)
+    config = _config("bad", "modern", tmp_path)
+    connection = await StdioConnection.start(config.name, config.command, config.args, {})
+    try:
+        _close_stdin(connection)
+        with pytest.raises(McpConnectionClosed, match="the MCP server 'bad' exited with code 0"):
+            await (connection.request("ping", {}, 60) if send == "request" else connection.notify("x", {}))
+    finally:
+        await connection.aclose(0.5)
+
+
+async def test_a_server_that_takes_no_input_and_does_not_end_is_not_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_mcp_rpc, "_EXIT_REASON_WAIT_S", 0.01)
+    config = _config("bad", "modern+stubborn", tmp_path)
+    connection = await StdioConnection.start(config.name, config.command, config.args, {})
+    try:
+        await _until((tmp_path / "bad.pid.env").exists)
+        _close_stdin(connection)
+        with pytest.raises(McpConnectionClosed, match="the server stdin is closed"):
+            await connection.request("ping", {}, 60)
+    finally:
+        await connection.aclose(0.1)
 
 
 class _ExitsOnTheProbe:

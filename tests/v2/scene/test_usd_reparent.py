@@ -8,6 +8,9 @@ The first tests mirror TC-EDT-003 in ``kit/tests/test_editing.py``, with the sam
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import sys
 from collections.abc import Sequence
 from typing import Any
 
@@ -32,6 +35,12 @@ _CHAIR_XFORM = """
             double3 xformOp:translate = (1, 0, 0)
             float3 xformOp:rotateXYZ = (0, 0, 30)
             uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]"""
+
+
+# Two scenes where usd-core 25.11 and 26.11 do not come back from a move. In the first one the move
+# makes the loop, and in the second one it was there.
+_LOOPING = (("/Lamp", "/Mid"), ("/Mid", "/Base"), ("/Other", "/Lamp"))
+_LOOPED = (("/A", "/B"), ("/A/Hook", "/A/Knob/Cap"), ("/A/Knob/Cap", "/A"), ("/B", "/A"), ("/B", "/B/Part"))
 
 
 def _scene(usd: UsdApi, *, room: str = _ROOM_XFORM, chair: str = _CHAIR_XFORM, furniture: str = "") -> Any:  # noqa: ANN401 - a pxr Usd.Stage
@@ -368,6 +377,69 @@ def test_a_move_that_makes_a_cycle_is_refused(
             spec.payloadList.prependedItems = [usd.Sdf.Payload("", to)]
     reason = _refused(usd, stage, MovePrim("/A", "/P/A"))
     assert reason == f"cannot move /A: {looping} would reference itself"
+
+
+_LOOP = """
+import sys
+from pxr import Sdf, Usd
+from orlandodorival.lm_chat.domain.errors import SceneApplyError
+from orlandodorival.lm_chat.domain.scene import GroupPrims, MovePrim
+from orlandodorival.lm_chat.scene.usd_gateway import UsdSceneGateway
+
+arcs, op, elsewhere = eval(sys.argv[1])
+layers = {name: Sdf.Layer.CreateAnonymous(f"{name}.usda") for name in ("root", "sublayer", "file")}
+root = layers["root"]
+root.subLayerPaths.append(layers["sublayer"].identifier)
+for path in sorted({path for arc in arcs for path in arc}):
+    Sdf.CreatePrimInLayer(root, path).specifier = Sdf.SpecifierDef
+for number, (owner, target) in enumerate(arcs):
+    if number or elsewhere == "root":
+        root.GetPrimAtPath(owner).specializesList.Append(target)
+    elif elsewhere == "sublayer":
+        Sdf.CreatePrimInLayer(layers["sublayer"], owner).specializesList.Append(target)
+    else:
+        asset = Sdf.CreatePrimInLayer(layers["file"], "/Asset")
+        asset.specifier = Sdf.SpecifierDef
+        asset.specializesList.Append(target)
+        root.GetPrimAtPath(owner).referenceList.Append(Sdf.Reference(layers["file"].identifier, "/Asset"))
+stage = Usd.Stage.Open(root)
+before = root.ExportToString()
+try:
+    UsdSceneGateway(stage).apply([op])
+except SceneApplyError as error:
+    print(error.reason)
+assert root.ExportToString() == before
+"""
+
+
+@pytest.mark.parametrize(
+    ("arcs", "op", "elsewhere", "reason"),
+    [
+        (_LOOPING, 'MovePrim("/Base", "/Lamp/Base")', "root", "cannot move /Base: /Lamp would"),
+        (_LOOPING, 'MovePrim("/Base", "/Lamp/Base")', "sublayer", "cannot move /Base: /Lamp would"),
+        (_LOOPING, 'MovePrim("/Base", "/Lamp/Base")', "file", "cannot move /Base: /Lamp would"),
+        (_LOOPED, 'GroupPrims(("/B/Part", "/A/Knob/Cap"))', "root", "cannot move /A/Knob/Cap, /B/Part: "),
+    ],
+)
+def test_a_loop_that_usd_never_leaves_is_refused(
+    arcs: tuple[tuple[str, str], ...], op: str, elsewhere: str, reason: str
+) -> None:
+    """Without the check USD takes more and more memory and never answers, so another process does it."""
+    limits = ""
+    if sys.platform == "linux":  # so that a failure cannot take the memory of the whole machine
+        limits = "import resource; resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))"
+    code = f"{limits}\n{_LOOP}"
+    scene = f"{arcs!r}, {op}, {elsewhere!r}"
+    done = subprocess.run(
+        [sys.executable, "-c", code, scene],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+    )
+    assert done.stdout.startswith(reason)
+    assert done.stdout.endswith(" would reference itself\n")
 
 
 def test_long_lists_of_names_are_cut(usd: UsdApi) -> None:
