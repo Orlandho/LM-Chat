@@ -129,7 +129,8 @@ SAVE_HISTORY_SETTING = "/exts/orlandodorival.lm_chat/saveHistory"
 
 # How long application exit waits for the graceful release before killing MCP servers,
 # and the one deadline shared by all kills: exit takes at most about 3 + 2 seconds,
-# however many servers run.
+# however many servers run. A disk that does not answer adds ``app.chat.CLOSE_WAIT_S``, or twice
+# that if a turn was running.
 EXIT_CLOSE_TIMEOUT_S = 3.0
 _KILL_TIMEOUT_S = 2.0
 

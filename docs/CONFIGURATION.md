@@ -263,7 +263,8 @@ Then turn the LM Chat extension off and on in **Window > Extensions**, or restar
   computer stops in the middle of a save, that turn is lost and the rest of the chat is whole.
 - The save after a turn runs next to Omniverse, not in its way: you can send the next message at once. What
   needs the saved chats (open, new, delete, Refresh) and closing Kit wait for it first, which takes
-  milliseconds. If the disk does not answer, closing waits two seconds at most, and the last turn may be lost.
+  milliseconds. If the disk does not answer, closing gives up on that save after two seconds, and the last
+  turn may be lost.
 - `index.cache`, in the same folder, has the title, the date and the number of messages of each chat, so
   that a start does not read them all. It is safe to delete: the next start reads the chats and writes
   it again.

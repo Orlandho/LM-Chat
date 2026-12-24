@@ -14,7 +14,7 @@ Threading and async (ADR-006, concurrency model):
       the chat to the disk (``SessionManager.record_after_turn_async``). ``busy`` ends with the turn, so
       the user can send again while the chat is saved; the task of the turn ends with its save.
     - Open, New chat, Delete, Refresh and closing first wait for a save that is under way: it adds one
-      line to a file. Closing does not wait longer than ``CLOSE_WAIT_S``.
+      line to a file. Closing gives up on it after ``CLOSE_WAIT_S``.
 
 Saved chats (``app.sessions.SessionManager``, when chat history is on):
     - The controller saves the session after every turn that ends without a provider
