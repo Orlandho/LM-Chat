@@ -1228,11 +1228,14 @@ def test_the_record_is_on_stderr_and_only_when_it_is_asked_for(
 def test_after_the_record_the_logger_is_as_it_was(tmp_path: Path) -> None:
     """``main`` can run again in the same process, and then without the record."""
     logger = logging.getLogger(ACTIVITY_LOGGER)
-    before = (logger.level, logger.propagate, list(logger.handlers))
-    first = Run(tmp_path, _talk())
-    first(*TALK, "--activity-log", "text")
-    assert "LM-Chat turn: turn=" in first.err.getvalue()
-    assert (logger.level, logger.propagate, list(logger.handlers)) == before
+    logger.setLevel(logging.ERROR)
+    try:
+        run = Run(tmp_path, _talk())
+        run(*TALK, "--activity-log", "text")
+        assert "LM-Chat turn: turn=" in run.err.getvalue()
+        assert (logger.level, logger.propagate, logger.handlers) == (logging.ERROR, True, [])
+    finally:
+        logger.setLevel(logging.NOTSET)
 
 
 @pytest.mark.parametrize("output", [(), ("--json",)], ids=["text", "json"])
