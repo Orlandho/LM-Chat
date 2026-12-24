@@ -221,6 +221,15 @@ too, and lower case wins.
 - If the provider cannot be reached at startup (for example, LM Studio is not running), the
   Kit window opens and its status reads "Not connected: …" with the reason, or with a pointer
   to the Kit log for an unexpected error. The CLI prints the reason and exits with 1.
+- In Kit you do not have to connect again when you start the model later. LM Chat keeps trying by itself,
+  after 2 s and then less and less often, up to once a minute. It does so when the server does not answer, is
+  busy or lists no model, and the status says it. To go on at once, send your message: LM Chat tries right
+  then, and sends the message if it can. If it cannot, the text goes back to the prompt.
+- What waiting cannot change is not tried again: a key that the server rejects, an address where another
+  program answers, or an error in the settings. The settings file is not read at each try. After you change
+  it, turn the LM Chat extension off and on.
+- If the model goes away in the middle of a chat, that turn ends with the error. Nothing is sent again by
+  itself, because a tool may already have changed something. Start the model and send the next message.
 
 ## Approvals without a window
 
@@ -316,7 +325,7 @@ is read when the extension starts.
   reads: every change is refused, and the model is told so. `run_python` and the tools of MCP servers are
   always refused.
 - The status, the notices and the errors of the model's server go to the log. What was said in the chat
-  does not. Kit shows only warnings and errors in the console unless you start it with `--info`.
+  does not: of a message that could not be sent, the log says why, without its text. Kit shows only warnings and errors in the console unless you start it with `--info`.
 - The settings file, the environment variables and the saved chats work as with the window.
 
 Python code inside the app sends the messages. For example, `ask_lm_chat.py`:
@@ -336,9 +345,12 @@ async def ask(text: str) -> str:
             break
         await asyncio.sleep(0.1)
     turn = controller.submit(text)
-    if turn is None:  # not connected, or another message has no answer yet
+    if turn is None:  # it cannot connect, or another message has no answer yet
         return controller.status
+    before = len(controller.history)
     await turn
+    if len(controller.history) == before:  # not sent: the model is still not there
+        return controller.status
     last = controller.history[-1]
     return last.content if last.role == "assistant" else "No answer. The log says why."
 

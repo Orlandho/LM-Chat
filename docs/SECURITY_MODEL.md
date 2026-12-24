@@ -305,6 +305,12 @@ Other limits:
 - Provider HTTP (`ProviderConfig`, `providers/_http.py`): 10 s to connect; while
   streaming, at most 120 s without data (`request_timeout_s`); 120 s in total for the
   model list.
+- Connecting in Kit (`app/connection.py`): if the server of the model does not answer, is busy or lists no
+  model, it is asked again after 2 s, then after twice as long each time, up to every 60 s, until the
+  extension stops. Each try is one request for the list of models, to the same address with the same key,
+  and starts no MCP server. A rejected key is not sent again. Up to 5 reasons are logged, once each.
+- A chat turn that an error ended is never started again by itself, because a tool may already have changed
+  something. The next message makes a new request.
 
 ## Atomic apply and undo
 
