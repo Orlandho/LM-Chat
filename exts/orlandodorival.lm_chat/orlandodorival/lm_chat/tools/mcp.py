@@ -457,7 +457,8 @@ class McpHub:
             await server.aclose()
             raise
         except Exception as exc:
-            server.note_down(f"skipped: unexpected error during start: {exc!r}", exc)
+            # Not its ``repr``: that of a UnicodeEncodeError holds the whole text, a key from ``env`` too.
+            server.note_down(f"skipped: unexpected error during start: {type(exc).__name__}: {exc}", exc)
         await self._stop([server])  # logs a failure to stop, which must not fail the others
         return None
 

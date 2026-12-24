@@ -13,6 +13,7 @@ import logging
 import shutil
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from math import inf
 from pathlib import Path
 
@@ -300,6 +301,21 @@ async def test_only_new_reasons_are_logged_and_only_a_few(
             await hub.aclose()
     skipped = [text for text in _logged(caplog, logging.WARNING) if "skipped" in text]
     assert len(set(skipped)) == len(skipped) == 5
+
+
+async def test_a_key_that_cannot_be_given_to_a_server_is_not_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Half an emoji, which JSON can hold: Linux and macOS cannot start the server, and Windows can."""
+    config = replace(_server("s", tmp_path), env=(("API_KEY", "sk-secret-\ud83d"),))
+    hub = _hub(Time(stop_at=0.0), config)
+    with caplog.at_level(logging.DEBUG):
+        tools = await hub.start()
+        await hub.aclose()
+    if sys.platform != "win32":
+        assert tools == ()
+        assert "skipped: unexpected error during start: UnicodeEncodeError" in caplog.text
+    assert "sk-secret" not in caplog.text
 
 
 async def test_a_call_that_the_server_got_before_it_died_is_not_sent_again(tmp_path: Path) -> None:
