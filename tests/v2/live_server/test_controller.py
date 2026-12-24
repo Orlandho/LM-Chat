@@ -24,11 +24,11 @@ from orlandodorival.lm_chat.app.live_setup import HIDDEN_TOKEN
 from orlandodorival.lm_chat.app.live_token import TOKEN_FILE, TokenStore
 from orlandodorival.lm_chat.app.settings import SettingsStore
 from orlandodorival.lm_chat.domain.values import JsonObject
-from orlandodorival.lm_chat.live_server.host import NOT_ASKED_TEXTS
+from orlandodorival.lm_chat.live_server.host import DENIED_TEXT, NOT_ASKED_TEXTS
 from orlandodorival.lm_chat.live_server.questions import NotAsked
 
 from ..cli.helpers import CREATE_LID
-from .host_support import RecordingView, TwoStages, User
+from .host_support import RecordingView, TwoStages, User, between_frames
 from .support import (
     MAKE_CRATE,
     PATIENCE,
@@ -450,6 +450,67 @@ async def test_the_line_says_when_nobody_was_asked_or_answered(
 async def test_the_log_of_the_calls_can_be_turned_off(kit: Kit, caplog: pytest.LogCaptureFixture) -> None:
     kit.settings.write_text('{"live_server": {"port": 0}, "activity_log": "off"}', "utf-8")
     assert await _some_calls(kit, caplog) == []
+
+
+# ------------------------------------------------------------------------------- clicks in Omniverse
+
+
+@pytest.fixture
+async def frames(kit: Kit) -> Kit:
+    """``kit`` with the clock that LM Chat has in Omniverse. The others have one that the test moves.
+
+    That clock once asked the running loop for the time, so Approve, Deny and the token did nothing there.
+    ``kit/tests/test_live_server.py`` clicks on the real buttons, in Omniverse.
+    """
+    kit.live = LiveController(kit.stages, lambda: False, settings_path=kit.settings, windows=False)
+    with between_frames():
+        kit.live.bind_view(kit.view)
+        kit.live.switch(on=True)
+    await kit.settled()
+    return kit
+
+
+async def _answered(kit: Kit, *, approve: bool) -> Reply:
+    """What another AI is told when the user clicks until it counts: it does not in the first half second."""
+    call = modern(kit.port, "tools/call", {"name": "apply_scene_ops", "arguments": MAKE_CRATE})
+    asking = asyncio.create_task(kit.ask(call.replace(TOKEN.encode(), kit.token.encode(), 1)))
+    await until(lambda: kit.view.question is not None)
+    async with asyncio.timeout(PATIENCE):
+        while (question := kit.view.question) is not None:
+            with between_frames():
+                kit.live.questions.answer(question.number, approve=approve)
+            await asyncio.sleep(0.05)
+    return await asking
+
+
+async def test_approve_works_when_no_loop_is_running(frames: Kit) -> None:
+    assert "isError" not in (await _answered(frames, approve=True)).result
+    assert frames.stages.crates() == [True, False]
+
+
+async def test_deny_and_the_section_work_when_no_loop_is_running(frames: Kit) -> None:
+    """While the server is on, the section asks the clock too: it says whether other AIs are paused."""
+    live, view = frames.live, frames.view
+    assert (await _answered(frames, approve=False)).text == DENIED_TEXT
+    assert frames.stages.crates() == [False, False]
+    assert "without asking you again" in view.state.refusals
+    with between_frames():
+        live.ask_again()
+        assert view.state.refusals == ""
+        live.show_token(shown=True)
+        assert frames.token in view.state.setup.claude_code
+        live.show_token(shown=False)
+        assert HIDDEN_TOKEN in view.state.setup.claude_code
+        old = frames.token
+        live.new_token()
+    await frames.settled()
+    assert frames.token != old
+    assert live.url is not None
+    assert live.url in view.state.status
+    with between_frames():
+        live.switch(on=False)
+    await frames.settled()
+    assert live.url is None
 
 
 # ------------------------------------------------------------------------------- the end

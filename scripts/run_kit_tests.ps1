@@ -117,6 +117,13 @@ foreach ($folder in $extFolders) {
     $kitArgs += @("--ext-folder", $folder)
 }
 
+# Kit adds its summary to this file, which keeps the older runs.
+$resultsFile = "$outputDir/ext_test_results.txt"
+$olderLines = 0
+if (Test-Path -LiteralPath $resultsFile) {
+    $olderLines = @(Get-Content -LiteralPath $resultsFile).Count
+}
+
 Write-Host "Kit:           $KitExe"
 Write-Host "Portable root: $PortableRoot"
 Write-Host "Log:           $LogFile"
@@ -127,10 +134,14 @@ $global:LASTEXITCODE = 1 # stays so when Kit cannot start
 $exitCode = $LASTEXITCODE
 
 # The summary has a line for each test process, "[   ok   ] [ 18.6s] orlandodorival.lm_chat (Count: 97)".
-# The output has only this run; ext_test_results.txt keeps the older ones. A line with a bar comes from a
-# test process itself.
+# Kit 107 also prints it, and Kit 110 has it only in the file: a line in both counts once. A line with a bar
+# comes from a test process itself.
+$summary = @($kitOutput)
+if (Test-Path -LiteralPath $resultsFile) {
+    $summary += @(Get-Content -LiteralPath $resultsFile | Select-Object -Skip $olderLines)
+}
 $counts = @{}
-foreach ($line in $kitOutput) {
+foreach ($line in $summary) {
     $text = "$line" -replace "$([char] 27)\[[0-9;]*m", ""
     if ($text -match '^[^|]*orlandodorival\.lm_chat(-[^ ]+)? \(Count: ([0-9]+)\)') {
         $counts["name$($Matches[1])"] = [int] $Matches[2]

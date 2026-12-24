@@ -242,6 +242,18 @@ def test_a_run_with_missing_tests_is_not_good(launch: Launch, count: int) -> Non
     assert "tests are missing" in done.stdout
 
 
+@pytest.mark.parametrize(
+    ("count", "code"), [(ALL_TESTS, 0), (ALL_TESTS - 1, MISSING_TESTS), (0, MISSING_TESTS)]
+)
+def test_kit_110_has_its_summary_only_in_a_file(launch: Launch, count: int, code: int) -> None:
+    """The file keeps the older runs. Here that is a good one, which must not count for this one."""
+    assert launch.run(case={"summaries": 0}).returncode == 0
+    done = launch.run(case={"count": count, "summaries": 0})
+    assert "Extension Tests Run Summary" not in done.stdout
+    assert f"Tests: {count} ran, {ALL_TESTS} in the source" in done.stdout
+    assert done.returncode == code
+
+
 def test_a_repeated_summary_does_not_hide_missing_tests(launch: Launch) -> None:
     """Kit can run a test process again, and then it has two lines."""
     assert launch.run(case={"count": ALL_TESTS - 1, "summaries": 2}).returncode == MISSING_TESTS

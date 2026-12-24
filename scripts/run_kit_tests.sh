@@ -175,6 +175,13 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Kit adds its summary to this file, which keeps the older runs.
+results=$portable_root/testoutput/ext_test_results.txt
+older_bytes=0
+if [[ -f $results ]]; then
+    older_bytes=$(wc -c < "$results")
+fi
+
 printf '%-14s %s\n' "Kit:" "$kit" "Portable root:" "$portable_root" "Log:" "$log"
 SECONDS=0
 set -m # Kit gets a process group of its own
@@ -199,15 +206,18 @@ wait "$kit_pid" 2> /dev/null || kit_code=$?
 wait "$tail_pid" || true
 
 # The summary has a line for each test process, "[   ok   ] [ 18.6s] orlandodorival.lm_chat (Count: 97)".
-# The log has only this run; ext_test_results.txt keeps the older ones. A line with a bar comes from a
-# test process itself.
+# Kit 107 also prints it, and Kit 110 has it only in the file: a line in both counts once. A line with a bar
+# comes from a test process itself.
 declare -A counts=()
 summary='^[^|]*orlandodorival\.lm_chat(-[^ ]+)? \(Count: ([0-9]+)\)'
 while IFS= read -r line; do
     if [[ $line =~ $summary ]]; then
         counts[name${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
     fi
-done < <(LC_ALL=C sed -E 's/\x1b\[[0-9;]*m//g' -- "$log" | grep -aF '(Count: ')
+done < <({
+    cat -- "$log"
+    [[ ! -f $results ]] || tail -c "+$((older_bytes + 1))" -- "$results"
+} | LC_ALL=C sed -E 's/\x1b\[[0-9;]*m//g' | grep -aF '(Count: ')
 ran=0
 for count in "${counts[@]}"; do
     ran=$((ran + count))
