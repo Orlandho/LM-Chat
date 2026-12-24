@@ -40,6 +40,7 @@ from ...agent.events import (
     TurnFinished,
 )
 from ...agent.tool_calling_loop import ToolCallingAgentLoop
+from ...app.chat import ChatController
 from ...app.history import QUARANTINE_DIR, STORAGE_PATH_VARIABLE, ChatSession, HistoryStore
 from ...app.sessions import SessionManager
 from ...app.settings import AppSettings, ProviderProfile
@@ -340,7 +341,7 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         def refuse(_view: ChatWindow, _messages: Sequence[Message]) -> None:
             raise TypeError("refused")
 
-        logger = logging.getLogger(ChatWindow.__module__)
+        logger = logging.getLogger(ChatController.__module__)
         logger.disabled = True  # the traceback is expected; Kit fails tests that log errors
         try:
             with patch.object(ChatWindow, "show_messages", refuse):
@@ -512,7 +513,7 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
                 raise TypeError("refused")
             show(event)
 
-        logger = logging.getLogger(ChatWindow.__module__)
+        logger = logging.getLogger(ChatController.__module__)
         logger.disabled = True  # the traceback is expected; Kit fails tests that log errors
         try:
             with patch.object(window, "show_event", refuse):
@@ -603,7 +604,7 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
             await asyncio.gather(turn, return_exceptions=True)
 
         async def send_and_crash() -> None:
-            logger = logging.getLogger(ChatWindow.__module__)
+            logger = logging.getLogger(ChatController.__module__)
             logger.disabled = True  # the traceback is expected; Kit fails tests that log errors
             try:
                 with patch.object(ToolCallingAgentLoop, "run_turn", _crash):

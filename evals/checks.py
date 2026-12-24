@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from orlandodorival.lm_chat.agent._bad_arguments import CUT_OFF_TEXTS, NOT_RUN_TEXTS
-from orlandodorival.lm_chat.agent.tool_calling_loop import REPEATED_DENIAL_TEXT
+from orlandodorival.lm_chat.agent.tool_executor import REPEATED_DENIAL_TEXT
 from orlandodorival.lm_chat.domain.messages import Message, Role, ToolCall
 from orlandodorival.lm_chat.domain.scene import DeletePrims, SceneOp
 from orlandodorival.lm_chat.domain.tools import ToolEffect, ToolSpec

@@ -24,8 +24,9 @@ rewrite. This page is the short path through it. Package paths are relative to
 |---|---|
 | Contracts first: frozen values, one stream event union, ports as Protocols | `domain/events.py`, `providers/base.py`, `scene/gateway.py`, `tools/base.py`, `agent/loop.py` |
 | Layering enforced by tests, not by convention | `tests/v2/test_import_boundaries.py`, `tests/v2/test_import_isolation.py` |
-| The loop enforces approval and budgets; every turn that is not cancelled ends with `TurnFinished`, and when the tool-round or repair budget runs out, one last request asks for an answer | `agent/tool_calling_loop.py` (module docstring, `_prepare`, `_TurnState`) |
-| Untrusted output is enveloped and escaped | `wrap_untrusted` in `agent/tool_calling_loop.py` |
+| One piece asks for approval and runs a tool, for the chat and for the MCP server; neither holds a tool | `agent/tool_executor.py`, `tests/v2/agent/test_tool_executor.py` |
+| The loop enforces budgets; every turn that is not cancelled ends with `TurnFinished`, and when the tool-round or repair budget runs out, one last request asks for an answer | `agent/tool_calling_loop.py` (module docstring, `_run_calls`, `_TurnState`) |
+| Untrusted output is enveloped and escaped | `wrap_untrusted` in `agent/untrusted.py` |
 | All-or-nothing scene batches as one undo step, with rollback | `kit/undo.py`, `kit/scene_gateway.py` (module docstrings explain Kit command quirks) |
 | `run_python` is off by default, and documented as trusted code, not a sandbox | `app/compose.py`, `tools/run_python.py`, `kit/python_executor.py` |
 | Provider streams never raise; failures become one `StreamError` | `providers/_http.py`, `providers/openai_compat.py`, `providers/anthropic.py`, `providers/gemini.py` |
