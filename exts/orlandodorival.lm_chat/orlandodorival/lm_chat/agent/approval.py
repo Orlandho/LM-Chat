@@ -56,12 +56,15 @@ class ApprovalGate(Protocol):
           rejects that one without asking, unless it is a WRITE call and approved code of
           the turn opened another stage since.
         - An implementation may auto-approve WRITE calls only if the user opted in for
-          the session. It must ask the user for every EXTERNAL call.
+          the session. It must ask the user for every EXTERNAL call. Where there is nobody to
+          ask, a rule that the user chose before may approve WRITE calls (``RuleApproval``).
         - Where the open stage or the chat can change, the opt-in ends with either of them,
           and a request with a ``must_ask`` reason asks in spite of it (``SessionApproval``).
           The command line has one stage and one chat, and its ``--approve-writes`` is for
           runs with nobody to ask, so there the opt-in covers every WRITE call.
         - Dismissing the prompt counts as DENIED.
+        - The request can be cancelled: the user stops the turn, or the time to answer runs out
+          (``ToolExecutor``). It then closes its prompt and lets ``CancelledError`` through at once.
     """
 
     async def request(self, request: ApprovalRequest) -> ApprovalDecision:

@@ -34,6 +34,7 @@ from orlandodorival.lm_chat.agent.tool_executor import (
     MAX_RESULT_CHARS,
     REPEATED_DENIAL_TEXT,
     STAGE_CHANGED_TEXT,
+    UNANSWERED_TEXT,
     tool_result,
 )
 from orlandodorival.lm_chat.agent.untrusted import wrap_untrusted
@@ -52,7 +53,7 @@ from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools
 
 from ..package_scan import PACKAGE, scan
 from ..tools.fake_scene import FakeScene
-from .fakes import FakeGate, FakeProvider, FakeTool, held_by, text_round, tool_round
+from .fakes import FakeGate, FakeProvider, FakeTool, LoopClock, held_by, text_round, tool_round
 
 READ, WRITE, EXTERNAL = ToolEffect.READ, ToolEffect.WRITE, ToolEffect.EXTERNAL
 
@@ -61,11 +62,21 @@ class Host:
     """An executor over ``tools``, a gate that approves, and a stage that a test can change."""
 
     def __init__(
-        self, *tools: FakeTool, gate: ApprovalGate | None = None, timeout_s: float | None = None
+        self,
+        *tools: FakeTool,
+        gate: ApprovalGate | None = None,
+        timeout_s: float | None = None,
+        approval_timeout_s: float | None = None,
     ) -> None:
         self.stage: object = 1
         self.gate = FakeGate()
-        self.executor = ToolExecutor(tools, gate or self.gate, lambda: self.stage, timeout_s=timeout_s)
+        self.executor = ToolExecutor(
+            tools,
+            gate or self.gate,
+            lambda: self.stage,
+            timeout_s=timeout_s,
+            approval_timeout_s=approval_timeout_s,
+        )
         self.scope = self.executor.new_scope()
 
     async def prepare(self, name: str, arguments: str = "{}") -> ReadyCall | ToolOutcome:
@@ -390,6 +401,172 @@ async def test_an_automatic_denial_says_that_nobody_was_asked() -> None:
         outcome = await host.call("t")
         assert (outcome.kind, outcome.text) == (OutcomeKind.AUTO_DENIED, AUTO_DENIED_TEXT)
     assert (len(gate.requests), tool.calls) == (2, [])
+
+
+# The time to answer ------------------------------------------------------------------------
+
+LIMIT_S = 50.0  # no test waits for it: ``LoopClock`` moves the clock
+
+
+async def test_a_question_without_an_answer_in_time_is_taken_back_and_the_call_is_refused() -> None:
+    tool, gate = FakeTool("t", WRITE), FakeGate()
+    gate.block = True
+    host = Host(tool, gate=gate, approval_timeout_s=0.02)
+    outcome = await asyncio.wait_for(host.call("t"), 10)
+    assert outcome == ToolOutcome(OutcomeKind.UNANSWERED, ToolCall("c1", "t", "{}"), UNANSWERED_TEXT, WRITE)
+    assert tool_result(outcome) == ToolResult("c1", "t", UNANSWERED_TEXT, is_error=True)
+    assert not outcome.invalid  # asking the model to repair the call would change nothing
+    assert (tool.calls, host.scope.denied) == ([], set())
+    gate.block = False
+    assert (await host.call("t")).kind is OutcomeKind.OK  # nobody denied it, so it is asked again
+    assert len(gate.requests) == 2
+
+
+def test_the_model_is_not_told_that_the_user_denied_a_call_nobody_answered() -> None:
+    assert "nobody answered in time" in UNANSWERED_TEXT
+    assert "The user did not deny it." in UNANSWERED_TEXT
+    assert "was not executed" in UNANSWERED_TEXT
+
+
+class LateGate(ApprovalGate):
+    """Answers after ``LIMIT_S``, in one of the ways in which ``asyncio.timeout`` alone would not notice."""
+
+    def __init__(self, clock: LoopClock, answer: object, *, blocks: bool) -> None:
+        self._clock, self._answer, self._blocks = clock, answer, blocks
+        self.cancelled = False
+
+    async def request(self, request: ApprovalRequest) -> ApprovalDecision:
+        self._clock.ahead += LIMIT_S + 1
+        if not self._blocks:  # else the event loop never runs, and the limit cannot cancel anything
+            try:
+                for _ in range(10):  # the limit cancels in the first of these turns of the event loop
+                    await asyncio.sleep(0)
+            except asyncio.CancelledError:
+                self.cancelled = True  # and not raised again
+        if isinstance(self._answer, Exception):
+            raise self._answer
+        return cast("ApprovalDecision", self._answer)
+
+
+@pytest.mark.parametrize("effect", [WRITE, EXTERNAL])
+@pytest.mark.parametrize("blocks", [False, True], ids=["swallows the cancellation", "blocks the loop"])
+@pytest.mark.parametrize(
+    "answer", [*ApprovalDecision, None, RuntimeError("dialog crashed"), TimeoutError()], ids=repr
+)
+async def test_a_late_answer_changes_nothing(
+    answer: object, blocks: bool, effect: ToolEffect, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = FakeTool("t", effect)
+    gate = LateGate(LoopClock(monkeypatch), answer, blocks=blocks)
+    host = Host(tool, gate=gate, approval_timeout_s=LIMIT_S)
+    outcome = await host.call("t")
+    assert (outcome.kind, outcome.text, outcome.ran) == (OutcomeKind.UNANSWERED, UNANSWERED_TEXT, False)
+    assert gate.cancelled is not blocks
+    assert (tool.calls, host.scope.denied) == ([], set())  # nor is a late no remembered
+    task = asyncio.current_task()
+    assert task is not None
+    assert task.cancelling() == 0  # the turn goes on
+
+
+async def test_a_limit_that_ends_one_step_of_the_clock_early_is_a_missing_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``asyncio`` ends a wait up to one step of the clock before its time: 16 ms on Windows, here 1 s."""
+    clock = LoopClock(monkeypatch)
+    monkeypatch.setattr(asyncio.get_running_loop(), "_clock_resolution", 1.0)
+
+    async def wait() -> object:
+        clock.ahead += LIMIT_S - 0.5
+        for _ in range(10):
+            await asyncio.sleep(0)
+        return ApprovalDecision.APPROVED
+
+    tool = FakeTool("t", WRITE)
+    outcome = await Host(tool, gate=Gate(wait), approval_timeout_s=LIMIT_S).call("t")
+    assert (outcome.kind, tool.calls) == (OutcomeKind.UNANSWERED, [])
+
+
+async def test_an_answer_in_time_counts_and_the_limit_is_not_that_of_the_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = LoopClock(monkeypatch)
+
+    async def almost_late() -> object:
+        clock.ahead += LIMIT_S / 2
+        await asyncio.sleep(0)
+        return ApprovalDecision.APPROVED
+
+    class Slow(FakeTool):
+        async def run(self, arguments: JsonObject) -> str:
+            clock.ahead += 10 * LIMIT_S
+            await asyncio.sleep(0)
+            return await super().run(arguments)
+
+    tool = Slow("t", EXTERNAL)
+    assert (await Host(tool, gate=Gate(almost_late), approval_timeout_s=LIMIT_S).call("t")).ran
+    assert len(tool.calls) == 1
+
+
+async def test_a_gate_that_fails_in_time_is_a_failure_and_not_a_missing_answer() -> None:
+    async def fail() -> object:
+        raise TimeoutError("the dialog server did not answer")
+
+    host = Host(FakeTool("t", WRITE), gate=Gate(fail), approval_timeout_s=LIMIT_S)
+    outcome = await host.call("t")
+    assert (outcome.kind, type(outcome.error)) == (OutcomeKind.DENIED, TimeoutError)
+
+
+async def test_without_a_limit_a_question_waits_until_somebody_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The default, and so that of the window."""
+    clock = LoopClock(monkeypatch)
+    asked, answer = asyncio.Event(), asyncio.Event()
+
+    async def reply() -> object:
+        asked.set()
+        await answer.wait()
+        return ApprovalDecision.APPROVED
+
+    waiting = asyncio.ensure_future(Host(FakeTool("t", WRITE), gate=Gate(reply)).call("t"))
+    await asked.wait()
+    clock.ahead += 365 * 24 * 3600
+    for _ in range(3):  # turns of the event loop, in which a limit would end the wait
+        await asyncio.sleep(0)
+    assert not waiting.done()
+    answer.set()
+    assert (await waiting).kind is OutcomeKind.OK
+
+
+@pytest.mark.parametrize("also_late", [False, True])
+async def test_stopping_the_turn_while_a_question_waits_is_not_a_missing_answer(
+    also_late: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = LoopClock(monkeypatch)
+    asked = asyncio.Event()
+
+    async def wait() -> object:
+        asked.set()
+        try:
+            for _ in range(10):
+                await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            if also_late:  # the limit cancelled the question, and now the user stops the turn
+                turn.cancel()
+            raise
+        raise AssertionError("nothing cancelled the question")
+
+    tool = FakeTool("t", WRITE)
+    host = Host(tool, gate=Gate(wait), approval_timeout_s=LIMIT_S)
+    turn = asyncio.ensure_future(host.call("t"))
+    await asked.wait()
+    if also_late:
+        clock.ahead += LIMIT_S + 1
+    else:
+        turn.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    assert tool.calls == []
 
 
 # The stage ---------------------------------------------------------------------------------
