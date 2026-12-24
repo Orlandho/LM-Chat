@@ -29,7 +29,13 @@ import omni.usd
 from omni import ui
 from omni.kit import ui_test
 
-from ...agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest, SessionApproval
+from ...agent.approval import (
+    ApprovalDecision,
+    ApprovalGate,
+    ApprovalRequest,
+    RuleApproval,
+    SessionApproval,
+)
 from ...agent.events import (
     CUT_TEXTS,
     NO_ANSWER_TEXT,
@@ -166,12 +172,12 @@ class FakeServiceFactory(ServiceFactory):
         self._resources = tuple(resources)
         self._budgets = budgets or AgentBudgets()
 
-    async def build(self, approval: ApprovalGate) -> Services:
+    async def build(self, approval: ApprovalGate | None) -> Services:
         """See ``ServiceFactory.build``."""
         settings = AgentSettings(
             model="fake-model", system_prompt="You are a test assistant.", budgets=self._budgets
         )
-        loop = ToolCallingAgentLoop(self._provider, self._tools, approval, None, settings)
+        loop = ToolCallingAgentLoop(self._provider, self._tools, approval or RuleApproval(), None, settings)
         return Services(loop, "fake provider", (*self._resources, self._provider))
 
 

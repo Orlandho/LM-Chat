@@ -6,7 +6,8 @@ Owner: work piece (d), kit and UI.
 
 Startup:
     1. The approval gate, the chat controller and the window are created at once, so
-       the window shows even when the agent cannot start.
+       the window shows even when the agent cannot start. In an app without an interface there
+       is no window: see "Without a window" below.
     2. A ``ServiceFactory`` builds the agent graph in a task on Kit's loop
        (``asyncio.ensure_future``), so MCP servers start without blocking the main
        thread. ``DefaultServiceFactory`` loads the settings (``app.environment``) and calls
@@ -34,6 +35,18 @@ Startup:
     4. The gate and the controller share one ``SessionApproval``, whose stage is the one open
        in Kit. The extension observes the stage events OPENED and CLOSED only to refresh what
        the window says about it: the opt-in itself compares stages when it is used.
+
+Without a window (LMCHAT-104): the setting ``/exts/orlandodorival.lm_chat/window`` is ``auto``, ``on`` or
+``off`` (``kit._window_setting``), and is read when the extension starts. By default there is a window if the
+app has an interface. Without one, the agent works the same, and:
+
+- ``kit.window`` and ``kit.approval``, the modules that draw, are not imported. They are imported in
+  ``_create_window`` and nowhere else, so this module never needs ``omni.ui``
+  (``tests/v2/test_import_boundaries.py`` checks it);
+- there is nobody to ask, so the factory gets None as the approval gate, and the settings decide
+  (``app.compose.build_services``): by default every change is refused;
+- the controller tells ``app.log_view.LogView``, which logs the status and what goes wrong;
+- code in the app sends messages with ``get_extension().controller.submit(text)``.
 
 Shutdown (extension disabled): cancel the running turn, deny any open approval prompt,
 close the window, then await ``McpHub.aclose`` and ``ChatProvider.aclose`` in a task on
@@ -74,11 +87,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib
 import logging
 from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, TypeVar, cast
 
 import carb.settings
 import omni.ext
@@ -96,21 +110,26 @@ from ..app.compose import (
     close_resources,
 )
 from ..app.environment import load_settings
+from ..app.log_view import LogView
 from ..app.sessions import open_saved_chats
 from ..app.settings import AppSettings
 from ..domain.errors import LMChatError
 from ..providers.presets import create_provider
 from ..tools.mcp import kill_all_now
-from .approval import KitApprovalGate
+from ._window_setting import MAIN_WINDOW_EXTENSIONS, UI_EXTENSION, WINDOW_SETTING, plan_window
 from .python_executor import KitPythonExecutor
 from .scene_gateway import KitSceneGateway, unregister_commands
-from .window import ChatWindow
+
+if TYPE_CHECKING:  # they import omni.ui, which an app without an interface does not have
+    from .approval import KitApprovalGate
+    from .window import ChatWindow
 
 __all__ = [
     "CONNECT_ON_STARTUP_SETTING",
     "EXIT_CLOSE_TIMEOUT_S",
     "SAVE_HISTORY_SETTING",
     "SYSTEM_PROMPT",
+    "WINDOW_SETTING",
     "AsyncClosable",
     "DefaultServiceFactory",
     "LMChatExtension",
@@ -122,6 +141,7 @@ __all__ = [
 ]
 
 _LOG = logging.getLogger(__name__)
+_Part = TypeVar("_Part")
 
 CONNECT_ON_STARTUP_SETTING = "/exts/orlandodorival.lm_chat/connectOnStartup"
 SAVE_HISTORY_SETTING = "/exts/orlandodorival.lm_chat/saveHistory"
@@ -136,8 +156,10 @@ _KILL_TIMEOUT_S = 2.0
 class ServiceFactory(Protocol):
     """Builds the agent graph around the extension's approval gate."""
 
-    async def build(self, approval: ApprovalGate) -> Services:
+    async def build(self, approval: ApprovalGate | None) -> Services:
         """Build every service. On failure, release what was built and raise.
+
+        ``approval`` None says that there is no window, so nobody to ask.
 
         Raises:
             LMChatError: a configuration or provider problem the user can fix.
@@ -172,7 +194,7 @@ class DefaultServiceFactory(ServiceFactory):
             return self._settings
         return load_settings(self._settings_path)
 
-    async def build(self, approval: ApprovalGate) -> Services:
+    async def build(self, approval: ApprovalGate | None) -> Services:
         """See ``ServiceFactory.build``."""
         return await build_services(
             self.load_settings(),
@@ -187,6 +209,43 @@ def _flag(path: str) -> bool:
     """A boolean Kit setting; true when unset."""
     value = cast(object, carb.settings.get_settings().get(path))
     return True if value is None else bool(value)
+
+
+def _enabled(extension: str) -> bool:
+    """Whether ``extension``, a name without a version, is enabled in this app."""
+    manager = omni.kit.app.get_app().get_extension_manager()
+    return bool(cast(object, manager.is_extension_enabled(extension)))
+
+
+def _can_draw() -> bool:
+    """Whether ``omni.ui`` is enabled and can be imported."""
+    if not _enabled(UI_EXTENSION):
+        return False
+    try:
+        importlib.import_module(UI_EXTENSION)
+    except ImportError:
+        _LOG.warning("LM-Chat cannot import %s, although it is enabled", UI_EXTENSION, exc_info=True)
+        return False
+    return True
+
+
+def _wants_window() -> bool:
+    """Whether to create the window (``WINDOW_SETTING``). The log says why when there is none."""
+    plan = plan_window(
+        cast(object, carb.settings.get_settings().get(WINDOW_SETTING)),
+        can_draw=_can_draw,
+        has_main_window=lambda: any(map(_enabled, MAIN_WINDOW_EXTENSIONS)),
+    )
+    for level, text in plan.log:
+        _LOG.log(level, "LM-Chat: %s", text)
+    return plan.create
+
+
+def _of_the_window(part: _Part | None, name: str) -> _Part:
+    """``part``, or an error that says why it is missing."""
+    if part is None:
+        raise RuntimeError(f"LM Chat started without its window, so it has no {name} ({WINDOW_SETTING})")
+    return part
 
 
 _running: list[LMChatExtension] = []
@@ -255,7 +314,7 @@ class LMChatExtension(omni.ext.IExt):
     """Builds the object graph on startup and tears it down on shutdown or app exit."""
 
     def on_startup(self, ext_id: str) -> None:
-        """Show the chat window and start connecting."""
+        """Show the chat window, if the app has an interface, and start connecting."""
         self._ext_id = ext_id
         self._services: Services | None = None
         self._connect_task: asyncio.Task[None] | None = None
@@ -264,10 +323,14 @@ class LMChatExtension(omni.ext.IExt):
         self._quitting = False
         self._exit_done = False
         self._session_approval = SessionApproval(KitSceneGateway().stage_key)
-        self._approval = KitApprovalGate(self._session_approval)
+        self._approval: KitApprovalGate | None = None
+        self._window: ChatWindow | None = None
         sessions, notice = open_saved_chats() if _flag(SAVE_HISTORY_SETTING) else (None, None)
         self._controller = ChatController(sessions, self._session_approval)
-        self._window = ChatWindow(self._controller)
+        if _wants_window():
+            self._create_window()
+        else:
+            self._controller.bind_view(LogView())
         self._controller.restore_latest()
         if notice:
             self._controller.notify(notice)
@@ -281,6 +344,7 @@ class LMChatExtension(omni.ext.IExt):
             self._on_pre_shutdown,
             use="close its services before Kit exits",
         )
+        # The window shows whether stage changes are approved for the session. Without it, they never are.
         self._stage_subs = tuple(
             _observe(
                 partial(_stage_event_name, event),
@@ -288,10 +352,19 @@ class LMChatExtension(omni.ext.IExt):
                 use=f"refresh its window when a stage is {event.lower()}",
             )
             for event in ("OPENED", "CLOSED")
+            if self._window is not None
         )
         _running.append(self)
         if _flag(CONNECT_ON_STARTUP_SETTING):
             self.connect(DefaultServiceFactory())
+
+    def _create_window(self) -> None:
+        """Import the modules that draw, and create the approval gate and the window."""
+        from .approval import KitApprovalGate  # noqa: PLC0415 - needs omni.ui
+        from .window import ChatWindow  # noqa: PLC0415 - needs omni.ui
+
+        self._approval = KitApprovalGate(self._session_approval)
+        self._window = ChatWindow(self._controller)
 
     def on_shutdown(self) -> None:
         """Release every resource created in ``on_startup``."""
@@ -302,7 +375,8 @@ class LMChatExtension(omni.ext.IExt):
         self._release_services()
         if may_be_exit:
             self._close_for_exit()
-        self._window.destroy()
+        if self._window is not None:
+            self._window.destroy()
         unregister_commands()
         if self in _running:
             _running.remove(self)
@@ -315,7 +389,8 @@ class LMChatExtension(omni.ext.IExt):
         connecting = self._connect_task
         if connecting is not None:
             connecting.cancel()
-        self._approval.close()
+        if self._approval is not None:
+            self._approval.close()
         services, self._services = self._services, None
         # Releases of replaced graphs are awaited, not cancelled.
         pending = (*(task for task in (turn, connecting) if task is not None), *self._releases)
@@ -359,13 +434,21 @@ class LMChatExtension(omni.ext.IExt):
 
     @property
     def window(self) -> ChatWindow:
-        """The chat window."""
-        return self._window
+        """The chat window.
+
+        Raises:
+            RuntimeError: the extension runs without it.
+        """
+        return _of_the_window(self._window, "chat window")
 
     @property
     def approval(self) -> KitApprovalGate:
-        """The approval gate shared by every connection."""
-        return self._approval
+        """The approval gate shared by every connection: the one that asks in a prompt window.
+
+        Raises:
+            RuntimeError: the extension runs without a window, so there is nobody to ask.
+        """
+        return _of_the_window(self._approval, "approval prompt")
 
     @property
     def services(self) -> Services | None:

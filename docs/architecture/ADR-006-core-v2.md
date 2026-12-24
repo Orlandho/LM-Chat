@@ -163,6 +163,23 @@ terminal event.
   call, and the host adds its messages to the history. Otherwise the history does not change.
   Until LMCHAT-84 it never changed, so the model did not know of a change that stayed.
 
+### Without a window
+
+Since LMCHAT-104 the extension also runs in a Kit app without an interface.
+
+- `omni.ui`, `omni.kit.uiapp` and `omni.kit.mainwindow` are optional dependencies. Kit does not enable an
+  optional dependency, but
+  [starts it first if the app has it](https://docs.omniverse.nvidia.com/kit/docs/kit-manual/latest/guide/extensions_advanced.html),
+  so in an app with an interface nothing changes. NVIDIA
+  [allows this](https://github.com/NVIDIA-Omniverse/kit-app-template/blob/main/templates/apps/kit_service/README.md#customization)
+  for an extension that a headless service also uses, if its imports are guarded too.
+- Only `kit/window.py` and `kit/approval.py` import `omni.ui`, and `kit/extension.py` imports them only when
+  it creates the window. A test checks it on the source.
+- The setting `/exts/orlandodorival.lm_chat/window` is `auto`, `on` or `off`. `auto` looks for what the
+  window needs, never for a Kit version or for `--no-window`, which keeps the interface.
+- Without a window the approval gate is None: `build_services` puts in its place the rule that the user chose
+  in the settings, which refuses every change by default. `LogView` is the `ChatView`.
+
 ### Security model
 
 1. **Typed tools are the main path.** Scene changes go through `SceneOp` batches.

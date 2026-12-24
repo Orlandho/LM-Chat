@@ -293,6 +293,76 @@ Then turn the LM Chat extension off and on in **Window > Extensions**, or restar
 - The CLI reads the same file but ignores this field. It has its own switch,
   [`--enable-run-python`](CLI.md).
 
+## Without a window
+
+The Kit setting `/exts/orlandodorival.lm_chat/window` says whether LM Chat creates its window:
+
+| Value | Window |
+|---|---|
+| `auto` (default) | If the app has an interface: `omni.ui` and a main window (`omni.kit.uiapp` or `omni.kit.mainwindow`) |
+| `on` | Always, if `omni.ui` is there. If it is not, the log has a warning and LM Chat goes on without the window |
+| `off` | Never |
+
+`true` and `false` work as `on` and `off`. Any other value counts as `auto`, with a warning. Set it in the
+`.kit` file of your app or when you start it, for example with `--/exts/orlandodorival.lm_chat/window=off`. It
+is read when the extension starts. If you turn on the interface of a running app later, turn LM Chat off and
+on to get its window.
+
+- `--no-window` hides the window of an app, but the app keeps its interface, so `auto` still creates the chat
+  window and LM Chat waits for an approval that nobody can give. For such an app on a server, use `off`.
+- Without the window there is nobody to ask, so [a rule decides](#approvals-without-a-window). By default the agent only
+  reads: every change is refused, and the model is told so. `run_python` and the tools of MCP servers are
+  always refused.
+- The status, the notices and the errors of the model's server go to the log. What was said in the chat
+  does not, but some servers repeat part of a request in the error with which they refuse it. LM Chat cuts that
+  text to 300 characters and takes the key out. Kit shows only warnings and errors in the console unless you
+  start it with `--info`.
+- The settings file, the environment variables and the saved chats work as with the window.
+
+Python code inside the app sends the messages. For example, `ask_lm_chat.py`:
+
+```python
+import asyncio
+
+import omni.kit.app
+import omni.usd
+from orlandodorival.lm_chat.kit.extension import get_extension
+
+
+async def ask(text: str) -> str:
+    controller = get_extension().controller
+    for _ in range(600):  # up to a minute, for the server of the model and the MCP servers
+        if controller.connected:
+            break
+        await asyncio.sleep(0.1)
+    before = len(controller.history)  # the last saved chat goes on
+    turn = controller.submit(text)
+    if turn is None:  # not connected, or another message has no answer yet
+        return controller.status
+    await turn
+    new = controller.history[before:]
+    return new[-1].content if new and new[-1].role == "assistant" else "No answer. The log says why."
+
+
+async def main() -> None:
+    try:
+        opened, error = await omni.usd.get_context().open_stage_async("C:/scenes/robot.usda")
+        print(await ask("What is in the stage?") if opened else error)
+    finally:  # without this, an error would leave Kit running
+        omni.kit.app.get_app().post_quit()
+
+
+asyncio.ensure_future(main())
+```
+
+Kit runs a script with [`--exec`](https://docs.omniverse.nvidia.com/kit/docs/kit-manual/107.0.3/guide/python_scripting.html):
+
+```text
+kit --no-window --ext-folder <folder> --enable omni.kit.loop-default --enable orlandodorival.lm_chat --exec ask_lm_chat.py
+```
+
+This has been tested only outside Kit so far ([QA matrix](QA_MATRIX.md)).
+
 ## Saved chats in the Kit window
 
 - Saved chats can be filtered by title only; there is no search in message text.

@@ -16,7 +16,7 @@ listed for it.
 | `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests and the CLI); `UsdFileStage` (a stage opened from a file, with checkpoints and saving); `LayerHistory` (what undo keeps of each layer). | `domain` |
 | `tools/` | `Tool` port; scene tools, `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
 | `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; `ToolExecutor`, the only code that runs a tool; UI events. | `domain`, `providers`, `scene`, `tools` |
-| `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), atomic owner-only JSON files, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, and `build_services`, the Kit-free composition of the agent graph. | `domain`, `providers`, `scene`, `tools`, `agent` |
+| `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), atomic owner-only JSON files, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, `LogView` (the view of an app without a window: the log), and `build_services`, the Kit-free composition of the agent graph. | `domain`, `providers`, `scene`, `tools`, `agent` |
 | `cli/` | The command-line host: the headless `StageSession` API (`open_stage`, `open_session`), the terminal approval gate, the REPL and `--json` output, and `run_python` in the CLI process (off by default). | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
 | `mcp_server/` | The MCP server on a USD file: the scene tools with annotations and structured results, `undo_last`, `save_stage`, and the stdio command. | `domain`, `scene`, `tools`, `agent` |
 | `kit/` | The single `IExt`, the omni.ui window, `KitApprovalGate`, `KitSceneGateway`, `KitPythonExecutor`, `atomic_undo_group`, and the Kit side of start-up and shutdown. | everything except `cli` and `mcp_server` |
@@ -209,7 +209,11 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 `kit/extension.py` supplies the Kit pieces and `app/compose.py` wires the rest:
 
 1. On startup the extension creates the approval gate, the chat controller and the
-   window, so the window shows even if the agent cannot start.
+   window, so the window shows even if the agent cannot start. In an app without an interface
+   it creates only the controller, with `LogView`: `kit/_window_setting.py` decides, from the
+   setting `/exts/orlandodorival.lm_chat/window` and what the app has. The modules that import
+   `omni.ui` (`kit/window.py`, `kit/approval.py`) are then not imported, and `build_services`
+   gets no gate, so the rule of the settings answers in its place.
 2. `DefaultServiceFactory.build` then runs in a task on Kit's loop. It loads the
    settings (`app/environment.py`: the file, then the `LM_CHAT_` variables over it, as in the
    CLI) and calls `build_services` with Kit's scene gateway,
@@ -244,7 +248,9 @@ at startup. The Kit tests turn it off and call `LMChatExtension.connect` themsel
 | MCP server through the SDK's client, in memory and as a stdio process | `tests/v2/mcp_server/` | pytest, CI |
 | Prompt injection and approval bypass, with a scripted model that obeys every injected instruction | `tests/v2/security/` | pytest, CI |
 | Evaluation harness, with scripted models | `tests/v2/evals/` | pytest, CI |
+| When there is a window | `tests/v2/test_kit_window_setting.py` | pytest, CI |
 | Extension, window and approval prompt (real loop; scripted provider and recording tools) | `kit/tests/test_smoke.py` | Kit, local |
+| The extension without its window | `kit/tests/test_no_window.py` | Kit, local |
 | End to end: scripted provider, real loop, `KitSceneGateway`, approval | `kit/tests/test_acceptance.py` | Kit, local |
 | `KitSceneGateway` commands, undo and rollback | `kit/tests/test_scene_gateway.py` | Kit, local |
 | Scene editing through `apply_scene_ops`, with undo | `kit/tests/test_editing.py` | Kit, local |

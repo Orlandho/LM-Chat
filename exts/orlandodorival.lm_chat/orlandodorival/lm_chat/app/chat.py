@@ -4,7 +4,8 @@
 
 ``ChatController`` holds the open chat and runs its turns. What there is to show goes to a
 ``ChatView``. In Kit that is ``kit.window.ChatWindow``, which only draws and passes the clicks on, so
-the window can change without this module, and pytest covers everything here. It works with no view too.
+the window can change without this module, and pytest covers everything here. Without a window it is
+``app.log_view.LogView``. It works with no view too.
 
 Threading and async (ADR-006, concurrency model):
     - Everything here runs on the host's main thread and its asyncio loop, in Kit those of Kit.
@@ -57,12 +58,18 @@ from ..domain.messages import Message, Role
 from .history import SessionSummary
 from .sessions import SessionManager
 
-__all__ = ["DISCARD_LABEL", "ChatController", "ChatView"]
+__all__ = ["DISCARD_LABEL", "END_NOTICES", "ChatController", "ChatView"]
 
 _LOG = logging.getLogger(__name__)
 
 DISCARD_LABEL = "Discard and continue"
 """The button that ``ChatView.show_discard_offer`` offers; the text of the offer names it."""
+
+END_NOTICES: dict[TurnEndReason, str] = {
+    TurnEndReason.TOOL_BUDGET_EXHAUSTED: "Stopped calling tools: the tool round limit was reached.",
+    TurnEndReason.REPAIR_BUDGET_EXHAUSTED: "Stopped calling tools: too many invalid tool calls.",
+}
+"""What a view shows when a budget ended the turn."""
 
 _CANNOT_SEND = "Cannot send yet."
 _MAX_NAMED_TURNS = 5
@@ -452,7 +459,8 @@ class ChatController:
         if error is None:
             done = go()
             if notice:  # after ``go``, which clears the transcript
-                self.notify(notice)
+                # Not ``notify``: it quotes the prompt, and ``SessionManager`` logged it with the ids.
+                self._render(lambda view: view.show_notice(notice))
             return done
         self._refused = go
         turns = _name_turns(self._history[self._saved :])
