@@ -3,12 +3,13 @@
 """A program that prints what Omniverse Kit prints when it runs the Kit tests, for ``test_run_kit_tests.py``.
 
 It stands in for Kit only to test the two scripts that start it: Kit's license does not allow it on the
-machines of CI. The text is that of Kit 107.3.7, 110.4.1 and 110.4.2, colors included.
+machines of CI. The text is that of Kit 107.3.7, 110.4.1 and 110.4.2, colors included. All three write the
+summary to a file, and only 107.3.7 prints it too.
 
 The scripts run it through a launcher called ``kit``. The variable ``SIMULATED_KIT`` holds the case, as JSON:
-``count`` (how many tests ran), ``exit_code``, ``summaries`` (how many times it prints the summary, 1 if not
-given), ``crash`` (end before the summary), ``children`` (start two that never end: ``polite`` ones, or
-``stubborn`` ones that do not end when asked to) and ``hang`` (never end).
+``count`` (how many tests ran), ``exit_code``, ``summaries`` (how many times it prints the summary: 1 if not
+given, as Kit 107, and 0 as Kit 110), ``crash`` (end before the summary), ``children`` (start two that never
+end: ``polite`` ones, or ``stubborn`` ones that do not end when asked to) and ``hang`` (never end).
 It writes its arguments to the file in ``record``, and makes the one in ``started`` when the children run.
 """
 
