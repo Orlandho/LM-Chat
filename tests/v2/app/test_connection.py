@@ -579,6 +579,48 @@ async def test_every_older_graph_is_closed_before_the_next_one_is_built() -> Non
     assert model.clients == 0
 
 
+@pytest.mark.parametrize("steps", [1, 2, 3])
+async def test_a_newer_connection_does_not_cut_the_closing_of_the_old_graph(steps: int) -> None:
+    """The second ``connect`` is cancelled while it waits until the first graph is closed."""
+    host, model = Host(stop_at=inf), Model()
+    await host.connect(model)
+    host.connection.connect(Factory(model.client))
+    for _ in range(steps):
+        await asyncio.sleep(0)
+    await host.connect(model)
+    assert (model.clients, model.most_clients) == (1, 1)
+    await host.close()
+    assert model.clients == 0
+
+
+@pytest.mark.parametrize("how", ["close", "connect"])
+async def test_the_old_graph_is_open_until_its_turn_has_ended(how: str) -> None:
+    """A turn that is stopped still ends what it was doing, such as a call of an MCP server."""
+    model = Model()
+    began, clients_at_the_end = asyncio.Event(), 0
+
+    async def slow_to_stop() -> AsyncIterator[StreamEvent]:
+        nonlocal clients_at_the_end
+        try:
+            began.set()
+            await asyncio.Event().wait()
+        finally:
+            for _ in range(5):
+                await asyncio.sleep(0)
+            clients_at_the_end = model.clients
+        yield StreamError(ProviderErrorKind.UNKNOWN, "never")
+
+    model.scripts.append(slow_to_stop)
+    host = Host(stop_at=inf)
+    await host.connect(model)
+    host.send("Hi")
+    await _reached(began)
+    await (host.close() if how == "close" else host.connect(Model()))
+    assert clients_at_the_end == 1
+    await host.close()
+    assert model.clients == 0
+
+
 async def test_new_settings_end_the_tries_and_start_over(caplog: pytest.LogCaptureFixture) -> None:
     others = asyncio.all_tasks()
     host, old, new = Host(), Model(error=_down()), Model(error=_down())
@@ -680,7 +722,8 @@ async def test_an_mcp_server_that_is_starting_ends_with_its_graph(tmp_path: Path
     assert kill_all_now() == 0
 
 
-async def test_a_factory_that_ends_after_it_was_cancelled_leaves_nothing_open() -> None:
+@pytest.mark.parametrize("how", ["close", "connect"])
+async def test_a_factory_that_ends_after_it_was_cancelled_leaves_nothing_open(how: str) -> None:
     """``ServiceFactory`` is a port: another one may finish all the same."""
     host, model = Host(), Model()
 
@@ -695,10 +738,14 @@ async def test_a_factory_that_ends_after_it_was_cancelled_leaves_nothing_open() 
     model.hang()
     host.connection.connect(Stubborn(model.client))
     await _reached(model.waiting)
-    closing = host.connection.close()
+    other = Model()
+    ends = host.connection.close() if how == "close" else host.connection.connect(Factory(other.client))
     model.answers.set()
-    await asyncio.wait_for(closing, TIMEOUT_S)
+    await asyncio.wait_for(ends, TIMEOUT_S)
     assert model.clients == 0
+    assert other.clients == (how == "connect")
+    await host.close()
+    assert other.clients == 0
     assert host.connection.services is None
     assert not host.controller.connected
 
