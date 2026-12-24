@@ -21,9 +21,13 @@ from orlandodorival.lm_chat.agent import (
     ApprovalDecision,
     ApprovalGate,
     ApprovalRequest,
+    ApprovalRule,
+    CallReport,
     CallScope,
+    DecidedBy,
     OutcomeKind,
     ReadyCall,
+    RuleApproval,
     ToolCallFinished,
     ToolCallingAgentLoop,
     ToolCallStarted,
@@ -72,12 +76,14 @@ class Host:
     ) -> None:
         self.stage: object = 1
         self.gate = FakeGate()
+        self.reports: list[CallReport] = []
         self.executor = ToolExecutor(
             tools,
             gate or self.gate,
             lambda: self.stage,
             timeout_s=timeout_s,
             approval_timeout_s=approval_timeout_s,
+            on_call=self.reports.append,
         )
         self.scope = self.executor.new_scope()
 
@@ -647,6 +653,152 @@ async def test_an_approval_does_not_move_to_a_stage_that_another_call_of_the_sco
     assert host.scope.stage == host.stage == 2
     assert (await edit.run()).kind is OutcomeKind.STAGE_CHANGED
     assert write.calls == []
+
+
+# What an observer hears (LMCHAT-106) ---------------------------------------------------------
+
+
+class Teller(ApprovalGate):
+    """Says who decided, or nothing, and answers."""
+
+    def __init__(self, by: DecidedBy | None, decision: ApprovalDecision = ApprovalDecision.APPROVED) -> None:
+        self._by, self._decision = by, decision
+
+    async def request(self, request: ApprovalRequest) -> ApprovalDecision:
+        if self._by is not None:
+            request.tell(self._by)
+        return self._decision
+
+
+def _heard(host: Host) -> list[tuple[OutcomeKind, DecidedBy, bool]]:
+    """What was reported, and that ``run_s`` is there only for a tool that ran."""
+    assert all((report.run_s is not None) is report.outcome.ran for report in host.reports)
+    return [(report.outcome.kind, report.decided_by, report.outcome.ran) for report in host.reports]
+
+
+DENIED = ApprovalDecision.DENIED
+
+
+@pytest.mark.parametrize(
+    ("name", "gate", "heard"),
+    [
+        ("read", Teller(None, DENIED), (OutcomeKind.OK, DecidedBy.NOT_NEEDED, True)),
+        ("nothing", Teller(None), (OutcomeKind.UNKNOWN_TOOL, DecidedBy.NOT_ASKED, False)),
+        ("edit", Teller(DecidedBy.USER), (OutcomeKind.OK, DecidedBy.USER, True)),
+        ("edit", Teller(DecidedBy.SESSION), (OutcomeKind.OK, DecidedBy.SESSION, True)),
+        ("edit", Teller(DecidedBy.USER, DENIED), (OutcomeKind.DENIED, DecidedBy.USER, False)),
+        ("edit", Teller(None), (OutcomeKind.OK, DecidedBy.UNKNOWN, True)),
+        ("edit", RuleApproval(), (OutcomeKind.AUTO_DENIED, DecidedBy.RULE_DENY_ALL, False)),
+        (
+            "edit",
+            RuleApproval(ApprovalRule.APPROVE_WRITES),
+            (OutcomeKind.OK, DecidedBy.RULE_APPROVE_WRITES, True),
+        ),
+        (
+            "code",
+            RuleApproval(ApprovalRule.APPROVE_WRITES),
+            (OutcomeKind.AUTO_DENIED, DecidedBy.RULE_APPROVE_WRITES, False),
+        ),
+    ],
+    ids=lambda value: value if isinstance(value, str) else "",
+)
+async def test_an_observer_hears_once_how_a_call_ended_and_who_decided(
+    name: str, gate: ApprovalGate, heard: tuple[OutcomeKind, DecidedBy, bool]
+) -> None:
+    host = Host(FakeTool("read", READ), FakeTool("edit", WRITE), FakeTool("code", EXTERNAL), gate=gate)
+    outcome = await host.call(name)
+    assert _heard(host) == [heard]
+    assert host.reports[0].outcome is outcome
+
+
+async def test_an_observer_hears_that_a_repeated_call_was_not_asked_again() -> None:
+    host = Host(FakeTool("t", WRITE), gate=Teller(DecidedBy.USER, DENIED))
+    await host.call("t")
+    await host.call("t")
+    assert _heard(host) == [
+        (OutcomeKind.DENIED, DecidedBy.USER, False),
+        (OutcomeKind.REPEATED_DENIAL, DecidedBy.NOT_ASKED, False),
+    ]
+
+
+@pytest.mark.parametrize("blocks", [False, True])
+async def test_an_answer_that_came_too_late_is_nobody_s(
+    blocks: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Late(LateGate):
+        async def request(self, request: ApprovalRequest) -> ApprovalDecision:
+            answer = await super().request(request)
+            request.tell(DecidedBy.USER)
+            return answer
+
+    gate = Late(LoopClock(monkeypatch), ApprovalDecision.APPROVED, blocks=blocks)
+    host = Host(FakeTool("t", WRITE), gate=gate, approval_timeout_s=LIMIT_S)
+    await host.call("t")
+    assert _heard(host) == [(OutcomeKind.UNANSWERED, DecidedBy.NOBODY, False)]
+
+
+async def test_a_gate_that_fails_is_told_from_the_user() -> None:
+    host = Host(FakeTool("t", WRITE), gate=(gate := FakeGate()))
+    gate.raise_error = True
+    await host.call("t")
+    assert _heard(host) == [(OutcomeKind.DENIED, DecidedBy.GATE_FAILED, False)]
+
+
+async def test_an_approved_call_that_the_stage_stopped_keeps_who_approved_it() -> None:
+    host = Host(FakeTool("t", WRITE), gate=Teller(DecidedBy.USER))
+    ready = await host.ready("t")
+    assert host.reports == []  # it has not ended
+    host.stage = 2
+    await ready.run()
+    assert _heard(host) == [(OutcomeKind.STAGE_CHANGED, DecidedBy.USER, False)]
+
+
+async def test_an_observer_hears_of_a_call_that_was_cancelled_while_it_waited_or_ran() -> None:
+    waits, runs = FakeGate(), FakeTool("t", EXTERNAL, sleep_s=60)
+    waits.block = True
+    asked = Host(runs, gate=waits)
+    started = Host(runs, gate=Teller(DecidedBy.USER))
+    for host, begun in ((asked, waits.asked), (started, runs.started)):
+        task = asyncio.ensure_future(host.call("t"))
+        await begun.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert _heard(asked) == [(OutcomeKind.CANCELLED, DecidedBy.NOBODY, False)]
+    assert _heard(started) == [(OutcomeKind.CANCELLED, DecidedBy.USER, True)]
+
+
+async def test_the_time_of_a_call_is_that_of_the_tool_and_not_of_the_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = LoopClock(monkeypatch)
+
+    async def slowly() -> object:
+        clock.ahead += 1000
+        return ApprovalDecision.APPROVED
+
+    class Slow(FakeTool):
+        async def run(self, arguments: JsonObject) -> str:
+            clock.ahead += 3
+            return await super().run(arguments)
+
+    host = Host(Slow("t", WRITE), gate=Gate(slowly))
+    await host.call("t")
+    run_s = host.reports[0].run_s
+    assert run_s is not None
+    assert 3 <= run_s < 900  # a slow machine adds to it, and never as much as the question took
+
+
+async def test_an_observer_that_fails_changes_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    def fail(_report: CallReport) -> None:
+        raise RuntimeError("the text of the call")
+
+    tool = FakeTool("t", WRITE)
+    executor = ToolExecutor([tool], FakeGate(), lambda: 1, timeout_s=None, on_call=fail)
+    ready = await executor.prepare(ToolCall("c1", "t", "{}"), executor.new_scope())
+    assert isinstance(ready, ReadyCall)
+    assert (await ready.run()).kind is OutcomeKind.OK
+    assert caplog.messages == ["a tool call could not be recorded: RuntimeError"]
 
 
 # No host has another way --------------------------------------------------------------------

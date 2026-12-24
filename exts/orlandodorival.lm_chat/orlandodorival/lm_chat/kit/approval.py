@@ -231,7 +231,8 @@ class KitApprovalGate(ApprovalGate):
             self._prompt = prompt
             try:
                 decision = await future
-                request.tell(DecidedBy.USER)
+                # ``close`` denies what is open: the user did not.
+                request.tell(DecidedBy.NOBODY if self._closed else DecidedBy.USER)
             finally:
                 self._prompt = None
                 prompt.destroy()

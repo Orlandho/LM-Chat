@@ -234,7 +234,8 @@ def test_the_variables_of_the_activity_log_win_over_the_file(
 ) -> None:
     path = tmp_path / "settings.json"
     path.write_text(json.dumps({"schema_version": 2, **in_file}), encoding="utf-8")
-    environ = dict(zip(("LM_CHAT_ACTIVITY_LOG", "LM_CHAT_ACTIVITY_DETAIL"), variables, strict=True))
+    style, detail = variables
+    environ = {"LM_CHAT_ACTIVITY_LOG": style, "LM_CHAT_ACTIVITY_DETAIL": detail}
     settings = load_settings(path, environ)
     assert (settings.activity_log, settings.activity_detail) == expected
     assert "ACTIVITY" not in caplog.text
