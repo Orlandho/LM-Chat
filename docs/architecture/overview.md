@@ -15,7 +15,7 @@ listed for it.
 | `providers/` | `ChatProvider` port; `OpenAICompatProvider`, `AnthropicProvider`, `GeminiProvider` (aiohttp). | `domain` |
 | `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests and the CLI); `UsdFileStage` (a stage opened from a file, with checkpoints and saving); `LayerHistory` (what undo keeps of each layer). | `domain` |
 | `tools/` | `Tool` port; scene tools, `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
-| `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; UI events. | `domain`, `providers`, `scene`, `tools` |
+| `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; `ToolExecutor`, the only code that runs a tool; UI events. | `domain`, `providers`, `scene`, `tools` |
 | `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), atomic owner-only JSON files, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, and `build_services`, the Kit-free composition of the agent graph. | `domain`, `providers`, `scene`, `tools`, `agent` |
 | `cli/` | The command-line host: the headless `StageSession` API (`open_stage`, `open_session`), the terminal approval gate, the REPL and `--json` output, and `run_python` in the CLI process (off by default). | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
 | `mcp_server/` | The MCP server on a USD file: the scene tools with annotations and structured results, `undo_last`, `save_stage`, and the stdio command. | `domain`, `scene`, `tools`, `agent` |
@@ -25,7 +25,8 @@ Three more rules: only `kit/` imports `omni` or `carb`, only `scene/` imports `p
 only `mcp_server/` imports `mcp`, the MCP Python SDK (an optional extra; `tools/mcp.py` is
 our own client). The Kit window and the CLI are two hosts of the same `build_services`
 graph. The MCP server is a third host of the scene tools only: the MCP client brings the
-model and asks for approval.
+model and asks for approval. It runs them through the same `ToolExecutor` as the agent loop,
+with `--allow-writes` as the only permission.
 `tests/v2/test_import_boundaries.py` checks the table and these rules on the source of
 every module. `tests/v2/test_import_isolation.py` imports the non-Kit layers in a clean
 interpreter without Kit.
@@ -52,6 +53,7 @@ flowchart TD
 
     subgraph AGENT["agent/"]
         Agent["ToolCallingAgentLoop"]
+        Calls["ToolExecutor<br/>agent/tool_executor.py"]
     end
 
     subgraph PROVIDERS["providers/"]
@@ -79,13 +81,15 @@ flowchart TD
     Adapter -->|"deltas, then Done or StreamError"| Agent
     Agent -->|"AgentEvents"| Chat
     Chat -->|"ChatView calls"| Window
-    Agent -->|"WRITE or EXTERNAL call"| Gate
+    Agent -->|"tool call"| Calls
+    Calls -->|"outcome"| Agent
+    Calls -->|"WRITE or EXTERNAL call"| Gate
     Gate -->|"prompt"| User
-    Gate -->|"APPROVED or DENIED"| Agent
-    Agent -->|"READ call, or approved call"| ReadTools
-    Agent --> ApplyOps
-    Agent --> RunPython
-    Agent --> McpTools
+    Gate -->|"APPROVED or DENIED"| Calls
+    Calls -->|"READ call, or approved call"| ReadTools
+    Calls --> ApplyOps
+    Calls --> RunPython
+    Calls --> McpTools
     ReadTools --> KitScene
     ApplyOps -->|"SceneOp batch"| KitScene
     KitScene --> UndoGroup
@@ -110,7 +114,7 @@ What the diagram does not show:
 sequenceDiagram
     actor User
     participant Window as ChatWindow / ChatController
-    participant Agent as ToolCallingAgentLoop
+    participant Agent as ToolCallingAgentLoop with its ToolExecutor
     participant Provider as ChatProvider
     participant Gate as KitApprovalGate
     participant Tool as apply_scene_ops
@@ -161,6 +165,8 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 (`agent/tool_calling_loop.py`):
 
 - Tool calls of one round run one after another, in the order the model sent them.
+- `ToolExecutor` (`agent/tool_executor.py`) checks each call, asks the gate about it and runs it. The
+  loop holds no tool, so it cannot run one in another way. Undo stays with the host.
 - Budgets (`AgentBudgets`) are counted separately: tool rounds, repairs (rounds with
   at least one invalid call) and calls per round. When `max_tool_rounds` or
   `max_repairs` runs out, the loop makes one final request, whose tools cannot be called, and
@@ -226,7 +232,7 @@ at startup. The Kit tests turn it off and call `LMChatExtension.connect` themsel
 | Import rules, contracts | `tests/v2/test_import_boundaries.py`, `test_import_isolation.py`, `test_contracts.py` | pytest, CI |
 | Provider adapters against local HTTP test servers | `tests/v2/providers/` | pytest, CI |
 | Scene reads and `UsdSceneGateway` on usd-core | `tests/v2/scene/` | pytest, CI |
-| Agent loop with scripted fake providers | `tests/v2/agent/` | pytest, CI |
+| Agent loop with scripted fake providers, and the tool executor | `tests/v2/agent/` | pytest, CI |
 | Scene tools, `run_python` lint, MCP against a fake stdio server | `tests/v2/tools/` | pytest, CI |
 | Settings, history, atomic files, `build_services` with a scripted provider, and the logic of the chat window with a recording view | `tests/v2/app/` | pytest, CI |
 | CLI end to end: usd-core stage file, real loop, terminal approvals, undo, saving, `--json`, and `python -m` against a local HTTP server | `tests/v2/cli/` | pytest, CI |
