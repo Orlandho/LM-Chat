@@ -165,7 +165,7 @@ class ChatController:
         self._status = self._offline_status = "Not connected."
         self._ready_status = "Ready."
         self._connect_now: Callable[[], Awaitable[None]] | None = None  # see ``not_connected``
-        self._waiting = ""  # the message that is sent as soon as there is a connection
+        self._waiting = ""  # the message whose turn has not started: it can wait for the connection
         self._sessions = sessions
         self._saved = 0  # how many messages of the history are in the session file
         self._refused: Callable[[], bool] | None = None  # what ``discard_and_continue`` would do
@@ -259,32 +259,34 @@ class ChatController:
         if not text or self.busy:
             return None
         if self._loop is not None:
-            self._task = asyncio.ensure_future(self._run_turn(self._loop, Message.user(text)))
+            work = self._run_turn(self._loop, Message.user(text))
         elif self._connect_now is not None:
-            self._waiting = text
             self.set_status(CONNECTING)
-            self._task = asyncio.ensure_future(self._send_when_connected(self._connect_now, text))
+            work = self._send_when_connected(self._connect_now, text)
         else:
             if not self._status.endswith(_CANNOT_SEND):
                 self.set_status(f"{self._status} {_CANNOT_SEND}")
             return None
+        self._waiting = text
+        self._task = asyncio.ensure_future(work)
+        self._task.add_done_callback(self._ended)
         return self._task
 
     async def _send_when_connected(self, connect_now: Callable[[], Awaitable[None]], text: str) -> None:
         """The turn for ``text``, once ``connect_now`` has connected."""
-        try:
-            await connect_now()
-        except BaseException:  # cancelled, or a bug: the text is not lost
-            self._give_back()
-            raise
+        await connect_now()
         if self._loop is None:
             self._give_back()
-            return
-        self._waiting = ""
-        await self._run_turn(self._loop, Message.user(text))
+        else:
+            await self._run_turn(self._loop, Message.user(text))
+
+    def _ended(self, task: asyncio.Task[None]) -> None:
+        """However ``task`` ended, also before it ran: the text of a message that was not sent is not lost."""
+        if task is self._task:  # else a new message took its place, just after it ended
+            self._give_back()
 
     def _give_back(self) -> None:
-        """The message that waits, if there is one, is not sent: the view gets its text."""
+        """If the turn of the last message has not started, it will not: the view gets its text."""
         text, self._waiting = self._waiting, ""
         if text:
             reason = "Stopped." if self._loop is not None else self._offline_status
@@ -292,11 +294,11 @@ class ChatController:
             self.set_status(f"{reason.rstrip('.')}. {_NOT_SENT}")
 
     def stop(self) -> None:
-        """Cancel the running turn, or take back the message that waits for the connection, if any."""
+        """Cancel the running turn, or take back the message whose turn has not started, if any."""
         self.withdraw_discard()
         if self._task is not None and not self._task.done():
             self._task.cancel()
-            self._give_back()  # here, because a task that has not run yet ends without running
+            self._give_back()
 
     def ask_again(self) -> None:
         """Withdraw the approval of stage changes for the session: the next one asks."""
@@ -536,6 +538,7 @@ class ChatController:
         return False
 
     async def _run_turn(self, loop: AgentLoop, user_message: Message) -> None:
+        self._waiting = ""
         if self._view is not None:
             self._view.turn_started(user_message.content)
         self.set_status("Thinking...")

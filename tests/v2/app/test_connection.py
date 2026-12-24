@@ -423,17 +423,20 @@ async def test_stop_between_the_connection_and_the_turn() -> None:
     await host.close()
 
 
-async def test_a_task_that_its_owner_cancels_gives_the_message_back() -> None:
+@pytest.mark.parametrize("runs", [False, True], ids=["before it runs", "while it waits"])
+async def test_a_task_that_its_owner_cancels_gives_the_message_back(runs: bool) -> None:
     """A script in the app can do that: ``asyncio.wait_for(controller.submit(text), 30)``."""
     host, model = Host(), Model(error=_down())
     await host.connect(model)
     model.hang()
     turn = host.send("Hi")
-    await _reached(model.waiting)
+    if runs:
+        await _reached(model.waiting)
     turn.cancel()
     with pytest.raises(asyncio.CancelledError):
         await turn
     assert host.view.returned == [("Hi", KEEPS_TRYING)]
+    assert host.controller.status == f"{KEEPS_TRYING} {NOT_SENT}"
     await host.close()
 
 
