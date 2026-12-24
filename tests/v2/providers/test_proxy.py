@@ -95,6 +95,8 @@ def test_this_machine_never_uses_a_proxy(monkeypatch: pytest.MonkeyPatch, server
     [
         ("*", "http://m.corp/v1", True),
         ("other, m.corp", "http://m.corp/v1", True),
+        ("localhost 10.1.2.3 m.corp", "http://10.1.2.3:8000/v1", True),  # curl takes spaces too
+        ("m.corp.", "http://m.corp/v1", True),
         ("CORP", "http://m.corp/v1", True),
         (".corp", "http://m.corp/v1", True),
         ("*.corp", "http://m.corp/v1", True),

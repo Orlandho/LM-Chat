@@ -5,6 +5,7 @@
 ``HTTP_PROXY`` is for ``http://`` servers and ``HTTPS_PROXY`` for ``https://`` ones, in capitals or
 in lower case (lower case wins), and ``NO_PROXY`` lists the hosts that go without: names, which
 cover their subdomains, ``host:port``, addresses, networks such as ``10.0.0.0/8``, or ``*`` for all.
+Commas or spaces separate them, as in curl.
 ``ALL_PROXY`` is not read, and neither are the proxy settings of Windows and macOS. A server on this
 machine never goes through a proxy, whatever the variables say.
 
@@ -27,6 +28,7 @@ from urllib.request import getproxies_environment
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _SCHEME = re.compile(r"[a-z][a-z0-9+.-]*", re.IGNORECASE)
 _NOT_IN_A_HOST = re.compile(r"[\s\\]")
+_BETWEEN_HOSTS = re.compile(r"[,\s]+")
 
 
 class ProxyError(Exception):
@@ -95,14 +97,13 @@ def _bypassed(host: str, port: int, no_proxy: str) -> bool:
     """True when an entry of ``NO_PROXY`` names the server."""
     name = host.lower().rstrip(".")
     address = _ip(name)
-    for item in no_proxy.lower().split(","):
-        entry = item.strip()
+    for entry in _BETWEEN_HOSTS.split(no_proxy.lower()):
         if entry == "*":
             return True
         for text in (entry, entry.removesuffix(f":{port}")):
             if address is not None and _in_network(address, text):
                 return True
-            domain = text.removeprefix("*").lstrip(".")
+            domain = text.removeprefix("*").strip(".")
             if domain and (name == domain or name.endswith(f".{domain}")):
                 return True
     return False

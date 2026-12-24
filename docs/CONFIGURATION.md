@@ -144,8 +144,8 @@ too, and lower case wins.
 
 - **A server on this machine never uses it:** `localhost`, `127.0.0.0/8`, `::1` and `0.0.0.0`. A server in
   your own network does, unless `NO_PROXY` names it.
-- `NO_PROXY` is a list with commas: a name such as `corp.example`, which covers its subdomains too, a
-  `host:port`, an address, a network such as `10.0.0.0/8`, or `*` for every server.
+- `NO_PROXY` is a list with commas or spaces: a name such as `corp.example`, which covers its subdomains
+  too, a `host:port`, an address, a network such as `10.0.0.0/8`, or `*` for every server.
 - The proxy is an `http://` or `https://` one, such as `http://user:password@proxy.example:3128`. In the user
   and the password, write characters such as `@`, `/` and `#` as `%40`, `%2F` and `%23`. SOCKS proxies
   are not supported: the error says so.
