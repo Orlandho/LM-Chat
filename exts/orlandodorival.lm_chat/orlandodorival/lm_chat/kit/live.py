@@ -133,6 +133,11 @@ class LivePanel(LiveView):
                     height=0,
                     identifier="lm_chat_live_setup",
                 ),
+                # As high as in a small window there is room for, so that the prompt stays in sight.
+                ui.ScrollingFrame(
+                    height=ui.Pixel(200),
+                    horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
+                ),
                 ui.VStack(height=0, spacing=4),
             ):
                 self._build_setup()
@@ -140,15 +145,9 @@ class LivePanel(LiveView):
 
     def _build_setup(self) -> None:
         show_token = self._controller.show_token
-        ui.Label("To copy a line, click in it and press Ctrl+A and Ctrl+C.", word_wrap=True, height=0)
-        ui.Label("Claude Code: in a terminal, in the folder where you use it.", word_wrap=True, height=0)
-        self._claude_code = self._line("lm_chat_live_claude_code")
-        ui.Label("Codex: in a terminal.", word_wrap=True, height=0)
-        self._codex = self._line("lm_chat_live_codex")
-        self._token_note = ui.Label("", word_wrap=True, height=0)
-        self._codex_token = self._line("lm_chat_live_codex_token")
         ui.Label(
-            "The token opens the stage to every program that has it. Do not show it to anybody.",
+            "The lines below need the token. It opens the stage to every program that has it, so do not show "
+            "it to anybody.",
             word_wrap=True,
             height=0,
         )
@@ -184,6 +183,13 @@ class LivePanel(LiveView):
                     identifier="lm_chat_live_confirm_new_token",
                     clicked_fn=self._on_new_token,
                 )
+        ui.Label("To copy a line, click in it and press Ctrl+A and Ctrl+C.", word_wrap=True, height=0)
+        ui.Label("Claude Code: in a terminal, in the folder where you use it.", word_wrap=True, height=0)
+        self._claude_code = self._line("lm_chat_live_claude_code")
+        ui.Label("Codex: in a terminal.", word_wrap=True, height=0)
+        self._codex = self._line("lm_chat_live_codex")
+        self._token_note = ui.Label("", word_wrap=True, height=0)
+        self._codex_token = self._line("lm_chat_live_codex_token")
 
     @staticmethod
     def _line(identifier: str) -> Any:  # noqa: ANN401 - omni has no stubs
@@ -210,6 +216,12 @@ class LivePanel(LiveView):
         self._token_note.text = state.setup.token_note
         self._show_token.visible = not state.token_is_shown
         self._hide_token.visible = state.token_is_shown
+
+    def lines(self) -> tuple[str, str, str]:
+        """The lines to paste, as shown now: for Claude Code, for Codex, and for the token of Codex."""
+        models = (self._claude_code, self._codex, self._codex_token)
+        claude_code, codex, codex_token = (str(model.get_value_as_string()) for model in models)
+        return claude_code, codex, codex_token
 
     def _is_switched_on(self) -> bool:
         on: bool = self._switch.get_value_as_bool()
