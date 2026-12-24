@@ -68,10 +68,10 @@ async def test_nothing_listens_before_start_and_after_aclose(host: Host) -> None
 
 
 async def test_it_starts_and_closes_many_times_on_one_port(host: Host) -> None:
+    before = len(asyncio.all_tasks())
     async with serving(host) as server:
         port = port_of(server)
     server = LiveServer(host, token=TOKEN, port=port)
-    before = len(asyncio.all_tasks())
     rounds, start = 20, time.monotonic()
     for _ in range(rounds):
         await server.start()
