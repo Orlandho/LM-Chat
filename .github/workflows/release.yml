@@ -7,7 +7,7 @@ name: Release
 # Gates, in order:
 #   1. the tag points at a commit that is reachable from main;
 #   2. the tag matches the version in extension.toml;
-#   3. the full CI workflow (.github/workflows/test.yml) passes on that commit.
+#   3. the full CI workflow (.github/workflows/test.yml) passes on that commit, on every system.
 # The Kit tests cannot run on GitHub runners: run scripts/run_kit_tests.ps1 locally first.
 
 on:

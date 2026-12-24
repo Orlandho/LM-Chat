@@ -112,6 +112,9 @@ More detail: [architecture overview](docs/architecture/overview.md) and the deci
 
 ## Quick start without Omniverse
 
+The command line and the MCP server need no graphics card. [CI](https://github.com/Orlandho/LM-Chat/actions/workflows/test.yml)
+runs their tests on Linux (x64 and ARM64), Windows (x64) and macOS (Apple silicon), on Python 3.11.
+
 You need Git and Python 3.11 to 3.14 (`usd-core` has no build for 3.15 yet). The commands clone
 `develop`, which has the newest code.
 
@@ -142,8 +145,8 @@ export PYTHONPATH="$PWD/exts/orlandodorival.lm_chat"
 
 The remaining commands are the same in both shells, from the repository root.
 
-**Run the tests.** No model, key or internet access is needed. On Linux, run them as a normal user
-with a UTF-8 locale; as root or without one, up to three tests of the environment fail:
+**Run the tests.** No model, key or internet access is needed. Run them as a normal user:
+root can open every file, so it skips the tests about files without permissions.
 
 ```text
 python -m pytest
