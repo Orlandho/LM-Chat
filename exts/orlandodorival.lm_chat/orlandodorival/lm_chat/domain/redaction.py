@@ -80,8 +80,7 @@ def _path_secrets(path: str) -> Iterator[str]:
         between = "[.:;,]" if "eyJ" in plain else "[:;,]"
         keys = [key for key in re.split(between, plain) if _KEY_IN_A_PATH.fullmatch(key.replace("/", ""))]
         if keys:
-            yield part
-            for text in (plain, *keys):
+            for text in (part, plain, *keys):  # some servers escape the escapes too
                 yield from _with_escapes(text)
 
 

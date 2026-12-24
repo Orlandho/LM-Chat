@@ -55,10 +55,15 @@ def test_the_keys_of_an_address(url: str, secrets: tuple[str, ...]) -> None:
 def test_a_key_in_a_path_is_hidden_however_a_server_quotes_it(part: str, key: str) -> None:
     secrets = url_secrets(f"https://mcp.example/{part}/v1")
     plain = unquote(part)
-    quoted = [part, plain, *(quote(plain, safe=safe) for safe in ("", "/", "/:", "=+:;,@", "/=+:;,@"))]
+    quoted = [
+        part,
+        plain,
+        quote(part),
+        *(quote(plain, safe=safe) for safe in ("", "/", "/:", "=+:;,@", "/=+:;,@")),
+    ]
     for text in (*quoted, *(re.sub("%..", lambda escape: escape[0].lower(), text) for text in quoted)):
         shown = redact(f"no such path: /{text}/v1", secrets)
-        assert key not in unquote(shown), text
+        assert key not in unquote(unquote(shown)), text
 
 
 @pytest.mark.parametrize(
