@@ -37,7 +37,7 @@ from typing import Any, cast
 from ..domain.errors import LMChatError
 from ..domain.redaction import argument_secrets, named_secrets, redact
 from ..domain.values import JsonObject, JsonValue
-from ._text import replace_lone_surrogates
+from ._text import one_line, replace_lone_surrogates
 
 _log = logging.getLogger(__name__)
 
@@ -528,7 +528,7 @@ class StdioConnection:
             return
         with contextlib.suppress(ConnectionError, OSError, ValueError):
             while line := await stderr.readline():
-                text = redact(line.decode("utf-8", errors="replace").rstrip(), self._secrets)
+                text = one_line(redact(line.decode("utf-8", errors="replace").rstrip(), self._secrets))
                 _log.debug("MCP server %r stderr: %s", self._name, text[:_STDERR_LOG_CHARS])
 
     def _mark_closed(self, reason: str) -> None:

@@ -75,7 +75,7 @@ from ._mcp_rpc import (
 )
 from ._mcp_rpc import kill_all_now as kill_all_connections_now
 from ._mcp_session import McpSession, RemoteTool
-from ._text import quote_line, replace_lone_surrogates, reveal_hidden
+from ._text import one_line, quote_line, replace_lone_surrogates, reveal_hidden
 from .base import Tool
 
 _log = logging.getLogger(__name__)
@@ -204,11 +204,11 @@ class _Server:
         """Log why the server does not run: each reason once, until it runs again.
 
         A server can be down for days, and is tried again all that time. Its own words can be in
-        ``reason``, and they can quote the key that it was given.
+        ``reason``: they can quote the key that it was given, or hold what passes for another line.
         """
         if self.hub.closed:
             return
-        reason = redact(reason, self.config.secrets)
+        reason = one_line(redact(reason, self.config.secrets))
         if reason in self._reasons or len(self._reasons) >= _MAX_REASONS:
             _log.debug("MCP server %r %s", self.config.name, reason)
             return
