@@ -76,7 +76,7 @@ class _Checkpoint(str):
     versions: dict[str, Version]
 
     def __eq__(self, other: object) -> bool:
-        if str.__eq__(self, other):
+        if str.__eq__(self, other) is True:  # NotImplemented for what is not a string
             return True
         return isinstance(other, _Checkpoint) and self.stage is other.stage and self.stage.same(self, other)
 

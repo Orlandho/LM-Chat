@@ -13,6 +13,7 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import pytest
 
@@ -86,7 +87,9 @@ def stage(tmp_path: Path) -> UsdFileStage:
         f'#usda 1.0\ndef Xform "World"\n{{\n{cubes}    def Material "Red"\n    {{\n    }}\n}}\n{CHAIR}',
         encoding="utf-8",
     )
-    return UsdFileStage.open(file)
+    opened = UsdFileStage.open(file)
+    _root_layers[opened] = usd_stage(opened).GetRootLayer()
+    return opened
 
 
 @pytest.fixture
@@ -100,8 +103,16 @@ def kept() -> Iterator[list[Any]]:
         item.Revoke()
 
 
+_root_layers: WeakKeyDictionary[UsdFileStage, Any] = WeakKeyDictionary()
+
+
+def root_layer(stage: UsdFileStage) -> Any:  # noqa: ANN401 - a pxr layer
+    """Not from ``stage.usd_stage``: once code can have the stage, undo keeps and compares whole texts."""
+    return _root_layers[stage]
+
+
 def root_text(stage: UsdFileStage) -> str:
-    return usd_stage(stage).GetRootLayer().ExportToString()
+    return root_layer(stage).ExportToString()
 
 
 def run(stage: UsdFileStage, code: str) -> None:
@@ -203,6 +214,48 @@ def test_a_change_that_is_changed_back_by_hand_is_no_change(stage: UsdFileStage)
     assert stage.checkpoint() == before
     assert stage.content_id() == content
     assert not stage.changed
+
+
+def test_a_checkpoint_is_not_equal_to_what_is_no_checkpoint(stage: UsdFileStage) -> None:
+    checkpoint: object = stage.checkpoint()
+    assert checkpoint != None  # noqa: E711 - it is the comparison that is tested
+    assert checkpoint != 5
+    assert checkpoint != "another text"
+
+
+def _move_that_usd_cannot_read_again(stage: UsdFileStage) -> tuple[str, str]:
+    """USD writes the new path to the expression, and then refuses to read it: the name is not ASCII.
+
+    Returns:
+        The checkpoint and the text from before the move.
+    """
+    layer, sdf = root_layer(stage), pxr("Sdf")
+    parts = sdf.AttributeSpec(layer.GetPrimAtPath("/Chair"), "parts", sdf.ValueTypeNames.PathExpression)
+    parts.default = sdf.PathExpression("/World/Cube_3")
+    before, text = stage.checkpoint(), root_text(stage)
+    stage.gateway.apply((MovePrim("/World/Cube_3", "/World/Señal"),))
+    assert root_text(stage).count("/World/Señal") == 3  # in the relationships too
+    return before, text
+
+
+def test_a_comparison_does_not_change_what_undo_does(stage: UsdFileStage) -> None:
+    """The CLI compares after Ctrl-C, and the user may answer with ``/undo``."""
+    before, text = _move_that_usd_cannot_read_again(stage)
+    for _ in range(2):
+        assert stage.checkpoint() != before
+    stage.restore(before)
+    assert root_text(stage) == text
+
+
+def test_an_undo_that_the_layer_refuses_can_be_tried_again(stage: UsdFileStage) -> None:
+    before, text = _move_that_usd_cannot_read_again(stage)
+    root_layer(stage).SetPermissionToEdit(False)
+    with pytest.raises(SceneError):
+        stage.restore(before)
+    assert root_text(stage) != text
+    root_layer(stage).SetPermissionToEdit(True)
+    stage.restore(before)
+    assert root_text(stage) == text
 
 
 # --------------------------------------------------------------------------- changes that no operation names

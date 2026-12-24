@@ -202,10 +202,20 @@ class LayerHistory:
         if version is current:
             version.digest = self.digest()
         elif version.digest is None:
-            self._go(version)
-            version.digest = _digest(self._the_copy().ExportToString())
-            self._go(current)
+            version.digest = _digest(self._text_of(version))
         return version.digest
+
+    def _text_of(self, version: Version) -> str:
+        """The text of an older version. The history stays as it is, also when this fails."""
+        contents = [_read(node.patch) for node in reversed(self._path_to(version)) if node.patch]
+        layer = contents.pop(0).layer if contents[0].regions is None else self._the_copy()
+        if contents:
+            scratch = Sdf.Layer.CreateAnonymous(_COPY_NAME)
+            scratch.TransferContent(layer)
+            for content in contents:  # only the first one can be a whole copy
+                _put(content.layer, scratch, content.regions.own if content.regions else (), content.places)
+            layer = scratch
+        return str(layer.ExportToString())
 
     def restore(self, version: Version) -> None:
         """Give the layer the content of ``version``.
@@ -217,6 +227,7 @@ class LayerHistory:
         if version is current:
             return
         self._go(version)
+        self._seen = -1  # until the layer has it too: if that fails, the next look finds the difference
         try:
             self._fill_layer()
         except Exception:
@@ -350,16 +361,22 @@ class LayerHistory:
             raise SceneError("could not restore the stage: other code changes it at the same time")
         self._seen = self._changes.count
 
-    def _go(self, version: Version) -> None:
-        """Give the copy the content of ``version``, which becomes the current one."""
+    def _path_to(self, version: Version) -> list[Version]:
+        """The versions from ``version`` to the one next to the current one, or to a whole copy."""
         current = self._current() if self._current else None
-        path: list[Version] = []  # from ``version`` to the one next to the current one
+        path: list[Version] = []
         node: Version | None = version
         while node is not None and node is not current:
             if node.patch is None:
                 raise SceneError("could not restore the stage: that point is no longer kept")
             path.append(node)
             node = node.next
+        return path
+
+    def _go(self, version: Version) -> None:
+        """Give the copy the content of ``version``, which becomes the current one."""
+        current = self._current() if self._current else None
+        path = self._path_to(version)
         if not path:
             return
         # Read every patch before the copy changes, so that one that USD cannot read loses nothing.
