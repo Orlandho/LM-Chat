@@ -19,8 +19,8 @@ A model that is not there yet (LMCHAT-105)
     stage, so nothing here sends it again. The graph stays, and the next message makes a new request to
     a server that may be back.
 
-    Each reason why there is no connection is a warning once, not at every try. Then one line says that
-    it is connected.
+    Each reason why there is no connection is a warning once, not at every try, and the status changes
+    only when the reason does. Then one line says that it is connected.
 
 Closing
     ``close`` and a new ``connect`` cancel the try that runs and the next ones. A graph that is half
@@ -104,6 +104,7 @@ class Connection:
         self._retries: asyncio.Task[None] | None = None  # it waits, and starts the next try
         self._running: set[asyncio.Task[None]] = set()  # every task of this object that is not done
         self._reasons: set[str] = set()  # why there is no connection, as logged since the last one
+        self._reason = ""  # that of the last try
         self._closing: asyncio.Task[None] | None = None
 
     @property
@@ -127,6 +128,7 @@ class Connection:
         self._number += 1
         self._factory = factory
         self._reasons.clear()
+        self._reason = ""
         # Its own task, so the old graph closes even if the try is cancelled before it first runs (a
         # newer ``connect``, or ``close``).
         old, self._services = self._services, None
@@ -201,7 +203,10 @@ class Connection:
             self._end_retries()
             self._controller.not_connected(f"Not connected: {text}")
             return
-        self._controller.not_connected(f"Not connected: {text}", self._try_now, show=is_new)
+        # One of them can come back: a server that was busy goes away again.
+        show = reason != self._reason and reason in self._reasons
+        self._reason = reason
+        self._controller.not_connected(f"Not connected: {text}", self._try_now, show=show)
         if self._retries is None:
             self._retries = self._start(self._keep_trying())
 

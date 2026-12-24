@@ -282,8 +282,8 @@ async def test_an_hour_without_the_model_costs_little(caplog: pytest.LogCaptureF
     await host.close()
 
 
-async def test_each_reason_is_logged_and_shown_once_and_only_a_few(caplog: pytest.LogCaptureFixture) -> None:
-    """An error text can hold a number that changes each time."""
+async def test_each_reason_is_logged_once_and_only_a_few_are_shown(caplog: pytest.LogCaptureFixture) -> None:
+    """An error text can hold a number that changes each time. One that comes back is in the status again."""
     host, model = Host(stop_at=HOUR), Model(error=_down("A."))
 
     async def sleep(delay: float) -> None:
@@ -294,9 +294,12 @@ async def test_each_reason_is_logged_and_shown_once_and_only_a_few(caplog: pytes
     host.connection = Connection(host.controller, None, sleep=sleep)
     await host.connect(model)
     await _reached(host.time.stopped)
-    shown = [f"{reason}. LM Chat keeps trying." for reason in ("A", "C 1", "B", "C 5", "C 6")]
-    assert [text for _, text in _logged(caplog)] == [f"LM-Chat is not connected: {text}" for text in shown]
-    assert host.view.statuses[2:] == [f"Not connected: {text}" for text in shown]
+    logged = [
+        f"LM-Chat is not connected: {why}. LM Chat keeps trying." for why in ("A", "C 1", "B", "C 5", "C 6")
+    ]
+    shown = [f"Not connected: {why}. LM Chat keeps trying." for why in ("A", "C 1", "B", "A", "C 5", "C 6")]
+    assert [text for _, text in _logged(caplog)] == logged
+    assert host.view.statuses[2:] == shown
     await host.close()
 
 
