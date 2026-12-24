@@ -1,7 +1,7 @@
 [package]
 title = "LM Chat"
 description = "Edit your USD scene by chatting with AI. Nothing changes until you approve it. Works with local and cloud models."
-version = "2.0.1"
+version = "2.0.2"
 category = "other"  # Kit documents a fixed list of categories, without one for AI
 keywords = ["lm chat", "ai", "llm", "chat", "assistant", "agent", "mcp", "usd", "openusd", "claude", "lm studio"]
 changelog = "docs/CHANGELOG.md"
@@ -10,6 +10,12 @@ preview_image = "data/preview.png"
 icon = "data/icon.png"
 authors = ["Orlando Dorival"]
 repository = "https://github.com/Orlandho/LM-Chat"
+
+# Only Python code, so a published copy is good for every platform, Python and Kit version. Without
+# these lines, the tool that publishes it may tie it to the environment where it ran.
+writeTarget.kit = false
+writeTarget.platform = false
+writeTarget.python = false
 
 [package.write_protect]
 enabled = false
@@ -22,12 +28,15 @@ name = "orlandodorival.lm_chat.kit.extension"
 [[python.module]]
 name = "orlandodorival.lm_chat.kit"
 
+# No versions here: with one, Kit would refuse LM Chat as soon as it has another major version.
 [dependencies]
 "omni.kit.pip_archive" = {}  # bundles aiohttp, used by the provider adapters
 "omni.kit.uiapp" = {}
 "omni.kit.commands" = {}
 "omni.kit.usd_undo" = {}  # UsdLayerUndo, for the exact undo of SetTransform
+"omni.ui" = {}
 "omni.usd" = {}
+"omni.client" = { optional = true }  # asset search folders; only two tools need them
 
 [settings]
 # Build the agent from the user's settings when the extension starts.

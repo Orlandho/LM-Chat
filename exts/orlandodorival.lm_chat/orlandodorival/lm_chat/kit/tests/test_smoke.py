@@ -19,7 +19,9 @@ import sys
 from collections.abc import AsyncIterator, Callable, Sequence
 from pathlib import Path
 from typing import TypeVar, cast
+from unittest import mock
 
+import carb.eventdispatcher
 import omni.ext
 import omni.kit.app
 import omni.kit.test
@@ -323,6 +325,28 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
             self.assertEqual(_pending_extension_tasks(), [])
         finally:
             extension.on_startup(ext_id)
+
+    async def test_a_kit_without_its_events_still_starts(self) -> None:
+        """The events only refresh the window and tell that Kit closes: the chat works without them."""
+        extension = _require(get_extension(), "running extension")
+        ext_id = extension.ext_id
+        missing = mock.Mock(side_effect=AttributeError("no such event"))
+        await self._stop(extension)
+        with mock.patch.object(carb.eventdispatcher, "get_eventdispatcher", missing):
+            extension.on_startup(ext_id)
+        try:
+            self.assertEqual(missing.call_count, 4)
+            await self._connect(ScriptedProvider([_text_round("Still here.")]))
+            await asyncio.wait_for(await self._submit(extension, "hello"), timeout=10)
+            self.assertIn(("assistant", "Still here."), extension.window.transcript())
+        finally:
+            await self._stop(extension)
+            extension.on_startup(ext_id)
+        self.assertEqual(running_count(), 1)
+
+    async def _stop(self, extension: LMChatExtension) -> None:
+        extension.on_shutdown()
+        await asyncio.wait_for(_require(extension.closing, "release task"), timeout=10)
 
     # 3. A prompt round-trips through a fake provider that a test hook injects.
     async def test_prompt_round_trips_through_a_fake_provider(self) -> None:
