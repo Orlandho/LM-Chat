@@ -299,7 +299,8 @@ The Kit setting `/exts/orlandodorival.lm_chat/window` says whether LM Chat creat
 
 `true` and `false` work as `on` and `off`. Any other value counts as `auto`, with a warning. Set it in the
 `.kit` file of your app or when you start it, for example with `--/exts/orlandodorival.lm_chat/window=off`. It
-is read when the extension starts.
+is read when the extension starts. If you turn on the interface of a running app later, turn LM Chat off and
+on to get its window.
 
 - `--no-window` hides the window of an app, but the app keeps its interface, so `auto` still creates the chat
   window and LM Chat waits for an approval that nobody can give. For such an app on a server, use `off`.
@@ -307,7 +308,9 @@ is read when the extension starts.
   reads: every change is refused, and the model is told so. `run_python` and the tools of MCP servers are
   always refused.
 - The status, the notices and the errors of the model's server go to the log. What was said in the chat
-  does not. Kit shows only warnings and errors in the console unless you start it with `--info`.
+  does not, but some servers repeat part of a request in the error with which they refuse it. LM Chat cuts that
+  text to 300 characters and takes the key out. Kit shows only warnings and errors in the console unless you
+  start it with `--info`.
 - The settings file, the environment variables and the saved chats work as with the window.
 
 Python code inside the app sends the messages. For example, `ask_lm_chat.py`:
@@ -326,18 +329,21 @@ async def ask(text: str) -> str:
         if controller.connected:
             break
         await asyncio.sleep(0.1)
+    before = len(controller.history)  # the last saved chat goes on
     turn = controller.submit(text)
     if turn is None:  # not connected, or another message has no answer yet
         return controller.status
     await turn
-    last = controller.history[-1]
-    return last.content if last.role == "assistant" else "No answer. The log says why."
+    new = controller.history[before:]
+    return new[-1].content if new and new[-1].role == "assistant" else "No answer. The log says why."
 
 
 async def main() -> None:
-    await omni.usd.get_context().open_stage_async("C:/scenes/robot.usda")
-    print(await ask("What is in the stage?"))
-    omni.kit.app.get_app().post_quit()
+    try:
+        opened, error = await omni.usd.get_context().open_stage_async("C:/scenes/robot.usda")
+        print(await ask("What is in the stage?") if opened else error)
+    finally:  # without this, an error would leave Kit running
+        omni.kit.app.get_app().post_quit()
 
 
 asyncio.ensure_future(main())
