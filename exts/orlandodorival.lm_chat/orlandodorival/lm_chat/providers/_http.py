@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import traceback
 from collections.abc import AsyncGenerator, Iterable, Mapping
 from contextlib import aclosing
 from http import HTTPStatus
@@ -347,18 +346,18 @@ def failure_from_exception(exc: BaseException, config: ProviderConfig) -> HttpFa
 
 
 def _forget_frames(exc: BaseException) -> None:
-    """Drop what the finished frames behind ``exc`` still hold.
+    """Let go of the frames behind ``exc``; nobody logs its traceback.
 
-    When a connection is refused, code under aiohttp keeps the exception in a local variable of a
-    frame that the exception itself keeps. A frame also keeps its callers, so that circle would hold
-    the whole extension until Python's garbage collector runs, and Kit logs that an extension which
-    was just turned off is still in memory.
+    When a connection is refused or lost, code under aiohttp keeps the exception in a variable of a
+    frame, or in an object that a frame holds, and the exception keeps that frame. A frame also keeps
+    its callers, so that circle would hold the whole extension until Python's garbage collector runs,
+    and Kit logs that an extension which was just turned off is still in memory.
     """
     seen: set[int] = set()
     link: BaseException | None = exc
     while link is not None and id(link) not in seen:
         seen.add(id(link))
-        traceback.clear_frames(link.__traceback__)
+        link.__traceback__ = None
         link = link.__cause__ or link.__context__
 
 
