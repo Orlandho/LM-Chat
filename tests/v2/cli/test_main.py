@@ -44,7 +44,7 @@ from orlandodorival.lm_chat.domain import (
 )
 from orlandodorival.lm_chat.providers import ChatProvider, ModelInfo, ProviderConfig
 
-from ..agent.fakes import FakeProvider, error_round, text_round, tool_round
+from ..agent.fakes import FakeProvider, Script, error_round, text_round, tool_round
 from .helpers import (
     CRATE,
     CREATE_CRATE,
@@ -981,6 +981,136 @@ def test_sigint_before_the_session_starts_stops_the_run(tmp_path: Path) -> None:
 
     assert "lmchat: interrupted" in run.err.getvalue()
     assert signal.getsignal(signal.SIGINT) is before
+
+
+async def _sigterm_then_hang() -> AsyncIterator[StreamEvent]:
+    """A provider round during which the system stops the process."""
+    yield TextDelta("thinking")
+    signal.raise_signal(signal.SIGTERM)
+    await asyncio.Event().wait()
+
+
+def _changes_then(last: Script) -> FakeProvider:
+    return FakeProvider(
+        tool_round(apply_call("c1", CREATE_CRATE)), tool_round(apply_call("c2", CREATE_LID)), last
+    )
+
+
+def test_sigterm_ends_the_session_and_says_how_many_changes_are_lost(tmp_path: Path) -> None:
+    before = signal.getsignal(signal.SIGTERM)
+    provider = _changes_then(_sigterm_then_hang)
+    run = Run(tmp_path, provider)
+
+    assert run("--prompt", "go", "--prompt", "never", "--approve-writes", "--save") == 143
+
+    assert "2 changes were not saved: SIGTERM ended the session." in run.err.getvalue()
+    assert run.err.getvalue().endswith("lmchat: stopped by SIGTERM\n")
+    assert run.untouched
+    assert len(provider.requests) == 3  # the second prompt never ran
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_sigterm_in_json_gives_the_number_of_lost_changes(tmp_path: Path) -> None:
+    run = Run(tmp_path, _changes_then(_sigterm_then_hang))
+
+    assert run("--prompt", "go", "--approve-writes", "--json") == 143
+
+    end = run.json_lines()[-1]
+    assert (end["type"], end["changes"], end["path"]) == ("not_saved", 2, str(run.stage.resolve()))
+
+
+def test_sigterm_during_run_python_stops_the_code_and_ends_the_session(tmp_path: Path) -> None:
+    code = "import signal\nstage.DefinePrim('/World/Lid')\nsignal.raise_signal(signal.SIGTERM)\n"
+
+    async def wait_for_the_network() -> AsyncIterator[StreamEvent]:
+        await asyncio.Event().wait()  # a real provider waits here, where the cancellation arrives
+        yield TextDelta("not reached")
+
+    provider = FakeProvider(
+        tool_round(apply_call("c1", CREATE_CRATE)),
+        tool_round(("p1", "run_python", json.dumps({"code": code}))),
+        wait_for_the_network,
+    )
+    run = Run(tmp_path, provider, stdin=Terminal("go\ny\ny\n"))
+
+    assert run("--enable-run-python") == 143
+
+    assert "1 change was not saved: SIGTERM ended the session." in run.err.getvalue()  # not the code's
+    assert "<- run_python error" in run.out.getvalue()
+
+
+class _SigtermAtThePrompt(Terminal):
+    """Input whose end is a SIGTERM at the prompt instead of an end of input."""
+
+    def readline(self, size: int | None = -1) -> str:
+        line = super().readline(-1 if size is None else size)
+        if not line:
+            handler = signal.getsignal(signal.SIGTERM)
+            assert callable(handler)
+            handler(signal.SIGTERM, None)  # this is the reader thread, where raise_signal would not do
+        return line
+
+
+@pytest.mark.parametrize(
+    ("commands", "lost"),
+    [
+        ("/save", None),
+        ("/undo", None),
+        ("/save\n/undo", "1 change was"),
+        ("/save\ngo", "1 change was"),
+        ("go", "2 changes were"),
+    ],
+)
+def test_sigterm_at_the_prompt_counts_from_the_last_save(
+    tmp_path: Path, commands: str, lost: str | None
+) -> None:
+    provider = FakeProvider(
+        tool_round(apply_call("c1", CREATE_CRATE)),
+        text_round("Done."),
+        tool_round(apply_call("c2", CREATE_LID)),
+        text_round("Done."),
+    )
+    run = Run(tmp_path, provider, stdin=_SigtermAtThePrompt(f"go\n{commands}\n"))
+
+    assert run("--approve-writes") == 143
+
+    if lost is None:
+        assert "not saved" not in run.err.getvalue()
+    else:
+        assert f"{lost} not saved: SIGTERM ended the session." in run.err.getvalue()
+
+
+def test_sigterm_before_the_session_starts_stops_the_run(tmp_path: Path) -> None:
+    class SlowStart(FakeProvider):
+        async def list_models(self) -> tuple[ModelInfo, ...]:
+            signal.raise_signal(signal.SIGTERM)
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    run = Run(tmp_path, SlowStart())
+    write_settings(run.settings, model="")
+
+    assert run("--prompt", "hi") == 143
+
+    assert "lmchat: stopped by SIGTERM" in run.err.getvalue()
+
+
+def test_sigterm_while_the_session_closes_does_not_change_how_it_ended(tmp_path: Path) -> None:
+    class SlowClose(FakeProvider):
+        closed = False
+
+        async def aclose(self) -> None:
+            signal.raise_signal(signal.SIGTERM)
+            await asyncio.sleep(0.05)  # long enough for a cancellation to arrive
+            self.closed = True
+
+    provider = SlowClose(tool_round(apply_call("c1", CREATE_CRATE)), text_round("Done."))
+    run = Run(tmp_path, provider)
+
+    assert run("--prompt", "go", "--approve-writes", "--save") == EXIT_OK
+
+    assert provider.closed
+    assert CRATE_DEF in run.stage.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(

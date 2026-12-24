@@ -9,6 +9,8 @@ import contextlib
 import json
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from dataclasses import replace
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -34,6 +36,7 @@ from orlandodorival.lm_chat.agent._bad_arguments import (
     NOT_RUN_TEXTS,
 )
 from orlandodorival.lm_chat.agent._conversation import STOPPED_NOT_RUN_TEXT, STOPPED_RUNNING_TEXT
+from orlandodorival.lm_chat.agent.events import UNFINISHED_TEXT, UNSENT_TEXT, saved_turn_notice
 from orlandodorival.lm_chat.agent.tool_calling_loop import (
     AUTO_DENIED_TEXT,
     DENIED_TEXT,
@@ -41,6 +44,8 @@ from orlandodorival.lm_chat.agent.tool_calling_loop import (
     UNTRUSTED_FOOTER,
     wrap_untrusted,
 )
+from orlandodorival.lm_chat.app.history import HistoryStore
+from orlandodorival.lm_chat.app.sessions import SessionManager
 from orlandodorival.lm_chat.domain import (
     Done,
     FinishReason,
@@ -551,6 +556,25 @@ async def test_a_turn_stopped_after_a_change_reports_it_and_stays_cancelled() ->
     end = _finished(await _stopped(_loop(FakeProvider(WRITE_ROUND, hang), [_write()]), hang.started))
     assert (end.reason, end.error) == (TurnEndReason.STOPPED, None)
     assert end.new_messages == WRITTEN
+
+
+async def test_an_interrupted_turn_is_told_from_a_finished_one_in_a_saved_chat(tmp_path: Path) -> None:
+    """What the window shows when the chat is opened again, after Stop or after LM Chat was closed."""
+    hang = _Hang()
+    end = _finished(await _stopped(_loop(FakeProvider(WRITE_ROUND, hang), [_write()]), hang.started))
+    finished = (USER, Message.assistant("Done."))
+    host = SessionManager(HistoryStore(tmp_path))
+    host.record_at_exit((*finished, *end.new_messages))
+
+    opened = SessionManager(HistoryStore(tmp_path))
+    assert opened.restore_latest() is None
+    saved = opened.current.messages
+
+    assert saved == (*finished, *WRITTEN)
+    assert saved_turn_notice(saved[1]) is None
+    assert saved_turn_notice(saved[-1]) == UNFINISHED_TEXT
+    assert saved_turn_notice(USER) == UNFINISHED_TEXT  # the provider failed before any answer
+    assert saved_turn_notice(replace(USER, unsent=True)) == UNSENT_TEXT
 
 
 @pytest.mark.parametrize("effect", [ToolEffect.WRITE, ToolEffect.EXTERNAL])

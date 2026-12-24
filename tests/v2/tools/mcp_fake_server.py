@@ -33,6 +33,9 @@ Modes:
                    ``PID_FILE.eof``.
     +mute          runs and reads, but never answers.
     +exit          exits at once with code 7.
+    +child         starts a process that keeps the server's pipes open and does not end by itself.
+                   When it runs, ``PID_FILE.child`` has its PID.
+    +deaf-child    like ``+child``, but that process ignores SIGTERM.
 
 While a file ``PID_FILE.hold`` exists, the server waits before it reads anything. The ``slow``
 tool creates ``PID_FILE.busy`` when it starts. The id that a ``notifications/cancelled`` names is
@@ -43,6 +46,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 from collections.abc import Iterable, Iterator
@@ -243,6 +247,17 @@ def held_until_initialize(incoming: Iterator[dict[str, Any]]) -> Iterable[dict[s
     return held if START == "late" else reversed(held)
 
 
+CHILD = """
+import os, signal, sys, time
+if sys.argv[2] == "deaf-child":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open(sys.argv[1] + ".new", "w", encoding="utf-8") as pid_file:
+    pid_file.write(str(os.getpid()))
+os.replace(sys.argv[1] + ".new", sys.argv[1])
+time.sleep(600)
+"""
+
+
 def main() -> None:
     started_before = os.path.exists(sys.argv[2])
     with open(sys.argv[2], "w", encoding="utf-8") as pid_file:
@@ -254,6 +269,8 @@ def main() -> None:
     print(f"fake MCP server starting in mode {MODE}", file=sys.stderr, flush=True)
     if START == "exit":
         sys.exit(7)
+    if START in ("child", "deaf-child"):
+        subprocess.Popen([sys.executable, "-I", "-c", CHILD, sys.argv[2] + ".child", START])
     while os.path.exists(sys.argv[2] + ".hold"):
         time.sleep(0.01)
     handler = handle_modern if MODE.startswith("modern") else handle_legacy

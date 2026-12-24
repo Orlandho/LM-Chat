@@ -14,6 +14,9 @@ asked for a half-finished turn on disk. An explicit ``/save`` always saves. A sc
 with an incomplete turn (``EXIT_INCOMPLETE``) does save: its changes were approved and
 applied, and the exit code tells that the work may not be finished.
 
+A session that is stopped before its end (SIGTERM, SIGHUP, a second Ctrl-C) saves nothing
+either, for the same reason: ``report_unsaved`` says how many changes are lost.
+
 An existing file other than the stage file is replaced only with ``--overwrite`` (the
 option, or ``/save --overwrite FILE``), or when this session wrote it and nothing else
 has changed it since.
@@ -22,13 +25,17 @@ has changed it since.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Coroutine, Sequence
 from enum import Enum
 from pathlib import Path
 from typing import Any, TextIO, TypeVar
 
-from ..agent.events import TurnEndReason
+from ..agent.events import AgentEvent, ToolCallFinished, ToolCallStarted, TurnEndReason
 from ..domain.errors import LMChatError, SceneError
+from ..domain.tools import ToolEffect
+from ..domain.values import JsonValue
+from ..scene.stopping import UnsavedChanges, changes_were
 from ..scene.user_path import expand_user
 from .output import EventSink
 from .session import StageSession
@@ -76,6 +83,7 @@ class _Mark(Enum):
 
 
 OVERWRITE_FLAG = "--overwrite"
+_PYTHON_TOOL = "run_python"  # the only EXTERNAL tool that can change the stage
 _QUOTES = "\"'"
 
 
@@ -116,6 +124,9 @@ class Console:
         self._current: asyncio.Future[Any] | None = None
         self._cancel_sent: asyncio.Future[Any] | None = None
         self._marks: list[_Mark] = []  # one per turn that was not undone
+        self._unsaved = UnsavedChanges()
+        self._before_turns: list[int] = []  # ``_unsaved.made`` when each of those turns started
+        self._can_change = False  # whether the running tool call can change the stage
 
     # ------------------------------------------------------------------ Ctrl-C
 
@@ -156,8 +167,9 @@ class Console:
     async def turn(self, text: str) -> TurnOutcome:
         """Run one turn for ``text``; the sink prints it as it goes."""
         self._marks.append(_Mark.NEUTRAL)
+        self._before_turns.append(self._unsaved.made)
         try:
-            finished = await self._guarded(self._session.ask(text, self._sink.handle))
+            finished = await self._guarded(self._session.ask(text, self._handle))
         except _Interrupted:
             if self._session.last_turn_changed_stage:
                 self._marks[-1] = _Mark.PARTIAL
@@ -174,6 +186,16 @@ class Console:
         if finished.no_answer or finished.reason is not TurnEndReason.COMPLETED:
             return TurnOutcome.INCOMPLETE
         return TurnOutcome.ANSWERED
+
+    def _handle(self, event: AgentEvent) -> None:
+        """Count the calls that changed the stage, and pass every event on."""
+        if isinstance(event, ToolCallStarted):
+            self._can_change = event.effect is ToolEffect.WRITE or event.call.name == _PYTHON_TOOL
+        elif isinstance(event, ToolCallFinished):
+            if self._can_change and not event.result.is_error:
+                self._unsaved.add()
+            self._can_change = False  # a call that is refused finishes without having started
+        self._sink.handle(event)
 
     async def run_prompts(self, prompts: Sequence[str]) -> int:
         """Run one turn per prompt, in order; stop at the first that fails or is cancelled.
@@ -241,6 +263,7 @@ class Console:
             return False
         if self._marks:
             self._marks.pop()
+            self._unsaved.undone_to(self._before_turns.pop())
         self._sink.notice("undo", "Reverted the last turn: the stage and the conversation are as before it.")
         return True
 
@@ -271,6 +294,7 @@ class Console:
             self._sink.notice("error", f"lmchat: error: {error}")
             return False
         self._marks = [_Mark.ACCEPTED for _ in self._marks]
+        self._unsaved.saved()
         self._sink.notice("saved", f"Saved the stage to {path}", path=str(path))
         return not self._report_sublayers()
 
@@ -314,6 +338,17 @@ class Console:
             self._not_saved("The changes were not saved (use /save, --save or --save-as to keep them).")
         return code
 
+    def report_unsaved(self, reason: str) -> None:
+        """Say how many changes are lost, because ``reason`` ended the session before its end.
+
+        A ``run_python`` call that worked counts as one change, whatever it did.
+        """
+        if not self._session.changed or self._exported_file() is not None:
+            return
+        count = max(1, self._unsaved.count)  # code that failed, and could not be rolled back, is not counted
+        with contextlib.suppress(OSError):  # the terminal can be gone
+            self._not_saved(f"{changes_were(count)} not saved: {reason} ended the session.", changes=count)
+
     def _exported_file(self) -> Path | None:
         """The other file that already holds the stage as it is now, if any."""
         if self._exported is None or self._exported[0] != self._session.stage.checkpoint():
@@ -337,8 +372,8 @@ class Console:
             )
         return bool(layers)
 
-    def _not_saved(self, message: str) -> None:
-        self._sink.notice("not_saved", message, path=str(self._session.stage.path))
+    def _not_saved(self, message: str, **data: JsonValue) -> None:
+        self._sink.notice("not_saved", message, path=str(self._session.stage.path), **data)
 
     def _prompt(self, text: str) -> None:
         self._prompt_stream.write(text)
