@@ -459,10 +459,11 @@ def test_code_that_renames_a_layer_can_be_undone(tmp_path: Path) -> None:
 def test_code_that_edits_every_open_layer_can_be_undone(stage: UsdFileStage, permission: str) -> None:
     """The copy that undo keeps is one of them."""
     text, before = root_text(stage), stage.checkpoint()
+    # ``filter``: USD lists None for a layer of an earlier test that Python frees while USD makes the list.
     run(
         stage,
-        f"from pxr import Sdf, Tf\nfor layer in Sdf.Layer.GetLoadedLayers():\n    try:\n        {permission}"
-        "layer.comment = 'everywhere'\n    except Tf.ErrorException:\n        pass",
+        "from pxr import Sdf, Tf\nfor layer in filter(None, Sdf.Layer.GetLoadedLayers()):\n    try:\n"
+        f"        {permission}layer.comment = 'everywhere'\n    except Tf.ErrorException:\n        pass",
     )
     assert "everywhere" in root_text(stage)
     stage.restore(before)
