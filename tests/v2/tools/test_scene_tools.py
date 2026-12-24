@@ -11,7 +11,7 @@ from dataclasses import replace
 
 import pytest
 
-from orlandodorival.lm_chat.agent.tool_calling_loop import MAX_RESULT_CHARS
+from orlandodorival.lm_chat.agent.tool_executor import MAX_RESULT_CHARS
 from orlandodorival.lm_chat.domain import (
     AssetAuditLimits,
     AssetRefKind,

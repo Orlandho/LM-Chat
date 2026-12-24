@@ -39,7 +39,7 @@ from orlandodorival.lm_chat.agent._conversation import (
     shorter,
 )
 from orlandodorival.lm_chat.agent.events import shortened_text
-from orlandodorival.lm_chat.agent.tool_calling_loop import DENIED_TEXT
+from orlandodorival.lm_chat.agent.tool_executor import DENIED_TEXT
 from orlandodorival.lm_chat.agent.untrusted import UNTRUSTED_FOOTER, wrap_untrusted
 from orlandodorival.lm_chat.domain import (
     Done,

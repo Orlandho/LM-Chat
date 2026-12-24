@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from orlandodorival.lm_chat.agent import ApprovalDecision, TurnEndReason
-from orlandodorival.lm_chat.agent.tool_calling_loop import DENIED_TEXT
+from orlandodorival.lm_chat.agent.tool_executor import DENIED_TEXT
 from orlandodorival.lm_chat.agent.untrusted import UNTRUSTED_TAG
 from orlandodorival.lm_chat.domain import Message, Role, StreamEvent, ToolEffect
 from orlandodorival.lm_chat.providers import ChatRequest

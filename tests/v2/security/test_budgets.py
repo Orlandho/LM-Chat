@@ -28,7 +28,7 @@ from orlandodorival.lm_chat.agent import (
     RoundStarted,
     TurnEndReason,
 )
-from orlandodorival.lm_chat.agent.tool_calling_loop import DENIED_TEXT, REPEATED_DENIAL_TEXT
+from orlandodorival.lm_chat.agent.tool_executor import DENIED_TEXT, REPEATED_DENIAL_TEXT
 from orlandodorival.lm_chat.domain import Role, StreamEvent, ToolEffect
 from orlandodorival.lm_chat.providers import ChatProvider, ChatRequest, ModelInfo
 from orlandodorival.lm_chat.tools.run_python import RunPythonTool

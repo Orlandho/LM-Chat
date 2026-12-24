@@ -27,7 +27,7 @@ from typing import Literal
 import pytest
 
 from orlandodorival.lm_chat.agent import ApprovalDecision, TurnEndReason
-from orlandodorival.lm_chat.agent.tool_calling_loop import DENIED_TEXT, MAX_RESULT_CHARS
+from orlandodorival.lm_chat.agent.tool_executor import DENIED_TEXT, MAX_RESULT_CHARS
 from orlandodorival.lm_chat.agent.untrusted import UNTRUSTED_FOOTER, wrap_untrusted
 from orlandodorival.lm_chat.domain import Role, ToolEffect
 from orlandodorival.lm_chat.providers import ChatRequest

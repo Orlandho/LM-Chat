@@ -17,7 +17,7 @@ from orlandodorival.lm_chat.agent import (
     ToolCallFinished,
     ToolCallingAgentLoop,
 )
-from orlandodorival.lm_chat.agent.tool_calling_loop import DENIED_TEXT
+from orlandodorival.lm_chat.agent.tool_executor import DENIED_TEXT
 from orlandodorival.lm_chat.domain import JsonObject, Message, ToolEffect
 from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools
 
