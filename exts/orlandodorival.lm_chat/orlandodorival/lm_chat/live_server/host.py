@@ -135,6 +135,9 @@ _ENDED_NOTES = {
     Ending.STOPPED: "refused: the server was turned off",
 }
 
+_NOBODY_WAITED = (
+    "You approved the change, but the other AI did not wait any more, so it was not made. Nothing changed."
+)
 _CHAT_CAME_FIRST = (
     "You approved the change, but the chat is working now, so it was not made. Nothing changed."
 )
@@ -253,7 +256,7 @@ class SceneHost(LiveStage):
         if isinstance(outcome, ReadyCall):
             if call.tool.effect is not ToolEffect.READ:
                 note.result = _TOO_LATE  # it runs now, and says how it ended, unless the call has ended
-            return _Prepared(partial(self._run, outcome, note))
+            return _Prepared(partial(self._run, outcome, note), partial(self._too_late, note))
         if not_asked is not None:
             self._end(note, _NOT_ASKED_NOTES[not_asked])
             return CallRefused(NOT_ASKED_TEXTS[not_asked])
@@ -297,6 +300,11 @@ class SceneHost(LiveStage):
             return CallRefused(CANNOT_ASK_TEXT)
         return CallRefused(_REFUSED_TEXTS.get(outcome.kind, FAILED_TEXT))
 
+    def _too_late(self, note: CallNote) -> None:
+        """The user clicked Approve, and would take the change for made."""
+        self._end(note, _TOO_LATE)
+        self.questions.tell(_NOBODY_WAITED)
+
     def _end(self, note: CallNote, result: str) -> None:
         note.result = result
         self._on_change()
@@ -304,13 +312,18 @@ class SceneHost(LiveStage):
 
 @dataclass(frozen=True, slots=True)
 class _Prepared(PreparedCall):
-    """A call that the executor lets run, and what running it does."""
+    """A call that the executor lets run: what running it does, and what to do if it came too late."""
 
     work: Callable[[], Awaitable[CallDone | CallRefused]]
+    drop: Callable[[], None]
 
     async def run(self) -> CallDone | CallRefused:
         """See ``PreparedCall.run``."""
         return await self.work()
+
+    def too_late(self) -> None:
+        """See ``PreparedCall.too_late``."""
+        self.drop()
 
 
 def _now() -> str:

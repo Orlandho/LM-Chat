@@ -297,6 +297,34 @@ async def test_an_ai_that_goes_away_takes_its_question_with_it(kit: Omniverse, s
     assert kit.stages.crates() == [False, False]
 
 
+async def test_an_approval_that_comes_too_late_is_told_to_the_user(
+    kit: Omniverse, server: LiveServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The time ends between the click and the change, as when Omniverse stands still."""
+    shown: list[str] = []
+    told = "You approved the change, but the other AI did not wait any more"
+    async with changing(server) as reply:
+        await kit.user.answers(approve=True)
+        monkeypatch.setattr(kit.host, "_on_change", lambda: shown.append(kit.last_call()))
+        kit.clock.advance(50, wake=False)
+        assert "nobody approved this change in LM Chat" in (await reply).text
+    assert kit.view.notice.startswith(told)
+    assert shown == ["you approved it, but the other AI did not wait any more: not done"]
+    assert kit.stages.crates() == [False, False]
+
+    async with changing(server) as reply:  # a question that waits is not covered by it, but says it
+        await kit.user.sees(2)
+        kit.clock.advance(20)
+        async with changing(server, MAKE_LID) as other:
+            await kit.user.answers(approve=True, count=2)
+            kit.clock.advance(29.5, wake=False)
+            assert "nobody approved" in (await reply).text
+            question = await kit.user.sees(3)
+            assert told in question.before
+            await kit.user.answers(approve=True, count=3)
+            assert "isError" not in (await other).result
+
+
 async def test_closing_the_server_puts_the_question_away(kit: Omniverse, server: LiveServer) -> None:
     async with changing(server) as reply:
         await kit.user.sees()

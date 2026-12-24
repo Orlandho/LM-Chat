@@ -195,7 +195,11 @@ class CallRunner:
         if isinstance(prepared, CallRefused):
             return prepared
         if call.tool.effect is not ToolEffect.READ:
-            call.start()
+            try:
+                call.start()
+            except CallEndedError:
+                prepared.too_late()
+                raise
             return await prepared.run()  # with nothing awaited since ``start``
         # One read in each turn of the loop, which in Omniverse is a frame. A read can take a good part of a
         # second in a large stage, and clients send several at once: together they would hold one frame.

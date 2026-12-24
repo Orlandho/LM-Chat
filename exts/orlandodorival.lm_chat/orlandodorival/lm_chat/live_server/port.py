@@ -131,6 +131,9 @@ class PreparedCall(Protocol):
         """
         ...
 
+    def too_late(self) -> None:
+        """The server does not run this change, because the call has ended. Comes in place of ``run``."""
+
 
 class LiveStage(Protocol):
     """The tools of the open stage, for another AI. The host implements it.
