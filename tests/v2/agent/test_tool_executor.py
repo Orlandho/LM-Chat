@@ -7,6 +7,8 @@ from __future__ import annotations
 import ast
 import asyncio
 import copy
+import gc
+import logging
 import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -693,6 +695,63 @@ async def test_an_error_lets_go_of_what_the_tool_worked_on() -> None:
     async for _ in loop.run_turn((), Message.user("go")):
         pass
     assert len(write.calls) == 1
+
+
+@pytest.mark.parametrize("where", ["preview", "gate", "run"])
+async def test_the_error_of_an_outcome_holds_no_stage(where: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its traceback would: it has the variables of the code that failed, and those of its callers."""
+    logger = logging.getLogger(ToolExecutor.__module__)
+    monkeypatch.setattr(logger, "disabled", True)  # pytest keeps what is logged, traceback included
+
+    class Stage:
+        pass
+
+    opened: list[weakref.ref[Stage]] = []
+
+    def fail(here: str) -> None:
+        if here != where:
+            return
+        stage = Stage()
+        opened.append(weakref.ref(stage))
+        try:
+            raise SceneError(f"{type(stage).__name__} is broken")
+        except SceneError as exc:
+            raise ToolExecutionError("failed") from exc
+
+    class Failing(FakeTool):
+        def preview(self, arguments: JsonObject) -> str:
+            fail("preview")
+            return "shown"
+
+        async def run(self, arguments: JsonObject) -> str:
+            fail("run")
+            return "ok"
+
+    async def answer() -> object:
+        fail("gate")
+        return ApprovalDecision.APPROVED
+
+    outcome = await Host(Failing("t", EXTERNAL, on_stage=True), gate=Gate(answer)).call("t")
+    assert isinstance(outcome.error, ToolExecutionError)
+    assert isinstance(outcome.error.__cause__, SceneError)  # what went wrong is still there
+    [stage] = opened
+    assert stage() is None
+
+
+async def test_a_loop_that_its_host_drops_does_not_wait_for_the_garbage_collector() -> None:
+    """In Kit a new connection replaces the loop, which leads to the provider, the tools and the window."""
+    provider = FakeProvider(tool_round(("c1", "t", "{}")), text_round("ok"))
+    left = weakref.ref(provider)
+    gc.collect()
+    gc.disable()
+    try:
+        loop = _loop(provider, FakeTool("t", WRITE), FakeGate())
+        async for _ in loop.run_turn((), Message.user("go")):
+            pass
+        del loop, provider
+        assert left() is None
+    finally:
+        gc.enable()
 
 
 def test_the_loop_holds_no_tool() -> None:

@@ -225,10 +225,12 @@ class ToolCallingAgentLoop(AgentLoop):
         self._provider = provider
         self._scene = scene
         self._settings = settings
+        # Not a method of the loop: the two would hold each other until the garbage collector runs.
+        stage_key = _no_stage if scene is None else scene.stage_key
         self._executor = ToolExecutor(
             tools,
             approval,
-            self._stage_key,
+            stage_key,
             timeout_s=settings.budgets.tool_timeout_s,
             approval_timeout_s=settings.budgets.approval_timeout_s,
         )
@@ -348,7 +350,6 @@ class ToolCallingAgentLoop(AgentLoop):
                     state.acting = False
                 result = tool_result(outcome)
                 tally.invalid = tally.invalid or outcome.invalid
-                del outcome  # its error can hold a stage that the user closes while the next call waits
             state.messages.append(Message.tool(result))
             yield ToolCallFinished(result)
 
@@ -475,8 +476,9 @@ class ToolCallingAgentLoop(AgentLoop):
             return tool_result(unknown)
         return ToolResult(call.id, call.name, cut_answer_text(call, cut_by, last=last), is_error=True)
 
-    def _stage_key(self) -> object:
-        return None if self._scene is None else self._scene.stage_key()
+
+def _no_stage() -> object:
+    return None
 
 
 async def _aclose(iterator: AsyncIterator[StreamEvent]) -> None:

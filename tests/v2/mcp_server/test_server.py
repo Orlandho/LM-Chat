@@ -22,6 +22,7 @@ import pytest
 from mcp import Client, MCPError
 from mcp.types import CallToolRequestParams, CallToolResult, TextContent
 
+from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalRequest
 from orlandodorival.lm_chat.agent.tool_executor import AUTO_DENIED_TEXT
 from orlandodorival.lm_chat.agent.untrusted import UNTRUSTED_FOOTER
 from orlandodorival.lm_chat.domain import (
@@ -468,6 +469,24 @@ async def test_a_write_needs_the_flag_even_if_the_list_of_tools_let_it_through(
         assert text_of(result) == AUTO_DENIED_TEXT
         assert await paths(client, "Crate") == []
     assert server.unsaved_changes == 0
+
+
+@pytest.mark.parametrize("effect", [ToolEffect.WRITE, ToolEffect.EXTERNAL])
+@pytest.mark.parametrize("allow_writes", [False, True])
+async def test_the_flag_approves_writes_and_nothing_else(allow_writes: bool, effect: ToolEffect) -> None:
+    """The server has no EXTERNAL tool, so this rule is checked on its gate."""
+    gate = server_module._FlagGate(allow_writes=allow_writes)  # pyright: ignore[reportPrivateUsage]
+    decision = await gate.request(ApprovalRequest("1", "t", effect, "shown", "{}"))
+    approved = allow_writes and effect is ToolEffect.WRITE
+    assert decision is (ApprovalDecision.APPROVED if approved else ApprovalDecision.AUTO_DENIED)
+
+
+async def test_a_change_that_leaves_the_stage_as_it_was_is_a_step_too(file: Path) -> None:
+    """The client counts its successful calls to know how far ``undo_last`` goes back."""
+    async with connect(file, allow_writes=True) as client:
+        there_and_back = [CREATE_CRATE, {"action": "delete_prims", "paths": [CRATE]}]
+        assert data_of(await client.call_tool("apply_scene_ops", {"ops": there_and_back}))["applied"] == 2
+        assert data_of(await client.call_tool("undo_last")) == {"undone": True, "remaining_steps": 0}
 
 
 class _Tool(FakeTool):
