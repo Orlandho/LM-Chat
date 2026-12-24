@@ -183,3 +183,14 @@ docker run --rm -it --init --read-only --env-file lm-chat.env --user "$(id -u):$
 - The second opens a chat. `lm-chat.env` has the same lines as `/etc/lm-chat/env` above: make it readable
   only by you, with `chmod 600`. A model on the same machine needs `--network host`.
 - `--init` lets `docker stop` end a container that is still opening a scene. After that it is not needed.
+
+## Know what it did
+
+With `LM_CHAT_ACTIVITY_LOG=json` in the environment file, `lmchat` writes one line on stderr for each turn and each
+tool call: when, how long, the tokens, which tool, who or what approved it and how it ended. The journal of systemd
+and `docker logs` keep them. They have no keys and nothing of the conversation or the scene.
+[Every field](CONFIGURATION.md#what-the-agent-did). For example:
+
+```bash
+journalctl -u lm-chat.service -o cat | grep '^{"type": "turn"' | jq '{started, outcome, input_tokens, output_tokens}'
+```

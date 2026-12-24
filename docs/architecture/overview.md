@@ -16,7 +16,7 @@ listed for it.
 | `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests and the CLI); `UsdFileStage` (a stage opened from a file, with checkpoints and saving); `LayerHistory` (what undo keeps of each layer). | `domain` |
 | `tools/` | `Tool` port; scene tools, `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
 | `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; `ToolExecutor`, the only code that runs a tool; UI events. | `domain`, `providers`, `scene`, `tools` |
-| `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), atomic owner-only JSON files, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, `LogView` (the view of an app without a window: the log), and `build_services`, the Kit-free composition of the agent graph. | `domain`, `providers`, `scene`, `tools`, `agent` |
+| `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), atomic owner-only JSON files, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, `LogView` (the view of an app without a window: the log), `ActivityRecord` (a line of the log for each turn and each tool call), `StatusProbe` (the state of the agent, when asked), and `build_services`, the Kit-free composition of the agent graph. | `domain`, `providers`, `scene`, `tools`, `agent` |
 | `cli/` | The command-line host: the headless `StageSession` API (`open_stage`, `open_session`), the terminal approval gate, the REPL and `--json` output, and `run_python` in the CLI process (off by default). | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
 | `mcp_server/` | The MCP server on a USD file: the scene tools with annotations and structured results, `undo_last`, `save_stage`, and the stdio command. | `domain`, `scene`, `tools`, `agent` |
 | `kit/` | The single `IExt`, the omni.ui window, `KitApprovalGate`, `KitSceneGateway`, `KitPythonExecutor`, `atomic_undo_group`, and the Kit side of start-up and shutdown. | everything except `cli` and `mcp_server` |
@@ -222,7 +222,8 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    rule of the setting `approval_without_window`), the tools (scene tools, `run_python` if the
    setting `allow_python_in_kit` is on, and the tools of every enabled MCP server, which
    start here; `McpHub` goes on trying to start one that fails) and the system prompt that
-   goes with them, picks the model, and builds the real `ToolCallingAgentLoop`. A failure
+   goes with them, picks the model, and builds the real `ToolCallingAgentLoop`, with the
+   `ActivityRecord` around it unless the settings turn it off. A failure
    closes what was built and shows "Not connected: …" in the window status; it is not raised.
 3. When the extension is disabled it cancels the running turn, denies any open approval
    prompt, closes the window, and awaits `McpHub.aclose` and `ChatProvider.aclose` in a

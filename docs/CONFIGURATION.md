@@ -116,6 +116,8 @@ The window and the CLI read the same variables, so a server or a container needs
 | `LM_CHAT_BASE_URL` | The address of that profile's server, `http://` or `https://`, with its version path, such as `/v1` | none |
 | `LM_CHAT_MODEL` | The model of that profile | `--model` |
 | `LM_CHAT_APPROVAL_WITHOUT_WINDOW` | What is approved where there is [no window to ask in](#approvals-without-a-window): `deny-all` or `approve-writes` | The CLI ignores it, and has `--approve-writes` and `--deny-all` |
+| `LM_CHAT_ACTIVITY_LOG` | [The record of what the agent did](#what-the-agent-did): `text`, `json` or `off` | `--activity-log` |
+| `LM_CHAT_ACTIVITY_DETAIL` | `true` adds the texts of errors to that record | none |
 | `LM_CHAT_STORAGE_PATH` | The folder of the saved chats, instead of `~/.lm_chat/sessions`. The CLI saves no chats | none |
 | `OPENAI_API_KEY` and the others of the table above, or those in `api_key_env` | API keys | none |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | The [proxy](#proxy) for the connection to the model | none |
@@ -133,7 +135,8 @@ The window and the CLI read the same variables, so a server or a container needs
 - An unknown provider or an address that is not valid is an error: the CLI exits with 2, and the window
   says "Not connected" with the reason. If the file of `LM_CHAT_SETTINGS_PATH` does not exist, the built-in
   settings are used, with a warning. A value of `LM_CHAT_APPROVAL_WITHOUT_WINDOW` that is not valid is
-  `deny-all`, with a warning.
+  `deny-all`, with a warning. One of `LM_CHAT_ACTIVITY_LOG` is the default, and one of
+  `LM_CHAT_ACTIVITY_DETAIL` is `false`, with a warning too.
 
 In a container:
 
@@ -179,7 +182,9 @@ too, and lower case wins.
    "mcp_servers": [{"name": "files", "command": "my-mcp-server", "args": [], "enabled": true}],
    "budgets": {"max_tool_rounds": 8, "max_repairs": 2, "approval_timeout_s": null},
    "allow_python_in_kit": false,
-   "approval_without_window": "deny-all"}
+   "approval_without_window": "deny-all",
+   "activity_log": null,
+   "activity_detail": false}
   ```
 
   A v1 file is read too. A missing file gives built-in defaults with LM Studio active.
@@ -356,6 +361,80 @@ kit --no-window --ext-folder <folder> --enable omni.kit.loop-default --enable or
 ```
 
 This has been tested only outside Kit so far ([QA matrix](QA_MATRIX.md)).
+
+## What the agent did
+
+LM Chat can write one line in the log for each turn and one for each tool call, so that the owner of a server
+knows what it did (`app/activity.py`). The field `activity_log` of the settings file, or the variable
+`LM_CHAT_ACTIVITY_LOG`, says how:
+
+| Value | Lines |
+|---|---|
+| `text` | `LM-Chat tool: name=value name=value ...`, where `-` means that there is nothing, or that it is not known |
+| `json` | One JSON object on each line, for a system that collects logs. `null` is the `-` of the text |
+| `off` | None |
+
+With `null`, or without the field, it is `text` in Omniverse and `off` in the CLI. In Omniverse the lines go to
+Kit's log at the info level, or as a warning if the turn failed. There, Kit puts its own prefix before each line,
+also before the JSON. The CLI writes them on stderr, without a prefix ([`--activity-log`](CLI.md)). LM Chat writes no
+file of its own and sends them nowhere: systemd, Docker or your log system keep them.
+
+| Field of a call | |
+|---|---|
+| `type` and `time` | `tool`, and when the call ended, in UTC (RFC 3339). Only in JSON |
+| `turn` | The number of the turn. It starts at 1 with the process |
+| `tool` | The name of the tool. Nothing if the model asked for a tool that does not exist |
+| `effect` | What the tool says that it does: `read`, `write` (changes the stage) or `external` (code and MCP servers) |
+| `outcome` | `ok`, `tool_error`, `invalid_arguments`, `not_an_object`, `unknown_tool`, `denied`, `auto_denied`, `repeated_denial`, `unanswered`, `stage_changed`, `timeout`, `unexpected`, `not_prepared`, `cancelled` or `not_executed` |
+| `ran` | Whether the tool started. A `write` or `external` call that ran may have changed something, also if it failed |
+| `decided_by` | Who or what approved or refused it, see below |
+| `run_s` | How many seconds the tool took, without the wait for the approval |
+| `error` | The kind of the error |
+
+| `decided_by` | |
+|---|---|
+| `not_needed` | The tool only reads |
+| `user` | The user answered the prompt |
+| `session` | The user had approved the changes of the stage for the session |
+| `rule:deny-all`, `rule:approve-writes` | [The rule for no window](#approvals-without-a-window) |
+| `option:--deny-all`, `option:--approve-writes` | The option of the CLI |
+| `no_terminal` | The CLI had no terminal to ask in |
+| `nobody` | Nobody answered: the time ran out, the turn was stopped or LM Chat was closing |
+| `not_asked` | The call was wrong, or the user had already denied it in this turn |
+| `gate_failed`, `unknown` | The code that asks failed, or did not say it |
+
+| Field of a turn | |
+|---|---|
+| `type`, `time` and `turn` | As above. `type` is `turn` |
+| `outcome` | `completed`, `tool_budget_exhausted`, `repair_budget_exhausted`, `provider_error`, `stopped` or `failed` (a bug) |
+| `started`, `duration_s` | When it started, in UTC, and how many seconds it took, with the wait for approvals |
+| `model` | The model |
+| `requests` | How many requests went to the model, those that were sent again included |
+| `input_tokens`, `output_tokens` | The tokens that the server reported for them. Not known is not 0: it is `-` or `null` |
+| `requests_without_tokens` | How many of the requests did not report all their tokens. If it is not 0, more tokens than those may have been used |
+| `tool_calls` | How many lines of calls the turn has |
+| `no_answer`, `cut_by` | Whether the model gave no answer, and what cut it: `output_limit`, `content_filter` or `context_window` |
+| `error`, `http_status` | The kind of the error of the model's server, such as `auth`, `rate_limit` or `network`, and its HTTP status |
+
+**What is not in it.** Neither the messages, nor the content of the stage, nor the arguments and the results of the
+tools, nor any key. With `"activity_detail": true`, or `LM_CHAT_ACTIVITY_DETAIL=true`, each line also has
+`error_text`: the first 300 characters of the error. That text comes from the model's server, from an MCP server or
+from USD, and it can quote the conversation or the stage. Every key of the settings, and of the variables that they
+name, is replaced in it by `[redacted]` ([what counts as a key](SECURITY_MODEL.md#secrets)).
+
+**How it is doing now.** You can ask for the state: `/status` in the CLI, or `await get_extension().status()` from
+Python code in Omniverse (`app/status.py`). It is found when you ask, never in the background:
+
+| Field | |
+|---|---|
+| `connection` | `connected`, `not_connected`, or `unknown` if the model's server answers but has no list of models. It asks for that list, which costs nothing, and waits up to 5 seconds |
+| `why` | What is wrong, if it is not `connected`. A local server that is busy with an answer can take longer than those 5 seconds |
+| `model` | The model |
+| `mcp_servers` | The name of each MCP server that is turned on, and whether it runs |
+| `turn_running` | Whether a turn is running |
+| `unsaved_changes` | Whether the stage has changes that are not saved. `None` (`null`) if no stage is open |
+
+`to_json()` of the result gives the same as a JSON object.
 
 ## Saved chats in the Kit window
 
