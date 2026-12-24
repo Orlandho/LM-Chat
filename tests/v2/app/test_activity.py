@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """``app.activity``: the lines that tell what the agent did (LMCHAT-106).
 
-The loop, the tools and the USD stage are the real ones. The model is scripted, and the clock moves only
-when a test says so. That no key gets into a line is in ``security/test_no_key_in_the_log.py``.
+The loop is the real one. The model is scripted, and the clock moves only when a test says so. The real
+tools on a USD stage, and that no key gets into a line, are in ``security/``.
 """
 
 from __future__ import annotations
@@ -61,7 +61,6 @@ from ..agent.fakes import FakeGate, FakeProvider, FakeTool, LoopClock, Script, t
 
 READ, WRITE, EXTERNAL = ToolEffect.READ, ToolEffect.WRITE, ToolEffect.EXTERNAL
 LIMIT_S = 50.0
-EDIT = '{"ops": [{"action": "create_prim", "path": "/New", "prim_type": "Cube"}]}'
 
 
 class Time:
@@ -159,13 +158,13 @@ def ended(calls: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
 async def test_a_turn_with_two_tools_and_a_refusal_is_four_lines(
     style: ActivityLog, log: pytest.LogCaptureFixture
 ) -> None:
-    """On a server: nobody at the window, a real stage, and the rule that approves edits only."""
-    usd: Any = importlib.import_module("pxr.Usd")
-    stage = usd.Stage.CreateInMemory()
-    stage.DefinePrim("/Box", "Cube")
+    """On a server: nobody at the window, and the rule that approves edits only.
+
+    With the real tools and a real stage: ``security/test_no_window.py``.
+    """
     provider = FakeProvider(
-        tool_round(("c1", "describe_prim", '{"path": "/Box"}')),
-        tool_round(("c2", "apply_scene_ops", EDIT), ("c3", "mcp__files__write", '{"text": "a note"}')),
+        tool_round(("c1", "look", '{"path": "/Box"}')),
+        tool_round(("c2", "edit", '{"path": "/New"}'), ("c3", "mcp__files__write", '{"text": "a note"}')),
         text_round("One cube more. I could not write the note."),
     )
     config = ProviderConfig(ProviderKind.OPENAI_COMPAT, "http://127.0.0.1:9/v1")
@@ -177,17 +176,16 @@ async def test_a_turn_with_two_tools_and_a_refusal_is_four_lines(
             activity_log=style,
         ),
         approval=None,
-        scene=UsdSceneGateway(stage),
+        scene=None,
         provider_factory=lambda _config: provider,
-        extra_tools=(FakeTool("mcp__files__write", EXTERNAL),),
+        extra_tools=(FakeTool("look"), FakeTool("edit", WRITE), FakeTool("mcp__files__write", EXTERNAL)),
     )
     async for _ in services.loop.run_turn((), Message.user("Add a cube, my secret plan")):
         pass
-    assert stage.GetPrimAtPath("/New")
 
     lines = text_lines(log)
     assert len(lines) == 4
-    for private in ("secret plan", "Box", "New", "Cube", "a note", "One cube more"):
+    for private in ("secret plan", "Box", "New", "a note", "One cube more"):
         assert private not in "".join(lines)
     if style is ActivityLog.TEXT:
         expected = [
@@ -200,8 +198,8 @@ async def test_a_turn_with_two_tools_and_a_refusal_is_four_lines(
         return
     calls, (turn,) = lines_of(log)
     assert ended(calls) == [
-        ("describe_prim", "ok", True, "not_needed"),
-        ("apply_scene_ops", "ok", True, "rule:approve-writes"),
+        ("look", "ok", True, "not_needed"),
+        ("edit", "ok", True, "rule:approve-writes"),
         ("mcp__files__write", "auto_denied", False, "rule:approve-writes"),
     ]
     assert [line["effect"] for line in calls] == ["read", "write", "external"]
