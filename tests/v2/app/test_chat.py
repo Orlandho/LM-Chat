@@ -422,6 +422,35 @@ async def test_stop_before_any_change_leaves_no_trace(app: App) -> None:
     assert app.controller.status == "Ready. test-model"
 
 
+@pytest.mark.parametrize("how", ["stop", "cancel", "connect"])
+async def test_a_message_whose_turn_never_ran_is_given_back(app: App, how: str) -> None:
+    """The turn ends right after Send: its task never runs, so nothing shows the message."""
+    provider = app.connect(text_round("Hello."))
+    turn = app.send("Hi")
+    if how == "stop":
+        app.controller.stop()
+    elif how == "cancel":
+        turn.cancel()
+    else:
+        app.controller.detach("Connecting...")
+    await _cancelled(turn)
+    assert app.view.returned == [("Hi", "Stopped.")]
+    status = "Connecting..." if how == "connect" else "Stopped. The message was not sent."
+    assert app.controller.status == status
+    assert (provider.requests, app.view.transcript, app.controller.history) == ([], [], ())
+
+
+async def test_a_message_sent_the_moment_a_turn_ends_is_sent_once(app: App) -> None:
+    """The first task has ended, and the event loop has not told anybody yet."""
+    provider = app.connect(text_round("One."), text_round("Two."))
+    first = app.send("One?")
+    while not first.done():  # noqa: ASYNC110 - an event would come too late
+        await asyncio.sleep(0)
+    await asyncio.wait_for(app.send("Two?"), TIMEOUT_S)
+    assert app.view.returned == []
+    assert len(provider.requests) == 2
+
+
 async def test_a_turn_stopped_after_a_change_is_kept_and_saved(app: App) -> None:
     """Its change stays on the stage, so the model has to know about it, also after a restart."""
     turn = await app.change_and_hang()

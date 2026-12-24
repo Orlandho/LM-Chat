@@ -66,18 +66,6 @@ class Time:
         self.now += delay
 
 
-class Offered:
-    """What ``McpHub.on_tools`` was called with."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[Tool, ...]] = []
-        self.called = asyncio.Event()
-
-    def __call__(self, tools: tuple[Tool, ...]) -> None:
-        self.calls.append(tools)
-        self.called.set()
-
-
 def _server(name: str, tmp_path: Path, *, mode: str = "modern", script: str = SERVER) -> McpServerConfig:
     return McpServerConfig(name, sys.executable, ("-I", script, mode, str(tmp_path / f"{name}.pid")))
 
@@ -213,20 +201,18 @@ async def test_a_server_that_went_away_is_logged_once_and_found_when_it_is_back(
 
 async def test_a_server_that_appears_later_gets_its_tools_offered(tmp_path: Path) -> None:
     config, script = _late("late", tmp_path)
-    time, offered = Time(stop_at=20.0), Offered()
+    time = Time(stop_at=20.0)
     hub = _hub(time, config, _server("ok", tmp_path))
-    hub.on_tools = offered
     at_start = await hub.start()
     try:
         assert {tool.spec.name.split("__")[1] for tool in at_start} == {"ok"}
         await time.stopped.wait()
         assert time.waits == [5, 10, 20]
-        assert offered.calls == []
+        assert hub.tools == at_start
         shutil.copy(SERVER, script)
         time.go_on.set()
-        await offered.called.wait()
-        [tools] = offered.calls
-        assert tools == hub.tools
+        await _until(lambda: hub.tools != at_start)
+        tools = hub.tools
         # The order of the configuration, and the tools that were there are the same objects.
         assert [tool.spec.name.split("__")[1] for tool in tools] == ["late"] * 6 + ["ok"] * 6
         assert tools[6:] == at_start
@@ -242,15 +228,14 @@ async def test_a_server_that_appears_later_gets_its_tools_offered(tmp_path: Path
 async def test_the_name_of_an_offered_tool_never_changes(tmp_path: Path) -> None:
     """Both servers have the same name in a tool's name, and the first one comes later."""
     config, script = _late("my server", tmp_path)
-    time, offered = Time(stop_at=0.0), Offered()
+    time = Time(stop_at=0.0)
     hub = _hub(time, config, _server("my.server", tmp_path))
-    hub.on_tools = offered
     at_start = {tool.spec.name: tool for tool in await hub.start()}
     try:
         await time.stopped.wait()
         shutil.copy(SERVER, script)
         time.go_on.set()
-        await offered.called.wait()
+        await _until(lambda: len(hub.tools) > len(at_start))
         now = _tools(hub)
         assert len(now) == len(hub.tools) == 2 * len(at_start)
         assert {name: now[name] for name in at_start} == at_start
@@ -268,9 +253,8 @@ async def test_a_server_that_is_down_for_an_hour_costs_little(
 ) -> None:
     config, script = _late("s", tmp_path)
     script.write_text(BROKEN_SERVER, encoding="utf-8")
-    time, offered = Time(stop_at=HOUR), Offered()
+    time = Time(stop_at=HOUR)
     hub = _hub(time, config)
-    hub.on_tools = offered
     with caplog.at_level(logging.DEBUG):
         try:
             assert await hub.start() == ()
@@ -286,7 +270,7 @@ async def test_a_server_that_is_down_for_an_hour_costs_little(
             caplog.clear()
             shutil.copy(SERVER, script)
             time.go_on.set()
-            await offered.called.wait()
+            await _until(lambda: bool(hub.tools))
             assert _logged(caplog, logging.INFO) == ["MCP server 's' is available now"]
         finally:
             await hub.aclose()
@@ -515,22 +499,14 @@ async def test_a_cancelled_start_tries_nothing_again(tmp_path: Path) -> None:
     assert kill_all_now() == 0
 
 
-async def test_an_owner_that_fails_does_not_cost_the_tools(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Also with the hub's own sleep and clock."""
-
-    def fail(_tools: tuple[Tool, ...]) -> None:
-        raise RuntimeError("the window is gone")
-
+async def test_a_server_that_appears_later_with_the_real_sleep_and_clock(tmp_path: Path) -> None:
     config, script = _late("s", tmp_path)
     hub = McpHub([config])
     hub.retry_wait_s = 0.01
-    hub.on_tools = fail
     await hub.start()
     try:
         shutil.copy(SERVER, script)
-        await _until(lambda: "could not be offered" in caplog.text)
+        await _until(lambda: bool(hub.tools))
         assert await _tools(hub)["mcp__s__echo"].run({}) == "{}"
     finally:
         await hub.aclose()

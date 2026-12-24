@@ -133,8 +133,8 @@ class _LoopWithMcp(AgentLoop):
     new ones, ``build`` makes a new loop. All that is lost with the old one is what it remembers about
     a full context window (``agent/_window.py``).
 
-    It asks the hub at each turn, and does not use ``McpHub.on_tools``: the hub and its servers hold
-    each other, so a hub that held this loop would keep the provider and the approval prompt in memory
+    It asks the hub at each turn, and the hub does not know it: the hub and its servers hold each
+    other, so a hub that held this loop would keep the provider and the approval prompt in memory
     after closing, until the garbage collector runs.
     """
 
