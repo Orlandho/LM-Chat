@@ -88,11 +88,15 @@ if [[ -r $omniverse_toml ]]; then
     moved="s/^[[:space:]]*(paths\.)?(data|cache|logs)_root[[:space:]]*=[[:space:]]*[\"']([^\"']+)[\"'].*/\3/p"
     mapfile -t -O "${#kit_data[@]}" kit_data < <(sed -nE "$moved" "$omniverse_toml")
 fi
+# What is in the portable root counts too: a link, or a data folder that was moved there.
+mapfile -t -d '' used < <(realpath -mz -- "$portable_root" "$portable_root"/*)
 for folder in "${kit_data[@]}"; do
     folder=$(realpath -m -- "$folder")
-    if [[ $portable_root/ == "$folder"/* ]]; then
-        fail "--portable-root must not be inside $folder (Kit's shared data and extension cache)."
-    fi
+    for path in "${used[@]}"; do
+        if [[ $path/ == "$folder"/* ]]; then
+            fail "--portable-root must not be inside $folder, or lead there (Kit's shared data and extension cache)."
+        fi
+    done
 done
 
 # One line for each test: a method of a test class. tests/test_run_kit_tests.py checks this rule.

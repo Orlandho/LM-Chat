@@ -297,6 +297,24 @@ def test_the_data_folders_of_kit_are_refused_on_linux(
 
 
 @linux_only
+@pytest.mark.parametrize("root", ["with a link", "with the moved data"])
+def test_a_folder_that_leads_to_the_data_of_kit_is_refused_on_linux(linux: Launch, root: str) -> None:
+    """The run writes in the folders of the portable root, such as ``registry-cache`` and ``data``."""
+    home = linux.folder / "a home"
+    linux.environment["HOME"] = str(home)
+    (home / ".nvidia-omniverse" / "config").mkdir(parents=True)
+    moved = f"[paths]\ndata_root = '{home}/with the moved data/data'\n"
+    (home / ".nvidia-omniverse" / "config" / "omniverse.toml").write_text(moved, "utf-8")
+    (home / "with the moved data" / "data").mkdir(parents=True)
+    (home / "with a link").mkdir()
+    (home / "with a link" / "registry-cache").symlink_to(home / ".local" / "share" / "ov" / "data" / "exts")
+    done = linux.run(root=home / root)
+    assert done.returncode == 2
+    assert "lead there" in done.stderr
+    assert not linux.record.exists()
+
+
+@linux_only
 def test_the_default_folder_is_in_the_cache_of_the_user(linux: Launch) -> None:
     linux.environment |= {"KIT_EXE": str(linux.kit), "XDG_CACHE_HOME": str(linux.folder / "cache")}
     done = subprocess.run(
