@@ -27,7 +27,7 @@ from orlandodorival.lm_chat.live_server.questions import (
 )
 
 from .host_support import RecordingView, User, turns
-from .support import ManualClock, until
+from .support import PATIENCE, ManualClock, until
 
 APPROVED, DENIED, AUTO_DENIED = (
     ApprovalDecision.APPROVED,
@@ -68,7 +68,7 @@ class Desk:
     ) -> tuple[ApprovalDecision, NotAsked | None]:
         text = summary or f"what {call.id} does"
         request = ApprovalRequest(call.id, TOOL.name, TOOL.effect, text, "{}", must_ask)
-        async with self.questions.in_line(call) as turn:
+        async with asyncio.timeout(PATIENCE), self.questions.in_line(call) as turn:
             decision = await self.questions.request(request)
         return decision, turn.not_asked
 
