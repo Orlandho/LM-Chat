@@ -78,22 +78,19 @@ no live OpenAI call has succeeded yet.
   Chat estimates its tokens. Over the limit, older content is left out until the conversation takes half of
   its room: first the text of old tool results, from the oldest on, then the oldest turns but the last two,
   which go as the outline described below, and then the tool results of those two. What the model read in
-  this turn stays, whatever it takes, until less than an eighth of the context window is left for the
-  answer, or the server refuses if nobody tells the window: a model that has to read the same again may
-  never answer. A result that the model has not seen
-  yet always goes. In the place of a result, a line tells the model what was left out: it can call a tool
-  that only reads again, and it is told not to repeat an external call only to see its output. The next
-  messages go on in the same form. A notice says what is left out the first time, and again when it is
-  twice as much. The chat you see and the saved file stay complete.
+  this turn stays, because a model that has to read the same again may never answer; if the server refuses
+  the request, it goes in a shorter form, as described below. In the place of a result, a line tells the
+  model what was left out: it can call a tool that only reads again, and it is told not to repeat an
+  external call only to see its output. The next messages go on in the same form. A notice says what is left
+  out the first time, and again when it is twice as much. The chat you see and the saved file stay complete.
 - **The limit** is the context window of the model minus a quarter for the answer (at most 32,000 tokens),
   and 60,000 tokens at most, so that a chat does not cost more and more with a model that takes a million.
   LM Chat asks the server for the window, about once per message, less often if it does not tell, and only
-  when the conversation is not short: Claude and Gemini tell it, and so do LM Studio, Ollama for a model
+  when the conversation is not short. Claude and Gemini tell it, and so do LM Studio, Ollama for a model
   that is loaded, and a server whose model list has it, like vLLM or OpenRouter. If nobody tells, it
   counts on 32,000 tokens, or 128,000 for `api.openai.com`, and on less once the server refused a shorter
-  request. `context_window` in the
-  [profile](#settings-file-and-keys) wins over all of that. Load a model again with more context, and the
-  chat goes whole again.
+  request. `context_window` in the [profile](#settings-file-and-keys) wins over all of that. Load a model
+  again with more context, and the chat goes whole again.
 - If thinking fills most of the window and no answer comes, the turn ends with an error that says so. The
   chat is not to blame, so it is neither sent again nor shortened.
 - If a request does not fit the model's context window all the same, it is sent again with the earlier

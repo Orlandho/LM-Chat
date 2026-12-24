@@ -16,6 +16,7 @@ from orlandodorival.lm_chat.agent import (
     AgentSettings,
     HistoryShortened,
     ToolCallingAgentLoop,
+    TurnEndReason,
     TurnFinished,
     _budget,
 )
@@ -289,33 +290,37 @@ async def test_the_next_turns_go_on_with_the_same_form() -> None:
     assert changes <= 4
 
 
-async def test_results_give_way_in_the_same_turn_once_the_model_has_seen_them() -> None:
-    chat = Chat(Model(window=16_000, reads=6), ROW * 400)
-    await chat.ask()
-    for request in chat.model.requests[1:]:
-        assert _sent(request)[-1] == ROW * 400
-    assert _sent(chat.model.requests[-1])[0].startswith("[LM-Chat]")
-    assert max(map(_tokens, chat.model.requests)) < 12_000
-
-
 @pytest.mark.parametrize(
     ("window", "output", "reads"),
     [
-        (16_000, ROW * 400, 4),  # 11,200 tokens, and the instructions
+        (16_000, ROW * 400, 5),  # 14,000 tokens, and the instructions
         (1_000_000, ROW * 2_800, 6),  # 117,600
         (None, ROW * 800, 6),  # 33,600; nobody tells the window, and the server takes them
     ],
 )
-async def test_what_this_turn_read_stays_while_the_window_has_room(
-    window: int | None, output: str, reads: int
-) -> None:
+async def test_what_this_turn_read_stays_over_the_limit(window: int | None, output: str, reads: int) -> None:
     """A model that needs its results together would read again and again, and never answer."""
     chat = Chat(Model(window=window, reads=reads), output, system="s" * 3_500)
     await chat.ask()
+    chat.tool.output = output.replace("row", "ROW")
+    await chat.ask()
     last = chat.model.requests[-1]
     assert _tokens(last) > min((window or ASSUMED_WINDOW) * 3 // 4, _budget.CEILING)
-    assert _sent(last) == [output] * reads
-    assert chat.notices == []
+    before, now = _sent(last)[:reads], _sent(last)[reads:]
+    assert all(text.startswith("[LM-Chat]") for text in before)
+    assert now == [chat.tool.output] * reads
+    assert [(n.step, n.results) for n in chat.notices][-1][0] == 0
+
+
+async def test_a_server_that_refuses_gets_the_start_and_the_end_of_what_this_turn_read() -> None:
+    chat = Chat(Model(window=16_000, reads=6), "START " + ROW * 400 + " END")
+    chat.model.takes = 45_000  # characters: less than the six results of a turn, and enough for four
+    finished = await chat.ask()
+    assert finished.reason is TurnEndReason.COMPLETED
+    sent = _sent(chat.model.requests[-1])
+    assert len(sent) == 6
+    assert all("START" in text and "END" in text for text in sent)
+    assert [n.step for n in chat.notices] == [2]
 
 
 async def test_a_stopped_turn_keeps_the_results_that_the_model_never_got() -> None:
@@ -364,11 +369,10 @@ async def test_what_this_turn_read_stays_after_a_refused_request_too() -> None:
 
     history = (Message.user("q"), Message.assistant("a"))
     read = (Message.assistant(tool_calls=(ToolCall("c1", "read", "{}"),)), _result("read", ROW * 430))
-    for rounds, cleared in ((4, 0), (5, 11)):  # 12,040 tokens are over the limit, and 15,050 too many
-        turn = (Message.user("now"), *read * rounds)
-        budget = ContextBudget(tells, ASSUMED_WINDOW, EFFECTS, ())
-        fit, _ = await budget.next_fit(history, turn, Fit(1, plain=3))
-        assert (fit.step, fit.cleared) == (1, cleared)
+    turn = (Message.user("now"), *read * 5)  # 15,050 tokens
+    budget = ContextBudget(tells, ASSUMED_WINDOW, EFFECTS, ())
+    fit, notice = await budget.next_fit(history, turn, Fit(1, plain=3))
+    assert (fit, notice) == (Fit(1, plain=3), None)
 
 
 async def test_another_chat_or_an_undo_starts_whole() -> None:
@@ -424,7 +428,7 @@ async def test_a_server_that_does_not_tell_is_asked_less_and_less_often() -> Non
         before = chat.model.asked
         await chat.ask()
         asked += [turn] * (chat.model.asked - before)
-    assert asked == [0, 1, 6, 15]
+    assert asked == [1, 1, 6, 15]
 
 
 async def test_ollama_tells_the_window_once_the_first_request_has_loaded_the_model() -> None:
@@ -437,6 +441,9 @@ async def test_ollama_tells_the_window_once_the_first_request_has_loaded_the_mod
     chat.history = [Message.user("a chat from the history folder"), Message.assistant("ok")]
     await chat.ask()
     assert chat.model.asked == 2
+    chat.model.reads = 0
+    await chat.ask()
+    assert chat.model.asked == 3
     assert _sent(chat.model.requests[-1])[0].startswith("[LM-Chat]")  # 16,800 tokens were read
 
 
@@ -510,23 +517,24 @@ async def test_the_estimate_learns_from_what_the_server_counts() -> None:
 
 async def test_thinking_that_goes_back_counts() -> None:
     """A signed block does not show its length, so it comes from the tokens of the answer."""
-    model = Model(window=16_000, reads=6)
-    model.bytes_per_token, model.thinks = 3.0, 5_000
+    model = Model(window=16_000, reads=0)
+    model.bytes_per_token = 3.0
     chat = Chat(model, ROW * 50)
-    counted: list[int] = []
-    learn = chat.loop._budget.learn  # pyright: ignore[reportPrivateUsage]
-
-    def noted(end: Done | StreamError) -> None:
-        assert end.usage is not None
-        counted.append(end.usage.input_tokens or 0)
-        learn(end)
-
-    chat.loop._budget.learn = noted  # pyright: ignore[reportPrivateUsage]
+    chat.history = [
+        Message.user("q"),
+        Message.assistant(tool_calls=(ToolCall("c0", "read", "{}"),)),
+        _result("read", ROW * 700),  # 4,900 tokens
+        Message.assistant("ok"),
+        Message.user("q"),
+        Message.assistant("ok"),
+    ]
+    model.reads, model.thinks = 3, 2_500
     await chat.ask()
-    assert 12_000 < max(counted) <= 14_000  # of this turn alone, so up to 7/8 of the window
+    whole = [_sent(request)[0] == ROW * 700 for request in model.requests]
+    assert whole == [True, True, True, False]  # 4,900 and three times 2,500 are over 12,000
     # After the cut, the thinking before it is gone: Claude would refuse it.
     last = [m for m in model.requests[-1].messages if m.role is Role.ASSISTANT]
-    assert not last[0].reasoning
+    assert not any(m.reasoning for m in last)
 
 
 def test_text_that_is_not_ascii_counts_its_bytes() -> None:

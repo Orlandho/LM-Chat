@@ -9,15 +9,11 @@ step, until the rest is clearly below the limit:
 
 1. the text of old tool results (``Fit.cleared``), from the oldest on, but not those of the last turn;
 2. the oldest turns, which go as an outline (``Fit.outlined``), but not the newest ``WHOLE_TURNS``;
-3. the text of the other tool results of earlier turns;
-4. the text of the tool results of this turn, and only as far as the window needs it.
+3. the text of the other tool results of earlier turns.
 
-The model works with what it read in this turn, and one that has to read the same again may never get
-to an answer. So step 4 comes only when the window would have less than a part in ``_LAST_PART`` left
-for the answer, whatever the limit is, and the thinking of this turn goes first. It does not come while
-the window is only assumed: the server may take much more, and one that does not will refuse. The
-results after the model's last answer go whole in every step, also those of a turn that was stopped: the
-model has not seen them.
+What the model read in this turn always stays here, whatever the limit is: it works with it, and one that
+has to read the same again may never get to an answer. So do the results that no answer followed, also
+those of a turn that was stopped: the model has not seen them.
 
 The shorter forms of the safety net (``Fit.step``) are not used here, because they also cut what the
 model has not seen. They follow when the server refuses the request or its answer fills the window
@@ -48,7 +44,6 @@ exception is the moment when more turns go as an outline, which looks at each ea
 
 from __future__ import annotations
 
-import sys
 from bisect import bisect_left
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -71,7 +66,6 @@ KEPT = 0.5
 WHOLE_TURNS = 2
 _ANSWER_PART = 4  # of the window: this part is for the answer, at most _ANSWER_TOKENS
 _ANSWER_TOKENS = 32_000
-_LAST_PART = 8  # of the window: with less than this part for the answer, results of this turn go too
 # LM Studio, and Ollama with less than 24 GiB of video memory, load a model with 4,096 tokens unless
 # told otherwise. A request shorter than this fits there too, so nobody has to be asked.
 _ASK_FROM = 3_000
@@ -104,7 +98,6 @@ class ContextBudget:
     def __init__(self, ask: AskWindow, assumed: int, effects: Effects, tools: Sequence[ToolSpec]) -> None:
         self._ask = ask
         self._window = assumed
-        self._is_assumed = True  # no server has told or refused anything yet
         self._effects = effects
         self._fixed = sum(
             _length(spec.name) + _length(spec.description) + _length(spec.parameters_json) for spec in tools
@@ -163,13 +156,12 @@ class ContextBudget:
         This counts as long as the server does not tell the window: ``_limit`` prefers what it says.
         """
         self._window = min(self._window, self._tokens(self._sent))
-        self._is_assumed = False
 
     async def next_fit(
         self, history: tuple[Message, ...], turn: tuple[Message, ...], fit: Fit
     ) -> tuple[Fit, HistoryShortened | None]:
         """The form for the next request, and what to tell the user if it leaves out more than ``fit``."""
-        if not history and seen_in(turn) == 0:  # there is nothing old yet
+        if not history:  # there is nothing old yet
             return fit, None
         size = self._size(self._built(history, turn, fit))
         if self._left is None and self._tokens(size) < _ASK_FROM:
@@ -214,13 +206,9 @@ class ContextBudget:
             self._asked = self._silent != 1
             self._pause = min(2**self._silent, _MOST_PAUSED) if self._silent > 1 else 0
             if window:
-                self._window, self._is_assumed = window, False
+                self._window = window
         room = min(self._window // _ANSWER_PART, _ANSWER_TOKENS)
         return min(self._window - room, CEILING)
-
-    def _most(self) -> int:
-        """The tokens that a request can take and still leave some of the window for the answer."""
-        return sys.maxsize if self._is_assumed else self._window - self._window // _LAST_PART
 
     def _is_too_long(self, size: int) -> bool:
         """Whether a request of ``size`` bytes surely does not fit the window."""
@@ -235,8 +223,6 @@ class ContextBudget:
         if self._is_too_long(after):
             return False
         tokens = int(after / self._ratio)  # the thinking of this turn does not go back after a change
-        if self._tokens(before) > self._most() >= tokens:
-            return True
         return after < before and (tokens <= limit or before - after > before // 8)
 
     # ------------------------------------------------------------------ what to leave out
@@ -245,9 +231,7 @@ class ContextBudget:
         """``fit`` with more left out, until the request is clearly below ``limit`` or no more can go."""
         fit = replace(fit, plain=len(turn))
         if fit.step:  # all the earlier turns go as an outline already
-            if self._tokens(self._size(self._built(history, turn, fit))) <= self._most():
-                return fit
-            return replace(fit, cleared=max(fit.cleared, len(history) + seen_in(turn)))
+            return fit
         room = max(0, int((limit - self._thinking) * self._ratio) - self._fixed - self._system)
         target = self._fixed + self._system + int(room * KEPT)
 
@@ -282,9 +266,6 @@ class ContextBudget:
             fit = replace(fit, outlined=base + end, outline_chars=chars, cleared=max(fit.cleared, base + end))
         end = len(history)
         fit = cleared(fit, min(end - base, seen))
-        if self._tokens(excess(fit) + target) > self._most():
-            target = int(self._most() * self._ratio)
-            fit = cleared(fit, seen)
         if end > fit.outlined and self._is_too_long(excess(fit) + target):
             fit = replace(fit, outlined=end, outline_chars=chars, cleared=max(fit.cleared, end))
         return fit
