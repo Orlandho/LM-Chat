@@ -20,7 +20,8 @@ Protocol references (Gemini API docs, ``https://aistudio.google.com``):
       /docs/migrate-to-interactions (generateContent REST examples)
     - ``GET v1beta/models`` (``pageSize`` up to 1000, ``pageToken``, ``nextPageToken``;
       ``Model.name`` is ``models/{id}``, ``displayName``, ``inputTokenLimit``,
-      ``supportedGenerationMethods``): /api-reference/models/list-models
+      ``supportedGenerationMethods``): /api-reference/models/list-models. One model:
+      ``GET v1beta/{name=models/*}`` (https://ai.google.dev/api/models)
     - Thought signatures in ``generateContent``:
       https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures. On
       Gemini 3 and later the first ``functionCall`` part of each step carries one (only
@@ -534,8 +535,11 @@ def stream_path(model: str) -> str:
     A bare id (``gemini-3.5-flash-lite``) goes under ``models/``; a resource name
     (``models/...``, ``tunedModels/...``) is used as given.
     """
-    name = model if "/" in model else f"models/{model}"
-    return f"{quote(name, safe='/')}:streamGenerateContent?alt=sse"
+    return f"{_resource_path(model)}:streamGenerateContent?alt=sse"
+
+
+def _resource_path(model: str) -> str:
+    return quote(model if "/" in model else f"models/{model}", safe="/")
 
 
 # --- Response stream ------------------------------------------------------------------
@@ -720,6 +724,7 @@ class GeminiProvider(ChatProvider):
         if config.api_key:
             headers["x-goog-api-key"] = config.api_key
         self._http = HttpClient(config, headers)
+        self._windows: dict[str, int] = {}
 
     def __repr__(self) -> str:
         return f"GeminiProvider(base_url={redact_url(self._config.base_url)!r})"
@@ -755,6 +760,17 @@ class GeminiProvider(ChatProvider):
         except HttpFailure as failure:
             raise to_provider_error(failure) from None
         return tuple(models)
+
+    async def context_window(self, model: str) -> int | None:
+        """See ``ChatProvider.context_window``. The API only gives the limit of the request, which is less.
+
+        An answer is kept: it is a fixed limit of the model.
+        """
+        if model not in self._windows:
+            limit = as_int((await self._http.ask(_resource_path(model))).get("inputTokenLimit"))
+            if limit is not None and limit > 0:
+                self._windows[model] = limit
+        return self._windows.get(model)
 
     async def aclose(self) -> None:
         """See ``ChatProvider.aclose``."""

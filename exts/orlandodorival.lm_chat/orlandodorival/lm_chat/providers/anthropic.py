@@ -16,6 +16,7 @@ Protocol references:
     - ``stop_reason`` values: https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons
     - ``GET /v1/models`` (``limit`` 1-1000, ``after_id``, ``has_more``, ``last_id``,
       ``display_name``, ``max_input_tokens``): https://platform.claude.com/docs/en/api/models/list
+      One model, by its id or an alias: https://platform.claude.com/docs/en/api/models/retrieve
     - Error types (``invalid_request_error``, ``authentication_error``, ``rate_limit_error``,
       ``overloaded_error`` ...): https://platform.claude.com/docs/en/api/errors
     - Tool definitions (``input_schema``) and ``tool_choice`` (``none`` is accepted on every
@@ -55,17 +56,35 @@ Deliberate choices:
       with empty text whose ``signature`` is ``"redacted_thinking:" + data``, an encoding
       private to this adapter, and is sent back as the original block. Server-tool blocks
       are not representable in the domain model and are dropped.
-    - Two of the four ``cache_control`` breakpoints that a request may have are used: the last
-      tool and the ``system`` block. The cached prefix follows the order ``tools``,
-      ``system``, ``messages``. Within a turn both parts are the same, so the 5-minute cache
-      serves them; on a new user turn the fresh scene snapshot changes ``system`` only, and
-      the tools are still read. Writing costs 1.25 times the input price and reading a tenth
-      or less, so a turn with one tool round already costs less; a breakpoint itself is free.
-      A prefix below the model's minimum length is not cached, without an error:
+    - Three of the four ``cache_control`` breakpoints that a request may have are used: the last
+      tool, the ``system`` block, and one at the top level of the body ("automatic caching"),
+      which the API puts on the last block of the conversation. The cached prefix follows the
+      order ``tools``, ``system``, ``messages``.
+      Within a turn nothing before the new messages changes, so each request reads the one
+      before from the 5-minute cache and writes only what is new. On a new user turn, the fresh
+      scene snapshot changes ``system`` if the stage changed: the tools are still read, and the
+      rest is written again. If it did not change, the messages are read too, up to the last
+      turn if that one had thinking, which does not go back. When the agent leaves out more of
+      a long conversation (``agent/_budget.py``), the messages from that point on are written
+      again, once.
+      Writing costs 1.25 times the input price and reading a tenth or less, so one later request
+      pays for it; a breakpoint itself is free. What the last request of a turn wrote is lost if
+      the stage changes or the user waits for more than five minutes. A prefix below the model's
+      minimum length is not cached, without an error:
       https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+      The breakpoint is the automatic one, and not one on the last block here, because it does the
+      same and leaves the messages as they are. The API looks for what was written at most 20
+      blocks before a breakpoint, and counts the calls of one answer as one block, and their
+      results too. So a round adds four at most (thinking, text, calls and results).
+      The API that Claude has on Amazon Bedrock (``bedrock-runtime``) refuses the field at the top
+      level with a 400, says the page on prompt caching, and other servers with this wire format may
+      too. If a refusal names the field, the request goes again without it, and so do the later ones:
+      the conversation is then not cached.
     - ``ChatRequest.closed_tools`` (the agent's final request, after its tool budget) are
       declared exactly as before with ``tool_choice: none``, so the thinking of the turn
-      stays valid and is sent, and a cached ``tools`` and ``system`` prefix is still read.
+      stays valid and is sent, and a cached ``tools`` and ``system`` prefix is still read. The
+      cached messages are not, because another ``tool_choice`` invalidates them. For the same
+      reason the next turn could not read those of this request, so it does not write them.
     - ``ChatRequest.closing_note`` is a text block after the ``tool_result`` blocks of the
       same user message. The docs require that order (text before them is a 400 error), and
       nothing before the turn's thinking changes, so it stays valid. They also warn that
@@ -122,16 +141,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable
+from contextlib import aclosing
 from dataclasses import replace
+from http import HTTPStatus
 from typing import Any
+from urllib.parse import quote
 
 from ..domain.errors import ProviderErrorKind
 from ..domain.events import (
     Done,
     FinishReason,
     ReasoningDelta,
+    StreamError,
     StreamEvent,
     TextDelta,
     ToolCallDelta,
@@ -166,6 +190,8 @@ from ._http import (
 from ._replay import replay_arguments
 from ._sse import SseEvent
 from .base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig, redact_url
+
+_LOG = logging.getLogger(__name__)
 
 # Latest API version (https://platform.claude.com/docs/en/api/versioning).
 ANTHROPIC_VERSION = "2026-10-21"
@@ -266,6 +292,8 @@ def build_body(request: ChatRequest) -> dict[str, Any]:
         "messages": wire,
         "stream": True,
     }
+    if not (request.closed_tools or stub_tools):
+        body["cache_control"] = {"type": "ephemeral"}
     if system:
         body["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
     if declared:
@@ -546,6 +574,16 @@ def _str(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _refuses_cache_control(event: StreamEvent) -> bool:
+    """Whether the server answered, before any output, that it does not take that field."""
+    return (
+        isinstance(event, StreamError)
+        and event.kind is ProviderErrorKind.BAD_REQUEST
+        and event.status in (HTTPStatus.BAD_REQUEST, HTTPStatus.UNPROCESSABLE_ENTITY)
+        and "cache_control" in event.message
+    )
+
+
 class AnthropicProvider(ChatProvider):
     """``POST {base_url}/messages`` with ``stream: true``; ``GET {base_url}/models``.
 
@@ -559,15 +597,37 @@ class AnthropicProvider(ChatProvider):
         if config.api_key:
             headers["x-api-key"] = config.api_key
         self._http = HttpClient(config, headers)
+        self._windows: dict[str, int] = {}
+        self._caches_conversation = True
 
     def __repr__(self) -> str:
         return f"AnthropicProvider(base_url={redact_url(self._config.base_url)!r})"
 
     def stream(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
         """See ``ChatProvider.stream``."""
-        body: dict[str, Any] = build_body(request)
-        parser = _AnthropicParser(self._http.secrets)
-        return stream_events(self._http, self._config, "messages", body, parser)
+        return self._stream(request)
+
+    async def _stream(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
+        """Send ``request``, and once more without the top-level ``cache_control`` if that was refused."""
+        body = build_body(request)
+        if self._caches_conversation and "cache_control" in body:
+            refused = False
+            async with aclosing(self._send(body)) as events:
+                async for event in events:
+                    refused = _refuses_cache_control(event)  # always the last event
+                    if not refused:
+                        yield event
+            if not refused:
+                return
+            _LOG.info("%r refuses the top-level cache_control: the conversation is not cached", self)
+            self._caches_conversation = False
+        body.pop("cache_control", None)
+        async with aclosing(self._send(body)) as events:
+            async for event in events:
+                yield event
+
+    def _send(self, body: dict[str, Any]) -> AsyncGenerator[StreamEvent, None]:
+        return stream_events(self._http, self._config, "messages", body, _AnthropicParser(self._http.secrets))
 
     async def list_models(self) -> tuple[ModelInfo, ...]:
         """See ``ChatProvider.list_models``."""
@@ -601,6 +661,14 @@ class AnthropicProvider(ChatProvider):
         except HttpFailure as failure:
             raise to_provider_error(failure) from None
         return tuple(models)
+
+    async def context_window(self, model: str) -> int | None:
+        """See ``ChatProvider.context_window``. An answer is kept: it is a fixed limit of the model."""
+        if model not in self._windows:
+            limit = as_int((await self._http.ask(f"models/{quote(model, safe='')}")).get("max_input_tokens"))
+            if limit is not None and limit > 0:
+                self._windows[model] = limit
+        return self._windows.get(model)
 
     async def aclose(self) -> None:
         """See ``ChatProvider.aclose``."""

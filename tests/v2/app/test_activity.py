@@ -51,7 +51,7 @@ from orlandodorival.lm_chat.domain import (
     ToolExecutionError,
     Usage,
 )
-from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
+from orlandodorival.lm_chat.providers import ChatProvider, ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.scene.usd_gateway import UsdSceneGateway
 from orlandodorival.lm_chat.tools.base import Tool
 from orlandodorival.lm_chat.tools.mcp import McpServerConfig
@@ -390,6 +390,14 @@ async def _stop(host: Host, begun: asyncio.Event) -> list[AgentEvent]:
     with pytest.raises(asyncio.CancelledError):
         await task
     return events
+
+
+def test_the_watched_provider_passes_every_method_on() -> None:
+    """A method of the port with an answer of its own, like ``assumed_window``, would hide the real one."""
+    port = {name for name, member in vars(ChatProvider).items() if callable(member) and name[0] != "_"}
+    watched = type(ActivityRecord(ActivityLog.JSON).watch_provider(FakeProvider()))
+    assert port >= {"stream", "context_window", "assumed_window"}
+    assert port - set(vars(watched)) == set()
 
 
 async def test_a_turn_stopped_while_a_tool_runs(log: pytest.LogCaptureFixture) -> None:

@@ -348,6 +348,10 @@ class _WatchedProvider(ChatProvider):
         """See ``ChatProvider.context_window``."""
         return await self._provider.context_window(model)
 
+    def assumed_window(self) -> int:
+        """See ``ChatProvider.assumed_window``."""
+        return self._provider.assumed_window()
+
     async def aclose(self) -> None:
         """See ``ChatProvider.aclose``."""
         await self._provider.aclose()

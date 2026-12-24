@@ -186,8 +186,12 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 - A `StreamError` ends the turn with `PROVIDER_ERROR` and the messages so far. If the model
   refused the turn, or a content filter stopped its last answer before any text, the messages
   are marked `unsent`, and no later request carries them.
-- A request that does not fit the model's context window is sent again in a shorter form, at
-  most twice (`agent/_conversation.py`). The history stays complete.
+- Before each request the loop estimates its tokens (`agent/_budget.py`). Over the limit, which is the
+  context window without room for the answer and never more than 60,000 tokens, the text of old tool
+  results is left out, and then the oldest turns become an outline. The calls stay with their results, and
+  what the model read in this turn stays whole. `HistoryShortened` tells the host.
+- A request that does not fit the model's context window all the same is sent again in a shorter form,
+  at most three times (`agent/_conversation.py`). The history stays complete.
 - An answer that ends by length ends by the context window if the tokens of the request and the
   answer reach the window that `ChatProvider.context_window` tells. The next requests of that
   conversation are shorter from the start (`agent/_window.py`).
