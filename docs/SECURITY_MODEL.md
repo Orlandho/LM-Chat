@@ -352,11 +352,12 @@ Other limits:
   (`redact` in `domain/redaction.py`), and redacted before it is cut to 300 characters,
   so a key that straddles the cut is not partly shown.
 - **What counts as a key** in a text from outside (`domain/redaction.py`): the API key; the password of an
-  address, also in the base URL, or its user if it has no password and at least 8 characters; and a value of 8
-  characters or more in the query of an address, a header or the `env` of an MCP server, or of 4 or more if the
-  name says that it is one (key, token, password...). In the `args` of an MCP server, where most are paths, only the
-  value of an option with such a name, a password in an address, and 16 characters or more that look like a key.
-  Shorter ones are not hidden.
+  address, also in the base URL, or its user if it has no password and at least 8 characters; a part of its path
+  that looks like a key; and a value of 8 characters or more in the query of an address, a header or the `env` of
+  an MCP server, or of 4 or more if the name says that it is one (key, token, password...). Such a name counts
+  inside a value too, as in a header or in JSON. In the `args` of an MCP server, where most are paths, only the
+  value of an option or a header with such a name, what counts in an address, and 16 characters or more that look
+  like a key. Shorter ones are not hidden.
 - **The record of what the agent did** (`app/activity.py`; [its fields](CONFIGURATION.md#what-the-agent-did)) has names
   that this program chose, numbers and times. The kind of an error is in it and its text is not, unless the
   owner turns on `activity_detail`. A name that is not that of an offered tool is left out too, because the model can

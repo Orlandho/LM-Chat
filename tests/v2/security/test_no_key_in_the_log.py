@@ -24,7 +24,7 @@ from orlandodorival.lm_chat.app.compose import build_services, close_resources
 from orlandodorival.lm_chat.app.environment import load_settings
 from orlandodorival.lm_chat.app.settings import AppSettings
 from orlandodorival.lm_chat.domain import Message
-from orlandodorival.lm_chat.tools.mcp import McpHub
+from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig
 
 from ..agent.fakes import FakeGate
 from ..providers.fake_server import FakeServer, Script
@@ -44,8 +44,19 @@ KEYS = {
     "argument": "fake-argument-0010",
     "option": "fake-option-0011",
     "proxy": "fake-proxy-0012",
+    "header of a server": "fakeheader0013",
+    "path of an address": "fake-path-0123456789abcd0014",
+    "env with a header": "fakeauthorization0015",
 }
-OF_THE_SERVER = ("env of a server", "env with an address", "argument", "option")
+OF_THE_SERVER = (
+    "env of a server",
+    "env with an address",
+    "env with a header",
+    "argument",
+    "option",
+    "header of a server",
+    "path of an address",
+)
 
 SERVER = """
 import json, sys
@@ -93,9 +104,12 @@ def settings_file(tmp_path: Path, server: FakeServer, monkeypatch: pytest.Monkey
     def mcp_server(name: str, mode: str, quote: str) -> dict[str, Any]:
         files = [str(tmp_path / quote), str(tmp_path / "own.txt")]
         args = [str(script), mode, *files, KEYS["argument"], "--token", KEYS["option"]]
+        args += ["--header", f"Authorization: Bearer {KEYS['header of a server']}"]
+        args += [f"https://mcp.example/s/{KEYS['path of an address']}/sse"]
         env = {
             "GITHUB_TOKEN": KEYS["env of a server"],
             "DATABASE": f"postgres://me:{KEYS['env with an address']}@db.example/notes",
+            "HEADERS": json.dumps({"Authorization": f"Bearer {KEYS['env with a header']}"}),
         }
         return {"name": name, "command": sys.executable, "args": ["-I", *args], "env": env}
 
@@ -167,6 +181,17 @@ async def test_no_line_of_the_log_has_a_key(
 def test_every_place_with_a_key_is_known(settings_file: Path) -> None:
     secrets = known_secrets(_load(settings_file, {}))
     assert {name for name, key in KEYS.items() if key not in secrets} == set()
+
+
+async def test_a_command_line_in_the_place_of_the_command_shows_no_key(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An easy mistake: it is no program, and the reason why it cannot be started quotes it whole."""
+    hub = McpHub((McpServerConfig("notes", f"lm-chat-no-such-server --token {KEYS['option']}"),))
+    await hub.start()
+    await hub.aclose()
+    assert "cannot start 'lm-chat-no-such-server --token [redacted]'" in caplog.text
+    _no_key_in(caplog.text)
 
 
 async def test_the_model_still_reads_what_the_server_said(settings_file: Path) -> None:

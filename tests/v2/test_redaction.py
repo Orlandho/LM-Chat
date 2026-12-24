@@ -23,6 +23,9 @@ def test_the_longest_secret_goes_first() -> None:
         ("postgres://me:p%40ss@db.example/x", ("p%40ss", "p@ss", "bWU6cEBzcw==")),
         ("https://a-long-token@models.example", ("a-long-token", "YS1sb25nLXRva2VuOg==")),
         ("https://models.example/v1?key=a%2Blong%2Bkey", ("a%2Blong%2Bkey", "a+long+key")),
+        ("https://mcp.example/s/sk-ak-0123456789abcdef/sse", ("sk-ak-0123456789abcdef",)),
+        ("https://models.example/deployments/gpt-4o-mini-2024-07-18/chat", ()),  # the name of a model
+        ("https://models.example/v1?key=abcd&api=abcd", ("abcd",)),
         ("https://me:x@models.example/v1", ()),  # no key at all: every x of a text would go
         ("https://[::1/v1", ()),  # not an address
         ("server.py", ()),
@@ -40,6 +43,9 @@ def test_the_keys_of_an_address(url: str, secrets: tuple[str, ...]) -> None:
         ("GITHUB_TOKEN", "x", ()),
         ("ANYTHING", "long-enough", ("long-enough",)),
         ("DB", "db://me:word@host", ("db://me:word@host", "word", "bWU6d29yZA==")),
+        ("HEADER", "Bearer abcd", ("Bearer abcd", "abcd")),
+        ("HEADERS", '{"Authorization": "Bearer abcd"}', ('{"Authorization": "Bearer abcd"}', "abcd")),
+        ("DB", "host=db password=word user=me", ("host=db password=word user=me", "word")),
     ],
 )
 def test_a_variable_holds_a_key_by_its_name_or_its_length(
@@ -57,6 +63,9 @@ def test_a_variable_holds_a_key_by_its_name_or_its_length(
         (("--api-key", "--verbose"), ()),
         (("-e", "GITHUB_TOKEN=ghp_1", "image"), ("ghp_1",)),
         (("server", "ghp_0123456789abcdef"), ("ghp_0123456789abcdef",)),
+        (("--header", "Authorization: Bearer abcd"), ("abcd",)),
+        (("--header", "X-API-Key:abcd", "--header", "Accept: text/html"), ("abcd",)),
+        (("keycloak:latest", "authors.txt", "/srv/keys/readme.txt", "basic"), ()),
         (("postgres://me:word@db.example/x?a=b",), ("word", "bWU6d29yZA==")),
         (("--db=postgres://me:word@db.example/x",), ("word", "bWU6d29yZA==")),
     ],

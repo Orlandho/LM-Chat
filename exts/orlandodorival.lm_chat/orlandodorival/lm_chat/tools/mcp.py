@@ -112,8 +112,12 @@ class McpServerConfig:
 
     @property
     def secrets(self) -> tuple[str, ...]:
-        """What can be a key in ``args`` and ``env``, for ``domain.redaction.redact``."""
-        return (*argument_secrets(self.args), *named_secrets(self.env))
+        """What can be a key in ``args`` and ``env``, for ``domain.redaction.redact``.
+
+        And after the first word of ``command``: a whole command line there is an easy mistake, and the
+        error that the server cannot be started quotes it.
+        """
+        return (*argument_secrets((*self.command.split()[1:], *self.args)), *named_secrets(self.env))
 
     def __repr__(self) -> str:
         return (
