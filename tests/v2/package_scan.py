@@ -13,7 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 EXT_ROOT = REPO_ROOT / "exts" / "orlandodorival.lm_chat"
 PACKAGE = "orlandodorival.lm_chat"
 PACKAGE_DIR = EXT_ROOT / "orlandodorival" / "lm_chat"
-LAYERS = ("domain", "providers", "scene", "tools", "agent", "app", "cli", "mcp_server", "kit")
+LAYERS = ("domain", "providers", "scene", "tools", "agent", "app", "cli", "mcp_server", "live_server", "kit")
 
 
 @dataclass(frozen=True)

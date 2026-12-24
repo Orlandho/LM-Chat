@@ -39,8 +39,8 @@ functions:
 ### Structure
 
 The extension stays a single Kit extension with one Python package,
-`orlandodorival.lm_chat`. Its v2 code is split into nine layers (`app` was added in
-#163, `cli` in LMCHAT-37, `mcp_server` in LMCHAT-40). Each layer may only import the layers listed for it:
+`orlandodorival.lm_chat`. Its v2 code is split into ten layers (`app` was added in
+#163, `cli` in LMCHAT-37, `mcp_server` in LMCHAT-40, `live_server` in LMCHAT-81). Each layer may only import the layers listed for it:
 
 | Layer | Purpose | May import |
 |---|---|---|
@@ -52,6 +52,7 @@ The extension stays a single Kit extension with one Python package,
 | `app` | Settings and history stores, the logic of the chat window (`ChatController`: sending, Stop, saving and changing chats; here since LMCHAT-88) and the Kit-free composition of the agent graph (`build_services`). Never imports `omni`, `carb` or `pxr`. Added in #163. | `domain`, `providers`, `scene`, `tools`, `agent` |
 | `cli` | A second host of `build_services`: the agent on a USD file with usd-core, a terminal approval gate, and a headless session API for scripts. Never imports `omni` or `carb`; reaches `pxr` only through `scene`. `kit` does not import it. Added in LMCHAT-37. | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
 | `mcp_server` | Serves the scene tools on a USD file to MCP clients, over stdio. No model and no agent loop. The only layer that uses the MCP Python SDK, an optional extra; Kit does not load it, so the SDK's conflict with Kit's packages does not apply. Added in LMCHAT-40. | `domain`, `scene`, `tools`, `agent` (the tool executor and the untrusted-data envelope) |
+| `live_server` | Serves the scene tools on the stage that is open in Omniverse to MCP clients of the same computer, over HTTP. Runs inside Kit, so it is written on aiohttp, without the SDK. Knows neither Kit nor the approval: the host gives it a `LiveStage`. Added in LMCHAT-81. | `domain`, `tools`, `agent` (the untrusted-data envelope) |
 | `kit` | The single `IExt` and Kit-side wiring, the omni.ui window, Kit adapters. Until #163 it also held the settings and history stores, and until LMCHAT-88 the logic of the window. | everything except `cli` and `mcp_server` |
 
 Three hard rules apply on top of the layering:
