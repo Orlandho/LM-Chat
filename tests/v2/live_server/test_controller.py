@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import socket
+import sys
 import time
 from collections.abc import AsyncGenerator
 from pathlib import Path
@@ -159,12 +160,14 @@ async def test_the_switch_starts_it_and_the_next_omniverse_starts_with_it(kit: K
 
 async def test_clicks_that_come_while_it_starts_or_closes_are_not_lost(kit: Kit) -> None:
     before = len(asyncio.all_tasks())
+    listening = 1 if sys.platform == "win32" else 0  # there asyncio waits for a connection in a task
     for clicks in ([True, False], [True, False, True], [False, True, False], [True]):
         for on in clicks:
             kit.live.switch(on=on)
             await asyncio.sleep(0)
         await kit.settled()
-        await until(lambda: len(asyncio.all_tasks()) <= before)
+        may_run = before + (listening if clicks[-1] else 0)
+        await until(lambda: len(asyncio.all_tasks()) <= may_run)  # noqa: B023 - done before the next one
         assert (kit.live.url is not None) == clicks[-1]
         assert kit.view.state.on == clicks[-1]
 
