@@ -48,10 +48,10 @@ The extension stays a single Kit extension with one Python package,
 | `providers` | The `ChatProvider` port, plus two HTTP adapters on aiohttp. | `domain` |
 | `scene` | The `SceneGateway` port, plus pxr read and conversion helpers. | `domain` |
 | `tools` | The `Tool` port, typed scene tools, `run_python` and the MCP client. | `domain`, `scene` |
-| `agent` | The `AgentLoop` port and its implementation, the `ApprovalGate` port, UI events. | `domain`, `providers`, `scene`, `tools` |
+| `agent` | The `AgentLoop` port and its implementation, the `ToolExecutor`, the `ApprovalGate` port, UI events. | `domain`, `providers`, `scene`, `tools` |
 | `app` | Settings and history stores and the Kit-free composition of the agent graph (`build_services`). Never imports `omni`, `carb` or `pxr`. Added in #163. | `domain`, `providers`, `scene`, `tools`, `agent` |
 | `cli` | A second host of `build_services`: the agent on a USD file with usd-core, a terminal approval gate, and a headless session API for scripts. Never imports `omni` or `carb`; reaches `pxr` only through `scene`. `kit` does not import it. Added in LMCHAT-37. | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
-| `mcp_server` | Serves the scene tools on a USD file to MCP clients, over stdio. No model and no agent loop. The only layer that uses the MCP Python SDK, an optional extra; Kit does not load it, so the SDK's conflict with Kit's packages does not apply. Added in LMCHAT-40. | `domain`, `scene`, `tools`, `agent` (the untrusted-data envelope) |
+| `mcp_server` | Serves the scene tools on a USD file to MCP clients, over stdio. No model and no agent loop. The only layer that uses the MCP Python SDK, an optional extra; Kit does not load it, so the SDK's conflict with Kit's packages does not apply. Added in LMCHAT-40. | `domain`, `scene`, `tools`, `agent` (the tool executor and the untrusted-data envelope) |
 | `kit` | The single `IExt` and Kit-side wiring, the omni.ui window, Kit adapters. Until #163 it also held the settings and history stores. | everything except `cli` and `mcp_server` |
 
 Three hard rules apply on top of the layering:
@@ -106,6 +106,21 @@ contract text is in each docstring.
   asked even after approving changes in advance; "" by default) and `async run(arguments) -> str`.
 - **`ApprovalGate`**: `async request(ApprovalRequest) -> ApprovalDecision`. `SessionApproval`
   holds the opt-in to approve `WRITE` calls for the session, without Kit.
+- **`ToolExecutor`** (added by LMCHAT-89; `agent/tool_executor.py`) is the only code that calls a
+  `Tool`, for every host in which a model calls tools: the agent loop and the MCP server.
+  - `ToolExecutor(tools, approval, stage_key, timeout_s)` keeps the tools. A host sees their `specs`
+    and `effects`, never a `Tool`. A test checks this on the source.
+  - `prepare(call, scope)` finds the tool, parses the arguments, compares the stage, makes the
+    preview and asks the `ApprovalGate`. It returns a `ReadyCall`, or the `ToolOutcome` of a call
+    that will not run.
+  - `ReadyCall.run()` compares the stage again and runs the tool, with the time limit. It works
+    once. A `ReadyCall` is a ticket: the executor keeps what it stands for, so one that `prepare` did
+    not give out runs nothing.
+  - `CallScope` is what one turn, or one client of a server, remembers: its stage and the calls
+    that the user denied.
+  - `ToolOutcome` has a kind, the text and the exception. `tool_result` words it for the model of the
+    chat; the MCP server has its own words.
+  - Undo is not in it. The MCP server takes its checkpoints around `ReadyCall.run()`.
 - **`AgentLoop`**: `run_turn(history, user_message) -> AsyncIterator[AgentEvent]`.
   - `AgentBudgets` has separate limits: `max_tool_rounds`, `max_repairs` and
     `max_calls_per_round`.
@@ -150,8 +165,9 @@ terminal event.
 1. **Typed tools are the main path.** Scene changes go through `SceneOp` batches.
    Each op is validated when it is constructed, and the batch is applied all or
    nothing as one undo step.
-2. **Every tool declares an effect**, and the agent loop enforces it. The approval
-   gate only asks the user.
+2. **Every tool declares an effect**, and `ToolExecutor` enforces it, in the agent loop and in the
+   MCP server alike. The approval gate only asks the user. That of the MCP server cannot ask, so it
+   approves `WRITE` calls with `--allow-writes`, and nothing else.
    - `READ`: never asks for approval.
    - `WRITE`: asks for approval. The gate may remember a per-session opt-in. Since LMCHAT-83
      the opt-in is for one stage and one chat, the window shows it and withdraws it with one
@@ -163,7 +179,7 @@ terminal event.
    - An approval is for the stage that was open when the turn started. On another one, a call that
      acts on the stage is refused, before asking and again right before it runs. The exception is a
      stage that an approved `EXTERNAL` call that acts on the stage (`run_python`) opened itself: the
-     turn goes on in it, and the opt-in does not. The loop accepts it only if the call never
+     turn goes on in it, and the opt-in does not. The executor accepts it only if the call never
      suspended, because then the user could not have opened it.
 3. **`run_python` runs trusted code. It is not a sandbox.**
    - The code runs in the Kit process with every right that process has: files,

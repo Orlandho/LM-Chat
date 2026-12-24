@@ -71,7 +71,7 @@ _MAX_SHOWN_KEYS = 8
 _MAX_SHOWN_KEY = 40
 _MAX_FAULT = 800  # above the longest fault that quotes no path or value, so those are never cut
 _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-# The only characters that NFKC folds to "<" (see agent/tool_calling_loop.py).
+# The only characters that NFKC folds to "<" (see agent/untrusted.py).
 _LESS_THAN_ESCAPES = str.maketrans(
     {char: f"\\u{ord(char):04x}" for char in "<\N{SMALL LESS-THAN SIGN}\N{FULLWIDTH LESS-THAN SIGN}"}
 )
