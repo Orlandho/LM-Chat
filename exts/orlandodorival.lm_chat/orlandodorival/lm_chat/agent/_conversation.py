@@ -14,7 +14,7 @@ Two kinds of past turns spoil the next requests if they are sent as they were:
   outline: what the user wrote, the final answer and the changes of each turn, newest turns
   first until ``OUTLINE_CHARS`` is used up. Step 2 gives that outline a quarter of the room and
   cuts the long tool results of the current turn. This is a safety net for a request that
-  already failed: nothing here counts tokens.
+  already failed, or whose answer filled the window (``_window``): nothing here counts tokens.
 
 Every function is pure, and the chat itself never changes. The notes are user messages that
 start with "[LM-Chat]" and say that they come from the app. They never go into an assistant

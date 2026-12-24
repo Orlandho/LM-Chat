@@ -158,6 +158,14 @@ class ChatProvider(Protocol):
         """
         ...
 
+    async def context_window(self, model: str) -> int | None:
+        """How many tokens the request and the answer can have together with ``model`` right now.
+
+        None when the server does not say, or cannot be asked. Never raises, and answers within a few
+        seconds. This is about the model as it is loaded, which can be less than it was trained for.
+        """
+        return None
+
     async def aclose(self) -> None:
         """Release the HTTP session. Idempotent."""
         ...

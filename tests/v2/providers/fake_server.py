@@ -67,6 +67,7 @@ class FakeServer:
     async def start(self) -> None:
         app = web.Application()
         app.router.add_route("*", "/v1/{tail:.*}", self._handle)
+        app.router.add_route("*", "/api/{tail:.*}", self._handle)  # LM Studio's own API
         self._server = TestServer(app)
         await self._server.start_server()
 

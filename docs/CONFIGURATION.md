@@ -65,6 +65,15 @@ no live OpenAI call has succeeded yet.
 - If the output limit, a content filter or the end of the model's context window cuts the final answer,
   a notice below it says which one. The notice is not saved: when you open the chat again, the answer is
   there without it.
+- An OpenAI-compatible server says the same for its output limit and for a full context window. When an
+  answer ends that way, LM Chat asks the server for the context that the model has, and names the window
+  if the tokens of the request and the answer reach it. LM Studio 0.4 or later tells it (`/api/v1/models`),
+  and so does a server whose model list has it, like vLLM. If the server does not tell, or does not count
+  tokens, the notice says output limit, as before.
+- After an answer that filled the window, the next messages of that chat go with the earlier turns as the
+  outline described below, and a notice says so. They go whole again when the server says that the model
+  has more context than before, for example because you loaded it again in LM Studio. LM Chat forgets this
+  when you close it or change the settings (`agent/_window.py`).
 - If a request does not fit the model's context window, it is sent again with the earlier turns as a
   short outline: what you wrote, the final answers and the changes made, with long texts cut and the
   oldest turns left out. If that does not fit either, the outline gets shorter and long tool results of

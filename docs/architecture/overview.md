@@ -172,6 +172,9 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
   are marked `unsent`, and no later request carries them.
 - A request that does not fit the model's context window is sent again in a shorter form, at
   most twice (`agent/_conversation.py`). The history stays complete.
+- An answer that ends by length ends by the context window if the tokens of the request and the
+  answer reach the window that `ChatProvider.context_window` tells. The next requests of that
+  conversation are shorter from the start (`agent/_window.py`).
 - The last event is always `TurnFinished`, unless the turn is cancelled. Then
   `CancelledError` propagates. Scene changes already applied stay applied and can be undone.
   If a WRITE or EXTERNAL call had started, `TurnFinished` with `STOPPED` comes first, so that

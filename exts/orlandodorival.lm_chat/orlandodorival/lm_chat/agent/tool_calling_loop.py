@@ -63,6 +63,9 @@ A turn that goes wrong does not spoil the next ones (LMCHAT-84; ``_conversation`
       smaller outline and long tool results of this turn cut. ``HistoryShortened`` tells the
       host. The turn keeps the form that worked. Nothing is stored: a later turn tries the
       whole conversation first, so a chat saved by an older version works again too.
+    - Fills the window: if the answer reaches the end of the context window, the next request of
+      that conversation goes shorter from the start, in this turn or a later one, because no
+      error would tell. This loop remembers it, the chat does not (LMCHAT-110; ``_window``).
     - Stopped: if the turn is cancelled once a WRITE or EXTERNAL call has started, a last
       ``TurnFinished`` with ``TurnEndReason.STOPPED`` comes before the ``CancelledError``. Its
       messages hold a result for every call, so that the next turn knows about the change. A
@@ -147,6 +150,7 @@ from ._conversation import (
 )
 from ._raw_calls import is_only_raw_calls
 from ._retry import MAX_RETRIES, retry_delay
+from ._window import WindowWatch
 from .approval import ApprovalDecision, ApprovalGate, ApprovalRequest
 from .events import (
     AgentEvent,
@@ -361,6 +365,7 @@ class ToolCallingAgentLoop(AgentLoop):
                 raise ValueError(f"duplicate tool name: {name}")
             self._by_name[name] = tool
         self._effects = {name: tool.spec.effect for name, tool in self._by_name.items()}
+        self._window = WindowWatch(provider, settings.model)
 
     def run_turn(self, history: Sequence[Message], user_message: Message) -> AsyncIterator[AgentEvent]:
         """See ``AgentLoop.run_turn``.
@@ -486,10 +491,16 @@ class ToolCallingAgentLoop(AgentLoop):
         """Send the request of this round, and again in a shorter form while it does not fit.
 
         Not once it has streamed text or a part of a tool call: the user has seen that already.
+        If an answer of this conversation filled the window, it goes shorter from the start.
         """
         final = state.exhausted is not None
         specs = tuple(tool.spec for tool in self._tools)
         turn = tuple(state.messages)
+        first = await self._window.next_fit(history, turn, state.fit, self._effects)
+        if first.step > state.fit.step:
+            state.fit = first
+            _log.info("the conversation filled the context window before; sent at step %d", first.step)
+            yield HistoryShortened(first.step)
         while True:
             request = ChatRequest(
                 model=self._settings.model,
@@ -503,6 +514,8 @@ class ToolCallingAgentLoop(AgentLoop):
             answering = False
             async with contextlib.aclosing(self._request(request)) as events:
                 async for event in events:
+                    if isinstance(event, Done | StreamError):
+                        event = await self._window.end_of((*history, *turn), state.fit, event)  # noqa: PLW2901
                     if isinstance(event, StreamError) and event.kind is ProviderErrorKind.CONTEXT_LENGTH:
                         overflow = event
                         break

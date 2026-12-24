@@ -200,7 +200,11 @@ def event_json(event: AgentEvent) -> JsonObject:
                 "error": _error_json(error),
             }
         case HistoryShortened(step=step, error=error):
-            payload = {"type": "history_shortened", "step": step, "error": _error_json(error)}
+            payload = {
+                "type": "history_shortened",
+                "step": step,
+                "error": _error_json(error) if error is not None else None,
+            }
         case ToolCallStarted(call=call, effect=effect):
             payload = {
                 "type": "tool_call_started",
