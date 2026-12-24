@@ -43,6 +43,7 @@ from orlandodorival.lm_chat.tools.mcp import (
     mcp_tool_name,
 )
 
+from ..child_environment import names_added_by_the_child
 from ..package_scan import EXT_ROOT
 
 SERVER = str(Path(__file__).with_name("mcp_fake_server.py"))
@@ -935,7 +936,8 @@ async def test_server_gets_only_allowlisted_variables_and_its_config_env(
     assert "ANTHROPIC_API_KEY" not in names
     assert "FAKE_TOKEN" in names  # McpServerConfig.env
     assert "PATH" in names
-    assert names <= {*INHERITED_ENV_VARS, "FAKE_TOKEN"}, sorted(names - {*INHERITED_ENV_VARS, "FAKE_TOKEN"})
+    allowed = {*INHERITED_ENV_VARS, "FAKE_TOKEN"} | names_added_by_the_child()
+    assert names <= allowed, sorted(names - allowed)
 
 
 def test_server_environment_rules() -> None:

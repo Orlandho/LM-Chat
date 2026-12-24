@@ -14,7 +14,7 @@ The names and identifiers that LM-Chat 2.0 uses, and where each one is defined.
 | Approval prompt title | LM Chat: approve tool call | `PROMPT_TITLE` in `kit/approval.py` |
 | Icon and preview | `data/icon.png`, `data/preview.png` | `extension.toml` |
 | Page and changelog in the Extensions window | `README.md` and `docs/CHANGELOG.md` of the extension folder, not the repository's | `extension.toml` |
-| Release archive | `orlandodorival.lm_chat-vX.Y.Z.zip`, top folder `orlandodorival.lm_chat` | `.github/workflows/release.yml` |
+| Release archives | `orlandodorival.lm_chat-vX.Y.Z.zip`, top folder `orlandodorival.lm_chat`, and one per platform for NVIDIA's community registry | `scripts/package_extension.py` |
 | Author | Orlando Dorival | `extension.toml` |
 | License | Apache-2.0 | `LICENSE` |
 | Repository | https://github.com/Orlandho/LM-Chat | `extension.toml` |

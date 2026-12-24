@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
+import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -188,6 +190,16 @@ def test_a_layer_that_cannot_be_opened_makes_the_list_fail(nested: Path, tmp_pat
         pytest.raises(ValueError, match=rf"{re.escape(name)} .*could not be opened"),
     ):
         list_files(str(nested))
+
+
+def test_the_reason_why_the_list_failed_can_have_any_letter(tmp_path: Path) -> None:
+    """USD 26.11 can cut its message in the middle of a letter, and then ``str(error)`` raises."""
+    file = tmp_path / "scene.usda"
+    file.write_text('#usda 1.0\ndef "A"\n{\n    custom pathExpression e = "/A/Señal"\n}\n', encoding="utf-8")
+    listing = subprocess.run(
+        [sys.executable, list_stage_files.__file__, str(file)], capture_output=True, timeout=60, check=True
+    )
+    assert "pathExpression" in json.loads(listing.stdout)["error"]
 
 
 def test_a_missing_root_makes_the_list_fail(tmp_path: Path) -> None:

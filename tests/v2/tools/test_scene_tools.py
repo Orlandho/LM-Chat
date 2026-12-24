@@ -30,6 +30,7 @@ from orlandodorival.lm_chat.domain import (
     PrimQuery,
     SceneApplyError,
     SceneUnavailableError,
+    SceneUnsupportedError,
     SetAttribute,
     SetTransform,
     SnapshotLimits,
@@ -634,6 +635,21 @@ async def test_no_stage_becomes_tool_execution_error(scene: FakeScene) -> None:
     scene.fail_with = SceneUnavailableError("no stage")
     with pytest.raises(ToolExecutionError, match="no USD stage"):
         await _tools(scene)["scene_snapshot"].run({})
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("apply_scene_ops", {"ops": [{"action": "create_prim", "path": "/A", "prim_type": "Cube"}]}),
+        ("get_layer_stack", {}),
+    ],
+)
+async def test_what_the_host_cannot_do_is_told_to_the_model(
+    scene: FakeScene, tool: str, arguments: JsonObject
+) -> None:
+    scene.fail_with = SceneUnsupportedError("this version of Omniverse Kit has no undo groups")
+    with pytest.raises(ToolExecutionError, match="has no undo groups"):
+        await _tools(scene)[tool].run(arguments)
 
 
 async def test_snapshot_arguments_and_format(scene: FakeScene) -> None:

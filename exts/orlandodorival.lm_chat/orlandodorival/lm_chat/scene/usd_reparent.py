@@ -22,6 +22,8 @@ checked at the end, because a prim that references a moved prim takes its new op
   references the moved one, when the new parent is inactive or in an instance, when another
   layer or an arc on a parent keeps the prim at the old path, and when a moved prim would not
   keep what it takes from other prims, layers and files (see below).
+- ``ValueError`` when a path expression would name a path that USD cannot read in one, such as a
+  name with an accent (USD 26.11). USD writes it, and then cannot open the file.
 - A prim with a nan or infinite local matrix has no position to keep: its ops stay as they are.
 - A prim that is not ``Xformable``, such as a Scope or a Material, has no transform.
 
@@ -63,7 +65,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from pxr import Gf, Pcp, Sdf, Usd, UsdGeom
+from pxr import Gf, Pcp, Sdf, Tf, Usd, UsdGeom
 
 from .usd_values import from_vec3, set_common_ops
 
@@ -636,6 +638,7 @@ def _retarget_expressions(
     default = _moved_value(spec.default, steps)
     changed = default != spec.default
     if changed and write:
+        _check_readable(default, spec, steps)
         spec.default = default
     for time in layer.ListTimeSamplesForPath(spec.path):
         old = layer.QueryTimeSample(spec.path, time)
@@ -643,8 +646,23 @@ def _retarget_expressions(
         if new != old:
             changed = True
             if write:
+                _check_readable(new, spec, steps)
                 layer.SetTimeSample(spec.path, time, new)
     return changed
+
+
+def _check_readable(value: Any, spec: Sdf.AttributeSpec, steps: Sequence[_Moves]) -> None:  # noqa: ANN401
+    """Raise ``ValueError`` when USD could not read an expression of ``value`` back from a file."""
+    for expression in value if isinstance(value, Sdf.PathExpressionArray) else [value]:
+        text = expression.GetText()
+        try:
+            Sdf.PathExpression(text)
+        except Tf.ErrorException:  # its own text may not be valid UTF-8, so it is not shown
+            raise ValueError(
+                f"cannot move {_names(steps[-1])}: the path expression {spec.path} would then be {text!r}, "
+                "which USD cannot read, so the file would not open again; in such a path USD takes only "
+                "the letters a to z, digits and _"
+            ) from None
 
 
 def _retarget_metadata(layer: Sdf.Layer, moves: _Moves) -> None:

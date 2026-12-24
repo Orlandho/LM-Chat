@@ -34,4 +34,5 @@ docs/.obsidian/
 # Agente TypeScript (ts/agent)
 node_modules/
 ts/agent/dist/
+/dist/
 ts/agent/coverage/

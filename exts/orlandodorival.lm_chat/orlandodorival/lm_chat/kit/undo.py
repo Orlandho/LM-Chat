@@ -12,6 +12,14 @@ How it uses ``omni.kit.undo`` (Kit SDK ``exts/omni.kit.commands/omni/kit/undo/un
   that failed half-way.
 - Rolling back a group nested in another open group would need ``undo()`` to revert
   the outer group as well, so nesting is refused.
+- The stack has a limit since ``omni.kit.commands`` 1.6.0 (Kit 110.4): the setting
+  ``/exts/omni.kit.commands/maxUndoStackSize``, 10000 by default. A full stack drops its
+  oldest entries, so its length says nothing about what was recorded. This module looks at
+  which entry is on top instead. A group with more entries than the limit is dropped too, and
+  cannot be rolled back.
+
+Only this module imports ``omni.kit.undo``. In a Kit version without it, the extension still
+starts and reads the scene, and refuses every edit with ``SceneUnsupportedError``.
 
 Owner: work piece (b), scene. Also used by ``kit.python_executor``.
 """
@@ -22,11 +30,50 @@ import logging
 from collections.abc import MutableSequence, Sequence
 from contextlib import AbstractContextManager
 from types import TracebackType
-from typing import cast
+from typing import Any, cast
 
-import omni.kit.undo
+from ..domain.errors import SceneUnsupportedError
 
 _LOGGER = logging.getLogger(__name__)
+
+_USED = (
+    "begin_group",
+    "end_group",
+    "get_redo_stack",
+    "get_undo_stack",
+    "subscribe_on_change",
+    "undo",
+    "unsubscribe_on_change",
+)
+_NO_UNDO = (
+    "this version of Omniverse Kit has no undo groups that LM Chat can use (omni.kit.undo), so an edit "
+    "could not be undone. LM Chat can read the scene here, but not change it"
+)
+
+
+def _find_kit_undo() -> Any:  # noqa: ANN401 - omni has no stubs
+    """The module ``omni.kit.undo``, or None when this Kit version lacks something of it that is used here."""
+    try:
+        import omni.kit.undo  # noqa: PLC0415 - may be missing
+    except ImportError:
+        return None
+    module = cast("object", omni.kit.undo)
+    return module if all(hasattr(module, name) for name in _USED) else None
+
+
+kit_undo = _find_kit_undo()
+
+
+def last_undo_entry() -> object:
+    """The newest entry of Kit's undo stack, None when it is empty. Every recorded command adds one.
+
+    Raises:
+        SceneUnsupportedError: this Kit version has no undo stack.
+    """
+    if kit_undo is None:
+        raise SceneUnsupportedError(_NO_UNDO)
+    stack = cast("Sequence[object]", kit_undo.get_undo_stack())
+    return stack[-1] if stack else None
 
 
 def atomic_undo_group() -> AbstractContextManager[None]:
@@ -41,30 +88,31 @@ def atomic_undo_group() -> AbstractContextManager[None]:
 class AtomicUndoGroup(AbstractContextManager[None]):
     """The context manager behind ``atomic_undo_group``; single use.
 
-    After the body raised, ``rolled_back`` tells whether the undo stack is back to its
-    length before the group, which means every command recorded inside was undone.
-    It is None while no rollback has run.
+    After the body raised, ``rolled_back`` tells whether every command recorded inside was
+    undone and the undo stack ends where it did before the group. It is None while no
+    rollback has run.
 
     Raises (on enter):
+        SceneUnsupportedError: this Kit version has no undo stack.
         RuntimeError: another undo group is already open, or the group was reused.
     """
 
     def __init__(self) -> None:
         self.rolled_back: bool | None = None
-        self._depth_before: int | None = None
+        self._last_before: object = None
         self._group_entry: object = None
 
     def __enter__(self) -> None:
-        if self._depth_before is not None:
+        if self._group_entry is not None:
             raise RuntimeError("an AtomicUndoGroup can be entered only once")
-        stack = cast("Sequence[object]", omni.kit.undo.get_undo_stack())
-        depth_before = len(stack)
-        omni.kit.undo.begin_group()
-        if len(stack) != depth_before + 1:
-            omni.kit.undo.end_group()
+        last_before = last_undo_entry()
+        kit_undo.begin_group()
+        group_entry = last_undo_entry()
+        if group_entry is last_before:  # Kit records only the outermost group
+            kit_undo.end_group()
             raise RuntimeError("atomic_undo_group cannot run inside another open undo group")
-        self._depth_before = depth_before
-        self._group_entry = stack[-1]
+        self._last_before = last_before
+        self._group_entry = group_entry
 
     def __exit__(
         self,
@@ -76,7 +124,7 @@ class AtomicUndoGroup(AbstractContextManager[None]):
         # it can raise, so no group stays open. If it raises while the body already
         # failed, keep the body's exception and still try the rollback.
         try:
-            omni.kit.undo.end_group()
+            kit_undo.end_group()
         except Exception:
             if exc_type is None:
                 raise
@@ -85,31 +133,34 @@ class AtomicUndoGroup(AbstractContextManager[None]):
             self.rolled_back = self._roll_back()
 
     def _roll_back(self) -> bool:
-        stack = cast("Sequence[object]", omni.kit.undo.get_undo_stack())
-        if self._group_entry not in stack:
+        entries = list(cast("Sequence[object]", kit_undo.get_undo_stack()))
+        if self._group_entry not in entries:
             _LOGGER.error("cannot roll back: the undo group is no longer on the undo stack")
             return False
-        # undo() pops the group entry and every entry after it. Kit's Undo command logs
-        # and skips an entry whose undo() raises, so count the entries it reports as
-        # undone: only then is the stage known to be back where it was.
-        expected = len(stack) - list(stack).index(self._group_entry)
+        # undo() pops the group entry and every entry after it. When the undo() of an entry
+        # raises, Kit logs it and skips that entry (or stops there, since omni.kit.commands
+        # 1.6.1), so count the entries it reports as undone: only then is the stage known to be
+        # back where it was.
+        expected = len(entries) - entries.index(self._group_entry)
         reports: list[list[object]] = []
 
         def collect(names: Sequence[object]) -> None:
             reports.append(list(names))
 
-        omni.kit.undo.subscribe_on_change(collect)
+        kit_undo.subscribe_on_change(collect)
         try:
-            result = cast("object", omni.kit.undo.undo())
+            result = cast("object", kit_undo.undo())
         except Exception:
             _LOGGER.exception("undo of a failed undo group raised")
             return False
         finally:
-            omni.kit.undo.unsubscribe_on_change(collect)
+            kit_undo.unsubscribe_on_change(collect)
         undone = bool(result) and bool(reports) and len(reports[-1]) == expected
         if not undone:
             _LOGGER.error("the rollback of a failed undo group did not undo every command")
-        redo_stack = cast("MutableSequence[object]", omni.kit.undo.get_redo_stack())
+        redo_stack = cast("MutableSequence[object]", kit_undo.get_redo_stack())
         if redo_stack and redo_stack[-1] is self._group_entry:
             redo_stack.pop()
-        return undone and len(stack) == self._depth_before
+        # A full stack may have dropped the entries before the group, all of them if it was long.
+        last = last_undo_entry()
+        return undone and (last is None or last is self._last_before)

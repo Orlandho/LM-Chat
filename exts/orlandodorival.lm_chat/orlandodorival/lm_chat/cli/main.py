@@ -255,6 +255,8 @@ def _save_as_problem(options: CliOptions) -> str | None:
     target = options.save_as.expanduser().resolve()
     if not target.parent.is_dir():
         return f"the folder of {options.save_as} does not exist"
+    if target.suffix.lower() not in (".usda", ".usdc", ".usd"):
+        return "the name must end in .usda, .usdc or .usd"
     if target == options.stage.expanduser().resolve():
         return "this is the stage file; use --save to write the changes back to it"
     if target.exists() and not options.overwrite:
