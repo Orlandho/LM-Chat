@@ -295,4 +295,4 @@ jobs:
       - name: Run the tests of the code that Kit runs (pytest)
         run: >-
           python -m pytest tests/v2/agent tests/v2/app tests/v2/providers tests/v2/tools
-          tests/v2/scene/test_usd_read.py tests/v2/scene/test_usd_values.py
+          tests/v2/scene/test_usd_loops.py tests/v2/scene/test_usd_read.py tests/v2/scene/test_usd_values.py

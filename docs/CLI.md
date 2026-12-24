@@ -92,11 +92,11 @@ and that turn is not sent again either.
 | 143, 129 | Stopped by SIGTERM, by SIGHUP. systemd takes 143 as a failure unless the unit has `SuccessExitStatus=143`. |
 
 A save never replaces work by surprise: `--save` refuses if the stage file changed on disk
-since it was opened, other existing files need `--overwrite` (in the REPL,
-`/save --overwrite FILE`), and a file the stage uses as a sublayer or reference is always
-refused, and so is a stage that USD could not open again after the save. Nothing is saved at the end if
-a `--prompt` turn failed, if Ctrl-C or a signal ended the session, or if a cancelled turn left changes
-that you did not undo.
+since it was opened, unless it was `run_python` code that saved the stage with USD's own `Save()`.
+Other existing files need `--overwrite` (in the REPL, `/save --overwrite FILE`), and a file the
+stage uses as a sublayer or reference is always refused, and so is a stage that USD could not open
+again after the save. Nothing is saved at the end if a `--prompt` turn failed, if Ctrl-C or a signal
+ended the session, or if a cancelled turn left changes that you did not undo.
 
 Example (REPL, scripted provider; the model's text will differ):
 
@@ -134,6 +134,10 @@ from another prim, layer or file, such as a child, its type or an attribute: if 
 `/Chair`, a group of `/Chair/Leg` and `/Copy` fails, because `/Copy` would lose its leg, also when
 the content of the leg comes from another file. What does not show is not lost: a value that the
 copy overrides, or a leg that it has deactivated.
+
+A move, a rename or a group fails when, after it, a `specializes` would lead from a prim back to itself
+or to a prim above or below it, also through other prims. USD 25.11 and later may never finish such a
+scene. If the loop was there before, remove one of its `specializes` first.
 
 A move also fails when a path expression would have to name a path with letters other than a to z,
 digits and `_`, such as `/World/Montaña`. USD writes that expression, but cannot open the file again.

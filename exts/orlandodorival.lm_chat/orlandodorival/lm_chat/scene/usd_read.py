@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import re
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
@@ -51,6 +52,7 @@ from ..domain.scene import (
 )
 from ..domain.values import Vec3
 from .session_argument import without_session_argument
+from .usd_loops import check_move
 from .usd_network import NetworkPaths, is_search_path, names_host
 from .usd_values import check_transform_fits, coerce_attribute_value, from_vec3, rotation_as_xyz
 
@@ -63,6 +65,8 @@ MAX_LAYER_STACK = 256
 MAX_SUBLAYER_PATHS = 4 * MAX_LAYER_STACK
 UNCHECKED_EXAMPLES = 3
 _SEQUENCE_ITEMS_SHOWN = 8
+_GROUP_NAME = "Group"
+_INDEX_SUFFIX = re.compile(r"_(\d+)$")
 
 
 def build_snapshot(stage: Usd.Stage, limits: SnapshotLimits, selection: Sequence[str] = ()) -> SceneSnapshot:
@@ -354,9 +358,11 @@ def validate_op(stage: Usd.Stage, op: SceneOp) -> None:
     match op:
         case CreatePrim(path=path, prim_type=prim_type):
             _validate_create(stage, path, prim_type)
-        case DeletePrims(paths=paths) | GroupPrims(paths=paths):
+        case DeletePrims(paths=paths):
             for path in paths:
                 _prim_or_raise(stage, path)
+        case GroupPrims(paths=paths):
+            _validate_group(stage, paths)
         case SetTransform(path=path, translate=translate, rotate_xyz_deg=rotate, scale=scale):
             prim = _prim_or_raise(stage, path)
             if not UsdGeom.Xformable(prim):
@@ -423,6 +429,32 @@ def group_parent_path(paths: Sequence[str]) -> str:
     for parent in parents[1:]:
         common = common.GetCommonPrefix(parent)
     return str(common)
+
+
+def group_moves(stage: Usd.Stage, paths: Sequence[str]) -> tuple[Sdf.Path, dict[str, str]]:
+    """Return the path of a new group of ``paths``, and the old and the new path of each prim in it.
+
+    The names are those of ``GroupPrimsCommand`` in Kit, also when two of the prims share one.
+    """
+    group = _next_free_path(stage, Sdf.Path(group_parent_path(paths)).AppendChild(_GROUP_NAME))
+    moves: dict[str, str] = {}
+    taken: dict[str, int] = {}
+    for source in Sdf.Path.RemoveDescendentPaths([Sdf.Path(path) for path in paths]):
+        name = source.name
+        count = taken.get(name, -1) + 1
+        taken[name] = count
+        moves[str(source)] = str(group.AppendChild(name if count == 0 else f"{name}_{count - 1}"))
+    return group, moves
+
+
+def _next_free_path(stage: Usd.Stage, path: Sdf.Path) -> Sdf.Path:
+    """Return ``path`` or the first free ``<path>_01``, ``_02``... (Kit's naming)."""
+    text = str(path)
+    while stage.GetPrimAtPath(text):
+        match = _INDEX_SUFFIX.search(text)
+        number = int(match.group(1)) + 1 if match else 1
+        text = _INDEX_SUFFIX.sub("", text) + f"_{number:02d}"
+    return Sdf.Path(text)
 
 
 # Every property Kit's TransformPrimSRT command may author on the prim it transforms.
@@ -518,6 +550,14 @@ def _validate_move(stage: Usd.Stage, path: str, new_path: str) -> None:
     parent = target.GetParentPath()
     if parent != Sdf.Path.absoluteRootPath and not stage.GetPrimAtPath(parent):
         raise ValueError(f"the new parent {parent} does not exist")
+    check_move(stage, {path: new_path})
+
+
+def _validate_group(stage: Usd.Stage, paths: Sequence[str]) -> None:
+    for path in paths:
+        _prim_or_raise(stage, path)
+    _, moves = group_moves(stage, paths)
+    check_move(stage, moves)
 
 
 def _authored_translate(prim: Usd.Prim) -> Vec3 | None:
