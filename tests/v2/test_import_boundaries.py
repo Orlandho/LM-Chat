@@ -23,6 +23,7 @@ ALLOWED_LAYERS: dict[str, frozenset[str]] = {
     "app": frozenset({"domain", "providers", "scene", "tools", "agent"}),
     "cli": frozenset({"domain", "providers", "scene", "tools", "agent", "app"}),
     "mcp_server": frozenset({"domain", "scene", "tools", "agent"}),
+    "live_server": frozenset({"domain", "tools", "agent"}),
     "kit": frozenset(LAYERS) - {"cli", "mcp_server"},
 }
 
@@ -72,6 +73,7 @@ def test_package_inits_of_kit_and_scene_stay_light() -> None:
     assert not by_name[f"{PACKAGE}.app"].imports
     assert not by_name[f"{PACKAGE}.cli"].imports
     assert not by_name[f"{PACKAGE}.mcp_server"].imports
+    assert not by_name[f"{PACKAGE}.live_server"].imports
     scene_init = by_name[f"{PACKAGE}.scene"]
     for name in scene_init.imports:
         target = by_name.get(name)

@@ -6,7 +6,7 @@ turn. The decision behind it is [ADR-006](ADR-006-core-v2.md). Paths are relativ
 
 ## Layers
 
-One Kit extension, one Python package, nine layers. A layer may import only the layers
+One Kit extension, one Python package, ten layers. A layer may import only the layers
 listed for it.
 
 | Layer | Holds | May import |
@@ -19,6 +19,7 @@ listed for it.
 | `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), atomic owner-only JSON files, and `build_services`, the Kit-free composition of the agent graph. | `domain`, `providers`, `scene`, `tools`, `agent` |
 | `cli/` | The command-line host: the headless `StageSession` API (`open_stage`, `open_session`), the terminal approval gate, the REPL and `--json` output, and `run_python` in the CLI process (off by default). | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
 | `mcp_server/` | The MCP server on a USD file: the scene tools with annotations and structured results, `undo_last`, `save_stage`, and the stdio command. | `domain`, `scene`, `tools`, `agent` |
+| `live_server/` | An MCP server over HTTP for the stage that is open in Omniverse: the protocol, the token and the limits, and the `LiveStage` port for its host. Not connected to Kit yet. | `domain`, `tools`, `agent` |
 | `kit/` | The single `IExt`, the omni.ui window, `KitApprovalGate`, `KitSceneGateway`, `KitPythonExecutor`, `atomic_undo_group`, and the Kit side of start-up and shutdown. | everything except `cli` and `mcp_server` |
 
 Three more rules: only `kit/` imports `omni` or `carb`, only `scene/` imports `pxr`, and
@@ -228,6 +229,7 @@ at startup. The Kit tests turn it off and call `LMChatExtension.connect` themsel
 | Settings, history, atomic files, `build_services` with a scripted provider | `tests/v2/app/` | pytest, CI |
 | CLI end to end: usd-core stage file, real loop, terminal approvals, undo, saving, `--json`, and `python -m` against a local HTTP server | `tests/v2/cli/` | pytest, CI |
 | MCP server through the SDK's client, in memory and as a stdio process | `tests/v2/mcp_server/` | pytest, CI |
+| MCP server for the open stage, over real sockets, and through the SDK's client | `tests/v2/live_server/` | pytest, CI |
 | Prompt injection and approval bypass, with a scripted model that obeys every injected instruction | `tests/v2/security/` | pytest, CI |
 | Evaluation harness, with scripted models | `tests/v2/evals/` | pytest, CI |
 | Extension, window and approval prompt (real loop; scripted provider and recording tools) | `kit/tests/test_smoke.py` | Kit, local |
