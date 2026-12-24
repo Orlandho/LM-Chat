@@ -51,6 +51,7 @@ from ..domain.scene import (
 )
 from ..domain.values import Vec3
 from .session_argument import without_session_argument
+from .usd_loops import check_move
 from .usd_network import NetworkPaths, is_search_path, names_host
 from .usd_values import check_transform_fits, coerce_attribute_value, from_vec3, rotation_as_xyz
 
@@ -354,9 +355,11 @@ def validate_op(stage: Usd.Stage, op: SceneOp) -> None:
     match op:
         case CreatePrim(path=path, prim_type=prim_type):
             _validate_create(stage, path, prim_type)
-        case DeletePrims(paths=paths) | GroupPrims(paths=paths):
+        case DeletePrims(paths=paths):
             for path in paths:
                 _prim_or_raise(stage, path)
+        case GroupPrims(paths=paths):
+            _validate_group(stage, paths)
         case SetTransform(path=path, translate=translate, rotate_xyz_deg=rotate, scale=scale):
             prim = _prim_or_raise(stage, path)
             if not UsdGeom.Xformable(prim):
@@ -518,6 +521,18 @@ def _validate_move(stage: Usd.Stage, path: str, new_path: str) -> None:
     parent = target.GetParentPath()
     if parent != Sdf.Path.absoluteRootPath and not stage.GetPrimAtPath(parent):
         raise ValueError(f"the new parent {parent} does not exist")
+    check_move(stage, {path: new_path})
+
+
+def _validate_group(stage: Usd.Stage, paths: Sequence[str]) -> None:
+    for path in paths:
+        _prim_or_raise(stage, path)
+    # Each gateway names the group in its own way: for the check, any name that is free will do.
+    group = Sdf.Path(group_parent_path(paths)).AppendChild("Group")
+    while stage.GetPrimAtPath(group):
+        group = group.ReplaceName(f"{group.name}_")
+    sources = Sdf.Path.RemoveDescendentPaths([Sdf.Path(path) for path in paths])
+    check_move(stage, {str(source): str(group.AppendChild(source.name)) for source in sources})
 
 
 def _authored_translate(prim: Usd.Prim) -> Vec3 | None:

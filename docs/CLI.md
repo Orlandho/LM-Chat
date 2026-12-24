@@ -134,6 +134,10 @@ from another prim, layer or file, such as a child, its type or an attribute: if 
 the content of the leg comes from another file. What does not show is not lost: a value that the
 copy overrides, or a leg that it has deactivated.
 
+A move, a rename or a group fails when, after it, a `specializes` would lead from a prim back to itself
+or to a prim above or below it, also through other prims. USD 25.11 and later may never finish such a
+scene. If the loop was there before, remove one of its `specializes` first.
+
 A move also fails when a path expression would have to name a path with letters other than a to z,
 digits and `_`, such as `/World/Montaña`. USD writes that expression, but cannot open the file again.
 Prims that no expression names can have any name that USD allows.
