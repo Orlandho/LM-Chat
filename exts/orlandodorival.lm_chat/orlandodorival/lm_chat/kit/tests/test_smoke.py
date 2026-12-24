@@ -47,8 +47,9 @@ from ...agent.events import (
     retry_text,
     shortened_text,
 )
-from ...agent.loop import AgentSettings
+from ...agent.loop import AgentBudgets, AgentSettings
 from ...agent.tool_calling_loop import ToolCallingAgentLoop
+from ...agent.tool_executor import UNANSWERED_TEXT
 from ...agent.untrusted import UNTRUSTED_TAG
 from ...domain.errors import ProviderErrorKind
 from ...domain.events import Done, FinishReason, StreamError, StreamEvent, TextDelta, ToolCallDelta
@@ -164,14 +165,18 @@ class FakeServiceFactory(ServiceFactory):
         provider: ScriptedProvider,
         tools: Sequence[Tool] = (),
         resources: Sequence[AsyncClosable] = (),
+        budgets: AgentBudgets | None = None,
     ) -> None:
         self._provider = provider
         self._tools = tuple(tools)
         self._resources = tuple(resources)
+        self._budgets = budgets or AgentBudgets()
 
     async def build(self, approval: ApprovalGate | None) -> Services:
         """See ``ServiceFactory.build``."""
-        settings = AgentSettings(model="fake-model", system_prompt="You are a test assistant.")
+        settings = AgentSettings(
+            model="fake-model", system_prompt="You are a test assistant.", budgets=self._budgets
+        )
         loop = ToolCallingAgentLoop(self._provider, self._tools, approval or RuleApproval(), None, settings)
         return Services(loop, "fake provider", (*self._resources, self._provider))
 
@@ -571,6 +576,29 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
         results = [message.tool_result for message in extension.controller.history if message.tool_result]
         self.assertTrue(results)
         self.assertTrue(results[-1].is_error)
+
+    async def test_the_prompt_closes_when_the_time_to_answer_runs_out(self) -> None:
+        """The call does not run, the window says why, and an approval after that changes nothing."""
+        call = ToolCall("call-8", "apply_scene_ops", '{"ops": []}')
+        provider = ScriptedProvider([_tool_round(call), _text_round("Nobody approved it.")])
+        tool = RecordingTool("apply_scene_ops", ToolEffect.WRITE)
+        limit = AgentBudgets(approval_timeout_s=2.0)  # many frames, so that the prompt is seen open
+        extension = _require(get_extension(), "running extension")
+        await extension.connect(FakeServiceFactory(provider, (tool,), budgets=limit))
+
+        turn = await self._submit(extension, "Change it")
+        self.assertTrue(await _wait_until(lambda: True in _window_visibility(PROMPT_TITLE)))
+        await asyncio.wait_for(turn, timeout=10)
+
+        self.assertIsNone(extension.approval.pending)
+        self.assertNotIn(True, _window_visibility(PROMPT_TITLE))
+        shown = ("tool_error", f"{call.name} failed: {UNANSWERED_TEXT}")
+        self.assertIn(shown, extension.window.transcript())
+        extension.approval.answer(ApprovalDecision.APPROVED, remember=True)
+        await ui_test.human_delay()
+        self.assertEqual(tool.runs, [])
+        self.assertFalse(extension.approval.remembers_writes)
+        self.assertEqual(extension.controller.history[-1], Message.assistant("Nobody approved it."))
 
     async def test_external_calls_always_ask_and_render_as_untrusted(self) -> None:
         """EXTERNAL prompts have no "remember" option; their output is marked untrusted."""

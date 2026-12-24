@@ -9,6 +9,9 @@ both, and a server or a container needs no file:
     LM_CHAT_PROVIDER        the profile to use: a name or an alias, as in ``--provider``
     LM_CHAT_BASE_URL        the address of that profile's server
     LM_CHAT_MODEL           the model of that profile
+    LM_CHAT_APPROVAL_WITHOUT_WINDOW
+                            what a host with nobody to ask answers: deny-all or approve-writes. The
+                            CLI has its own options for that, and ignores it
 
 Order: a command-line option, then the variable, then the file, then the built-in default. An empty
 or blank variable counts as not set. API keys have their own variables (``app.settings``).
@@ -16,6 +19,10 @@ or blank variable counts as not set. API keys have their own variables (``app.se
 ``LM_CHAT_BASE_URL`` and ``LM_CHAT_MODEL`` belong to the profile that the environment and the file
 choose. When ``--provider`` chooses another one they are left out, with a warning: the address would
 send the key of one provider to the server of another, and the model is not one of its models.
+
+``LM_CHAT_APPROVAL_WITHOUT_WINDOW`` with any other value is ``deny-all``, with a warning, also over a file
+that says ``approve-writes``. The other variables raise an error when they are not valid. This one does
+not: the chat can still read the stage, and the CLI must not fail for a variable that it ignores.
 
 ``LM_CHAT_BASE_URL`` also takes the key of its profile to that address. That is what a gateway needs,
 and it is the user's decision; the CLI shows the address at the start. No message shows a value
@@ -42,10 +49,12 @@ from .settings import (
     AppSettings,
     ProviderProfile,
     SettingsStore,
+    approval_rule,
     default_settings,
 )
 
 __all__ = [
+    "APPROVAL_VARIABLE",
     "BASE_URL_VARIABLE",
     "MODEL_VARIABLE",
     "PROVIDER_VARIABLE",
@@ -61,6 +70,7 @@ _LOG = logging.getLogger(__name__)
 PROVIDER_VARIABLE = "LM_CHAT_PROVIDER"
 BASE_URL_VARIABLE = "LM_CHAT_BASE_URL"
 MODEL_VARIABLE = "LM_CHAT_MODEL"
+APPROVAL_VARIABLE = "LM_CHAT_APPROVAL_WITHOUT_WINDOW"
 
 # Normalized name -> canonical key. Covers v1 profile names ("Claude API", ...).
 _ALIASES = {
@@ -139,6 +149,8 @@ def apply_environment(
     named, base_url, model = (
         variable(name, env) for name in (PROVIDER_VARIABLE, BASE_URL_VARIABLE, MODEL_VARIABLE)
     )
+    if rule := variable(APPROVAL_VARIABLE, env):
+        settings = replace(settings, approval_without_window=approval_rule(rule, APPROVAL_VARIABLE))
     chosen = settings
     if provider is not None:
         chosen = _select(settings, provider)

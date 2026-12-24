@@ -10,9 +10,12 @@ effect rules are the same in all of them. They are enforced here, not in the too
 - WRITE and EXTERNAL calls run only after ``ApprovalGate.request`` returns APPROVED. A denial,
   or a failing gate, which counts as a denial, is an outcome that says so. AUTO_DENIED is that
   of a host that refused without asking.
+- With ``approval_timeout_s``, the gate has that long to answer. Then its request is cancelled, so
+  that it can take the question back, and the call is refused with ``UNANSWERED_TEXT``, which does not
+  say that the user said no. An answer that comes later changes nothing, whatever it is (LMCHAT-103).
 - After the gate returns DENIED, an identical call (same tool, same arguments as parsed JSON) in
   the same ``CallScope`` is refused without asking again (LMCHAT-47). A different call still
-  asks. Approvals, AUTO_DENIED and gate failures are never remembered.
+  asks. Approvals, AUTO_DENIED, gate failures and questions without an answer are never remembered.
 - A call that acts on the stage (every WRITE call, and an EXTERNAL one whose spec says
   ``on_stage``) runs only on the stage that was open when its scope was made
   (``SceneGateway.stage_key``). On another one it is refused with ``STAGE_CHANGED_TEXT``: before
@@ -75,7 +78,12 @@ REPEATED_DENIAL_TEXT = (
     "Denied automatically: the user already denied this same call in this turn, and was not asked "
     "again. The tool call was not executed. Do not retry it unless the user asks."
 )
-# The window shows this text to the user too.
+# The window shows this text and the next one to the user too.
+UNANSWERED_TEXT = (
+    "Not run: this call needs an approval, and nobody answered in time. The user did not deny it. The "
+    "tool call was not executed. Do not retry it in this turn. Tell the user to send the request again "
+    "when they can approve it."
+)
 STAGE_CHANGED_TEXT = (
     "Not run: another stage was opened, or the stage was closed, after this turn started. A turn can "
     "change another stage only if its own approved Python code opened it, and it was open when that "
@@ -100,6 +108,8 @@ class OutcomeKind(StrEnum):
     DENIED = "denied"
     """The user said no, or the gate failed: then ``ToolOutcome.error`` is set."""
     AUTO_DENIED = "auto_denied"
+    UNANSWERED = "unanswered"
+    """The time to approve it ran out."""
     REPEATED_DENIAL = "repeated_denial"
     STAGE_CHANGED = "stage_changed"
     TIMEOUT = "timeout"
@@ -180,6 +190,10 @@ def _truncate(text: str) -> str:
     return text[:MAX_RESULT_CHARS] + f"\n[... {len(text) - MAX_RESULT_CHARS} more characters truncated]"
 
 
+class _UnansweredError(Exception):
+    """The time to approve a call ran out."""
+
+
 class CallScope:
     """What one turn of a chat, or one client of a server, remembers between its calls.
 
@@ -233,7 +247,8 @@ class ToolExecutor:
 
     The spec of each tool is read once, so the rules apply to what the model was offered.
     ``stage_key`` is ``SceneGateway.stage_key``. ``timeout_s`` stops a tool that awaits, not one
-    that is synchronous; None means no limit.
+    that is synchronous. ``approval_timeout_s`` is how long the gate may take to answer about one
+    call, with the time that the question waits for others. None means no limit.
     """
 
     def __init__(
@@ -243,6 +258,7 @@ class ToolExecutor:
         stage_key: Callable[[], object],
         *,
         timeout_s: float | None,
+        approval_timeout_s: float | None = None,
     ) -> None:
         """Take ``tools``.
 
@@ -258,6 +274,7 @@ class ToolExecutor:
         self._approval = approval
         self._stage_key = stage_key
         self._timeout_s = timeout_s
+        self._approval_timeout_s = approval_timeout_s
         self._prepared: WeakKeyDictionary[ReadyCall, _Prepared] = WeakKeyDictionary()
         self.specs: tuple[ToolSpec, ...] = tuple(spec for _, spec in self._tools.values())
         """What to offer to the model, in the order of ``tools``."""
@@ -317,7 +334,9 @@ class ToolExecutor:
         call, effect = prepared.call, prepared.spec.effect
         request = ApprovalRequest(call.id, call.name, effect, summary, call.arguments_json, must_ask)
         try:
-            decision = await self._approval.request(request)
+            decision = await self._ask(request)
+        except _UnansweredError:
+            return ToolOutcome(OutcomeKind.UNANSWERED, call, UNANSWERED_TEXT, effect)
         except Exception as exc:
             # Not remembered: the user did not answer.
             _log.exception("approval gate failed for %s; treated as denied", call.name)
@@ -328,6 +347,30 @@ class ToolExecutor:
             return ToolOutcome(OutcomeKind.AUTO_DENIED, call, AUTO_DENIED_TEXT, effect)
         prepared.scope.denied.add(key)
         return ToolOutcome(OutcomeKind.DENIED, call, DENIED_TEXT, effect)
+
+    async def _ask(self, request: ApprovalRequest) -> ApprovalDecision:
+        """The answer of the gate, if it comes in time.
+
+        ``asyncio.timeout`` alone would let a late answer through: it raises nothing if the gate swallows
+        the cancellation, and it cancels nothing while the gate blocks the event loop.
+
+        Raises:
+            _UnansweredError: the time ran out, whatever the gate did then.
+            Exception: the gate failed.
+        """
+        limit = asyncio.timeout(self._approval_timeout_s)
+        try:
+            async with limit:
+                decision = await self._approval.request(request)
+        except Exception as exc:
+            if not _is_over(limit):
+                raise
+            if not isinstance(exc, TimeoutError):  # that one is how ``limit`` ends
+                _log.exception("approval gate failed for %s after its time ran out", request.tool_name)
+            raise _UnansweredError from None
+        if _is_over(limit):
+            raise _UnansweredError
+        return decision
 
     def _preview(self, prepared: _Prepared) -> tuple[tuple[str, str], str, str] | ToolOutcome:
         """Key, summary and ``must_ask`` of a call to approve, or why the user is not asked about it."""
@@ -398,6 +441,12 @@ class ToolExecutor:
             text = f"{INTERNAL_ERROR_TEXT} ({type(exc).__name__})."
             return ToolOutcome(OutcomeKind.UNEXPECTED, call, text, effect, exc, ran=True)
         return ToolOutcome(OutcomeKind.OK, call, text, effect, ran=True)
+
+
+def _is_over(limit: asyncio.Timeout) -> bool:
+    """Whether the time of ``limit`` ran out: it fired, or it would have if the event loop had been free."""
+    end = limit.when()
+    return limit.expired() or (end is not None and asyncio.get_running_loop().time() >= end)
 
 
 def _call_key(name: str, arguments: JsonObject) -> tuple[str, str]:

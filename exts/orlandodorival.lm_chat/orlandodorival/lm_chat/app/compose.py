@@ -3,7 +3,7 @@
 """Kit-free composition of the agent graph: settings in, a running ``AgentLoop`` out.
 
 The host supplies only what depends on it: a ``SceneGateway`` (Kit's, or a plain USD
-stage for a CLI), an ``ApprovalGate`` (a dialog, a terminal prompt, or None) and an optional
+stage for a CLI), an ``ApprovalGate`` (a dialog, a terminal prompt, or None for nobody) and an optional
 ``CodeExecutor`` for ``run_python``. Everything else (provider, scene tools, MCP hub,
 model choice, ``ToolCallingAgentLoop``) is built here, in this order:
 
@@ -166,7 +166,8 @@ async def build_services(
 ) -> Services:
     """Build the agent graph from ``settings`` (see the module docstring for the order).
 
-    ``approval`` None says that there is nobody to ask: ``settings.approval_without_window`` decides.
+    ``approval`` None says that there is nobody to ask: ``settings.approval_without_window`` decides,
+    and it is read here, once. With a gate, that setting does nothing.
     ``executor`` is Kit's. It is used only when ``settings.allow_python_in_kit`` is on:
     the check is here, and not in the host, so that tests without Kit cover it.
     ``system_prompt`` None is ``kit_system_prompt`` for the tools offered. ``extra_tools``
