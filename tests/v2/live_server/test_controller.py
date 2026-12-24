@@ -317,6 +317,7 @@ async def test_a_damaged_token_file_gets_a_new_token(kit: Kit, content: str) -> 
 
 async def test_a_weak_token_in_the_file_is_refused_and_a_new_one_repairs_it(kit: Kit) -> None:
     kit.token_file.write_text('{"token": "secret"}', "utf-8")
+    kit.token_file.chmod(0o600)
     kit.live.switch(on=True)
     await kit.settled()
     assert "Not running. The token of the MCP server must have 32 characters" in kit.view.state.status

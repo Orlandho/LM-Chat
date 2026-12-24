@@ -185,6 +185,37 @@ def test_the_token_is_made_once_and_only_for_its_owner(
     assert renewed not in caplog.text + repr(vars(store))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such permissions")
+@pytest.mark.parametrize("mode", [0o644, 0o640, 0o602])
+def test_a_token_that_others_could_read_is_not_used(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, mode: int
+) -> None:
+    path = tmp_path / TOKEN_FILE
+    store = TokenStore(path)
+    token = store.read_or_make()
+    path.chmod(mode)
+    renewed = store.read_or_make()
+    assert renewed != token
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert store.read_or_make() == renewed
+    assert "could read" in caplog.text
+    assert token not in caplog.text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such permissions")
+def test_a_disk_without_permissions_keeps_its_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """There every file is open to all, whatever is asked. A new token at each start would help nobody."""
+    path = tmp_path / TOKEN_FILE
+    token = TokenStore(path).read_or_make()
+    path.chmod(0o777)
+
+    def ignored(_path: Path, _mode: int) -> None:
+        pass
+
+    monkeypatch.setattr(Path, "chmod", ignored)
+    assert TokenStore(path).read_or_make() == token
+
+
 def test_the_token_is_next_to_the_settings_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     token = TokenStore().read_or_make()
     assert json.loads(default_settings_path().with_name(TOKEN_FILE).read_text("utf-8")) == {"token": token}
