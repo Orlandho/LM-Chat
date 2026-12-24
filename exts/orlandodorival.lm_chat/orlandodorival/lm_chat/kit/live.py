@@ -266,7 +266,7 @@ class LivePanel(LiveView):
                 identifier="lm_chat_live_question_who",
             )
             if question.before:
-                ui.Label(question.before, word_wrap=True, height=0)
+                ui.Label(displayable(question.before), word_wrap=True, height=0)
             ui.Label(
                 f"{question.tool_name}: changes the open stage. The whole batch is one undo step.",
                 name="effect",
