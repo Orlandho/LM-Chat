@@ -21,6 +21,14 @@ Transport and protocol
     ``_mcp_session`` for the detection rules and ``_mcp_rpc`` for framing and
     shutdown.
 
+Servers that are not there (LMCHAT-105)
+    A server that fails at start is tried again in the background, after waits that grow
+    up to a limit. When it runs, ``McpHub.on_tools`` gets the tools. A server that ran and
+    went down is started again by the next call of one of its tools, a few times in ten
+    minutes at most: one that always dies stops being restarted, but not for ever. Only
+    the server is started again, never a call: the call that was running fails, and the
+    model is told. What is wrong with a server is a warning once, not at every try.
+
 Why an in-house client and not the official ``mcp`` SDK
     The decision rule (v2 work breakdown, open decision 2) was: use the SDK only if
     it installs cleanly into Kit's Python 3.11 without conflicts. It does not.
@@ -40,11 +48,15 @@ Spec: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
+import math
 import re
-from collections.abc import Sequence
+import time
+import weakref
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -57,10 +69,10 @@ from ._mcp_rpc import (
     McpInvalidResponseNumber,
     McpRpcError,
     StdioConnection,
-    kill_all_now,
     kill_connections_now,
     wait_to_the_end,
 )
+from ._mcp_rpc import kill_all_now as kill_all_connections_now
 from ._mcp_session import McpSession, RemoteTool
 from ._text import quote_line, replace_lone_surrogates, reveal_hidden
 from .base import Tool
@@ -74,7 +86,10 @@ _SCHEMA_MAX = 32 * 1024
 _REMOTE_NAME_MAX = 120
 MAX_PREVIEW_ARGS_CHARS = 20_000
 """Longest arguments, as shown in the approval prompt; a longer call is refused."""
-_MAX_RESTARTS = 3
+_MAX_REASONS = 5  # an error text can hold a time or a process number: each one would be new
+
+# Hubs that can start a server, for ``kill_all_now``.
+_OPEN_HUBS: weakref.WeakSet[McpHub] = weakref.WeakSet()
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -138,54 +153,106 @@ def _tool_spec(name: str, server: str, remote: RemoteTool) -> ToolSpec | None:
 
 
 class _Server:
-    """One configured server: its live session and its restart budget."""
+    """One configured server: its live session, its tools and its latest restarts."""
 
     def __init__(self, hub: McpHub, config: McpServerConfig) -> None:
         self.hub = hub
         self.config = config
         self.session: McpSession | None = None
-        self.restarts = 0
+        self.starting: StdioConnection | None = None  # before there is a session, for ``kill_now``
+        self.tools: tuple[Tool, ...] = ()
+        self._restarted_at: list[float] = []
+        self._reasons: set[str] = set()  # why it does not run, as logged since it last ran
         self._lock = asyncio.Lock()
 
     async def open(self) -> McpSession:
-        session = await McpSession.open(
-            self.config.name,
-            self.config.command,
-            self.config.args,
-            dict(self.config.env),
-            probe_timeout_s=self.hub.probe_timeout_s,
-            start_timeout_s=self.hub.start_timeout_s,
-        )
+        try:
+            session = await McpSession.open(
+                self.config.name,
+                self.config.command,
+                self.config.args,
+                dict(self.config.env),
+                probe_timeout_s=self.hub.probe_timeout_s,
+                start_timeout_s=self.hub.start_timeout_s,
+                on_launch=self._launched,
+            )
+        finally:
+            self.starting = None
         self.session = session
         return session
 
+    def _launched(self, connection: StdioConnection) -> None:
+        self.starting = connection
+        connection.quiet = bool(self._reasons)
+        if self.hub.closed:  # closed while the process was created, or killed and started again
+            raise McpError("the server has been shut down")
+
+    def note_up(self, session: McpSession) -> None:
+        """Log that the server works, if it was logged that it did not."""
+        session.connection.quiet = False
+        if self._reasons:
+            self._reasons.clear()
+            _log.info("MCP server %r is available now", self.config.name)
+
+    def note_down(self, reason: str, unexpected: Exception | None = None) -> None:
+        """Log why the server does not run: each reason once, until it runs again.
+
+        A server can be down for days, and is tried again all that time.
+        """
+        if self.hub.closed:
+            return
+        if reason in self._reasons or len(self._reasons) >= _MAX_REASONS:
+            _log.debug("MCP server %r %s", self.config.name, reason)
+            return
+        self._reasons.add(reason)
+        level = logging.WARNING if unexpected is None else logging.ERROR
+        _log.log(level, "MCP server %r %s", self.config.name, reason, exc_info=unexpected)
+
     async def live_session(self) -> McpSession:
-        """Return a running session, restarting a crashed server a bounded number of times."""
+        """Return a running session. A server that went down is started again, if it may be.
+
+        It may be restarted ``max_restarts`` times in any ``restart_window_s``. So the count is
+        zero again once it has worked for that long, and one that always dies is left alone, but
+        only for that long.
+        """
         async with self._lock:
             if self.hub.closed:
                 raise ToolExecutionError(f"the MCP server {self.config.name!r} has been shut down")
             session = self.session
             if session is not None and session.connection.is_running:
                 return session
-            if self.restarts >= _MAX_RESTARTS:
-                raise ToolExecutionError(
-                    f"the MCP server {self.config.name!r} is not running and was already restarted "
-                    f"{_MAX_RESTARTS} times"
-                )
-            self.restarts += 1
-            _log.warning("restarting MCP server %r (restart %d)", self.config.name, self.restarts)
+            self._count_restart()
             if session is not None:
                 await session.aclose(self.hub.shutdown_grace_s)
             try:
                 session = await self.open()
             except (McpError, TimeoutError) as exc:
-                raise ToolExecutionError(
-                    f"the MCP server {self.config.name!r} could not be restarted: {exc or 'timed out'}"
-                ) from exc
+                reason = f"could not be restarted: {exc or 'timed out'}"
+                self.note_down(reason)
+                raise ToolExecutionError(f"the MCP server {self.config.name!r} {reason}") from exc
             if self.hub.closed:  # McpHub.aclose ran while the server was restarting
                 await self.aclose()
                 raise ToolExecutionError(f"the MCP server {self.config.name!r} has been shut down")
+            self.note_up(session)
             return session
+
+    def _count_restart(self) -> None:
+        """Count one more restart.
+
+        Raises:
+            ToolExecutionError: there were too many lately.
+        """
+        now, window_s, limit = self.hub.clock(), self.hub.restart_window_s, self.hub.max_restarts
+        self._restarted_at = [at for at in self._restarted_at if now - at < window_s]
+        if len(self._restarted_at) >= limit:
+            wait_s = min(self._restarted_at, default=now) + window_s - now
+            raise ToolExecutionError(
+                f"the MCP server {self.config.name!r} is not running and was already restarted "
+                f"{limit} times in the last {window_s:g} s. It can be tried again in {math.ceil(wait_s)} s"
+            )
+        self._restarted_at.append(now)
+        level = logging.DEBUG if self._reasons else logging.WARNING  # it is known to be down
+        _log.log(level, "restarting MCP server %r (restart %d)", self.config.name, len(self._restarted_at))
 
     async def aclose(self) -> None:
         session, self.session = self.session, None
@@ -235,7 +302,14 @@ class _McpTool(Tool):
         )
 
     async def run(self, arguments: JsonObject) -> str:
-        """Call the remote tool. Server and protocol failures become ``ToolExecutionError``."""
+        """Call the remote tool. Server and protocol failures become ``ToolExecutionError``.
+
+        The call is sent once. If the server stops or does not answer, nothing tells whether it
+        did the work, which may have changed something. So the call fails, and is never sent again
+        here, not even to the server that takes its place. The model may make a new call, which
+        needs approval again. (``McpSession`` repeats a request only when the server refused it for
+        its protocol version, before running it.)
+        """
         server_name = self._server.config.name
         session = await self._server.live_session()
         try:
@@ -262,7 +336,7 @@ class _McpTool(Tool):
 class McpHub:
     """Owns the MCP server subprocesses and their tools.
 
-    Timeouts are plain attributes so the composition root (and tests) can tune them:
+    Limits are plain attributes so the composition root (and tests) can tune them:
     ``probe_timeout_s`` for the ``server/discover`` probe alone, before ``initialize`` is
     tried too (a slow server is not given up then), ``start_timeout_s`` for the whole start
     of a server (its process, launched up to three times if it exits, the protocol version
@@ -270,93 +344,151 @@ class McpHub:
     listing request, ``call_timeout_s`` as an upper bound for one tool call (the agent's
     ``tool_timeout_s`` usually cancels earlier), and ``shutdown_grace_s`` for each shutdown
     step.
+
+    A server that ran and went down is restarted by the next call, at most ``max_restarts``
+    times in ``restart_window_s``. Ten minutes: a server that cannot work dies within seconds
+    of each restart, so three in that time say that one more will not help, and it is short
+    enough to find the server back in the same sitting.
+
+    A server that failed at start is tried again in the background after ``retry_wait_s``, then
+    after twice as long each time, up to ``retry_wait_max_s``. That is about 16 tries in the first
+    hour and 12 in each later one, and a server that is back is found within five minutes.
+    ``on_tools`` is then called with the same tuple as ``tools``, on the event loop, so maybe in
+    the middle of a turn.
+
+    ``sleep`` waits between the tries, and ``clock`` gives the time in seconds for the restarts.
     """
 
-    def __init__(self, servers: Sequence[McpServerConfig]) -> None:
-        self._servers = tuple(servers)
+    def __init__(
+        self,
+        servers: Sequence[McpServerConfig],
+        *,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self.probe_timeout_s = 5.0
         self.start_timeout_s = 60.0
         self.request_timeout_s = 30.0
         self.call_timeout_s = 600.0
         self.shutdown_grace_s = 2.0
+        self.max_restarts = 3
+        self.restart_window_s = 600.0
+        self.retry_wait_s = 5.0
+        self.retry_wait_max_s = 300.0
+        self.on_tools: Callable[[tuple[Tool, ...]], None] | None = None
+        self.clock = clock
         self.closed = False
-        self._live: list[_Server] = []
+        self._sleep = sleep
+        self._servers = tuple(_Server(self, config) for config in servers if config.enabled)
+        self._names: set[str] = set()
+        self._retries: set[asyncio.Task[None]] = set()
         self._started = False
+
+    @property
+    def tools(self) -> tuple[Tool, ...]:
+        """Every tool offered now, in the order of the configuration.
+
+        It grows when a server that failed at start runs at last. A tool that was offered stays,
+        with its name, also while its server is down. An owner that sets ``on_tools`` some time
+        after ``start`` reads this then, for the servers that came up in between.
+        """
+        return tuple(tool for server in self._servers for tool in server.tools)
 
     async def start(self) -> tuple[Tool, ...]:
         """Start enabled servers and return their tools, named ``mcp__<server>__<tool>``.
 
         A server that fails to start, or a tool that cannot be offered, is skipped and logged;
-        it does not fail the others. A cancellation takes effect once every server has stopped.
+        it does not fail the others. Such a server is tried again in the background, until
+        ``aclose``. A cancellation takes effect once every server has stopped.
         """
         if self._started or self.closed:
             raise RuntimeError("McpHub.start may be called once, before aclose")
         self._started = True
-        enabled = [config for config in self._servers if config.enabled]
-        servers = [_Server(self, config) for config in enabled]
-        starting = [asyncio.ensure_future(self._start_one(server)) for server in servers]
+        _OPEN_HUBS.add(self)
+        starting = [asyncio.ensure_future(self._start_one(server)) for server in self._servers]
         try:
             listed = await asyncio.gather(*starting)
         except BaseException:  # cancelled: some servers run, and others are still stopping
-            await self._stop(servers, starting)
+            await self._stop(self._servers, starting)
             raise
         if self.closed:  # aclose ran while servers were starting: stop what came up
-            await self._stop(servers)
+            await self._stop(self._servers)
             return ()
-        # All of them before anything else, so that aclose stops them however this ends.
-        self._live = [server for server, found in zip(servers, listed, strict=True) if found is not None]
-        taken: set[str] = set()
+        for server, remote_tools in zip(self._servers, listed, strict=True):
+            server.tools = self._tools_of(server, remote_tools or ())
+        for server, remote_tools in zip(self._servers, listed, strict=True):
+            if remote_tools is None:
+                retry = asyncio.create_task(self._start_later(server))
+                self._retries.add(retry)
+                retry.add_done_callback(self._retries.discard)
+        return self.tools
+
+    def _tools_of(self, server: _Server, remote_tools: Sequence[RemoteTool]) -> tuple[Tool, ...]:
+        """The tools to offer, with names that no other tool of this hub has or had."""
+        name = server.config.name
         tools: list[Tool] = []
-        for server, remote_tools in zip(servers, listed, strict=True):
-            for remote in remote_tools or ():
-                try:
-                    spec = _tool_spec(
-                        mcp_tool_name(server.config.name, remote.name, taken), server.config.name, remote
-                    )
-                except Exception:  # one tool never costs the user the others, or the chat
-                    _log.exception(
-                        "MCP server %r: tool %r skipped: unexpected error", server.config.name, remote.name
-                    )
-                    continue
-                if spec is None:
-                    _log.warning(
-                        "MCP server %r: tool %r has an unusable input schema; skipped",
-                        server.config.name,
-                        remote.name,
-                    )
-                    continue
-                tools.append(_McpTool(server, remote, spec))
+        for remote in remote_tools:
+            try:
+                spec = _tool_spec(mcp_tool_name(name, remote.name, self._names), name, remote)
+            except Exception:  # one tool never costs the user the others, or the chat
+                _log.exception("MCP server %r: tool %r skipped: unexpected error", name, remote.name)
+                continue
+            if spec is None:
+                _log.warning(
+                    "MCP server %r: tool %r has an unusable input schema; skipped", name, remote.name
+                )
+                continue
+            tools.append(_McpTool(server, remote, spec))
         return tuple(tools)
 
     async def _start_one(self, server: _Server) -> tuple[RemoteTool, ...] | None:
         """Start ``server`` and list its tools within one limit; None if it was skipped."""
-        name = server.config.name
         deadline = asyncio.get_running_loop().time() + self.start_timeout_s
         try:
             session = await server.open()  # ends by the deadline: it has the same limit
             async with asyncio.timeout_at(deadline):
-                return await session.list_tools(self.request_timeout_s)
+                remote_tools = await session.list_tools(self.request_timeout_s)
+            server.note_up(session)
+            return remote_tools
         except (McpError, TimeoutError) as exc:
             reason = str(exc) or "it started, but did not list its tools in time"
-            _log.warning("MCP server %r skipped: %s", name, reason)
+            server.note_down(f"skipped: {reason}; LM Chat goes on trying to start it")
         except asyncio.CancelledError:
             await server.aclose()
             raise
-        except Exception:
-            _log.exception("MCP server %r skipped: unexpected error during start", name)
+        except Exception as exc:
+            server.note_down(f"skipped: unexpected error during start: {exc!r}", exc)
         await self._stop([server])  # logs a failure to stop, which must not fail the others
         return None
 
+    async def _start_later(self, server: _Server) -> None:
+        """Try to start a server again and again, until it runs; then offer its tools."""
+        wait_s = self.retry_wait_s
+        await self._sleep(wait_s)
+        while (remote_tools := await self._start_one(server)) is None:
+            wait_s = min(wait_s * 2, self.retry_wait_max_s)
+            await self._sleep(wait_s)
+        server.tools = self._tools_of(server, remote_tools)
+        if server.tools and self.on_tools is not None:
+            try:
+                self.on_tools(self.tools)
+            except Exception:
+                _log.exception("the new tools of MCP server %r could not be offered", server.config.name)
+
     async def aclose(self) -> None:
-        """Stop every server process. Idempotent.
+        """Stop every server process, and the tries to start one. Idempotent.
 
         A cancellation takes effect once they have stopped.
         """
-        if self.closed:
-            return
+        self.close_now()
+        await self._stop(self._servers, tuple(self._retries))
+
+    def close_now(self) -> None:
+        """Start no server from now on. What runs is left to ``aclose`` or ``kill_now``."""
         self.closed = True
-        servers, self._live = self._live, []
-        await self._stop(servers)
+        for retry in self._retries:
+            with contextlib.suppress(RuntimeError):  # the event loop is closed: it runs no more
+                retry.cancel()
 
     async def _stop(self, servers: Sequence[_Server], starting: Sequence[asyncio.Future[Any]] = ()) -> None:
         """Stop ``servers``, after cancelling ``starting``. Runs to the end if cancelled."""
@@ -381,12 +513,24 @@ class McpHub:
         """Force-terminate this hub's server processes synchronously. Idempotent.
 
         For application exit, when the event loop can no longer run ``aclose``. Each
-        process tree is killed by its own PID and handle (``StdioConnection.kill_now``).
-        A server still starting is not in the hub yet; ``kill_all_now`` covers it.
+        process tree is killed by its own PID and handle (``StdioConnection.kill_now``),
+        also of a server that is still starting. No server is started again. A process that
+        asyncio is creating at that moment cannot be killed yet: it is stopped if the event loop
+        goes on, and else it loses its stdin when this process ends.
         """
-        self.closed = True
-        servers, self._live = self._live, []
-        _kill(servers, self.shutdown_grace_s if timeout_s is None else timeout_s)
+        self.close_now()
+        _kill(self._servers, self.shutdown_grace_s if timeout_s is None else timeout_s)
+
+
+def kill_all_now(timeout_s: float = 2.0) -> int:
+    """Force-terminate every open server process tree now, without the event loop.
+
+    For application exit. Closes every hub too, so that none starts a server again. Returns
+    how many connections were open. See ``_mcp_rpc.kill_all_now``.
+    """
+    for hub in tuple(_OPEN_HUBS):
+        hub.close_now()
+    return kill_all_connections_now(timeout_s)
 
 
 def _kill(servers: Sequence[_Server], timeout_s: float) -> None:
@@ -395,6 +539,8 @@ def _kill(servers: Sequence[_Server], timeout_s: float) -> None:
         session, server.session = server.session, None
         if session is not None:
             connections.append(session.connection)
+        if server.starting is not None:
+            connections.append(server.starting)
     # One shared deadline: all kills start, then the wait is bounded once.
     kill_connections_now(connections, timeout_s)
 

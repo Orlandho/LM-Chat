@@ -5,7 +5,8 @@
 Usage: ``python mcp_fake_server.py MODE PID_FILE [TOOLS]``
 
 It writes its PID to ``PID_FILE`` and the names (never the values) of its
-environment variables to ``PID_FILE.env``.
+environment variables to ``PID_FILE.env``. It adds a line to ``PID_FILE.starts`` each time it
+starts, and the name of each tool to ``PID_FILE.calls`` as soon as it gets the call.
 
 ``TOOLS`` is the text of a JSON list. A modern server lists it, exactly as written, instead of
 its own tools. Calling one of them gives the text of the argument ``answer``, also as written.
@@ -108,8 +109,14 @@ def write_note(suffix: str, request_id: RequestId) -> None:
         note.write(json.dumps(request_id))
 
 
+def add_line(suffix: str, line: str) -> None:
+    with open(f"{sys.argv[2]}.{suffix}", "a", encoding="utf-8", errors="backslashreplace") as lines:
+        lines.write(line + "\n")
+
+
 def call_tool(request_id: RequestId, params: dict[str, Any]) -> None:
     name = params.get("name")
+    add_line("calls", str(name))
     arguments = params.get("arguments", {})
     if name in RAW_NAMES and "answer" not in arguments:
         write_note("unanswered", request_id)
@@ -266,6 +273,7 @@ def main() -> None:
     # the values may be secrets and are never written.
     with open(sys.argv[2] + ".env", "w", encoding="utf-8") as env_file:
         env_file.write("\n".join(sorted(os.environ)))
+    add_line("starts", str(os.getpid()))
     print(f"fake MCP server starting in mode {MODE}", file=sys.stderr, flush=True)
     if START == "exit":
         sys.exit(7)
