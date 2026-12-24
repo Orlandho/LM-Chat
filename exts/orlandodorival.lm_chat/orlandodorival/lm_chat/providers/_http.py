@@ -17,7 +17,7 @@ from collections.abc import AsyncGenerator, Iterable, Mapping
 from contextlib import aclosing
 from http import HTTPStatus
 from typing import Any, Protocol, cast
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import aiohttp
 
@@ -467,8 +467,9 @@ class HttpClient:
         return self._secrets
 
     def url(self, path: str) -> str:
-        """Join ``path`` to the configured base URL."""
-        return f"{self._config.base_url.rstrip('/')}/{path.lstrip('/')}"
+        """Join ``path`` to the configured base URL. "../" goes up from its last part."""
+        base = f"{self._config.base_url.rstrip('/')}/"
+        return urljoin(base, path) if path.startswith("../") else base + path.lstrip("/")
 
     def _routed(self, headers: dict[str, str]) -> dict[str, Any]:
         """The arguments of a request with ``headers``: those, and the proxy if there is one.

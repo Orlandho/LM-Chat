@@ -66,16 +66,22 @@ class HistoryShortened:
 
     It is sent again, shorter, and so is every later request of the turn. ``step`` 1: the
     earlier turns go as an outline. ``step`` 2: long tool results of this turn are cut too.
-    The chat itself does not change.
+    The chat itself does not change. ``error`` None: the request goes shorter from the start,
+    because an earlier answer of this conversation filled the window.
     """
 
     step: int
-    error: StreamError
+    error: StreamError | None = None
 
 
 def shortened_text(event: HistoryShortened) -> str:
     """What the hosts show for ``event``."""
     what = "the earlier turns" if event.step == 1 else "the earlier turns and long tool results"
+    if event.error is None:
+        return (
+            f"This conversation filled the model's context window before. It goes with {what} "
+            "shortened. The chat itself stays complete."
+        )
     return (
         f"The conversation does not fit the model's context window. Trying again with {what} "
         "shortened. The chat itself stays complete."

@@ -78,7 +78,8 @@ class AgentLoop(Protocol):
            which tools had run in that turn, if any can change something.
         8. A request that does not fit the model's context window, and had no text or tool
            call yet, is sent again in a shorter form, twice at most, each time after
-           HistoryShortened. ``history`` and ``new_messages`` stay complete.
+           HistoryShortened. If an answer fills the window instead, the next request of that
+           conversation is the shorter one. ``history`` and ``new_messages`` stay complete.
     """
 
     def run_turn(self, history: Sequence[Message], user_message: Message) -> AsyncIterator[AgentEvent]:

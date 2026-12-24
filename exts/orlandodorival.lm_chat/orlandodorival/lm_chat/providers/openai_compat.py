@@ -47,6 +47,10 @@ Deliberate choices:
       https://developers.openai.com/api/docs/models/gpt-6-luna
       https://developers.openai.com/api/docs/changelog
       https://developers.openai.com/api/docs/guides/error-codes
+    - ``finish_reason`` is "length" for the output limit and, in LM Studio and vLLM, for the end of
+      the context window too. ``context_window`` lets the agent loop tell them apart. LM Studio
+      gives the context it loaded a model with in its own API, from version 0.4.0:
+      https://lmstudio.ai/docs/developer/rest/list. The model catalog of vLLM has ``max_model_len``.
     - Gemini's ``/models`` returns ids of the form ``models/<name>``; ``list_models``
       strips that prefix so the id is the bare name its chat endpoint documents.
     - Reasoning from earlier turns is not sent back: this wire format has no standard
@@ -83,6 +87,7 @@ Deliberate choices:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable
@@ -93,7 +98,7 @@ from typing import Any, TypeGuard
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from ..domain.errors import ProviderErrorKind
+from ..domain.errors import ProviderError, ProviderErrorKind
 from ..domain.events import (
     Done,
     FinishReason,
@@ -138,6 +143,10 @@ _FINISH_REASONS = {
 # Optional catalog fields some servers add; none is part of the OpenAI schema.
 _CONTEXT_KEYS = ("context_length", "max_context_length", "context_window", "max_model_len")
 
+# Next to the "/v1" of the base URL. https://lmstudio.ai/docs/developer/rest/list (LM Studio 0.4.0)
+_LM_STUDIO_MODELS = "../api/v1/models"
+_WINDOW_WAIT_S = 3.0  # the user waits for this after an answer that was cut
+
 _NO_ANSWER = "(This turn ended without an answer.)"
 
 _OPENAI_HOST = "api.openai.com"
@@ -161,6 +170,7 @@ class _Dialect:
     reasoning_effort: str = ""  # not sent when empty
     strip_model_prefix: str = ""
     send_thought_signatures: bool = False
+    may_tell_window: bool = True  # whether to ask for the context window of a model
 
 
 def dialect_for(base_url: str) -> _Dialect:
@@ -174,10 +184,14 @@ def dialect_for(base_url: str) -> _Dialect:
             max_tokens_field="max_completion_tokens",
             usage_may_be_refused=False,
             reasoning_may_block_tools=True,
+            may_tell_window=False,
         )
     if host == _GEMINI_HOST:
         return _Dialect(
-            usage_may_be_refused=False, strip_model_prefix=_GEMINI_MODEL_PREFIX, send_thought_signatures=True
+            usage_may_be_refused=False,
+            strip_model_prefix=_GEMINI_MODEL_PREFIX,
+            send_thought_signatures=True,
+            may_tell_window=False,
         )
     return _Dialect()
 
@@ -520,6 +534,34 @@ class OpenAICompatProvider(ChatProvider):
                 models.append(ModelInfo(model_id, _display_name(entry), _context_length(entry)))
         return tuple(models)
 
+    async def context_window(self, model: str) -> int | None:
+        """See ``ChatProvider.context_window``.
+
+        LM Studio tells how it loaded the model in its own API only. Other servers may give it in
+        the model catalog (vLLM does).
+        """
+        if not self._dialect.may_tell_window:
+            return None
+        try:
+            async with asyncio.timeout(_WINDOW_WAIT_S):
+                return await self._loaded_window(model) or await self._catalog_window(model)
+        except TimeoutError:
+            return None
+
+    async def _loaded_window(self, model: str) -> int | None:
+        try:
+            payload = await self._http.get_json(_LM_STUDIO_MODELS)
+        except HttpFailure:
+            return None
+        return _window_of(as_list(payload.get("models")), model)
+
+    async def _catalog_window(self, model: str) -> int | None:
+        try:
+            models = await self.list_models()
+        except ProviderError:
+            return None
+        return next((entry.context_length for entry in models if entry.id == model), None)
+
     async def aclose(self) -> None:
         """See ``ChatProvider.aclose``."""
         await self._http.aclose()
@@ -531,6 +573,32 @@ def _display_name(entry: JsonObject) -> str | None:
         if isinstance(value, str) and value:
             return value
     return None
+
+
+def _window_of(models: list[object], model: str) -> int | None:
+    """The context of the loaded ``model`` in LM Studio's list; None if that is not certain.
+
+    A request can name a loaded instance, a model that has some, or, in older versions, anything:
+    then the loaded model answers. So the first of those that is there counts, if all its
+    instances have the same context.
+    """
+    by_id: set[int] = set()
+    by_key: set[int] = set()
+    loaded: set[int] = set()
+    for entry in (as_dict(raw) for raw in models):
+        if entry.get("type") != "llm":
+            continue
+        for instance in (as_dict(raw) for raw in as_list(entry.get("loaded_instances"))):
+            length = as_int(as_dict(instance.get("config")).get("context_length"))
+            if length is None or length <= 0:
+                continue
+            loaded.add(length)
+            if entry.get("key") == model:
+                by_key.add(length)
+            if instance.get("id") == model:
+                by_id.add(length)
+    lengths = by_id or by_key or loaded
+    return lengths.pop() if len(lengths) == 1 else None
 
 
 def _context_length(entry: JsonObject) -> int | None:
