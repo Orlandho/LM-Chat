@@ -46,7 +46,6 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
-import json
 import logging
 import os
 import time
@@ -62,8 +61,6 @@ from mcp.types import (
     CallToolResult,
     ListToolsResult,
     PaginatedRequestParams,
-    TextContent,
-    ToolAnnotations,
 )
 from mcp.types import Tool as McpTool
 
@@ -79,8 +76,9 @@ from ..scene.undo_limit import MAX_UNDO_BYTES, drop_oldest
 from ..scene.user_path import expand_user
 from ..tools._text import quote_line
 from ..tools.base import Tool
+from ..tools.mcp_form import MAX_STRUCTURED_CHARS, MAX_TEXT_CHARS, cut, error_result, tool_entry, tool_result
+from ..tools.recording import RecordingGateway
 from ..tools.scene_tools import make_scene_tools
-from .recording import RecordingGateway, output_schema
 
 if TYPE_CHECKING:
     from ..scene.usd_layers import StageFiles
@@ -95,9 +93,6 @@ MAX_UNDO_STEPS = 50
 SAVE_WAIT_SECONDS = 20.0
 # How long save_at_exit waits for it. Stopping has to take less than 5 seconds.
 EXIT_WAIT_SECONDS = 3.0
-# Claude Code moves a result over 50,000 characters to a file (code.claude.com/docs/en/mcp).
-MAX_TEXT_CHARS = 40_000
-MAX_STRUCTURED_CHARS = 40_000
 MAX_SHOWN_NAME = 64  # characters of an unknown tool name in the error
 USD_SUFFIXES = (".usda", ".usdc", ".usd")
 
@@ -412,38 +407,16 @@ class StageServer:
 
 
 def _mcp_tool(name: str, description: str, schema: JsonObject, effect: ToolEffect) -> McpTool:
-    read_only = effect is ToolEffect.READ
-    annotations = ToolAnnotations(
-        read_only_hint=read_only,
-        # Both hints only mean something for a tool that is not read-only.
-        destructive_hint=None if read_only else True,
-        idempotent_hint=None if read_only else False,
-        open_world_hint=False,
-    )
-    return McpTool(
-        name=name,
-        description=description,
-        input_schema=schema,
-        output_schema=output_schema(name),
-        annotations=annotations,
-    )
+    return McpTool.model_validate(tool_entry(name, description, schema, effect))
 
 
 def _result(text: str, data: JsonObject | None, notice: str) -> CallToolResult:
-    if data is not None and len(json.dumps(data)) > MAX_STRUCTURED_CHARS:
-        data = None
-        notice = f"{notice} The result is too large to repeat here; see the text.".strip()
-    return CallToolResult(
-        content=[TextContent(type="text", text=text)],
-        structured_content={"notice": notice, "data": data},
-    )
+    return CallToolResult.model_validate(tool_result(text, data, notice, limit=MAX_STRUCTURED_CHARS))
 
 
 def _error(text: str) -> CallToolResult:
-    return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
+    return CallToolResult.model_validate(error_result(text))
 
 
 def _cut(text: str) -> str:
-    if len(text) <= MAX_TEXT_CHARS:
-        return text
-    return text[:MAX_TEXT_CHARS] + f"\n[... {len(text) - MAX_TEXT_CHARS} more characters truncated]"
+    return cut(text, MAX_TEXT_CHARS)
