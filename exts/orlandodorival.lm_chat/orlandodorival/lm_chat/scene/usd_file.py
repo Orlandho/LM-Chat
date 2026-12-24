@@ -225,7 +225,8 @@ class UsdFileStage:
             raise SceneError(f"could not restore the stage: {_first_line(error)}") from error
 
     def _restore_layer(self, identifier: str, number: object) -> None:
-        history = self._history(self._find_layer(identifier))
+        # By the name from then: code can give a layer another identifier.
+        history = self._histories.get(identifier) or self._history(self._find_layer(identifier))
         version = history.find(number)
         if version is None:
             name = without_session_argument(identifier)

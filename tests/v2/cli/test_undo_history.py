@@ -356,6 +356,19 @@ def test_an_edit_that_answers_an_operation_is_part_of_its_step(
         assert root_text(stage) == expected
 
 
+def test_code_that_renames_a_layer_can_be_undone(tmp_path: Path) -> None:
+    (tmp_path / "part.usda").write_text('#usda 1.0\nover "World"\n{\n}\n', encoding="utf-8")
+    file = tmp_path / "root.usda"
+    file.write_text("#usda 1.0\n(\n    subLayers = [\n        @./part.usda@\n    ]\n)\n", encoding="utf-8")
+    stage = UsdFileStage.open(file)
+    before = stage.checkpoint()
+    run(stage, "layer = stage.GetLayerStack()[-1]\nlayer.identifier += '.usda'\nlayer.comment = 'by code'")
+    assert stage.checkpoint() != before
+    stage.restore(before)
+    layers = usd_stage(stage).GetLayerStack(includeSessionLayers=False)
+    assert "by code" not in "".join(layer.ExportToString() for layer in layers)
+
+
 @pytest.mark.parametrize("permission", ["", "layer.SetPermissionToEdit(True)\n        "])
 def test_code_that_edits_every_open_layer_can_be_undone(stage: UsdFileStage, permission: str) -> None:
     """The copy that undo keeps is one of them."""
