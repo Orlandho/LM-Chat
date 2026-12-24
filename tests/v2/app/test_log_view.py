@@ -13,6 +13,7 @@ import asyncio
 import importlib
 import logging
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -227,4 +228,25 @@ async def test_a_chat_that_cannot_be_saved_does_not_put_its_prompts_in_the_log(
     await server.chat("My secret plan")
     assert not server.controller.new_chat()
     assert lines(log, logging.WARNING)[-1] == "LM-Chat: This chat stays open because it could not be saved."
+    assert "secret" not in log.text
+
+
+async def test_a_chat_saved_as_another_one_is_in_the_log_by_its_id(
+    log: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    server = Server(tmp_path)
+    await server.connect(text_round("Hello."), [StreamError(ProviderErrorKind.AUTH, "wrong key")])
+    await server.chat("My secret plan")
+    store = HistoryStore(tmp_path)  # another host adds to the same chat
+    (chat,) = store.list_sessions()
+    session = store.load(chat.id)
+    store.save(replace(session, messages=(*session.messages, Message.user("Hi"), Message.assistant("Hi."))))
+    await server.chat("More of my secret plan")  # not saved: the provider failed
+    log.clear()
+
+    assert server.controller.new_chat()
+    (copy,) = (saved.id for saved in store.list_sessions() if saved.id != chat.id)
+    (warning,) = lines(log, logging.WARNING)
+    assert chat.id in warning
+    assert copy in warning
     assert "secret" not in log.text

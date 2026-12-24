@@ -60,6 +60,8 @@ Who enforces it:
     that the user said no, and the call is not remembered as denied. An answer after that changes
     nothing. The executor checks the time itself, so this also holds if the gate swallows the
     cancellation, or blocks the event loop past the limit.
+  - Stopping the turn while a question waits runs nothing, also if the answer comes at the same moment.
+    The executor checks this itself too.
 - **The approval contract.** `ApprovalRequest` refuses a READ effect (`agent/approval.py`).
 - **The gate** (`kit/approval.py`, `KitApprovalGate`). It shows the tool name, the
   effect, the preview and, on demand, the raw arguments. Only WRITE prompts offer
@@ -412,8 +414,8 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
   is told by the attribute's name and value alone. So it misses:
   - code that a node reads from an attribute with another name (for example, one connected to
     `inputs:script`);
-  - a Script Node that the scene already holds, with its code, outside any graph: `move_prim` can
-    bring it into one, where it may run;
+  - a Script Node that the scene already holds, with its code, where it does not run: outside any
+    graph, or below a class prim. `move_prim` can bring it to where it may;
   - a drive letter mapped to a share, and a local link to one;
   - a relative path in a layer opened from a share. In `//server/share/dir/scene.usda`,
     `../../../other/share/a.png` is `//other/share/a.png`, a path on the machine `other`.

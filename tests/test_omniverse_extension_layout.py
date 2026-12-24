@@ -90,6 +90,14 @@ def test_an_app_without_an_interface_can_load_the_extension() -> None:
     assert "omni.kit.uiapp" in with_window["dependencies"]
 
 
+def test_every_kit_test_process_runs_without_a_window() -> None:
+    """A server has no display. Kit adds a ``startup`` process by itself, and only on CI without a window."""
+    with (EXT_DIR / "config" / "extension.toml").open("rb") as handle:
+        processes = tomllib.load(handle)["test"]
+    assert "startup" in [process.get("name") for process in processes]
+    assert all("--no-window" in process["args"] for process in processes)
+
+
 def test_release_has_a_zip_for_people_and_one_per_platform_for_the_registry(tmp_path: Path) -> None:
     from scripts.package_extension import build  # noqa: PLC0415
 

@@ -66,7 +66,8 @@ rewrite. This page is the short path through it. Package paths are relative to
   included, on `evals/` and the package without `kit/`, and 85% of lines on the TypeScript
   agent. Each run keeps the JUnit and coverage reports of pytest as the
   artifact `test-reports-<commit SHA>`.
-- Kit tests, locally with a Kit SDK (GitHub runners have none):
+- Kit tests, locally with a Kit SDK (GitHub runners have none). On Linux, `scripts/run_kit_tests.sh --kit
+  <kit-sdk>/kit` is the same, not tried with a real Kit yet:
 
   ```powershell
   ./scripts/run_kit_tests.ps1 -KitExe <kit-sdk>/kit.exe
