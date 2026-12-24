@@ -349,8 +349,24 @@ Other limits:
     has, because arguments often carry tokens or connection strings;
   - `ProviderProfile` (`app/settings.py`) shows no key.
 - Provider error text is redacted before it reaches events or exceptions
-  (`redact` in `providers/_http.py`), and redacted before it is cut to 300 characters,
+  (`redact` in `domain/redaction.py`), and redacted before it is cut to 300 characters,
   so a key that straddles the cut is not partly shown.
+- **What counts as a key** in a text from outside (`domain/redaction.py`): the API key; the password of an
+  address, also in the base URL, or its user if it has no password and at least 8 characters; a part of its path
+  that looks like a key; and a value of 8 characters or more in the query of an address, a header or the `env` of
+  an MCP server, or of 4 or more if the name says that it is one (key, token, password...). Such a name counts
+  inside a value too, as in a header or in JSON. In the `args` of an MCP server, where most are paths, only the
+  value of an option or a header with such a name, what counts in an address, and 16 characters or more that look
+  like a key. Shorter ones are not hidden.
+- **The record of what the agent did** (`app/activity.py`; [its fields](CONFIGURATION.md#what-the-agent-did)) has names
+  that this program chose, numbers and times. The kind of an error is in it and its text is not, unless the
+  owner turns on `activity_detail`. A name that is not that of an offered tool is left out too, because the model can
+  write anything there. The names of the tools and of the model, and the texts, go through the rules above with
+  the keys of every profile, MCP server and proxy, then on one line with hidden characters as escapes. A key
+  that a server cuts, splits or changes is not recognised.
+- What an MCP server says when it does not start, and what it writes on stderr (only in the debug log), is logged on
+  one line and without the keys of its own `env` and `args` (`tools/mcp.py`, `tools/_mcp_rpc.py`). The model and the
+  user still see the errors of its tools as they are.
 - API keys (`app/settings.py`, `ProviderProfile.resolved_config`): the first non-empty
   environment variable named in the profile's `api_key_env` wins, then the key stored in
   the settings file. Saving writes only the stored key, never one read from the
@@ -401,6 +417,8 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
   time limit, also from a gate with a bug, does not change the stage.
 - MCP server processes see neither the names nor the values of provider keys planted in
   the test's environment.
+- With a different fake key in every place that can hold one, and a model's server and an MCP server that quote
+  them all in their errors, no line of the log has one, at the debug level and with `activity_detail` on.
 
 ## What is not protected
 
