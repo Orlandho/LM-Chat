@@ -105,14 +105,16 @@ contract text is in each docstring.
   also acts on the stage), `preview(arguments)`, `must_ask(arguments)` (why the user must be
   asked even after approving changes in advance; "" by default) and `async run(arguments) -> str`.
 - **`ApprovalGate`**: `async request(ApprovalRequest) -> ApprovalDecision`. `SessionApproval`
-  holds the opt-in to approve `WRITE` calls for the session, without Kit.
+  holds the opt-in to approve `WRITE` calls for the session, without Kit. `RuleApproval` is the gate of
+  a host with nobody to ask (LMCHAT-103): `build_services(approval=None)` makes one with the rule of the
+  settings.
 - **`ToolExecutor`** (added by LMCHAT-89; `agent/tool_executor.py`) is the only code that calls a
   `Tool`, for every host in which a model calls tools: the agent loop and the MCP server.
-  - `ToolExecutor(tools, approval, stage_key, timeout_s)` keeps the tools. A host sees their `specs`
-    and `effects`, never a `Tool`. A test checks this on the source.
+  - `ToolExecutor(tools, approval, stage_key, timeout_s, approval_timeout_s)` keeps the tools. A host
+    sees their `specs` and `effects`, never a `Tool`. A test checks this on the source.
   - `prepare(call, scope)` finds the tool, parses the arguments, compares the stage, makes the
-    preview and asks the `ApprovalGate`. It returns a `ReadyCall`, or the `ToolOutcome` of a call
-    that will not run.
+    preview and asks the `ApprovalGate`, which has `approval_timeout_s` to answer (None: no limit).
+    It returns a `ReadyCall`, or the `ToolOutcome` of a call that will not run.
   - `ReadyCall.run()` compares the stage again and runs the tool, with the time limit. It works
     once. A `ReadyCall` is a ticket: the executor keeps what it stands for, so one that `prepare` did
     not give out runs nothing.
@@ -123,7 +125,8 @@ contract text is in each docstring.
   - Undo is not in it. The MCP server takes its checkpoints around `ReadyCall.run()`.
 - **`AgentLoop`**: `run_turn(history, user_message) -> AsyncIterator[AgentEvent]`.
   - `AgentBudgets` has separate limits: `max_tool_rounds`, `max_repairs` and
-    `max_calls_per_round`.
+    `max_calls_per_round`. `approval_timeout_s` limits each wait for an approval; by default there
+    is no limit.
   - When a budget is exhausted, the loop makes one final request with no tools, so
     the user always gets an answer.
   - `TurnFinished.new_messages` is the only way to update the history.
@@ -161,6 +164,40 @@ terminal event.
   call, and the host adds its messages to the history. Otherwise the history does not change.
   Until LMCHAT-84 it never changed, so the model did not know of a change that stayed.
 
+### Connecting
+
+Since LMCHAT-105 the host recovers by itself. `app/connection.py` holds this logic, outside Kit, so that
+pytest covers it.
+
+- Building the graph is tried again only when waiting can help: `ProviderError.retryable`, or a server that
+  lists no model. A turn is never repeated.
+- The provider and the model come before the MCP servers in `build_services`, so a try that fails costs one
+  request. The settings are read once for each connection, not at each try: a file that is being edited would
+  end the tries, and its warnings would be logged each time.
+- `ChatController.submit` takes a message while there is no connection, if it is tried again and again. It
+  asks for a try at once. A message that cannot be sent goes back to the view, so its text is never lost.
+- One graph at a time: the next one is built only when every older one has closed.
+- An `AgentLoop` keeps its tools for its whole life, as before. When an MCP server brings new ones,
+  `build_services` has the next turn use a new loop. The alternative was a loop whose tools change, which
+  puts at risk what a turn in progress may call.
+
+### Without a window
+
+Since LMCHAT-104 the extension also runs in a Kit app without an interface.
+
+- `omni.ui`, `omni.kit.uiapp` and `omni.kit.mainwindow` are optional dependencies. Kit does not enable an
+  optional dependency, but
+  [starts it first if the app has it](https://docs.omniverse.nvidia.com/kit/docs/kit-manual/latest/guide/extensions_advanced.html),
+  so in an app with an interface nothing changes. NVIDIA
+  [allows this](https://github.com/NVIDIA-Omniverse/kit-app-template/blob/main/templates/apps/kit_service/README.md#customization)
+  for an extension that a headless service also uses, if its imports are guarded too.
+- Only `kit/window.py` and `kit/approval.py` import `omni.ui`, and `kit/extension.py` imports them only when
+  it creates the window. A test checks it on the source.
+- The setting `/exts/orlandodorival.lm_chat/window` is `auto`, `on` or `off`. `auto` looks for what the
+  window needs, never for a Kit version or for `--no-window`, which keeps the interface.
+- Without a window the approval gate is None: `build_services` puts in its place the rule that the user chose
+  in the settings, which refuses every change by default. `LogView` is the `ChatView`.
+
 ### Security model
 
 1. **Typed tools are the main path.** Scene changes go through `SceneOp` batches.
@@ -177,6 +214,10 @@ terminal event.
      protected" in `docs/SECURITY_MODEL.md`). The command line, with one stage and maybe nobody to
      ask, keeps its opt-in for every `WRITE`.
    - `EXTERNAL`: asks for approval on every call. It is never remembered.
+   - With nobody to ask, a change is refused (LMCHAT-103, a decision of the owner, 2026-12-22). The
+     owner of a server can choose, before the start, a rule that approves the `WRITE` calls that the
+     opt-in covers. No rule approves the others: with nobody to look at it, code would run on the word of
+     the model.
    - An approval is for the stage that was open when the turn started. On another one, a call that
      acts on the stage is refused, before asking and again right before it runs. The exception is a
      stage that an approved `EXTERNAL` call that acts on the stage (`run_python`) opened itself: the

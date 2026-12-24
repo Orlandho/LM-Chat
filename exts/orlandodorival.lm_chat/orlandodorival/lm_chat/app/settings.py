@@ -15,8 +15,10 @@ v2 format::
      "profiles": [{"name", "kind", "base_url", "api_key", "api_key_env": [...],
                    "default_model", "request_timeout_s", "connect_timeout_s"}],
      "mcp_servers": [{"name", "command", "args": [...], "env": {...}, "enabled"}],
-     "budgets": {"max_tool_rounds", "max_repairs", "max_calls_per_round", "tool_timeout_s"},
-     "allow_python_in_kit": false}
+     "budgets": {"max_tool_rounds", "max_repairs", "max_calls_per_round", "tool_timeout_s",
+                 "approval_timeout_s"},
+     "allow_python_in_kit": false,
+     "approval_without_window": "deny-all"}
 
 Tolerant load: unknown fields are ignored; a profile, server or budget entry that is
 not valid is skipped with a warning that names the entry, never a value; a file from a
@@ -31,6 +33,11 @@ model tells the user to add it to the file they have. The CLI ignores it: its ow
 ``--enable-run-python``. Models often leave out the comma that goes with it, and the file is then
 not valid JSON. ``load`` reads such a file as if the comma were right, next to this field only.
 
+``approval_without_window`` is what a host with nobody to ask answers: ``deny-all`` or ``approve-writes``
+(``agent.approval.ApprovalRule``). Anything else is ``deny-all``, with a warning, and so is the field more
+than once in the file, unless every one of them says ``approve-writes``. A variable goes over it
+(``app.environment``). The CLI ignores it: its own switches are ``--approve-writes`` and ``--deny-all``.
+
 API keys: ``ProviderProfile.resolved_config`` takes the first non-empty environment
 variable named in ``api_key_env``, then the key stored in the file. ``save`` writes
 only the stored key, never a value read from the environment. No key is logged, and
@@ -42,6 +49,8 @@ MCP servers. It drops the "Local Cluster" pseudo-provider (v2 has no cluster rou
 and v1's factory-default model names, which were placeholders rather than real
 model ids; such a profile picks the first model the provider lists. ``extra_headers``
 are not persisted.
+v1 wrote no ``budgets``, but they count if the user adds them to the file they have: a limit
+must not be ignored in silence.
 """
 
 from __future__ import annotations
@@ -55,6 +64,7 @@ from pathlib import Path
 from typing import cast
 from urllib.parse import urlsplit
 
+from ..agent.approval import ApprovalRule
 from ..agent.loop import AgentBudgets
 from ..domain.errors import ConfigError
 from ..domain.values import JsonObject, JsonValue
@@ -154,6 +164,8 @@ class AppSettings:
     ``skipped_mcp_servers`` is what ``load`` could not use of ``mcp_servers``, as it was in
     the file, so that ``save`` does not lose it. It is not in ``repr``: an ``env`` in it may
     hold a secret. ``allow_python_in_kit`` is off unless the user turned it on.
+    ``approval_without_window`` decides where there is nobody to ask (``agent.approval.RuleApproval``):
+    it refuses every change unless the user chose otherwise.
     """
 
     profiles: tuple[ProviderProfile, ...]
@@ -162,6 +174,7 @@ class AppSettings:
     budgets: AgentBudgets = field(default_factory=AgentBudgets)
     skipped_mcp_servers: JsonValue = field(default=None, repr=False, hash=False)
     allow_python_in_kit: bool = False
+    approval_without_window: ApprovalRule = ApprovalRule.DENY_ALL
 
     def profile(self, name: str | None = None) -> ProviderProfile:
         """The profile ``name`` (default: the active one).
@@ -223,7 +236,7 @@ class SettingsStore:
         Raises:
             ConfigError: the file exists but cannot be read or is not a JSON object.
         """
-        data = read_json_object(self._path, object_pairs_hook=_python_field_once, repair=_fix_python_commas)
+        data = read_json_object(self._path, object_pairs_hook=_permissions_once, repair=_fix_python_commas)
         if data is None:
             return default_settings()
         version = data.get("schema_version")
@@ -273,8 +286,10 @@ def to_json(settings: AppSettings) -> JsonObject:
             "max_repairs": budgets.max_repairs,
             "max_calls_per_round": budgets.max_calls_per_round,
             "tool_timeout_s": budgets.tool_timeout_s,
+            "approval_timeout_s": budgets.approval_timeout_s,
         },
         "allow_python_in_kit": settings.allow_python_in_kit,
+        "approval_without_window": settings.approval_without_window.value,
     }
 
 
@@ -387,8 +402,12 @@ def _budgets(value: JsonValue) -> AgentBudgets:
         for key in ("max_tool_rounds", "max_repairs", "max_calls_per_round")
     }
     timeout = value.get("tool_timeout_s", defaults.tool_timeout_s)
-    if any(not isinstance(v, int) or isinstance(v, bool) for v in ints.values()) or not isinstance(
-        timeout, int | float
+    to_answer = value.get("approval_timeout_s")
+    if (
+        any(not isinstance(v, int) or isinstance(v, bool) for v in ints.values())
+        or not isinstance(timeout, int | float)
+        or not isinstance(to_answer, int | float | None)
+        or isinstance(to_answer, bool)
     ):
         _LOG.warning("settings: 'budgets' has a value of the wrong type; using the defaults")
         return defaults
@@ -398,8 +417,9 @@ def _budgets(value: JsonValue) -> AgentBudgets:
             max_repairs=cast("int", ints["max_repairs"]),
             max_calls_per_round=cast("int", ints["max_calls_per_round"]),
             tool_timeout_s=float(timeout),
+            approval_timeout_s=None if to_answer is None else float(to_answer),
         )
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:  # an integer can be too large for a float
         _LOG.warning("settings: 'budgets' is not valid (%s); using the defaults", exc)
         return defaults
 
@@ -438,12 +458,22 @@ def _collect_servers(raw: JsonValue) -> tuple[tuple[McpServerConfig, ...], JsonV
     return tuple(servers), skipped or None
 
 
-def _python_field_once(pairs: list[tuple[str, JsonValue]]) -> JsonObject:
-    """An object of the file. A repeated ``allow_python_in_kit`` is off: JSON would silently take the last."""
+def _permissions_once(pairs: list[tuple[str, JsonValue]]) -> JsonObject:
+    """An object of the file, in which a repeated field allows nothing: JSON would silently take the last.
+
+    ``allow_python_in_kit`` is off, and ``approval_without_window`` is DENY_ALL unless all of them approve.
+    """
     data = dict(pairs)
     if [key for key, _value in pairs].count("allow_python_in_kit") > 1:
         _LOG.warning("settings: 'allow_python_in_kit' is in the file more than once; it stays off")
         data["allow_python_in_kit"] = False
+    rules = [value for key, value in pairs if key == "approval_without_window"]
+    if len(rules) > 1 and any(rule != ApprovalRule.APPROVE_WRITES for rule in rules):
+        _LOG.warning(
+            "settings: 'approval_without_window' is in the file more than once; "
+            "without a window, 'deny-all' is used"
+        )
+        data["approval_without_window"] = ApprovalRule.DENY_ALL.value
     return data
 
 
@@ -470,6 +500,19 @@ def _allow_python(data: JsonObject) -> bool:
     return value
 
 
+def approval_rule(value: JsonValue, name: str) -> ApprovalRule:
+    """``value`` of the field or variable ``name`` as a rule. Nothing is guessed towards allowing a change.
+
+    What is not exactly one of the rules is DENY_ALL, with a warning that names them and not the value.
+    """
+    if isinstance(value, str) and value in {rule.value for rule in ApprovalRule}:
+        return ApprovalRule(value)
+    _LOG.warning(
+        "settings: %s must be 'deny-all' or 'approve-writes'; without a window, 'deny-all' is used", name
+    )
+    return ApprovalRule.DENY_ALL
+
+
 def _finish(
     profiles: tuple[ProviderProfile, ...], active: str, data: JsonObject, budgets: AgentBudgets
 ) -> AppSettings:
@@ -484,7 +527,10 @@ def _finish(
             _LOG.warning("settings: active profile %r is not defined; using %r", active, fallback)
         active = fallback
     servers, skipped = _collect_servers(data.get("mcp_servers"))
-    return AppSettings(profiles, active, servers, budgets, skipped, _allow_python(data))
+    rule = approval_rule(
+        data.get("approval_without_window", ApprovalRule.DENY_ALL.value), "'approval_without_window'"
+    )
+    return AppSettings(profiles, active, servers, budgets, skipped, _allow_python(data), rule)
 
 
 def _from_v2(data: JsonObject) -> AppSettings:
@@ -562,4 +608,4 @@ def _from_v1(data: JsonObject) -> AppSettings:
                 entries.append((repr(name), exc))
     profiles = _collect_profiles(entries)
     active = _v1_active(_str(data.get("default_provider")), {p.name for p in profiles})
-    return _finish(profiles, active, data, AgentBudgets())
+    return _finish(profiles, active, data, _budgets(data.get("budgets")))

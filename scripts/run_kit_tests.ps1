@@ -2,19 +2,21 @@
 # SPDX-License-Identifier: Apache-2.0
 <#
 .SYNOPSIS
-    Runs the LM-Chat Kit tests in a real, windowless Kit process.
+    Runs the LM-Chat Kit tests in a real, windowless Kit process on Windows.
 
 .DESCRIPTION
     Same launch as the tests-*.bat files of the Kit SDK: omni.kit.test starts one
     child Kit process for the startup check and one for the python tests in
     orlandodorival.lm_chat.kit.tests (configured by the [[test]] entries of
-    exts/orlandodorival.lm_chat/config/extension.toml).
+    exts/orlandodorival.lm_chat/config/extension.toml). run_kit_tests.sh does the same on
+    Linux: keep both launches equal.
 
     Extensions missing from the SDK (for example omni.kit.ui_test) are pulled from the
     extension registry into a cache under the portable root, so the run does not touch,
     or prune, the global Kit extension cache.
 
-    The exit code is Kit's: 0 when every test process passed.
+    The exit code is Kit's, 0 when every test process passed. It is 3 when Kit found no
+    failure but fewer tests ran than kit/tests has (with -TestFilter, when none ran).
 
 .PARAMETER KitExe
     Path to kit.exe. Defaults to the KIT_EXE environment variable.
@@ -58,6 +60,17 @@ if ($env:LOCALAPPDATA) {
         throw "PortableRoot must not be inside $kitDataDir (Kit's shared data and extension cache)."
     }
 }
+
+# One line for each test: a method of a test class. tests/test_run_kit_tests.py checks this rule.
+# Before the run, while a file that cannot be read still stops the script.
+$testsDir = Join-Path $repoRoot "exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/tests"
+$testLines = @(Get-ChildItem -LiteralPath $testsDir -Filter "test*.py" | Get-Content |
+        Where-Object { $_ -cmatch '^    (async )?def test_' })
+$expected = $testLines.Count
+if ($expected -eq 0) {
+    throw "No tests in $testsDir."
+}
+
 New-Item -ItemType Directory -Force -Path $PortableRoot | Out-Null
 $PortableRoot = (Resolve-Path -LiteralPath $PortableRoot).Path -replace "\\", "/"
 $outputDir = "$PortableRoot/testoutput"
@@ -109,7 +122,35 @@ Write-Host "Portable root: $PortableRoot"
 Write-Host "Log:           $LogFile"
 # Kit writes to stderr; in Windows PowerShell 5.1, "Stop" would abort on that output.
 $ErrorActionPreference = "Continue"
-& $KitExe @kitArgs 2>&1 | Tee-Object -FilePath $LogFile
+$global:LASTEXITCODE = 1 # stays so when Kit cannot start
+& $KitExe @kitArgs 2>&1 | Tee-Object -FilePath $LogFile -OutVariable kitOutput
 $exitCode = $LASTEXITCODE
+
+# The summary has a line for each test process, "[   ok   ] [ 18.6s] orlandodorival.lm_chat (Count: 97)".
+# The output has only this run; ext_test_results.txt keeps the older ones. A line with a bar comes from a
+# test process itself.
+$counts = @{}
+foreach ($line in $kitOutput) {
+    $text = "$line" -replace "$([char] 27)\[[0-9;]*m", ""
+    if ($text -match '^[^|]*orlandodorival\.lm_chat(-[^ ]+)? \(Count: ([0-9]+)\)') {
+        $counts["name$($Matches[1])"] = [int] $Matches[2]
+    }
+}
+$ran = 0
+foreach ($count in $counts.Values) {
+    $ran += $count
+}
+
 Write-Host "Kit exit code: $exitCode (per-process logs in $outputDir)"
-exit $exitCode
+Write-Host "Tests: $ran ran, $expected in the source"
+if ($exitCode -ne 0) {
+    Write-Host "Failed: Kit reported a failure or crashed."
+    exit $exitCode
+}
+$needed = if ($TestFilter) { 1 } else { $expected }
+if ($ran -lt $needed) {
+    Write-Host "Failed: Kit found no failure, but tests are missing."
+    exit 3
+}
+Write-Host "Passed."
+exit 0

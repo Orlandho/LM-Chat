@@ -32,13 +32,12 @@ from ..agent.events import (
     RoundStarted,
     ToolCallFinished,
     ToolCallStarted,
-    TurnEndReason,
     TurnFinished,
     answer_notice,
     retry_text,
     shortened_text,
 )
-from ..app.chat import DISCARD_LABEL, ChatController, ChatView
+from ..app.chat import DISCARD_LABEL, END_NOTICES, ChatController, ChatView
 from ..app.history import SessionSummary
 from ..app.sessions import describe_session, filter_sessions
 from ..domain.events import ReasoningDelta, TextDelta
@@ -47,11 +46,6 @@ from ._display import displayable
 from ._transcript import Block, result_blocks, saved_blocks, shortened, user_blocks
 
 WINDOW_TITLE = "LM Chat"
-
-_END_NOTICES: dict[TurnEndReason, str] = {
-    TurnEndReason.TOOL_BUDGET_EXHAUSTED: "Stopped calling tools: the tool round limit was reached.",
-    TurnEndReason.REPAIR_BUDGET_EXHAUSTED: "Stopped calling tools: too many invalid tool calls.",
-}
 
 _STYLE = {
     "Label::role": {"color": 0xFFB0B0B0, "font_size": 14},
@@ -233,6 +227,12 @@ class ChatWindow(ChatView):
         self._streaming = None
         self._reasoning = None
 
+    def message_not_sent(self, user_text: str, reason: str) -> None:
+        """See ``ChatView.message_not_sent``. The text goes before what was typed meanwhile."""
+        typed = self.prompt_text()
+        text = displayable(user_text)
+        self.set_prompt_text(f"{text}\n{typed}" if typed.strip() else text)
+
     def show_event(self, event: AgentEvent) -> None:
         """See ``ChatView.show_event``."""
         if isinstance(event, TextDelta):
@@ -337,7 +337,7 @@ class ChatWindow(ChatView):
             self._add(f"Provider error ({event.error.kind.value}): {event.error.message}", "error", "error")
         if missing := answer_notice(event):
             self._add(missing, "notice", style_name="notice")
-        notice = _END_NOTICES.get(event.reason)
+        notice = END_NOTICES.get(event.reason)
         if notice:
             self._add(notice, "notice", style_name="notice")
 

@@ -12,7 +12,8 @@ Google Gemini, OpenAI and NVIDIA). It can also use the tools of MCP servers that
 1. Start LM Studio on this computer, load a model and start its server. By default, LM Chat connects to it at
    `http://localhost:1234` and uses the first model it lists, which may not be the one you loaded. To choose
    one, set `default_model` in the settings file.
-2. Turn the extension on. The LM Chat window opens. If it says "Not connected", fix the cause, then turn the
+2. Turn the extension on. The LM Chat window opens. If it says "Not connected" and that it keeps trying, start
+   the server of the model: LM Chat then connects by itself. For any other cause, fix it, then turn the
    extension off and on.
 
 To use another model, create or edit the settings file, `.omni_lm_chat/settings.json` in your home folder,
