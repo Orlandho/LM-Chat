@@ -6,6 +6,11 @@ y este proyecto se adhiere a [Semantic Versioning (SemVer 2.0.0)](https://semver
 
 ---
 
+## [2.1.0] - 2026-12-24
+
+### Cambios
+- Nueva versión comercial v2.1.0 sincronizada automáticamente para NVIDIA Omniverse Kit.
+
 ## [2.0.2] - 2026-12-24
 
 LM Chat on Kit 110.4, and less that a newer Kit can break.
