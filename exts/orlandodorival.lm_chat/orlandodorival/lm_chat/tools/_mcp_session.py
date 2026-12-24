@@ -72,6 +72,10 @@ _REFUSED_GRACE_S = 5.0
 _FAILED_GRACE_S = 0.5  # for each step of stopping a server that did not start
 
 
+class McpStartTimeout(McpError):
+    """The server ran, and did not get as far as it had to within the time it had to start."""
+
+
 class _ExitedAfterBoth(McpConnectionClosed):
     """The server exited with the probe and ``initialize`` both sent and nothing settled."""
 
@@ -143,8 +147,8 @@ class McpSession:
                 it raises, the process is stopped and ``open`` ends with that error.
 
         Raises:
-            McpError: the server cannot be started, did not settle a version in time, or
-                no common version exists.
+            McpStartTimeout: the server did not settle a version in time.
+            McpError: the server cannot be started, or no common version exists.
         """
         connection: StdioConnection | None = None
         probes_left = 2
@@ -324,10 +328,12 @@ def _modern_version(name: str, probe: asyncio.Future[JsonObject]) -> str | None:
     return _pick(result.get("supportedVersions"), MODERN_VERSIONS)
 
 
-def _start_timeout(name: str, limit_s: float, *, answered: bool) -> McpError:
+def _start_timeout(name: str, limit_s: float, *, answered: bool) -> McpStartTimeout:
     if answered:
-        return McpError(f"MCP server {name!r} started, but did not answer initialize within {limit_s:g} s")
-    return McpError(
+        return McpStartTimeout(
+            f"MCP server {name!r} started, but did not answer initialize within {limit_s:g} s"
+        )
+    return McpStartTimeout(
         f"MCP server {name!r} is running but answered nothing within {limit_s:g} s. If this is its "
         "first start, it may still be downloading or installing: run its command once in a "
         "terminal, then try again"

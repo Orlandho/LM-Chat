@@ -224,6 +224,12 @@ class ChatWindow(ChatView):
         self._streaming = None
         self._reasoning = None
 
+    def message_not_sent(self, user_text: str, reason: str) -> None:
+        """See ``ChatView.message_not_sent``. The text goes before what was typed meanwhile."""
+        typed = self.prompt_text()
+        text = displayable(user_text)
+        self.set_prompt_text(f"{text}\n{typed}" if typed.strip() else text)
+
     def show_event(self, event: AgentEvent) -> None:
         """See ``ChatView.show_event``."""
         if isinstance(event, TextDelta):

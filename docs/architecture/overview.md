@@ -47,6 +47,7 @@ flowchart TD
 
     subgraph APP["app/"]
         Chat["ChatController<br/>app/chat.py"]
+        Connect["Connection<br/>app/connection.py"]
         Compose["build_services<br/>app/compose.py"]
         Settings[("settings.json<br/>app/settings.py")]
     end
@@ -72,6 +73,8 @@ flowchart TD
     Stage[("Open USD stage")]
 
     Settings -->|"profiles, MCP servers, budgets"| Compose
+    Connect -->|"tries until it can"| Compose
+    Connect -.->|"attaches the agent"| Chat
     Compose -.->|"builds at startup"| Agent
     User -->|"prompt, Send or Stop"| Window
     Window -->|"submit, stop"| Chat
@@ -206,7 +209,8 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 
 ## Composition root
 
-`kit/extension.py` supplies the Kit pieces and `app/compose.py` wires the rest:
+`kit/extension.py` supplies the Kit pieces, `app/connection.py` connects and closes, and
+`app/compose.py` wires the rest:
 
 1. On startup the extension creates the approval gate, the chat controller and the
    window, so the window shows even if the agent cannot start. In an app without an interface
@@ -214,20 +218,24 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    setting `/exts/orlandodorival.lm_chat/window` and what the app has. The modules that import
    `omni.ui` (`kit/window.py`, `kit/approval.py`) are then not imported, and `build_services`
    gets no gate, so the rule of the settings answers in its place.
-2. `DefaultServiceFactory.build` then runs in a task on Kit's loop. It loads the
+2. `Connection` then runs `DefaultServiceFactory.build` in a task on Kit's loop. It loads the
    settings (`app/environment.py`: the file, then the `LM_CHAT_` variables over it, as in the
    CLI) and calls `build_services` with Kit's scene gateway,
    Python executor and approval gate. `build_services` creates the provider (API key:
    environment variable first, then the file), the gate if it gets none (`RuleApproval`, with the
-   rule of the setting `approval_without_window`), the tools (scene tools, `run_python` if the
-   setting `allow_python_in_kit` is on, and the tools of every enabled MCP server, which
-   start here; `McpHub` goes on trying to start one that fails) and the system prompt that
-   goes with them, picks the model, and builds the real `ToolCallingAgentLoop`. A failure
+   rule of the setting `approval_without_window`), picks the model, and creates the tools (scene
+   tools, `run_python` if the setting `allow_python_in_kit` is on, and the tools of every enabled
+   MCP server, which start here), the system prompt that goes with them and the real
+   `ToolCallingAgentLoop`. `McpHub` goes on trying to start a server that fails: when it runs, the
+   next turn gets a new loop with its tools too. A failure to build
    closes what was built and shows "Not connected: …" in the window status; it is not raised.
-3. When the extension is disabled it cancels the running turn, denies any open approval
+3. If the server of the model is not there, `Connection` tries step 2 again in the background, and
+   at once when the user sends a message. The model comes before the MCP servers, so such a try is one
+   request and starts no process.
+4. When the extension is disabled it cancels the running turn, denies any open approval
    prompt, closes the window, and awaits `McpHub.aclose` and `ChatProvider.aclose` in a
    task on Kit's loop.
-4. When Kit exits, the extension listens for Kit's pre-shutdown event. It gives the
+5. When Kit exits, the extension listens for Kit's pre-shutdown event. It gives the
    release a bounded time, then kills any MCP server still running by its PID and
    process handle (`tools.mcp.kill_all_now`), never by process name.
 
@@ -243,7 +251,7 @@ at startup. The Kit tests turn it off and call `LMChatExtension.connect` themsel
 | Scene reads and `UsdSceneGateway` on usd-core | `tests/v2/scene/` | pytest, CI |
 | Agent loop with scripted fake providers, and the tool executor | `tests/v2/agent/` | pytest, CI |
 | Scene tools, `run_python` lint, MCP against a fake stdio server | `tests/v2/tools/` | pytest, CI |
-| Settings, history, atomic files, `build_services` with a scripted provider, and the logic of the chat window with a recording view | `tests/v2/app/` | pytest, CI |
+| Settings, history, atomic files, `build_services` with a scripted provider, the logic of the chat window with a recording view, and connecting to a model that comes and goes | `tests/v2/app/` | pytest, CI |
 | CLI end to end: usd-core stage file, real loop, terminal approvals, undo, saving, `--json`, and `python -m` against a local HTTP server | `tests/v2/cli/` | pytest, CI |
 | MCP server through the SDK's client, in memory and as a stdio process | `tests/v2/mcp_server/` | pytest, CI |
 | Prompt injection and approval bypass, with a scripted model that obeys every injected instruction | `tests/v2/security/` | pytest, CI |

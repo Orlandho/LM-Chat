@@ -176,7 +176,8 @@ out of scope for 2.0 (ADR-006, rejected alternative 6).
   call may have done its work, so it fails, and LM Chat never sends it again by itself, not even
   when the server is started again. A new call by the model needs approval like any other.
 - Servers start with the extension and stop with it. One that fails to start is tried again in the
-  background, with the same command and the same variables, until the extension stops. When the
+  background, with the same command and the same variables, until the extension stops. One that runs but
+  never answers is started 3 times in a row at most. When the
   extension is disabled, each server's stdin is closed first, and a server that does not exit is terminated.
   When Kit exits, any server still running is killed. Either way the process is ended
   through its own process handle (PID, with its child processes: `taskkill /PID /T /F`
@@ -299,12 +300,19 @@ Other limits:
   too when the version probe has no answer in 5 s. 600 s upper bound per call. If the start is
   cancelled, every server is stopped. A server that failed to start is tried again after 5 s, then
   after twice as long each time, up to every 300 s: about 16 times in the first hour, and then 12
-  an hour. A server that went down is restarted by the next call of one of its tools, at most 3
+  an hour. After 3 starts in a row that ended because the 60 s ran out, it is not tried again. A server
+  that went down is restarted by the next call of one of its tools, at most 3
   times in any 600 s. Each reason why a server does not run is logged as a warning once, up to 5
   reasons, until it runs again; the other tries go to the debug log.
 - Provider HTTP (`ProviderConfig`, `providers/_http.py`): 10 s to connect; while
   streaming, at most 120 s without data (`request_timeout_s`); 120 s in total for the
   model list.
+- Connecting in Kit (`app/connection.py`): if the server of the model does not answer, is busy or lists no
+  model, it is asked again after 2 s, then after twice as long each time, up to every 60 s, until the
+  extension stops. Each try is one request for the list of models, to the same address with the same key,
+  and starts no MCP server. A rejected key is not sent again. Up to 5 reasons are logged, once each.
+- A chat turn that an error ended is never started again by itself, because a tool may already have changed
+  something. The next message makes a new request.
 
 ## Atomic apply and undo
 

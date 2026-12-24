@@ -33,6 +33,7 @@ Modes:
     +stubborn      reads at once, but keeps running when its input ends. It then creates
                    ``PID_FILE.eof``.
     +mute          runs and reads, but never answers.
+    +listless      answers all but ``tools/list``.
     +exit          exits at once with code 7.
     +child         starts a process that keeps the server's pipes open and does not end by itself.
                    When it runs, ``PID_FILE.child`` has its PID.
@@ -287,7 +288,7 @@ def main() -> None:
         for message in held_until_initialize(incoming):
             handler(message)
     for message in incoming:
-        if START != "mute":
+        if START != "mute" and not (START == "listless" and message.get("method") == "tools/list"):
             handler(message)
     if START == "stubborn":
         with open(sys.argv[2] + ".eof", "w", encoding="utf-8"):
