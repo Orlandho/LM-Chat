@@ -1,7 +1,7 @@
 # QA matrix (v2)
 
 What is tested, where it runs and how far it is done. Checked against `develop` at
-394407b (2026-12-23), the code of 2.0.1 before its version number was set. Paths are relative to the
+dbea9b0 (2026-12-24), the code of 2.0.2. Paths are relative to the
 repository root.
 
 Where it runs:
@@ -41,11 +41,23 @@ Where it runs:
 | Release ZIP install in a clean Kit | Manual | See below | Done on the bare Kit SDK 107.3.7; loads on 110.4.1 and 110.4.2. Not tried in a full Kit app |
 
 Kit suite: 95 tests (saved chats 31, scene gateway 22, smoke 21, acceptance 9, Python executor 7,
-scene editing 5). On the maintainer's machine at commit aaf6a8f (2026-12-23), all passed on Kit 110.4.1 and
+scene editing 5). On the maintainer's machine at commit dbea9b0 (2026-12-24), all passed on Kit 110.4.1 and
 110.4.2. On 107.3.7, 94 passed and one was skipped: it needs the limit of undo steps that newer Kit versions
-have. The usual ZIP and the one for Windows open in a clean Kit SDK 110.4.2. There, a chat with a local
-model (`gemma-4-12b-qat`), an approved edit, its undo and a call to an MCP server worked, and closing Kit left no
-server running. With an undo limit of 20 steps, a failed edit left the stage as it was, and LM Chat said so.
+have.
+
+Also at dbea9b0, by hand:
+
+- The usual ZIP and the one for Windows open in a clean Kit SDK 110.4.2, show version 2.0.2 and leave no errors in
+  the log. The one for Linux was built, not opened.
+- On 110.4.2, with LM Studio and a local model (`gemma-4-12b-qat`), a test MCP server with a tool whose schema has
+  no `properties` works: the model answers, asks for approval and runs the tool. Before, LM Studio refused every
+  message.
+- The CLI on Windows, with the same model, saved an approved edit to a `.usda` and to a `.usdc` file. Both open
+  with the new prim and all the others.
+
+And at aaf6a8f (2026-12-23), whose code in `kit/` is the same, on 110.4.2: a chat with that model, an approved
+edit, its undo and a call to an MCP server worked, and closing Kit left no server running. With an undo limit of
+20 steps, a failed edit left the stage as it was, and LM Chat said so.
 
 Release ZIP of 2.0.1: built from a1b7b9e with the steps of `release.yml` (106 entries, one root folder) and
 used in Kit SDK 107.3.7 with a new portable root and no other copy of the extension, without a visible
@@ -65,8 +77,8 @@ Page in **Window > Extensions** of the same SDK, at 3b62291, with the extension 
 search path: searching for `lm chat` gave one result, and its title, icon, page, preview image and
 changelog were shown. The copy in NVIDIA's registry has not been checked with version 2.
 
-[CI at 394407b](https://github.com/Orlandho/LM-Chat/actions/runs/51448047951): 3,154 pytest tests
-passed and 1 was skipped, with 96.6% coverage; on Windows, 3,152 passed and 3 were skipped (POSIX
+[CI at dbea9b0](https://github.com/Orlandho/LM-Chat/actions/runs/51485727379): 3,195 pytest tests
+passed and 1 was skipped, with 96.6% coverage; on Windows, 3,193 passed and 3 were skipped (POSIX
 file permissions); 178 vitest tests passed and 1 was skipped, with 96.7% of lines; 26 end-to-end
 tests passed.
 

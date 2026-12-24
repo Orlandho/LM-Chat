@@ -62,21 +62,21 @@ this repository, failures included. In the 1 of 5, two attempts failed before th
 
 ### Test counts
 
-Measured in [CI](https://github.com/Orlandho/LM-Chat/actions/runs/51448047951) on Linux at commit
-`394407b` (2026-12-23), the code of 2.0.1 before its version number was set:
+Measured in [CI](https://github.com/Orlandho/LM-Chat/actions/runs/51485727379) on Linux at commit
+`dbea9b0` (2026-12-24), the code of 2.0.2:
 
 | Suite | Result | Reproduce |
 |---|---|---|
-| Python | 3,154 passed, 1 skipped; 96.6% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
+| Python | 3,195 passed, 1 skipped; 96.6% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
 | TypeScript | 178 passed, 1 skipped; 96.7% of lines | `npm run check` in `ts/agent` |
 | TypeScript agent with the MCP server | 26 passed | `npm run test:e2e` in `ts/agent` |
 
-On Windows, in the same run, 3,152 Python tests passed and 3 were skipped, because they check
+On Windows, in the same run, 3,193 Python tests passed and 3 were skipped, because they check
 POSIX file permissions.
 
 The Kit tests need a Kit SDK, so CI does not run them;
 [`scripts/run_kit_tests.ps1`](scripts/run_kit_tests.ps1) does. On the
-maintainer's machine (2026-12-23, commit `aaf6a8f`) the 95 passed on Kit 110.4.1 and 110.4.2. On 107.3.7,
+maintainer's machine, at the same commit, the 95 passed on Kit 110.4.1 and 110.4.2. On 107.3.7,
 94 passed and one was skipped: it needs the limit of undo steps that newer Kit versions have.
 
 ## Architecture
@@ -237,7 +237,8 @@ Not done yet:
 - The [live runs](#live-runs) are few: they show that a path works, not how often. The
   [evaluation](#evaluation-results) has three runs per scenario and model.
 - The MCP server has not been tried in Claude Desktop or Claude Code.
-- The MCP client has been used inside Kit with one server, LM Chat's own; not with other people's.
+- The MCP client has been used inside Kit with LM Chat's own server and with a small test server; not with
+  other people's.
 - Kit versions other than 107.3.7, 110.4.1 and 110.4.2 are not tested. LM Chat does not refuse
   them: if one lacks something that a tool needs, that tool says what is missing and the rest goes on.
 - Frame time in Kit meets the target, 60 frames per second at the 95th percentile, only in part. The
