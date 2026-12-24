@@ -55,6 +55,13 @@ Who enforces it:
     stage. The executor does this only if nothing else ran between the start and the end of the call,
     so a stage that the user opened while a call waited is refused. So is one opened by any other
     tool, or by code that only schedules the opening for later.
+  - With a time limit (`approval_timeout_s` in the budgets; none by default), a question that nobody
+    answers in time is taken back and the call is refused. The result says that nobody answered, not
+    that the user said no, and the call is not remembered as denied. An answer after that changes
+    nothing. The executor checks the time itself, so this also holds if the gate swallows the
+    cancellation, or blocks the event loop past the limit.
+  - Stopping the turn while a question waits runs nothing, also if the answer comes at the same moment.
+    The executor checks this itself too.
 - **The approval contract.** `ApprovalRequest` refuses a READ effect (`agent/approval.py`).
 - **The gate** (`kit/approval.py`, `KitApprovalGate`). It shows the tool name, the
   effect, the preview and, on demand, the raw arguments. Only WRITE prompts offer
@@ -77,6 +84,17 @@ Who enforces it:
       (the word "description" does not count).
   - An attribute name with a control character is refused, because USD ignores what follows a
     NUL: `inputs:usePath`, a NUL and `:x` would set `inputs:usePath` under another name.
+- **The rule where there is nobody to ask** (`agent/approval.py`, `RuleApproval`; LMCHAT-103). A host
+  with no window gives `build_services` no gate, and the setting `approval_without_window` decides
+  ([how to choose it](CONFIGURATION.md#approvals-without-a-window)).
+  - `deny-all`, the default, refuses every WRITE and EXTERNAL call. `approve-writes` approves the WRITE
+    calls that the approval for the session covers, and refuses the rest: no rule approves an EXTERNAL
+    call, nor a WRITE call that always asks. Such an edit can hold code that then runs, so approving it
+    would be `run_python` by another door.
+  - Anything that is not exactly one of the two values is `deny-all`. The rule is read once, when the agent
+    is built. Nothing that the model does reaches it: the calls that could write the settings file are
+    EXTERNAL.
+  - A refusal is `AUTO_DENIED`, so the model is not told that the user said no.
 
 ## `run_python` is trusted code, not a sandbox
 
@@ -263,6 +281,7 @@ Per turn, from `AgentBudgets` (`agent/loop.py`):
 | `max_repairs` | 2 | Tool rounds with at least one invalid call (bad JSON, unknown tool, invalid arguments, or an answer cut by the output limit). When exceeded, one final request (see below), then `REPAIR_BUDGET_EXHAUSTED`. Failures and denials are not repairs. |
 | `max_calls_per_round` | 8 | Calls beyond it get an error result without running. |
 | `tool_timeout_s` | 120.0 | Applies to tools that await (MCP). Synchronous tools (scene tools, `run_python`) cannot be interrupted. |
+| `approval_timeout_s` | None: no limit | How long a call that needs an approval waits for the answer. Then it is refused, and the turn goes on. The CLI has no such limit. |
 
 In the final request no tool can be called, and any call in its answer is dropped. Claude still
 gets the tool list, with `tool_choice: none`, because its signed thinking is only valid with the
@@ -368,6 +387,10 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
 - With two real stages, approving `apply_scene_ops` or `run_python` after opening the second
   one changes neither. When approved code opens the second one, the next edit asks, also with
   an approval for the session, and changes only that one.
+- With no window and nothing configured, a change ends refused at once and the chat goes on. With the rule
+  that approves edits, an edit runs, and code, MCP tools and the code of a Script Node do not. A document that
+  tells the model to change the rule changes neither the rule, the file nor the stage. An approval after the
+  time limit, also from a gate with a bug, does not change the stage.
 - MCP server processes see neither the names nor the values of provider keys planted in
   the test's environment.
 
@@ -383,11 +406,14 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
   is told by the attribute's name and value alone. So it misses:
   - code that a node reads from an attribute with another name (for example, one connected to
     `inputs:script`);
-  - a Script Node that the scene already holds, with its code, outside any graph: `move_prim` can
-    bring it into one, where it may run;
+  - a Script Node that the scene already holds, with its code, where it does not run: outside any
+    graph, or below a class prim. `move_prim` can bring it to where it may;
   - a drive letter mapped to a share, and a local link to one;
   - a relative path in a layer opened from a share. In `//server/share/dir/scene.usda`,
     `../../../other/share/a.png` is `//other/share/a.png`, a path on the machine `other`.
+- **`approve-writes` without a window.** It covers the same edits as the approval for the session, so it misses
+  the same. And nobody sees them before they run, nor withdraws the rule while they do. An edit can also delete
+  what it finds. Use it on a copy of the scene, or on one that you can restore.
 - **Approved code that draws frames.** `run_python` code that calls Kit's `app.update()` lets the
   user act while it runs. A stage that the user opens in that time passes for one that the code
   opened, so the turn goes on in it. Its next edit still asks.

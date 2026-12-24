@@ -37,7 +37,12 @@ from orlandodorival.lm_chat.agent._bad_arguments import (
 )
 from orlandodorival.lm_chat.agent._conversation import STOPPED_NOT_RUN_TEXT, STOPPED_RUNNING_TEXT
 from orlandodorival.lm_chat.agent.events import UNFINISHED_TEXT, UNSENT_TEXT, saved_turn_notice
-from orlandodorival.lm_chat.agent.tool_executor import AUTO_DENIED_TEXT, DENIED_TEXT, REPEATED_DENIAL_TEXT
+from orlandodorival.lm_chat.agent.tool_executor import (
+    AUTO_DENIED_TEXT,
+    DENIED_TEXT,
+    REPEATED_DENIAL_TEXT,
+    UNANSWERED_TEXT,
+)
 from orlandodorival.lm_chat.agent.untrusted import UNTRUSTED_FOOTER, wrap_untrusted
 from orlandodorival.lm_chat.app.history import HistoryStore
 from orlandodorival.lm_chat.app.sessions import SessionManager
@@ -854,6 +859,25 @@ async def test_awaiting_tool_times_out() -> None:
     (result,) = _tool_results(events)
     assert result.is_error and result.trusted
     assert "did not finish within 0.05s" in result.content
+
+
+async def test_a_call_that_nobody_answers_in_time_does_not_run_and_the_turn_goes_on() -> None:
+    write, gate = FakeTool("write", ToolEffect.WRITE), FakeGate()
+    gate.block = True
+    provider = FakeProvider(tool_round(("c1", "write", "{}")), text_round("Nobody approved it."))
+    loop = _loop(provider, [write], gate, budgets=AgentBudgets(approval_timeout_s=0.02))
+    events = await asyncio.wait_for(_collect(loop), 10)
+    assert _tool_results(events) == [ToolResult("c1", "write", UNANSWERED_TEXT, is_error=True)]
+    assert not any(isinstance(event, ToolCallStarted) for event in events)
+    assert write.calls == []
+    assert _finished(events).reason is TurnEndReason.COMPLETED
+
+
+@pytest.mark.parametrize("limit", [0, -1.0, float("nan")])
+def test_a_limit_to_answer_is_more_than_zero(limit: float) -> None:
+    with pytest.raises(ValueError, match="approval_timeout_s must be > 0"):
+        AgentBudgets(approval_timeout_s=limit)
+    assert AgentBudgets().approval_timeout_s is None
 
 
 async def test_long_results_are_truncated() -> None:

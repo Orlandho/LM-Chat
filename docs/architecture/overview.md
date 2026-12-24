@@ -107,6 +107,8 @@ What the diagram does not show:
   message (`SceneGateway.snapshot`, default limits in `domain/scene.py`: 200 prims,
   depth 6).
 - READ calls skip the gate. WRITE and EXTERNAL calls run only after `APPROVED`.
+- With no window there is nobody to ask, and `RuleApproval` (`agent/approval.py`) takes the place of
+  `KitApprovalGate`: it answers at once, and refuses every change unless the settings say otherwise.
 
 ## One turn
 
@@ -167,6 +169,8 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 - Tool calls of one round run one after another, in the order the model sent them.
 - `ToolExecutor` (`agent/tool_executor.py`) checks each call, asks the gate about it and runs it. The
   loop holds no tool, so it cannot run one in another way. Undo stays with the host.
+- The gate has `approval_timeout_s` to answer, if the budgets set one. Then the prompt closes and the call
+  is refused as one that nobody answered, not as one that the user denied.
 - Budgets (`AgentBudgets`) are counted separately: tool rounds, repairs (rounds with
   at least one invalid call) and calls per round. When `max_tool_rounds` or
   `max_repairs` runs out, the loop makes one final request, whose tools cannot be called, and
@@ -210,7 +214,8 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    settings (`app/environment.py`: the file, then the `LM_CHAT_` variables over it, as in the
    CLI) and calls `build_services` with Kit's scene gateway,
    Python executor and approval gate. `build_services` creates the provider (API key:
-   environment variable first, then the file), the tools (scene tools, `run_python` if the
+   environment variable first, then the file), the gate if it gets none (`RuleApproval`, with the
+   rule of the setting `approval_without_window`), the tools (scene tools, `run_python` if the
    setting `allow_python_in_kit` is on, and the tools of every enabled MCP server, which
    start here; `McpHub` goes on trying to start one that fails) and the system prompt that
    goes with them, picks the model, and builds the real `ToolCallingAgentLoop`. A failure

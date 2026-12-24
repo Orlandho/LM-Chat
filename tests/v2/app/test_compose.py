@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import sys
 from dataclasses import replace
@@ -11,7 +12,15 @@ from pathlib import Path
 
 import pytest
 
-from orlandodorival.lm_chat.agent import ApprovalDecision, ToolCallingAgentLoop, TurnEndReason, TurnFinished
+from orlandodorival.lm_chat.agent import (
+    AgentBudgets,
+    ApprovalDecision,
+    ApprovalRule,
+    ToolCallingAgentLoop,
+    TurnEndReason,
+    TurnFinished,
+)
+from orlandodorival.lm_chat.agent.tool_executor import AUTO_DENIED_TEXT, DENIED_TEXT, UNANSWERED_TEXT
 from orlandodorival.lm_chat.app.compose import SYSTEM_PROMPT, Services, build_services, kit_system_prompt
 from orlandodorival.lm_chat.app.settings import (
     AppSettings,
@@ -195,6 +204,44 @@ async def test_an_old_chat_with_python_calls_goes_on_when_python_is_off() -> Non
     assert result.is_error
     assert result.content.startswith("Error: unknown tool 'run_python'. Available tools: apply_scene_ops")
     assert (gate.requests, executor.codes) == ([], [])  # nobody was asked, and nothing ran
+
+
+EDIT = tool_round(
+    ("c1", "apply_scene_ops", '{"ops": [{"action": "delete_prims", "paths": ["/World/Cube"]}]}')
+)
+
+
+async def _edit(settings: AppSettings, gate: FakeGate | None) -> tuple[int, str]:
+    """How many edits a turn with one applied, and what the model was told about it."""
+    scene = FakeScene()
+    provider = Recorder(FakeProvider(EDIT, text_round("Done.")))
+    services = await build_services(settings, approval=gate, scene=scene, provider_factory=provider)
+    finished = await asyncio.wait_for(_run(services, "Delete the cube"), 10)
+    result = finished.new_messages[2].tool_result
+    assert result is not None
+    return len(scene.applied), result.content
+
+
+async def test_with_nobody_to_ask_the_rule_of_the_settings_decides() -> None:
+    assert await _edit(_settings(), None) == (0, AUTO_DENIED_TEXT)
+    approves = replace(_settings(), approval_without_window=ApprovalRule.APPROVE_WRITES)
+    applied, told = await _edit(approves, None)
+    assert (applied, told.startswith("applied 1 op(s)")) == (1, True)
+
+
+@pytest.mark.parametrize("rule", ApprovalRule)
+async def test_with_a_gate_the_rule_for_no_window_does_nothing(rule: ApprovalRule) -> None:
+    settings = replace(_settings(), approval_without_window=rule)
+    assert await _edit(settings, no := FakeGate(ApprovalDecision.DENIED)) == (0, DENIED_TEXT)
+    assert (await _edit(settings, yes := FakeGate(ApprovalDecision.APPROVED)))[0] == 1
+    assert len(no.requests) == len(yes.requests) == 1
+
+
+async def test_the_limit_to_answer_of_the_settings_reaches_the_gate() -> None:
+    gate = FakeGate()
+    gate.block = True
+    settings = replace(_settings(), budgets=AgentBudgets(approval_timeout_s=0.02))
+    assert await _edit(settings, gate) == (0, UNANSWERED_TEXT)
 
 
 async def test_without_executor_or_scene_there_are_no_such_tools() -> None:

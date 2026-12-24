@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from orlandodorival.lm_chat.agent import AgentBudgets, ApprovalRule
 from orlandodorival.lm_chat.app.settings import default_settings_path
 from orlandodorival.lm_chat.cli.options import CliOptions, parse_args, profile_key, resolve_settings
 from orlandodorival.lm_chat.cli.terminal import ApprovalPolicy
@@ -134,6 +135,17 @@ def test_model_rounds_and_mcp_adjustments(tmp_path: Path) -> None:
     assert adjusted.profile().default_model == "big"
     assert adjusted.budgets.max_tool_rounds == 2
     assert adjusted.mcp_servers == ()
+
+
+def test_the_command_line_takes_neither_the_rule_nor_the_limit_of_the_window(tmp_path: Path) -> None:
+    """Its options decide, and a line typed after a limit would answer the next question."""
+    budgets = {"max_tool_rounds": 5, "approval_timeout_s": 50}
+    file = write_settings(tmp_path / "s.json", approval_without_window="approve-writes", budgets=budgets)
+    settings = resolve_settings(
+        _parse("--settings", str(file)), {"LM_CHAT_APPROVAL_WITHOUT_WINDOW": "approve-writes"}
+    )
+    assert settings.approval_without_window is ApprovalRule.DENY_ALL
+    assert settings.budgets == AgentBudgets(max_tool_rounds=5)
 
 
 def test_unreadable_settings_file_is_a_config_error(tmp_path: Path) -> None:

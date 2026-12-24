@@ -3,7 +3,7 @@
 """Kit-free composition of the agent graph: settings in, a running ``AgentLoop`` out.
 
 The host supplies only what depends on it: a ``SceneGateway`` (Kit's, or a plain USD
-stage for a CLI), an ``ApprovalGate`` (a dialog, or a terminal prompt) and an optional
+stage for a CLI), an ``ApprovalGate`` (a dialog, a terminal prompt, or None for nobody) and an optional
 ``CodeExecutor`` for ``run_python``. Everything else (provider, scene tools, MCP hub,
 model choice, ``ToolCallingAgentLoop``) is built here, in this order:
 
@@ -30,7 +30,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from ..agent.approval import ApprovalGate
+from ..agent.approval import ApprovalGate, RuleApproval
 from ..agent.loop import AgentLoop, AgentSettings
 from ..agent.tool_calling_loop import ToolCallingAgentLoop
 from ..domain.errors import ConfigError
@@ -155,7 +155,7 @@ async def build_tools(
 async def build_services(
     settings: AppSettings,
     *,
-    approval: ApprovalGate,
+    approval: ApprovalGate | None,
     scene: SceneGateway | None,
     executor: CodeExecutor | None = None,
     provider_factory: ProviderFactory = create_provider,
@@ -166,6 +166,8 @@ async def build_services(
 ) -> Services:
     """Build the agent graph from ``settings`` (see the module docstring for the order).
 
+    ``approval`` None says that there is nobody to ask: ``settings.approval_without_window`` decides,
+    and it is read here, once. With a gate, that setting does nothing.
     ``executor`` is Kit's. It is used only when ``settings.allow_python_in_kit`` is on:
     the check is here, and not in the host, so that tests without Kit cover it.
     ``system_prompt`` None is ``kit_system_prompt`` for the tools offered. ``extra_tools``
@@ -181,6 +183,8 @@ async def build_services(
     python = executor if settings.allow_python_in_kit else None
     if system_prompt is None:
         system_prompt = kit_system_prompt(python=python is not None)
+    if approval is None:
+        approval = RuleApproval(settings.approval_without_window)
     try:
         provider = provider_factory(profile.resolved_config(environ))
         resources.append(provider)

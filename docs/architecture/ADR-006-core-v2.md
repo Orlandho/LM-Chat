@@ -105,14 +105,16 @@ contract text is in each docstring.
   also acts on the stage), `preview(arguments)`, `must_ask(arguments)` (why the user must be
   asked even after approving changes in advance; "" by default) and `async run(arguments) -> str`.
 - **`ApprovalGate`**: `async request(ApprovalRequest) -> ApprovalDecision`. `SessionApproval`
-  holds the opt-in to approve `WRITE` calls for the session, without Kit.
+  holds the opt-in to approve `WRITE` calls for the session, without Kit. `RuleApproval` is the gate of
+  a host with nobody to ask (LMCHAT-103): `build_services(approval=None)` makes one with the rule of the
+  settings.
 - **`ToolExecutor`** (added by LMCHAT-89; `agent/tool_executor.py`) is the only code that calls a
   `Tool`, for every host in which a model calls tools: the agent loop and the MCP server.
-  - `ToolExecutor(tools, approval, stage_key, timeout_s)` keeps the tools. A host sees their `specs`
-    and `effects`, never a `Tool`. A test checks this on the source.
+  - `ToolExecutor(tools, approval, stage_key, timeout_s, approval_timeout_s)` keeps the tools. A host
+    sees their `specs` and `effects`, never a `Tool`. A test checks this on the source.
   - `prepare(call, scope)` finds the tool, parses the arguments, compares the stage, makes the
-    preview and asks the `ApprovalGate`. It returns a `ReadyCall`, or the `ToolOutcome` of a call
-    that will not run.
+    preview and asks the `ApprovalGate`, which has `approval_timeout_s` to answer (None: no limit).
+    It returns a `ReadyCall`, or the `ToolOutcome` of a call that will not run.
   - `ReadyCall.run()` compares the stage again and runs the tool, with the time limit. It works
     once. A `ReadyCall` is a ticket: the executor keeps what it stands for, so one that `prepare` did
     not give out runs nothing.
@@ -123,7 +125,8 @@ contract text is in each docstring.
   - Undo is not in it. The MCP server takes its checkpoints around `ReadyCall.run()`.
 - **`AgentLoop`**: `run_turn(history, user_message) -> AsyncIterator[AgentEvent]`.
   - `AgentBudgets` has separate limits: `max_tool_rounds`, `max_repairs` and
-    `max_calls_per_round`.
+    `max_calls_per_round`. `approval_timeout_s` limits each wait for an approval; by default there
+    is no limit.
   - When a budget is exhausted, the loop makes one final request with no tools, so
     the user always gets an answer.
   - `TurnFinished.new_messages` is the only way to update the history.
@@ -176,6 +179,10 @@ terminal event.
      protected" in `docs/SECURITY_MODEL.md`). The command line, with one stage and maybe nobody to
      ask, keeps its opt-in for every `WRITE`.
    - `EXTERNAL`: asks for approval on every call. It is never remembered.
+   - With nobody to ask, a change is refused (LMCHAT-103, a decision of the owner, 2026-12-22). The
+     owner of a server can choose, before the start, a rule that approves the `WRITE` calls that the
+     opt-in covers. No rule approves the others: with nobody to look at it, code would run on the word of
+     the model.
    - An approval is for the stage that was open when the turn started. On another one, a call that
      acts on the stage is refused, before asking and again right before it runs. The exception is a
      stage that an approved `EXTERNAL` call that acts on the stage (`run_python`) opened itself: the
