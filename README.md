@@ -290,8 +290,10 @@ Limits of the design:
    --ext-folder <folder> --enable orlandodorival.lm_chat
    ```
 
-   A bare Kit SDK may not have `omni.kit.uiapp`, which LM Chat needs. Kit then downloads it from
-   NVIDIA's extension registry, so the first start needs internet access.
+   A bare Kit SDK has no interface, so LM Chat starts there
+   [without its window](docs/CONFIGURATION.md#without-a-window), as on a server. To see the window, add
+   `--enable omni.kit.uiapp --enable omni.ui`. If the SDK does not have `omni.kit.uiapp`, Kit downloads it
+   from NVIDIA's extension registry, so the first start needs internet access.
 3. The **LM Chat** window opens and connects to the provider in
    [your settings](docs/CONFIGURATION.md), LM Studio by default.
 

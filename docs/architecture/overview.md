@@ -16,7 +16,7 @@ listed for it.
 | `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests and the CLI); `UsdFileStage` (a stage opened from a file, with checkpoints and saving); `LayerHistory` (what undo keeps of each layer). | `domain` |
 | `tools/` | `Tool` port; scene tools, `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
 | `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; `ToolExecutor`, the only code that runs a tool; UI events. | `domain`, `providers`, `scene`, `tools` |
-| `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), atomic owner-only JSON files, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, `build_services`, the Kit-free composition of the agent graph, and `LiveController` (the switch, the token and the state of the MCP server for the open stage) with its `LiveView` port. | `domain`, `providers`, `scene`, `tools`, `agent`, `live_server` |
+| `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), atomic owner-only JSON files, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, `LogView` (the view of an app without a window: the log), `build_services`, the Kit-free composition of the agent graph, and `LiveController` (the switch, the token and the state of the MCP server for the open stage) with its `LiveView` port. | `domain`, `providers`, `scene`, `tools`, `agent`, `live_server` |
 | `cli/` | The command-line host: the headless `StageSession` API (`open_stage`, `open_session`), the terminal approval gate, the REPL and `--json` output, and `run_python` in the CLI process (off by default). | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
 | `mcp_server/` | The MCP server on a USD file: the scene tools with annotations and structured results, `undo_last`, `save_stage`, and the stdio command. | `domain`, `scene`, `tools`, `agent` |
 | `live_server/` | An MCP server over HTTP for the stage that is open in Omniverse: the protocol, the token and the limits; the `LiveStage` port for its host; `SceneHost`, the scene tools with a `ToolExecutor` of their own; and `Questions`, the gate that asks the user about each change. | `domain`, `scene`, `tools`, `agent` |
@@ -49,6 +49,7 @@ flowchart TD
 
     subgraph APP["app/"]
         Chat["ChatController<br/>app/chat.py"]
+        Connect["Connection<br/>app/connection.py"]
         Compose["build_services<br/>app/compose.py"]
         Settings[("settings.json<br/>app/settings.py")]
     end
@@ -74,6 +75,8 @@ flowchart TD
     Stage[("Open USD stage")]
 
     Settings -->|"profiles, MCP servers, budgets"| Compose
+    Connect -->|"tries until it can"| Compose
+    Connect -.->|"attaches the agent"| Chat
     Compose -.->|"builds at startup"| Agent
     User -->|"prompt, Send or Stop"| Window
     Window -->|"submit, stop"| Chat
@@ -113,6 +116,8 @@ What the diagram does not show:
   common with it but the scene tools: another AI, HTTP on 127.0.0.1, `LiveServer`, `SceneHost`, a `ToolExecutor` of its own,
   and `Questions` in place of `KitApprovalGate`. The two meet in one place: while a turn of the chat runs, changes of
   other AIs are refused (`live_server/host.py`).
+- With no window there is nobody to ask, and `RuleApproval` (`agent/approval.py`) takes the place of
+  `KitApprovalGate`: it answers at once, and refuses every change unless the settings say otherwise.
 
 ## One turn
 
@@ -173,6 +178,8 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 - Tool calls of one round run one after another, in the order the model sent them.
 - `ToolExecutor` (`agent/tool_executor.py`) checks each call, asks the gate about it and runs it. The
   loop holds no tool, so it cannot run one in another way. Undo stays with the host.
+- The gate has `approval_timeout_s` to answer, if the budgets set one. Then the prompt closes and the call
+  is refused as one that nobody answered, not as one that the user denied.
 - Budgets (`AgentBudgets`) are counted separately: tool rounds, repairs (rounds with
   at least one invalid call) and calls per round. When `max_tool_rounds` or
   `max_repairs` runs out, the loop makes one final request, whose tools cannot be called, and
@@ -208,25 +215,35 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 
 ## Composition root
 
-`kit/extension.py` supplies the Kit pieces and `app/compose.py` wires the rest:
+`kit/extension.py` supplies the Kit pieces, `app/connection.py` connects and closes, and
+`app/compose.py` wires the rest:
 
 1. On startup the extension creates the approval gate, the chat controller and the
-   window, so the window shows even if the agent cannot start.
-   It also creates `LiveController` and `LivePanel`, and turns the MCP server for the open stage on if the settings say
-   so. If that fails, only its section of the window says why.
-2. `DefaultServiceFactory.build` then runs in a task on Kit's loop. It loads the
+   window, so the window shows even if the agent cannot start. In an app without an interface
+   it creates only the controller, with `LogView`: `kit/_window_setting.py` decides, from the
+   setting `/exts/orlandodorival.lm_chat/window` and what the app has. The modules that import
+   `omni.ui` (`kit/window.py`, `kit/approval.py`, `kit/live.py`) are then not imported, and `build_services`
+   gets no gate, so the rule of the settings answers in its place.
+   It also creates `LiveController`, and turns the MCP server for the open stage on if the settings say so.
+   If that fails, only its section of the window (`LivePanel`) says why. With no window, other AIs can only read.
+2. `Connection` then runs `DefaultServiceFactory.build` in a task on Kit's loop. It loads the
    settings (`app/environment.py`: the file, then the `LM_CHAT_` variables over it, as in the
    CLI) and calls `build_services` with Kit's scene gateway,
    Python executor and approval gate. `build_services` creates the provider (API key:
-   environment variable first, then the file), the tools (scene tools, `run_python` if the
-   setting `allow_python_in_kit` is on, and the tools of every enabled MCP server, which
-   start here) and the system prompt that goes with them, picks the model, and
-   builds the real `ToolCallingAgentLoop`. A failure closes what was built and shows
-   "Not connected: …" in the window status; it is not raised.
-3. When the extension is disabled it cancels the running turn, denies any open approval
+   environment variable first, then the file), the gate if it gets none (`RuleApproval`, with the
+   rule of the setting `approval_without_window`), picks the model, and creates the tools (scene
+   tools, `run_python` if the setting `allow_python_in_kit` is on, and the tools of every enabled
+   MCP server, which start here), the system prompt that goes with them and the real
+   `ToolCallingAgentLoop`. `McpHub` goes on trying to start a server that fails: when it runs, the
+   next turn gets a new loop with its tools too. A failure to build
+   closes what was built and shows "Not connected: …" in the window status; it is not raised.
+3. If the server of the model is not there, `Connection` tries step 2 again in the background, and
+   at once when the user sends a message. The model comes before the MCP servers, so such a try is one
+   request and starts no process.
+4. When the extension is disabled it cancels the running turn, denies any open approval
    prompt and any question of another AI, closes the window, and awaits the end of the MCP server for the
    open stage, `McpHub.aclose` and `ChatProvider.aclose` in a task on Kit's loop.
-4. When Kit exits, the extension listens for Kit's pre-shutdown event. It gives the
+5. When Kit exits, the extension listens for Kit's pre-shutdown event. It gives the
    release a bounded time, then kills any MCP server still running by its PID and
    process handle (`tools.mcp.kill_all_now`), never by process name.
 
@@ -242,13 +259,15 @@ MCP server, at startup. The Kit tests turn it off and call `LMChatExtension.conn
 | Scene reads and `UsdSceneGateway` on usd-core | `tests/v2/scene/` | pytest, CI |
 | Agent loop with scripted fake providers, and the tool executor | `tests/v2/agent/` | pytest, CI |
 | Scene tools, `run_python` lint, MCP against a fake stdio server | `tests/v2/tools/` | pytest, CI |
-| Settings, history, atomic files, `build_services` with a scripted provider, and the logic of the chat window with a recording view | `tests/v2/app/` | pytest, CI |
+| Settings, history, atomic files, `build_services` with a scripted provider, the logic of the chat window with a recording view, and connecting to a model that comes and goes | `tests/v2/app/` | pytest, CI |
 | CLI end to end: usd-core stage file, real loop, terminal approvals, undo, saving, `--json`, and `python -m` against a local HTTP server | `tests/v2/cli/` | pytest, CI |
 | MCP server through the SDK's client, in memory and as a stdio process | `tests/v2/mcp_server/` | pytest, CI |
 | MCP server for the open stage, over real sockets, and through the SDK's client; its questions, switch and token | `tests/v2/live_server/`, `tests/v2/app/test_live_settings.py` | pytest, CI |
 | Prompt injection and approval bypass, with a scripted model that obeys every injected instruction | `tests/v2/security/` | pytest, CI |
 | Evaluation harness, with scripted models | `tests/v2/evals/` | pytest, CI |
+| When there is a window | `tests/v2/test_kit_window_setting.py` | pytest, CI |
 | Extension, window and approval prompt (real loop; scripted provider and recording tools) | `kit/tests/test_smoke.py` | Kit, local |
+| The extension without its window | `kit/tests/test_no_window.py` | Kit, local |
 | End to end: scripted provider, real loop, `KitSceneGateway`, approval | `kit/tests/test_acceptance.py` | Kit, local |
 | `KitSceneGateway` commands, undo and rollback | `kit/tests/test_scene_gateway.py` | Kit, local |
 | Scene editing through `apply_scene_ops`, with undo | `kit/tests/test_editing.py` | Kit, local |

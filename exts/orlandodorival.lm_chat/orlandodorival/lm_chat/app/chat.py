@@ -4,13 +4,21 @@
 
 ``ChatController`` holds the open chat and runs its turns. What there is to show goes to a
 ``ChatView``. In Kit that is ``kit.window.ChatWindow``, which only draws and passes the clicks on, so
-the window can change without this module, and pytest covers everything here. It works with no view too.
+the window can change without this module, and pytest covers everything here. Without a window it is
+``app.log_view.LogView``. It works with no view too.
 
 Threading and async (ADR-006, concurrency model):
     - Everything here runs on the host's main thread and its asyncio loop, in Kit those of Kit.
     - omni.ui callbacks have no running loop, so ``ChatController.submit`` starts the
       turn with ``asyncio.ensure_future`` and keeps the task; Stop cancels it.
     - Nothing here blocks: the loop streams events and the view renders each one.
+
+No model yet (LMCHAT-105):
+    - ``app.connection`` attaches the agent loop, and says with ``not_connected`` when there is none. If
+      it goes on trying to connect, a message can be sent all the same: ``submit`` has it try at once,
+      and the turn starts when it is connected. Until then the controller is busy, as in a turn.
+    - A message whose try fails, or that Stop or another connection takes back, was never sent. The
+      view gets its text, to put it back where the user wrote it.
 
 Saved chats (``app.sessions.SessionManager``, when chat history is on):
     - The controller saves the session after every turn that ends without a provider
@@ -45,7 +53,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
 from typing import Protocol
 
@@ -57,14 +65,24 @@ from ..domain.messages import Message, Role
 from .history import SessionSummary
 from .sessions import SessionManager
 
-__all__ = ["DISCARD_LABEL", "ChatController", "ChatView"]
+__all__ = ["CONNECTING", "DISCARD_LABEL", "END_NOTICES", "ChatController", "ChatView"]
 
 _LOG = logging.getLogger(__name__)
 
 DISCARD_LABEL = "Discard and continue"
 """The button that ``ChatView.show_discard_offer`` offers; the text of the offer names it."""
 
+END_NOTICES: dict[TurnEndReason, str] = {
+    TurnEndReason.TOOL_BUDGET_EXHAUSTED: "Stopped calling tools: the tool round limit was reached.",
+    TurnEndReason.REPAIR_BUDGET_EXHAUSTED: "Stopped calling tools: too many invalid tool calls.",
+}
+"""What a view shows when a budget ended the turn."""
+
+CONNECTING = "Connecting..."
+"""The status while the agent is built."""
+
 _CANNOT_SEND = "Cannot send yet."
+_NOT_SENT = "The message was not sent."
 _MAX_NAMED_TURNS = 5
 _MAX_NAME_CHARS = 60
 
@@ -78,6 +96,10 @@ class ChatView(Protocol):
 
     def turn_started(self, user_text: str) -> None:
         """A turn started with the user message ``user_text``."""
+        ...
+
+    def message_not_sent(self, user_text: str, reason: str) -> None:
+        """No turn started for ``user_text``: give it back to the user. The status has ``reason`` too."""
         ...
 
     def show_event(self, event: AgentEvent) -> None:
@@ -140,8 +162,10 @@ class ChatController:
         self._history: list[Message] = []
         self._task: asyncio.Task[None] | None = None
         self._view: ChatView | None = None
-        self._status = "Not connected."
+        self._status = self._offline_status = "Not connected."
         self._ready_status = "Ready."
+        self._connect_now: Callable[[], Awaitable[None]] | None = None  # see ``not_connected``
+        self._waiting = ""  # the message whose turn has not started: it can wait for the connection
         self._sessions = sessions
         self._saved = 0  # how many messages of the history are in the session file
         self._refused: Callable[[], bool] | None = None  # what ``discard_and_continue`` would do
@@ -161,7 +185,7 @@ class ChatController:
 
     @property
     def busy(self) -> bool:
-        """True while a turn is running."""
+        """True while a turn is running, or a message waits for the connection."""
         return self._task is not None and not self._task.done()
 
     @property
@@ -198,36 +222,83 @@ class ChatController:
         self._render(lambda view: view.show_notice(text))
 
     def attach(self, loop: AgentLoop, description: str) -> None:
-        """Use ``loop`` for the next turns."""
+        """Use ``loop`` for the next turns, and for the message that waits, if there is one."""
         self.withdraw_discard()
         self._loop = loop
+        self._connect_now = None
         self._ready_status = f"Ready. {description}".strip()
         self.set_status(self._ready_status)
 
     def detach(self, reason: str) -> None:
         """Stop the running turn and drop the loop; ``reason`` becomes the status."""
         self.stop()
+        self.not_connected(reason)
+
+    def not_connected(
+        self, reason: str, connect_now: Callable[[], Awaitable[None]] | None = None, *, show: bool = True
+    ) -> None:
+        """There is no loop to use. ``reason`` becomes the status, unless ``show`` is False.
+
+        ``connect_now`` says that connecting is tried again and again. It tries at once and returns when
+        that try has ended, well or not. ``submit`` uses it.
+        """
         self._loop = None
-        self.set_status(reason)
+        self._connect_now = connect_now
+        self._offline_status = reason
+        if show:
+            self.set_status(reason)
 
     def submit(self, text: str) -> asyncio.Task[None] | None:
-        """Start a turn for ``text``. Returns None when it cannot start now."""
+        """Start a turn for ``text``. Returns None when it cannot start now.
+
+        If there is no connection yet, but it is tried again and again, this tries at once, and the task
+        returned waits for it. If that fails, the task ends without a turn: see ``ChatView.message_not_sent``.
+        """
         self.withdraw_discard()
         text = text.strip()
         if not text or self.busy:
             return None
-        if self._loop is None:
+        if self._loop is not None:
+            work = self._run_turn(self._loop, Message.user(text))
+        elif self._connect_now is not None:
+            self.set_status(CONNECTING)
+            work = self._send_when_connected(self._connect_now, text)
+        else:
             if not self._status.endswith(_CANNOT_SEND):
                 self.set_status(f"{self._status} {_CANNOT_SEND}")
             return None
-        self._task = asyncio.ensure_future(self._run_turn(self._loop, Message.user(text)))
+        self._waiting = text
+        self._task = asyncio.ensure_future(work)
+        self._task.add_done_callback(self._ended)
         return self._task
 
+    async def _send_when_connected(self, connect_now: Callable[[], Awaitable[None]], text: str) -> None:
+        """The turn for ``text``, once ``connect_now`` has connected."""
+        await connect_now()
+        if self._loop is None:
+            self._give_back()
+        else:
+            await self._run_turn(self._loop, Message.user(text))
+
+    def _ended(self, task: asyncio.Task[None]) -> None:
+        """However ``task`` ended, also before it ran: the text of a message that was not sent is not lost."""
+        if task is self._task:  # else a new message took its place, just after it ended
+            self._give_back()
+
+    def _give_back(self) -> None:
+        """If the turn of the last message has not started, it will not: the view gets its text."""
+        text, self._waiting = self._waiting, ""
+        if text:
+            reason = "Stopped." if self._loop is not None else self._offline_status
+            self._render(lambda view: view.message_not_sent(text, reason))
+            self.set_status(f"{reason.rstrip('.')}. {_NOT_SENT}")
+
     def stop(self) -> None:
-        """Cancel the running turn, if any."""
+        """Cancel the running turn, or take back the message whose turn has not started, if any."""
         self.withdraw_discard()
         if self._task is not None and not self._task.done():
             self._task.cancel()
+            self._give_back()
 
     def ask_again(self) -> None:
         """Withdraw the approval of stage changes for the session: the next one asks."""
@@ -245,6 +316,7 @@ class ChatController:
         """
         self._view = None
         self._closed = True
+        self._loop = self._connect_now = None  # nothing can be sent any more
         self.stop()
         self._save_at_exit()
         return self._task
@@ -452,7 +524,8 @@ class ChatController:
         if error is None:
             done = go()
             if notice:  # after ``go``, which clears the transcript
-                self.notify(notice)
+                # Not ``notify``: it quotes the prompt, and ``SessionManager`` logged it with the ids.
+                self._render(lambda view: view.show_notice(notice))
             return done
         self._refused = go
         turns = _name_turns(self._history[self._saved :])
@@ -465,6 +538,7 @@ class ChatController:
         return False
 
     async def _run_turn(self, loop: AgentLoop, user_message: Message) -> None:
+        self._waiting = ""
         if self._view is not None:
             self._view.turn_started(user_message.content)
         self.set_status("Thinking...")

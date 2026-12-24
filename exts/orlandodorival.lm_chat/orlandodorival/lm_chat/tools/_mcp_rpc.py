@@ -280,6 +280,7 @@ class StdioConnection:
 
     def __init__(self, name: str, process: ServerProcess) -> None:
         self.answered = False  # whether the server has answered any request
+        self.quiet = False  # True for a server that failed before: see ``log_level``
         self._name = name
         self._process = process
         self._next_id = 0
@@ -334,6 +335,13 @@ class StdioConnection:
     def is_running(self) -> bool:
         """True until the server exits or the connection is closed."""
         return self._closed_reason is None and self._process.returncode is None
+
+    def log_level(self, usual: int) -> int:
+        """The level for a message about the server: ``usual``, or debug while it is ``quiet``.
+
+        A server that does not work is started again and again, and would say the same each time.
+        """
+        return logging.DEBUG if self.quiet else usual
 
     async def request(
         self, method: str, params: JsonObject, timeout_s: float | None, *, tell_server: bool = True
@@ -427,7 +435,7 @@ class StdioConnection:
                 try:
                     line = await stdout.readline()
                 except ValueError:  # one line over _LINE_LIMIT; the stream position is lost
-                    _log.warning("MCP server %r sent a message over the size limit", self._name)
+                    self._warn("MCP server %r sent a message over the size limit")
                     break
                 if not line:
                     break
@@ -437,6 +445,9 @@ class StdioConnection:
         finally:
             await self._wait_exit(_EXIT_CODE_WAIT_S)
             self._mark_closed(self._exit_text())
+
+    def _warn(self, message: str) -> None:
+        _log.log(self.log_level(logging.WARNING), message, self._name)
 
     async def _dispatch_line(self, line: bytes) -> None:
         text = line.decode("utf-8", errors="replace").strip()
@@ -455,10 +466,10 @@ class StdioConnection:
             # It would write them the same way into every later request to the provider.
             decoded: object = json.loads(text, parse_constant=finite, parse_float=finite)
         except (ValueError, RecursionError):  # also an integer over the digit limit, deep nesting
-            _log.warning("MCP server %r wrote a line that cannot be read as JSON; ignored", self._name)
+            self._warn("MCP server %r wrote a line that cannot be read as JSON; ignored")
             return
         if not valid:
-            _log.warning("MCP server %r wrote %s; refused", self._name, _NOT_FINITE)
+            self._warn(f"MCP server %r wrote {_NOT_FINITE}; refused")
         messages = cast("list[object]", decoded) if isinstance(decoded, list) else [decoded]
         for message in messages:
             if isinstance(message, dict):
