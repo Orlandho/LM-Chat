@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from typing import cast
 
-from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalGate, ApprovalRequest
+from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalGate, ApprovalRequest, ToolExecutor
 from orlandodorival.lm_chat.domain import (
     Done,
     FinishReason,
@@ -138,3 +139,23 @@ class FakeTool(Tool):
         if self.error is not None:
             raise self.error
         return self.output
+
+
+def held_by(host: object) -> list[object]:
+    """``host`` and all that its attributes lead to in LM Chat's own objects, except inside an executor."""
+    found: list[object] = []
+    pending = [host]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, ToolExecutor) or any(value is known for known in found):
+            continue
+        found.append(value)
+        if isinstance(value, Mapping):
+            pending.extend(cast("Mapping[object, object]", value).values())
+        elif isinstance(value, list | tuple | set | frozenset):
+            pending.extend(cast("Sequence[object]", value))
+        elif type(value).__module__.startswith(("orlandodorival.", "tests.")):
+            pending.extend(getattr(value, "__dict__", {}).values())
+            names = [name for cls in type(value).__mro__ for name in getattr(cls, "__slots__", ())]
+            pending.extend(getattr(value, name) for name in names if hasattr(value, name))
+    return found
