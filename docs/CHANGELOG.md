@@ -12,20 +12,22 @@ LM Chat on Kit 110.4, and less that a newer Kit can break.
 
 ### Changed
 
-- The Kit tests pass on Kit 110.4.1 and 110.4.2 too, not only on 107.3.7. (LMCHAT-55)
+- The Kit tests of 2.0.1 pass on Kit 110.4.1 and 110.4.2 too, not only on 107.3.7. (LMCHAT-55)
 - A release has two more ZIP files, for Windows and for Linux, with the names and folders that NVIDIA's
   community registry asks for. The one to download is still `orlandodorival.lm_chat-vX.Y.Z.zip`.
   (LMCHAT-114)
 - When a Kit version lacks something that a tool needs, such as a command or the undo groups, that tool says
-  what is missing, and the window, the chat and the other tools go on. An edit that could not be undone is
-  refused. (LMCHAT-113)
+  what is missing, and the window, the chat and the other tools go on. Without undo groups, edits are
+  refused and `run_python` does not run. (LMCHAT-113)
 
 ### Fixed
 
 - When an edit failed while Kit's undo history was full, 10,000 steps by default in Kit 110.4, LM Chat said that
   the rollback had failed, although the stage was as before. (LMCHAT-111)
-- With LM Studio closed, turning the extension off left it in memory for a while, and Kit 110.4 wrote a warning
-  in its log. (LMCHAT-115)
+- When `run_python` fails and its edits could not be undone, the error says so. That can happen after more
+  commands than Kit's undo history holds. (LMCHAT-111)
+- With LM Studio closed, or closed in the middle of an answer, turning the extension off left it in memory for
+  a while, and Kit 110.4 wrote a warning in its log. (LMCHAT-115)
 
 ### For contributors
 
@@ -87,8 +89,9 @@ Fixes for 2.0.0. Python code in Omniverse is now off until you turn it on.
 - When a conversation almost fills the context window of a model in LM Studio, answers can be cut turn after
   turn. LM-Chat names the output limit as the cause and does not shorten the conversation. A new chat, or a
   larger context in LM Studio, helps.
-- `omni.kit.commands` 1.6.1 and later limit the undo stack, to 10,000 entries by default. With a full stack,
-  simulated on Kit 107.3.7, every edit is refused. Not tried on a Kit that has the limit.
+- `omni.kit.commands` 1.6.0 and later limit the undo stack, to 10,000 entries by default. Correction: these
+  notes said that every edit is then refused. On Kit 110.4 edits work with a full stack; only the message
+  about a failed rollback was wrong. See 2.0.2.
 - The approval prompt is narrower than intended. Its text can be read in full.
 - Version 2.0.0 opens the chats that this one saves, but sends the declined turns again.
 

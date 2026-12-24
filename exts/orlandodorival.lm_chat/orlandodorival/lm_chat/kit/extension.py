@@ -58,7 +58,9 @@ Kit versions: nothing here asks which Kit this is. Kit itself says when an exten
 looked for where it is used, and what does not need it goes on:
 
 - an event above: ``_observe`` logs what is lost. Without the pre-shutdown event, turning the
-  extension off also finishes the release at once, because it may be the exit;
+  extension off also finishes the release at once, because it may be the exit. If Kit then exits
+  without calling ``on_shutdown`` (``/app/fastShutdown``), the MCP servers are left to notice that
+  their input closed;
 - undo groups (``kit.undo``), a Kit command and the folders of the asset resolver
   (``kit.scene_gateway``): the tools that need them fail with a message that names what is missing.
 

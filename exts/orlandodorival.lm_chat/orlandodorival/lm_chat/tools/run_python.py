@@ -58,6 +58,9 @@ class CodeExecutor(Protocol):
         """Run ``code`` synchronously on the main thread as one undo step.
 
         Exceptions raised by ``code`` are reported in ``ExecutionOutcome.error``.
+
+        Raises:
+            ToolExecutionError: this host cannot run code as one undo step, so nothing ran.
         """
         ...
 
