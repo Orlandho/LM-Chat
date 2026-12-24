@@ -17,12 +17,13 @@ from pathlib import Path
 from typing import Any, cast
 from unittest import mock
 
+import carb.settings
 import omni.kit.commands
 import omni.kit.test
 import omni.kit.undo
 import omni.usd
 
-from orlandodorival.lm_chat.domain.errors import SceneApplyError
+from orlandodorival.lm_chat.domain.errors import SceneApplyError, SceneUnsupportedError
 from orlandodorival.lm_chat.domain.scene import (
     ApplyResult,
     AssetAuditLimits,
@@ -41,6 +42,7 @@ from orlandodorival.lm_chat.domain.scene import (
     SetTransform,
     SnapshotLimits,
 )
+from orlandodorival.lm_chat.kit import scene_gateway, undo
 from orlandodorival.lm_chat.kit.scene_gateway import KitSceneGateway
 from orlandodorival.lm_chat.kit.undo import atomic_undo_group
 from orlandodorival.lm_chat.scene import usd_read
@@ -69,6 +71,19 @@ _OPS_AND_COMMANDS: tuple[tuple[SceneOp, str], ...] = (
     (GroupPrims((_CUBE, _SPHERE)), "GroupPrims"),
     (MovePrim(_SPHERE, f"{_ROOT}/Ball"), "MovePrim"),
 )
+
+
+_UNDO_LIMIT_SETTING = "/exts/omni.kit.commands/maxUndoStackSize"
+
+
+class LMChatTestNothingCommand(omni.kit.commands.Command):
+    """Changes nothing. Each run adds one entry to the undo stack."""
+
+    def do(self) -> None:
+        """Do nothing."""
+
+    def undo(self) -> None:
+        """Undo nothing."""
 
 
 def _undo_stack() -> Sequence[object]:
@@ -313,6 +328,62 @@ class TestKitSceneGateway(omni.kit.test.AsyncTestCase):
         self.assertEqual(self._scene(), before)
         self.assertEqual(len(_undo_stack()), 0)
 
+    async def test_a_full_undo_stack_changes_neither_edits_nor_rollbacks(self) -> None:
+        """Kit 110.4 keeps a number of undo entries and drops the oldest. Edits do not depend on it."""
+        limit = cast("int | None", carb.settings.get_settings().get(_UNDO_LIMIT_SETTING)) or 0
+        if limit <= 0:
+            self.skipTest("this Kit version does not limit the undo stack")
+        omni.kit.commands.register(LMChatTestNothingCommand)
+        try:
+            for _ in range(limit + 1):
+                omni.kit.commands.execute("LMChatTestNothing")
+        finally:
+            omni.kit.commands.unregister(LMChatTestNothingCommand)
+        self.assertLessEqual(len(_undo_stack()), limit)
+        before = self._scene()
+        cone = CreatePrim(f"{_ROOT}/Cone", "Cone")
+
+        with self.assertRaises(SceneApplyError) as raised:
+            self._gateway.apply([cone, DeletePrims((f"{_ROOT}/Missing",))])
+        self.assertTrue(raised.exception.rolled_back)
+        self.assertEqual(self._scene(), before)
+
+        with omni.kit.undo.group(), self.assertRaises(RuntimeError):
+            self._gateway.apply([cone])
+        self.assertEqual(self._scene(), before)
+
+        self.assertEqual(self._gateway.apply([cone]).created_paths, (cone.path,))
+        omni.kit.undo.undo()
+        self.assertEqual(self._scene(), before)
+
+    async def test_a_kit_without_undo_groups_can_read_but_not_edit(self) -> None:
+        """An edit that could not be undone is refused, and nothing changes."""
+        before = self._scene()
+        with mock.patch.object(undo, "kit_undo", None), self.assertRaises(SceneUnsupportedError) as raised:
+            self._gateway.apply([CreatePrim(f"{_ROOT}/Cone", "Cone")])
+        self.assertIn("omni.kit.undo", str(cast("object", raised.exception)))
+        self.assertEqual(self._scene(), before)
+
+    async def test_a_command_that_kit_lacks_is_named(self) -> None:
+        """Only the op that needs it fails, and the reason names the command."""
+        real_execute, real_class = omni.kit.commands.execute, omni.kit.commands.get_command_class
+
+        def execute(name: str, **kwargs: object) -> object:
+            return (False, None) if name == "GroupPrims" else real_execute(name, **kwargs)
+
+        def command_class(name: str) -> object:
+            return None if name == "GroupPrims" else real_class(name)
+
+        with (
+            mock.patch.object(omni.kit.commands, "execute", side_effect=execute),
+            mock.patch.object(omni.kit.commands, "get_command_class", side_effect=command_class),
+            self.assertRaises(SceneApplyError) as raised,
+        ):
+            self._gateway.apply([CreatePrim(f"{_ROOT}/Cone", "Cone"), GroupPrims((_CUBE, _SPHERE))])
+        self.assertEqual(raised.exception.failed_index, 1)
+        self.assertTrue(raised.exception.rolled_back)
+        self.assertIn("no command GroupPrims", raised.exception.reason)
+
     async def test_empty_batch_does_not_touch_the_undo_stack(self) -> None:
         """``apply([])`` is a no-op."""
         self.assertEqual(self._gateway.apply([]), ApplyResult(applied=0))
@@ -441,6 +512,15 @@ class TestKitSceneGatewayLayers(omni.kit.test.AsyncTestCase):
         self.assertEqual(report.network_unchecked, 3)
         self.assertEqual(report.missing, ())
         self.assertFalse(report.complete)
+
+    async def test_without_the_search_folders_nothing_is_looked_up(self) -> None:
+        """A bare path could lead to a server, so the tools that look files up say why they cannot."""
+        with mock.patch.object(scene_gateway, "omni_client", None):
+            for look_up in (lambda: self._gateway.audit_missing_assets(_LIMITS), self._gateway.layer_stack):
+                with self.assertRaises(SceneUnsupportedError) as raised:
+                    look_up()
+                self.assertIn("omni.client", str(cast("object", raised.exception)))
+            self.assertEqual(self._gateway.describe_prim(_CUBE).path, _CUBE)
 
     async def test_audit_stops_at_a_work_bound(self) -> None:
         """The audit stops inside a layer once it has read ``max_specs`` specs."""

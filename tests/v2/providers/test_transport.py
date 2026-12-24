@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
+import weakref
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from typing import NamedTuple
 
@@ -123,6 +125,57 @@ async def test_a_base_url_that_is_not_valid_is_a_normal_error(
         assert error.message == "the base URL is not a valid URL; check it"
         assert (error.kind, error.retryable) == (ProviderErrorKind.NETWORK, False)
     assert SENTINEL_KEY not in repr(provider) + caplog.text
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["refused", "cut"])
+@each_adapter
+async def test_a_failed_connection_keeps_nothing_in_memory(adapter: Adapter, cut: bool) -> None:
+    """Kit warns when an extension that was turned off is still in memory, so nothing may wait for gc.
+
+    Without the fix it fails with Python 3.12 and aiohttp 3.14.4, those of Kit 110.4.2, and not with
+    every other pair: the CI job ``test-kit-libraries`` is the one that watches it.
+    """
+
+    async def cut_the_answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 999\r\n\r\ndata: "
+        )
+        await writer.drain()
+        writer.close()
+
+    class Host:
+        """Stands for the extension: it asks for the models and starts a turn."""
+
+        failures = 0
+
+        async def connect(self, provider: ChatProvider) -> None:
+            try:
+                await provider.list_models()
+            except ProviderError:
+                self.failures += 1
+            async for event in provider.stream(REQUEST):
+                self.failures += isinstance(event, StreamError)
+
+    # By name, as in the default settings: a name can have more than one address to try.
+    server = await asyncio.start_server(cut_the_answer, "127.0.0.1", 0)
+    provider = adapter.at(f"http://localhost:{server.sockets[0].getsockname()[1]}/v1")
+    if not cut:
+        server.close()
+        await server.wait_closed()
+    host = Host()
+    left = weakref.ref(host)
+    gc.collect()
+    gc.disable()
+    try:
+        await asyncio.create_task(host.connect(provider))
+        assert host.failures == 2
+        del host
+        await asyncio.sleep(0)  # the loop drops the finished task
+        assert left() is None
+    finally:
+        gc.enable()
+        server.close()
 
 
 @each_adapter

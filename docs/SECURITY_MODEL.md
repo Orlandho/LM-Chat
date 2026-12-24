@@ -112,7 +112,9 @@ Who enforces it:
   reading aid, not a security control: code can reach the same capabilities another way
   (`getattr`, `importlib`, the `omni` APIs). There is no import allowlist.
 - The code runs inside `atomic_undo_group`: the Kit commands it executes are one undo
-  step, and they are undone if the code raises. Direct USD API edits (`attr.Set(...)`)
+  step, and they are undone if the code raises. The error says so if they could not be undone.
+  A run with more commands than Kit's undo stack holds, 10,000 by default in Kit 110.4, cannot be
+  undone or rolled back. Direct USD API edits (`attr.Set(...)`)
   bypass Kit's undo stack and are neither undone nor rolled back. Neither are changes to
   files, settings or the network. The approval prompt says so above the code.
 - `sys.exit()`, `exit()` and `quit()` are reported as errors and do not close Kit. Code
@@ -273,6 +275,10 @@ Other limits:
 - On failure the group is undone and removed from the redo stack, and
   `SceneApplyError` reports the failed op and whether the rollback succeeded. If the
   rollback failed, the tool tells the model the stage may be partly changed.
+- In a Kit version without undo groups, every edit is refused before it starts, and `run_python` does
+  not run. In one that does not
+  say which folders its asset resolver searches, `audit_missing_assets` and `get_layer_stack` are
+  refused, because a bare path could then lead to another machine.
 - One approved batch is one undo step, and one `run_python` run is one undo step. A turn
   with several approved calls makes several undo steps.
 - Cancelling a turn keeps the changes already applied; they can be undone.

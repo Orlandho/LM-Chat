@@ -8,8 +8,8 @@ También puedes escribir en español, en issues, discussions y pull requests.
 ## Ways to help
 
 - **Try it and tell us how it went.** There is no record yet of a run in a full Kit app such as USD
-  Composer, of the test suite on Kit 110, of a model in Ollama, or of an MCP client such as Claude
-  Desktop, and no call to an OpenAI or Gemini model has succeeded. Send a
+  Composer, of the test suite on a Kit version that the README does not name, of a model in Ollama, or of
+  an MCP client such as Claude Desktop, and no call to an OpenAI or Gemini model has succeeded. Send a
   [compatibility report](https://github.com/Orlandho/LM-Chat/issues/new?template=compatibility_report.yml),
   even if everything worked.
 - **Report a bug** with the [bug form](https://github.com/Orlandho/LM-Chat/issues/new?template=bug_report.yml).
@@ -101,7 +101,7 @@ The last command builds the agent and tests it against the Python MCP server, wi
 active. Check that its tests passed: if it finds no Python with `mcp` and `usd-core`, it skips them all and
 ends without an error.
 
-**Code in `kit/`,** on a Windows desktop with a Kit SDK. The suite has passed on Kit 107.3.7. CI cannot run
+**Code in `kit/`,** on a Windows desktop with a Kit SDK. The suite has passed on Kit 107.3.7, 110.4.1 and 110.4.2. CI cannot run
 it. Use the path of your own SDK:
 
 ```powershell

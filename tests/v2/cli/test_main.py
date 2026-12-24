@@ -790,6 +790,16 @@ def test_a_save_that_fails_because_the_file_is_in_use_is_reported(
     assert run.untouched
 
 
+@pytest.mark.parametrize("name", ["out", "out.txt", "out.usdz"])
+def test_save_as_needs_the_name_of_a_usd_file(tmp_path: Path, name: str) -> None:
+    provider = _crate_turn()
+    run = Run(tmp_path, provider)
+
+    assert run("--prompt", "Add a crate", "--approve-writes", "--save-as", str(tmp_path / name)) == EXIT_USAGE
+    assert "the name must end in .usda, .usdc or .usd" in run.err.getvalue()
+    assert provider.requests == []  # refused before any turn ran
+
+
 def test_save_as_does_not_replace_an_existing_file_without_overwrite(tmp_path: Path) -> None:
     out = tmp_path / "out.usda"
     out.write_text("mine", encoding="utf-8")
