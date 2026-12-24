@@ -74,6 +74,7 @@ must not be ignored in silence.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
@@ -119,6 +120,20 @@ _V1_PLACEHOLDER_MODELS = frozenset(
         "nvidia/nemotron-3.5-lightning",
         "gemini-3.8-flash",
         "local-model",
+    }
+)
+# A file with nothing else has no profile on purpose. One more field can be ``profiles`` with a typo.
+_NOT_ABOUT_PROFILES = frozenset(
+    {
+        "schema_version",
+        "active_profile",
+        "live_server",
+        "mcp_servers",
+        "budgets",
+        "allow_python_in_kit",
+        "approval_without_window",
+        "activity_log",
+        "activity_detail",
     }
 )
 _PYTHON_FIELD = r'"allow_python_in_kit"\s*:\s*(?:true|false)'
@@ -298,7 +313,9 @@ class SettingsStore:
         version = data.get("schema_version")
         if version is None and ("providers" in data or "default_provider" in data):
             return replace(_from_v1(data), live_server=_live_server(data))
-        if not isinstance(version, int) or isinstance(version, bool):
+        if version is None:
+            pass  # a small file by hand, such as the one that the model tells the user to make
+        elif not isinstance(version, int) or isinstance(version, bool):
             _LOG.warning("settings: no valid schema_version; reading as version %d", SCHEMA_VERSION)
         elif version > SCHEMA_VERSION:
             _LOG.warning(
@@ -316,23 +333,25 @@ class SettingsStore:
         """Write ``live_server.enabled`` into the file and return the field. The rest of the file stays.
 
         The content stays, also what this version does not know: only the layout of the text can change. A
-        file that another program changes meanwhile is left alone.
+        file that another program changes meanwhile is left alone. If the path is a link, the file that it
+        leads to is written, and the link stays.
 
         Raises:
             ConfigError: the file is not one that ``load`` can read, or it could not be written.
         """
-        before = read_content(self._path)  # once: a second read could meet another file, or none
+        path = _without_link(self._path)
+        before = read_content(path)  # once: a second read could meet another file, or none
         data: JsonObject = {"schema_version": SCHEMA_VERSION}
         if before is not None:
-            data = decode_json_object(self._path, before, _permissions_once, _fix_python_commas)
+            data = decode_json_object(path, before, _permissions_once, _fix_python_commas)
         live = replace(_live_server(data), enabled=on)
         old = data.get("live_server")
         kept = old if isinstance(old, dict) else {}
         data["live_server"] = {**kept, "enabled": live.enabled, "port": live.port}
         # All of the file, not only its end: another program can change any part, and keep the size.
         end = None if before is None else FileEnd(len(before), before)
-        if isinstance(replace_if_unchanged(self._path, encode_json(data, indent=2), end), NotReplaced):
-            raise ConfigError(f"{self._path.name} is in use or was changed by another program; try again")
+        if isinstance(replace_if_unchanged(path, encode_json(data, indent=2), end), NotReplaced):
+            raise ConfigError(f"{path.name} is in use or was changed by another program; try again")
         return live
 
     def save(self, settings: AppSettings) -> None:
@@ -400,6 +419,25 @@ def _servers_json(settings: AppSettings) -> JsonValue:
     return [*servers, skipped] if servers else skipped
 
 
+def _without_link(path: Path) -> Path:
+    """``path``, or the file that it leads to if it is a link: some people keep their settings elsewhere.
+
+    Raises:
+        ConfigError: the folder of that file is not there, as when its disk is not connected.
+    """
+    try:
+        if not path.is_symlink():
+            return path
+        target = path.resolve()
+        if target.parent.is_dir():
+            return target
+    except OSError:  # reading the file says what is wrong
+        return path
+    except RuntimeError:  # a link that leads to itself
+        pass
+    raise ConfigError(f"{path.name} is a link to a folder that is not there")
+
+
 # --- parsing helpers -------------------------------------------------------------
 
 
@@ -407,16 +445,20 @@ def _str(value: JsonValue, default: str = "") -> str:
     return value.strip() if isinstance(value, str) else default
 
 
-def _positive(value: JsonValue, default: float) -> float:
+def _seconds(profile: JsonObject, field: str, default: float) -> float:
+    """``field`` of ``profile``, a time in seconds; ``default`` if it is missing or not valid."""
+    value = profile.get(field)
+    if value is None:
+        return default
     if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
-        return float(value)
+        with contextlib.suppress(OverflowError):  # an integer can be too large for a float
+            return float(value)
+    _LOG.warning(
+        "settings: '%s' of a provider profile must be a number above 0, without quotes; %g is used",
+        field,
+        default,
+    )
     return default
-
-
-def _objects(value: JsonValue) -> list[JsonObject]:
-    if not isinstance(value, list):
-        return []
-    return [cast("JsonObject", item) for item in value if isinstance(item, dict)]
 
 
 def _str_tuple(value: JsonValue) -> tuple[str, ...]:
@@ -434,13 +476,16 @@ def _kind(value: JsonValue) -> ProviderKind:
         raise ValueError("unknown provider kind") from None
 
 
-def _profile_v2(raw: JsonObject) -> ProviderProfile:
+def _profile_v2(raw: JsonValue) -> ProviderProfile:
+    """One entry of ``profiles``. Raises ValueError, whose message has no value of the file."""
+    if not isinstance(raw, dict):
+        raise ValueError("a provider profile must be an object")
     config = ProviderConfig(
         _kind(raw.get("kind")),
         _str(raw.get("base_url")),
         api_key=_str(raw.get("api_key")),
-        request_timeout_s=_positive(raw.get("request_timeout_s"), 120.0),
-        connect_timeout_s=_positive(raw.get("connect_timeout_s"), 10.0),
+        request_timeout_s=_seconds(raw, "request_timeout_s", 120.0),
+        connect_timeout_s=_seconds(raw, "connect_timeout_s", 10.0),
     )
     return ProviderProfile(
         _str(raw.get("name")),
@@ -530,6 +575,7 @@ def _budgets(value: JsonValue) -> AgentBudgets:
         any(not isinstance(v, int) or isinstance(v, bool) for v in ints.values())
         or not isinstance(timeout, int | float)
         or not isinstance(to_answer, int | float | None)
+        or isinstance(timeout, bool)
         or isinstance(to_answer, bool)
     ):
         _LOG.warning("settings: 'budgets' has a value of the wrong type; using the defaults")
@@ -652,7 +698,8 @@ def _finish(
     profiles: tuple[ProviderProfile, ...], active: str, data: JsonObject, budgets: AgentBudgets
 ) -> AppSettings:
     if not profiles:
-        _LOG.warning("settings: no valid provider profile; using the default profiles")
+        if data.keys() - _NOT_ABOUT_PROFILES:  # else the user did not try to add one
+            _LOG.warning("settings: no valid provider profile; using the default profiles")
         defaults = default_settings()
         profiles, fallback = defaults.profiles, defaults.active_profile
     else:
@@ -680,7 +727,8 @@ def _finish(
 
 def _from_v2(data: JsonObject) -> AppSettings:
     entries: list[tuple[str, ProviderProfile | Exception]] = []
-    for number, raw in enumerate(_objects(data.get("profiles")), start=1):
+    raw_profiles = data.get("profiles")
+    for number, raw in enumerate(raw_profiles if isinstance(raw_profiles, list) else [], start=1):
         try:
             entries.append((f"#{number}", _profile_v2(raw)))
         except ValueError as exc:
@@ -717,7 +765,7 @@ def _v1_profile(name: str, raw: JsonObject) -> ProviderProfile:
         _v1_kind(name, raw),
         _str(raw.get("base_url")),
         api_key=_str(raw.get("api_key")),
-        request_timeout_s=_positive(raw.get("timeout"), 120.0),
+        request_timeout_s=_seconds(raw, "timeout", 120.0),
     )
     return ProviderProfile(
         name,
@@ -745,7 +793,10 @@ def _from_v1(data: JsonObject) -> AppSettings:
     entries: list[tuple[str, ProviderProfile | Exception]] = []
     if isinstance(providers, dict):
         for name, raw in providers.items():
-            if not isinstance(raw, dict) or _v1_is_cluster(name, cast("JsonObject", raw)):
+            if not isinstance(raw, dict):
+                entries.append((repr(name), ValueError("a provider profile must be an object")))
+                continue
+            if _v1_is_cluster(name, cast("JsonObject", raw)):
                 continue
             try:
                 entries.append((repr(name), _v1_profile(name, cast("JsonObject", raw))))

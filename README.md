@@ -242,8 +242,12 @@ Not done yet:
   been tried in a full Kit app such as USD Composer.
 - The [live runs](#live-runs) are few: they show that a path works, not how often. The
   [evaluation](#evaluation-results) has three runs per scenario and model.
-- The MCP server for a USD file has not been tried in Claude Desktop or Claude Code. The one for the stage open in
-  Omniverse was tried with Claude Code and Codex, but outside Omniverse: nothing of it has run in Kit yet.
+- The newest code in `develop` has not run in Omniverse yet: LM Chat without its window, connecting again by
+  itself, the new files of the saved chats, the limit for long chats, the record of what the agent did, and the
+  MCP server for the open stage. They have tests that need no Omniverse. Only that server was also tried with
+  real models, in Claude Code and Codex, outside Omniverse.
+- Claude Code has connected to the MCP server for a USD file and listed its tools, but has not made an edit with
+  it. Claude Desktop has not been tried.
 - The MCP client has been used inside Kit with LM Chat's own server and with a small test server; not with
   other people's.
 - Kit versions other than 107.3.7, 110.4.1 and 110.4.2 are not tested. LM Chat does not refuse

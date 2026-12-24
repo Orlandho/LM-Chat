@@ -279,4 +279,5 @@ MCP server, at startup. The Kit tests turn it off and call `LMChatExtension.conn
 | `KitSceneGateway` commands, undo and rollback | `kit/tests/test_scene_gateway.py` | Kit, local |
 | Scene editing through `apply_scene_ops`, with undo | `kit/tests/test_editing.py` | Kit, local |
 | Saved chats in the window | `kit/tests/test_history.py` | Kit, local |
+| The MCP server for the open stage: questions, switch and closing | `kit/tests/test_live_server.py` | Kit, local |
 | `KitPythonExecutor` (stdout, one undo step, `sys.exit`) | `kit/tests/test_python_executor.py` | Kit, local |

@@ -97,6 +97,14 @@ def test_the_switch_makes_a_file_that_keeps_the_defaults(store: SettingsStore) -
         assert stat.S_IMODE(store.path.stat().st_mode) == 0o600
 
 
+def test_the_file_that_the_switch_makes_loads_without_a_warning(
+    store: SettingsStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    store.switch_live_server(on=True)
+    store.load()
+    assert not caplog.records
+
+
 def test_the_switch_changes_nothing_else_of_the_file(store: SettingsStore) -> None:
     """Not even what this version does not know, a key, or the format of v1."""
     files: list[dict[str, object]] = [
@@ -137,6 +145,36 @@ def test_the_switch_works_in_a_file_with_the_usual_comma_missing(store: Settings
     write(store, '{"allow_python_in_kit": true "schema_version": 2}')
     store.switch_live_server(on=True)
     assert (store.load().allow_python_in_kit, store.load().live_server) == (True, ON)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows makes links only for an administrator")
+@pytest.mark.parametrize("exists", [True, False])
+def test_the_switch_writes_the_file_that_a_link_leads_to(store: SettingsStore, exists: bool) -> None:
+    """Who keeps the settings in another folder, such as a repository, has a link here."""
+    real = store.path.parent / "repository" / "lm_chat.json"
+    real.parent.mkdir()
+    if exists:
+        real.write_text('{"schema_version": 2, "active_profile": "Ollama"}', encoding="utf-8")
+    store.path.symlink_to(Path("repository", "lm_chat.json"))
+    store.switch_live_server(on=True)
+    assert store.path.is_symlink()
+    assert json.loads(real.read_text(encoding="utf-8"))["live_server"]["enabled"] is True
+    assert (store.load().live_server, store.load().active_profile) == (
+        ON,
+        "Ollama" if exists else "LM Studio",
+    )
+    assert [path.name for path in real.parent.iterdir()] == [real.name]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows makes links only for an administrator")
+@pytest.mark.parametrize("target", ["not_connected/lm_chat.json", "settings.json"], ids=["no folder", "loop"])
+def test_the_switch_does_not_make_the_folder_that_a_link_leads_to(store: SettingsStore, target: str) -> None:
+    """It can be on a disk that is not connected: its file would still say the old choice."""
+    store.path.symlink_to(target)
+    with pytest.raises(ConfigError):
+        store.switch_live_server(on=True)
+    assert store.path.is_symlink()
+    assert not (store.path.parent / "not_connected").exists()
 
 
 @pytest.mark.parametrize("content", ["{", "[]", '{"a": tru}'])
