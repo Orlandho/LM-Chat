@@ -18,6 +18,7 @@ Behavior:
   ``KeyboardInterrupt`` inside it (the event loop, which normally handles Ctrl-C, is
   blocked until the code returns); the run then fails and is rolled back. Ctrl-C is
   then handed to the handler that was installed before, so the CLI cancels the turn.
+  SIGTERM and SIGHUP stop the code in the same way, if the host handles them.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from typing import NoReturn, Protocol
 
 from ..domain.errors import SceneError
 from ..scene.session_argument import without_session_argument
+from ..scene.stopping import stop_signals
 from ..tools.run_python import CodeExecutor, ExecutionOutcome, PythonHost
 from .terminal import clean
 
@@ -77,26 +79,31 @@ def _contained_exit(status: object = None, /) -> NoReturn:
 
 
 @contextlib.contextmanager
-def _ctrl_c_interrupts() -> Generator[None]:
-    """While the block runs on the main thread, SIGINT raises ``KeyboardInterrupt`` in it."""
+def _signals_interrupt() -> Generator[None]:
+    """While the block runs on the main thread, SIGINT raises ``KeyboardInterrupt`` in it.
+
+    So do the stop signals that the host handles. The others keep their default action.
+    """
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    interrupted = False
+    interrupted: list[int] = []
 
     def interrupt(signum: int, frame: FrameType | None) -> None:
-        nonlocal interrupted
-        interrupted = True
+        interrupted.append(signum)
         signal.default_int_handler(signum, frame)
 
-    previous = signal.signal(signal.SIGINT, interrupt)
+    stops = [number for number in stop_signals() if callable(signal.getsignal(number))]
+    previous = {number: signal.signal(number, interrupt) for number in (signal.SIGINT, *stops)}
     try:
         yield
     finally:
-        signal.signal(signal.SIGINT, previous if previous is not None else signal.default_int_handler)
-        # The default handler would raise here; the KeyboardInterrupt in the code is enough then.
-        if interrupted and callable(previous) and previous is not signal.default_int_handler:
-            previous(signal.SIGINT, None)
+        for number, old in previous.items():
+            signal.signal(number, old if old is not None else signal.default_int_handler)
+        for number, old in previous.items():
+            # The default handler would raise here; the KeyboardInterrupt in the code is enough then.
+            if number in interrupted and callable(old) and old is not signal.default_int_handler:
+                old(number, None)
 
 
 def _format_error(exc: BaseException) -> str:
@@ -133,7 +140,7 @@ class StagePythonExecutor(CodeExecutor):
         buffer = io.StringIO()
         error: str | None = None
         try:
-            with _ctrl_c_interrupts(), contextlib.redirect_stdout(buffer):
+            with _signals_interrupt(), contextlib.redirect_stdout(buffer):
                 exec(compiled, namespace)  # noqa: S102 - user-approved code; see the module docstring
         except BaseException as exc:  # also SystemExit, KeyboardInterrupt and asyncio.CancelledError
             error = f"{_format_error(exc)}\n{self._roll_back(before)}"

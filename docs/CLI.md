@@ -27,13 +27,18 @@ python -m orlandodorival.lm_chat.cli --stage scene.usda --provider gemini --mode
 | Option | Effect |
 |---|---|
 | `--provider NAME`, `--model ID` | Profile (`lm_studio`, `ollama`, `openai`, `anthropic`, `gemini`, `gemini_openai`, `nvidia`, or one from the settings file) and model. Keys come from the environment, as in [CONFIGURATION.md](CONFIGURATION.md). |
-| `--settings FILE`, `--no-mcp` | Settings file (default: the one Kit uses); do not start its MCP servers. |
+| `--settings FILE`, `--no-mcp` | Settings file (default: `$LM_CHAT_SETTINGS_PATH`, else the one Kit uses); do not start its MCP servers. |
 | `--prompt TEXT` | Run this turn and exit instead of the REPL. Repeat it for more turns. |
 | `--approve-writes`, `--deny-all` | Approve stage changes without asking, or deny every change. |
 | `--save`, `--save-as FILE` | At the end, write the changes back to the stage file, or to another `.usda`, `.usdc` or `.usd` file. |
 | `--overwrite` | Let `--save-as` and `/save FILE` replace an existing file. |
 | `--enable-run-python` | Offer `run_python`, run in the CLI process. Off by default. The field `allow_python_in_kit` of the settings file is only for Kit: it does not turn it on here. |
 | `--json` | One JSON object per event on stdout (format in `cli/output.py`). |
+
+**Servers and containers.** `LM_CHAT_PROVIDER`, `LM_CHAT_BASE_URL`, `LM_CHAT_MODEL` and
+`LM_CHAT_SETTINGS_PATH` replace the settings file, and `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` name
+the proxy: see [CONFIGURATION.md](CONFIGURATION.md#environment-variables). An option wins over its
+variable. The CLI needs no home folder and no disk that can be written, except to save.
 
 **Approvals.** READ tools run without asking. Each WRITE call (`apply_scene_ops`) and each
 EXTERNAL call (`run_python`, MCP) shows the tool, its effect and a preview, then asks
@@ -55,6 +60,14 @@ compressed. After the first `run_python` of a session, each `apply_scene_ops` ta
 root layer too, because the code can have left something behind that edits the stage. In a large file
 every change is then slower: about 1.7 s with 100,000 prims.
 
+**When the system stops it.** SIGTERM (a service or a container that ends) and SIGHUP (the terminal
+or SSH session is gone) end the session at once, on Linux and macOS. The scene operation that is
+running finishes, `run_python` code is stopped and rolled back, and the MCP servers that the CLI
+started are closed, which takes about 4 seconds at most. Nothing is saved, not even with `--save` or
+`--save-as`, because the work is unfinished: the CLI says how many changes are lost. Each
+`apply_scene_ops` and `run_python` call that worked is one. With `--json` the number is `changes` in
+the object `not_saved`.
+
 **Notices.** A line in brackets says when an answer is incomplete and why (output limit, content
 filter, context window), when the conversation did not fit the model and was sent again shortened,
 and when the model declined a turn, which is then not sent again. The details are in
@@ -73,12 +86,14 @@ and that turn is not sent again either.
 | 2 | Usage error. |
 | 3 | Incomplete: a `--prompt` turn used up its tool round or repair budget, even if the model then answered, or ended with a tool call written as text instead of an answer. The changes you approved are still saved when `--save` or `--save-as` is given. |
 | 130 | Interrupted. |
+| 143, 129 | Stopped by SIGTERM, by SIGHUP. systemd takes 143 as a failure unless the unit has `SuccessExitStatus=143`. |
 
 A save never replaces work by surprise: `--save` refuses if the stage file changed on disk
 since it was opened, other existing files need `--overwrite` (in the REPL,
 `/save --overwrite FILE`), and a file the stage uses as a sublayer or reference is always
-refused, and so is a stage that USD could not open again after the save. Nothing is saved at the end if a `--prompt` turn failed, if Ctrl-C ended the
-session, or if a cancelled turn left changes that you did not undo.
+refused, and so is a stage that USD could not open again after the save. Nothing is saved at the end if
+a `--prompt` turn failed, if Ctrl-C or a signal ended the session, or if a cancelled turn left changes
+that you did not undo.
 
 Example (REPL, scripted provider; the model's text will differ):
 

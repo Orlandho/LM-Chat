@@ -9,7 +9,7 @@ from enum import StrEnum
 from typing import TypeAlias
 
 from ..domain.events import ReasoningDelta, StreamError, TextDelta
-from ..domain.messages import Message, ToolCall, ToolResult
+from ..domain.messages import Message, Role, ToolCall, ToolResult
 from ..domain.tools import ToolEffect
 
 
@@ -131,6 +131,10 @@ UNSENT_TEXT = (
     "but it is not sent to the model again, because it could make the model decline your next messages "
     "too. If it keeps declining, start a new chat."
 )
+UNFINISHED_TEXT = (
+    "This turn did not finish: it was stopped, LM Chat was closed, or the provider failed. What it had "
+    "changed by then stays, unless you undid it."
+)
 CUT_TEXTS = {
     CutBy.OUTPUT_LIMIT: "The answer is incomplete: it reached the output token limit.",
     CutBy.CONTENT_FILTER: "The answer is incomplete: a content filter of the provider stopped it.",
@@ -154,6 +158,17 @@ def answer_notice(event: TurnFinished) -> str | None:
     if any(message.unsent for message in event.new_messages):
         notices.append(UNSENT_TEXT)
     return " ".join(notices) or None
+
+
+def saved_turn_notice(last: Message) -> str | None:
+    """What a host shows under a turn of a saved chat that ends with ``last``; None if nothing is special.
+
+    A turn that finished ends with an answer. One that was interrupted has a tool result or the
+    user's own message at its end, so the file needs no mark, and chats saved before have it too.
+    """
+    if last.unsent:
+        return UNSENT_TEXT
+    return None if last.role is Role.ASSISTANT else UNFINISHED_TEXT
 
 
 AgentEvent: TypeAlias = (

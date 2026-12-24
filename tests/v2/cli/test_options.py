@@ -94,6 +94,32 @@ def test_unknown_provider_lists_the_choices(tmp_path: Path) -> None:
         resolve_settings(_parse("--settings", str(file), "--provider", "nope"))
 
 
+def test_an_option_wins_over_its_variable(tmp_path: Path) -> None:
+    file = write_settings(tmp_path / "s.json")
+    environ = {"LM_CHAT_PROVIDER": "openai", "LM_CHAT_BASE_URL": "https://gw/v1", "LM_CHAT_MODEL": "env"}
+
+    from_variables = resolve_settings(_parse("--settings", str(file)), environ).profile()
+    assert (from_variables.name, from_variables.default_model) == ("OpenAI", "env")
+    assert from_variables.config.base_url == "https://gw/v1"
+
+    model = resolve_settings(_parse("--settings", str(file), "--model", "typed"), environ).profile()
+    assert (model.name, model.default_model) == ("OpenAI", "typed")
+    assert model.config.base_url == "https://gw/v1"
+
+    other = resolve_settings(_parse("--settings", str(file), "--provider", "scripted"), environ).profile()
+    assert (other.name, other.default_model) == ("Scripted", "m-1")
+    assert other.config.base_url == "http://127.0.0.1:9/v1"
+
+
+def test_the_settings_option_wins_over_its_variable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        "LM_CHAT_SETTINGS_PATH", str(write_settings(tmp_path / "variable.json", "from-variable"))
+    )
+    typed = write_settings(tmp_path / "typed.json", "from-option")
+    assert resolve_settings(_parse()).profile().default_model == "from-variable"
+    assert resolve_settings(_parse("--settings", str(typed))).profile().default_model == "from-option"
+
+
 def test_model_rounds_and_mcp_adjustments(tmp_path: Path) -> None:
     server = {"name": "fs", "command": "npx", "args": ["server"]}
     file = write_settings(tmp_path / "s.json", mcp_servers=[server], budgets={"max_tool_rounds": 5})

@@ -34,7 +34,8 @@ script can follow a turn. Every object has a ``type``:
   ``status``). A turn that Ctrl-C cancelled has one, with the reason ``stopped`` and before
   ``cancelled``, only if a call that can change something had started;
 - notices: ``cancelled``, ``undo``, ``saved``, ``not_saved``, ``error``, ``info``,
-  each with a ``message`` and sometimes a ``path``.
+  each with a ``message`` and sometimes a ``path``. ``not_saved`` has ``changes`` too, how many
+  are lost, when the session was stopped before its end (SIGTERM, SIGHUP, a second Ctrl-C).
 
 Strings are escaped to ASCII, so the stream is safe on any console encoding.
 """

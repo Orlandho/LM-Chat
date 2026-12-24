@@ -34,6 +34,10 @@ Undo and saving
     without it. When it could not be made, or a layer that was missing then is now open,
     ``save_stage`` has it made again first.
 
+    A server that stops asks ``unsaved_changes`` what would be lost, and can save it with
+    ``save_at_exit``, under the same rules but with a shorter wait: whoever stops the
+    server ends it by force after some seconds.
+
 Apart from that wait, which comes before the save touches the stage, a call runs start to
 finish without awaiting anything, so concurrent requests cannot interleave on the stage.
 """
@@ -41,6 +45,7 @@ finish without awaiting anything, so concurrent requests cannot interleave on th
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import logging
 import os
@@ -69,7 +74,9 @@ from ..domain.errors import ConfigError, SceneError, ToolArgumentError, ToolErro
 from ..domain.tools import ToolEffect
 from ..domain.values import JsonObject
 from ..scene.gateway import SceneGateway
+from ..scene.stopping import UnsavedChanges
 from ..scene.undo_limit import MAX_UNDO_BYTES, drop_oldest
+from ..scene.user_path import expand_user
 from ..tools._text import quote_line
 from ..tools.base import Tool
 from ..tools.scene_tools import make_scene_tools
@@ -86,6 +93,8 @@ SAVE_TOOL = "save_stage"
 MAX_UNDO_STEPS = 50
 # How long save_stage waits for the list of the stage's files. Usually it is ready by then.
 SAVE_WAIT_SECONDS = 20.0
+# How long save_at_exit waits for it. Stopping has to take less than 5 seconds.
+EXIT_WAIT_SECONDS = 3.0
 # Claude Code moves a result over 50,000 characters to a file (code.claude.com/docs/en/mcp).
 MAX_TEXT_CHARS = 40_000
 MAX_STRUCTURED_CHARS = 40_000
@@ -156,9 +165,10 @@ def check_save_target(stage: ServedStage, files: StageFiles, save_to: Path) -> P
 
     Raises:
         ConfigError: it is the input file (also through a link) or a layer the stage has
-            open, it does not have a USD extension, or its folder does not exist.
+            open, it does not have a USD extension, its folder does not exist, or it starts
+            with ``~`` and there is no home folder.
     """
-    target = save_to.expanduser().resolve()
+    target = expand_user(save_to, ConfigError).resolve()
     if _same_file(target, stage.path):
         raise ConfigError(f"--save-to must not be the --stage file: {target}")
     if files.opened(target):
@@ -204,6 +214,7 @@ class StageServer:
             if tool.spec.effect is not ToolEffect.EXTERNAL
         }
         self._undo: deque[str] = deque(maxlen=MAX_UNDO_STEPS)
+        self._unsaved = UnsavedChanges()
         if allow_writes:
             stage.checkpoint()  # prepares the stage for undo now, so that the first change does not wait
         self._listed = self._list()
@@ -222,6 +233,31 @@ class StageServer:
         """End the background process that lists the stage's files, if it still runs."""
         if self._files is not None:
             self._files.stop()
+
+    @property
+    def unsaved_changes(self) -> int:
+        """How many changes no saved file has. An ``undo_last`` after a save counts as one."""
+        return self._unsaved.count
+
+    def save_at_exit(self) -> Path:
+        """Do what ``save_stage`` does and return the path, for a server that stops: it blocks.
+
+        Raises:
+            ConfigError: ``save_to`` is not given, or is a file the stage uses.
+            SceneError: the list of the stage's files is not ready in ``EXIT_WAIT_SECONDS`` or
+                cannot be made, or the file cannot be written.
+        """
+        files, save_to = self._saving()
+        deadline = time.monotonic() + EXIT_WAIT_SECONDS
+        concurrent.futures.wait({files.listing}, timeout=EXIT_WAIT_SECONDS)
+        if files.outdated:
+            files.start()
+            concurrent.futures.wait({files.listing}, timeout=max(0.0, deadline - time.monotonic()))
+        if not files.listing.done():
+            raise SceneError(
+                f"the check of which files the stage uses did not end in {EXIT_WAIT_SECONDS:g} seconds"
+            )
+        return self._export(self._checked_target(files, save_to))
 
     @property
     def tool_names(self) -> tuple[str, ...]:
@@ -311,8 +347,10 @@ class StageServer:
             # A rollback that failed left changes behind: keep them undoable.
             if self._stage.checkpoint() != before:
                 self._add_undo_step(before)
+                self._unsaved.add()
             raise
         self._add_undo_step(before)
+        self._unsaved.add()
         return _result(_cut(text), self._gateway.take(), "The change is in memory only.")
 
     def _add_undo_step(self, before: str) -> None:
@@ -326,29 +364,46 @@ class StageServer:
             return _result("Nothing to undo.", {"undone": False, "remaining_steps": 0}, "")
         self._stage.restore(self._undo[-1])
         self._undo.pop()
+        self._unsaved.undone_to(self._unsaved.made - 1)
         remaining = len(self._undo)
         text = f"Reverted the last change. {remaining} more can be undone."
         return _result(text, {"undone": True, "remaining_steps": remaining}, "")
 
     async def _save(self) -> CallToolResult:
-        if self._save_to is None or self._files is None:
-            raise ConfigError("no --save-to was given")
+        files, save_to = self._saving()
         deadline = asyncio.get_running_loop().time() + SAVE_WAIT_SECONDS
-        await self._wait_for_list(self._files, deadline)
-        if self._files.outdated:
-            self._files.start()
-        await self._wait_for_list(self._files, deadline)  # also when another save started it
-        # Nothing is awaited from here on. The target is checked again because it may have
-        # become a link to one of the stage's files since start-up.
-        target = check_save_target(self._stage, self._files, self._save_to)
+        await self._wait_for_list(files, deadline)
+        if files.outdated:
+            files.start()
+        await self._wait_for_list(files, deadline)  # also when another save started it
+        # Nothing is awaited from here on.
         try:
-            used = self._files.contains(target)
+            target = self._checked_target(files, save_to)
         except SceneError as error:
             raise SceneError(f"Nothing was saved, and the changes are still in memory: {error}") from error
-        if used:
-            raise ConfigError(f"--save-to must not be a file the stage uses: {target}")
-        path = self._stage.export(target)
+        path = self._export(target)
         return _result(f"Saved the stage to {path}", {"path": str(path)}, "")
+
+    def _saving(self) -> tuple[StageFiles, Path]:
+        if self._save_to is None or self._files is None:
+            raise ConfigError("no --save-to was given")
+        return self._files, self._save_to
+
+    def _checked_target(self, files: StageFiles, save_to: Path) -> Path:
+        """``save_to``, if it can be written now. Raises ConfigError, and SceneError without a list of files.
+
+        It is checked again at each save because it may have become a link to one of the stage's files
+        since start-up.
+        """
+        target = check_save_target(self._stage, files, save_to)
+        if files.contains(target):
+            raise ConfigError(f"--save-to must not be a file the stage uses: {target}")
+        return target
+
+    def _export(self, target: Path) -> Path:
+        path = self._stage.export(target)
+        self._unsaved.saved()
+        return path
 
     @staticmethod
     async def _wait_for_list(files: StageFiles, deadline: float) -> None:

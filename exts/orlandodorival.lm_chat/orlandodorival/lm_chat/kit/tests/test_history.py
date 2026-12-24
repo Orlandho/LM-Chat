@@ -31,7 +31,14 @@ from omni import ui
 from omni.kit import ui_test
 
 from ...agent.approval import ApprovalDecision
-from ...agent.events import UNSENT_TEXT, AgentEvent, ToolCallFinished, ToolCallStarted, TurnFinished
+from ...agent.events import (
+    UNFINISHED_TEXT,
+    UNSENT_TEXT,
+    AgentEvent,
+    ToolCallFinished,
+    ToolCallStarted,
+    TurnFinished,
+)
 from ...agent.tool_calling_loop import ToolCallingAgentLoop
 from ...app.history import QUARANTINE_DIR, STORAGE_PATH_VARIABLE, ChatSession, HistoryStore
 from ...app.sessions import SessionManager
@@ -398,12 +405,13 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         self.assertIn("applied", repr(provider.requests[0].messages))
 
     async def test_closing_saves_the_turn_that_it_stops(self) -> None:
-        """That turn ends after the window is gone, and it is saved once."""
+        """That turn ends after the window is gone, and it is saved once. The next window says so."""
         turn = await self._change_and_hang()
         await _restart(self._extension)
         self.assertTrue(turn.cancelled())
         self.assertEqual(len(self._files()), 1)
         self._assert_change_kept(self._extension.controller.history)
+        self.assertEqual(self._extension.window.transcript()[-1], ("notice", UNFINISHED_TEXT))
 
     async def test_closing_during_a_turn_keeps_the_turns_another_app_saved(self) -> None:
         """The stopped turn goes to a separate chat, as every other save at closing."""
@@ -756,6 +764,38 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         self.assertIn(f"Chat history not saved: cannot write {name}: No space left on device", notices)
         for text in (offer, *notices):
             self.assertNotIn(self._folder.name, text)
+
+    async def test_a_save_that_breaks_does_not_make_a_good_turn_a_failed_one(self) -> None:
+        """Whatever stops the save, the answer stays, the window is ready, and a notice says it."""
+        await self._connect(ScriptedProvider([_answer("Here it is."), _answer("Again.")]))
+        with patch.object(HistoryStore, "save", side_effect=PermissionError(13, "Permission denied")):
+            await self._chat("Hello")
+        controller, window = self._extension.controller, self._extension.window
+        self.assertTrue(controller.status.startswith("Ready."), controller.status)
+        self.assertEqual([text for kind, text in window.transcript() if kind == "error"], [])
+        self.assertIn(("assistant", "Here it is."), window.transcript())
+        notices = [text for kind, text in window.transcript() if kind == "notice"]
+        self.assertEqual(notices, ["Chat history not saved: unexpected error. See the log for details."])
+
+        await self._chat("And now?")  # this save works, and has both turns
+        self.assertIn("Here it is.", self._files()[0].read_text(encoding="utf-8"))
+
+    async def test_with_no_home_folder_the_window_works_and_says_that_chats_are_not_saved(self) -> None:
+        """As in a container. The chats stay in memory, as with the setting off."""
+        del os.environ[STORAGE_PATH_VARIABLE]  # ``tearDown`` puts back what there was
+        with patch.object(Path, "home", side_effect=RuntimeError("Could not determine home directory.")):
+            await _restart(self._extension)
+        controller, window = self._extension.controller, self._extension.window
+        self.assertIsNone(controller.sessions)
+        notices = [text for kind, text in window.transcript() if kind == "notice"]
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn("Chats are not saved: this user has no home folder", notices[0])
+
+        await self._connect(ScriptedProvider([_answer("Hi.")]))
+        await self._chat("Hello")
+        self.assertIn(("assistant", "Hi."), window.transcript())
+        self.assertTrue(controller.new_chat())
+        self.assertEqual(self._files(), [])
 
     async def test_a_failed_save_does_not_stop_the_shutdown(self) -> None:
         """What was saved before is still there after the restart."""

@@ -6,14 +6,21 @@ Stdout carries the protocol and nothing else: before USD loads, file descriptor 
 pointed at stderr for the rest of the process, and only the transport keeps the real one.
 Logs, usage errors and USD's own messages go to stderr.
 
+However the server ends (``_Ending``), the call that is running finishes first, and then the
+log says how many changes no file has, or, with ``--save-on-exit``, they are saved to
+``--save-to``. Clients give a server about two seconds, so nothing here takes long.
+
 Exit codes: 0 the client disconnected (it closed stdin, or stdout before a reply), 1 the
-stage could not be opened or a package is missing, 2 usage error, 130 interrupted.
+stage could not be opened, a package is missing or ``--save-on-exit`` could not save, 2 usage
+error, 130 interrupted, 143 stopped by SIGTERM, 129 by SIGHUP. While the stage is still being
+opened, the signal itself ends the process, which shells show with the same codes.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import io
 import logging
 import os
@@ -21,9 +28,17 @@ import signal
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 
-from ..domain.errors import ConfigError, SceneUnavailableError
+from ..domain.errors import ConfigError, SceneError, SceneUnavailableError
+from ..scene.stopping import (
+    changes_were,
+    exit_code_for,
+    handled_by,
+    let_signals_stop_the_start,
+    signals_wake,
+    stop_signals,
+)
 
 if TYPE_CHECKING:
     from .server import StageServer
@@ -35,6 +50,8 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
 EXIT_INTERRUPTED = 130
+# SIGBREAK (Ctrl-Break) exists only on Windows.
+_INTERRUPTS = tuple(getattr(signal, name) for name in ("SIGINT", "SIGBREAK") if hasattr(signal, name))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -55,6 +72,12 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help="serve save_stage, which writes FILE (never a file the stage uses); needs --allow-writes",
     )
+    parser.add_argument(
+        "--save-on-exit",
+        action="store_true",
+        help="when the server ends with changes that are not saved, write them to the --save-to FILE, "
+        "replacing it; needs --save-to",
+    )
     return parser
 
 
@@ -65,14 +88,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     args = build_parser().parse_args(argv)
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    let_signals_stop_the_start()
     client = _take_stdout()
     try:
-        server = _open(args.stage, allow_writes=args.allow_writes, save_to=args.save_to)
-        try:
-            _LOG.info("serving %s with tools: %s", args.stage, ", ".join(server.tool_names))
-            asyncio.run(_serve(server, client))
-        finally:
-            server.close()
+        return _run(args, client)
     except KeyboardInterrupt:
         return EXIT_INTERRUPTED
     except ModuleNotFoundError as error:
@@ -84,7 +103,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _fail(EXIT_ERROR, str(error))
     except ConfigError as error:
         return _fail(EXIT_USAGE, str(error))
-    return EXIT_OK
 
 
 def _take_stdout() -> int:
@@ -103,36 +121,100 @@ def _take_stdout() -> int:
     return client
 
 
-def _open(stage: Path, *, allow_writes: bool, save_to: Path | None) -> StageServer:
+def _run(args: argparse.Namespace, client: int) -> int:
     from ..scene.usd_file import UsdFileStage  # noqa: PLC0415 - pxr loads only when a stage is opened
     from .server import StageServer  # noqa: PLC0415 - the MCP SDK is an optional extra
 
-    return StageServer(UsdFileStage.open(stage), allow_writes=allow_writes, save_to=save_to)
+    if args.save_on_exit and args.save_to is None:
+        raise ConfigError("--save-on-exit needs --save-to: it is the file to save to")
+    stage = UsdFileStage.open(args.stage)
+    ending = _Ending(save=args.save_on_exit)
+    # Before the server exists, because it starts a process that has to end with it.
+    with handled_by(ending.on_signal, (*_INTERRUPTS, *stop_signals())):
+        ending.server = StageServer(stage, allow_writes=args.allow_writes, save_to=args.save_to)
+        _LOG.info("serving %s with tools: %s", args.stage, ", ".join(ending.server.tool_names))
+        try:
+            asyncio.run(_serve(ending.server, client, ending))
+        except BaseException:
+            ending.finish(EXIT_ERROR)
+            raise
+        return ending.finish(EXIT_OK)
 
 
-async def _serve(server: StageServer, client: int) -> None:
+async def _serve(server: StageServer, client: int, ending: _Ending) -> None:
     import anyio  # noqa: PLC0415 - comes with the MCP SDK
     from mcp.server.stdio import stdio_server  # noqa: PLC0415 - the MCP SDK is an optional extra
 
     loop = asyncio.get_running_loop()
-
-    def stop(code: int) -> None:
-        # Between two callbacks of the loop, so never in the middle of a tool call.
-        loop.call_soon_threadsafe(_exit_now, server, code)
-
-    for name in ("SIGINT", "SIGBREAK"):  # SIGBREAK (Ctrl-Break) exists only on Windows
-        if hasattr(signal, name):
-            signal.signal(getattr(signal, name), lambda _signal, _frame: stop(EXIT_INTERRUPTED))
-    output = anyio.wrap_file(_ClientOutput(client, on_closed=lambda: stop(EXIT_OK)))
-    async with stdio_server(stdout=output) as (read_stream, write_stream):
-        await server.server.run(read_stream, write_stream, server.server.create_initialization_options())
+    output = anyio.wrap_file(_ClientOutput(client, on_closed=lambda: ending.ask(EXIT_OK)))
+    with signals_wake(loop):
+        ending.watch(loop)
+        async with stdio_server(stdout=output) as (read_stream, write_stream):
+            await server.server.run(read_stream, write_stream, server.server.create_initialization_options())
 
 
-def _exit_now(server: StageServer, code: int) -> None:
-    """End the process without waiting for the SDK's thread, which is blocked reading stdin."""
-    server.close()
-    logging.shutdown()
-    os._exit(code)
+class _Ending:
+    """How the process ends. Whoever asks first decides the exit code; what comes later changes nothing.
+
+    A signal, or a client that closed stdout, ends the process between two callbacks of the event
+    loop, so never in the middle of a tool call. It does not wait for the SDK's thread, which is
+    blocked reading stdin. A client that closes stdin ends the loop itself, and ``finish`` follows.
+    Either way a signal that arrives during ``finish`` cannot cut it short.
+    """
+
+    def __init__(self, *, save: bool) -> None:
+        self.server: StageServer | None = None
+        self._save = save
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._code: int | None = None
+
+    def on_signal(self, number: int, _frame: object) -> None:
+        """The handler of the signals that end the server."""
+        self.ask(EXIT_INTERRUPTED if number in _INTERRUPTS else exit_code_for(number))
+
+    def ask(self, code: int) -> None:
+        """End the process with ``code`` as soon as no tool call runs. From any thread."""
+        if self._code is None:
+            self._code = code
+        if self._loop is not None:
+            with contextlib.suppress(RuntimeError):  # the loop has closed: the process is ending already
+                self._loop.call_soon_threadsafe(self._end_now)
+
+    def watch(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Use ``loop`` from now on, also for a signal that came before it ran."""
+        self._loop = loop
+        if self._code is not None:
+            loop.call_soon(self._end_now)
+
+    def _end_now(self) -> NoReturn:
+        code = self.finish(EXIT_OK if self._code is None else self._code)
+        logging.shutdown()
+        os._exit(code)
+
+    def finish(self, code: int) -> int:
+        """Save or count the changes that no file has, and end the server's own process.
+
+        Returns the exit code: ``code``, or ``EXIT_ERROR`` if the changes should have been saved
+        and were not.
+        """
+        server = self.server
+        if server is None:
+            return code
+        if (count := server.unsaved_changes) and not self._save:
+            _LOG.warning("the server ends, and %s not saved", changes_were(count))
+        elif count:
+            try:
+                path = server.save_at_exit()
+            except (ConfigError, SceneError) as error:
+                _LOG.error("the server ends, and %s not saved: %s", changes_were(count), error)
+                code = EXIT_ERROR
+            except Exception:
+                _LOG.exception("the server ends, and %s not saved: unexpected error", changes_were(count))
+                code = EXIT_ERROR
+            else:
+                _LOG.info("the server ends, and %s saved to %s", changes_were(count), path)
+        server.close()
+        return code
 
 
 class _ClientOutput(io.TextIOWrapper):

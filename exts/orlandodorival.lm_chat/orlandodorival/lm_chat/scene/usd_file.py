@@ -67,6 +67,7 @@ from .layer_history import LayerHistory, UnreadableVersionError, Version, WayBac
 from .list_stage_files import is_remote, path_key
 from .session_argument import SESSION_ARGUMENT, first_line, without_session_argument
 from .usd_gateway import UsdSceneGateway
+from .user_path import expand_user
 
 _LOGGER = logging.getLogger(__name__)
 _CRATE_MAGIC = b"PXR-USDC"
@@ -119,7 +120,7 @@ class UsdFileStage:
         Raises:
             SceneUnavailableError: the file does not exist or usd-core cannot open it.
         """
-        file = Path(path).expanduser().resolve()
+        file = expand_user(path, SceneUnavailableError).resolve()
         if not file.is_file():
             raise SceneUnavailableError(f"no such file: {file}")
         stamp, opened_at = _stamp(file), time.time_ns()
@@ -372,7 +373,7 @@ class UsdFileStage:
             SceneError: the folder does not exist (it is not created), the target is
                 another file the stage is made of, or the file could not be written.
         """
-        target = Path(path).expanduser().resolve()
+        target = expand_user(path, SceneError).resolve()
         if not target.parent.is_dir():
             raise SceneError(f"could not write {target}: the folder {target.parent} does not exist")
         if _same_file(target, self._path):
