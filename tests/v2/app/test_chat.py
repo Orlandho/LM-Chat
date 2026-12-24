@@ -1,0 +1,1052 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""``app.chat.ChatController``: sending, Stop, saving after each turn, and changing chats.
+
+The controller, the agent loop, the session manager and the files are the real ones. Only the model and
+the tools are scripted, and ``RecordingView`` is where Kit has its window. What the window draws, and that
+its buttons reach the controller, is checked in Kit (``kit/tests/test_smoke.py``, ``test_history.py``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Callable, Generator, Sequence
+from contextlib import contextmanager
+from itertools import count
+from pathlib import Path
+
+import pytest
+
+from orlandodorival.lm_chat.agent import (
+    AgentEvent,
+    AgentLoop,
+    AgentSettings,
+    ApprovalDecision,
+    ApprovalGate,
+    ApprovalRequest,
+    SessionApproval,
+    ToolCallFinished,
+    ToolCallingAgentLoop,
+    ToolCallStarted,
+    TurnEndReason,
+    TurnFinished,
+)
+from orlandodorival.lm_chat.app import _files
+from orlandodorival.lm_chat.app.chat import DISCARD_LABEL, ChatController, ChatView
+from orlandodorival.lm_chat.app.history import (
+    QUARANTINE_DIR,
+    HistoryStore,
+    SessionSummary,
+    default_history_dir,
+)
+from orlandodorival.lm_chat.app.sessions import SessionManager
+from orlandodorival.lm_chat.domain import (
+    Message,
+    ProviderErrorKind,
+    Role,
+    StreamError,
+    StreamEvent,
+    TextDelta,
+    ToolEffect,
+)
+from orlandodorival.lm_chat.tools.base import Tool
+
+from ..agent.fakes import FakeProvider, FakeTool, Script, error_round, text_round, tool_round
+
+TIMEOUT_S = 30.0  # only a broken test waits this long
+EDIT = tool_round(("c1", "edit", "{}"))
+SAVED = (Message.user("First"), Message.assistant("Saved."))
+FAILED = (*SAVED, Message.user("Failed"))
+
+
+class RecordingView(ChatView):
+    """What a window would show. ``broken`` names the methods that raise, as omni.ui can."""
+
+    def __init__(self, *broken: str) -> None:
+        self.broken = broken
+        self.unshown: tuple[type[AgentEvent], ...] = ()  # the kinds of event that ``show_event`` refuses
+        self.statuses: list[str] = []
+        self.transcript: list[tuple[str, object]] = []
+        self.listed: tuple[str, ...] = ()
+        self.current = ""
+        self.offer = ""
+        self.approved: bool | None = None
+
+    def _check(self, name: str) -> None:
+        if name in self.broken:
+            raise TypeError(f"{name} refused")
+
+    def notices(self) -> list[object]:
+        return [what for kind, what in self.transcript if kind == "notice"]
+
+    def events(self) -> list[object]:
+        return [what for kind, what in self.transcript if kind == "event"]
+
+    def set_status(self, text: str) -> None:
+        self.statuses.append(text)
+
+    def turn_started(self, user_text: str) -> None:
+        self.transcript.append(("user", user_text))
+
+    def show_event(self, event: AgentEvent) -> None:
+        if isinstance(event, self.unshown):
+            raise TypeError("refused")
+        self.transcript.append(("event", event))
+
+    def turn_stopped(self) -> None:
+        self.transcript.append(("stopped", ""))
+
+    def turn_failed(self, message: str) -> None:
+        self.transcript.append(("failed", message))
+
+    def show_notice(self, text: str) -> None:
+        self._check("show_notice")
+        self.transcript.append(("notice", text))
+
+    def show_messages(self, messages: Sequence[Message]) -> None:
+        self._check("show_messages")
+        self.transcript = [("message", message) for message in messages]
+
+    def show_sessions(self, sessions: Sequence[SessionSummary], current_id: str) -> None:
+        self._check("show_sessions")
+        self.listed = tuple(s.id for s in sessions)
+        self.current = current_id
+
+    def show_discard_offer(self, text: str) -> None:
+        self._check("show_discard_offer")
+        self.offer = text
+
+    def show_session_approval(self, active: bool) -> None:
+        self._check("show_session_approval")
+        self.approved = active
+
+
+class Gate(ApprovalGate):
+    """Approves what it is asked. ``remember`` also opts in for the session, as the box of the prompt does."""
+
+    def __init__(self, session: SessionApproval) -> None:
+        self._session = session
+        self.remember = False
+        self.asked = 0
+
+    async def request(self, request: ApprovalRequest) -> ApprovalDecision:
+        if not self._session.covers(request):
+            self.asked += 1
+            if self.remember:
+                self._session.remember(self._session.stage_key())
+        return ApprovalDecision.APPROVED
+
+
+class Hang:
+    """A round that waits until the turn is cancelled. ``reached`` tells that it waits."""
+
+    def __init__(self) -> None:
+        self.reached = asyncio.Event()
+
+    async def __call__(self) -> AsyncIterator[StreamEvent]:
+        self.reached.set()
+        await asyncio.Event().wait()
+        yield TextDelta("never")
+
+
+class App:
+    """The chat as ``kit/extension.py`` builds it, over the files of ``folder``."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self._clock = count(1_800_000_000.0).__next__  # one second later on every call
+        self.start()
+
+    def start(self, view: RecordingView | None = None) -> None:
+        self.sessions = self.manager()
+        approval = SessionApproval()
+        self.gate = Gate(approval)
+        self.controller = ChatController(self.sessions, approval)
+        self.view = view or RecordingView()
+        self.controller.bind_view(self.view)
+        self.controller.restore_latest()
+
+    def restart(self) -> None:
+        """Close and start again, with no turn running."""
+        self.controller.close()
+        self.start()
+
+    def manager(self) -> SessionManager:
+        """The saved chats, as this app and any other one on the same folder has them."""
+        return SessionManager(HistoryStore(self.folder), clock=self._clock)
+
+    def connect(self, *scripts: Script, tools: Sequence[Tool] = ()) -> FakeProvider:
+        provider = FakeProvider(*scripts)
+        settings = AgentSettings("test-model", "You are a test assistant.")
+        loop = ToolCallingAgentLoop(provider, tools, self.gate, None, settings)
+        self.controller.attach(loop, "test-model")
+        return provider
+
+    def send(self, text: str) -> asyncio.Task[None]:
+        turn = self.controller.submit(text)
+        assert turn is not None
+        return turn
+
+    async def chat(self, text: str) -> None:
+        await asyncio.wait_for(self.send(text), TIMEOUT_S)
+
+    async def change_and_hang(self) -> asyncio.Task[None]:
+        """Start a turn that makes a change and then waits for the model."""
+        hang = Hang()
+        self.connect(EDIT, hang, tools=[_edit_tool()])
+        turn = self.send("Make a cube")
+        await asyncio.wait_for(hang.reached.wait(), TIMEOUT_S)
+        return turn
+
+    async def fail_a_turn(self) -> Path:
+        """One saved turn, then one that a provider error ends (``FAILED``). Returns the file."""
+        self.connect(text_round("Saved."), error_round("Down."))
+        await self.chat("First")
+        await self.chat("Failed")
+        assert self.controller.history == FAILED
+        path = self.folder / f"{self.sessions.current.id}.jsonl"
+        assert "Failed" not in path.read_text(encoding="utf-8")
+        return path
+
+    async def two_chats(self) -> tuple[str, str]:
+        """A saved chat, and the open one with an unsaved turn (``FAILED``). Returns their ids."""
+        self.connect(text_round("Other."))
+        await self.chat("Other chat")
+        other = self.sessions.current.id
+        assert self.controller.new_chat()
+        return other, (await self.fail_a_turn()).stem
+
+    def files(self) -> list[Path]:
+        return _json_files(self.folder)
+
+    def saved(self, session_id: str) -> tuple[Message, ...]:
+        return HistoryStore(self.folder).load(session_id).messages
+
+
+@pytest.fixture
+def app(tmp_path: Path) -> App:
+    return App(tmp_path / "sessions")
+
+
+def _json_files(folder: Path) -> list[Path]:
+    return sorted(folder.glob("*.json*"))
+
+
+def _edit_tool() -> FakeTool:
+    return FakeTool("edit", ToolEffect.WRITE, output="applied")
+
+
+async def _cancelled(turn: asyncio.Task[None]) -> None:
+    """Wait for a stopped turn to end."""
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(turn, TIMEOUT_S)
+
+
+@contextmanager
+def _disk_full(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
+    """While active, nothing that is written reaches the disk."""
+
+    def fail(_fd: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(_files.os, "fsync", fail)
+        yield
+
+
+def _change_elsewhere(app: App, path: Path) -> tuple[Message, ...]:
+    """Another app adds a turn to the chat in ``path``. Returns its messages."""
+    other = app.manager()
+    theirs = (*other.open(path.stem).messages, Message.user("Elsewhere"), Message.assistant("Good."))
+    other.record(theirs)
+    return theirs
+
+
+def _assert_change_kept(history: Sequence[Message]) -> None:
+    """The turn of ``App.change_and_hang`` is the last one: the prompt, the call and its result."""
+    assert [m.role for m in history[-3:]] == [Role.USER, Role.ASSISTANT, Role.TOOL]
+    result = history[-1].tool_result
+    assert result is not None
+    assert result.content == "applied"
+
+
+# Send
+
+
+async def test_a_turn_reaches_the_view_the_history_and_the_next_request(app: App) -> None:
+    provider = app.connect(text_round("Hello back."), text_round("Yes."))
+    app.view.statuses.clear()
+    turn = app.send("  Hello  ")
+    assert app.controller.busy
+    await asyncio.wait_for(turn, TIMEOUT_S)
+
+    assert not app.controller.busy
+    assert app.controller.task is turn
+    first = (Message.user("Hello"), Message.assistant("Hello back."))
+    assert app.controller.history == first
+    assert app.view.transcript[0] == ("user", "Hello")
+    events = app.view.events()
+    assert "".join(e.text for e in events if isinstance(e, TextDelta)) == "Hello back."
+    assert events[-1] == TurnFinished(TurnEndReason.COMPLETED, first)
+    assert app.view.statuses == ["Thinking...", "Ready. test-model"]
+
+    await app.chat("Are you there?")
+    assert provider.requests[1].messages[1:] == (*first, Message.user("Are you there?"))
+    assert len(app.controller.history) == 4
+
+
+async def test_what_cannot_be_sent_starts_no_turn(app: App) -> None:
+    controller = app.controller
+    assert not controller.connected
+    assert controller.submit("Hello") is None
+    assert controller.submit("Hello") is None
+    assert controller.status == app.view.statuses[-1] == "Not connected. Cannot send yet."  # said once
+
+    hang = Hang()
+    app.connect(hang)
+    assert controller.connected
+    assert controller.submit(" \n ") is None
+    turn = app.send("Hello")
+    assert controller.submit("Me too") is None  # one turn at a time
+    assert controller.task is turn
+    controller.stop()
+    await _cancelled(turn)
+    assert controller.history == ()
+
+
+async def test_a_chat_goes_on_with_another_connection(app: App) -> None:
+    app.connect(text_round("One."))
+    await app.chat("Count")
+    app.controller.detach("Not connected: the server is gone.")
+    assert app.controller.submit("Go on") is None
+    assert app.controller.status == "Not connected: the server is gone. Cannot send yet."
+    provider = app.connect(text_round("Two."))
+    await app.chat("Go on")
+    assert Message.assistant("One.") in provider.requests[0].messages
+
+
+class _BrokenLoop(AgentLoop):
+    """A bug in the loop, before its first event."""
+
+    async def run_turn(self, history: Sequence[Message], user_message: Message) -> AsyncIterator[AgentEvent]:
+        raise RuntimeError("a bug")
+        yield  # makes this an async generator
+
+
+async def test_a_bug_in_the_loop_ends_only_that_turn(app: App, caplog: pytest.LogCaptureFixture) -> None:
+    app.controller.attach(_BrokenLoop(), "broken")
+    await app.chat("Hello")
+    message = "The turn failed unexpectedly. See the log for details."
+    assert app.view.transcript == [("user", "Hello"), ("failed", message)]
+    assert app.controller.status == "Error."
+    assert app.controller.history == ()
+    assert "a bug" in caplog.text
+
+    app.connect(text_round("Fine."))
+    await app.chat("Again")
+    assert app.controller.status == "Ready. test-model"
+    assert app.controller.history == (Message.user("Again"), Message.assistant("Fine."))
+
+
+# Stop
+
+
+async def test_stop_before_any_change_leaves_no_trace(app: App) -> None:
+    app.connect(text_round("Saved."))
+    await app.chat("First")
+    hang = Hang()
+    app.connect(hang)
+    turn = app.send("This will be stopped")
+    await asyncio.wait_for(hang.reached.wait(), TIMEOUT_S)
+    app.controller.stop()
+    await _cancelled(turn)
+
+    assert app.view.transcript[-1] == ("stopped", "")
+    assert app.controller.status == "Stopped."
+    assert app.controller.history == SAVED
+    assert app.saved(app.sessions.current.id) == SAVED
+    app.controller.stop()  # nothing runs: nothing happens
+    assert app.controller.status == "Stopped."
+    assert app.controller.new_chat()
+    assert app.controller.status == "Ready. test-model"
+
+
+async def test_a_turn_stopped_after_a_change_is_kept_and_saved(app: App) -> None:
+    """Its change stays on the stage, so the model has to know about it, also after a restart."""
+    turn = await app.change_and_hang()
+    assert app.files() == []
+    app.controller.stop()
+    await _cancelled(turn)
+    assert app.view.transcript[-1] == ("stopped", "")
+    _assert_change_kept(app.controller.history)
+
+    app.restart()
+    _assert_change_kept(app.controller.history)
+    provider = app.connect(text_round("A cube."))
+    await app.chat("What did you change?")
+    assert "applied" in repr(provider.requests[0].messages)
+
+
+async def test_connecting_again_keeps_the_turn_that_it_stops(app: App) -> None:
+    turn = await app.change_and_hang()
+    app.controller.detach("Connecting...")
+    await _cancelled(turn)
+    app.connect()
+    _assert_change_kept(app.controller.history)
+    _assert_change_kept(app.saved(app.sessions.current.id))
+    assert app.controller.status == "Ready. test-model"
+
+
+# A turn that goes wrong
+
+
+async def test_a_turn_that_a_provider_error_ends_is_saved_with_the_next_good_one(app: App) -> None:
+    app.connect(error_round("Down."), text_round("Back."))
+    await app.chat("First try")
+    end = app.view.events()[-1]
+    assert isinstance(end, TurnFinished)
+    assert end.reason is TurnEndReason.PROVIDER_ERROR
+    assert app.controller.history == (Message.user("First try"),)
+    assert app.controller.status == "Ready. test-model"  # the user can try again
+    assert app.files() == []
+
+    await app.chat("Second try")
+    expected = (Message.user("First try"), Message.user("Second try"), Message.assistant("Back."))
+    assert app.controller.history == app.saved(app.sessions.current.id) == expected
+
+
+async def test_a_declined_turn_stays_out_of_the_requests_after_a_restart(app: App) -> None:
+    refusal = StreamError(ProviderErrorKind.REFUSAL, "the model declined this request")
+    app.connect([refusal], text_round("Hello."))
+    await app.chat("Declined words")
+    await app.chat("Hi")
+    app.restart()
+    assert [m.unsent for m in app.controller.history] == [True, False, False]
+    provider = app.connect(text_round("Yes."))
+    await app.chat("Still there?")
+    assert "Declined words" not in repr(provider.requests[0].messages)
+
+
+# Saving after a turn
+
+
+async def test_each_turn_is_saved_and_the_newest_chat_is_restored(app: App) -> None:
+    app.connect(text_round("Hello back."))
+    await app.chat("Hello")
+    messages = (Message.user("Hello"), Message.assistant("Hello back."))
+    (path,) = app.files()
+    assert app.saved(path.stem) == messages
+    assert app.view.listed == (path.stem,)
+    assert app.view.current == path.stem
+
+    app.restart()
+    assert app.controller.history == messages
+    assert app.view.transcript == [("message", message) for message in messages]
+    assert app.view.listed == (path.stem,)
+
+    app.connect(text_round("Still here."))
+    await app.chat("Are you there?")
+    assert app.files() == [path]  # the chat goes on in its file
+    assert len(app.saved(path.stem)) == 4
+
+
+async def test_a_failed_save_is_a_notice_and_the_next_one_saves_all(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app.connect(text_round("Here it is."), text_round("Again."))
+    with _disk_full(monkeypatch):
+        await app.chat("Hello")
+    name = f"{app.sessions.current.id}.jsonl"
+    notice = f"Chat history not saved: cannot write {name}: No space left on device"
+    assert app.view.notices() == [notice]  # the file, not its folder
+    assert app.controller.history[-1] == Message.assistant("Here it is.")
+    assert app.controller.status == "Ready. test-model"  # the turn itself ended well
+    assert app.files() == []
+
+    await app.chat("And now?")
+    assert app.saved(app.sessions.current.id) == app.controller.history
+    assert len(app.controller.history) == 4
+
+
+async def test_a_turn_whose_end_cannot_be_shown_is_saved(app: App) -> None:
+    """The file is written before the end of the turn is shown."""
+    app.view.unshown = (TurnFinished,)
+    app.connect(text_round("Kept."))
+    await app.chat("Save me")
+    assert app.saved(app.sessions.current.id)[-1] == Message.assistant("Kept.")
+    assert app.view.notices() == ["Part of this turn could not be shown. See the log for details."]
+    assert app.controller.status == "Ready. test-model"
+
+
+async def test_a_change_that_cannot_be_shown_does_not_end_the_turn(app: App) -> None:
+    app.view.unshown = (ToolCallStarted, ToolCallFinished)
+    app.connect(EDIT, text_round("A cube."), tools=[_edit_tool()])
+    await app.chat("Make a cube")
+    _assert_change_kept(app.controller.history[:-1])
+    assert app.controller.history[-1] == Message.assistant("A cube.")
+    notices = app.view.notices()
+    assert notices == ["Part of this turn could not be shown. See the log for details."]  # once a turn
+
+
+async def test_with_chat_history_off_nothing_is_saved() -> None:
+    controller, view = ChatController(), RecordingView()
+    controller.bind_view(view)
+    controller.restore_latest()
+    controller.refresh_sessions()
+    provider = FakeProvider(text_round("Hi."))
+    gate = Gate(SessionApproval())
+    controller.attach(ToolCallingAgentLoop(provider, (), gate, None, AgentSettings("m", "s")), "")
+    turn = controller.submit("Hello")
+    assert turn is not None
+    await asyncio.wait_for(turn, TIMEOUT_S)
+
+    assert controller.sessions is None
+    assert controller.status == "Ready."
+    assert len(controller.history) == 2
+    assert not controller.open_session("x")
+    assert not controller.delete_session("x")
+    assert controller.new_chat()
+    assert controller.history == ()
+    assert view.transcript == []
+    controller.close()
+    assert _json_files(default_history_dir()) == []
+
+
+# With no view
+
+
+async def test_a_chat_works_with_no_view(app: App) -> None:
+    """A host may have no window at all, and Kit closes its window before the last turn ends."""
+    app.controller.bind_view(None)
+    seen = list(app.view.statuses)
+    app.connect(text_round("Saved."), error_round("Down."))
+    await app.chat("First")
+    await app.chat("Failed")
+    app.controller.notify("Nobody reads this.")
+    turn = await app.change_and_hang()
+    app.controller.stop()
+    await _cancelled(turn)
+    _assert_change_kept(app.controller.history)
+    assert app.saved(app.sessions.current.id) == app.controller.history
+    assert app.controller.new_chat()
+    assert app.view.statuses == seen
+
+
+async def test_a_view_that_is_bound_later_gets_the_state(app: App) -> None:
+    app.gate.remember = True
+    app.connect(EDIT, text_round("Done."), tools=[_edit_tool()])
+    await app.chat("Change it")
+    late = RecordingView()
+    app.controller.bind_view(late)
+    assert late.statuses == ["Ready. test-model"]
+    assert late.approved is True
+
+
+# The approval for the session
+
+
+async def _opt_in(app: App) -> None:
+    app.gate.remember = True
+    app.connect(EDIT, text_round("Done."), *[EDIT, text_round("Done.")] * 2, tools=[_edit_tool()])
+    await app.chat("Change it")
+    assert app.gate.asked == 1
+    assert app.view.approved is True
+
+
+async def test_the_session_approval_is_shown_until_the_user_withdraws_it(app: App) -> None:
+    assert app.view.approved is False
+    await _opt_in(app)
+    await app.chat("Change it more")
+    assert app.gate.asked == 1
+
+    app.controller.ask_again()
+    assert app.view.approved is False
+    await app.chat("Change it again")
+    assert app.gate.asked == 2
+
+
+async def test_another_chat_ends_the_session_approval(app: App) -> None:
+    """The user gave it in the chat that was open. Whatever leaves that chat open keeps it."""
+    other, current = await app.two_chats()
+    controller = app.controller
+
+    await _opt_in(app)
+    assert controller.open_session(current)  # it is the open one
+    controller.refresh_sessions()
+    assert app.view.approved is True
+    assert controller.open_session(other)
+    assert app.view.approved is False
+
+    app.gate.asked = 0
+    await _opt_in(app)
+    assert controller.delete_session(current)
+    assert app.view.approved is True
+    assert controller.delete_session(other)  # the open one
+    assert app.view.approved is False
+
+    app.gate.asked = 0
+    await _opt_in(app)
+    assert controller.new_chat()
+    assert app.view.approved is False
+
+
+# Open, New chat, Delete and Refresh
+
+
+async def test_open_new_and_delete(app: App) -> None:
+    controller, view = app.controller, app.view
+    app.connect(text_round("A1"), text_round("B1"), text_round("A2"))
+    await app.chat("First topic")
+    older = app.sessions.current.id
+    assert controller.new_chat()
+    assert (controller.history, view.transcript) == ((), [])
+    assert len(app.files()) == 1  # an empty chat has no file
+    await app.chat("Second topic")
+    newer = app.sessions.current.id
+    assert view.listed == (newer, older)
+
+    assert controller.open_session(older)
+    assert controller.history == (Message.user("First topic"), Message.assistant("A1"))
+    assert view.transcript == [("message", message) for message in controller.history]
+    assert view.current == older
+    await app.chat("More")  # it goes on in the chat that was opened
+    assert len(app.saved(older)) == 4
+    assert len(app.saved(newer)) == 2
+
+    assert controller.delete_session(newer)
+    assert view.listed == (older,)
+    assert controller.history[0] == Message.user("First topic")  # the open chat stays
+    assert controller.delete_session(older)
+    assert (controller.history, view.transcript, view.listed) == ((), [], ())
+    assert app.files() == []
+
+
+async def test_chats_cannot_change_while_a_turn_runs(app: App) -> None:
+    controller = app.controller
+    app.connect(text_round("Saved."))
+    await app.chat("First")
+    (path,) = app.files()
+    app.connect(Hang())
+    turn = app.send("This hangs")
+    for change, wants in (
+        (controller.new_chat, "start a new chat"),
+        (lambda: controller.open_session("another"), "open another chat"),
+        (lambda: controller.delete_session(path.stem), "delete a chat"),
+    ):
+        assert not change()
+        assert controller.status == f"Stop the running turn to {wants}."
+    controller.stop()
+    await _cancelled(turn)
+    assert controller.history == app.saved(path.stem) == SAVED
+
+
+async def test_a_chat_that_cannot_be_opened_or_deleted_is_a_notice(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other, current = await app.two_chats()
+    controller = app.controller
+
+    def denied(_path: Path, missing_ok: bool = False) -> None:
+        raise OSError(13, "Permission denied")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "unlink", denied)
+        assert not controller.delete_session(other)
+    assert app.view.notices()[-1] == (
+        f"The chat could not be deleted: cannot delete {other}.jsonl: Permission denied"
+    )
+    assert app.view.listed == (current, other)
+
+    (app.folder / f"{other}.jsonl").write_text("[]", encoding="utf-8")
+    assert not controller.open_session(other)
+    assert "could not be read and was moved to" in str(app.view.notices()[-1])
+    assert app.view.listed == (current,)
+    assert app.view.current == current
+    assert controller.history == FAILED
+    with _disk_full(monkeypatch):
+        assert controller.new_chat()  # trying to leave had saved the turn
+
+
+async def test_the_open_chat_and_refresh_keep_an_unsaved_turn(app: App) -> None:
+    path = await app.fail_a_turn()
+    before = list(app.view.transcript)
+    assert app.controller.open_session(path.stem)
+    app.controller.refresh_sessions()
+    app.controller.restore_latest()  # only for the start: it does nothing over a chat
+    assert app.controller.history == FAILED
+    assert app.view.transcript == before
+    assert app.saved(path.stem) == SAVED
+
+
+def test_refresh_lists_what_changed_in_the_folder(app: App, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert app.view.listed == ()
+    other = app.manager()
+    other.record(SAVED)
+    (app.folder / "broken.json").write_text("{ not json", encoding="utf-8")
+    app.controller.refresh_sessions()
+    assert app.view.listed == (other.current.id,)
+    (notice,) = app.view.notices()
+    assert "could not be read and was moved to" in str(notice)
+
+    def denied(_self: Path, _pattern: str) -> list[Path]:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "glob", denied)
+    app.controller.refresh_sessions()
+    assert str(app.view.notices()[-1]).startswith("Chat history could not be read: cannot list ")
+    assert app.view.listed == (other.current.id,)
+
+
+# Start
+
+
+def test_a_damaged_file_does_not_stop_the_start(app: App) -> None:
+    app.sessions.record(SAVED)
+    (app.folder / "broken.json").write_text("{ not json", encoding="utf-8")
+    app.restart()
+    assert app.controller.history == SAVED
+    (moved,) = (app.folder / QUARANTINE_DIR).glob("*.json")
+    (notice,) = app.view.notices()  # after the restored chat, which clears the transcript
+    assert moved.name in str(notice)
+
+
+def test_a_bug_in_the_history_code_does_not_stop_the_start(
+    app: App, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    app.sessions.record(SAVED)
+    saved = app.sessions.current.id
+
+    def broken(manager: SessionManager) -> str | None:
+        manager.open(saved)
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(SessionManager, "restore_latest", broken)
+    app.restart()
+    notice = "Chat history could not be read. See the log for details. Starting a new chat."
+    assert app.view.transcript == [("notice", notice)]
+    assert app.controller.history == ()
+    assert app.view.current != saved
+    assert "a bug" in caplog.text
+
+
+def test_a_chat_that_cannot_be_shown_does_not_stop_the_start(
+    app: App, caplog: pytest.LogCaptureFixture
+) -> None:
+    app.sessions.record(SAVED)
+    app.controller.close()
+    app.start(RecordingView("show_messages"))
+    assert app.view.notices() == ["Part of this chat could not be shown. See the log for details."]
+    assert app.view.listed == (app.sessions.current.id,)
+    assert app.controller.history == SAVED
+    assert "show_messages refused" in caplog.text
+
+
+# Leaving a chat with an unsaved turn
+
+
+async def test_leaving_a_chat_saves_its_unsaved_turn(app: App) -> None:
+    controller = app.controller
+    other, current = await app.two_chats()
+    assert controller.new_chat()
+    assert app.saved(current) == FAILED
+
+    assert controller.open_session(current)
+    app.connect(error_round())
+    await app.chat("Failed again")
+    messages = (*FAILED, Message.user("Failed again"))
+    assert controller.open_session(other)
+    assert app.saved(current) == messages
+
+    assert controller.open_session(current)
+    app.connect(error_round())
+    await app.chat("And again")
+    assert controller.delete_session(other)  # another chat: this one does not change
+    assert controller.history == (*messages, Message.user("And again"))
+    assert app.saved(current) == messages
+    assert app.view.notices() == []
+
+
+async def test_leaving_saves_what_the_save_after_the_turn_could_not(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app.connect(text_round("Saved."), text_round("Kept."))
+    await app.chat("First")
+    with _disk_full(monkeypatch):
+        await app.chat("Second")
+    (path,) = app.files()
+    assert app.saved(path.stem) == SAVED
+    assert app.controller.new_chat()
+    assert app.saved(path.stem) == (*SAVED, Message.user("Second"), Message.assistant("Kept."))
+
+
+async def test_a_turn_counts_as_unsaved_also_after_a_longer_chat(app: App) -> None:
+    app.connect(text_round("Saved."), *[text_round("Long.")] * 3, error_round())
+    await app.chat("First")
+    short = app.sessions.current.id
+    assert app.controller.new_chat()
+    for prompt in ("1", "2", "3"):
+        await app.chat(prompt)
+    assert app.controller.open_session(short)
+    await app.chat("Failed")
+    assert app.controller.new_chat()
+    assert app.saved(short) == FAILED
+
+
+async def test_leaving_keeps_the_turns_another_app_saved(app: App) -> None:
+    path = await app.fail_a_turn()
+    theirs = _change_elsewhere(app, path)
+    assert app.controller.new_chat()
+    notice = '"First" had changed in another window, so a separate copy was saved.'
+    assert app.view.transcript == [("notice", notice)]  # in the new chat, where the user is now
+    assert app.saved(path.stem) == theirs
+    (copy,) = (p for p in app.files() if p != path)
+    assert app.saved(copy.stem) == FAILED
+    assert set(app.view.listed) == {path.stem, copy.stem}
+
+
+async def test_leaving_a_chat_another_app_deleted_saves_a_new_one(app: App) -> None:
+    other, current = await app.two_chats()
+    (app.folder / f"{current}.jsonl").unlink()
+    assert app.controller.open_session(other)
+    notice = '"First" is no longer in the history folder, so it was saved as a new chat.'
+    assert app.view.transcript[-1] == ("notice", notice)
+    (copy,) = (i for i in app.view.listed if i != other)
+    assert copy != current
+    assert app.saved(copy) == FAILED
+
+
+async def test_an_unsaved_turn_is_never_discarded_by_trying_again(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """New chat and Open only try to save again. Only ``discard_and_continue`` drops the turn."""
+    controller = app.controller
+    other, current = await app.two_chats()
+    with _disk_full(monkeypatch):
+        for _ in range(3):
+            assert not controller.open_session(other)
+        assert app.view.offer == (
+            f"This chat stays open because it could not be saved: cannot write {current}.jsonl: "
+            'No space left on device\nNot saved: 1 turn ("Failed"). '
+            f'"{DISCARD_LABEL}" deletes what is not saved for good and opens "Other chat". '
+            "Clicking that chat again tries to save first."
+        )
+        for _ in range(3):
+            assert not controller.new_chat()
+        assert "and starts a new chat. Clicking New chat again tries" in app.view.offer
+        assert controller.history == FAILED
+        assert app.view.current == current
+
+        assert controller.discard_and_continue()  # what was refused last: the new chat
+    assert controller.history == ()
+    assert app.view.offer == ""
+    assert not controller.discard_and_continue()
+    assert app.saved(current) == SAVED
+
+
+async def test_a_copy_that_cannot_be_saved_keeps_the_chat_open(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The offer names the file that could not be written, and not its folder."""
+    path = await app.fail_a_turn()
+    theirs = _change_elsewhere(app, path)
+    with _disk_full(monkeypatch):
+        assert not app.controller.new_chat()
+    assert ".jsonl: No space left on device" in app.view.offer
+    assert app.folder.name not in app.view.offer
+    assert app.controller.history == FAILED
+    assert app.files() == [path]
+    assert app.saved(path.stem) == theirs
+    assert app.controller.new_chat()
+    assert app.view.offer == ""
+    assert len(app.files()) == 2
+
+
+async def test_discard_opens_the_refused_chat_and_a_retry_saves(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller = app.controller
+    other, current = await app.two_chats()
+    with _disk_full(monkeypatch):
+        assert not controller.open_session(other)
+    assert controller.open_session(other)  # the disk works again
+    assert app.view.offer == ""
+    assert app.saved(current) == FAILED
+
+    assert controller.open_session(current)
+    app.connect(error_round())
+    await app.chat("Dropped")
+    with _disk_full(monkeypatch):
+        assert not controller.open_session(other)
+        assert controller.discard_and_continue()
+    assert controller.history[0] == Message.user("Other chat")
+    assert app.saved(current) == FAILED
+
+
+async def test_discard_keeps_the_turn_if_the_other_chat_cannot_be_opened(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other, _current = await app.two_chats()
+    with _disk_full(monkeypatch):
+        assert not app.controller.open_session(other)
+    (app.folder / f"{other}.jsonl").unlink()
+    assert not app.controller.discard_and_continue()
+    assert app.view.notices()[-1] == "That chat no longer exists."
+    assert app.controller.history == FAILED
+
+
+async def test_the_offer_names_the_unsaved_turns(app: App, monkeypatch: pytest.MonkeyPatch) -> None:
+    app.connect(*[error_round()] * 7)
+    for prompt in ("Make\n a  cube", "x" * 61, "3", "4", "5", "6", "7"):
+        await app.chat(prompt)
+    with _disk_full(monkeypatch):
+        assert not app.controller.new_chat()
+    named = f'7 turns ("Make a cube", "{"x" * 60}...", "3", "4", "5", and 2 more).'
+    assert f"Not saved: {named}" in app.view.offer
+
+
+async def test_any_other_action_withdraws_the_offer_to_discard(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After it, nothing can be discarded until an action is refused again."""
+    other, current = await app.two_chats()
+    controller, view = app.controller, app.view
+    actions: list[tuple[str, Callable[[], object]]] = [
+        ("keep this chat", controller.withdraw_discard),
+        ("open the open chat", lambda: controller.open_session(current)),
+        ("refresh", controller.refresh_sessions),
+        ("ask again", controller.ask_again),
+        ("stop", controller.stop),
+        ("disconnect", lambda: controller.detach("Off.")),
+        ("connect", lambda: app.connect(Hang())),
+        ("send nothing", lambda: controller.submit(" ")),
+        ("delete another chat", lambda: controller.delete_session(other)),
+        ("send", lambda: app.send("Hangs")),  # the last one: the chat cannot change while it runs
+    ]
+    with _disk_full(monkeypatch):
+        for name, action in actions:
+            assert not controller.new_chat(), name
+            assert view.offer, name
+            action()
+            assert view.offer == "", name
+            assert not controller.discard_and_continue(), name
+            assert controller.history == FAILED, name
+    assert other not in view.listed
+    turn = controller.task
+    assert turn is not None
+    controller.stop()
+    await _cancelled(turn)
+    assert controller.history == FAILED
+
+
+# Closing
+
+
+async def test_closing_saves_an_unsaved_turn(app: App) -> None:
+    path = await app.fail_a_turn()
+    app.controller.close()
+    assert app.saved(path.stem) == FAILED
+    theirs = _change_elsewhere(app, path)
+    app.controller.close()  # again: nothing is left to save
+    app.start()
+    assert app.controller.history == theirs
+    assert app.files() == [path]
+
+
+async def test_closing_saves_the_turn_that_it_stops(app: App) -> None:
+    """That turn ends when the loop runs again, and the view hears nothing more."""
+    turn = await app.change_and_hang()
+    shown, statuses = list(app.view.transcript), list(app.view.statuses)
+    assert app.controller.close() is turn
+    assert app.files() == []
+    await _cancelled(turn)
+    (path,) = app.files()
+    _assert_change_kept(app.saved(path.stem))
+    assert (app.view.transcript, app.view.statuses) == (shown, statuses)
+
+    app.controller.close()  # again: nothing is left to save
+    assert app.files() == [path]
+
+
+async def test_closing_keeps_the_turns_another_app_saved(app: App) -> None:
+    path = await app.fail_a_turn()
+    theirs = _change_elsewhere(app, path)
+    app.controller.close()
+    app.controller.close()
+    assert app.saved(path.stem) == theirs
+    (copy,) = (p for p in app.files() if p != path)  # one copy, though it closed twice
+    assert app.saved(copy.stem) == FAILED
+
+
+async def test_closing_during_a_turn_keeps_the_turns_another_app_saved(app: App) -> None:
+    app.connect(text_round("Saved."))
+    await app.chat("First")
+    (path,) = app.files()
+    turn = await app.change_and_hang()
+    theirs = _change_elsewhere(app, path)
+    app.controller.close()
+    await _cancelled(turn)
+    assert app.saved(path.stem) == theirs
+    (copy,) = (p for p in app.files() if p != path)
+    assert app.saved(copy.stem)[:2] == SAVED
+    _assert_change_kept(app.saved(copy.stem))
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+async def test_closing_a_chat_whose_file_is_gone(app: App, damaged: bool) -> None:
+    """A deleted chat stays deleted. One that was damaged is saved: this may be its only good version."""
+    path = await app.fail_a_turn()
+    if damaged:
+        path.write_bytes(b"{damaged")
+        HistoryStore(app.folder).quarantine(path.name)
+    else:
+        path.unlink()
+    app.controller.close()
+    assert [app.saved(p.stem) for p in app.files()] == ([FAILED] if damaged else [])
+
+
+@pytest.mark.parametrize("error", [OSError(28, "No space left on device"), RuntimeError("a bug")])
+async def test_a_save_that_fails_does_not_stop_the_shutdown(
+    app: App, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, error: Exception
+) -> None:
+    path = await app.fail_a_turn()
+
+    def fail(_path: object, _flags: int, _mode: int = 0) -> int:
+        raise error
+
+    with monkeypatch.context() as patched:
+        patched.setattr(_files.os, "open", fail)
+        app.controller.close()
+    assert "LM-Chat" in caplog.text
+    assert app.saved(path.stem) == SAVED
+
+
+# A view that raises
+
+
+async def test_a_view_that_raises_does_not_stop_an_action(
+    app: App, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """omni.ui can refuse any of these calls. What the user asked for is done all the same."""
+    other, current = await app.two_chats()
+    app.view.broken = (
+        "show_notice",
+        "show_messages",
+        "show_sessions",
+        "show_discard_offer",
+        "show_session_approval",
+    )
+    controller = app.controller
+    with _disk_full(monkeypatch):
+        assert not controller.open_session(other)
+        assert controller.discard_and_continue()
+    assert controller.history[0] == Message.user("Other chat")
+    app.gate.remember = True
+    app.connect(EDIT, text_round("Done."), tools=[_edit_tool()])
+    await app.chat("Change it")
+    _assert_change_kept(controller.history[:-1])
+    controller.refresh_sessions()
+    assert controller.delete_session(current)
+    assert controller.new_chat()
+    assert [p.stem for p in app.files()] == [other]
+    for name in app.view.broken:
+        assert f"{name} refused" in caplog.text

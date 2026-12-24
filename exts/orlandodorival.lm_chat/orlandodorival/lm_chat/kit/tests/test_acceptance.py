@@ -29,7 +29,8 @@ import omni.usd
 from omni.kit import ui_test
 
 from ...agent.approval import ApprovalDecision
-from ...agent.tool_calling_loop import DENIED_TEXT, STAGE_CHANGED_TEXT, ToolCallingAgentLoop
+from ...agent.tool_calling_loop import ToolCallingAgentLoop
+from ...agent.tool_executor import DENIED_TEXT, STAGE_CHANGED_TEXT
 from ...app.settings import AppSettings, ProviderProfile
 from ...domain.events import Done, FinishReason, StreamEvent, TextDelta, ToolCallDelta
 from ...domain.messages import Message, Role, ToolCall, ToolResult

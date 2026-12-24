@@ -113,9 +113,9 @@ def _why_not_saved(exc: Exception) -> str:
 
 
 class _Save:
-    """One save, which any thread can do. ``before`` is the save that has to come first, if any.
+    """One save, which any thread can write. ``before`` is the save that has to come first, if any.
 
-    ``run`` does it once. A second thread that calls it waits for the first one. So the host never
+    ``write`` does it once. A second thread that calls it waits for the first one. So the host never
     depends on a thread that has not started: it can do the save itself. Afterwards ``session`` says
     what is in the file, and ``error`` why the save failed. After a failure the next save writes
     everything that is missing, because its session has all the messages.
@@ -129,13 +129,13 @@ class _Save:
         self._done = False
         self._lock = threading.Lock()
 
-    def run(self) -> None:
+    def write(self) -> None:
         """Do the save, or wait until it is done. Never raises."""
         with self._lock:
             if self._done:
                 return
             if self._before is not None:
-                self._before.run()
+                self._before.write()
                 left = self._before.session  # its file can have another name now
                 self.session = replace(self.session, id=left.id, stored=left.stored)
                 self._before = None
@@ -179,7 +179,7 @@ class SessionManager:
         save, self._save = self._save, None
         if save is None:
             return None
-        save.run()
+        save.write()
         if save.error is not None:
             old_id, self._current = self._current.id, save.session
             if goes_on_in(old_id, self._current.id) and (listed := self._index.pop(old_id, None)) is not None:
@@ -347,9 +347,9 @@ class SessionManager:
             self._current = self._with(messages)
             save = self._save = _Save(self._store, self._current, self._save)
             try:
-                await asyncio.to_thread(save.run)
+                await asyncio.to_thread(save.write)
             except RuntimeError:  # the event loop is closing and has no more threads
-                save.run()
+                save.write()
             if self._save is save:
                 return self.finish_save()
         except Exception as exc:
