@@ -383,13 +383,15 @@ The Kit setting `/exts/orlandodorival.lm_chat/window` says whether LM Chat creat
 is read when the extension starts. If you turn on the interface of a running app later, turn LM Chat off and
 on to get its window.
 
-> **Not tried in Omniverse yet.** Its tests for Kit have not run ([QA matrix](QA_MATRIX.md)).
+> Tried on Windows, with the Kit SDK 110.4.2 and a local model. Not on Linux yet ([QA matrix](QA_MATRIX.md)).
 
 - `--no-window` hides the window of an app, but the app keeps its interface, so `auto` still creates the chat
   window and LM Chat waits for an approval that nobody can give. For such an app on a server, use `off`.
 - Without the window there is nobody to ask, so [a rule decides](#approvals-without-a-window). By default the
   agent only reads: every change is refused, and the model is told so. `run_python` and the tools of MCP
   servers are always refused.
+- The chat has no tool to save the stage. If the rule allows edits, your code has to save them before it closes the
+  app. The example below shows where.
 - The status, the notices and the errors of the model's server go to the log. What was said in the chat
   does not: of a message that could not be sent, the log says why, without its text. But some servers repeat
   part of a request in the error with which they refuse it. LM Chat cuts that text to 300 characters and
@@ -427,6 +429,9 @@ async def main() -> None:
     try:
         opened, error = await omni.usd.get_context().open_stage_async("C:/scenes/robot.usda")
         print(await ask("What is in the stage?") if opened else error)
+        # LM Chat does not save. With "approve-writes", save here what it changed, for example in a new file:
+        # if opened:
+        #     await omni.usd.get_context().save_as_stage_async("C:/scenes/robot-edited.usda")
     finally:  # without this, an error would leave Kit running
         omni.kit.app.get_app().post_quit()
 
@@ -439,8 +444,6 @@ Kit runs a script with [`--exec`](https://docs.omniverse.nvidia.com/kit/docs/kit
 ```text
 kit --no-window --ext-folder <folder> --enable omni.kit.loop-default --enable orlandodorival.lm_chat --exec ask_lm_chat.py
 ```
-
-This has been tested only outside Kit so far ([QA matrix](QA_MATRIX.md)).
 
 ## What the agent did
 
