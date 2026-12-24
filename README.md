@@ -75,8 +75,9 @@ On Windows, in the same run, 3,152 Python tests passed and 3 were skipped, becau
 POSIX file permissions.
 
 The Kit tests need a Kit SDK, so CI does not run them;
-[`scripts/run_kit_tests.ps1`](scripts/run_kit_tests.ps1) does. The 88 of `v2.0.1` passed on the
-maintainer's machine (2026-12-23) on Kit 107.3.7, 110.4.1 and 110.4.2.
+[`scripts/run_kit_tests.ps1`](scripts/run_kit_tests.ps1) does. On the
+maintainer's machine (2026-12-23, commit `aaf6a8f`) the 95 passed on Kit 110.4.1 and 110.4.2. On 107.3.7,
+94 passed and one was skipped: it needs the limit of undo steps that newer Kit versions have.
 
 ## Architecture
 
@@ -271,7 +272,7 @@ Limits of the design:
      (☰), **Settings**, and add a registry with the name `kit/community` and the URL
      `https://dw290v42wisod.cloudfront.net/exts/kit/community`. Then search for `lm_chat` in the **THIRD
      PARTY** tab, under "Community - Unverified", install it, turn it on and skip step 2. Check that the
-     version is 2.0.0 or later: on 2026-12-22 the registry still listed 1.3.0, a withdrawn release of the old
+     version is 2.0.0 or later: on 2026-12-23 the registry still listed 1.3.0, a withdrawn release of the old
      code that no longer installs. This way has not been tried with version 2 yet.
 2. Start your Kit app with these arguments, or add that folder to the extension search
    paths and enable `orlandodorival.lm_chat` in **Window > Extensions**

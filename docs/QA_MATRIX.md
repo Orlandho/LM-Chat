@@ -41,11 +41,11 @@ Where it runs:
 | Release ZIP install in a clean Kit | Manual | See below | Done on the bare Kit SDK 107.3.7; loads on 110.4.1 and 110.4.2. Not tried in a full Kit app |
 
 Kit suite: 95 tests (saved chats 31, scene gateway 22, smoke 21, acceptance 9, Python executor 7,
-scene editing 5). Seven are newer than v2.0.1 and have not run in Kit yet. The 88 of v2.0.1 all passed
-on the maintainer's machine at commit a1b7b9e (2026-12-23), whose files are those of v2.0.1, on Kit
-107.3.7, 110.4.1 and 110.4.2. The ZIP of the same code opens its window in clean Kit SDKs 110.4.1 and
-110.4.2, without a visible window. A chat with a local model
-was tried on 107.3.7 and 110.4.1, not on 110.4.2.
+scene editing 5). On the maintainer's machine at commit aaf6a8f (2026-12-23), all passed on Kit 110.4.1 and
+110.4.2. On 107.3.7, 94 passed and one was skipped: it needs the limit of undo steps that newer Kit versions
+have. The usual ZIP and the one for Windows open in a clean Kit SDK 110.4.2. There, a chat with a local
+model (`gemma-4-12b-qat`), an approved edit, its undo and a call to an MCP server worked, and closing Kit left no
+server running. With an undo limit of 20 steps, a failed edit left the stage as it was, and LM Chat said so.
 
 Release ZIP of 2.0.1: built from a1b7b9e with the steps of `release.yml` (106 entries, one root folder) and
 used in Kit SDK 107.3.7 with a new portable root and no other copy of the extension, without a visible

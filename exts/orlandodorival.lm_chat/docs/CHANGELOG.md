@@ -7,10 +7,11 @@ https://github.com/Orlandho/LM-Chat/blob/main/docs/CHANGELOG.md
 
 LM Chat on Kit 110.4, the stable version of Omniverse.
 
-- The tests of 2.0.1 pass on Kit 110.4.1 and 110.4.2 too, not only on 107.3.7.
+- Tested on Kit 110.4.1 and 110.4.2 too, not only on 107.3.7.
 - When your version of Kit lacks something that a tool needs, the tool says what, and the rest goes on.
 - When an edit fails, LM Chat tells correctly whether it was undone, also with a full undo history.
 - Turning LM Chat off while LM Studio is closed leaves nothing in memory.
+- An MCP tool without parameters no longer makes LM Studio refuse every message.
 
 ## 2.0.1
 
