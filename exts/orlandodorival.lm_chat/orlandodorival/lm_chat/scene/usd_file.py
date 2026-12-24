@@ -141,6 +141,8 @@ class UsdFileStage:
         """The ``pxr.Usd.Stage`` itself, for code that runs against it (``run_python``).
 
         Ask for it again before each run: what the code changes is then looked for in every layer.
+        After the first checkpoint, asking also makes each later change keep the whole layer for
+        undo (``LayerHistory.distrust``), which is slow for a large one.
         """
         for history in self._histories.values():
             history.distrust()

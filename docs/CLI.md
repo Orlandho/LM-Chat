@@ -51,7 +51,9 @@ knows about it, until you revert it with `/undo`. Each turn is one undo step, an
 limit to their number. Together they may take 100 MB of memory: over that the oldest are dropped,
 and `/undo` says how many when it reaches them. A turn that only used `apply_scene_ops` usually
 takes a few KB. One that ran `run_python` takes the text of each layer that the code changed,
-compressed.
+compressed. After the first `run_python` of a session, each `apply_scene_ops` takes the text of the
+root layer too, because the code can have left something behind that edits the stage. In a large file
+every change is then slower: about 1.7 s with 100,000 prims.
 
 **Notices.** A line in brackets says when an answer is incomplete and why (output limit, content
 filter, context window), when the conversation did not fit the model and was sent again shortened,

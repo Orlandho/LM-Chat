@@ -12,6 +12,7 @@ import builtins
 from collections import deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from textwrap import indent
 from typing import Any
 from weakref import WeakKeyDictionary
 
@@ -279,17 +280,54 @@ def test_code_is_reverted_although_its_change_sends_no_notice(stage: UsdFileStag
     assert stage.checkpoint() == before
 
 
-@pytest.mark.parametrize("path", ["/World/Cube_9", "/Chair{look=rich}Knob"])
+def test_operations_can_be_undone_while_code_holds_back_the_notices(stage: UsdFileStage) -> None:
+    run(
+        stage,
+        "import builtins\nfrom pxr import Sdf\nblock = Sdf.ChangeBlock()\nblock.__enter__()\n"
+        "builtins.block = block",
+    )
+    try:
+        text, before, content = root_text(stage), stage.checkpoint(), stage.content_id()
+        stage.gateway.apply((SetAttribute("/World/Cube_7", "size", 5.0),))
+        changed = root_text(stage)
+        assert changed != text
+        assert stage.checkpoint() != before
+        assert stage.content_id() != content
+        assert stage.changed
+        with pytest.raises(SceneApplyError) as caught:
+            stage.gateway.apply((SetAttribute("/World/Cube_7", "size", 6.0), DeletePrims(("/No",))))
+        assert caught.value.rolled_back
+        assert root_text(stage) == changed
+        stage.restore(before)
+        assert root_text(stage) == text
+    finally:
+        builtins.__dict__.pop("block").__exit__(None, None, None)
+    assert root_text(stage) == text
+
+
+# Each one is an edit, and the last ones hide it: all in one notice, which names only another path.
+ANSWERS = {
+    "of another prim": "layer.GetPrimAtPath('/World/Cube_9').documentation = 'answer'",
+    "in a variant": "layer.GetPrimAtPath('/Chair{look=rich}Knob').documentation = 'answer'",
+    "below a changed prim": "layer.GetPrimAtPath('/World').typeName = 'Scope'\n"
+    "layer.GetPrimAtPath('/World/Cube_9').documentation = 'answer'",
+    "in a variant with the attribute": "layer.GetAttributeAtPath('/World/Cube_7.size').default = 4.0\n"
+    "layer.GetPrimAtPath('/Chair{look=rich}Knob').documentation = 'answer'",
+}
+
+
+@pytest.mark.parametrize("answer", ANSWERS.values(), ids=ANSWERS.keys())
 def test_an_edit_that_answers_an_operation_is_part_of_its_step(
-    stage: UsdFileStage, kept: list[Any], path: str
+    stage: UsdFileStage, kept: list[Any], answer: str
 ) -> None:
     """Code can listen to the stage and edit it too. In a variant not selected, the stage does not show it."""
     run(
         stage,
-        "from pxr import Tf, Usd\nlayer = stage.GetRootLayer()\ncount = [0]\n"
+        "from pxr import Sdf, Tf, Usd\nlayer = stage.GetRootLayer()\ncount = [0]\n"
         "def answer(notice, sender):\n"
         "    count[0] += 1\n"
-        f"    if count[0] == 1:\n        layer.GetPrimAtPath('{path}').documentation = 'answer'\n"
+        "    if count[0] == 1:\n        with Sdf.ChangeBlock():\n"
+        f"{indent(answer, ' ' * 12)}\n"
         "kept.append(Tf.Notice.Register(Usd.Notice.ObjectsChanged, answer, stage))",
     )
     assert len(kept) == 1
@@ -303,12 +341,14 @@ def test_an_edit_that_answers_an_operation_is_part_of_its_step(
         assert root_text(stage) == expected
 
 
-def test_code_cannot_edit_the_copy_that_undo_keeps(stage: UsdFileStage) -> None:
+@pytest.mark.parametrize("permission", ["", "layer.SetPermissionToEdit(True)\n        "])
+def test_code_that_edits_every_open_layer_can_be_undone(stage: UsdFileStage, permission: str) -> None:
+    """The copy that undo keeps is one of them."""
     text, before = root_text(stage), stage.checkpoint()
     run(
         stage,
-        "from pxr import Sdf, Tf\nfor layer in Sdf.Layer.GetLoadedLayers():\n    try:\n"
-        "        layer.comment = 'everywhere'\n    except Tf.ErrorException:\n        pass",
+        f"from pxr import Sdf, Tf\nfor layer in Sdf.Layer.GetLoadedLayers():\n    try:\n        {permission}"
+        "layer.comment = 'everywhere'\n    except Tf.ErrorException:\n        pass",
     )
     assert "everywhere" in root_text(stage)
     stage.restore(before)

@@ -20,13 +20,17 @@ There are two kinds of patch:
   checks the paths that ``Edits`` does not name. If one of them did change, it records nothing.
 - Any other change, such as one by ``run_python``, is found the next time that the history looks:
   USD sends a notice for each change of a layer, and the history counts them. The patch is then
-  the whole text that the layer had. This is slow for a large layer, and always right.
+  the whole text that the layer had. This is slow for a large layer, and always right. Once such
+  code ran, the operations after it are kept this way too: it may have left something behind that
+  edits the layer, or that holds back the notices.
 
 A patch is compressed text, so its size is known (``Version.size``). The text of a layer is also
 what tells two versions apart (``same``).
 
 Limits: a change that sends no notice is not seen until ``distrust`` is called. ``UsdFileStage``
-calls it each time it gives its stage to other code.
+calls it each time it gives its stage to other code. USD reads the large arrays of a crate file
+from the file on demand, also for the copy: a program that writes into that file in place, and not
+to a new file that takes its name, changes them in the layer and in what undo puts back.
 """
 
 from __future__ import annotations
@@ -156,6 +160,8 @@ class LayerHistory:
         self._copy: Sdf.Layer | None = None  # made when first needed: a host that only reads has none
         self._seen = 0  # the count of changes when the copy had the content of the layer
         self._doubts = 0  # how often ``distrust`` was called
+        self._code_ran = False  # other code had the stage, and may have left something behind
+        self._text: str | None = None  # of the copy, from before that code ran
         self._digest: tuple[tuple[int, int], str] | None = None  # when the text was read, and its digest
         self._numbers = itertools.count(1)
         self._number = next(self._numbers)
@@ -235,9 +241,18 @@ class LayerHistory:
             raise
 
     def distrust(self) -> None:
-        """Compare the whole layer the next time: something may change it without a notice."""
-        self._seen = -1
+        """Compare the whole layer the next time: something may change it without a notice.
+
+        From then on ``commit`` keeps whole copies. The code may have left a listener that edits
+        the layer, or an open ``Sdf.ChangeBlock``, which holds back every notice. A call before the
+        first version has no such effect: there is nothing yet to compare with.
+        """
         self._doubts += 1
+        if self._copy is not None:
+            self._seen = -1
+            self._code_ran = True
+            if self._text is None:  # the code can edit the copy too: it is an open layer like any other
+                self._text = self._copy.ExportToString()
 
     # ------------------------------------------------------------------ changes
 
@@ -253,6 +268,9 @@ class LayerHistory:
             report: what USD says that changed since ``begin``. When it shows a change that is not
                 in ``edits``, the changes are left for the next look, which keeps a whole copy.
         """
+        if self._code_ran:
+            self.distrust()
+            return
         if self._changes.count == self._seen:
             return
         copy = self._the_copy()
@@ -281,7 +299,7 @@ class LayerHistory:
 
     def roll_back(self) -> bool:
         """Undo the changes since ``begin``. False when the layer did not take it."""
-        if self._changes.count == self._seen:
+        if self._changes.count == self._seen and not self._code_ran:
             return True
         try:
             self._fill_layer()
@@ -341,15 +359,18 @@ class LayerHistory:
             copy.SetPermissionToEdit(False)
             self._copy = copy
         elif self._seen != self._changes.count:
-            text = self._copy.ExportToString()
-            if text != self._layer.ExportToString():
+            text = self._copy.ExportToString() if self._text is None else self._text
+            changed = text != self._layer.ExportToString()
+            if changed:
                 version = self._current() if self._current else None
                 if version is not None:
                     version.patch = _Patch(_compress(text), whole=True)
                 self._number = next(self._numbers)
                 self._current = None
+            if changed or self._text is not None:
                 with _editable(self._copy):
                     self._copy.TransferContent(self._layer)
+        self._text = None
         self._seen = self._changes.count
 
     def _fill_layer(self) -> None:

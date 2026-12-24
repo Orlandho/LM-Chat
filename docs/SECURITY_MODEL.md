@@ -281,8 +281,9 @@ Other limits:
   it edits, and only those are kept. The history does not take its word for it: it compares it with
   what USD reports as changed, and any other change of a layer, such as one by `run_python`, is
   found by the notices that USD sends and, after each run of code, by comparing the whole text. In
-  those cases the step keeps the whole layer. If a layer cannot be put back exactly, the undo fails
-  with an error.
+  those cases the step keeps the whole layer. So do the scene operations after a `run_python`,
+  because its code can have left a listener that edits the stage. If a layer cannot be put back
+  exactly, the undo fails with an error.
 
 ## Secrets
 
