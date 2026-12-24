@@ -157,6 +157,24 @@ def test_an_address_that_is_not_valid_is_an_error_that_does_not_show_it(
     assert SENTINEL_PW not in caplog.text
 
 
+@pytest.mark.parametrize("start", ["12", "s3cr"])  # one is a port, the other is not
+@pytest.mark.parametrize("mark", ["/", "?", "#"])
+def test_a_password_that_ends_the_host_is_an_error_that_does_not_show_it(
+    mark: str, start: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # As it stands, "bob" is the host, 12 its port, and the rest of the password a path.
+    value = f"http://bob:{start}{mark}{SENTINEL_PW}@gw.example/v1"
+    with pytest.raises(ConfigError, match="LM_CHAT_BASE_URL has an @ after its host") as caught:
+        load_settings(environ={"LM_CHAT_BASE_URL": value})
+    assert SENTINEL_PW not in str(caught.value)
+    assert SENTINEL_PW not in caplog.text
+
+
+def test_an_address_can_have_an_at_sign_with_an_escape() -> None:
+    url = "https://gw.example/%40team/v1"
+    assert load_settings(environ={"LM_CHAT_BASE_URL": url}).profile().config.base_url == url
+
+
 # What a host with nobody to ask answers
 
 APPROVE = {"approval_without_window": "approve-writes"}

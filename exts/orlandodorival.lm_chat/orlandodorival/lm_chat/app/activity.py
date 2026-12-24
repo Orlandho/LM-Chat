@@ -117,7 +117,9 @@ def known_secrets(settings: AppSettings, environ: Mapping[str, str] | None = Non
         found += server.secrets
     for address in getproxies_environment().values():
         found += url_secrets(address if "://" in address else f"//{address}")
-    forms = (form for key in found for form in (key, json.dumps(key)[1:-1], quote(key, safe="")))
+    forms = (
+        form for key in found for form in (key, json.dumps(key)[1:-1], quote(key, safe="", errors="replace"))
+    )
     return tuple(dict.fromkeys(form for form in forms if len(form) >= SHORTEST))
 
 
