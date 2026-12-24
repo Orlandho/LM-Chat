@@ -318,13 +318,15 @@ class LayerHistory:
         No operation does that. Code that listens to the stage can, when it answers with an edit.
         """
         own, subtrees = set(regions.own), set(regions.subtrees)
-        # Most often a prim that takes the change through a reference: its own spec is the same.
+        copy = self._the_copy()
+        # Most often a prim that takes the change through a reference: it has no spec there, or the same.
         others = [
             path
             for path in report.paths
-            if path not in own and not any(prefix in subtrees for prefix in path.GetPrefixes())
+            if path not in own
+            and not any(prefix in subtrees for prefix in path.GetPrefixes())
+            and (copy.GetObjectAtPath(path) or self._layer.GetObjectAtPath(path))
         ]
-        copy = self._the_copy()
         missed = (
             # A change that the stage does not show, such as one in a variant that is not selected.
             self._changes.count - self._seen > report.notices

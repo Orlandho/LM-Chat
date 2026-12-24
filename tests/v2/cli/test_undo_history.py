@@ -140,6 +140,21 @@ def test_a_step_keeps_only_what_the_operation_replaced(stage: UsdFileStage, op: 
         assert stage.checkpoint() == checkpoint
 
 
+def test_a_change_that_many_prims_take_through_a_reference_is_kept_once(tmp_path: Path) -> None:
+    copies = "".join(f'def "Copy_{n}" (\n    references = </Part>\n)\n{{\n}}\n' for n in range(1_100))
+    file = tmp_path / "copies.usda"
+    file.write_text(f'#usda 1.0\ndef Xform "Part"\n{{\n    def Cube "Body"\n    {{\n    }}\n}}\n{copies}')
+    stage = UsdFileStage.open(file)
+    layer = usd_stage(stage).GetRootLayer()
+    before, text = stage.checkpoint(), layer.ExportToString()
+    stage.gateway.apply((SetTransform("/Part/Body", (1.0, 2.0, 3.0)), CreatePrim("/Part/New", "Cube")))
+    after = stage.checkpoint()
+    assert after != before
+    assert 0 < stage.undo_bytes < 1_500
+    stage.restore(before)
+    assert layer.ExportToString() == text
+
+
 def test_a_small_change_does_not_read_the_whole_layer(
     stage: UsdFileStage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
