@@ -47,7 +47,7 @@ from ..domain.scene import (
 from ..domain.values import Vec3
 from .gateway import SceneGateway
 from .layer_history import Edits, LayerHistory, StageReport
-from .session_argument import without_session_argument
+from .session_argument import error_text, without_session_argument
 from .usd_read import (
     audit_missing_assets,
     build_snapshot,
@@ -110,7 +110,9 @@ class UsdSceneGateway(SceneGateway):
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
         """See ``SceneGateway.apply``.
 
-        If an op fails, the root layer gets back the content that ``LayerHistory`` has of it.
+        If an op fails, the root layer gets back the content that ``LayerHistory`` has of it. That is
+        a copy of the layer and not its text: USD can write text that it cannot read back (see
+        ``usd_file``).
         """
         if not ops:
             return ApplyResult(applied=0)
@@ -127,8 +129,10 @@ class UsdSceneGateway(SceneGateway):
                     if new_path is not None:
                         created.append(new_path)
         except _OpFailedError as failure:
-            error = SceneApplyError(failure.index, failure.reason, rolled_back=self._history.roll_back())
-            raise error from failure.__cause__
+            rolled_back = self._history.roll_back()
+            raise SceneApplyError(
+                failure.index, failure.reason, rolled_back=rolled_back
+            ) from failure.__cause__
         finally:
             listener.Revoke()
         self._history.commit(edits, report)
@@ -152,7 +156,7 @@ class UsdSceneGateway(SceneGateway):
             raise _OpFailedError(index, str(error)) from error
         except Exception as error:
             _LOGGER.warning("scene op #%d raised unexpectedly", index, exc_info=True)
-            reason = without_session_argument(f"{type(error).__name__}: {error}")
+            reason = f"{type(error).__name__}: {error_text(error)}"
             raise _OpFailedError(index, reason) from error
         return new_path
 

@@ -1035,6 +1035,48 @@ def test_path_expressions_follow_prims_grouped_together(usd: UsdApi) -> None:
     assert _members(usd, stage, "/World/Sets", "both") == ["/World/Group/Old/Lamp", "/World/Group/Older"]
 
 
+@pytest.mark.parametrize(
+    "written",
+    [
+        'e = "/World/Old//"',
+        'e.timeSamples = { 0: "/World/Else", 1: "/World/Old" }',
+        '[] e = ["/World", "/World/Old"]',
+    ],
+    ids=["default", "time sample", "array"],
+)
+@pytest.mark.parametrize("target", ["/World/Montaña", "/World/Árbol/Old"], ids=["new name", "new parent"])
+def test_a_move_that_no_path_expression_can_follow_is_refused(usd: UsdApi, written: str, target: str) -> None:
+    """USD writes a letter such as ñ in a path expression, and then cannot open the file."""
+    layer = usd.Sdf.Layer.CreateAnonymous(".usda")
+    layer.ImportFromString(
+        f"""#usda 1.0
+def Xform "World"
+{{
+    custom pathExpression{"" if written.startswith("[") else " "}{written}
+    def Xform "Old"
+    {{
+    }}
+    def Xform "Other"
+    {{
+    }}
+    def Scope "Árbol"
+    {{
+    }}
+}}
+"""
+    )
+    stage = usd.Usd.Stage.Open(layer)
+    before = layer.ExportToString()
+    with pytest.raises(SceneApplyError, match="so the file would not open again") as raised:
+        _apply(usd, stage, MovePrim("/World/Old", target))
+    assert target in raised.value.reason
+    assert raised.value.rolled_back
+    assert layer.ExportToString() == before
+
+    _apply(usd, stage, MovePrim("/World/Other", "/World/Otra_ñ"))  # no expression names it
+    assert usd.Sdf.Layer.CreateAnonymous(".usda").ImportFromString(layer.ExportToString())
+
+
 def test_relocates_follow_a_moved_prim(usd: UsdApi) -> None:
     rig = usd.Sdf.Layer.CreateAnonymous("rig.usda")
     rig.ImportFromString(

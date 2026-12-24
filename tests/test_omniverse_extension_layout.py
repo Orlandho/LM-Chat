@@ -11,6 +11,7 @@ import importlib
 import re
 import struct
 import tomllib
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -66,6 +67,38 @@ def test_extension_toml_metadata() -> None:
     names = [module["name"] for module in data["python"]["module"]]
     assert names == ["orlandodorival.lm_chat.kit.extension", "orlandodorival.lm_chat.kit"]
     assert all(name.startswith("orlandodorival.lm_chat") for name in names)
+
+
+def test_no_dependency_or_target_ties_the_extension_to_a_kit_version() -> None:
+    """A version would hide the extension in a newer Kit, which may have the next major version of it."""
+    with (EXT_DIR / "config" / "extension.toml").open("rb") as handle:
+        data = tomllib.load(handle)
+    pinned = {name: d for name, d in data["dependencies"].items() if d.keys() - {"optional"}}
+    assert not pinned
+    assert "target" not in data["package"]
+    assert set(data["package"]["writeTarget"].values()) == {False}
+
+
+def test_release_has_a_zip_for_people_and_one_per_platform_for_the_registry(tmp_path: Path) -> None:
+    from scripts.package_extension import build  # noqa: PLC0415
+
+    with (EXT_DIR / "config" / "extension.toml").open("rb") as handle:
+        tag = "v" + tomllib.load(handle)["package"]["version"]
+    paths = build(tmp_path / "dist")
+    # https://docs.omniverse.nvidia.com/kit/docs/kit-manual/latest/guide/publishing_exts.html
+    assert [path.name for path in paths] == [
+        f"orlandodorival.lm_chat-{tag}.zip",
+        f"Orlandho-LM-Chat-windows-x86_64-{tag}.zip",
+        f"Orlandho-LM-Chat-linux-x86_64-{tag}.zip",
+    ]
+    on_disk = {p.relative_to(EXT_DIR).as_posix() for p in EXT_DIR.rglob("*") if p.is_file()}
+    expected = {name for name in on_disk if "__pycache__" not in name} | {"LICENSE"}
+    for path, root in zip(paths, ("", "exts/", "exts/"), strict=True):
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            assert archive.testzip() is None
+        assert {name.removeprefix(f"{root}orlandodorival.lm_chat/") for name in names} == expected
+        assert len(names) == len(expected)
 
 
 def test_extension_changelog_has_the_current_version() -> None:

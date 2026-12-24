@@ -11,6 +11,9 @@ Behavior:
   ``kit.undo.atomic_undo_group``: the Kit commands it executes form one undo step.
 - If the code raises, the commands it executed are undone, and the formatted
   exception (traceback trimmed to the user's code) goes to ``ExecutionOutcome.error``.
+  The error says so if they could not be undone, such as after more commands than Kit's
+  undo stack holds.
+- In a Kit version without undo groups the code does not run.
 - ``sys.exit()``, ``exit()`` and ``quit()`` are reported the same way and do not close
   Kit. With ``/app/fastShutdown`` on, Kit replaces ``sys.exit`` with a function that
   calls ``omni.kit.app.get_app().post_quit()`` before raising ``SystemExit`` (Kit SDK
@@ -45,8 +48,9 @@ from typing import NoReturn
 import omni
 import omni.usd
 
+from ..domain.errors import SceneUnsupportedError, ToolExecutionError
 from ..tools.run_python import CodeExecutor, ExecutionOutcome
-from .undo import atomic_undo_group
+from .undo import AtomicUndoGroup, last_undo_entry
 
 _FILENAME = "<run_python>"
 
@@ -74,6 +78,10 @@ class KitPythonExecutor(CodeExecutor):
         """See ``CodeExecutor.execute``."""
         start = time.perf_counter()
         try:
+            last_undo_entry()
+        except SceneUnsupportedError as exc:
+            raise ToolExecutionError(f"the code did not run: {exc}") from exc
+        try:
             compiled = compile(code, _FILENAME, "exec")
         except SyntaxError as exc:
             error = "".join(traceback.format_exception_only(type(exc), exc)).rstrip()
@@ -88,13 +96,16 @@ class KitPythonExecutor(CodeExecutor):
         }
         buffer = io.StringIO()
         error: str | None = None
+        group = AtomicUndoGroup()
         kit_exit = sys.exit
         sys.exit = _contained_exit
         try:
-            with contextlib.redirect_stdout(buffer), atomic_undo_group():
+            with contextlib.redirect_stdout(buffer), group:
                 exec(compiled, namespace)  # noqa: S102 - user-approved code; see the module docstring
         except (Exception, SystemExit) as exc:
             error = _format_error(exc)
+            if group.rolled_back is False:
+                error += "\nthe rollback FAILED, so the stage may be partly changed; ask the user to check it"
         finally:
             sys.exit = kit_exit
         return ExecutionOutcome(buffer.getvalue(), error, time.perf_counter() - start)

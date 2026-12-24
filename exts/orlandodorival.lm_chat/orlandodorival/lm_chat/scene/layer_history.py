@@ -50,6 +50,7 @@ from typing import Any
 from pxr import Sdf, Tf
 
 from ..domain.errors import SceneError
+from .session_argument import first_line
 
 _LOGGER = logging.getLogger(__name__)
 _ROOT = Sdf.Path.absoluteRootPath
@@ -140,6 +141,23 @@ class Version:
         return self.patch.size if self.patch else 0
 
 
+class UnreadableVersionError(SceneError):
+    """USD wrote a version as text that it cannot read back (see ``usd_file``)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"could not restore the stage: USD cannot read what a layer held: {reason}")
+        self.reason = reason
+
+
+@dataclass(frozen=True, slots=True)
+class WayBack:
+    """All that ``LayerHistory.restore`` puts back to get from ``start`` to ``version``, already read."""
+
+    version: Version
+    start: Version | None
+    steps: tuple[tuple[Version, _Content], ...]
+
+
 class _Counter:
     """Counts the notices of one layer. It refers to nothing, so the listener makes no cycle."""
 
@@ -223,8 +241,21 @@ class LayerHistory:
             layer = scratch
         return str(layer.ExportToString())
 
-    def restore(self, version: Version) -> None:
-        """Give the layer the content of ``version``.
+    def way_back(self, version: Version) -> WayBack:
+        """Read what ``restore`` needs to go to ``version``. The layer stays as it is.
+
+        A host with several layers does this for all of them first, so that one version that USD
+        cannot read leaves every layer unchanged.
+
+        Raises:
+            UnreadableVersionError: USD cannot read it.
+            SceneError: the version is no longer kept.
+        """
+        self.version()  # finds the changes that nobody told
+        return self._way_to(version)
+
+    def restore(self, version: Version, way: WayBack | None = None) -> None:
+        """Give the layer the content of ``version``. ``way`` is what ``way_back`` returned for it.
 
         Raises:
             SceneError: the version can no longer be read, or the layer did not take it.
@@ -232,12 +263,15 @@ class LayerHistory:
         current = self.version()
         if version is current:
             return
-        self._go(version)
+        if way is None or way.version is not version or way.start is not current:
+            way = self._way_to(version)  # the layer changed since it was read
+        self._go(way)
         self._seen = -1  # until the layer has it too: if that fails, the next look finds the difference
         try:
             self._fill_layer()
         except Exception:
-            self._go(current)
+            with contextlib.suppress(SceneError):  # without it, the next look finds the difference
+                self._go(self._way_to(current))
             raise
 
     def distrust(self) -> None:
@@ -303,10 +337,8 @@ class LayerHistory:
             return True
         try:
             self._fill_layer()
-        except Exception:
+        except Exception:  # the layer may refuse edits, and then no operation changed it
             _LOGGER.exception("could not restore the root layer after a failed batch")
-            self.distrust()
-            return False
         if self._layer.ExportToString() != self._the_copy().ExportToString():
             self.distrust()
             return False
@@ -396,25 +428,26 @@ class LayerHistory:
             node = node.next
         return path
 
-    def _go(self, version: Version) -> None:
-        """Give the copy the content of ``version``, which becomes the current one."""
-        current = self._current() if self._current else None
-        path = self._path_to(version)
-        if not path:
+    def _way_to(self, version: Version) -> WayBack:
+        """Every patch is read before the copy changes, so that one that USD cannot read loses nothing."""
+        steps = tuple((node, _read(node.patch)) for node in reversed(self._path_to(version)) if node.patch)
+        return WayBack(version, self._current() if self._current else None, steps)
+
+    def _go(self, way: WayBack) -> None:
+        """Give the copy the content of ``way.version``, which becomes the current one."""
+        if not way.steps:
             return
-        # Read every patch before the copy changes, so that one that USD cannot read loses nothing.
-        steps = [(node, _read(node.patch)) for node in reversed(path) if node.patch]
-        copy = self._the_copy()
+        current, copy = way.start, self._the_copy()
         # If this fails half way, the older versions are lost, and the layer stays as it is.
         self._copy, self._current, self._number = None, None, next(self._numbers)
         try:
-            for node, content in steps:
+            for node, content in way.steps:
                 copy = _step(copy, current, node, content)
                 current = node
         except Exception as error:
             _LOGGER.exception("could not go back to an earlier version of a layer")
             raise SceneError("could not restore the stage: its earlier versions are lost") from error
-        self._copy, self._current, self._number = copy, weakref.ref(version), version.number
+        self._copy, self._current, self._number = copy, weakref.ref(way.version), way.version.number
 
 
 def _step(copy: Sdf.Layer, current: Version | None, target: Version, content: _Content) -> Sdf.Layer:
@@ -494,22 +527,27 @@ def _capture(layer: Sdf.Layer, regions: _Regions) -> _Patch:
 
 
 def _read(patch: _Patch) -> _Content:
-    """Raises SceneError when USD does not read the text back as it was."""
+    """Raises UnreadableVersionError when USD does not read the text back as it was."""
     text = _expand(patch.data)
+    if patch.whole:
+        return _Content(_read_text(text), None, {})
+    state = json.loads(text)
+    own = tuple(Sdf.Path(key) for key in state["own"])
+    places = {Sdf.Path(key): place for key, place in state["places"].items()}
+    return _Content(_read_text(state["text"]), _Regions(own, tuple(places)), places)
+
+
+def _read_text(text: str) -> Sdf.Layer:
     layer = Sdf.Layer.CreateAnonymous(_COPY_NAME)
     try:
-        if patch.whole:
-            if layer.ImportFromString(text) and layer.ExportToString() == text:
-                return _Content(layer, None, {})
-        else:
-            state = json.loads(text)
-            if layer.ImportFromString(state["text"]):
-                own = tuple(Sdf.Path(key) for key in state["own"])
-                places = {Sdf.Path(key): place for key, place in state["places"].items()}
-                return _Content(layer, _Regions(own, tuple(places)), places)
+        if not layer.ImportFromString(text):
+            raise UnreadableVersionError("USD gives no reason")
+        again = layer.ExportToString()
     except Tf.ErrorException as error:
-        raise SceneError("could not restore the stage: USD cannot read that version again") from error
-    raise SceneError("could not restore the stage: USD reads that version in another way")
+        raise UnreadableVersionError(first_line(error)) from error
+    if again != text:
+        raise UnreadableVersionError("it would come back different")
+    return layer
 
 
 def _places(layer: Sdf.Layer, paths: Iterable[Sdf.Path]) -> dict[Sdf.Path, int | None]:
