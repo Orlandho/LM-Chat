@@ -27,7 +27,8 @@ or ``stage_or_context``, as each command names it). Around each command:
   ``path_to`` is taken, ``BindMaterial`` with a missing material unbinds.
 - Then the command runs. ``(False, _)``, an exception, a ``do()`` that returned False
   (``ChangeProperty`` does when the layer is not local) and a command that left no undo
-  entry all fail the batch.
+  entry all fail the batch. So does a command that this Kit version does not have, and the
+  reason says so.
 - Then ``scene.usd_read.verify_op`` checks the effect on the stage.
 
 ``SetAttribute`` passes ``prev=None`` on purpose. ``ChangeProperty`` records the
@@ -57,16 +58,14 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Sequence, Sized
+from collections.abc import Sequence
 from typing import Protocol, cast
 
-import omni.client
 import omni.kit.commands
-import omni.kit.undo
 import omni.usd
 from omni.kit.usd_undo import UsdLayerUndo
 
-from ..domain.errors import SceneApplyError, SceneError, SceneUnavailableError
+from ..domain.errors import SceneApplyError, SceneError, SceneUnavailableError, SceneUnsupportedError
 from ..domain.scene import (
     ApplyResult,
     AssetAuditLimits,
@@ -89,7 +88,12 @@ from ..domain.values import Vec3
 from ..scene import usd_read
 from ..scene.gateway import SceneGateway
 from ..scene.usd_values import coerce_attribute_value, kit_rotation, to_vec3d
-from .undo import AtomicUndoGroup
+from .undo import AtomicUndoGroup, last_undo_entry
+
+try:
+    import omni.client as omni_client
+except ImportError:
+    omni_client = None
 
 _LOGGER = logging.getLogger(__name__)
 _GROUP_NAME = "Group"
@@ -157,8 +161,19 @@ class _OpFailedError(Exception):
 
 
 def _search_paths() -> list[str]:
-    """The folders Kit's asset resolver searches for bare paths; some may be on a server."""
-    return [str(path) for path in cast("list[object]", omni.client.get_default_search_paths())]
+    """The folders Kit's asset resolver searches for bare paths; some may be on a server.
+
+    Raises:
+        SceneUnsupportedError: this Kit version does not say. A bare path could then lead to
+            another machine, so nothing may be looked up.
+    """
+    find = getattr(omni_client, "get_default_search_paths", None)
+    if find is None:
+        raise SceneUnsupportedError(
+            "this version of Omniverse Kit does not tell LM Chat which folders it searches for files "
+            "(omni.client), so this check could contact another machine. The other tools work"
+        )
+    return [str(path) for path in cast("list[object]", find())]
 
 
 class KitSceneGateway(SceneGateway):
@@ -202,6 +217,7 @@ class KitSceneGateway(SceneGateway):
 
         Raises:
             RuntimeError: called off the main thread, or inside an open undo group.
+            SceneUnsupportedError: this Kit version has no undo groups; nothing was changed.
         """
         if threading.current_thread() is not threading.main_thread():
             raise RuntimeError("KitSceneGateway.apply must run on the main thread")
@@ -294,14 +310,15 @@ class KitSceneGateway(SceneGateway):
         return new_path
 
     def _execute(self, name: str, **kwargs: object) -> None:
-        stack = cast("Sized", omni.kit.undo.get_undo_stack())
-        depth_before = len(stack)
+        last_before = last_undo_entry()
         success, result = cast("tuple[bool, object]", omni.kit.commands.execute(name, **kwargs))
         if not success:
+            if omni.kit.commands.get_command_class(name) is None:
+                raise ValueError(f"this version of Omniverse Kit has no command {name}")
             raise ValueError(f"Kit command {name} failed")
         if result is False:
             raise ValueError(f"Kit command {name} reported failure")
-        if len(stack) <= depth_before:
+        if last_undo_entry() is last_before:
             self._unrecorded = True
             raise ValueError(f"Kit command {name} left no undo entry; is undo disabled?")
 
