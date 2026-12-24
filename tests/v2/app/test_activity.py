@@ -417,6 +417,23 @@ async def test_a_host_that_asks_for_no_more_events_leaves_a_line_too(log: pytest
     assert picked(turn, "outcome", "requests", "requests_without_tokens") == ("stopped", 1, 1)
 
 
+async def test_a_turn_that_the_host_dropped_takes_nothing_from_the_next_one(
+    log: pytest.LogCaptureFixture,
+) -> None:
+    """A script can break out of a turn and start another one: Python closes the first one meanwhile."""
+    read = tool_round(("c1", "t", "{}"))
+    host = Host([text_round("Hello"), read, text_round("Done.")], [FakeTool("t", READ)])
+    dropped = cast("AsyncGenerator[AgentEvent, None]", host.loop.run_turn((), Message.user("hi")))
+    await anext(dropped)
+    await anext(dropped)
+    async for _ in host.loop.run_turn((), Message.user("again")):
+        await dropped.aclose()  # more than once does nothing
+    (call,), (first, second) = lines_of(log)
+    assert picked(first, "outcome", "requests") == ("stopped", 1)
+    assert picked(second, "outcome", "requests", "tool_calls") == ("completed", 2, 1)
+    assert call["turn"] == second["turn"]
+
+
 async def test_a_bug_that_ends_the_turn_is_a_warning(log: pytest.LogCaptureFixture) -> None:
     class Broken(AgentLoop):
         def run_turn(self, history: Sequence[Message], user_message: Message) -> AsyncIterator[AgentEvent]:
@@ -591,6 +608,26 @@ async def test_a_record_that_cannot_be_written_does_not_cost_the_turn(log: pytes
         "what the agent did could not be recorded: OSError",
         "what the agent did could not be recorded: OSError",
     ]
+
+
+async def test_a_log_that_raises_for_every_line_does_not_cost_the_turn() -> None:
+    """The warning about it goes to the same handler. Nothing else in such a turn writes to the log."""
+
+    class Full(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            raise OSError("the disk of the log is full")
+
+    many = tool_round(("c1", "t", "{}"), ("c2", "t", "{}"))
+    host = Host([many, text_round("Done.")], [FakeTool("t")], budgets=AgentBudgets(max_calls_per_round=1))
+    package, full = logging.getLogger("orlandodorival.lm_chat"), Full()
+    package.addHandler(full)
+    try:
+        events = await host.turn()
+    finally:
+        package.removeHandler(full)
+    finished = events[-1]
+    assert isinstance(finished, TurnFinished)
+    assert finished.new_messages[-1].content == "Done."
 
 
 async def test_a_dropped_loop_does_not_wait_for_the_garbage_collector() -> None:

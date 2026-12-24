@@ -766,6 +766,21 @@ async def test_a_gate_that_fails_is_told_from_the_user() -> None:
     assert _heard(host) == [(OutcomeKind.DENIED, DecidedBy.GATE_FAILED, False)]
 
 
+async def test_what_a_gate_says_after_its_answer_does_not_count() -> None:
+    asked: list[ApprovalRequest] = []
+
+    class Keeps(Teller):
+        async def request(self, request: ApprovalRequest) -> ApprovalDecision:
+            asked.append(request)
+            return await super().request(request)
+
+    host = Host(FakeTool("t", WRITE), gate=Keeps(DecidedBy.USER))
+    ready = await host.ready("t")
+    asked[0].tell(DecidedBy.RULE_DENY_ALL)
+    await ready.run()
+    assert _heard(host) == [(OutcomeKind.OK, DecidedBy.USER, True)]
+
+
 async def test_an_approved_call_that_the_stage_stopped_keeps_who_approved_it() -> None:
     host = Host(FakeTool("t", WRITE), gate=Teller(DecidedBy.USER))
     ready = await host.ready("t")

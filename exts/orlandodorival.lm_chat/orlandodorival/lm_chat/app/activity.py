@@ -11,7 +11,8 @@ It sees them from three places, which ``app.compose`` puts around the agent loop
 - ``on_call`` hears from ``ToolExecutor`` how each call ended and who or what decided about it;
 - ``watch_provider`` adds up the tokens of each request, also of one that is sent again;
 - ``watch_loop`` sees where a turn starts and ends, and the calls that the loop refused without giving
-  them to the executor.
+  them to the executor. Those of an answer to a request that offered no tool have no line: the loop drops
+  them, and logs that itself.
 
 One record is for one loop, which runs one turn at a time, as the hosts do.
 
@@ -36,6 +37,7 @@ A record that cannot be written costs one warning and never the turn.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -235,8 +237,12 @@ class ActivityRecord:
         self._write(logging.INFO, "tool", fields)
 
     def turn_ended(self, turn: _Turn) -> None:
-        """Write the line of ``turn``, however it ended."""
-        self._turn = None
+        """Write the line of ``turn``, however it ended.
+
+        A host can drop a turn without closing it. Python closes it then, maybe when the next one runs.
+        """
+        if self._turn is turn:
+            self._turn = None
         self._safely(lambda: self._write_turn(turn))
 
     def _write_turn(self, turn: _Turn) -> None:
@@ -277,7 +283,8 @@ class ActivityRecord:
         try:
             write()
         except Exception as exc:
-            _LOG.warning("what the agent did could not be recorded: %s", type(exc).__name__)
+            with contextlib.suppress(Exception):  # what fails can be the log itself
+                _LOG.warning("what the agent did could not be recorded: %s", type(exc).__name__)
 
     def _outside(self, text: str) -> str:
         """A ``text`` that is not one of ours. Keys go first: cutting one would leave its start."""

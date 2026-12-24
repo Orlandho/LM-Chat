@@ -52,6 +52,7 @@ nobody else gets. It changes nothing: if it raises, that is logged and the call 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -218,10 +219,12 @@ class _Decision:
 
     def __init__(self) -> None:
         self.by: DecidedBy | None = DecidedBy.NOT_ASKED
+        self.asking = False
 
     def tell(self, by: DecidedBy) -> None:
-        """``ApprovalRequest.tell``."""
-        self.by = by
+        """``ApprovalRequest.tell``. What the gate says once it is not asked any more does not count."""
+        if self.asking:
+            self.by = by
 
 
 class CallScope:
@@ -384,7 +387,7 @@ class ToolExecutor:
         request = ApprovalRequest(
             call.id, call.name, effect, summary, call.arguments_json, must_ask, tell=decided.tell
         )
-        decided.by = None
+        decided.by, decided.asking = None, True
         try:
             decision = await self._ask(request)
         except _UnansweredError:
@@ -395,6 +398,8 @@ class ToolExecutor:
             _log.exception("approval gate failed for %s; treated as denied", call.name)
             decided.by = DecidedBy.GATE_FAILED
             return ToolOutcome(OutcomeKind.DENIED, call, DENIED_TEXT, effect, exc)
+        finally:
+            decided.asking = False
         decided.by = decided.by or DecidedBy.UNKNOWN
         if decision is ApprovalDecision.APPROVED:
             return None
@@ -530,7 +535,8 @@ class ToolExecutor:
             self._on_call(CallReport(outcome, by, run_s))
         except Exception as exc:
             # Not its text, which can quote the call. The host may have nothing that hides a key.
-            _log.warning("a tool call could not be recorded: %s", type(exc).__name__)
+            with contextlib.suppress(Exception):  # what fails can be the log itself
+                _log.warning("a tool call could not be recorded: %s", type(exc).__name__)
 
 
 def _stops() -> int:
