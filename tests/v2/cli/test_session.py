@@ -21,11 +21,14 @@ import pytest
 
 from orlandodorival.lm_chat.agent import (
     AgentEvent,
+    AgentSettings,
     ApprovalDecision,
     ToolCallFinished,
+    ToolCallingAgentLoop,
     TurnEndReason,
     TurnFinished,
 )
+from orlandodorival.lm_chat.app.status import AgentStatus, Connection
 from orlandodorival.lm_chat.cli.python_executor import CLI_PYTHON_HOST, StagePythonExecutor
 from orlandodorival.lm_chat.cli.session import (
     EditableStage,
@@ -534,3 +537,29 @@ def test_headless_prompt_and_answer_text() -> None:
     assert answer_text(TurnFinished(TurnEndReason.COMPLETED, ())) == ""
     messages = (Message.assistant("first"), Message.user("q"), Message.assistant("last"))
     assert answer_text(TurnFinished(TurnEndReason.COMPLETED, messages)) == "last"
+
+
+async def test_the_status_knows_of_the_running_turn_and_of_what_is_not_saved(tmp_path: Path) -> None:
+    provider = FakeProvider(tool_round(apply_call("c1", CREATE_CRATE)), text_round("Done."))
+    session = await _session(tmp_path, provider)
+    seen = [await session.status()]
+    async for event in session.run_turn("Add a crate"):
+        if isinstance(event, ToolCallFinished):
+            seen.append(await session.status())
+    seen.append(await session.status())
+    session.save()
+    seen.append(await session.status())
+    assert [(status.turn_running, status.unsaved_changes) for status in seen] == [
+        (False, False),
+        (True, True),
+        (False, True),
+        (False, False),
+    ]
+    assert {status.connection for status in seen} == {Connection.CONNECTED}
+    await session.aclose()
+
+
+async def test_a_session_built_by_hand_does_not_know_about_the_model(tmp_path: Path) -> None:
+    loop = ToolCallingAgentLoop(FakeProvider(), [], FakeGate(), None, AgentSettings("m-1", "p"))
+    session = StageSession(loop, open_stage(copy_example(tmp_path)), model="m-1")
+    assert await session.status() == AgentStatus(Connection.UNKNOWN, model="m-1", unsaved_changes=False)

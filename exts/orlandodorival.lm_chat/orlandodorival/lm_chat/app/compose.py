@@ -43,6 +43,7 @@ from ..tools.run_python import CodeExecutor, RunPythonTool
 from ..tools.scene_tools import make_scene_tools
 from .activity import ActivityRecord, known_secrets
 from .settings import ActivityLog, AppSettings, ProviderProfile
+from .status import StatusProbe
 
 _LOG = logging.getLogger(__name__)
 
@@ -95,7 +96,8 @@ class Services:
 
     ``resources`` are closed in order when the graph is replaced or the host shuts
     down (MCP hub first, provider last). ``tool_names`` are the tools the model is
-    offered, in order, and ``model`` is the model id the loop uses.
+    offered, in order, and ``model`` is the model id the loop uses. ``status`` finds out how the
+    model and the MCP servers are doing, when it is asked.
     """
 
     loop: AgentLoop
@@ -103,6 +105,7 @@ class Services:
     resources: tuple[AsyncClosable, ...] = ()
     tool_names: tuple[str, ...] = ()
     model: str = ""
+    status: StatusProbe | None = None
 
 
 async def close_resources(resources: Iterable[AsyncClosable]) -> None:
@@ -219,4 +222,5 @@ async def build_services(
         await close_resources(reversed(resources))
         raise
     names = tuple(tool.spec.name for tool in tools)
-    return Services(loop, f"{profile.name}: {model}", tuple(reversed(resources)), names, model)
+    status = StatusProbe(provider, model, hub)
+    return Services(loop, f"{profile.name}: {model}", tuple(reversed(resources)), names, model, status)

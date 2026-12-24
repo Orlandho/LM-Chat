@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, TextIO, TypeVar
 
 from ..agent.events import AgentEvent, ToolCallFinished, ToolCallStarted, TurnEndReason
+from ..app.status import AgentStatus, Connection
 from ..domain.errors import LMChatError, SceneError
 from ..domain.tools import ToolEffect
 from ..domain.values import JsonValue
@@ -56,6 +57,7 @@ Commands:
   /undo         revert the last turn: the stage and the conversation (repeatable)
   /save [FILE]  write the stage to FILE, else to the --save-as file, else back to the stage file;
                 /save --overwrite FILE replaces an existing file
+  /status       say whether the model answers, which MCP servers run, and whether changes are not saved
   /help         show this help
   /quit         end the session (also Ctrl-D, or Ctrl-Z then Enter on Windows)
 Ctrl-C cancels a running turn; at the prompt it ends the session without saving."""
@@ -96,6 +98,25 @@ def _unquoted(text: str) -> str:
     """``text`` without the pair of quotes a shell would remove."""
     quoted = len(text) > 1 and text[0] == text[-1] and text[0] in _QUOTES
     return text[1:-1] if quoted else text
+
+
+_CONNECTION_TEXTS = {
+    Connection.CONNECTED: "connected",
+    Connection.NOT_CONNECTED: "not connected",
+    Connection.UNKNOWN: "not known: its server gives no list of models",
+}
+
+
+def status_text(status: AgentStatus) -> str:
+    """``status`` for a person, one thing on each line."""
+    why = f" ({status.why})" if status.why else ""
+    servers = [f"{name} {'runs' if runs else 'does not run'}" for name, runs in status.mcp_servers]
+    unsaved = {True: "yes", False: "no", None: "not known"}[status.unsaved_changes]
+    return (
+        f"Model {status.model}: {_CONNECTION_TEXTS[status.connection]}{why}\n"
+        f"MCP servers: {', '.join(servers) or 'none'}\n"
+        f"Changes not saved: {unsaved}"
+    )
 
 
 class Console:
@@ -229,6 +250,10 @@ class Console:
             text = line.strip()
             if not text:
                 continue
+            if text.split()[0].lower() == "/status":
+                with contextlib.suppress(_Interrupted):  # Ctrl-C goes back to the prompt
+                    await self._guarded(self.status())
+                continue
             if text.startswith("/"):
                 if not self.command(text):
                     return EXIT_OK
@@ -250,6 +275,11 @@ class Console:
         else:
             self._sink.notice("info", f"Unknown command {command}. Type /help.")
         return True
+
+    async def status(self) -> None:
+        """``/status``: say how the agent is doing. It asks the server of the model."""
+        status = await self._session.status()
+        self._sink.notice("status", status_text(status), **status.to_json())
 
     def undo(self) -> bool:
         """Revert the last turn (stage and conversation); False when there is nothing to undo."""

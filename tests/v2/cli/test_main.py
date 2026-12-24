@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import signal
 from collections.abc import AsyncIterator
 from dataclasses import replace
@@ -21,6 +22,7 @@ import pytest
 
 from orlandodorival.lm_chat.agent import CutBy, HistoryShortened
 from orlandodorival.lm_chat.agent.events import CUT_TEXTS, UNSENT_TEXT, shortened_text
+from orlandodorival.lm_chat.app.activity import ACTIVITY_LOGGER
 from orlandodorival.lm_chat.cli import main as cli_main
 from orlandodorival.lm_chat.cli.console import (
     EXIT_ERROR,
@@ -37,6 +39,7 @@ from orlandodorival.lm_chat.domain import (
     FinishReason,
     JsonObject,
     Message,
+    ProviderError,
     ProviderErrorKind,
     StreamError,
     StreamEvent,
@@ -1179,3 +1182,81 @@ def test_other_missing_modules_are_not_hidden(tmp_path: Path, monkeypatch: pytes
     monkeypatch.setattr(cli_main, "open_stage", broken)
     with pytest.raises(ModuleNotFoundError):
         Run(tmp_path, FakeProvider())("--prompt", "hi")
+
+
+# The record of what the agent did, and its state (LMCHAT-106)
+
+
+def _talk() -> FakeProvider:
+    """An edit that is approved, code that is refused, and an error of the server at the end."""
+    return FakeProvider(
+        tool_round(apply_call("c1", CREATE_CRATE), ("c2", "run_python", '{"code": "print(1)"}')),
+        [StreamError(ProviderErrorKind.AUTH, "wrong key for the crate", 401)],
+    )
+
+
+TALK = ("--prompt", "Add a crate", "--approve-writes", "--enable-run-python")
+
+
+@pytest.mark.parametrize("output", [(), ("--json",)], ids=["text", "json"])
+def test_the_record_is_on_stderr_and_only_when_it_is_asked_for(
+    tmp_path: Path, output: tuple[str, ...], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    plain = Run(tmp_path, _talk())
+    assert plain(*TALK, *output) == EXIT_ERROR
+    assert [record for record in caplog.records if record.name == ACTIVITY_LOGGER] == []
+    recorded = Run(tmp_path, _talk())
+    assert recorded(*TALK, *output, "--activity-log", "json") == EXIT_ERROR
+
+    assert recorded.out.getvalue() == plain.out.getvalue()
+    lines = recorded.err.getvalue().splitlines()
+    ours = [line for line in lines if line.startswith('{"type": ')]
+    # The rest is what it was, with no line twice: that of the failed turn is a warning.
+    assert [line for line in lines if line not in ours] == plain.err.getvalue().splitlines()
+    edit, code, turn = map(json.loads, ours)
+    assert (edit["tool"], edit["outcome"], edit["decided_by"]) == (
+        "apply_scene_ops",
+        "ok",
+        "option:--approve-writes",
+    )
+    assert (code["tool"], code["outcome"], code["decided_by"]) == ("run_python", "auto_denied", "no_terminal")
+    assert (turn["type"], turn["outcome"], turn["error"]) == ("turn", "provider_error", "auth")
+    assert "crate" not in "".join(ours).lower()
+
+
+def test_after_the_record_the_logger_is_as_it_was(tmp_path: Path) -> None:
+    """``main`` can run again in the same process, and then without the record."""
+    logger = logging.getLogger(ACTIVITY_LOGGER)
+    before = (logger.level, logger.propagate, list(logger.handlers))
+    first = Run(tmp_path, _talk())
+    first(*TALK, "--activity-log", "text")
+    assert "LM-Chat turn: turn=" in first.err.getvalue()
+    assert (logger.level, logger.propagate, list(logger.handlers)) == before
+
+
+@pytest.mark.parametrize("output", [(), ("--json",)], ids=["text", "json"])
+def test_status_says_how_the_agent_is_doing(tmp_path: Path, output: tuple[str, ...]) -> None:
+    class Off(FakeProvider):
+        async def list_models(self) -> tuple[ModelInfo, ...]:
+            raise ProviderError(ProviderErrorKind.NETWORK, "cannot reach\x1b[2J it")
+
+    typed = "/status\nAdd a crate\ny\n/STATUS please\n/quit\n"
+    run = Run(tmp_path, Off(*_crate_turn()._scripts), stdin=Terminal(typed))  # pyright: ignore[reportPrivateUsage]
+    assert run(*output) == EXIT_OK
+    if output:
+        before, after = (line for line in run.json_lines() if line["type"] == "status")
+        assert before.pop("message") != after.pop("message")
+        expected: JsonObject = {
+            "type": "status",
+            "connection": "not_connected",
+            "why": "cannot reach\\u001b[2J it",
+            "model": "m-1",
+            "mcp_servers": {},
+            "turn_running": False,
+        }
+        assert before == {**expected, "unsaved_changes": False}
+        assert after == {**expected, "unsaved_changes": True}
+        return
+    shown = "Model m-1: not connected (cannot reach\\u001b[2J it)\nMCP servers: none\nChanges not saved: "
+    assert [text[:3] for text in run.err.getvalue().split(shown)[1:]] == ["no\n", "yes"]

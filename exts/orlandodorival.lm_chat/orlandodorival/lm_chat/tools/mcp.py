@@ -402,6 +402,12 @@ class McpHub:
         """
         return tuple(tool for server in self._servers for tool in server.tools)
 
+    @property
+    def servers(self) -> tuple[tuple[str, bool], ...]:
+        """The name of each server, in the order of the configuration, and whether it runs now."""
+        sessions = ((server.config.name, server.session) for server in self._servers)
+        return tuple((name, live is not None and live.connection.is_running) for name, live in sessions)
+
     async def start(self) -> tuple[Tool, ...]:
         """Start enabled servers and return their tools, named ``mcp__<server>__<tool>``.
 

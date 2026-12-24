@@ -19,7 +19,8 @@ signal's number. A session that is already closing goes on to its own end.
 
 Output: the conversation goes to stdout (text, or JSON lines with ``--json``); the
 banner, approval prompts and errors go to stderr. No API key is ever printed: the
-banner shows where a key comes from (``env:NAME``, ``file`` or ``none``), never its value.
+banner shows where a key comes from (``env:NAME``, ``file`` or ``none``), never its value. The record of
+what the agent did (``app.activity``) goes to stderr too, and only when it is asked for.
 """
 
 from __future__ import annotations
@@ -32,14 +33,15 @@ import os
 import signal
 import sys
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
 from types import FrameType
 from typing import Any, TextIO
 
+from ..app.activity import ACTIVITY_LOGGER
 from ..app.compose import ProviderFactory
 from ..app.environment import BASE_URL_VARIABLE, NoHomeError, variable
-from ..app.settings import AppSettings
+from ..app.settings import ActivityLog, AppSettings
 from ..domain.errors import ConfigError, LMChatError, SceneUnavailableError
 from ..providers.base import redact_url
 from ..providers.presets import create_provider
@@ -104,6 +106,31 @@ class _LogFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         """See ``logging.Formatter.format``."""
         return without_session_argument(super().format(record))
+
+
+@contextlib.contextmanager
+def _activity_shown(err: TextIO, settings: AppSettings) -> Generator[None]:
+    """Write the record of what the agent did on ``err``, if it is asked for.
+
+    A line is written as it is: a log system reads the JSON ones. Those of a failed turn are warnings, and
+    must not be shown again by the handler of the package.
+    """
+    if settings.activity_log in (None, ActivityLog.OFF):
+        yield
+        return
+    logger = logging.getLogger(ACTIVITY_LOGGER)
+    handler = logging.StreamHandler(err)
+    handler.setFormatter(_LogFormatter("%(message)s"))
+    level, propagate = logger.level, logger.propagate
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    try:
+        yield
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)
+        logger.propagate = propagate
 
 
 class _Runner:
@@ -355,6 +382,7 @@ def main(
     package_logger.addHandler(handler)
     try:
         with (
+            _activity_shown(err, settings),
             handled_by(runner.on_sigint, [signal.SIGINT] if on_main_thread else []),
             handled_by(runner.on_stop_signal, stop_signals() if on_main_thread else []),
         ):
