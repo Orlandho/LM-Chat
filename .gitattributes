@@ -1,0 +1,2 @@
+# Bash refuses a script with Windows line ends, also in WSL on a clone made by Git for Windows.
+*.sh text eol=lf

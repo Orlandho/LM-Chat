@@ -28,7 +28,7 @@ from orlandodorival.lm_chat.agent import (
     TurnEndReason,
     TurnFinished,
 )
-from orlandodorival.lm_chat.app.status import AgentStatus, Connection
+from orlandodorival.lm_chat.app.status import AgentStatus, ModelState
 from orlandodorival.lm_chat.cli.python_executor import CLI_PYTHON_HOST, StagePythonExecutor
 from orlandodorival.lm_chat.cli.session import (
     EditableStage,
@@ -555,11 +555,11 @@ async def test_the_status_knows_of_the_running_turn_and_of_what_is_not_saved(tmp
         (False, True),
         (False, False),
     ]
-    assert {status.connection for status in seen} == {Connection.CONNECTED}
+    assert {status.connection for status in seen} == {ModelState.CONNECTED}
     await session.aclose()
 
 
 async def test_a_session_built_by_hand_does_not_know_about_the_model(tmp_path: Path) -> None:
     loop = ToolCallingAgentLoop(FakeProvider(), [], FakeGate(), None, AgentSettings("m-1", "p"))
     session = StageSession(loop, open_stage(copy_example(tmp_path)), model="m-1")
-    assert await session.status() == AgentStatus(Connection.UNKNOWN, model="m-1", unsaved_changes=False)
+    assert await session.status() == AgentStatus(ModelState.UNKNOWN, model="m-1", unsaved_changes=False)

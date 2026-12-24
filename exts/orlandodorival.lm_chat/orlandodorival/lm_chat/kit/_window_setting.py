@@ -3,9 +3,9 @@
 """Whether the extension creates its window. No Kit import, so pytest covers it (LMCHAT-104).
 
 The Kit setting ``WINDOW_SETTING`` is ``auto`` (default), ``on`` or ``off``. ``auto`` creates the window
-in an app that has an interface: ``omni.ui`` can be used and the app has a main window. NVIDIA tells an
-app with an interface from a headless one by the extension ``omni.kit.mainwindow``, and ``omni.kit.uiapp``
-brings it. ``omni.ui`` alone is not enough, because other extensions of a headless app can bring it.
+in an app that has an interface: ``omni.ui`` can be used and the app has a main window. The extension
+``omni.kit.mainwindow`` makes that one, and ``omni.kit.uiapp`` brings it. ``omni.ui`` alone is not enough,
+because other extensions of a headless app can bring it.
 
 ``kit --no-window`` hides the window of the app and keeps its interface, so there is still a chat window.
 ``off`` is for a server that runs such an app: nobody could answer the approval prompt there.

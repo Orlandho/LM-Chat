@@ -56,6 +56,8 @@ MCP servers. It drops the "Local Cluster" pseudo-provider (v2 has no cluster rou
 and v1's factory-default model names, which were placeholders rather than real
 model ids; such a profile picks the first model the provider lists. ``extra_headers``
 are not persisted.
+v1 wrote no ``budgets``, but they count if the user adds them to the file they have: a limit
+must not be ignored in silence.
 """
 
 from __future__ import annotations
@@ -490,7 +492,10 @@ def _permissions_once(pairs: list[tuple[str, JsonValue]]) -> JsonObject:
             data[name] = False
     rules = [value for key, value in pairs if key == "approval_without_window"]
     if len(rules) > 1 and any(rule != ApprovalRule.APPROVE_WRITES for rule in rules):
-        _LOG.warning("settings: 'approval_without_window' is in the file more than once; 'deny-all' is used")
+        _LOG.warning(
+            "settings: 'approval_without_window' is in the file more than once; "
+            "without a window, 'deny-all' is used"
+        )
         data["approval_without_window"] = ApprovalRule.DENY_ALL.value
     return data
 
@@ -525,7 +530,9 @@ def approval_rule(value: JsonValue, name: str) -> ApprovalRule:
     """
     if isinstance(value, str) and value in {rule.value for rule in ApprovalRule}:
         return ApprovalRule(value)
-    _LOG.warning("settings: %s must be 'deny-all' or 'approve-writes'; 'deny-all' is used", name)
+    _LOG.warning(
+        "settings: %s must be 'deny-all' or 'approve-writes'; without a window, 'deny-all' is used", name
+    )
     return ApprovalRule.DENY_ALL
 
 
@@ -644,4 +651,4 @@ def _from_v1(data: JsonObject) -> AppSettings:
                 entries.append((repr(name), exc))
     profiles = _collect_profiles(entries)
     active = _v1_active(_str(data.get("default_provider")), {p.name for p in profiles})
-    return _finish(profiles, active, data, AgentBudgets())
+    return _finish(profiles, active, data, _budgets(data.get("budgets")))

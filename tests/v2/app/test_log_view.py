@@ -13,16 +13,19 @@ import asyncio
 import importlib
 import logging
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from orlandodorival.lm_chat.agent.approval import ApprovalGate
 from orlandodorival.lm_chat.agent.events import CUT_TEXTS, CutBy, TurnEndReason, TurnFinished
 from orlandodorival.lm_chat.agent.tool_executor import AUTO_DENIED_TEXT
 from orlandodorival.lm_chat.app import _files
 from orlandodorival.lm_chat.app.chat import END_NOTICES, ChatController
-from orlandodorival.lm_chat.app.compose import build_services
+from orlandodorival.lm_chat.app.compose import Services, build_services
+from orlandodorival.lm_chat.app.connection import Connection, ServiceFactory
 from orlandodorival.lm_chat.app.history import HistoryStore
 from orlandodorival.lm_chat.app.log_view import LogView
 from orlandodorival.lm_chat.app.sessions import SessionManager
@@ -31,12 +34,13 @@ from orlandodorival.lm_chat.domain import (
     Done,
     FinishReason,
     Message,
+    ProviderError,
     ProviderErrorKind,
     StreamError,
     StreamEvent,
     TextDelta,
 )
-from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
+from orlandodorival.lm_chat.providers import ModelInfo, ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.scene.usd_gateway import UsdSceneGateway
 
 from ..agent.fakes import FakeProvider, Script, text_round, tool_round
@@ -125,6 +129,65 @@ async def test_a_request_that_is_sent_again_is_logged_once(log: pytest.LogCaptur
     assert lines(log, logging.WARNING) == ["provider error (server); retry 1 in 0 s"]  # by the agent loop
 
 
+async def test_a_server_that_starts_before_the_model_says_so_and_no_more(
+    log: pytest.LogCaptureFixture,
+) -> None:
+    """The log of a night without the model, and of the two messages that somebody sent meanwhile."""
+    server = Server()
+    waits: list[float] = []
+    error: ProviderError | None = ProviderError(ProviderErrorKind.NETWORK, "cannot reach it", retryable=True)
+
+    class Late(FakeProvider):
+        async def list_models(self) -> tuple[ModelInfo, ...]:
+            if error is not None:
+                raise error
+            return await super().list_models()
+
+    class Factory(ServiceFactory):
+        async def build(self, approval: ApprovalGate | None) -> Services:
+            config = ProviderConfig(ProviderKind.OPENAI_COMPAT, "http://127.0.0.1:9/v1")
+            return await build_services(
+                AppSettings((ProviderProfile("P", config),), "P"),
+                approval=approval,
+                scene=None,
+                provider_factory=lambda _config: Late(text_round("Hello.")),
+            )
+
+    night_is_over = asyncio.Event()
+
+    async def sleep(delay: float) -> None:
+        waits.append(delay)
+        if sum(waits) > 8 * 3600:
+            night_is_over.set()
+            await asyncio.Event().wait()
+
+    connection = Connection(server.controller, None, sleep=sleep)
+    await connection.connect(Factory())
+    await asyncio.wait_for(night_is_over.wait(), TIMEOUT_S)
+    await server.chat("My secret plan")
+    error = None
+    await server.chat("Hi")
+    await connection.close()
+
+    off = "cannot reach it. LM Chat keeps trying."
+    connecting = (logging.INFO, "LM-Chat: Connecting...")
+    assert len(waits) > 480
+    assert [(record.levelno, record.getMessage()) for record in log.records] == [
+        (logging.INFO, "LM-Chat: Not connected."),
+        connecting,
+        (logging.WARNING, f"LM-Chat is not connected: {off}"),
+        (logging.INFO, f"LM-Chat: Not connected: {off}"),
+        connecting,
+        (logging.WARNING, f"LM-Chat: A message was not sent. Not connected: {off}"),
+        (logging.INFO, f"LM-Chat: Not connected: {off} The message was not sent."),
+        connecting,
+        (logging.INFO, "LM-Chat is connected now: P: fake"),
+        (logging.INFO, "LM-Chat: Ready. P: fake"),
+        (logging.INFO, THINKING),
+        (logging.INFO, "LM-Chat: Ready. P: fake"),
+    ]
+
+
 @pytest.mark.parametrize("reason", list(END_NOTICES))
 def test_a_budget_that_ends_the_turn_is_a_warning(
     log: pytest.LogCaptureFixture, reason: TurnEndReason
@@ -165,4 +228,25 @@ async def test_a_chat_that_cannot_be_saved_does_not_put_its_prompts_in_the_log(
     await server.chat("My secret plan")
     assert not server.controller.new_chat()
     assert lines(log, logging.WARNING)[-1] == "LM-Chat: This chat stays open because it could not be saved."
+    assert "secret" not in log.text
+
+
+async def test_a_chat_saved_as_another_one_is_in_the_log_by_its_id(
+    log: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    server = Server(tmp_path)
+    await server.connect(text_round("Hello."), [StreamError(ProviderErrorKind.AUTH, "wrong key")])
+    await server.chat("My secret plan")
+    store = HistoryStore(tmp_path)  # another host adds to the same chat
+    (chat,) = store.list_sessions()
+    session = store.load(chat.id)
+    store.save(replace(session, messages=(*session.messages, Message.user("Hi"), Message.assistant("Hi."))))
+    await server.chat("More of my secret plan")  # not saved: the provider failed
+    log.clear()
+
+    assert server.controller.new_chat()
+    (copy,) = (saved.id for saved in store.list_sessions() if saved.id != chat.id)
+    (warning,) = lines(log, logging.WARNING)
+    assert chat.id in warning
+    assert copy in warning
     assert "secret" not in log.text

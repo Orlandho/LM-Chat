@@ -43,6 +43,9 @@ python -m orlandodorival.lm_chat.cli --stage scene.usda --provider gemini --mode
 the proxy: see [CONFIGURATION.md](CONFIGURATION.md#environment-variables). An option wins over its
 variable. The CLI needs no home folder and no disk that can be written, except to save.
 
+**Tools.** The line `tools:` at the start (`tools` in the first object of `--json`) lists those that there are
+then. An MCP server that starts later adds its own from the next request on.
+
 **Approvals.** READ tools run without asking. Each WRITE call (`apply_scene_ops`) and each
 EXTERNAL call (`run_python`, MCP) shows the tool, its effect and a preview, then asks
 `y/N` (`a` approves stage changes for the rest of the session). When stdin is not a

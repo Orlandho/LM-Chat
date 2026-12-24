@@ -199,7 +199,8 @@ def test_a_rule_that_is_not_one_of_them_refuses_changes_in_spite_of_the_file(
     settings = load_settings(path, {"LM_CHAT_APPROVAL_WITHOUT_WINDOW": value})
     assert settings.approval_without_window is ApprovalRule.DENY_ALL
     assert caplog.messages[-1] == (
-        "settings: LM_CHAT_APPROVAL_WITHOUT_WINDOW must be 'deny-all' or 'approve-writes'; 'deny-all' is used"
+        "settings: LM_CHAT_APPROVAL_WITHOUT_WINDOW must be 'deny-all' or 'approve-writes'; "
+        "without a window, 'deny-all' is used"
     )
 
 

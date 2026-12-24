@@ -4,7 +4,7 @@
 
 ``StatusProbe`` finds out when it is asked, and never in the background. For the model it asks its server
 for the list of models, which costs nothing, and waits ``STATUS_TIMEOUT_S`` at most. A server that answers
-but gives no such list may still work: that is ``Connection.UNKNOWN``, and not connected.
+but gives no such list may still work: that is ``ModelState.UNKNOWN``, and not connected.
 
 The host adds what only it knows: whether a turn runs, and whether there are changes that are not saved.
 """
@@ -35,7 +35,7 @@ _NO_LIST = frozenset(
 )
 
 
-class Connection(StrEnum):
+class ModelState(StrEnum):
     """Whether the server of the model answers."""
 
     CONNECTED = "connected"
@@ -52,7 +52,7 @@ class AgentStatus:
     whether it runs. ``unsaved_changes`` None means that nobody knows, or that no stage is open.
     """
 
-    connection: Connection
+    connection: ModelState
     why: str = ""
     model: str = ""
     mcp_servers: tuple[tuple[str, bool], ...] = ()
@@ -88,16 +88,16 @@ class StatusProbe:
         servers = () if self._hub is None else self._hub.servers
         return AgentStatus(connection, why, self._model, servers, turn_running, unsaved_changes)
 
-    async def _connection(self) -> tuple[Connection, str]:
+    async def _connection(self) -> tuple[ModelState, str]:
         try:
             async with asyncio.timeout(self._timeout_s):
                 await self._provider.list_models()
         except TimeoutError:
-            return Connection.NOT_CONNECTED, f"no answer in {self._timeout_s:g} s"
+            return ModelState.NOT_CONNECTED, f"no answer in {self._timeout_s:g} s"
         except ProviderError as exc:
             has_no_list = exc.kind in _NO_LIST or exc.status == HTTPStatus.NOT_IMPLEMENTED
             return (
-                Connection.UNKNOWN if has_no_list else Connection.NOT_CONNECTED,
+                ModelState.UNKNOWN if has_no_list else ModelState.NOT_CONNECTED,
                 short_line(exc.message),
             )
-        return Connection.CONNECTED, ""
+        return ModelState.CONNECTED, ""

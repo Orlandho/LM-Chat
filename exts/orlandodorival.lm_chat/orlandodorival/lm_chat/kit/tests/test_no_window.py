@@ -11,6 +11,7 @@ both back at the end. What decides whether there is a window is covered by pytes
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Sequence
 from typing import TypeVar, cast
 from unittest import mock
@@ -23,9 +24,10 @@ from omni import ui
 from omni.kit import ui_test
 
 from ...agent.tool_executor import AUTO_DENIED_TEXT
+from ...app import log_view
 from ...app.activity import ACTIVITY_LOGGER
 from ...app.settings import AppSettings, ProviderProfile
-from ...app.status import Connection
+from ...app.status import ModelState
 from ...domain.events import Done, FinishReason, StreamEvent, TextDelta, ToolCallDelta
 from ...domain.messages import Message, ToolCall
 from ...providers.base import ProviderConfig, ProviderKind
@@ -130,7 +132,9 @@ class TestWithoutTheWindow(omni.kit.test.AsyncTestCase):
         for name in ("window", "approval"):
             with self.assertRaisesRegex(RuntimeError, WINDOW_SETTING):
                 getattr(self._extension, name)
-        await self._connect(provider)
+        with self.assertLogs(log_view.__name__, logging.INFO) as status:  # in place of the window
+            await self._connect(provider)
+        self.assertIn("Ready. Scripted: scripted-model", status.output[-1])
 
         turn = _require(self._extension.controller.submit("Add another cube"), "turn task")
         await asyncio.wait_for(turn, timeout=30)  # it would time out if it waited for an approval
@@ -161,7 +165,7 @@ class TestWithoutTheWindow(omni.kit.test.AsyncTestCase):
             omni.usd.get_context().set_pending_edit(unsaved)
             status = await self._extension.status()
             self.assertIs(status.unsaved_changes, unsaved)
-            self.assertIs(status.connection, Connection.CONNECTED)
+            self.assertIs(status.connection, ModelState.CONNECTED)
             self.assertEqual((status.model, status.turn_running), ("scripted-model", False))
 
     async def test_turning_the_extension_off_stops_the_turn_and_closes_the_services(self) -> None:

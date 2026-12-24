@@ -48,7 +48,7 @@ from ..agent.events import AgentEvent, TurnFinished
 from ..agent.loop import AgentLoop
 from ..app.compose import AsyncClosable, ProviderFactory, Sleep, build_services, close_resources
 from ..app.settings import AppSettings
-from ..app.status import AgentStatus, Connection, StatusProbe
+from ..app.status import AgentStatus, ModelState, StatusProbe
 from ..domain.errors import LMChatError
 from ..domain.messages import Message, Role
 from ..providers.presets import create_provider
@@ -189,7 +189,7 @@ class StageSession:
         *,
         description: str = "",
         model: str = "",
-        tool_names: tuple[str, ...] = (),
+        list_tool_names: Callable[[], tuple[str, ...]] = lambda: (),
         resources: Sequence[AsyncClosable] = (),
         status: StatusProbe | None = None,
     ) -> None:
@@ -199,7 +199,7 @@ class StageSession:
         self._layers = stage if isinstance(stage, LayerAwareStage) else None
         self._description = description
         self._model = model
-        self._tool_names = tool_names
+        self._list_tool_names = list_tool_names
         self._resources = tuple(resources)
         self._status = status
         self._turn_running = False
@@ -234,8 +234,8 @@ class StageSession:
 
     @property
     def tool_names(self) -> tuple[str, ...]:
-        """The tools the model is offered, in order."""
-        return self._tool_names
+        """The tools that the model is offered now, in order. An MCP server that starts late adds its own."""
+        return self._list_tool_names()
 
     @property
     def history(self) -> tuple[Message, ...]:
@@ -283,7 +283,7 @@ class StageSession:
         """
         running, changed = self._turn_running, self.changed
         if self._status is None:
-            unknown = Connection.UNKNOWN
+            unknown = ModelState.UNKNOWN
             return AgentStatus(unknown, model=self._model, turn_running=running, unsaved_changes=changed)
         return await self._status.ask(turn_running=running, unsaved_changes=changed)
 
@@ -404,7 +404,7 @@ async def open_session(
         stage,
         description=services.description,
         model=services.model,
-        tool_names=services.tool_names,
+        list_tool_names=services.list_tool_names,
         resources=services.resources,
         status=services.status,
     )

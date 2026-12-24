@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, TextIO, TypeVar
 
 from ..agent.events import AgentEvent, ToolCallFinished, ToolCallStarted, TurnEndReason
-from ..app.status import AgentStatus, Connection
+from ..app.status import AgentStatus, ModelState
 from ..domain.errors import LMChatError, SceneError
 from ..domain.tools import ToolEffect
 from ..domain.values import JsonValue
@@ -101,9 +101,9 @@ def _unquoted(text: str) -> str:
 
 
 _CONNECTION_TEXTS = {
-    Connection.CONNECTED: "connected",
-    Connection.NOT_CONNECTED: "not connected",
-    Connection.UNKNOWN: "not known: its server gives no list of models",
+    ModelState.CONNECTED: "connected",
+    ModelState.NOT_CONNECTED: "not connected",
+    ModelState.UNKNOWN: "not known: its server gives no list of models",
 }
 
 

@@ -194,3 +194,49 @@ and `docker logs` keep them. They have no keys and nothing of the conversation o
 ```bash
 journalctl -u lm-chat.service -o cat | grep '^{"type": "turn"' | jq '{started, outcome, input_tokens, output_tokens}'
 ```
+
+## Test the extension in Omniverse Kit
+
+This part is for contributors with a Kit SDK and a server that has an NVIDIA RTX graphics card. The tests of
+the window and of the scene run inside Kit, and `scripts/run_kit_tests.sh` starts them. **Nobody has run it on
+Linux with a real Kit yet:** CI tries the script with a program that prints what Kit prints. If you run it,
+please send a
+[compatibility report](https://github.com/Orlandho/LM-Chat/issues/new?template=compatibility_report.yml), also
+if everything passed.
+
+What the server needs:
+
+- **Ubuntu 22.04 or later and NVIDIA's driver,** in a version that
+  [NVIDIA lists for Kit](https://docs.omniverse.nvidia.com/dsx/latest/common/technical-requirements.html).
+  `nvidia-smi` has to show the card. No display, desktop or X server.
+- **Libraries that a small Ubuntu lacks.** We found no list for Kit. These are the ones that NVIDIA installs in
+  [its image of Isaac Sim](https://github.com/isaac-sim/IsaacSim/blob/main/tools/docker/Dockerfile), a Kit app,
+  on Ubuntu 24.04:
+  `sudo apt install libatomic1 libegl1 libgl1 libglib2.0-0 libglu1-mesa libglx0 libgomp1 libnghttp2-14 libsm6 libxi6 libxrandr2 libxt6`.
+- **A Kit SDK.** [kit-app-template](https://docs.omniverse.nvidia.com/kit/docs/kit-app-template/latest/docs/kit_sdk_overview.html)
+  downloads it when you build an app with it. The program is then `_build/linux-x86_64/release/kit/kit`.
+- **A normal user.** Kit does not start as root, and the script says so. In a container where root is the only
+  user, `OMNI_KIT_ALLOW_ROOT=1` allows it.
+- **Internet the first time,** for the extensions that the SDK does not bring.
+
+```bash
+git clone --branch develop https://github.com/Orlandho/LM-Chat.git
+cd LM-Chat
+./scripts/run_kit_tests.sh --kit ~/kit-app-template/_build/linux-x86_64/release/kit/kit
+```
+
+The last line is `Passed.`, or says why not:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Every test process passed, and as many tests ran as `kit/tests/` has |
+| 2 | Wrong call: nothing was started |
+| 3 | Kit found no failure, but tests are missing. With `--filter`, none ran |
+| 124 | Kit was still running after the time limit, 30 minutes unless you give `--time-limit SECONDS` |
+| 129, 130, 143 | You closed the terminal, pressed Ctrl+C or stopped the script |
+| Another one | The code of Kit: a test failed, or Kit crashed |
+
+When the script ends, it also ends Kit and every process that Kit started. The data, the logs
+and the downloaded extensions stay in `~/.cache/lm_chat_kit_tests`, or in the folder that you give with
+`--portable-root`. The script refuses the folders where Omniverse keeps your own data. `--help` shows the
+other options.

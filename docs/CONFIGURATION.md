@@ -195,8 +195,11 @@ too, and lower case wins.
 - Each MCP server has 60 s in total to start and list its tools (`tools/mcp.py`). One that does
   not is stopped and skipped, with a message, and the others still work. LM Chat goes on trying to
   start it in the background, first after 5 s and then less and less often, up to once every 5 minutes.
-  Each try runs its `command` again. So a server that opens a page to sign in when it starts opens it
-  each time, until it can start or you turn it off with `"enabled": false`.
+  When it runs, the model has its tools from the next message on.
+- Each try runs the server's `command` again. A server that runs but does not answer in those 60 s is
+  started 3 times in a row at most, because it may open a page to sign in each time (`npx mcp-remote`
+  does). A warning then says so. Finish the sign-in, or run the command once in a terminal if it has
+  something to download, and turn the LM Chat extension off and on, or restart the command line.
 - An MCP server that goes down later is started again when one of its tools is called next, up to 3
   times in 10 minutes. The call that was running when it went down fails and is not sent again,
   because it may have done its work.
@@ -223,6 +226,15 @@ too, and lower case wins.
 - If the provider cannot be reached at startup (for example, LM Studio is not running), the
   Kit window opens and its status reads "Not connected: …" with the reason, or with a pointer
   to the Kit log for an unexpected error. The CLI prints the reason and exits with 1.
+- In Kit you do not have to connect again when you start the model later. LM Chat keeps trying by itself,
+  after 2 s and then less and less often, up to once a minute. It does so when the server does not answer, is
+  busy or lists no model, and the status says it. To go on at once, send your message: LM Chat tries right
+  then, and sends the message if it can. If it cannot, the text goes back to the prompt.
+- What waiting cannot change is not tried again: a key that the server rejects, an address where another
+  program answers, or an error in the settings. The settings file is not read at each try. After you change
+  it, turn the LM Chat extension off and on.
+- If the model goes away in the middle of a chat, that turn ends with the error. Nothing is sent again by
+  itself, because a tool may already have changed something. Start the model and send the next message.
 
 ## Approvals without a window
 
@@ -310,15 +322,18 @@ The Kit setting `/exts/orlandodorival.lm_chat/window` says whether LM Chat creat
 
 `true` and `false` work as `on` and `off`. Any other value counts as `auto`, with a warning. Set it in the
 `.kit` file of your app or when you start it, for example with `--/exts/orlandodorival.lm_chat/window=off`. It
-is read when the extension starts.
+is read when the extension starts. If you turn on the interface of a running app later, turn LM Chat off and
+on to get its window.
 
 - `--no-window` hides the window of an app, but the app keeps its interface, so `auto` still creates the chat
   window and LM Chat waits for an approval that nobody can give. For such an app on a server, use `off`.
-- Without the window there is nobody to ask, so [a rule decides](#approvals-without-a-window). By default the agent only
-  reads: every change is refused, and the model is told so. `run_python` and the tools of MCP servers are
-  always refused.
+- Without the window there is nobody to ask, so [a rule decides](#approvals-without-a-window). By default the
+  agent only reads: every change is refused, and the model is told so. `run_python` and the tools of MCP
+  servers are always refused.
 - The status, the notices and the errors of the model's server go to the log. What was said in the chat
-  does not. Kit shows only warnings and errors in the console unless you start it with `--info`.
+  does not: of a message that could not be sent, the log says why, without its text. But some servers repeat
+  part of a request in the error with which they refuse it. LM Chat cuts that text to 300 characters and
+  takes the key out. Kit shows only warnings and errors in the console unless you start it with `--info`.
 - The settings file, the environment variables and the saved chats work as with the window.
 
 Python code inside the app sends the messages. For example, `ask_lm_chat.py`:
@@ -337,18 +352,23 @@ async def ask(text: str) -> str:
         if controller.connected:
             break
         await asyncio.sleep(0.1)
+    before = len(controller.history)  # the last saved chat goes on
     turn = controller.submit(text)
-    if turn is None:  # not connected, or another message has no answer yet
+    if turn is None:  # it cannot connect, or another message has no answer yet
         return controller.status
     await turn
-    last = controller.history[-1]
-    return last.content if last.role == "assistant" else "No answer. The log says why."
+    new = controller.history[before:]
+    if not new:  # not sent: the model is still not there
+        return controller.status
+    return new[-1].content if new[-1].role == "assistant" else "No answer. The log says why."
 
 
 async def main() -> None:
-    await omni.usd.get_context().open_stage_async("C:/scenes/robot.usda")
-    print(await ask("What is in the stage?"))
-    omni.kit.app.get_app().post_quit()
+    try:
+        opened, error = await omni.usd.get_context().open_stage_async("C:/scenes/robot.usda")
+        print(await ask("What is in the stage?") if opened else error)
+    finally:  # without this, an error would leave Kit running
+        omni.kit.app.get_app().post_quit()
 
 
 asyncio.ensure_future(main())

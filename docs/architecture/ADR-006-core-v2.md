@@ -167,6 +167,23 @@ terminal event.
   call, and the host adds its messages to the history. Otherwise the history does not change.
   Until LMCHAT-84 it never changed, so the model did not know of a change that stayed.
 
+### Connecting
+
+Since LMCHAT-105 the host recovers by itself. `app/connection.py` holds this logic, outside Kit, so that
+pytest covers it.
+
+- Building the graph is tried again only when waiting can help: `ProviderError.retryable`, or a server that
+  lists no model. A turn is never repeated.
+- The provider and the model come before the MCP servers in `build_services`, so a try that fails costs one
+  request. The settings are read once for each connection, not at each try: a file that is being edited would
+  end the tries, and its warnings would be logged each time.
+- `ChatController.submit` takes a message while there is no connection, if it is tried again and again. It
+  asks for a try at once. A message that cannot be sent goes back to the view, so its text is never lost.
+- One graph at a time: the next one is built only when every older one has closed.
+- An `AgentLoop` keeps its tools for its whole life, as before. When an MCP server brings new ones,
+  `build_services` has the next turn use a new loop. The alternative was a loop whose tools change, which
+  puts at risk what a turn in progress may call.
+
 ### Without a window
 
 Since LMCHAT-104 the extension also runs in a Kit app without an interface.

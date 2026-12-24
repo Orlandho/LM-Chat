@@ -341,8 +341,9 @@ def test_python_in_kit_round_trip(tmp_path: Path, allowed: bool) -> None:
 # What a host with nobody to ask answers
 
 
-NOT_VALID = "settings: 'approval_without_window' must be 'deny-all' or 'approve-writes'; 'deny-all' is used"
-TWICE = "settings: 'approval_without_window' is in the file more than once; 'deny-all' is used"
+DENIES = "without a window, 'deny-all' is used"  # the command line reads the file too, and its options decide
+NOT_VALID = f"settings: 'approval_without_window' must be 'deny-all' or 'approve-writes'; {DENIES}"
+TWICE = f"settings: 'approval_without_window' is in the file more than once; {DENIES}"
 
 
 def _rule_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -507,6 +508,12 @@ def test_the_limit_to_answer_comes_from_the_budgets(
     _write(path, {"schema_version": SCHEMA_VERSION, "budgets": {"approval_timeout_s": value}})
     assert SettingsStore(path).load().budgets == AgentBudgets(approval_timeout_s=limit)
     assert ("'budgets'" in caplog.text) is (limit is None and value is not None)
+
+
+def test_a_limit_to_answer_added_to_a_v1_file_counts(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, {**V1_FILE, "budgets": {"approval_timeout_s": 50}})
+    assert SettingsStore(path).load().budgets == AgentBudgets(approval_timeout_s=50.0)
 
 
 def test_env_var_wins_over_the_file_key(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -8,12 +8,16 @@ stage for a CLI), an ``ApprovalGate`` (a dialog, a terminal prompt, or None for 
 model choice, ``ToolCallingAgentLoop``) is built here, in this order:
 
     1. provider from the active profile (API key: environment first, then the file);
-    2. tools: typed scene tools, ``run_python`` when an executor is given and the setting
+    2. model: the profile's ``default_model``, else the first model the provider lists. Before the
+       MCP servers, so that a model that is not there yet costs one request and starts no process:
+       ``app.connection`` tries again and again;
+    3. tools: typed scene tools, ``run_python`` when an executor is given and the setting
        ``allow_python_in_kit`` is on, the host's ``extra_tools``, then the tools of every
        enabled MCP server (``McpHub.start``, awaited here, so a host that runs
        ``build_services`` in a task never blocks on server start-up);
-    3. model: the profile's ``default_model``, else the first model the provider lists;
-    4. the loop, with the record of what the agent does around it (``app.activity``), if there is one.
+    4. the loop. With MCP servers it is a ``_LoopWithMcp``, because one that starts late brings
+       its tools then. The record of what the agent does (``app.activity``), if there is one, goes
+       around it.
 
 If any step fails, whatever was already built is closed before the error propagates.
 ``Services.resources`` lists what the host must close, MCP hub first, provider last.
@@ -26,14 +30,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
 from ..agent.approval import ApprovalGate, RuleApproval
+from ..agent.events import AgentEvent
 from ..agent.loop import AgentLoop, AgentSettings
 from ..agent.tool_calling_loop import ToolCallingAgentLoop
 from ..domain.errors import ConfigError
+from ..domain.messages import Message
 from ..providers.base import ChatProvider, ProviderConfig
 from ..providers.presets import create_provider
 from ..scene.gateway import SceneGateway
@@ -95,17 +101,63 @@ class Services:
     """The agent graph of one connection.
 
     ``resources`` are closed in order when the graph is replaced or the host shuts
-    down (MCP hub first, provider last). ``tool_names`` are the tools the model is
-    offered, in order, and ``model`` is the model id the loop uses. ``status`` finds out how the
-    model and the MCP servers are doing, when it is asked.
+    down (MCP hub first, provider last). ``list_tool_names`` gives ``tool_names``, and
+    ``model`` is the model id the loop uses. ``status`` finds out how the model and the MCP
+    servers are doing, when it is asked.
     """
 
     loop: AgentLoop
     description: str
     resources: tuple[AsyncClosable, ...] = ()
-    tool_names: tuple[str, ...] = ()
+    list_tool_names: Callable[[], tuple[str, ...]] = lambda: ()
     model: str = ""
     status: StatusProbe | None = None
+
+    @property
+    def tool_names(self) -> tuple[str, ...]:
+        """The tools that the model is offered in a turn that starts now, in order.
+
+        Not fixed: an MCP server that starts late adds its own.
+        """
+        return self.list_tool_names()
+
+
+class NoModelsError(ConfigError):
+    """The provider answers and lists no model, and the profile names none. One can appear later."""
+
+
+class _LoopWithMcp(AgentLoop):
+    """The agent loop of a graph with MCP servers, whose tools can appear later (LMCHAT-105).
+
+    Each turn gets the tools that there are when it starts, and keeps them to its end. When there are
+    new ones, ``build`` makes a new loop. All that is lost with the old one is what it remembers about
+    a full context window (``agent/_window.py``).
+
+    It asks the hub at each turn, and does not use ``McpHub.on_tools``: the hub and its servers hold
+    each other, so a hub that held this loop would keep the provider and the approval prompt in memory
+    after closing, until the garbage collector runs.
+    """
+
+    def __init__(
+        self, build: Callable[[Sequence[Tool]], AgentLoop], own_tools: Sequence[Tool], hub: McpHub
+    ) -> None:
+        self._build = build
+        self._own_tools = tuple(own_tools)
+        self._hub = hub
+        self._mcp_tools = hub.tools
+        self._loop = build((*self._own_tools, *self._mcp_tools))
+
+    def tool_names(self) -> tuple[str, ...]:
+        """See ``Services.tool_names``."""
+        return tuple(tool.spec.name for tool in (*self._own_tools, *self._hub.tools))
+
+    def run_turn(self, history: Sequence[Message], user_message: Message) -> AsyncIterator[AgentEvent]:
+        """See ``AgentLoop.run_turn``."""
+        tools = self._hub.tools
+        if tools != self._mcp_tools:
+            self._loop = self._build((*self._own_tools, *tools))
+            self._mcp_tools = tools
+        return self._loop.run_turn(history, user_message)
 
 
 async def close_resources(resources: Iterable[AsyncClosable]) -> None:
@@ -121,14 +173,14 @@ async def choose_model(provider: ChatProvider, profile: ProviderProfile) -> str:
     """The profile's model, else the first one the provider lists.
 
     Raises:
-        ConfigError: the profile names no model and the provider lists none.
+        NoModelsError: the profile names no model and the provider lists none.
         ProviderError: the model list could not be fetched.
     """
     if profile.default_model:
         return profile.default_model
     models = await provider.list_models()
     if not models:
-        raise ConfigError(f"provider profile {profile.name!r} lists no models")
+        raise NoModelsError(f"provider profile {profile.name!r} lists no models")
     return models[0].id
 
 
@@ -138,7 +190,7 @@ async def build_tools(
     executor: CodeExecutor | None,
     extra_tools: Sequence[Tool] = (),
 ) -> tuple[tuple[Tool, ...], McpHub | None]:
-    """Scene tools, ``run_python``, ``extra_tools`` and MCP tools, plus the hub that owns the MCP servers."""
+    """Scene tools, ``run_python`` and ``extra_tools``, and the started hub that has the MCP tools, if any."""
     tools: list[Tool] = []
     if scene is not None:
         tools.extend(make_scene_tools(scene))
@@ -149,7 +201,7 @@ async def build_tools(
         return tuple(tools), None
     hub = McpHub(settings.mcp_servers)
     try:
-        tools.extend(await hub.start())
+        await hub.start()
     except BaseException:
         await hub.aclose()
         raise
@@ -206,21 +258,28 @@ async def build_services(
     try:
         provider = provider_factory(profile.resolved_config(environ))
         resources.append(provider)
+        model = await choose_model(provider, profile)
         tools, hub = await build_tools(settings, scene, python, extra_tools)
         if hub is not None:
             resources.append(hub)
-        model = await choose_model(provider, profile)
         agent_settings = AgentSettings(model=model, system_prompt=system_prompt, budgets=settings.budgets)
         record = activity_record(settings, model, activity_log, environ)
         watched = record.watch_provider(provider)
-        loop = record.watch_loop(
-            ToolCallingAgentLoop(
+
+        def build_loop(tools: Sequence[Tool]) -> AgentLoop:
+            return ToolCallingAgentLoop(
                 watched, tools, approval, scene, agent_settings, sleep=sleep, on_call=record.on_call
             )
-        )
+
+        if hub is None:
+            names = tuple(tool.spec.name for tool in tools)
+            loop, list_names = build_loop(tools), lambda: names
+        else:
+            loop = _LoopWithMcp(build_loop, tools, hub)
+            list_names = loop.tool_names
+        loop = record.watch_loop(loop)
     except BaseException:
         await close_resources(reversed(resources))
         raise
-    names = tuple(tool.spec.name for tool in tools)
     status = StatusProbe(provider, model, hub)
-    return Services(loop, f"{profile.name}: {model}", tuple(reversed(resources)), names, model, status)
+    return Services(loop, f"{profile.name}: {model}", tuple(reversed(resources)), list_names, model, status)

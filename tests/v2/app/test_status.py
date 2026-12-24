@@ -18,7 +18,7 @@ import pytest
 
 from orlandodorival.lm_chat.app.compose import Services, build_services, close_resources
 from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
-from orlandodorival.lm_chat.app.status import AgentStatus, Connection, StatusProbe
+from orlandodorival.lm_chat.app.status import AgentStatus, ModelState, StatusProbe
 from orlandodorival.lm_chat.domain import ToolExecutionError
 from orlandodorival.lm_chat.providers import ModelInfo, ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig
@@ -78,11 +78,11 @@ async def test_the_state_changes_when_the_model_goes_off_and_when_it_returns() -
     try:
         async with services_at(f"http://127.0.0.1:{model.port}/v1") as (_, probe):
             assert model.asked == 0  # nobody asked for the state yet
-            up = AgentStatus(Connection.CONNECTED, model="m-1", unsaved_changes=True)
+            up = AgentStatus(ModelState.CONNECTED, model="m-1", unsaved_changes=True)
             assert await probe.ask(turn_running=False, unsaved_changes=True) == up
             await model.off()
             down = await probe.ask(turn_running=False, unsaved_changes=True)
-            assert down.connection is Connection.NOT_CONNECTED
+            assert down.connection is ModelState.NOT_CONNECTED
             assert down.why
             await model.on()
             assert await probe.ask(turn_running=False, unsaved_changes=True) == up
@@ -94,20 +94,20 @@ async def test_the_state_changes_when_the_model_goes_off_and_when_it_returns() -
 @pytest.mark.parametrize(
     ("script", "connection"),
     [
-        (Script(body='{"data": []}'), Connection.CONNECTED),
-        (Script(status=401, body="wrong\nkey sk-fake"), Connection.NOT_CONNECTED),
-        (Script(status=429, body="wait"), Connection.NOT_CONNECTED),
-        (Script(status=503, body="down"), Connection.NOT_CONNECTED),
-        (Script(status=404, body="no such page"), Connection.UNKNOWN),
-        (Script(status=405, body="POST only"), Connection.UNKNOWN),
-        (Script(status=501, body="not here"), Connection.UNKNOWN),
-        (Script(status=302, headers={"Location": "/x"}, body=""), Connection.UNKNOWN),
-        (Script(body="<html>Welcome</html>"), Connection.UNKNOWN),
+        (Script(body='{"data": []}'), ModelState.CONNECTED),
+        (Script(status=401, body="wrong\nkey sk-fake"), ModelState.NOT_CONNECTED),
+        (Script(status=429, body="wait"), ModelState.NOT_CONNECTED),
+        (Script(status=503, body="down"), ModelState.NOT_CONNECTED),
+        (Script(status=404, body="no such page"), ModelState.UNKNOWN),
+        (Script(status=405, body="POST only"), ModelState.UNKNOWN),
+        (Script(status=501, body="not here"), ModelState.UNKNOWN),
+        (Script(status=302, headers={"Location": "/x"}, body=""), ModelState.UNKNOWN),
+        (Script(body="<html>Welcome</html>"), ModelState.UNKNOWN),
     ],
     ids=lambda value: str(value.status) if isinstance(value, Script) else "",
 )
 async def test_a_server_without_a_list_of_models_may_still_work(
-    script: Script, connection: Connection
+    script: Script, connection: ModelState
 ) -> None:
     server = FakeServer()
     await server.start()
@@ -118,7 +118,7 @@ async def test_a_server_without_a_list_of_models_may_still_work(
     finally:
         await server.stop()
     assert status.connection is connection
-    assert (status.why == "") is (connection is Connection.CONNECTED)
+    assert (status.why == "") is (connection is ModelState.CONNECTED)
     assert len(status.why.splitlines()) <= 1
     assert "sk-fake" not in status.why
     assert (status.turn_running, status.unsaved_changes) == (True, None)
@@ -132,7 +132,7 @@ async def test_a_server_that_does_not_answer_is_not_waited_for() -> None:
 
     probe = StatusProbe(Silent(), "m-1", None, timeout_s=0.02)
     status = await asyncio.wait_for(probe.ask(turn_running=False, unsaved_changes=False), 10)
-    assert (status.connection, status.why) == (Connection.NOT_CONNECTED, "no answer in 0.02 s")
+    assert (status.connection, status.why) == (ModelState.NOT_CONNECTED, "no answer in 0.02 s")
 
 
 async def test_each_mcp_server_runs_or_not(tmp_path: Path) -> None:
@@ -160,7 +160,7 @@ async def test_each_mcp_server_runs_or_not(tmp_path: Path) -> None:
 
 
 def test_the_names_of_the_state_in_json_do_not_change() -> None:
-    assert AgentStatus(Connection.UNKNOWN).to_json() == {
+    assert AgentStatus(ModelState.UNKNOWN).to_json() == {
         "connection": "unknown",
         "why": "",
         "model": "",
