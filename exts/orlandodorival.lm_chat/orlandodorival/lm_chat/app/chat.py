@@ -459,7 +459,8 @@ class ChatController:
         if error is None:
             done = go()
             if notice:  # after ``go``, which clears the transcript
-                self.notify(notice)
+                # Not ``notify``: it quotes the prompt, and ``SessionManager`` logged it with the ids.
+                self._render(lambda view: view.show_notice(notice))
             return done
         self._refused = go
         turns = _name_turns(self._history[self._saved :])

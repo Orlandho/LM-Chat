@@ -3,9 +3,11 @@
 """``ChatView`` of a host that has no window: what its user has to know goes to the log (LMCHAT-104).
 
 Each status is one line at info, and so is each reason why a turn has no complete answer, at warning. What
-was said in the chat is not logged: neither the prompts, nor the answers, nor the tool calls. What another
-module logs itself is not repeated: the notices of ``ChatController.notify``, a turn that fails with a bug,
-and a request that the agent loop sends again or shorter.
+was said in the chat is not logged: neither the prompts, nor the answers, nor the tool calls. Only the text of
+an error comes as the model's server wrote it, cut and without keys (``providers._http``), and a server can
+repeat part of the request there. What another module logs itself is not repeated: the notices of
+``ChatController.notify``, a chat that was saved as another one, a turn that fails with a bug, and a request
+that the agent loop sends again or shorter.
 """
 
 from __future__ import annotations
@@ -53,7 +55,7 @@ class LogView(ChatView):
         """See ``ChatView.turn_failed``: the controller logs the exception."""
 
     def show_notice(self, text: str) -> None:
-        """See ``ChatView.show_notice``: ``ChatController.notify`` logs it."""
+        """See ``ChatView.show_notice``: ``ChatController`` or ``SessionManager`` logs it."""
 
     def show_messages(self, messages: Sequence[Message]) -> None:
         """See ``ChatView.show_messages``: they are in ``ChatController.history``."""
