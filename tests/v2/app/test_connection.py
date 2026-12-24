@@ -250,6 +250,22 @@ async def test_a_model_that_started_late_is_found_without_a_message(
     await host.close()
 
 
+async def test_a_server_cannot_put_codes_for_a_terminal_in_the_log(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    host, model = Host(), Model(error=_down("busy\x1b[2J\r\n[Error] a line"))
+    model.models = (ModelInfo("m\x1b[2J"),)
+    await host.connect(model)
+    await _reached(host.time.stopped)
+    model.error = None
+    host.time.go_on.set()
+    await _until(lambda: host.controller.connected)
+    assert [text for _, text in _logged(caplog)] == [
+        "LM-Chat is not connected: busy\\u001b[2J [Error] a line. LM Chat keeps trying.",
+        "LM-Chat is connected now: P: m\\u001b[2J",
+    ]
+    await host.close()
+
+
 async def test_a_server_that_lists_no_model_yet_is_tried_again() -> None:
     host, model = Host(), Model(text_round("Hello."))
     models, model.models = model.models, ()

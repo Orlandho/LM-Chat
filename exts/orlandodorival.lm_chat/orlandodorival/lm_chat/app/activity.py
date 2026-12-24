@@ -85,9 +85,14 @@ def _rfc3339(moment: datetime) -> str:
     return moment.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def flat_line(text: str) -> str:
+    """``text`` of an unknown origin on one line, with hidden characters as escapes."""
+    return " ".join(reveal_hidden(text.replace("\r", "\n")).split())
+
+
 def short_line(text: str) -> str:
-    """``text`` of an unknown origin as one short line, with hidden characters as escapes."""
-    flat = " ".join(reveal_hidden(text.replace("\r", "\n")).split())
+    """``flat_line``, cut."""
+    flat = flat_line(text)
     return flat if len(flat) <= _MAX_TEXT else flat[: _MAX_TEXT - 3] + "..."
 
 

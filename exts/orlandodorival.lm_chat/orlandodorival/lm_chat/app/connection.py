@@ -40,6 +40,7 @@ from typing import Any, Protocol
 
 from ..agent.approval import ApprovalGate
 from ..domain.errors import LMChatError, ProviderError
+from .activity import flat_line
 from .chat import CONNECTING, ChatController
 from .compose import NoModelsError, Services, Sleep, close_resources
 
@@ -184,7 +185,7 @@ class Connection:
         self._end_retries()
         self._services = services
         if self._reasons:
-            _LOG.info("LM-Chat is connected now: %s", services.description)
+            _LOG.info("LM-Chat is connected now: %s", flat_line(services.description))
         self._controller.attach(services.loop, services.description)
 
     def _counts(self, number: int) -> bool:
@@ -196,7 +197,7 @@ class Connection:
         text = f"{reason.rstrip('.')}. LM Chat keeps trying." if try_again else reason
         if is_new or not try_again:
             self._reasons.add(reason)
-            _LOG.warning("LM-Chat is not connected: %s", " ".join(text.split()))
+            _LOG.warning("LM-Chat is not connected: %s", flat_line(text))
         if not try_again:
             self._end_retries()
             self._controller.not_connected(f"Not connected: {text}")
