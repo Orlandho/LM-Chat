@@ -177,7 +177,8 @@ def _result_of(task: asyncio.Task[CallDone | CallRefused], call: LiveCall) -> Js
     if not call.started:
         # Then another client could be told that nothing changed after the host changed something.
         _LOG.error("the host ran %s without LiveCall.start", call.tool.name)
-    return tool_result(text, outcome.data, CHANGED_NOTICE)
+    # It can name layers and prims of the stage, for example the ones that still point to an old path.
+    return tool_result(text, outcome.data, f"{CHANGED_NOTICE} {UNTRUSTED_NOTICE}")
 
 
 def _error_text(error: BaseException, call: LiveCall) -> str:
