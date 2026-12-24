@@ -120,7 +120,7 @@ class Console:
         self._save_as = save_as
         self._overwrite = overwrite
         self._written: dict[Path, tuple[int, int]] = {}  # files this session exported, with their stamps
-        self._exported: tuple[str, Path] | None = None  # the checkpoint last exported, and where
+        self._exported: tuple[str, Path] | None = None  # the content last exported, and where
         self._current: asyncio.Future[Any] | None = None
         self._cancel_sent: asyncio.Future[Any] | None = None
         self._marks: list[_Mark] = []  # one per turn that was not undone
@@ -259,7 +259,9 @@ class Console:
             self._sink.notice("error", f"Undo failed: {error}")
             return False
         if not undone:
-            self._sink.notice("info", "Nothing to undo.")
+            dropped = self._session.dropped_undo_steps
+            why = f" {dropped} earlier turn(s) took too much memory to keep." if dropped else ""
+            self._sink.notice("info", f"Nothing to undo.{why}")
             return False
         if self._marks:
             self._marks.pop()
@@ -289,7 +291,7 @@ class Console:
                 self._check_overwrite(destination, overwrite=overwrite or self._overwrite)
                 path = self._session.export(destination)
                 self._written[path] = _file_stamp(path)
-                self._exported = (self._session.stage.checkpoint(), path)
+                self._exported = (self._session.content_id(), path)
         except (SceneError, OSError) as error:
             self._sink.notice("error", f"lmchat: error: {error}")
             return False
@@ -351,7 +353,7 @@ class Console:
 
     def _exported_file(self) -> Path | None:
         """The other file that already holds the stage as it is now, if any."""
-        if self._exported is None or self._exported[0] != self._session.stage.checkpoint():
+        if self._exported is None or self._exported[0] != self._session.content_id():
             return None
         return self._exported[1]
 

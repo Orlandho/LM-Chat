@@ -24,7 +24,8 @@ Results
     specification asks.
 
 Undo and saving
-    Each call that changes the stage is one undo step. Changes live in memory;
+    Each call that changes the stage is one undo step. The last ``MAX_UNDO_STEPS`` are kept,
+    or fewer when they hold more than ``MAX_UNDO_BYTES``. Changes live in memory;
     ``save_stage`` writes them to ``save_to``, which is never the input file or
     another file the stage uses.
 
@@ -74,6 +75,7 @@ from ..domain.tools import ToolEffect
 from ..domain.values import JsonObject
 from ..scene.gateway import SceneGateway
 from ..scene.stopping import UnsavedChanges
+from ..scene.undo_limit import MAX_UNDO_BYTES, drop_oldest
 from ..scene.user_path import expand_user
 from ..tools._text import quote_line
 from ..tools.base import Tool
@@ -138,8 +140,13 @@ class ServedStage(Protocol):
         """``time.time_ns()`` just before the stage read its files."""
         ...
 
+    @property
+    def undo_bytes(self) -> int:
+        """The memory that the checkpoints still held take."""
+        ...
+
     def checkpoint(self) -> str:
-        """A copy of the stage's edits, for ``restore``."""
+        """The stage's edits as they are now, for ``restore``. Hold it for as long as it is needed."""
         ...
 
     def restore(self, checkpoint: str) -> None:
@@ -208,6 +215,8 @@ class StageServer:
         }
         self._undo: deque[str] = deque(maxlen=MAX_UNDO_STEPS)
         self._unsaved = UnsavedChanges()
+        if allow_writes:
+            stage.checkpoint()  # prepares the stage for undo now, so that the first change does not wait
         self._listed = self._list()
         self.server: Server[Any] = Server(
             SERVER_NAME,
@@ -337,12 +346,18 @@ class StageServer:
         except BaseException:
             # A rollback that failed left changes behind: keep them undoable.
             if self._stage.checkpoint() != before:
-                self._undo.append(before)
+                self._add_undo_step(before)
                 self._unsaved.add()
             raise
-        self._undo.append(before)
+        self._add_undo_step(before)
         self._unsaved.add()
         return _result(_cut(text), self._gateway.take(), "The change is in memory only.")
+
+    def _add_undo_step(self, before: str) -> None:
+        self._undo.append(before)
+        dropped = drop_oldest(self._undo, lambda: self._stage.undo_bytes, MAX_UNDO_BYTES)
+        if dropped:
+            _LOG.info("the undo steps took too much memory: the oldest %d cannot be undone any more", dropped)
 
     def _undo_last(self) -> CallToolResult:
         if not self._undo:
