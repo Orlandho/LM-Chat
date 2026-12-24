@@ -93,6 +93,7 @@ from ..tools.mcp import McpServerConfig
 from ._files import (
     FileEnd,
     NotReplaced,
+    decode_json_object,
     encode_json,
     read_content,
     read_json_object,
@@ -320,15 +321,16 @@ class SettingsStore:
         Raises:
             ConfigError: the file is not one that ``load`` can read, or it could not be written.
         """
-        before = read_content(self._path)  # first, so that what changes from here on is noticed
-        found = read_json_object(self._path, object_pairs_hook=_permissions_once, repair=_fix_python_commas)
-        new_file: JsonObject = {"schema_version": SCHEMA_VERSION}
-        data = new_file if found is None else found
+        before = read_content(self._path)  # once: a second read could meet another file, or none
+        data: JsonObject = {"schema_version": SCHEMA_VERSION}
+        if before is not None:
+            data = decode_json_object(self._path, before, _permissions_once, _fix_python_commas)
         live = replace(_live_server(data), enabled=on)
         old = data.get("live_server")
         kept = old if isinstance(old, dict) else {}
         data["live_server"] = {**kept, "enabled": live.enabled, "port": live.port}
-        end = None if before is None else FileEnd.of(before)
+        # All of the file, not only its end: another program can change any part, and keep the size.
+        end = None if before is None else FileEnd(len(before), before)
         if isinstance(replace_if_unchanged(self._path, encode_json(data, indent=2), end), NotReplaced):
             raise ConfigError(f"{self._path.name} is in use or was changed by another program; try again")
         return live

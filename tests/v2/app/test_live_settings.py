@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from orlandodorival.lm_chat.app._files import TAIL_BYTES
 from orlandodorival.lm_chat.app.live_setup import HIDDEN_TOKEN, TOKEN_VARIABLE, setup_lines
 from orlandodorival.lm_chat.app.live_token import TOKEN_FILE, TokenStore
 from orlandodorival.lm_chat.app.settings import (
@@ -161,6 +162,48 @@ def test_the_switch_does_not_undo_what_another_program_wrote_meanwhile(
     with pytest.raises(ConfigError, match="changed by another program"):
         store.switch_live_server(on=True)
     assert written(store) == {"schema_version": 2, "active_profile": "new"}
+
+
+def test_the_switch_sees_a_change_of_the_same_size_at_the_start_of_a_long_file(
+    store: SettingsStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new key is as long as the old one, and not in the end that ``FileEnd.of`` holds."""
+
+    def content(key: str) -> dict[str, object]:
+        profile = {"name": "Mine", "base_url": "http://localhost:1/v1", "api_key": key}
+        return {"schema_version": 2, "profiles": [profile], "later": "x" * 2 * TAIL_BYTES}
+
+    write(store, content("placeholder-1"))
+    loads = json.loads
+
+    def slow_loads(*args: object, **kwargs: object) -> object:
+        monkeypatch.setattr(json, "loads", loads)
+        write(store, content("placeholder-2"))
+        return loads(*args, **kwargs)  # pyright: ignore
+
+    monkeypatch.setattr(json, "loads", slow_loads)
+    with pytest.raises(ConfigError, match="changed by another program"):
+        store.switch_live_server(on=True)
+    assert written(store) == content("placeholder-2")
+
+
+def test_the_switch_keeps_a_file_that_is_gone_for_a_moment(
+    store: SettingsStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A program can move the old file away to write the new one. The settings must not go with it."""
+    write(store, {"schema_version": 2, "active_profile": "mine"})
+    read_bytes, reads = Path.read_bytes, 0
+
+    def only_once(path: Path) -> bytes:
+        nonlocal reads
+        reads += 1
+        if reads > 1:
+            raise FileNotFoundError(path)
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", only_once)
+    store.switch_live_server(on=True)
+    assert written(store)["active_profile"] == "mine"
 
 
 # ------------------------------------------------------------------------------- the token

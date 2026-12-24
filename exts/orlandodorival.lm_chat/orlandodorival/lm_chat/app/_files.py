@@ -410,8 +410,15 @@ def read_json_with_digest(
     raw = read_content(path, wait_for_lock=wait_for_lock)
     if raw is None:
         return None
+    return decode_json_object(path, raw, object_pairs_hook, repair), content_digest(raw)
+
+
+def decode_json_object(
+    path: Path, content: bytes, object_pairs_hook: ObjectPairsHook | None, repair: JsonRepair | None
+) -> JsonObject:
+    """The JSON object in ``content``, the bytes of ``path``. The rest: see ``read_json_with_digest``."""
     try:
-        decoded = _decode(raw.decode("utf-8-sig"), object_pairs_hook, repair)
+        decoded = _decode(content.decode("utf-8-sig"), object_pairs_hook, repair)
     except UnicodeDecodeError as exc:
         raise corrupt_file(path, "is not UTF-8 text") from exc
     except json.JSONDecodeError as exc:
@@ -420,7 +427,7 @@ def read_json_with_digest(
         raise corrupt_file(path, "is not JSON this app can read") from None
     if not isinstance(decoded, dict):
         raise corrupt_file(path, "does not hold a JSON object")
-    return cast("JsonObject", decoded), content_digest(raw)
+    return cast("JsonObject", decoded)
 
 
 def _decode(text: str, object_pairs_hook: ObjectPairsHook | None, repair: JsonRepair | None) -> object:
