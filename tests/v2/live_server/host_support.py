@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from asyncio import events
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 from orlandodorival.lm_chat.domain.scene import (
@@ -30,7 +32,6 @@ from orlandodorival.lm_chat.scene.gateway import SceneGateway
 from orlandodorival.lm_chat.scene.usd_file import UsdFileStage
 
 from ..cli.helpers import CRATE, copy_example
-from .omni_ui import between_frames
 from .support import ManualClock, until
 
 
@@ -92,6 +93,21 @@ class User:
         await self.reads()
         with between_frames():
             assert self.questions.answer(question.number, approve=approve)
+
+
+@contextmanager
+def between_frames() -> Generator[None]:
+    """Where a click comes from in Omniverse, which runs its loop for one step in each frame.
+
+    omni.ui calls the code of its widgets on the thread of the loop, but between two of those steps. No loop
+    is running then, so what needs one raises, here as there. omni.ui only logs it: the button does nothing.
+    """
+    loop = asyncio.get_running_loop()
+    events._set_running_loop(None)  # asyncio has it for programs that run a loop themselves
+    try:
+        yield
+    finally:
+        events._set_running_loop(loop)
 
 
 async def turns(count: int = 5) -> None:
