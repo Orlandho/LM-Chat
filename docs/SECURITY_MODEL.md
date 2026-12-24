@@ -269,7 +269,9 @@ OpenAI-compatible servers.
 Other limits:
 
 - Tool results longer than 60,000 characters are truncated (`MAX_RESULT_CHARS`).
-- `apply_scene_ops` takes at most 64 ops per batch (`MAX_OPS_PER_BATCH`).
+- `apply_scene_ops` takes at most 64 ops per batch (`MAX_OPS_PER_BATCH`), and a prim path has at most 128
+  levels (`MAX_PATH_LEVELS` in `domain/scene.py`): USD makes every prim on the way to a new one, and a path of
+  tens of thousands of levels would end Omniverse.
 - MCP (`McpHub`): 60 s in total to start a server. That covers launching it (again, if it
   exits while the version is agreed), agreeing on a version and listing all its tools
   (30 s per request); stopping a server that failed comes after it. `initialize` is tried
