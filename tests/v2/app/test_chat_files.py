@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import stat
@@ -508,6 +509,18 @@ def test_a_chat_of_2_0_goes_on_in_a_new_file_and_is_listed_once(tmp_path: Path) 
     assert [s.id for s in again.summaries()] == [first.id]
     # Another window still has the old list.
     assert HistoryStore(tmp_path).load(path.stem) == manager.current
+
+
+async def test_a_chat_of_2_0_goes_on_with_saves_in_threads(tmp_path: Path) -> None:
+    """The second one is asked for before the chat has its new id."""
+    path = _chat_of_2_0(tmp_path)
+    manager = _opened(tmp_path)
+    longer = (*MORE, Message.user("And again"))
+    saves = (manager.record_after_turn_async(messages) for messages in (MORE, longer))
+    assert await asyncio.gather(*saves) == [None, None]
+    assert _names(tmp_path) == sorted([path.name, f"{manager.current.id}.jsonl"])
+    assert [s.id for s in manager.summaries()] == [manager.current.id]
+    assert HistoryStore(tmp_path).load(manager.current.id).messages == longer
 
 
 def test_deleting_a_chat_that_went_on_deletes_the_file_of_2_0_too(tmp_path: Path) -> None:

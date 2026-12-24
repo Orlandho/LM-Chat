@@ -4,8 +4,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import IO, cast
@@ -13,7 +15,7 @@ from typing import IO, cast
 import pytest
 
 from orlandodorival.lm_chat.agent import TurnFinished
-from orlandodorival.lm_chat.app import _files, history
+from orlandodorival.lm_chat.app import _files, history, sessions
 from orlandodorival.lm_chat.app.compose import build_services
 from orlandodorival.lm_chat.app.history import (
     DEFAULT_TITLE,
@@ -207,6 +209,211 @@ def test_an_unexpected_error_does_not_leave_the_save_after_a_turn(
         "unexpected error. See the log for details."
     )
     assert "a bug" in caplog.text
+
+
+# The save after a turn that leaves the disk to a thread
+
+
+class _Gate(HistoryStore):
+    """``save`` waits until the test opens the gate, and notes who saves and how many do it at once."""
+
+    def __init__(self, directory: Path) -> None:
+        super().__init__(directory)
+        self.arrived = threading.Semaphore(0)
+        self.gate = threading.Event()
+        self.saved: list[int] = []
+        self.threads: set[int] = set()
+        self._running = threading.Lock()
+
+    def save(self, session: ChatSession) -> ChatSession:
+        assert self._running.acquire(blocking=False), "two saves at once"
+        try:
+            self.arrived.release()
+            assert self.gate.wait(30)
+            self.saved.append(len(session.messages))
+            self.threads.add(threading.get_ident())
+            return super().save(session)
+        finally:
+            self._running.release()
+
+    async def wait_for_a_save(self) -> None:
+        assert await asyncio.to_thread(self.arrived.acquire, timeout=30)
+
+    def open_soon(self) -> None:
+        """Open the gate from another thread, most likely while this one waits for the save."""
+        threading.Timer(0.05, self.gate.set).start()
+
+
+THIRD = (*SECOND, Message.user("And a cone"), Message.assistant("Done."))
+
+
+async def test_a_save_in_a_thread_does_not_stop_the_host(folder: Path) -> None:
+    store = _Gate(folder)
+    manager = _manager(folder, store)
+    task = asyncio.create_task(manager.record_after_turn_async(FIRST))
+    await store.wait_for_a_save()  # this loop runs, and the save has not ended
+    assert not task.done()
+    assert manager.current.messages == FIRST
+    assert manager.summaries() == ()  # listed once it is saved
+    store.gate.set()
+    assert await task is None
+    assert store.threads.isdisjoint({threading.get_ident()})
+    assert [s.id for s in manager.summaries()] == [manager.current.id]
+    assert HistoryStore(folder).load(manager.current.id) == manager.current
+
+
+async def test_saves_in_threads_are_done_in_order_and_one_at_a_time(folder: Path) -> None:
+    store = _Gate(folder)
+    manager = _manager(folder, store)
+    tasks = [asyncio.create_task(manager.record_after_turn_async(m)) for m in (FIRST, SECOND, THIRD)]
+    await store.wait_for_a_save()
+    store.gate.set()
+    assert await asyncio.gather(*tasks) == [None, None, None]
+    assert store.saved == [2, 4, 6]
+    assert _json_files(folder) == [f"{manager.current.id}.jsonl"]
+    assert (folder / f"{manager.current.id}.jsonl").read_bytes().count(b"\n") == 4  # each save added its turn
+    assert HistoryStore(folder).load(manager.current.id) == manager.current
+    assert manager.current.messages == THIRD
+
+
+async def test_a_failed_save_in_a_thread_is_made_up_for_by_the_next(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _manager(folder)
+    assert await manager.record_after_turn_async(FIRST) is None
+
+    def fail(_fd: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(_files.os, "fsync", fail)
+        reason = await manager.record_after_turn_async(SECOND)
+        assert reason == f"cannot write {manager.current.id}.jsonl: No space left on device"
+    assert manager.current.messages == SECOND
+    assert [s.message_count for s in manager.summaries()] == [2]
+    assert await manager.record_after_turn_async(THIRD) is None
+    assert _json_files(folder) == [f"{manager.current.id}.jsonl"]
+    assert HistoryStore(folder).load(manager.current.id) == manager.current
+
+
+@pytest.mark.parametrize("failing", [0, 1, 2])
+async def test_one_of_several_saves_in_threads_fails(folder: Path, failing: int) -> None:
+    """The others know what is in the file: they add what is missing, to the same file."""
+
+    class Failing(_Gate):
+        def save(self, session: ChatSession) -> ChatSession:
+            if len(session.messages) == 2 * (failing + 1):
+                raise ConfigError("disk full")
+            return super().save(session)
+
+    store = Failing(folder)
+    store.gate.set()
+    manager = _manager(folder, store)
+    tasks = [manager.record_after_turn_async(m) for m in (FIRST, SECOND, THIRD)]
+    reasons = await asyncio.gather(*tasks)
+    assert reasons == ["disk full" if n == failing else None for n in range(3)]
+    assert manager.current.messages == THIRD
+    after = (*THIRD, Message.user("One more"))
+    manager.record(after)
+    assert _json_files(folder) == [f"{manager.current.id}.jsonl"]
+    assert HistoryStore(folder).load(manager.current.id).messages == after
+
+
+async def test_an_unexpected_error_in_a_thread_is_a_reason_too(
+    folder: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    class Broken(HistoryStore):
+        def save(self, session: ChatSession) -> ChatSession:
+            raise RuntimeError("a bug")
+
+    reason = await _manager(folder, Broken(folder)).record_after_turn_async(FIRST)
+    assert reason == "unexpected error. See the log for details."
+    assert "a bug" in caplog.text
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+@pytest.mark.parametrize("closing", ["exit", "finish", "leaving"])
+async def test_closing_waits_for_the_save_in_a_thread(folder: Path, closing: str, cancelled: bool) -> None:
+    store = _Gate(folder)
+    manager = _manager(folder, store)
+    task = asyncio.create_task(manager.record_after_turn_async(FIRST))
+    await store.wait_for_a_save()
+    if cancelled:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    store.open_soon()
+    expected = FIRST if closing == "finish" else SECOND
+    if closing == "exit":
+        manager.record_at_exit(SECOND)
+    elif closing == "leaving":
+        assert manager.record_before_leaving(SECOND) is None
+    else:
+        assert manager.finish_save() is None
+    assert HistoryStore(folder).load(manager.current.id).messages == expected
+    if not cancelled:
+        assert await task is None
+    assert _json_files(folder) == [f"{manager.current.id}.jsonl"]
+
+
+@pytest.mark.parametrize("action", ["new", "open", "delete", "refresh", "record"])
+async def test_what_comes_after_a_save_in_a_thread_waits_for_it(folder: Path, action: str) -> None:
+    other = _manager(folder)
+    other.record(FIRST)
+    store = _Gate(folder)
+    manager = _manager(folder, store)
+    task = asyncio.create_task(manager.record_after_turn_async(SECOND))
+    await store.wait_for_a_save()
+    saved = manager.current.id
+    store.open_soon()
+    if action == "new":
+        assert manager.start_new().messages == ()
+    elif action == "open":
+        assert manager.open(other.current.id).messages == FIRST
+    elif action == "refresh":
+        assert manager.refresh() is None
+    elif action == "record":
+        manager.record(THIRD)
+    else:
+        assert manager.delete(saved)
+    assert await task is None
+    kept = {"delete": (), "record": THIRD}.get(action, SECOND)
+    left = {name: HistoryStore(folder).load(Path(name).stem).messages for name in _json_files(folder)}
+    assert left == {f"{other.current.id}.jsonl": FIRST} | ({f"{saved}.jsonl": kept} if kept else {})
+    if action != "open":
+        assert (saved in {s.id for s in manager.summaries()}) == bool(kept)
+
+
+async def test_a_save_whose_thread_never_starts_is_done_by_the_host(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = asyncio.Event()
+
+    async def no_thread_is_free(_work: object) -> None:
+        asked.set()
+        await asyncio.Event().wait()
+
+    manager = _manager(folder)
+    with monkeypatch.context() as patched:
+        patched.setattr(sessions.asyncio, "to_thread", no_thread_is_free)
+        task = asyncio.create_task(manager.record_after_turn_async(FIRST))
+        await asked.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert _json_files(folder) == []
+    manager.record_at_exit(FIRST)
+    assert HistoryStore(folder).load(manager.current.id).messages == FIRST
+
+
+async def test_a_loop_that_is_closing_still_saves(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def closed(_work: object) -> None:
+        raise RuntimeError("cannot schedule new futures after shutdown")
+
+    monkeypatch.setattr(sessions.asyncio, "to_thread", closed)
+    manager = _manager(folder)
+    assert await manager.record_after_turn_async(FIRST) is None
+    assert HistoryStore(folder).load(manager.current.id).messages == FIRST
 
 
 # Where the chats of a user are

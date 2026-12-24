@@ -29,7 +29,7 @@ Any contribution, fork, or variant of this codebase MUST comply with the followi
 
 ### 2.2. Sacred 60 FPS Async Execution Loop
 - **Hard Rule:** Heavy computation, network I/O, or LLM token streaming must **NEVER** block the Omniverse main rendering thread.
-- **Implementation:** The agent runs as tasks on Kit's asyncio loop. Network I/O is asynchronous: aiohttp requests and streamed responses read with `async for`, and MCP servers run as subprocesses over stdio. No thread pool or `run_in_executor` is used. Scene tools and `run_python` run synchronously on the main thread, so they must stay short; `run_python` has no timeout (see `docs/SECURITY_MODEL.md`).
+- **Implementation:** The agent runs as tasks on Kit's asyncio loop. Network I/O is asynchronous: aiohttp requests and streamed responses read with `async for`, and MCP servers run as subprocesses over stdio. One thing can run in another thread: `SessionManager.record_after_turn_async` (`app/sessions.py`) gives `asyncio.to_thread` the write of a saved chat, disk work on values that nobody changes. The window does not call it yet, and saves on the main thread; a save only adds what the turn added. Nothing else uses a thread pool or `run_in_executor`. Scene tools and `run_python` run synchronously on the main thread, so they must stay short; `run_python` has no timeout (see `docs/SECURITY_MODEL.md`).
 
 ### 2.3. Tool Failures Go Back to the Model, Within Budgets
 - **Hard Rule:** When a tool call fails, the turn must not crash or leave the user stranded.

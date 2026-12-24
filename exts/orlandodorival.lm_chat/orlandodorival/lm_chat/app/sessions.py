@@ -7,10 +7,14 @@
 one, and save the current chat after every turn.
 
 Rules:
-    - Every method is synchronous, and the host calls them from one thread, with no thread pool
-      (AGENTS.md 2.2). ``record`` adds what is new to one file after a turn; ``refresh`` and
-      ``restore_latest`` read the session files that changed since the last time, at startup or
-      when the user asks; ``summaries`` reads nothing.
+    - The host calls everything from one thread. ``record`` adds what is new to one file
+      after a turn; ``refresh`` and ``restore_latest`` read the session files that changed since
+      the last time, at startup or when the user asks; ``summaries`` reads nothing.
+    - Only ``record_after_turn_async`` uses another thread (AGENTS.md 2.2). What to save is
+      decided at once, on the thread of the host: a ``ChatSession``, which nobody changes. A
+      thread only writes it (``_Save``). Saves are done one at a time and in order, and every
+      other method first waits for the one that is under way (``finish_save``), so the files and
+      the state here are never behind.
     - A crash leaves the chat as it was before the save, or as it is after it (``HistoryStore.save``).
     - A new session gets its file with its first ``record``, so an empty chat leaves no
       file.
@@ -36,7 +40,9 @@ Rules:
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
@@ -106,6 +112,40 @@ def _why_not_saved(exc: Exception) -> str:
     return "unexpected error. See the log for details."
 
 
+class _Save:
+    """One save, which any thread can do. ``before`` is the save that has to come first, if any.
+
+    ``run`` does it once. A second thread that calls it waits for the first one. So the host never
+    depends on a thread that has not started: it can do the save itself. Afterwards ``session`` says
+    what is in the file, and ``error`` why the save failed. After a failure the next save writes
+    everything that is missing, because its session has all the messages.
+    """
+
+    def __init__(self, store: HistoryStore, session: ChatSession, before: _Save | None) -> None:
+        self.session = session
+        self.error: Exception | None = None
+        self._store = store
+        self._before = before
+        self._done = False
+        self._lock = threading.Lock()
+
+    def run(self) -> None:
+        """Do the save, or wait until it is done. Never raises."""
+        with self._lock:
+            if self._done:
+                return
+            if self._before is not None:
+                self._before.run()
+                left = self._before.session  # its file can have another name now
+                self.session = replace(self.session, id=left.id, stored=left.stored)
+                self._before = None
+            try:
+                self.session = self._store.save(self.session)
+            except Exception as exc:
+                self.error = exc
+            self._done = True
+
+
 class SessionManager:
     """The current session and the index of saved sessions (see the module docstring)."""
 
@@ -114,6 +154,7 @@ class SessionManager:
         self._clock = clock
         self._index: dict[str, SessionSummary] = {}
         self._current = self._fresh()
+        self._save: _Save | None = None  # the last one that a thread does, until its result is taken
 
     @property
     def store(self) -> HistoryStore:
@@ -130,6 +171,21 @@ class SessionManager:
         ordered = sorted(self._index.values(), key=lambda s: (s.updated_at, s.id), reverse=True)
         return filter_sessions(ordered, query)
 
+    def finish_save(self) -> str | None:
+        """Wait for the save that a thread is doing, if any. Returns why the chat was not saved, or None.
+
+        A host that closes calls it, or ``record_at_exit``, which starts with it.
+        """
+        save, self._save = self._save, None
+        if save is None:
+            return None
+        save.run()
+        if save.error is not None:
+            self._current = save.session
+            return _why_not_saved(save.error)
+        self._set_saved(save.session)
+        return None
+
     def refresh(self) -> str | None:
         """Read the list of the saved sessions again. Returns a notice for the user, or None.
 
@@ -140,6 +196,7 @@ class SessionManager:
             ConfigError: the history directory exists but cannot be listed; the index
                 is unchanged.
         """
+        self.finish_save()
         scan = self._store.scan()
         moved: list[Path] = []
         skipped = list(scan.unreadable)
@@ -194,6 +251,7 @@ class SessionManager:
             ConfigError: it cannot be opened; the message says why. A corrupt file is
                 moved to the quarantine folder first.
         """
+        self.finish_save()
         if session_id == self._current.id:
             return self._current
         try:
@@ -214,6 +272,7 @@ class SessionManager:
 
     def start_new(self) -> ChatSession:
         """Make a new, empty session current. Nothing is written until it is recorded."""
+        self.finish_save()
         self._current = self._fresh()
         return self._current
 
@@ -225,6 +284,7 @@ class SessionManager:
         Raises:
             ConfigError: the file could not be deleted.
         """
+        self.finish_save()
         self._store.delete(session_id)
         self._index.pop(session_id, None)
         if session_id != self._current.id:
@@ -243,6 +303,7 @@ class SessionManager:
             ConfigError: the file could not be written. The current session keeps the
                 messages, so the next ``record`` writes them all.
         """
+        self.finish_save()
         self._current = self._with(messages)
         self._set_saved(self._store.save(self._current))
 
@@ -257,6 +318,25 @@ class SessionManager:
         except Exception as exc:
             return _why_not_saved(exc)
         return None
+
+    async def record_after_turn_async(self, messages: Sequence[Message]) -> str | None:
+        """``record_after_turn`` that leaves the disk to a thread, so the host does not wait for it.
+
+        The messages are in ``current`` at once. If the task is cancelled, the save goes on, or
+        the next method that is called does it.
+        """
+        try:
+            self._current = self._with(messages)
+            save = self._save = _Save(self._store, self._current, self._save)
+            try:
+                await asyncio.to_thread(save.run)
+            except RuntimeError:  # the event loop is closing and has no more threads
+                save.run()
+            if self._save is save:
+                return self.finish_save()
+        except Exception as exc:
+            return _why_not_saved(exc)
+        return None if save.error is None else _why_not_saved(save.error)
 
     def record_at_exit(self, messages: Sequence[Message]) -> None:
         """``record`` for a host that closes: the user did not ask for this save.
@@ -273,6 +353,7 @@ class SessionManager:
         Raises:
             ConfigError: nothing could be written; every existing file is unchanged.
         """
+        self.finish_save()
         session = self._with(messages)
         old_id = self._current.id
         result = self._save_if_unchanged(session)
@@ -292,6 +373,7 @@ class SessionManager:
             ConfigError: nothing was saved, also when the file cannot be checked or
                 replaced now: the user can try again. Every existing file is unchanged.
         """
+        self.finish_save()
         session = self._with(messages)
         old_id = self._current.id
         result = self._save_if_unchanged(session)
