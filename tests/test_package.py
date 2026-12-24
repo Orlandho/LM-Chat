@@ -74,8 +74,9 @@ def wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def installed(wheel: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A folder with the package and its two commands."""
     folder = tmp_path_factory.mktemp("installed")
-    pip = ("-m", "pip", "install", "--no-deps", "--no-index", "--disable-pip-version-check", "--target")
-    done = run(sys.executable, *pip, folder, wheel)
+    # --isolated: not with the settings of the developer's pip.
+    pip = ("-m", "pip", "--isolated", "--disable-pip-version-check", "install", "--no-cache-dir")
+    done = run(sys.executable, *pip, "--no-index", "--no-deps", "--target", folder, wheel)
     assert done.returncode == 0, done.stderr
     return folder
 
