@@ -42,8 +42,9 @@ Where it runs:
 
 Kit suite: 95 tests (saved chats 31, scene gateway 22, smoke 21, acceptance 9, Python executor 7,
 scene editing 5). Seven are newer than v2.0.1 and have not run in Kit yet. The 88 of v2.0.1 all passed
-on the maintainer's machine at commit a1b7b9e (2026-12-23), whose files are those of v2.0.1, on Kit 107.3.7, 110.4.1 and 110.4.2. The ZIP of the same code opens its
-window in clean Kit SDKs 110.4.1 and 110.4.2, without a visible window. A chat with a local model
+on the maintainer's machine at commit a1b7b9e (2026-12-23), whose files are those of v2.0.1, on Kit
+107.3.7, 110.4.1 and 110.4.2. The ZIP of the same code opens its window in clean Kit SDKs 110.4.1 and
+110.4.2, without a visible window. A chat with a local model
 was tried on 107.3.7 and 110.4.1, not on 110.4.2.
 
 Release ZIP of 2.0.1: built from a1b7b9e with the steps of `release.yml` (106 entries, one root folder) and
