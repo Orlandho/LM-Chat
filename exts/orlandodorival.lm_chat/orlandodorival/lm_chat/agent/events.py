@@ -68,14 +68,23 @@ class HistoryShortened:
     earlier turns go as an outline. ``step`` 2: long tool results of this turn are cut too.
     The chat itself does not change. ``error`` None: the request goes shorter from the start,
     because an earlier answer of this conversation filled the window.
+
+    ``results`` or ``turns`` not 0: the request was not sent yet. It would be over the limit of
+    ``agent._budget``, so it goes, like the later ones, without the text of that many old tool
+    results, and with that many of the oldest turns as an outline. ``step`` then only says in which
+    form the rest already went, and ``error`` is None.
     """
 
     step: int
     error: StreamError | None = None
+    results: int = 0
+    turns: int = 0
 
 
 def shortened_text(event: HistoryShortened) -> str:
     """What the hosts show for ``event``."""
+    if event.results or event.turns:
+        return _left_out_text(event)
     what = "the earlier turns" if event.step == 1 else "the earlier turns and long tool results"
     if event.error is None:
         return (
@@ -85,6 +94,23 @@ def shortened_text(event: HistoryShortened) -> str:
     return (
         f"The conversation does not fit the model's context window. Trying again with {what} "
         "shortened. The chat itself stays complete."
+    )
+
+
+def _left_out_text(event: HistoryShortened) -> str:
+    """The notice of a conversation that is shortened before it is too long for the model."""
+    results, turns = event.results, event.turns
+    parts: list[str] = []
+    if turns:
+        what = "its oldest turn" if turns == 1 else f"its {turns} oldest turns"
+        parts.append(f"{what} as a short outline")
+    if results == 1:
+        parts.append("1 older tool result without its text")
+    elif results:
+        parts.append(f"{results} older tool results without their text")
+    return (
+        f"This conversation is getting long, so the model gets {' and '.join(parts)}. "
+        "The chat itself stays complete."
     )
 
 

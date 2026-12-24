@@ -307,7 +307,8 @@ async def test_a_tool_call_that_fills_the_window_is_asked_for_again_with_more_ro
     refused = finished.new_messages[2].tool_result
     assert refused is not None
     assert "cut off by the end of the model's context window" in refused.content
-    assert [type(e).__name__ for e in chat.events].count("HistoryShortened") == 1
+    # This loop is new, so the long chat already starts with its oldest turn as an outline.
+    assert shortened(chat) == [HistoryShortened(0, turns=1), HistoryShortened(1)]
     assert finished.new_messages[-1].content == "Seven."
 
 

@@ -60,13 +60,17 @@ A turn that goes wrong does not spoil the next ones (LMCHAT-84; ``_conversation`
       carries it. A note of the app tells the model which tools had already run in it.
     - Does not fit: a request that fails with CONTEXT_LENGTH before any text or tool call is
       sent again with the earlier turns as an outline, and then, if that fails too, with a
-      smaller outline and long tool results of this turn cut. ``HistoryShortened`` tells the
-      host. The turn keeps the form that worked. Nothing is stored: a later turn tries the
-      whole conversation first, so a chat saved by an older version works again too.
+      smaller outline and long tool results of this turn cut, and at last without the results of
+      this turn that the model has already seen. ``HistoryShortened`` tells the host. The turn keeps
+      the form that worked. Nothing is stored: a later turn starts from the form that ``_budget``
+      chose, so a chat saved by an older version works again too.
     - Fills the window: if the answer reaches the end of the context window, the next request of
       that conversation goes shorter from the start, in this turn or a later one, because no
       error would tell. This loop remembers it, the chat does not. If there is no answer because
       thinking took most of the window, the turn ends with the error (LMCHAT-110; ``_window``).
+    - Gets long: before a request is over a limit, the text of old tool results goes, and then the
+      oldest turns become an outline, so that the three cases above stay rare and a long chat does
+      not cost more with every message (LMCHAT-90; ``_budget``).
     - Stopped: if the turn is cancelled once a WRITE or EXTERNAL call has started, a last
       ``TurnFinished`` with ``TurnEndReason.STOPPED`` comes before the ``CancelledError``. Its
       messages hold a result for every call, so that the next turn knows about the change. A
@@ -140,13 +144,13 @@ from ..tools._text import HIDDEN_CLASS
 from ..tools.base import Tool
 from ..tools.scene_tools import format_snapshot
 from ._bad_arguments import cut_answer_text, not_an_object_text
+from ._budget import ContextBudget
 from ._conversation import (
     INTERNAL_ERROR_TEXT,
     STOPPED_NOT_RUN_TEXT,
     STOPPED_RUNNING_TEXT,
     TIMEOUT_TEXT,
     Fit,
-    conversation,
     shorter,
 )
 from ._raw_calls import is_only_raw_calls
@@ -366,7 +370,9 @@ class ToolCallingAgentLoop(AgentLoop):
                 raise ValueError(f"duplicate tool name: {name}")
             self._by_name[name] = tool
         self._effects = {name: tool.spec.effect for name, tool in self._by_name.items()}
-        self._window = WindowWatch(provider, settings.model, self._effects)
+        specs = tuple(tool.spec for tool in self._tools)
+        self._window = WindowWatch(self._context_window, self._effects)
+        self._budget = ContextBudget(self._context_window, provider.assumed_window(), self._effects, specs)
 
     def run_turn(self, history: Sequence[Message], user_message: Message) -> AsyncIterator[AgentEvent]:
         """See ``AgentLoop.run_turn``.
@@ -412,6 +418,7 @@ class ToolCallingAgentLoop(AgentLoop):
         self, state: _TurnState, history: tuple[Message, ...]
     ) -> AsyncGenerator[AgentEvent, None]:
         system = Message.system(self._system_text())
+        state.fit = self._budget.start(history, system)
         round_index = 0
         while True:
             yield RoundStarted(round_index, final_synthesis=state.exhausted is not None)
@@ -493,7 +500,8 @@ class ToolCallingAgentLoop(AgentLoop):
 
         Not once it has streamed text or a part of a tool call: the user has seen that already.
         Nor if the model's thinking took most of the window: a shorter request would not stop it.
-        If an answer of this conversation filled the window, it goes shorter from the start.
+        If an answer of this conversation filled the window, it goes shorter from the start. If it
+        would be over the limit of ``_budget``, what is old goes without its text.
         """
         final = state.exhausted is not None
         specs = tuple(tool.spec for tool in self._tools)
@@ -503,10 +511,14 @@ class ToolCallingAgentLoop(AgentLoop):
             state.fit = first
             _log.info("the conversation filled the context window before; sent at step %d", first.step)
             yield HistoryShortened(first.step)
+        state.fit, notice = await self._budget.next_fit(history, turn, state.fit)
+        if notice is not None:
+            _log.info("a long conversation: %d results and %d turns left out", notice.results, notice.turns)
+            yield notice
         while True:
             request = ChatRequest(
                 model=self._settings.model,
-                messages=(system, *conversation(history, turn, state.fit, self._effects)),
+                messages=(system, *self._budget.messages(history, turn, state.fit)),
                 tools=() if final else specs,
                 closed_tools=specs if final else (),
                 closing_note=FINAL_ROUND_NOTICE if final else "",
@@ -517,6 +529,8 @@ class ToolCallingAgentLoop(AgentLoop):
             async with contextlib.aclosing(self._request(request)) as events:
                 async for event in events:
                     if isinstance(event, Done | StreamError):
+                        if not final:  # that one can go without the tools
+                            self._budget.learn(event)
                         event = await self._window.end_of(history, turn, state.fit, event)  # noqa: PLW2901
                     if isinstance(event, StreamError) and event.kind is ProviderErrorKind.CONTEXT_LENGTH:
                         overflow = event
@@ -526,6 +540,8 @@ class ToolCallingAgentLoop(AgentLoop):
                         yield event
             if overflow is None:
                 return
+            if overflow.usage is None:
+                self._budget.refused()
             is_hopeless = answering or not fills_window(overflow.usage)
             fit = None if is_hopeless else shorter(history, turn, state.fit, self._effects)
             if fit is None:
@@ -534,6 +550,10 @@ class ToolCallingAgentLoop(AgentLoop):
             state.fit = fit
             _log.info("the request does not fit the context window; sent again at step %d", fit.step)
             yield HistoryShortened(fit.step, overflow)
+
+    async def _context_window(self) -> int | None:
+        """How many tokens a request and its answer can have: what the settings say, else the server."""
+        return self._settings.context_window or await self._provider.context_window(self._settings.model)
 
     async def _request(
         self, request: ChatRequest

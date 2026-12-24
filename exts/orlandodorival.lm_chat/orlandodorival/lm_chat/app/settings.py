@@ -13,7 +13,8 @@ v2 format::
     {"schema_version": 2,
      "active_profile": "LM Studio",
      "profiles": [{"name", "kind", "base_url", "api_key", "api_key_env": [...],
-                   "default_model", "request_timeout_s", "connect_timeout_s"}],
+                   "default_model", "request_timeout_s", "connect_timeout_s",
+                   "context_window"}],
      "mcp_servers": [{"name", "command", "args": [...], "env": {...}, "enabled"}],
      "budgets": {"max_tool_rounds", "max_repairs", "max_calls_per_round", "tool_timeout_s"},
      "allow_python_in_kit": false}
@@ -23,6 +24,11 @@ not valid is skipped with a warning that names the entry, never a value; a file 
 newer schema is read for the fields this version knows. A missing file gives
 ``default_settings()``. A file that is not a JSON object raises ``ConfigError``. ``save``
 writes a skipped server back as it was.
+
+``context_window`` is how many tokens a request and its answer can have together with the model
+of the profile, for a server that does not tell it, or tells it wrong. It wins over what the
+server says. It is optional and written only if it is set. A value that is not a whole number above
+0 is left out with a warning, and the profile stays.
 
 ``allow_python_in_kit`` offers ``run_python`` in Kit. Only the JSON value ``true`` turns it
 on. It is off when it is missing, so also with a file written before 2.0.1, with any other
@@ -117,17 +123,21 @@ class ProviderProfile:
     """A named provider endpoint and its preferred model.
 
     ``config.api_key`` is the key stored in the settings file. ``api_key_env`` names
-    environment variables checked first, in order, by ``resolved_config``.
+    environment variables checked first, in order, by ``resolved_config``. ``context_window``
+    None: the provider is asked (see the module docstring).
     """
 
     name: str
     config: ProviderConfig
     default_model: str = ""
     api_key_env: tuple[str, ...] = ()
+    context_window: int | None = None
 
     def __post_init__(self) -> None:
         if not self.name.strip():
             raise ValueError("a profile needs a name")
+        if self.context_window is not None and self.context_window <= 0:
+            raise ValueError("context_window must be above 0")
 
     def resolved_config(self, environ: Mapping[str, str] | None = None) -> ProviderConfig:
         """The config to connect with: the first non-empty ``api_key_env`` variable, else the stored key."""
@@ -264,6 +274,7 @@ def to_json(settings: AppSettings) -> JsonObject:
                 "default_model": p.default_model,
                 "request_timeout_s": p.config.request_timeout_s,
                 "connect_timeout_s": p.config.connect_timeout_s,
+                **({} if p.context_window is None else {"context_window": p.context_window}),
             }
             for p in settings.profiles
         ],
@@ -345,7 +356,22 @@ def _profile_v2(raw: JsonObject) -> ProviderProfile:
         config,
         default_model=_str(raw.get("default_model")),
         api_key_env=_str_tuple(raw.get("api_key_env")),
+        context_window=_context_window(raw),
     )
+
+
+def _context_window(profile: JsonObject) -> int | None:
+    """``context_window`` of ``profile``, if it is there and valid."""
+    value = profile.get("context_window")
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    _LOG.warning(
+        "settings: 'context_window' of profile %r skipped: it must be a whole number above 0, without quotes",
+        _str(profile.get("name")),
+    )
+    return None
 
 
 def _mcp_server(raw: JsonValue) -> McpServerConfig:

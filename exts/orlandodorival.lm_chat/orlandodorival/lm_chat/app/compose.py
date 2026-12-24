@@ -188,7 +188,12 @@ async def build_services(
         if hub is not None:
             resources.append(hub)
         model = await choose_model(provider, profile)
-        agent_settings = AgentSettings(model=model, system_prompt=system_prompt, budgets=settings.budgets)
+        agent_settings = AgentSettings(
+            model=model,
+            system_prompt=system_prompt,
+            budgets=settings.budgets,
+            context_window=profile.context_window,
+        )
         loop = ToolCallingAgentLoop(provider, tools, approval, scene, agent_settings, sleep=sleep)
     except BaseException:
         await close_resources(reversed(resources))

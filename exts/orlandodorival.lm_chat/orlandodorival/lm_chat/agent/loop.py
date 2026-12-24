@@ -39,13 +39,18 @@ class AgentBudgets:
 
 @dataclass(frozen=True, slots=True)
 class AgentSettings:
-    """Per-loop settings. ``system_prompt`` excludes the scene snapshot."""
+    """Per-loop settings. ``system_prompt`` excludes the scene snapshot.
+
+    ``context_window``: how many tokens a request and its answer can have together. None: the
+    provider is asked.
+    """
 
     model: str
     system_prompt: str
     budgets: AgentBudgets = field(default_factory=AgentBudgets)
     temperature: float | None = None
     snapshot_limits: SnapshotLimits = field(default_factory=SnapshotLimits)
+    context_window: int | None = None
 
 
 class AgentLoop(Protocol):
@@ -77,9 +82,12 @@ class AgentLoop(Protocol):
         7. Messages of ``history`` with ``unsent`` set are not sent. The loop tells the model
            which tools had run in that turn, if any can change something.
         8. A request that does not fit the model's context window, and had no text or tool
-           call yet, is sent again in a shorter form, twice at most, each time after
+           call yet, is sent again in a shorter form, three times at most, each time after
            HistoryShortened. If an answer fills the window instead, the next request of that
            conversation is the shorter one. ``history`` and ``new_messages`` stay complete.
+        9. A request that would be over a limit goes without the text of old tool results, and with
+           the oldest turns as an outline if that is not enough. HistoryShortened says so when
+           more is left out than before. A call never goes without its result.
     """
 
     def run_turn(self, history: Sequence[Message], user_message: Message) -> AsyncIterator[AgentEvent]:

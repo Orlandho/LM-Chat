@@ -17,7 +17,9 @@ script can follow a turn. Every object has a ``type``:
 - ``history_shortened``: ``step`` and ``error`` (as above): the request did not fit the
   model's context window and is sent again with the earlier turns as an outline (``step`` 1),
   or also with long tool results of this turn cut (2). The later requests of the turn too.
-  ``error`` is null when no request failed: an earlier answer had filled the window;
+  ``error`` is null when no request failed: an earlier answer had filled the window. With
+  ``results`` and ``turns``, the conversation got long and no request failed either: that many old
+  tool results go without their text, and that many of the oldest turns as an outline;
 - ``text_delta`` and ``reasoning_delta``: ``text``;
 - ``approval``: ``call_id``, ``tool``, ``effect``, ``decision`` (``approved`` or
   ``denied``) and ``source`` (``user``, ``policy``, ``session`` or ``no_terminal``). One
@@ -200,11 +202,12 @@ def event_json(event: AgentEvent) -> JsonObject:
                 "delay_s": delay_s,
                 "error": _error_json(error),
             }
-        case HistoryShortened(step=step, error=error):
+        case HistoryShortened(step=step, error=error, results=results, turns=turns):
             payload = {
                 "type": "history_shortened",
                 "step": step,
                 "error": _error_json(error) if error is not None else None,
+                **({"results": results, "turns": turns} if results or turns else {}),
             }
         case ToolCallStarted(call=call, effect=effect):
             payload = {

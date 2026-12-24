@@ -167,6 +167,35 @@ def test_v2_round_trip(tmp_path: Path) -> None:
     assert store.load() == _sample()
 
 
+def test_the_context_window_of_a_profile_is_read_and_written_back(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    sample = _sample()
+    first, second = sample.profiles
+    with_window = replace(sample, profiles=(first, replace(second, context_window=8192)))
+    SettingsStore(path).save(with_window)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert [profile.get("context_window", "not there") for profile in data["profiles"]] == ["not there", 8192]
+    assert SettingsStore(path).load() == with_window
+
+
+@pytest.mark.parametrize("value", [0, -1, 8192.5, "8192", True, [8192]], ids=repr)
+def test_a_context_window_that_is_not_valid_is_left_out_with_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: object
+) -> None:
+    path = tmp_path / "settings.json"
+    SettingsStore(path).save(_sample())
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["profiles"][1]["context_window"] = value
+    _write(path, data)
+    with caplog.at_level(logging.WARNING):
+        assert SettingsStore(path).load() == _sample()  # the profile stays
+    (warning,) = [r.getMessage() for r in caplog.records]
+    assert warning == (
+        "settings: 'context_window' of profile 'Local' skipped: it must be a whole number above 0, "
+        "without quotes"
+    )
+
+
 def test_default_settings_round_trip_every_provider_kind(tmp_path: Path) -> None:
     store = SettingsStore(tmp_path / "settings.json")
     store.save(default_settings())

@@ -71,11 +71,13 @@ started are closed, which takes about 4 seconds at most. Nothing is saved, not e
 the object `not_saved`.
 
 **Notices.** A line in brackets says when an answer is incomplete and why (output limit, content
-filter, context window), when the conversation did not fit the model and was sent again shortened,
-and when the model declined a turn, which is then not sent again. The details are in
+filter, context window), when the conversation did not fit the model and was sent again shortened, when
+it got long and older content is left out, and when the model declined a turn, which is then not sent again. The details are in
 [CONFIGURATION.md](CONFIGURATION.md). With `--json`, the first is `cut_by` in `turn_finished`, the
 second is the object `history_shortened`, and the third is the error kind `refusal`. The `error` of
-`history_shortened` is null when no request failed: an earlier answer had filled the window. The first two
+`history_shortened` is null when no request failed: an earlier answer had filled the window, or the
+conversation got long. In the last case it has `results` and `turns` too: how many old tool results go
+without their text, and how many of the oldest turns as an outline. The first two
 do not change the exit code. A declined turn is a failed one, as before. A content filter that stops
 the answer before any text gives no error: `cut_by` is then `content_filter` and `answer` is empty,
 and that turn is not sent again either.
