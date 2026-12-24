@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import tempfile
 from collections.abc import Sequence
+from pathlib import Path
 from typing import TypeVar, cast
 from unittest import mock
 
@@ -23,6 +25,7 @@ import omni.usd
 from omni import ui
 from omni.kit import ui_test
 
+from ...agent.approval import ApprovalRule
 from ...agent.tool_executor import AUTO_DENIED_TEXT
 from ...app import log_view
 from ...app.activity import ACTIVITY_LOGGER
@@ -75,6 +78,17 @@ def _prim_exists(path: str) -> bool:
     return valid is True
 
 
+def _read(path: str) -> bytes:
+    return Path(path).read_bytes()
+
+
+def _write_stage(folder: str) -> tuple[str, bytes]:
+    """Write a stage file with a cube at ``_BOX``. Returns its path and what is in it."""
+    path = Path(folder, "source.usda").as_posix()
+    Path(path).write_text(f'#usda 1.0\ndef Cube "{_BOX[1:]}"\n{{\n}}\n', encoding="utf-8")
+    return path, _read(path)
+
+
 class TestWithoutTheWindow(omni.kit.test.AsyncTestCase):
     """The agent works with nobody in front of it."""
 
@@ -106,11 +120,13 @@ class TestWithoutTheWindow(omni.kit.test.AsyncTestCase):
         await ui_test.human_delay()
         self.assertEqual(running_count(), 1)
 
-    async def _connect(self, provider: ScriptedProvider) -> None:
+    async def _connect(self, provider: ScriptedProvider, rule: ApprovalRule = ApprovalRule.DENY_ALL) -> None:
         # The URL is never contacted: the provider factory replaces the HTTP adapter.
         config = ProviderConfig(ProviderKind.OPENAI_COMPAT, "http://127.0.0.1:9/v1")
         settings = AppSettings(
-            (ProviderProfile("Scripted", config, default_model="scripted-model"),), "Scripted"
+            (ProviderProfile("Scripted", config, default_model="scripted-model"),),
+            "Scripted",
+            approval_without_window=rule,
         )
         factory = DefaultServiceFactory(settings=settings, provider_factory=lambda _config: provider)
         await self._extension.connect(factory)
@@ -147,6 +163,36 @@ class TestWithoutTheWindow(omni.kit.test.AsyncTestCase):
         self.assertFalse(cast("Sequence[object]", omni.kit.undo.get_undo_stack()))
         self.assertEqual(self._extension.controller.history[-1], Message.assistant(answer))
         self.assertFalse(_window_open(PROMPT_TITLE))
+
+    async def test_an_edit_that_the_rule_allows_is_saved_in_a_new_file(self) -> None:
+        """A job on a server: open a file, an edit that is refused and then allowed, and save elsewhere."""
+        context = omni.usd.get_context()
+        operation = f'{{"action": "create_prim", "path": "{_NEW_BOX}", "prim_type": "Cube"}}'
+        edit = ToolCall("call-edit", "apply_scene_ops", f'{{"ops": [{operation}]}}')
+        with tempfile.TemporaryDirectory(prefix="lm_chat_job_") as folder:
+            source, before = _write_stage(folder)
+            result = Path(folder, "result.usda").as_posix()
+            opened, error = await context.open_stage_async(source)
+            self.assertTrue(opened, error)
+
+            for rule in ApprovalRule:
+                await self._connect(ScriptedProvider([_tool_round(edit), _text_round("Done.")]), rule)
+                self.assertTrue(self._extension.controller.new_chat())
+                turn = _require(self._extension.controller.submit("Add another cube"), "turn task")
+                await asyncio.wait_for(turn, timeout=30)
+                ((failed, content),) = self._results()
+                allowed = rule is ApprovalRule.APPROVE_WRITES
+                self.assertEqual((failed, _prim_exists(_NEW_BOX)), (not allowed, allowed), content)
+
+            saved, error = (await context.save_as_stage_async(result))[:2]
+            self.assertTrue(saved, error)
+            self.assertEqual(_read(source), before)
+            await context.new_stage_async()
+            opened, error = await context.open_stage_async(result)
+            self.assertTrue(opened, error)
+            self.assertTrue(_prim_exists(_BOX))
+            self.assertTrue(_prim_exists(_NEW_BOX))
+            await context.new_stage_async()  # lets go of the files, or Windows cannot delete the folder
 
     async def test_the_log_and_the_status_tell_what_happened(self) -> None:
         """One line for the edit that the rule refused and one for the turn, and the state of the stage."""
