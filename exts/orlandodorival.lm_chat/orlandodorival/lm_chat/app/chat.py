@@ -222,8 +222,7 @@ class ChatController:
     def set_status(self, text: str) -> None:
         """Update the status line."""
         self._status = text
-        if self._view is not None:
-            self._view.set_status(text)
+        self._render(lambda view: view.set_status(text))
 
     def notify(self, text: str) -> None:
         """Show ``text`` as a notice in the transcript."""
@@ -588,7 +587,7 @@ class ChatController:
                     self.notify(_NOT_ALL_SHOWN)
         except asyncio.CancelledError:
             if self._view is not None:
-                self._view.turn_stopped()
+                self._render(lambda view: view.turn_stopped())
                 self.set_status("Stopped.")
             if to_save:
                 await self._save()
@@ -596,8 +595,8 @@ class ChatController:
         except Exception:
             # Boundary of the UI: a bug in the loop must not take the window down.
             _LOG.exception("agent turn failed")
-            if self._view is not None:
-                self._view.turn_failed("The turn failed unexpectedly. See the log for details.")
+            text = "The turn failed unexpectedly. See the log for details."
+            self._render(lambda view: view.turn_failed(text))
             self.set_status("Error.")
         else:
             self.set_status(self._ready_status)

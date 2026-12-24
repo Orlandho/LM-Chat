@@ -87,6 +87,7 @@ class RecordingView(ChatView):
         return [what for kind, what in self.transcript if kind == "event"]
 
     def set_status(self, text: str) -> None:
+        self._check("set_status")
         self.statuses.append(text)
         if text.startswith("Ready."):
             self.ready.set()
@@ -107,9 +108,11 @@ class RecordingView(ChatView):
         self.transcript.append(("event", event))
 
     def turn_stopped(self) -> None:
+        self._check("turn_stopped")
         self.transcript.append(("stopped", ""))
 
     def turn_failed(self, message: str) -> None:
+        self._check("turn_failed")
         self.transcript.append(("failed", message))
 
     def show_notice(self, text: str) -> None:
@@ -619,6 +622,34 @@ async def test_a_turn_whose_end_cannot_be_shown_is_saved(app: App) -> None:
     assert app.saved(app.sessions.current.id)[-1] == Message.assistant("Kept.")
     assert app.view.notices() == ["Part of this turn could not be shown. See the log for details."]
     assert app.controller.status == "Ready. test-model"
+
+
+class _BreaksAfterTheEnd(AgentLoop):
+    """A bug in the loop, after its last event."""
+
+    async def run_turn(self, history: Sequence[Message], user_message: Message) -> AsyncIterator[AgentEvent]:
+        yield TurnFinished(TurnEndReason.COMPLETED, (user_message, Message.assistant("Kept.")))
+        raise RuntimeError("a bug")
+
+
+@pytest.mark.parametrize("end", ["it works", "the user stops it", "a bug"])
+async def test_a_turn_is_saved_although_the_window_fails_when_it_ends(app: App, end: str) -> None:
+    if end == "the user stops it":
+        turn = await app.change_and_hang()
+    else:
+        app.connect(text_round("Kept."))
+        if end == "a bug":
+            app.controller.attach(_BreaksAfterTheEnd(), "broken")
+        turn = app.send("Save me")
+    app.view.broken = ("set_status", "turn_stopped", "turn_failed")
+    if end == "the user stops it":
+        app.controller.stop()
+        await _cancelled(turn)
+    else:
+        await asyncio.wait_for(turn, TIMEOUT_S)
+    assert len(app.controller.history) > 1
+    assert app.saved(app.sessions.current.id) == app.controller.history
+    assert not app.controller.busy
 
 
 async def test_a_change_that_cannot_be_shown_does_not_end_the_turn(app: App) -> None:
