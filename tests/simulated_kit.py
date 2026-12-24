@@ -6,8 +6,9 @@ It stands in for Kit only to test the two scripts that start it: Kit's license d
 machines of CI. The text is that of Kit 107.3.7, 110.4.1 and 110.4.2, colors included.
 
 The scripts run it through a launcher called ``kit``. The variable ``SIMULATED_KIT`` holds the case, as JSON:
-``count`` (how many tests ran), ``exit_code``, ``crash`` (end before the summary), ``children`` (start two
-that never end: ``polite`` ones, or ``stubborn`` ones that do not end when asked to) and ``hang`` (never end).
+``count`` (how many tests ran), ``exit_code``, ``summaries`` (how many times it prints the summary, 1 if not
+given), ``crash`` (end before the summary), ``children`` (start two that never end: ``polite`` ones, or
+``stubborn`` ones that do not end when asked to) and ``hang`` (never end).
 It writes its arguments to the file in ``record``, and makes the one in ``started`` when the children run.
 """
 
@@ -94,7 +95,7 @@ def main() -> int:
     results.parent.mkdir(parents=True, exist_ok=True)
     with results.open("a", encoding="utf-8") as file:  # Kit keeps the earlier runs in it
         file.write(text)
-    print(text, flush=True)
+    print(text * int(case.get("summaries", 1)), flush=True)
     return exit_code
 
 

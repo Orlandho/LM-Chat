@@ -42,13 +42,18 @@ linux_only = pytest.mark.skipif(sys.platform != "linux", reason="run_kit_tests.s
 
 
 def kit_test_names() -> list[str]:
-    """Every method of the test classes of ``kit/tests``, as unittest finds them, read without Kit."""
+    """Every method of the test classes of ``kit/tests``, as unittest finds them, read without Kit.
+
+    Also those that a class inherits from another one of its file, and those of a file that Kit does not load.
+    """
     names: list[str] = []
-    for path in sorted(KIT_TESTS.glob("test*.py")):
+    for path in sorted(KIT_TESTS.rglob("*.py")):
+        classes: dict[str, set[str]] = {TEST_CASE: set()}
         for node in ast.parse(path.read_text("utf-8")).body:
-            if isinstance(node, ast.ClassDef) and TEST_CASE in map(ast.unparse, node.bases):
-                methods = {m.name for m in node.body if isinstance(m, ast.FunctionDef | ast.AsyncFunctionDef)}
-                names += [f"{path.stem}.{node.name}.{m}" for m in methods if m.startswith("test")]
+            if isinstance(node, ast.ClassDef) and (bases := classes.keys() & map(ast.unparse, node.bases)):
+                own = {m.name for m in node.body if isinstance(m, ast.FunctionDef | ast.AsyncFunctionDef)}
+                classes[node.name] = own.union(*(classes[base] for base in bases))
+                names += [f"{path.stem}.{node.name}.{m}" for m in classes[node.name] if m.startswith("test")]
     return names
 
 
@@ -168,8 +173,9 @@ def read_log(path: Path) -> str:
 def test_every_kit_test_is_on_a_line_that_the_scripts_count(launch: Launch) -> None:
     """The scripts count lines, because neither system surely has Python. ``ast`` says if that is right.
 
-    A test that is not a method of a class directly in ``omni.kit.test.AsyncTestCase``, or is indented in
-    another way, or has the name of another one, makes the two numbers differ.
+    A test that is not a method of a class directly in ``omni.kit.test.AsyncTestCase``, or is inherited, or is
+    indented in another way, or has the name of another one, makes the two numbers differ. So does one in a
+    file whose name does not start with ``test``, which Kit does not load.
     """
     assert ALL_TESTS > 0
     assert f"Tests: 5 ran, {ALL_TESTS} in the source" in launch.run(case={"count": 5}).stdout
@@ -234,6 +240,11 @@ def test_a_run_with_missing_tests_is_not_good(launch: Launch, count: int) -> Non
     done = launch.run(case={"count": count})
     assert done.returncode == MISSING_TESTS
     assert "tests are missing" in done.stdout
+
+
+def test_a_repeated_summary_does_not_hide_missing_tests(launch: Launch) -> None:
+    """Kit can run a test process again, and then it has two lines."""
+    assert launch.run(case={"count": ALL_TESTS - 1, "summaries": 2}).returncode == MISSING_TESTS
 
 
 @pytest.mark.parametrize("source", ["missing", "without a test"])
