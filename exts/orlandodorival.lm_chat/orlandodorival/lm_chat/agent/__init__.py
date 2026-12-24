@@ -7,6 +7,7 @@ from .approval import (
     ApprovalGate,
     ApprovalRequest,
     ApprovalRule,
+    DecidedBy,
     RuleApproval,
     SessionApproval,
 )
@@ -23,7 +24,15 @@ from .events import (
 )
 from .loop import AgentBudgets, AgentLoop, AgentSettings
 from .tool_calling_loop import ToolCallingAgentLoop
-from .tool_executor import CallScope, OutcomeKind, ReadyCall, ToolExecutor, ToolOutcome
+from .tool_executor import (
+    CallObserver,
+    CallReport,
+    CallScope,
+    OutcomeKind,
+    ReadyCall,
+    ToolExecutor,
+    ToolOutcome,
+)
 
 __all__ = [
     "AgentBudgets",
@@ -34,8 +43,11 @@ __all__ = [
     "ApprovalGate",
     "ApprovalRequest",
     "ApprovalRule",
+    "CallObserver",
+    "CallReport",
     "CallScope",
     "CutBy",
+    "DecidedBy",
     "HistoryShortened",
     "OutcomeKind",
     "ReadyCall",
