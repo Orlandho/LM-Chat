@@ -54,7 +54,7 @@ class Gatekeeper:
         """Raise LiveServerError for a token that is too short, or that a header cannot carry.
 
         An empty one would be the worst: Claude Code sends ``Bearer`` and nothing else when the
-        variable of its configuration is not set.
+        variable of its configuration is empty.
         """
         if len(token) < MIN_TOKEN_CHARS or not _TOKEN.fullmatch(token):
             raise LiveServerError(

@@ -21,7 +21,7 @@ class Limits:
     """Calls that wait or run at the same time, of all clients together."""
     message_bytes: int = 256 * 1024
     """A full batch of ``apply_scene_ops`` with 4 KB for each operation. Reading the worst message of this
-    size holds the loop for about as long as one frame, and only a client with the token can send it."""
+    size holds the loop for a few frames, and only a client with the token can send it."""
     head_bytes: int = 64 * 1024
     """The request line and the headers."""
     connections: int = 32
