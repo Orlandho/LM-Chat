@@ -55,6 +55,7 @@ from pathlib import Path
 from typing import cast
 from urllib.parse import urlsplit
 
+from ..agent.approval import ApprovalRule
 from ..agent.loop import AgentBudgets
 from ..domain.errors import ConfigError
 from ..domain.values import JsonObject, JsonValue
@@ -154,6 +155,7 @@ class AppSettings:
     ``skipped_mcp_servers`` is what ``load`` could not use of ``mcp_servers``, as it was in
     the file, so that ``save`` does not lose it. It is not in ``repr``: an ``env`` in it may
     hold a secret. ``allow_python_in_kit`` is off unless the user turned it on.
+    ``approval_without_window`` decides where there is nobody to ask (``agent.approval.RuleApproval``).
     """
 
     profiles: tuple[ProviderProfile, ...]
@@ -162,6 +164,7 @@ class AppSettings:
     budgets: AgentBudgets = field(default_factory=AgentBudgets)
     skipped_mcp_servers: JsonValue = field(default=None, repr=False, hash=False)
     allow_python_in_kit: bool = False
+    approval_without_window: ApprovalRule = ApprovalRule.DENY_ALL
 
     def profile(self, name: str | None = None) -> ProviderProfile:
         """The profile ``name`` (default: the active one).
