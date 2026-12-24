@@ -12,7 +12,12 @@ import pytest
 
 from orlandodorival.lm_chat.agent import ApprovalRule
 from orlandodorival.lm_chat.app.environment import load_settings
-from orlandodorival.lm_chat.app.settings import AppSettings, default_settings, default_settings_path
+from orlandodorival.lm_chat.app.settings import (
+    ActivityLog,
+    AppSettings,
+    default_settings,
+    default_settings_path,
+)
 from orlandodorival.lm_chat.domain import ConfigError
 from orlandodorival.lm_chat.providers import ProviderKind
 
@@ -204,6 +209,50 @@ def test_the_rule_applies_with_any_provider_and_address(file: Path) -> None:
         settings = load_settings(file, environ, provider=provider)
         assert settings.approval_without_window is ApprovalRule.APPROVE_WRITES
         assert settings.allow_python_in_kit  # the rest of the file stays
+
+
+# The record of what the agent did
+
+RECORD = {"activity_log": "text", "activity_detail": True}
+
+
+@pytest.mark.parametrize(
+    ("in_file", "variables", "expected"),
+    [
+        ({}, ("json", "true"), (ActivityLog.JSON, True)),
+        (RECORD, (" off ", "false"), (ActivityLog.OFF, False)),
+        (RECORD, ("", " "), (ActivityLog.TEXT, True)),  # blank is not set
+        ({}, ("", ""), (None, False)),
+    ],
+)
+def test_the_variables_of_the_activity_log_win_over_the_file(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    in_file: dict[str, object],
+    variables: tuple[str, str],
+    expected: tuple[ActivityLog | None, bool],
+) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"schema_version": 2, **in_file}), encoding="utf-8")
+    environ = dict(zip(("LM_CHAT_ACTIVITY_LOG", "LM_CHAT_ACTIVITY_DETAIL"), variables, strict=True))
+    settings = load_settings(path, environ)
+    assert (settings.activity_log, settings.activity_detail) == expected
+    assert "ACTIVITY" not in caplog.text
+
+
+def test_wrong_variables_of_the_activity_log_never_show_more_than_the_file_asks(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"schema_version": 2, **RECORD}), encoding="utf-8")
+    environ = {"LM_CHAT_ACTIVITY_LOG": SENTINEL_PW, "LM_CHAT_ACTIVITY_DETAIL": "True"}
+    settings = load_settings(path, environ)
+    assert (settings.activity_log, settings.activity_detail) == (None, False)
+    assert SENTINEL_PW not in caplog.text
+    assert caplog.messages[-2:] == [
+        "settings: LM_CHAT_ACTIVITY_LOG must be 'text', 'json' or 'off'; the default is used",
+        "settings: LM_CHAT_ACTIVITY_DETAIL must be 'true' or 'false'; it stays off",
+    ]
 
 
 # --provider on the command line, with variables for another one
