@@ -8,6 +8,7 @@ import json
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from typing import IO, cast
 
 import pytest
 
@@ -62,11 +63,11 @@ def _manager(directory: Path, store: HistoryStore | None = None) -> SessionManag
 
 
 def _json_files(directory: Path) -> list[str]:
-    return sorted(p.name for p in directory.glob("*.json"))
+    return sorted(p.name for p in directory.iterdir() if p.suffix in (".json", ".jsonl"))
 
 
 def _quarantined(directory: Path) -> list[Path]:
-    return sorted((directory / QUARANTINE_DIR).glob("*.json"))
+    return sorted((directory / QUARANTINE_DIR).glob("*"))
 
 
 # Save and restore
@@ -87,7 +88,7 @@ def test_record_saves_the_session_titled_after_the_first_prompt(folder: Path) ->
     manager.record(FIRST)
     session = manager.current
     assert session.title == "Make a red cube"
-    assert _json_files(folder) == [f"{session.id}.json"]
+    assert _json_files(folder) == [f"{session.id}.jsonl"]
     assert HistoryStore(folder).load(session.id) == session
     assert manager.summaries() == (SessionSummary(session.id, "Make a red cube", session.updated_at, 2),)
 
@@ -164,13 +165,13 @@ def test_a_failed_save_raises_and_keeps_the_messages(tmp_path: Path) -> None:
 def test_a_failed_write_leaves_the_previous_file_whole(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     manager = _manager(folder)
     manager.record(FIRST)
-    path = folder / f"{manager.current.id}.json"
+    path = folder / f"{manager.current.id}.jsonl"
     saved = path.read_bytes()
 
-    def fail(_src: object, _dst: object) -> None:
+    def fail(_fd: int) -> None:
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(_files.os, "replace", fail)
+    monkeypatch.setattr(_files.os, "fsync", fail)
     with pytest.raises(ConfigError, match="No space left"):
         manager.record(SECOND)
     assert path.read_bytes() == saved
@@ -257,12 +258,12 @@ def _two_hosts(folder: Path) -> tuple[SessionManager, SessionManager, Path]:
     theirs = _manager(folder)
     theirs.restore_latest()
     assert theirs.current == ours.current
-    return ours, theirs, folder / f"{ours.current.id}.json"
+    return ours, theirs, folder / f"{ours.current.id}.jsonl"
 
 
 def _assert_kept_as_a_copy(folder: Path, ours: SessionManager, path: Path) -> None:
     assert ours.current.id != path.stem
-    assert _json_files(folder) == sorted([path.name, f"{ours.current.id}.json"])
+    assert _json_files(folder) == sorted([path.name, f"{ours.current.id}.jsonl"])
     assert HistoryStore(folder).load(ours.current.id).messages == UNSAVED
 
 
@@ -295,11 +296,11 @@ def test_exit_keeps_the_turns_another_host_saved(folder: Path) -> None:
 def test_exit_sees_a_change_after_its_own_failed_save(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ours, theirs, path = _two_hosts(folder)
 
-    def fail(_src: object, _dst: object) -> None:
+    def fail(_fd: int) -> None:
         raise OSError(28, "No space left on device")
 
     with monkeypatch.context() as patched:
-        patched.setattr(_files.os, "replace", fail)
+        patched.setattr(_files.os, "fsync", fail)
         with pytest.raises(ConfigError):
             ours.record(UNSAVED)
     theirs.record(SECOND)
@@ -328,29 +329,29 @@ def test_exit_does_not_restore_a_chat_deleted_elsewhere(folder: Path) -> None:
     assert list(folder.iterdir()) == []
 
 
-@pytest.mark.parametrize("call", ["read_bytes", "replace"])
-def test_exit_never_overwrites_a_file_it_cannot_check_or_replace(
+@pytest.mark.parametrize("call", ["read", "append"])
+def test_exit_never_overwrites_a_file_it_cannot_check_or_write(
     folder: Path, monkeypatch: pytest.MonkeyPatch, call: str
 ) -> None:
     ours, _theirs, path = _two_hosts(folder)
     written = path.read_bytes()
-    read, replace_file = Path.read_bytes, os.replace
+    open_path, open_file = Path.open, os.open
 
-    def locked_read(self: Path) -> bytes:
+    def locked_read(self: Path, mode: str) -> IO[bytes]:
         if self == path:
             raise PermissionError(13, "The file is in use")
-        return read(self)
+        return cast("IO[bytes]", open_path(self, mode))
 
-    def locked_replace(src: Path, dst: Path) -> None:
-        if dst == path:
+    def locked_append(file: Path, flags: int, mode: int = 0o600) -> int:
+        if file == path:
             raise PermissionError(13, "The file is in use")
-        replace_file(src, dst)
+        return open_file(file, flags, mode)
 
     with monkeypatch.context() as patched:
-        if call == "read_bytes":
-            patched.setattr(Path, "read_bytes", locked_read)
+        if call == "read":
+            patched.setattr(Path, "open", locked_read)
         else:
-            patched.setattr(_files.os, "replace", locked_replace)
+            patched.setattr(_files.os, "open", locked_append)
         ours.record_at_exit(UNSAVED)
     assert path.read_bytes() == written
     _assert_kept_as_a_copy(folder, ours, path)
@@ -377,7 +378,7 @@ def test_a_chat_whose_file_was_quarantined_is_saved_again(folder: Path, by_us: b
         assert "is no longer in the history folder" in notice
     else:
         ours.record_at_exit(UNSAVED)
-    assert _json_files(folder) == [f"{ours.current.id}.json"]
+    assert _json_files(folder) == [f"{ours.current.id}.jsonl"]
     assert HistoryStore(folder).load(ours.current.id).messages == UNSAVED
     assert [p.read_bytes() for p in _quarantined(folder)] == [b"{damaged"]
 
@@ -453,7 +454,7 @@ def test_leaving_saves_a_chat_deleted_elsewhere_as_a_new_one(folder: Path) -> No
     notice = ours.record_before_leaving(UNSAVED)
     assert notice == '"Make a red cube" is no longer in the history folder, so it was saved as a new chat.'
     assert ours.current.id != path.stem
-    assert _json_files(folder) == [f"{ours.current.id}.json"]
+    assert _json_files(folder) == [f"{ours.current.id}.jsonl"]
     assert HistoryStore(folder).load(ours.current.id).messages == UNSAVED
     assert [s.id for s in ours.summaries()] == [ours.current.id]
 
@@ -486,11 +487,11 @@ def test_leaving_a_chat_whose_file_is_locked_fails_and_makes_no_copy(
 ) -> None:
     ours, _theirs, path = _two_hosts(folder)
 
-    def locked(_src: object, _dst: object) -> None:
+    def locked(*_args: object) -> int:
         raise PermissionError(13, "The file is in use")
 
     with monkeypatch.context() as patched:
-        patched.setattr(_files.os, "replace", locked)
+        patched.setattr(_files.os, "open", locked)
         with pytest.raises(ConfigError, match="another program may be using it"):
             ours.record_before_leaving(UNSAVED)
     assert _json_files(folder) == [path.name]
@@ -515,7 +516,7 @@ def test_restore_quarantines_a_corrupt_file_and_restores_the_newest_good_one(fol
     assert notice is not None
     assert "2 chat history files could not be read and were moved to" in notice
     assert str(folder / QUARANTINE_DIR) in notice
-    assert _json_files(folder) == [f"{good.current.id}.json"]
+    assert _json_files(folder) == [f"{good.current.id}.jsonl"]
     moved = _quarantined(folder)
     assert [p.name.split(".")[0] for p in moved] == ["broken", "invalid"]
     assert notice.endswith(f": {moved[0].name}, {moved[1].name}.")  # as they are named there
@@ -578,7 +579,7 @@ def test_a_v1_chat_goes_on_in_a_new_file_and_its_own_never_changes(folder: Path)
     assert path.read_bytes() == original
     assert copy.id != "old_1"
     assert manager.current.id == copy.id  # one copy, not one per turn
-    assert _json_files(folder) == sorted([f"{copy.id}.json", "old_1.json"])
+    assert _json_files(folder) == sorted([f"{copy.id}.jsonl", "old_1.json"])
     assert [s.id for s in manager.summaries()] == [copy.id, "old_1"]
     again = _manager(folder)
     again.restore_latest()
@@ -691,7 +692,7 @@ def test_open_a_missing_session_raises_and_drops_it_from_the_list(folder: Path) 
     manager.record(FIRST)
     gone = manager.current.id
     manager.start_new()
-    (folder / f"{gone}.json").unlink()
+    (folder / f"{gone}.jsonl").unlink()
     with pytest.raises(ConfigError, match="no longer exists"):
         manager.open(gone)
     assert manager.summaries() == ()
@@ -705,7 +706,7 @@ def test_open_a_corrupt_session_quarantines_it(folder: Path) -> None:
     broken = manager.current.id
     manager.start_new()
     current = manager.current
-    (folder / f"{broken}.json").write_text("{", encoding="utf-8")
+    (folder / f"{broken}.jsonl").write_text("{", encoding="utf-8")
     with pytest.raises(ConfigError, match="could not be read and was moved to") as info:
         manager.open(broken)
     assert str(folder / QUARANTINE_DIR) in str(info.value)
@@ -742,7 +743,7 @@ def test_delete_another_session(folder: Path) -> None:
     assert manager.delete(other) is False
     assert manager.current == kept
     assert [s.id for s in manager.summaries()] == [kept.id]
-    assert _json_files(folder) == [f"{kept.id}.json"]
+    assert _json_files(folder) == [f"{kept.id}.jsonl"]
 
 
 def test_delete_the_current_session_starts_a_new_one(folder: Path) -> None:
@@ -755,7 +756,7 @@ def test_delete_the_current_session_starts_a_new_one(folder: Path) -> None:
     assert manager.summaries() == ()
     assert _json_files(folder) == []
     manager.record((Message.user("fresh"),))
-    assert _json_files(folder) == [f"{manager.current.id}.json"]
+    assert _json_files(folder) == [f"{manager.current.id}.jsonl"]
 
 
 class _Undeletable(HistoryStore):
@@ -859,6 +860,7 @@ async def test_api_keys_and_headers_never_reach_the_history(folder: Path) -> Non
     assert len(texts) == 1
     assert FAKE_API_KEY not in texts[0]
     assert "X-Test-Header" not in texts[0]
-    stored = json.loads(texts[0])
-    assert set(stored) == {"schema_version", "id", "title", "created_at", "updated_at", "messages"}
-    assert len(stored["messages"]) == len(messages) == 4
+    header, saved = (json.loads(line) for line in texts[0].splitlines())
+    assert set(header) == {"schema_version", "id", "title", "created_at"}
+    assert set(saved) == {"messages", "updated_at"}
+    assert len(saved["messages"]) == len(messages) == 4

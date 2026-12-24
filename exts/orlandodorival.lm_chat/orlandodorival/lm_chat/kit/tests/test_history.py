@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Sequence
@@ -141,7 +142,8 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         shutil.rmtree(self._folder, ignore_errors=True)
 
     def _files(self) -> list[Path]:
-        return sorted(self._folder.glob("*.json"))
+        """The chat files, those of 2.0 (``.json``) included."""
+        return sorted(p for p in self._folder.iterdir() if p.suffix in (".json", ".jsonl"))
 
     async def _connect(self, provider: ScriptedProvider, tools: Sequence[Tool] = ()) -> None:
         await self._extension.connect(FakeServiceFactory(provider, tools))
@@ -453,7 +455,7 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         messages = (Message.user("First"), Message.assistant("Saved."), Message.user("Failed"))
         self.assertEqual(self._extension.controller.history, messages)
         current = _require(self._extension.controller.sessions, "sessions").current.id
-        saved = (self._folder / f"{current}.json").read_text(encoding="utf-8")
+        saved = (self._folder / f"{current}.jsonl").read_text(encoding="utf-8")
         self.assertNotIn("Failed", saved)
         return messages
 
@@ -679,7 +681,7 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         other, messages = await self._two_chats()
         controller, window = self._extension.controller, self._extension.window
         deleted = _require(controller.sessions, "sessions").current.id
-        (self._folder / f"{deleted}.json").unlink()
+        (self._folder / f"{deleted}.jsonl").unlink()
         self.assertTrue(controller.open_session(other))
         notice = '"First" is no longer in the history folder, so it was saved as a new chat.'
         self.assertEqual(window.transcript()[-1], ("notice", notice))
@@ -747,7 +749,6 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
     async def test_a_failed_write_never_shows_the_folder(self) -> None:
         """The offer after a refused New chat, and the notice after a turn, name only the file."""
         await self._fail_a_turn()
-        name = self._files()[0].name
         controller, window = self._extension.controller, self._extension.window
 
         def fail(_src: object, _dst: object) -> None:
@@ -759,9 +760,10 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
             offer = window.discard_offer()
             await self._connect(ScriptedProvider([_answer("Not saved.")]))
             await self._chat("Once more")
-        self.assertIn(".json: No space left on device", offer)
+        failed = re.compile(r"cannot write [0-9a-f]+\.jsonl: No space left on device")
+        self.assertRegex(offer, failed)
         notices = [text for kind, text in window.transcript() if kind == "notice"]
-        self.assertIn(f"Chat history not saved: cannot write {name}: No space left on device", notices)
+        self.assertRegex("\n".join(notices), f"Chat history not saved: {failed.pattern}")
         for text in (offer, *notices):
             self.assertNotIn(self._folder.name, text)
 
