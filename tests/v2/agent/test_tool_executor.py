@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import copy
 import gc
 import logging
@@ -538,6 +539,27 @@ async def test_without_a_limit_a_question_waits_until_somebody_answers(
     assert not waiting.done()
     answer.set()
     assert (await waiting).kind is OutcomeKind.OK
+
+
+@pytest.mark.parametrize("limit", [None, LIMIT_S])
+@pytest.mark.parametrize("answer", [*ApprovalDecision, RuntimeError("dialog crashed")], ids=repr)
+async def test_a_gate_cannot_undo_a_stop(answer: object, limit: float | None) -> None:
+    """``asyncio.wait_for`` of Python 3.11 does it: it gives an answer that came together with the Stop."""
+
+    async def swallow() -> object:
+        turn.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.sleep(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    tool = FakeTool("t", WRITE)
+    host = Host(tool, gate=Gate(swallow), approval_timeout_s=limit)
+    turn = asyncio.ensure_future(host.call("t"))
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    assert (tool.calls, host.scope.denied) == ([], set())
 
 
 @pytest.mark.parametrize("also_late", [False, True])

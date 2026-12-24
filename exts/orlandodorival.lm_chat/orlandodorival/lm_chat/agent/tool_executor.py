@@ -13,6 +13,7 @@ effect rules are the same in all of them. They are enforced here, not in the too
 - With ``approval_timeout_s``, the gate has that long to answer. Then its request is cancelled, so
   that it can take the question back, and the call is refused with ``UNANSWERED_TEXT``, which does not
   say that the user said no. An answer that comes later changes nothing, whatever it is (LMCHAT-103).
+  Nor does one that comes with or after the Stop of the turn, also if the gate swallows that.
 - After the gate returns DENIED, an identical call (same tool, same arguments as parsed JSON) in
   the same ``CallScope`` is refused without asking again (LMCHAT-47). A different call still
   asks. Approvals, AUTO_DENIED, gate failures and questions without an answer are never remembered.
@@ -352,22 +353,29 @@ class ToolExecutor:
         """The answer of the gate, if it comes in time.
 
         ``asyncio.timeout`` alone would let a late answer through: it raises nothing if the gate swallows
-        the cancellation, and it cancels nothing while the gate blocks the event loop.
+        the cancellation, and it cancels nothing while the gate blocks the event loop. A Stop has the same
+        problem: ``asyncio.wait_for`` of Python 3.11 swallows one that comes together with the answer.
 
         Raises:
             _UnansweredError: the time ran out, whatever the gate did then.
+            CancelledError: the turn was stopped, whatever the gate did then.
             Exception: the gate failed.
         """
+        stops = _stops()
         limit = asyncio.timeout(self._approval_timeout_s)
         try:
             async with limit:
                 decision = await self._approval.request(request)
         except Exception as exc:
+            if _stops() > stops:
+                raise asyncio.CancelledError from None
             if not _is_over(limit):
                 raise
             if not isinstance(exc, TimeoutError):  # that one is how ``limit`` ends
                 _log.exception("approval gate failed for %s after its time ran out", request.tool_name)
             raise _UnansweredError from None
+        if _stops() > stops:
+            raise asyncio.CancelledError
         if _is_over(limit):
             raise _UnansweredError
         return decision
@@ -441,6 +449,12 @@ class ToolExecutor:
             text = f"{INTERNAL_ERROR_TEXT} ({type(exc).__name__})."
             return ToolOutcome(OutcomeKind.UNEXPECTED, call, text, effect, exc, ran=True)
         return ToolOutcome(OutcomeKind.OK, call, text, effect, ran=True)
+
+
+def _stops() -> int:
+    """How many times the running task was told to stop. ``asyncio.timeout`` takes its own one back."""
+    task = asyncio.current_task()
+    return 0 if task is None else task.cancelling()
 
 
 def _is_over(limit: asyncio.Timeout) -> bool:

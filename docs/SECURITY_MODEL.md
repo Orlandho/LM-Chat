@@ -60,6 +60,8 @@ Who enforces it:
     that the user said no, and the call is not remembered as denied. An answer after that changes
     nothing. The executor checks the time itself, so this also holds if the gate swallows the
     cancellation, or blocks the event loop past the limit.
+  - Stopping the turn while a question waits runs nothing, also if the answer comes at the same moment.
+    The executor checks this itself too.
 - **The approval contract.** `ApprovalRequest` refuses a READ effect (`agent/approval.py`).
 - **The gate** (`kit/approval.py`, `KitApprovalGate`). It shows the tool name, the
   effect, the preview and, on demand, the raw arguments. Only WRITE prompts offer
