@@ -225,8 +225,8 @@ too, and lower case wins.
   after 2 s and then less and less often, up to once a minute. It does so when the server does not answer, is
   busy or lists no model, and the status says it. To go on at once, send your message: LM Chat tries right
   then, and sends the message if it can. If it cannot, the text goes back to the prompt.
-- What waiting cannot change is not tried again: a key that the server rejects, an address where another
-  program answers, or an error in the settings. The settings file is not read at each try. After you change
+- What waiting cannot change is not tried again: a key that the server rejects, an address where another web
+  server answers, or an error in the settings. The settings file is not read at each try. After you change
   it, turn the LM Chat extension off and on.
 - If the model goes away in the middle of a chat, that turn ends with the error. Nothing is sent again by
   itself, because a tool may already have changed something. Start the model and send the next message.

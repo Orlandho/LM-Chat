@@ -13,7 +13,7 @@ A model that is not there yet (LMCHAT-105)
     meanwhile does not wait for the next try: it starts one, or joins the one that runs.
 
     What waiting cannot change is not tried again: a profile that does not exist, a key that the server
-    rejects, an address where there is no such server. Nor is an unexpected error.
+    rejects, an address where another web server answers. Nor is an unexpected error.
 
     Only connecting is tried again. A turn that a provider error ends is over: it may have changed the
     stage, so nothing here sends it again. The graph stays, and the next message makes a new request to
