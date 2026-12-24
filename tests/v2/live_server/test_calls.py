@@ -227,14 +227,20 @@ async def test_hanging_up_ends_the_call(host: Host) -> None:
     assert not host.has_crate
 
 
-async def test_an_approval_after_the_client_left_does_nothing_even_before_the_loop_knows(host: Host) -> None:
+@pytest.mark.parametrize("turns", range(5))
+async def test_an_approval_after_the_client_left_does_nothing_even_before_the_loop_knows(
+    host: Host, turns: int
+) -> None:
     """Omniverse can stand still while it opens a stage: the client gives up, and the user clicks."""
     async with serving(host) as server:
         with socket.create_connection(("127.0.0.1", port_of(server))) as client:
             client.sendall(modern_call(server, "apply_scene_ops", MAKE_CRATE))
             question = await host.question()
         time.sleep(0.2)  # noqa: ASYNC251 - the loop stands still, as in Omniverse
-        question.answer.set_result(True)
+        for _ in range(turns):
+            await asyncio.sleep(0)
+        if not question.answer.done():  # the loop can know by then, and the question is put away
+            question.answer.set_result(True)
         await until(lambda: question.call.started or question.call.ending is not None)
         assert question.call.ending is Ending.HUNG_UP
     assert not host.has_crate
@@ -346,6 +352,7 @@ async def test_the_error_of_a_change_that_nobody_waits_for_goes_to_the_log(
         async with connected(server) as wire:
             wire.send(modern_call(server, "apply_scene_ops", MAKE_CRATE))
             await started.wait()
+        assert (await exchange(server, modern(server, "tools/list"))).status == 200  # it knows by now
         finish.set()
         await until(lambda: "late detail" in caplog.text)
 

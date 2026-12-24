@@ -404,6 +404,14 @@ async def test_an_idle_connection_is_closed_in_the_end(host: Host) -> None:
         assert await wire.closed()
 
 
+async def test_the_limit_of_bytes_is_for_each_request_and_not_for_a_connection(server: LiveServer) -> None:
+    request = http(server, rpc("ping") + b" " * (LARGEST // 2))
+    async with connected(server) as wire:
+        for _ in range(4):
+            wire.send(request)
+            assert (await wire.reply()).status == 400  # it was read: a session is missing
+
+
 async def test_an_idle_connection_has_more_time_than_a_request(host: Host) -> None:
     async with serving(host, limits=Limits(request_seconds=0.5)) as server, connected(server) as idle:
         idle.send(modern(server, "tools/list"))
@@ -442,7 +450,8 @@ async def test_strangers_cannot_take_every_connection(host: Host) -> None:
 
 
 async def test_connections_whose_calls_wait_are_never_the_ones_to_go(host: Host) -> None:
-    async with serving(host, limits=Limits(connections=2)) as server, AsyncExitStack() as stack:
+    limits = Limits(connections=2, request_seconds=10 * PATIENCE)
+    async with serving(host, limits=limits) as server, AsyncExitStack() as stack:
         waiting = [await stack.enter_async_context(connected(server)) for _ in range(2)]
         for index, wire in enumerate(waiting):
             crate = {"ops": [{"action": "create_prim", "path": f"/World/C{index}", "prim_type": "Cube"}]}
