@@ -60,6 +60,8 @@ Who enforces it:
     that the user said no, and the call is not remembered as denied. An answer after that changes
     nothing. The executor checks the time itself, so this also holds if the gate swallows the
     cancellation, or blocks the event loop past the limit.
+  - Stopping the turn while a question waits runs nothing, also if the answer comes at the same moment.
+    The executor checks this itself too.
 - **The approval contract.** `ApprovalRequest` refuses a READ effect (`agent/approval.py`).
 - **The gate** (`kit/approval.py`, `KitApprovalGate`). It shows the tool name, the
   effect, the preview and, on demand, the raw arguments. Only WRITE prompts offer
@@ -170,8 +172,12 @@ out of scope for 2.0 (ADR-006, rejected alternative 6).
   `PATH`, `SYSTEMROOT`, `USERPROFILE` and `TEMP` on Windows or `HOME`, `PATH` and
   `USER` on POSIX), plus the `env` configured for it. Provider API keys and other
   variables in Kit's environment do not reach it.
-- Servers start with the extension and stop with it. When the extension is disabled,
-  each server's stdin is closed first, and a server that does not exit is terminated.
+- A tool call is sent to its server once. If the server goes down or does not answer in time, the
+  call may have done its work, so it fails, and LM Chat never sends it again by itself, not even
+  when the server is started again. A new call by the model needs approval like any other.
+- Servers start with the extension and stop with it. One that fails to start is tried again in the
+  background, with the same command and the same variables, until the extension stops. When the
+  extension is disabled, each server's stdin is closed first, and a server that does not exit is terminated.
   When Kit exits, any server still running is killed. Either way the process is ended
   through its own process handle (PID, with its child processes: `taskkill /PID /T /F`
   on Windows, its process group on POSIX), never by process name.
@@ -290,8 +296,12 @@ Other limits:
 - MCP (`McpHub`): 60 s in total to start a server. That covers launching it (again, if it
   exits while the version is agreed), agreeing on a version and listing all its tools
   (30 s per request); stopping a server that failed comes after it. `initialize` is tried
-  too when the version probe has no answer in 5 s. 600 s upper bound per call, at most 3
-  restarts of a crashed server. If the start is cancelled, every server is stopped.
+  too when the version probe has no answer in 5 s. 600 s upper bound per call. If the start is
+  cancelled, every server is stopped. A server that failed to start is tried again after 5 s, then
+  after twice as long each time, up to every 300 s: about 16 times in the first hour, and then 12
+  an hour. A server that went down is restarted by the next call of one of its tools, at most 3
+  times in any 600 s. Each reason why a server does not run is logged as a warning once, up to 5
+  reasons, until it runs again; the other tries go to the debug log.
 - Provider HTTP (`ProviderConfig`, `providers/_http.py`): 10 s to connect; while
   streaming, at most 120 s without data (`request_timeout_s`); 120 s in total for the
   model list.
@@ -396,8 +406,8 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
   is told by the attribute's name and value alone. So it misses:
   - code that a node reads from an attribute with another name (for example, one connected to
     `inputs:script`);
-  - a Script Node that the scene already holds, with its code, outside any graph: `move_prim` can
-    bring it into one, where it may run;
+  - a Script Node that the scene already holds, with its code, where it does not run: outside any
+    graph, or below a class prim. `move_prim` can bring it to where it may;
   - a drive letter mapped to a share, and a local link to one;
   - a relative path in a layer opened from a share. In `//server/share/dir/scene.usda`,
     `../../../other/share/a.png` is `//other/share/a.png`, a path on the machine `other`.
