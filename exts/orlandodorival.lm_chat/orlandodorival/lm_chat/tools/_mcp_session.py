@@ -49,7 +49,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, cast
@@ -126,6 +126,7 @@ class McpSession:
         *,
         probe_timeout_s: float,
         start_timeout_s: float,
+        on_launch: Callable[[StdioConnection], None] | None = None,
     ) -> McpSession:
         """Start the server, detect its era and negotiate a version.
 
@@ -138,6 +139,8 @@ class McpSession:
                 ``initialize``. A slow server is not given up at this point.
             start_timeout_s: how long it may take to settle a version, in all: starting the
                 process again (step 6) does not start the limit again.
+            on_launch: called with each process launched, before anything is sent to it. If
+                it raises, the process is stopped and ``open`` ends with that error.
 
         Raises:
             McpError: the server cannot be started, did not settle a version in time, or
@@ -149,6 +152,8 @@ class McpSession:
             async with asyncio.timeout(start_timeout_s):
                 while True:
                     connection = await StdioConnection.start(name, command, args, env)
+                    if on_launch is not None:
+                        on_launch(connection)
                     try:
                         if probes_left:
                             era, version = await _negotiate(name, connection, probe_timeout_s)
@@ -168,7 +173,8 @@ class McpSession:
                 answered = connection is not None and connection.answered
                 raise _start_timeout(name, start_timeout_s, answered=answered) from None
             raise
-        _log.info("MCP server %r speaks %s protocol %s", name, era.value, version)
+        level = connection.log_level(logging.INFO)
+        _log.log(level, "MCP server %r speaks %s protocol %s", name, era.value, version)
         return cls(name, connection, era, version)
 
     def _params(self, params: JsonObject) -> JsonObject:
@@ -207,7 +213,8 @@ class McpSession:
             for raw in raw_tools if isinstance(raw_tools, list) else []:
                 tool = _remote_tool(raw)
                 if tool is None:
-                    _log.warning("MCP server %r listed a malformed tool; skipped", self.name)
+                    level = self.connection.log_level(logging.WARNING)
+                    _log.log(level, "MCP server %r listed a malformed tool; skipped", self.name)
                 else:
                     tools.append(tool)
             next_cursor = result.get("nextCursor")
@@ -255,7 +262,8 @@ async def _negotiate(name: str, connection: StdioConnection, probe_timeout_s: fl
             if version is not None:
                 return Era.MODERN, version
             return Era.LEGACY, await _initialize(name, connection)
-        _log.info(
+        _log.log(
+            connection.log_level(logging.INFO),
             "MCP server %r has not answered in %g s: it is still starting, or ignores "
             "server/discover; also trying initialize",
             name,

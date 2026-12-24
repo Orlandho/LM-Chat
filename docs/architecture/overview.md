@@ -212,9 +212,9 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    Python executor and approval gate. `build_services` creates the provider (API key:
    environment variable first, then the file), the tools (scene tools, `run_python` if the
    setting `allow_python_in_kit` is on, and the tools of every enabled MCP server, which
-   start here) and the system prompt that goes with them, picks the model, and
-   builds the real `ToolCallingAgentLoop`. A failure closes what was built and shows
-   "Not connected: …" in the window status; it is not raised.
+   start here; `McpHub` goes on trying to start one that fails) and the system prompt that
+   goes with them, picks the model, and builds the real `ToolCallingAgentLoop`. A failure
+   closes what was built and shows "Not connected: …" in the window status; it is not raised.
 3. When the extension is disabled it cancels the running turn, denies any open approval
    prompt, closes the window, and awaits `McpHub.aclose` and `ChatProvider.aclose` in a
    task on Kit's loop.
