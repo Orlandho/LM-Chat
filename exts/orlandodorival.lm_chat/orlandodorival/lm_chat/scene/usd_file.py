@@ -329,7 +329,7 @@ class UsdFileStage:
         """The root layer has just written a file: when it is its own, that is what the file holds now."""
         if _same_file(Path(self._layer.realPath), self._path):
             self._stamp = _stamp(self._path)
-            self._saved[self._layer.identifier] = self._history(self._layer).digest()
+            self._saved[self._layer.identifier] = self._history(self._layer).digest(read_again=True)
 
     def _note_layers_saved_by_code(self) -> None:
         """A file layer without unsaved edits equals its file: code may have saved it itself."""

@@ -369,12 +369,28 @@ def test_save_works_after_code_saved_the_root_layer(tmp_path: Path, name: str, c
     assert has_prim(saved, "/World/T") is has_prim(stage, "/World/T")
 
 
+_IN_A_BLOCK = """
+from pxr import Sdf
+layer = stage.GetRootLayer()
+with Sdf.ChangeBlock():  # USD holds back what tells of a change
+    Sdf.CreatePrimInLayer(layer, "/World/T")
+    layer.Save()
+    del layer.GetPrimAtPath("/World").nameChildren["T"]
+"""
+
+
 @pytest.mark.parametrize("name", FORMATS)
-def test_what_code_saved_is_replaced_when_the_stage_is_as_it_was_opened(tmp_path: Path, name: str) -> None:
+@pytest.mark.parametrize(
+    "code",
+    ['stage.DefinePrim("/World/T"); stage.Save(); stage.RemovePrim("/World/T")', _IN_A_BLOCK],
+    ids=["one by one", "in a block"],
+)
+def test_what_code_saved_is_replaced_when_the_stage_is_as_it_was_opened(
+    tmp_path: Path, name: str, code: str
+) -> None:
     """The stage has nothing new, but its file does."""
     file = sample_stage(tmp_path, name)
     stage = open_stage(file)
-    code = 'stage.DefinePrim("/World/T"); stage.Save(); stage.RemovePrim("/World/T")'
     assert StagePythonExecutor(stage).execute(code).error is None
     assert has_prim(open_stage(file), "/World/T")
     assert isinstance(stage, LayerAwareStage)

@@ -206,11 +206,15 @@ class LayerHistory:
         """The bytes that the versions hold. The copy of the layer is not counted."""
         return sum(version.size for version in self._versions)
 
-    def digest(self) -> str:
-        """Tells the text that the layer has now from any other."""
+    def digest(self, *, read_again: bool = False) -> str:
+        """Tells the text that the layer has now from any other.
+
+        ``read_again`` is for a layer that was just saved: a save makes it clean, and in an open
+        ``Sdf.ChangeBlock`` nothing else tells that it changed before.
+        """
         # An edit makes the layer dirty at once, also when its notice comes later.
         now = (self._changes.count, self._doubts if self._layer.dirty else 0)
-        if self._digest is None or self._digest[0] != now:
+        if read_again or self._digest is None or self._digest[0] != now:
             self._digest = (now, _digest(self._layer.ExportToString()))
         return self._digest[1]
 
