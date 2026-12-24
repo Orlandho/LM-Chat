@@ -16,7 +16,7 @@ listed for it.
 | `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests and the CLI); `UsdFileStage` (a stage opened from a file, with checkpoints and saving); `LayerHistory` (what undo keeps of each layer). | `domain` |
 | `tools/` | `Tool` port; scene tools, `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
 | `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; `ToolExecutor`, the only code that runs a tool; UI events. | `domain`, `providers`, `scene`, `tools` |
-| `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), atomic owner-only JSON files, and `build_services`, the Kit-free composition of the agent graph. | `domain`, `providers`, `scene`, `tools`, `agent` |
+| `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), atomic owner-only JSON files, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, and `build_services`, the Kit-free composition of the agent graph. | `domain`, `providers`, `scene`, `tools`, `agent` |
 | `cli/` | The command-line host: the headless `StageSession` API (`open_stage`, `open_session`), the terminal approval gate, the REPL and `--json` output, and `run_python` in the CLI process (off by default). | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
 | `mcp_server/` | The MCP server on a USD file: the scene tools with annotations and structured results, `undo_last`, `save_stage`, and the stdio command. | `domain`, `scene`, `tools`, `agent` |
 | `kit/` | The single `IExt`, the omni.ui window, `KitApprovalGate`, `KitSceneGateway`, `KitPythonExecutor`, `atomic_undo_group`, and the Kit side of start-up and shutdown. | everything except `cli` and `mcp_server` |
@@ -38,7 +38,7 @@ flowchart TD
     User(["User"])
 
     subgraph KIT["kit/ (only layer that imports omni and carb)"]
-        Window["ChatWindow and ChatController<br/>kit/window.py"]
+        Window["ChatWindow<br/>kit/window.py"]
         Gate["KitApprovalGate<br/>kit/approval.py"]
         KitScene["KitSceneGateway<br/>kit/scene_gateway.py"]
         Executor["KitPythonExecutor<br/>kit/python_executor.py"]
@@ -46,6 +46,7 @@ flowchart TD
     end
 
     subgraph APP["app/"]
+        Chat["ChatController<br/>app/chat.py"]
         Compose["build_services<br/>app/compose.py"]
         Settings[("settings.json<br/>app/settings.py")]
     end
@@ -73,11 +74,13 @@ flowchart TD
     Settings -->|"profiles, MCP servers, budgets"| Compose
     Compose -.->|"builds at startup"| Agent
     User -->|"prompt, Send or Stop"| Window
-    Window -->|"run_turn(history, user message)"| Agent
+    Window -->|"submit, stop"| Chat
+    Chat -->|"run_turn(history, user message)"| Agent
     Agent -->|"ChatRequest with tool specs"| Adapter
     Adapter -->|"HTTP request, streamed response"| LLM
     Adapter -->|"deltas, then Done or StreamError"| Agent
-    Agent -->|"AgentEvents"| Window
+    Agent -->|"AgentEvents"| Chat
+    Chat -->|"ChatView calls"| Window
     Agent -->|"tool call"| Calls
     Calls -->|"outcome"| Agent
     Calls -->|"WRITE or EXTERNAL call"| Gate
@@ -231,7 +234,7 @@ at startup. The Kit tests turn it off and call `LMChatExtension.connect` themsel
 | Scene reads and `UsdSceneGateway` on usd-core | `tests/v2/scene/` | pytest, CI |
 | Agent loop with scripted fake providers, and the tool executor | `tests/v2/agent/` | pytest, CI |
 | Scene tools, `run_python` lint, MCP against a fake stdio server | `tests/v2/tools/` | pytest, CI |
-| Settings, history, atomic files, `build_services` with a scripted provider | `tests/v2/app/` | pytest, CI |
+| Settings, history, atomic files, `build_services` with a scripted provider, and the logic of the chat window with a recording view | `tests/v2/app/` | pytest, CI |
 | CLI end to end: usd-core stage file, real loop, terminal approvals, undo, saving, `--json`, and `python -m` against a local HTTP server | `tests/v2/cli/` | pytest, CI |
 | MCP server through the SDK's client, in memory and as a stdio process | `tests/v2/mcp_server/` | pytest, CI |
 | Prompt injection and approval bypass, with a scripted model that obeys every injected instruction | `tests/v2/security/` | pytest, CI |

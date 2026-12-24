@@ -26,7 +26,7 @@ Startup:
        true): a ``SessionManager`` over ``HistoryStore()`` (``$LM_CHAT_STORAGE_PATH``,
        else ``~/.lm_chat/sessions``). A user with neither, as in a container, has no saved
        chats: the window says so and works as with the setting off. Right after step 1, the
-       window shows the newest saved session; ``kit.window`` says when the controller saves
+       window shows the newest saved session; ``app.chat`` says when the controller saves
        the session. A bad file never stops startup: a corrupt one is moved to the quarantine
        folder, and the window shows a notice. The Kit tests turn the setting off, and the history tests
        turn it on with ``LM_CHAT_STORAGE_PATH`` set to a temporary folder.
@@ -86,6 +86,7 @@ import omni.kit.app
 import omni.usd
 
 from ..agent.approval import ApprovalGate, SessionApproval
+from ..app.chat import ChatController
 from ..app.compose import (
     SYSTEM_PROMPT,
     AsyncClosable,
@@ -103,7 +104,7 @@ from ..tools.mcp import kill_all_now
 from .approval import KitApprovalGate
 from .python_executor import KitPythonExecutor
 from .scene_gateway import KitSceneGateway, unregister_commands
-from .window import ChatController, ChatWindow
+from .window import ChatWindow
 
 __all__ = [
     "CONNECT_ON_STARTUP_SETTING",
