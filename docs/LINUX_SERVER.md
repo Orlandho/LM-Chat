@@ -44,6 +44,28 @@ export LM_CHAT_PROVIDER=lm_studio LM_CHAT_BASE_URL=http://192.0.2.10:1234/v1 LM_
 lmchat --stage gemini_industrial_cell.usda --prompt "What is in this scene?"
 ```
 
+**LM Studio answers only its own computer** until you turn on "Serve on Local Network" in its server settings,
+or start it with `lms server start --bind 0.0.0.0`. Then anyone on that network can use it, so turn on
+"Require Authentication" too. The `lm_studio` profile sends no key: use `LM_CHAT_PROVIDER=openai`, with the
+same address, and the token of LM Studio in `OPENAI_API_KEY`.
+
+**With LM Chat in WSL and LM Studio in Windows,** on the same computer, `localhost` in WSL is not Windows and
+the address of Windows does not answer either, for the reason above. There are two ways, from the
+documentation of [WSL](https://learn.microsoft.com/en-us/windows/wsl/networking) and
+[LM Studio](https://lmstudio.ai/docs/developer/core/server/serve-on-network), not tried yet with LM Chat:
+
+- **Windows 11 22H2 or later:** put the lines below in `.wslconfig`, in your Windows user folder, and run
+  `wsl --shutdown`, which stops every WSL system that is running. After that,
+  `LM_CHAT_BASE_URL=http://127.0.0.1:1234/v1` reaches LM Studio, which stays closed to the network.
+
+  ```ini
+  [wsl2]
+  networkingMode=mirrored
+  ```
+
+- **Any other:** open LM Studio to the network as above, and use the address that
+  `ip route show default | awk '{print $3}'` writes in WSL. The Windows firewall may ask for permission.
+
 ## Use the MCP server from another computer
 
 `lmchat-mcp` is not a service that stays running: the MCP client starts one for each session and talks to
