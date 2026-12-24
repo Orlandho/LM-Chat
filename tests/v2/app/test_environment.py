@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from orlandodorival.lm_chat.agent import ApprovalRule
 from orlandodorival.lm_chat.app.environment import load_settings
 from orlandodorival.lm_chat.app.settings import AppSettings, default_settings, default_settings_path
 from orlandodorival.lm_chat.domain import ConfigError
@@ -149,6 +150,60 @@ def test_an_address_that_is_not_valid_is_an_error_that_does_not_show_it(
         load_settings(environ={"LM_CHAT_BASE_URL": value})
     assert SENTINEL_PW not in str(caught.value)
     assert SENTINEL_PW not in caplog.text
+
+
+# What a host with nobody to ask answers
+
+APPROVE = {"approval_without_window": "approve-writes"}
+
+
+@pytest.mark.parametrize(
+    ("in_file", "value", "expected"),
+    [
+        ({}, "approve-writes", ApprovalRule.APPROVE_WRITES),
+        (
+            {},
+            " approve-writes ",
+            ApprovalRule.APPROVE_WRITES,
+        ),  # the spaces around do not count, as in the others
+        (APPROVE, "deny-all", ApprovalRule.DENY_ALL),
+        (APPROVE, "", ApprovalRule.APPROVE_WRITES),  # blank is not set
+        ({}, " ", ApprovalRule.DENY_ALL),
+    ],
+)
+def test_the_rule_of_the_variable_wins_over_the_file(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    in_file: dict[str, str],
+    value: str,
+    expected: ApprovalRule,
+) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"schema_version": 2, **in_file}), encoding="utf-8")
+    settings = load_settings(path, {"LM_CHAT_APPROVAL_WITHOUT_WINDOW": value})
+    assert settings.approval_without_window is expected
+    assert "approval" not in caplog.text.casefold()
+
+
+@pytest.mark.parametrize("value", ["Approve-Writes", "approve", "true", "1", "yes", SENTINEL_PW])
+def test_a_rule_that_is_not_one_of_them_refuses_changes_in_spite_of_the_file(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: str
+) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"schema_version": 2, **APPROVE}), encoding="utf-8")
+    settings = load_settings(path, {"LM_CHAT_APPROVAL_WITHOUT_WINDOW": value})
+    assert settings.approval_without_window is ApprovalRule.DENY_ALL
+    assert caplog.messages[-1] == (
+        "settings: LM_CHAT_APPROVAL_WITHOUT_WINDOW must be 'deny-all' or 'approve-writes'; 'deny-all' is used"
+    )
+
+
+def test_the_rule_applies_with_any_provider_and_address(file: Path) -> None:
+    environ = {"LM_CHAT_APPROVAL_WITHOUT_WINDOW": "approve-writes", "LM_CHAT_MODEL": "m"}
+    for provider in (None, "claude"):
+        settings = load_settings(file, environ, provider=provider)
+        assert settings.approval_without_window is ApprovalRule.APPROVE_WRITES
+        assert settings.allow_python_in_kit  # the rest of the file stays
 
 
 # --provider on the command line, with variables for another one

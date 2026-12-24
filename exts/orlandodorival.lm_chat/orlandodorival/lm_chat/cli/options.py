@@ -259,7 +259,9 @@ def resolve_settings(options: CliOptions, environ: Mapping[str, str] | None = No
     if options.model:
         chosen = replace(profile, default_model=options.model)
         profiles = tuple(chosen if p is profile else p for p in profiles)
-    budgets = base.budgets
+    # The gate reads lines, and it cannot take a question back: a line typed after a time limit would
+    # answer the next question. And ``approval_without_window`` is left out, because the options decide.
+    budgets = replace(base.budgets, approval_timeout_s=None)
     if options.max_rounds is not None:
         budgets = replace(budgets, max_tool_rounds=options.max_rounds)
     servers = () if options.no_mcp else base.mcp_servers

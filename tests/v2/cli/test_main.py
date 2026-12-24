@@ -123,6 +123,16 @@ def test_without_a_terminal_a_write_is_denied_and_the_file_is_untouched(tmp_path
     assert "key: none" in run.err.getvalue()
 
 
+def test_the_rule_for_no_window_does_not_approve_for_the_command_line(tmp_path: Path) -> None:
+    run = Run(tmp_path, _crate_turn("I could not add it."))
+    write_settings(run.settings, approval_without_window="approve-writes")
+
+    assert run("--prompt", "Add a crate", "--save") == EXIT_OK
+
+    assert run.untouched
+    assert "denied: stdin is not a terminal" in run.err.getvalue()
+
+
 def test_approve_writes_and_save_as_write_another_file(tmp_path: Path) -> None:
     run = Run(tmp_path, _crate_turn())
     out = tmp_path / "out.usda"
