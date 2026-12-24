@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """``ChatView`` of a host that has no window: what its user has to know goes to the log (LMCHAT-104).
 
-Each status is one line at info, and so is each reason why a turn has no complete answer, at warning. What
-was said in the chat is not logged: neither the prompts, nor the answers, nor the tool calls. What another
-module logs itself is not repeated: the notices of ``ChatController.notify``, a turn that fails with a bug,
-and a request that the agent loop sends again or shorter.
+Each status is one line at info, and so is each reason why a message was not sent or a turn has no complete
+answer, at warning. What was said in the chat is not logged: neither the prompts, nor the answers, nor the
+tool calls. What another module logs itself is not repeated: the notices of ``ChatController.notify``, a
+turn that fails with a bug, and a request that the agent loop sends again or shorter.
 """
 
 from __future__ import annotations
@@ -35,6 +35,10 @@ class LogView(ChatView):
 
     def turn_started(self, user_text: str) -> None:
         """See ``ChatView.turn_started``: the status says it."""
+
+    def message_not_sent(self, user_text: str, reason: str) -> None:
+        """See ``ChatView.message_not_sent``."""
+        _log(logging.WARNING, f"A message was not sent. {reason}")
 
     def show_event(self, event: AgentEvent) -> None:
         """See ``ChatView.show_event``: only what went wrong, at the end of the turn."""

@@ -67,6 +67,7 @@ class RecordingView(ChatView):
         self.unshown: tuple[type[AgentEvent], ...] = ()  # the kinds of event that ``show_event`` refuses
         self.statuses: list[str] = []
         self.transcript: list[tuple[str, object]] = []
+        self.returned: list[tuple[str, str]] = []  # the messages that were not sent, and why
         self.listed: tuple[str, ...] = ()
         self.current = ""
         self.offer = ""
@@ -87,6 +88,10 @@ class RecordingView(ChatView):
 
     def turn_started(self, user_text: str) -> None:
         self.transcript.append(("user", user_text))
+
+    def message_not_sent(self, user_text: str, reason: str) -> None:
+        self._check("message_not_sent")
+        self.returned.append((user_text, reason))
 
     def show_event(self, event: AgentEvent) -> None:
         if isinstance(event, self.unshown):
@@ -323,6 +328,52 @@ async def test_a_chat_goes_on_with_another_connection(app: App) -> None:
     provider = app.connect(text_round("Two."))
     await app.chat("Go on")
     assert Message.assistant("One.") in provider.requests[0].messages
+
+
+async def test_a_message_waits_for_a_connection_that_is_tried_again(app: App) -> None:
+    """``app.connection`` says how to try. ``test_connection.py`` has the rest."""
+
+    async def works() -> None:
+        app.connect(text_round("Hello."))
+
+    async def fails() -> None:
+        app.controller.not_connected("Off", fails, show=False)
+
+    async def breaks() -> None:
+        raise RuntimeError("a bug")
+
+    app.controller.not_connected("Off", fails)
+    await app.chat("Hi")
+    assert app.view.returned == [("Hi", "Off")]
+    assert app.view.statuses[-3:] == ["Off", "Connecting...", "Off. The message was not sent."]
+    app.controller.not_connected("Off", breaks)
+    with pytest.raises(RuntimeError, match="a bug"):
+        await app.chat("Hi")
+    assert app.view.returned == [("Hi", "Off")] * 2  # not lost
+    app.controller.not_connected("Off", works)
+    turn = app.send("Hi")
+    assert not app.controller.new_chat()  # the chat does not change while a message waits
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    assert app.controller.history == (Message.user("Hi"), Message.assistant("Hello."))
+    assert app.files()  # saved, like any turn
+
+
+async def test_a_view_that_cannot_take_the_message_back_does_not_break_the_chat(app: App) -> None:
+    async def fails() -> None:
+        app.controller.not_connected("Off", fails)
+
+    app.view.broken = ("message_not_sent",)
+    app.controller.not_connected("Off", fails)
+    await app.chat("Hi")
+    assert app.controller.status == "Off. The message was not sent."
+    assert not app.controller.busy
+
+
+async def test_nothing_is_sent_after_closing(app: App) -> None:
+    provider = app.connect(text_round("Hello."))
+    app.controller.close()
+    assert app.controller.submit("Hi") is None
+    assert provider.requests == []
 
 
 class _BrokenLoop(AgentLoop):
