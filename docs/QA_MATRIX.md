@@ -10,8 +10,9 @@ Where it runs:
   (x64 and ARM64), Windows and macOS (Apple silicon), and `vitest` on Node 26 for the TypeScript
   agent, on Linux x64. The tests of the code that runs inside Kit, except `kit/`, also run with the
   Python, USD and aiohttp versions of Kit 107.3.7 and 110.4.2, on Linux x64.
-- **Kit**: local Kit 107.3.7, 110.4.1 and 110.4.2 with `scripts/run_kit_tests.ps1` (needs a Kit SDK
-  and a desktop; not run by CI).
+- **Kit**: local Kit 107.3.7, 110.4.1 and 110.4.2 on Windows with `scripts/run_kit_tests.ps1` (needs a Kit SDK
+  and a desktop; not run by CI). `scripts/run_kit_tests.sh` is for Linux, without a display. Nobody has run it
+  with a real Kit yet.
 - **Manual**: outside the automated suites, with a real model or a real install. The input may be scripted.
 
 | Area | Runs in | Tests | Status |
@@ -41,6 +42,7 @@ Where it runs:
 | Evaluation harness (`evals/`) | CI | `tests/v2/evals/` (scripted models, real `usd-core` and loop, record and replay over local HTTP, wrong runs that must fail and other correct runs that must pass, credential scan of cassettes and reports), then a strict replay of the committed cassettes: a changed prompt, tool or stage fails until they are recorded again | Done: 144 cassettes, four models (LMCHAT-41) |
 | Live runs with real models, outside Kit | Manual | CLI with a local model: [acceptance/cli-lm-studio.md](acceptance/cli-lm-studio.md). TypeScript agent with Claude and a local model, through the MCP server: [ts/agent/README.md](../ts/agent/README.md#live-edit-runs). Evaluation harness with Claude and a local model: [results](../README.md#evaluation-results) | Partly done. No successful call to OpenAI or Gemini |
 | Live runs with real models in Kit | Manual | The window with a local model, eleven scenarios with scripted input: [acceptance/kit-lm-studio.md](acceptance/kit-lm-studio.md). Frame time with Claude, in a visible window: [acceptance/kit-claude.md](acceptance/kit-claude.md) | Partly done: ten of ten functional scenarios with the local model, without a visible window. Frame time: the update loop passes; the viewport misses the target, 60 frames per second at the 95th percentile, during an edit and for some seconds after it, at Kit's default limit with and without LM-Chat |
+| Scripts that run the Kit tests | CI | `tests/test_run_kit_tests.py`, with a program that prints what Kit prints: the same launch from both scripts; a failed test, an empty run, fewer tests than `kit/tests/` has and a crash all fail, also with the results of an older run in the folder; Kit's own data folders are refused. Only for Linux: the time limit and Ctrl+C end Kit and its children. `run_kit_tests.ps1` is tested on Windows, with PowerShell 5.1 and 7, and on Linux where there is PowerShell | Done, without a real Kit |
 | Release ZIP install in a clean Kit | Manual | See below | Done on the bare Kit SDK 107.3.7; loads on 110.4.1 and 110.4.2. Not tried in a full Kit app |
 
 Kit suite: 95 tests (saved chats 31, scene gateway 22, smoke 21, acceptance 9, Python executor 7,
