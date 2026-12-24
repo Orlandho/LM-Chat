@@ -244,30 +244,31 @@ def test_transform_spec_paths_with_the_session_layer_as_edit_target(usd: UsdApi)
 _NESTED = """
 import threading
 from pxr import Usd
-from orlandodorival.lm_chat.domain.errors import PrimNotFoundError, SceneApplyError
+from orlandodorival.lm_chat.domain.errors import PrimNotFoundError
 from orlandodorival.lm_chat.domain.scene import DeletePrims, MovePrim, PrimQuery, SnapshotLimits
 from orlandodorival.lm_chat.scene.usd_gateway import UsdSceneGateway
+from orlandodorival.lm_chat.scene.usd_read import validate_op
 
 stage = Usd.Stage.CreateInMemory()
 stage.DefinePrim("/A", "Cube")
 gateway = UsdSceneGateway(stage)
 path = "/A.r" + "[B.r" * 20_000 + "]" * 20_000
 
-def read_and_change():
+def ask_with_it():
     for ask in (
         lambda: gateway.describe_prim(path),
         lambda: gateway.find_prims(PrimQuery(root=path)),
         lambda: gateway.snapshot(SnapshotLimits(root=path)),
-        lambda: gateway.apply([DeletePrims((path,))]),
-        lambda: gateway.apply([MovePrim("/A", path)]),
+        lambda: validate_op(stage, DeletePrims((path,))),  # before every edit, also in Kit
+        lambda: validate_op(stage, MovePrim("/A", path)),
     ):
         try:
             ask()
-        except (PrimNotFoundError, SceneApplyError) as error:
+        except (PrimNotFoundError, ValueError) as error:
             print(type(error).__name__)
 
 threading.stack_size(1 << 20)  # as the main thread of a program has in Windows
-thread = threading.Thread(target=read_and_change)
+thread = threading.Thread(target=ask_with_it)
 thread.start()
 thread.join()
 """
@@ -283,7 +284,7 @@ def test_a_path_with_thousands_of_paths_in_it_does_not_end_the_process() -> None
         check=True,
         env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
     )
-    assert done.stdout.split() == ["PrimNotFoundError"] * 3 + ["SceneApplyError"] * 2
+    assert done.stdout.split() == ["PrimNotFoundError"] * 3 + ["ValueError"] * 2
 
 
 def test_a_path_that_usd_cannot_read_is_not_written_to_the_log(
