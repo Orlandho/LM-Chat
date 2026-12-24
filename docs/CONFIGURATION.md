@@ -176,6 +176,7 @@ too, and lower case wins.
                  "base_url": "http://localhost:1234/v1", "default_model": ""}],
    "mcp_servers": [{"name": "files", "command": "my-mcp-server", "args": [], "enabled": true}],
    "budgets": {"max_tool_rounds": 8, "max_repairs": 2},
+   "live_server": {"enabled": false, "port": 28411},
    "allow_python_in_kit": false}
   ```
 
@@ -184,6 +185,11 @@ too, and lower case wins.
   `mcp_servers` is a list. In each server, `args` holds only strings, `env` has only string
   values (`"8080"`, not `8080`), and `enabled` is `true` or `false` without quotes. A server
   that breaks one of these rules is not started.
+- `live_server` is the MCP server for the stage open in Omniverse, for other AIs
+  ([what it is](MCP_SERVER.md#for-the-stage-open-in-omniverse)). The switch in the window writes `enabled`; only the JSON
+  value `true` turns it on. `port` can be changed only here, to a number from 1024 to 65535: then turn the switch
+  off and on. The CLI ignores it. Its token is in a file of its own, `live_server_token.json`, in the same folder,
+  written like the settings file. To replace it, press **New token** in the window.
 - Each MCP server has 60 s in total to start and list its tools (`tools/mcp.py`). One that does
   not is stopped and skipped, with a message, and the others still work.
 - API keys: each profile can name environment variables in `api_key_env`. The first
@@ -205,7 +211,8 @@ too, and lower case wins.
   text is redacted (`providers/_http.py`).
 - The Kit setting `/exts/orlandodorival.lm_chat/connectOnStartup` (default `true`) builds
   the agent at startup. The Kit tests turn it off.
-- There is no settings screen. Edit the file, then re-enable the extension or restart the CLI.
+- There is no settings screen, except the switch of the MCP server. Edit the file, then re-enable the extension or
+  restart the CLI.
 - If the provider cannot be reached at startup (for example, LM Studio is not running), the
   Kit window opens and its status reads "Not connected: …" with the reason, or with a pointer
   to the Kit log for an unexpected error. The CLI prints the reason and exits with 1.

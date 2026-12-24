@@ -242,7 +242,8 @@ Not done yet:
   been tried in a full Kit app such as USD Composer.
 - The [live runs](#live-runs) are few: they show that a path works, not how often. The
   [evaluation](#evaluation-results) has three runs per scenario and model.
-- The MCP server has not been tried in Claude Desktop or Claude Code.
+- The MCP server for a USD file has not been tried in Claude Desktop or Claude Code. The one for the stage open in
+  Omniverse was tried with Claude Code and Codex, but outside Omniverse: nothing of it has run in Kit yet.
 - The MCP client has been used inside Kit with LM Chat's own server and with a small test server; not with
   other people's.
 - Kit versions other than 107.3.7, 110.4.1 and 110.4.2 are not tested. LM Chat does not refuse
@@ -260,9 +261,9 @@ Limits of the design:
   not a sandbox and has no timeout. Approved code runs with the full rights of its process, and in Kit
   Ctrl+Z does not undo everything that it can change.
 - The Kit window has no settings screen or model picker.
-- When LM Chat is the MCP server, asking the user before a call is the client's job. The server
+- When LM Chat is the MCP server for a USD file, asking the user before a call is the client's job. The server
   is read-only unless it is started with `--allow-writes`.
-- MCP works over stdio only.
+- MCP works over stdio only, except the server for the open stage, which listens on this computer only.
 
 ## Use LM Chat in Omniverse Kit
 
@@ -310,6 +311,10 @@ pip install mcp==2.4.0 usd-core==26.11
 ```
 
 Client configuration, tools, results and saving: [docs/MCP_SERVER.md](docs/MCP_SERVER.md).
+
+**On the stage open in Omniverse,** Claude Code, Codex or another AI on the same computer can work too. You turn it on
+in the LM Chat window, and you approve each change there:
+[how](docs/MCP_SERVER.md#for-the-stage-open-in-omniverse).
 
 ## Documentation
 
