@@ -229,7 +229,9 @@ its approval gate are not involved, so the trust model is different:
   envelope above, and so are errors that can quote the stage. Structured content carries
   the same warning in `notice`. As above, this helps the model; it is not a boundary.
 - **The transport is stdio.** There is no network listener and no authentication: whoever
-  starts the process controls it.
+  starts the process controls it, with the rights of its user. From another computer, start it over SSH
+  ([how](LINUX_SERVER.md#use-the-mcp-server-from-another-computer)), also with a key that can start only
+  that, and do not put a program in front of it that opens a port.
 - **Opening a stage reads every path it references,** including network paths. On Windows
   a UNC path (`\\server\share\...`) makes the system contact that server and may send it
   the user's Windows credentials (NTLM). Do not open stages from sources you do not trust.

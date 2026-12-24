@@ -76,23 +76,27 @@ The software version MUST remain 100% identical across all target files:
 The ruleset of `main` blocks deletion and force pushes. It takes changes only through a PR, squash merged, that is up to date with `main` and green in the `test` check. Nobody can bypass it.
 
 1. **Version and changelog, in a normal PR to `develop`.** On a branch from `develop`: `python scripts/release.py <patch|minor|major> --no-tag`. It syncs the version in every file above, sets the date in `CITATION.cff`, adds a placeholder section to `docs/CHANGELOG.md` and makes one local commit. Example: `major` takes `1.2.0` to `2.0.0`. Then edit the changelog: replace the placeholder with real release notes. If the version already has an `unreleased` section, put the date on that one and delete the placeholder; with both, the GitHub release would publish both. Last, add a `## X.Y.Z` section (no brackets or date) with the main changes to `exts/orlandodorival.lm_chat/docs/CHANGELOG.md`, the short one that Omniverse shows; a test requires it.
-2. **Final QA on the exact `develop` commit to release.** Its six CI jobs must be green (`test`, the three of `test-other-systems`, `ts-agent` and `ts-agent-e2e`; the ruleset only checks `test`), and the Kit tests must pass locally (`scripts/run_kit_tests.ps1`); they cannot run on GitHub runners.
+2. **Final QA on the exact `develop` commit to release.** Its eight CI jobs must be green (`test`, the three of `test-other-systems`, the two of `package`, `ts-agent` and `ts-agent-e2e`; the ruleset only checks `test`), and the Kit tests must pass locally (`scripts/run_kit_tests.ps1`); they cannot run on GitHub runners.
 3. **PR from `develop` to `main`.** The owner squash merges it by hand.
 4. **Tag the new commit on `main`** and push the tag: `git tag -a v2.0.0 <sha> -m "Release v2.0.0" && git push origin v2.0.0`. Never delete the tag of a published release: NVIDIA's community registry installs the extension from it, and without the tag the installation fails.
 5. **Merge `main` back into `develop`** with a merge commit, not a squash. Otherwise `develop` does not contain the squash commit, and the next release PR is not up to date with `main`.
 
-`.github/workflows/release.yml` runs when the tag is pushed. It refuses a tag whose commit is not reachable from `main`, or that does not match the version in `extension.toml`. It requires the full CI workflow to pass, so a failure on Windows, Linux ARM64 or macOS stops the release too. Then it builds `orlandodorival.lm_chat-vX.Y.Z.zip`, and publishes the GitHub release with that version's `docs/CHANGELOG.md` section as notes.
+`.github/workflows/release.yml` runs when the tag is pushed. It refuses a tag whose commit is not reachable from `main`, or that does not match the version in `extension.toml`. It requires the full CI workflow to pass, so a failure on Windows, Linux ARM64 or macOS stops the release too. Then it builds `orlandodorival.lm_chat-vX.Y.Z.zip` and the Python package, `omni_lm_chat-X.Y.Z-py3-none-any.whl`, whose version must be that of the tag, and publishes the GitHub release with both files and that version's `docs/CHANGELOG.md` section as notes.
 
 ### 3.4. Packaging for NVIDIA Omniverse
 The release zip has the top-level directory `orlandodorival.lm_chat/`, always. Never put the repository name or the version in the root folder, as Kit requires an exact directory match for its Extension Manager.
+
+### 3.5. The Python package and the Docker image
+`pyproject.toml` builds the package of the command line and the MCP server for Linux servers ([docs/LINUX_SERVER.md](docs/LINUX_SERVER.md)): everything of `orlandodorival/` except `kit/`, so nothing outside `kit/` may import it. Its `dependencies`, the `mcp-server` extra and `requirements-test.txt` have the same pins; tests check it. The `Dockerfile` installs the same package. Neither is published on PyPI or in a container registry: that waits for the owner's decision.
 
 ---
 
 ## 🧪 4. Testing, Mocks & CI/CD Invariants
 
-- **CI Must Be Green:** No Pull Request shall be merged unless the six jobs of `.github/workflows/test.yml` pass:
+- **CI Must Be Green:** No Pull Request shall be merged unless the eight jobs of `.github/workflows/test.yml` pass:
   - `test`, on Python 3.11. Locally: `pip install -r requirements-test.txt`, then `ruff check`, `ruff format --check`, `pyright` (strict), `python -m pytest` and `python -m evals run --mode replay --fail-on-stale`.
   - `test-other-systems`, three jobs: the same tests and replay on Windows, Linux ARM64 and macOS, without lint, types and coverage.
+  - `package`, two jobs: the Python package on a clean Ubuntu and the Docker image, built and used on Linux x64 and ARM64, and not published. Locally, `tests/test_package.py` covers the package, and with Docker you can run the commands of the job.
   - `ts-agent`, on Node 26. Locally, in `ts/agent`: `npm ci --ignore-scripts`, `npm run check` and `npm run build`.
   - `ts-agent-e2e`, the TypeScript agent against the Python MCP server. Locally, in `ts/agent`: `npm run test:e2e`. It needs the packages of both jobs above, and is skipped locally if it finds no Python with `mcp` and `usd-core`.
 - **No Fake Omniverse:** `pytest` runs on plain Python with the real `usd-core` and no stand-ins for `omni` or `pxr`. Code that needs Kit is tested by the Kit tests in `orlandodorival.lm_chat.kit.tests`, run locally with `scripts/run_kit_tests.ps1` (GitHub runners have no Kit SDK).

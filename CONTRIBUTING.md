@@ -71,7 +71,8 @@ only need the line that sets `PYTHONPATH`. To run the extension from your clone,
 ## Check your change
 
 Run the checks of the part you changed. CI runs the first two groups on every pull request, on Linux, and the
-Python tests on Windows, Linux ARM64 and macOS too. It also asks for 80% coverage and replays the recorded
+Python tests on Windows, Linux ARM64 and macOS too. It also installs the Python package on a clean Ubuntu
+and builds the Docker image. It asks for 80% coverage and replays the recorded
 evaluations. Run `python -m evals run --mode replay --fail-on-stale` too if you change `evals/`, `agent/`, `providers/` or
 anything else that is sent to the model: the system prompt of the command line, or the text, the arguments
 or the results of a scene tool. If it names stale recordings, say so in the pull request: they have to be

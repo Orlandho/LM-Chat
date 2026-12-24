@@ -144,6 +144,9 @@ export PYTHONPATH="$PWD/exts/orlandodorival.lm_chat"
 
 The remaining commands are the same in both shells, from the repository root.
 
+To use the command line or the MCP server on a Linux server, you need no clone:
+[docs/LINUX_SERVER.md](docs/LINUX_SERVER.md) installs both as the commands `lmchat` and `lmchat-mcp`.
+
 **Run the tests.** No model, key or internet access is needed. Run them as a normal user:
 root can open every file, so it skips the tests about files without permissions.
 
@@ -293,7 +296,10 @@ The ZIP has only the extension, with a short README of its own.
 
 ## Use LM Chat as an MCP server
 
-The server needs only two packages, the `mcp-server` extra in `pyproject.toml`:
+On a Linux server, [install it as a command](docs/LINUX_SERVER.md), `lmchat-mcp`, that a client on another
+computer can start over SSH.
+
+In a clone or with the ZIP, the server needs only two packages, the `mcp-server` extra in `pyproject.toml`:
 
 ```text
 pip install mcp==2.4.0 usd-core==26.11
@@ -304,6 +310,7 @@ Client configuration, tools, results and saving: [docs/MCP_SERVER.md](docs/MCP_S
 ## Documentation
 
 - [For reviewers](docs/REVIEWERS.md): the files that show the key decisions.
+- [Linux server](docs/LINUX_SERVER.md): install, run as a service, use over SSH, and Docker.
 - [Security model](docs/SECURITY_MODEL.md): what is protected and what is not.
 - [QA matrix](docs/QA_MATRIX.md): what is tested, where, and what is manual.
 - [Changelog](docs/CHANGELOG.md).
