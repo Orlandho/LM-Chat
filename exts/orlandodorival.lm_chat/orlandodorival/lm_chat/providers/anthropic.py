@@ -16,6 +16,7 @@ Protocol references:
     - ``stop_reason`` values: https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons
     - ``GET /v1/models`` (``limit`` 1-1000, ``after_id``, ``has_more``, ``last_id``,
       ``display_name``, ``max_input_tokens``): https://platform.claude.com/docs/en/api/models/list
+      One model, by its id or an alias: https://platform.claude.com/docs/en/api/models/retrieve
     - Error types (``invalid_request_error``, ``authentication_error``, ``rate_limit_error``,
       ``overloaded_error`` ...): https://platform.claude.com/docs/en/api/errors
     - Tool definitions (``input_schema``) and ``tool_choice`` (``none`` is accepted on every
@@ -63,7 +64,9 @@ Deliberate choices:
       before from the 5-minute cache and writes only what is new. On a new user turn, the fresh
       scene snapshot changes ``system`` if the stage changed: the tools are still read, and the
       rest is written again. If it did not change, the messages are read too, up to the last
-      turn if that one had thinking, which does not go back.
+      turn if that one had thinking, which does not go back. When the agent leaves out more of
+      a long conversation (``agent/_budget.py``), the messages from that point on are written
+      again, once.
       Writing costs 1.25 times the input price and reading a tenth or less, so one later request
       pays for it; a breakpoint itself is free. What the last request of a turn wrote is lost if
       the stage changes or the user waits for more than five minutes. A prefix below the model's
@@ -138,6 +141,7 @@ import re
 from collections.abc import AsyncIterator, Iterable
 from dataclasses import replace
 from typing import Any
+from urllib.parse import quote
 
 from ..domain.errors import ProviderErrorKind
 from ..domain.events import (
@@ -573,6 +577,7 @@ class AnthropicProvider(ChatProvider):
         if config.api_key:
             headers["x-api-key"] = config.api_key
         self._http = HttpClient(config, headers)
+        self._windows: dict[str, int] = {}
 
     def __repr__(self) -> str:
         return f"AnthropicProvider(base_url={redact_url(self._config.base_url)!r})"
@@ -615,6 +620,14 @@ class AnthropicProvider(ChatProvider):
         except HttpFailure as failure:
             raise to_provider_error(failure) from None
         return tuple(models)
+
+    async def context_window(self, model: str) -> int | None:
+        """See ``ChatProvider.context_window``. An answer is kept: it is a fixed limit of the model."""
+        if model not in self._windows:
+            limit = as_int((await self._http.ask(f"models/{quote(model, safe='')}")).get("max_input_tokens"))
+            if limit is not None and limit > 0:
+                self._windows[model] = limit
+        return self._windows.get(model)
 
     async def aclose(self) -> None:
         """See ``ChatProvider.aclose``."""
