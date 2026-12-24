@@ -10,7 +10,11 @@ Threading and async (ADR-006, concurrency model):
     - Everything here runs on the host's main thread and its asyncio loop, in Kit those of Kit.
     - omni.ui callbacks have no running loop, so ``ChatController.submit`` starts the
       turn with ``asyncio.ensure_future`` and keeps the task; Stop cancels it.
-    - Nothing here blocks: the loop streams events and the view renders each one.
+    - A turn blocks nothing: the loop streams events, the view renders each one, and a thread writes
+      the chat to the disk (``SessionManager.record_after_turn_async``). ``busy`` ends with the turn, so
+      the user can send again while the chat is saved; the task of the turn ends with its save.
+    - Open, New chat, Delete, Refresh and closing first wait for a save that is under way: it adds one
+      line to a file. Closing does not wait longer than ``CLOSE_WAIT_S``.
 
 Saved chats (``app.sessions.SessionManager``, when chat history is on):
     - The controller saves the session after every turn that ends without a provider
@@ -18,11 +22,11 @@ Saved chats (``app.sessions.SessionManager``, when chat history is on):
       started, so that the model knows of the change (ADR-006); otherwise it leaves nothing.
       A turn that a provider error ends stays in the open chat but is not saved by
       itself: the next turn that ends well, leaving the chat (Open, New chat), or
-      closing the extension saves it too. Those last two saves never replace a file that
-      another Kit app changed: the chat is saved as a separate one. If its file is
-      gone, leaving saves a new chat, and closing saves nothing unless a damaged version
-      of it is in quarantine. A notice says what leaving saved. The save after a
-      turn replaces the file in any case.
+      closing the extension saves it too.
+    - No save replaces what another Kit app added to the chat: this one goes on as a separate chat,
+      and leaving says so in a notice. If its file is gone, the save after a turn writes it again, leaving
+      saves a new chat, with a notice, and closing saves nothing unless a damaged version of it is in
+      quarantine.
     - Closing stops the running turn, which ends only when the loop runs again: what it
       leaves is saved at that point, with the same care as the other saves at closing. When
       the chat is opened again, a notice says that the turn did not finish.
@@ -57,12 +61,16 @@ from ..domain.messages import Message, Role
 from .history import SessionSummary
 from .sessions import SessionManager
 
-__all__ = ["DISCARD_LABEL", "ChatController", "ChatView"]
+__all__ = ["CLOSE_WAIT_S", "DISCARD_LABEL", "ChatController", "ChatView"]
 
 _LOG = logging.getLogger(__name__)
 
 DISCARD_LABEL = "Discard and continue"
 """The button that ``ChatView.show_discard_offer`` offers; the text of the offer names it."""
+
+CLOSE_WAIT_S = 2.0
+"""How long closing waits for a save under way. One takes milliseconds: only a disk that does not answer,
+such as a network folder that is gone, takes longer, and Omniverse must not hang on it."""
 
 _CANNOT_SEND = "Cannot send yet."
 _MAX_NAMED_TURNS = 5
@@ -142,8 +150,8 @@ class ChatController:
         self._view: ChatView | None = None
         self._status = "Not connected."
         self._ready_status = "Ready."
+        self._saving = False  # the last turn is over, and its task only waits for its save
         self._sessions = sessions
-        self._saved = 0  # how many messages of the history are in the session file
         self._refused: Callable[[], bool] | None = None  # what ``discard_and_continue`` would do
         self._approval = SessionApproval() if approval is None else approval
         self._approval.on_change = self._show_approval
@@ -161,8 +169,8 @@ class ChatController:
 
     @property
     def busy(self) -> bool:
-        """True while a turn is running."""
-        return self._task is not None and not self._task.done()
+        """True while a turn is running. The save after it does not count."""
+        return self._task is not None and not self._task.done() and not self._saving
 
     @property
     def connected(self) -> bool:
@@ -171,7 +179,7 @@ class ChatController:
 
     @property
     def task(self) -> asyncio.Task[None] | None:
-        """The task of the current or last turn."""
+        """The task of the current or last turn. It ends once the turn is saved."""
         return self._task
 
     @property
@@ -220,13 +228,14 @@ class ChatController:
             if not self._status.endswith(_CANNOT_SEND):
                 self.set_status(f"{self._status} {_CANNOT_SEND}")
             return None
+        self._saving = False
         self._task = asyncio.ensure_future(self._run_turn(self._loop, Message.user(text)))
         return self._task
 
     def stop(self) -> None:
         """Cancel the running turn, if any."""
         self.withdraw_discard()
-        if self._task is not None and not self._task.done():
+        if self._task is not None and self.busy:
             self._task.cancel()
 
     def ask_again(self) -> None:
@@ -241,25 +250,30 @@ class ChatController:
         """Stop updating the view, cancel the running turn and save what is not saved yet.
 
         Returns the task of that turn, which has not ended yet: if it leaves something, it
-        saves that itself, in the same way.
+        saves that itself, in the same way. None: no turn was running, and nothing is left to do.
         """
+        running = self._task if self.busy else None
         self._view = None
         self._closed = True
         self.stop()
         self._save_at_exit()
-        return self._task
+        return running
 
     def _save_at_exit(self) -> None:
         """Save what is not saved yet, once the window is closing.
 
-        It writes one small file and never replaces what another Kit app did to this chat
-        (``SessionManager.record_at_exit``). A failure is only logged.
+        That is little, and it is done here and now, because the loop may not run again. It never
+        replaces what another Kit app did to this chat (``SessionManager.record_at_exit``). A
+        failure is only logged.
         """
-        if self._sessions is None or not self._has_unsaved():
+        if self._sessions is None:
             return
         try:
-            self._sessions.record_at_exit(self._history)
-            self._saved = len(self._history)
+            self._sessions.finish_save(CLOSE_WAIT_S)
+            if self._unsaved():
+                self._sessions.record_at_exit(self._history)
+        except TimeoutError:
+            _LOG.warning("LM-Chat: the disk does not answer, so the last turn may not be saved")
         except ConfigError as exc:
             _LOG.warning("LM-Chat: chat history not saved: %s", exc)
         except Exception:
@@ -385,7 +399,6 @@ class ChatController:
         """Show ``messages``, those of the session that is now current."""
         self._approval.forget()  # the user approved the changes of the chat they were in
         self._history = list(messages)
-        self._saved = len(self._history)
         self._show_current()
 
     def _show_current(self) -> None:
@@ -417,22 +430,28 @@ class ChatController:
         """``_render`` for one event of the running turn, which goes on if it cannot be shown."""
         return self._render(lambda view: view.show_event(event))
 
-    def _has_unsaved(self) -> bool:
-        return self._sessions is not None and self._saved < len(self._history)
+    def _unsaved(self) -> Sequence[Message]:
+        """The messages of the open chat that are in no file."""
+        return () if self._sessions is None else self._history[self._sessions.saved_count :]
 
-    def _save(self) -> str | None:
-        """Save the current session after a turn. Returns why it failed, or None; it never raises."""
+    async def _save(self) -> None:
+        """Save the chat once its turn is over, while the user goes on. It only raises if it is cancelled.
+
+        Who left the chat meanwhile has waited for the save and seen to what it left (``_leave``).
+        So nothing of it is unsaved then.
+        """
         if self._sessions is None:
-            return None
-        error = self._sessions.record_after_turn(self._history)
-        if error is None:
-            self._saved = len(self._history)
+            return
+        self._saving = True
+        error = await self._sessions.record_after_turn_async(self._history)
         self._show_sessions()
-        return error
+        if error and self._unsaved():
+            self.notify(f"Chat history not saved: {error}")
 
     def _leave(self, go: Callable[[], bool], *, then: str, again: str) -> bool:
         """Save what the open chat has unsaved, then ``go``; returns what ``go`` returns.
 
+        A save under way is finished first, and tried again if it fails, so ``go`` never meets one.
         If another Kit app changed the chat, or its file is gone, it is saved as a separate one and
         a notice says so. If the save fails, the chat stays open (False) and the window
         offers ``discard_and_continue`` for ``go``. ``then`` says what ``go`` does and
@@ -440,22 +459,23 @@ class ChatController:
         """
         error: str | None = None
         notice: str | None = None
-        if self._sessions is not None and self._has_unsaved():
-            try:
-                notice = self._sessions.record_before_leaving(self._history)
-            except ConfigError as exc:
-                _LOG.warning("LM-Chat: chat history not saved: %s", exc)
-                error = str(exc)
-            else:
-                self._saved = len(self._history)
-            self._show_sessions()
+        sessions = self._sessions
+        if sessions is not None:
+            sessions.finish_save()  # what it returns is not lost: ``_save`` gets it too
+            if self._unsaved():
+                try:
+                    notice = sessions.record_before_leaving(self._history)
+                except ConfigError as exc:
+                    _LOG.warning("LM-Chat: chat history not saved: %s", exc)
+                    error = str(exc)
+                self._show_sessions()
         if error is None:
             done = go()
             if notice:  # after ``go``, which clears the transcript
                 self.notify(notice)
             return done
         self._refused = go
-        turns = _name_turns(self._history[self._saved :])
+        turns = _name_turns(self._unsaved())
         text = (
             f"This chat stays open because it could not be saved: {error}\n"
             f'Not saved: {turns}. "{DISCARD_LABEL}" deletes what is not saved for good and {then}. '
@@ -464,21 +484,24 @@ class ChatController:
         self._render(lambda view: view.show_discard_offer(text))
         return False
 
+    def _keep(self, end: TurnFinished) -> bool:
+        """Add a turn that has ended to the chat. True if ``_save`` has to follow, once the end is shown."""
+        self._history.extend(end.new_messages)
+        if self._closed:
+            self._save_at_exit()
+            return False
+        return end.reason != TurnEndReason.PROVIDER_ERROR
+
     async def _run_turn(self, loop: AgentLoop, user_message: Message) -> None:
         if self._view is not None:
             self._view.turn_started(user_message.content)
         self.set_status("Thinking...")
         all_shown = True
+        to_save = False
         try:
             async for event in loop.run_turn(tuple(self._history), user_message):
-                finished = isinstance(event, TurnFinished)
-                if finished:
-                    self._history.extend(event.new_messages)
-                    # Before rendering: an error there must not leave the turn unsaved.
-                    if self._closed:
-                        self._save_at_exit()
-                    elif event.reason != TurnEndReason.PROVIDER_ERROR and (error := self._save()):
-                        self.notify(f"Chat history not saved: {error}")
+                if isinstance(event, TurnFinished):
+                    to_save = self._keep(event)
                 if not self._render_event(event) and all_shown:
                     all_shown = False  # one notice is enough for the turn
                     self.notify("Part of this turn could not be shown. See the log for details.")
@@ -486,6 +509,8 @@ class ChatController:
             if self._view is not None:
                 self._view.turn_stopped()
                 self.set_status("Stopped.")
+            if to_save:
+                await self._save()
             raise
         except Exception:
             # Boundary of the UI: a bug in the loop must not take the window down.
@@ -493,5 +518,7 @@ class ChatController:
             if self._view is not None:
                 self._view.turn_failed("The turn failed unexpectedly. See the log for details.")
             self.set_status("Error.")
-            return
-        self.set_status(self._ready_status)
+        else:
+            self.set_status(self._ready_status)
+        if to_save:
+            await self._save()

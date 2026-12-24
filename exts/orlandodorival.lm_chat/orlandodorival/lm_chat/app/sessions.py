@@ -13,8 +13,8 @@ Rules:
     - Only ``record_after_turn_async`` uses another thread (AGENTS.md 2.2). What to save is
       decided at once, on the thread of the host: a ``ChatSession``, which nobody changes. A
       thread only writes it (``_Save``). Saves are done one at a time and in order, and every
-      other method first waits for the one that is under way (``finish_save``), so the files and
-      the state here are never behind.
+      method that reads or writes files first waits for the one that is under way
+      (``finish_save``), so it never goes on from an old state.
     - A crash leaves the chat as it was before the save, or as it is after it (``HistoryStore.save``).
     - A new session gets its file with its first ``record``, so an empty chat leaves no
       file.
@@ -129,13 +129,19 @@ class _Save:
         self._done = False
         self._lock = threading.Lock()
 
-    def write(self) -> None:
-        """Do the save, or wait until it is done. Never raises."""
-        with self._lock:
+    def write(self, limit_s: float | None = None) -> None:
+        """Do the save, or wait until it is done. A save that fails does not raise.
+
+        Raises:
+            TimeoutError: another thread is doing it, and did not end in ``limit_s`` seconds.
+        """
+        if not self._lock.acquire(timeout=-1 if limit_s is None else limit_s):
+            raise TimeoutError
+        try:
             if self._done:
                 return
             if self._before is not None:
-                self._before.write()
+                self._before.write(limit_s)
                 left = self._before.session  # its file can have another name now
                 self.session = replace(self.session, id=left.id, stored=left.stored)
                 self._before = None
@@ -144,6 +150,8 @@ class _Save:
             except Exception as exc:
                 self.error = exc
             self._done = True
+        finally:
+            self._lock.release()
 
 
 class SessionManager:
@@ -166,24 +174,39 @@ class SessionManager:
         """The session the host shows, as last recorded or opened."""
         return self._current
 
+    @property
+    def saved_count(self) -> int:
+        """How many messages of the current session are in its file, the first ones.
+
+        A save that a thread is doing does not count before ``finish_save``.
+        """
+        stored = self._current.stored
+        return 0 if stored is None else len(stored.messages)
+
     def summaries(self, query: str = "") -> tuple[SessionSummary, ...]:
         """Saved sessions, newest first, from the index (no disk access); see ``filter_sessions``."""
         ordered = sorted(self._index.values(), key=lambda s: (s.updated_at, s.id), reverse=True)
         return filter_sessions(ordered, query)
 
-    def finish_save(self) -> str | None:
+    def finish_save(self, limit_s: float | None = None) -> str | None:
         """Wait for the save that a thread is doing, if any. Returns why the chat was not saved, or None.
 
-        A host that closes calls it, or ``record_at_exit``, which starts with it.
+        A host that closes calls it first, with the seconds that it can wait.
+
+        Raises:
+            TimeoutError: the save did not end in ``limit_s`` seconds. It goes on.
         """
-        save, self._save = self._save, None
+        save = self._save
         if save is None:
             return None
-        save.write()
+        save.write(limit_s)
+        self._save = None
         if save.error is not None:
             old_id, self._current = self._current.id, save.session
-            if goes_on_in(old_id, self._current.id) and (listed := self._index.pop(old_id, None)) is not None:
+            if old_id != self._current.id and (listed := self._index.get(old_id)) is not None:
                 self._index[self._current.id] = replace(listed, id=self._current.id)  # an earlier save did it
+                if goes_on_in(old_id, self._current.id):
+                    del self._index[old_id]
             return _why_not_saved(save.error)
         self._set_saved(save.session)
         return None

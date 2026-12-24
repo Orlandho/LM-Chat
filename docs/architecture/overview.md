@@ -192,7 +192,9 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 
 ## Threading
 
-- Everything runs on Kit's main thread and Kit's asyncio loop.
+- The code of LM Chat runs on Kit's main thread and asyncio loop, except one thing: after a turn, a thread
+  writes the chat to the disk (`SessionManager.record_after_turn_async`). The user can send again
+  meanwhile. Opening, starting, deleting or refreshing chats waits for that write, and so does closing.
 - omni.ui callbacks have no running loop, so `ChatController.submit` starts the turn
   with `asyncio.ensure_future` and keeps the task. Stop cancels it.
 - Scene calls are synchronous and run on the main thread. No `await` happens inside an
