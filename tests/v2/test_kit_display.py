@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""``kit._display``: the only ``kit`` module without a Kit import, so pytest can run it."""
+"""``kit._display``: a ``kit`` module without a Kit import, so pytest can run it."""
 
 from __future__ import annotations
 
