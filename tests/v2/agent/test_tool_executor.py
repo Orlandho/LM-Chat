@@ -594,7 +594,9 @@ _NOT_A_TOOL = {
     ("cli.main", "runner.run"),
     ("kit.approval", "request.must_ask"),
     ("live_server.calls", "prepared.run"),  # a PreparedCall of the host, right after the call started
+    ("live_server.host", "ready.run"),  # a ReadyCall
     ("live_server.protocol", "self._calls.run"),  # it asks the LiveStage of the host
+    ("live_server.questions", "request.must_ask"),
     ("mcp_server.main", "asyncio.run"),
     ("mcp_server.main", "server.server.run"),
     ("mcp_server.server", "ready.run"),  # a ReadyCall

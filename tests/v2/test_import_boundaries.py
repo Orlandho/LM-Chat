@@ -21,10 +21,10 @@ ALLOWED_LAYERS: dict[str, frozenset[str]] = {
     "scene": frozenset({"domain"}),
     "tools": frozenset({"domain", "scene"}),
     "agent": frozenset({"domain", "providers", "scene", "tools"}),
-    "app": frozenset({"domain", "providers", "scene", "tools", "agent"}),
+    "app": frozenset({"domain", "providers", "scene", "tools", "agent", "live_server"}),
     "cli": frozenset({"domain", "providers", "scene", "tools", "agent", "app"}),
     "mcp_server": frozenset({"domain", "scene", "tools", "agent"}),
-    "live_server": frozenset({"domain", "tools", "agent"}),
+    "live_server": frozenset({"domain", "scene", "tools", "agent"}),
     "kit": frozenset(LAYERS) - {"cli", "mcp_server"},
 }
 
