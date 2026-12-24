@@ -323,6 +323,26 @@ async def test_a_server_that_refuses_gets_the_start_and_the_end_of_what_this_tur
     assert [n.step for n in chat.notices] == [2]
 
 
+@pytest.mark.parametrize("failed", [1, 2, 4])
+async def test_results_that_the_model_never_got_go_whole_after_failed_turns(failed: int) -> None:
+    """Also when they are longer than the window: it can be only assumed, and nothing was refused."""
+
+    async def nobody_says() -> int | None:
+        return None
+
+    calls = tuple(ToolCall(f"c{i}", "read", "{}") for i in range(3))
+    results = tuple(Message.tool(ToolResult(call.id, "read", ROW * 2_800)) for call in calls)
+    old = (Message.user("old"), Message.assistant("ok"))
+    again = (Message.user("try again"),) * (failed - 1)  # each one ended with an error of the server
+    history = (*old, Message.user("read"), Message.assistant(tool_calls=calls), *results, *again)
+    turn = (Message.user("try again"),)
+    budget = ContextBudget(nobody_says, ASSUMED_WINDOW, EFFECTS, ())
+    budget.messages(history, turn, budget.start(history, Message.system("p")))
+    fit, _ = await budget.next_fit(history, turn, Fit())
+    sent = budget.messages(history, turn, fit)
+    assert [m for m in sent if m.tool_result is not None] == list(results)
+
+
 async def test_a_stopped_turn_keeps_the_results_that_the_model_never_got() -> None:
     call = Message.assistant(tool_calls=(ToolCall("c1", "read", "{}"),))
     seen, unseen = _result("read", ROW * 1_000), _result("read", "UNSEEN " + ROW * 1_000)

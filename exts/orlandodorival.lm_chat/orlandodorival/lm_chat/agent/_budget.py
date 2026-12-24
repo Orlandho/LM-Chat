@@ -9,7 +9,8 @@ step, until the rest is clearly below the limit:
 
 1. the text of old tool results (``Fit.cleared``), from the oldest on, but not those of the last turn;
 2. the oldest turns, which go as an outline (``Fit.outlined``), but not the newest ``WHOLE_TURNS``;
-3. the text of the other tool results of earlier turns.
+3. the text of the other tool results of earlier turns, and if the window has no room for the rest, these
+   turns go as an outline too.
 
 What the model read in this turn always stays here, whatever the limit is: it works with it, and one that
 has to read the same again may never get to an answer. So do the results that no answer followed, also
@@ -245,6 +246,9 @@ class ContextBudget:
         saved = [0, *accumulate(_weight(m) - size for m, size in zip(rest, short, strict=True))]
         starts = [i for i, message in enumerate(history[base:]) if i and message.role is Role.USER]
         seen = seen_in(rest)
+        # No outline reaches the first result that the model has not seen.
+        news = (i for i, m in enumerate(rest) if i > seen and m.tool_result and not m.unsent)
+        new = next(news, len(rest))
 
         def cleared(tried: Fit, end: int) -> Fit:
             """``tried`` with results left out up to ``end``, or as far as it takes."""
@@ -259,14 +263,14 @@ class ContextBudget:
         chars = min(OUTLINE_CHARS, max(_MIN_OUTLINE_CHARS, room // _OUTLINE_PART))
         outline = sum(map(_weight, self._oldest[1])) if self._oldest is not None else 0
         added = chars + _OUTLINE_NOTE_BYTES - outline
-        ends = starts[: max(0, len(starts) - WHOLE_TURNS + 1)]
+        ends = [start for start in starts[: max(0, len(starts) - WHOLE_TURNS + 1)] if start <= new]
         gone = [0, *accumulate(short)]
         if ends and gone[ends[-1]] > added:
             end = ends[min(len(ends) - 1, bisect_left(ends, over + added, key=gone.__getitem__))]
             fit = replace(fit, outlined=base + end, outline_chars=chars, cleared=max(fit.cleared, base + end))
         end = len(history)
         fit = cleared(fit, min(end - base, seen))
-        if end > fit.outlined and self._is_too_long(excess(fit) + target):
+        if fit.outlined < end <= base + new and self._is_too_long(excess(fit) + target):
             fit = replace(fit, outlined=end, outline_chars=chars, cleared=max(fit.cleared, end))
         return fit
 

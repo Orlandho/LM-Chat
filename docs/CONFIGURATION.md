@@ -77,7 +77,8 @@ no live OpenAI call has succeeded yet.
 - **A long conversation is shortened before it is too long** (`agent/_budget.py`). Before each request, LM
   Chat estimates its tokens. Over the limit, older content is left out until the conversation takes half of
   its room: first the text of old tool results, from the oldest on, then the oldest turns but the last two,
-  which go as the outline described below, and then the tool results of those two. What the model read in
+  which go as the outline described below, and then the tool results of those two, which go as an outline
+  too if the window has no room for the rest. What the model read in
   this turn stays, because a model that has to read the same again may never answer; if the server refuses
   the request, it goes in a shorter form, as described below. In the place of a result, a line tells the
   model what was left out: it can call a tool that only reads again, and it is told not to repeat an
@@ -99,7 +100,7 @@ no live OpenAI call has succeeded yet.
   the current turn are cut, and at last the results of this turn that the model has seen are left out. A
   notice says so each time. The chat you see and the saved file stay complete (`agent/_conversation.py`).
   Some servers, like Ollama, do not refuse a conversation that is too long: they drop its oldest messages
-  without a word. There, only the limit above helps. If the provider
+  without a word. There, only the limit above helps, and it does not shorten what one turn reads. If the provider
   reports the full window as an error after the answer has started, the turn ends with that error and
   nothing is sent again.
   The next message then goes with the outline, or a later one if the provider starts to answer that
