@@ -12,7 +12,9 @@ import builtins
 from collections import deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from textwrap import indent
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import pytest
 
@@ -33,7 +35,7 @@ from orlandodorival.lm_chat.scene import layer_history
 from orlandodorival.lm_chat.scene.undo_limit import drop_oldest
 from orlandodorival.lm_chat.scene.usd_file import UsdFileStage
 
-from .helpers import pxr, usd_stage
+from .helpers import on_disk, pxr, usd_stage
 
 PRIMS = 1_500
 CHAIR = """
@@ -86,7 +88,9 @@ def stage(tmp_path: Path) -> UsdFileStage:
         f'#usda 1.0\ndef Xform "World"\n{{\n{cubes}    def Material "Red"\n    {{\n    }}\n}}\n{CHAIR}',
         encoding="utf-8",
     )
-    return UsdFileStage.open(file)
+    opened = UsdFileStage.open(file)
+    _root_layers[opened] = usd_stage(opened).GetRootLayer()
+    return opened
 
 
 @pytest.fixture
@@ -100,8 +104,16 @@ def kept() -> Iterator[list[Any]]:
         item.Revoke()
 
 
+_root_layers: WeakKeyDictionary[UsdFileStage, Any] = WeakKeyDictionary()
+
+
+def root_layer(stage: UsdFileStage) -> Any:  # noqa: ANN401 - a pxr layer
+    """Not from ``stage.usd_stage``: once code can have the stage, undo keeps and compares whole texts."""
+    return _root_layers[stage]
+
+
 def root_text(stage: UsdFileStage) -> str:
-    return usd_stage(stage).GetRootLayer().ExportToString()
+    return root_layer(stage).ExportToString()
 
 
 def run(stage: UsdFileStage, code: str) -> None:
@@ -126,6 +138,21 @@ def test_a_step_keeps_only_what_the_operation_replaced(stage: UsdFileStage, op: 
         stage.restore(checkpoint)
         assert root_text(stage) == expected
         assert stage.checkpoint() == checkpoint
+
+
+def test_a_change_that_many_prims_take_through_a_reference_is_kept_once(tmp_path: Path) -> None:
+    copies = "".join(f'def "Copy_{n}" (\n    references = </Part>\n)\n{{\n}}\n' for n in range(1_100))
+    file = tmp_path / "copies.usda"
+    file.write_text(f'#usda 1.0\ndef Xform "Part"\n{{\n    def Cube "Body"\n    {{\n    }}\n}}\n{copies}')
+    stage = UsdFileStage.open(file)
+    layer = usd_stage(stage).GetRootLayer()
+    before, text = stage.checkpoint(), layer.ExportToString()
+    stage.gateway.apply((SetTransform("/Part/Body", (1.0, 2.0, 3.0)), CreatePrim("/Part/New", "Cube")))
+    after = stage.checkpoint()
+    assert after != before
+    assert 0 < stage.undo_bytes < 1_500
+    stage.restore(before)
+    assert layer.ExportToString() == text
 
 
 def test_a_small_change_does_not_read_the_whole_layer(
@@ -205,6 +232,68 @@ def test_a_change_that_is_changed_back_by_hand_is_no_change(stage: UsdFileStage)
     assert not stage.changed
 
 
+def test_a_checkpoint_is_not_equal_to_what_is_no_checkpoint(stage: UsdFileStage) -> None:
+    checkpoint: object = stage.checkpoint()
+    assert checkpoint != None  # noqa: E711 - it is the comparison that is tested
+    assert checkpoint != 5
+    assert checkpoint != "another text"
+
+
+def _move_that_usd_cannot_read_again(stage: UsdFileStage) -> tuple[str, str]:
+    """USD writes the new path to the expression, and then refuses to read it: the name is not ASCII.
+
+    Returns:
+        The checkpoint and the text from before the move.
+    """
+    layer, sdf = root_layer(stage), pxr("Sdf")
+    parts = sdf.AttributeSpec(layer.GetPrimAtPath("/Chair"), "parts", sdf.ValueTypeNames.PathExpression)
+    parts.default = sdf.PathExpression("/World/Cube_3")
+    before, text = stage.checkpoint(), root_text(stage)
+    stage.gateway.apply((MovePrim("/World/Cube_3", "/World/Señal"),))
+    assert root_text(stage).count("/World/Señal") == 3  # in the relationships too
+    return before, text
+
+
+def test_a_comparison_does_not_change_what_undo_does(stage: UsdFileStage) -> None:
+    """The CLI compares after Ctrl-C, and the user may answer with ``/undo``."""
+    before, text = _move_that_usd_cannot_read_again(stage)
+    for _ in range(2):
+        assert stage.checkpoint() != before
+    stage.restore(before)
+    assert root_text(stage) == text
+
+
+def test_an_undo_that_the_layer_refuses_can_be_tried_again(stage: UsdFileStage) -> None:
+    before, text = _move_that_usd_cannot_read_again(stage)
+    root_layer(stage).SetPermissionToEdit(False)
+    with pytest.raises(SceneError):
+        stage.restore(before)
+    assert root_text(stage) != text
+    root_layer(stage).SetPermissionToEdit(True)
+    stage.restore(before)
+    assert root_text(stage) == text
+
+
+def test_a_crate_file_with_a_large_array_is_saved_twice_and_undone(tmp_path: Path) -> None:
+    """USD maps the file for such an array, and undo keeps the array: that must not stop a save on Windows."""
+    file, sdf = tmp_path / "mesh.usdc", pxr("Sdf")
+    layer = sdf.Layer.CreateAnonymous(".usda")
+    mesh = sdf.PrimSpec(layer, "Mesh", sdf.SpecifierDef, "Mesh")
+    sizes = sdf.AttributeSpec(mesh, "sizes", sdf.ValueTypeNames.FloatArray)
+    sizes.default = pxr("Vt").FloatArray([number / 7 for number in range(20_000)])
+    layer.Export(str(file))
+    stage = UsdFileStage.open(file)
+    texts, held = [usd_stage(stage).GetRootLayer().ExportToString()], [stage.checkpoint()]
+    for number in range(3):
+        stage.gateway.apply((SetTransform("/Mesh", (float(number), 0.0, 0.0)),))
+        assert stage.save() == file
+        texts.append(on_disk(file))
+        held.append(stage.checkpoint())
+    for text, checkpoint in zip(texts[::-1], held[::-1], strict=True):
+        stage.restore(checkpoint)
+        assert usd_stage(stage).GetRootLayer().ExportToString() == text
+
+
 # --------------------------------------------------------------------------- changes that no operation names
 
 
@@ -226,17 +315,54 @@ def test_code_is_reverted_although_its_change_sends_no_notice(stage: UsdFileStag
     assert stage.checkpoint() == before
 
 
-@pytest.mark.parametrize("path", ["/World/Cube_9", "/Chair{look=rich}Knob"])
+def test_operations_can_be_undone_while_code_holds_back_the_notices(stage: UsdFileStage) -> None:
+    run(
+        stage,
+        "import builtins\nfrom pxr import Sdf\nblock = Sdf.ChangeBlock()\nblock.__enter__()\n"
+        "builtins.block = block",
+    )
+    try:
+        text, before, content = root_text(stage), stage.checkpoint(), stage.content_id()
+        stage.gateway.apply((SetAttribute("/World/Cube_7", "size", 5.0),))
+        changed = root_text(stage)
+        assert changed != text
+        assert stage.checkpoint() != before
+        assert stage.content_id() != content
+        assert stage.changed
+        with pytest.raises(SceneApplyError) as caught:
+            stage.gateway.apply((SetAttribute("/World/Cube_7", "size", 6.0), DeletePrims(("/No",))))
+        assert caught.value.rolled_back
+        assert root_text(stage) == changed
+        stage.restore(before)
+        assert root_text(stage) == text
+    finally:
+        builtins.__dict__.pop("block").__exit__(None, None, None)
+    assert root_text(stage) == text
+
+
+# Each one is an edit, and the last ones hide it: all in one notice, which names only another path.
+ANSWERS = {
+    "of another prim": "layer.GetPrimAtPath('/World/Cube_9').documentation = 'answer'",
+    "in a variant": "layer.GetPrimAtPath('/Chair{look=rich}Knob').documentation = 'answer'",
+    "below a changed prim": "layer.GetPrimAtPath('/World').typeName = 'Scope'\n"
+    "layer.GetPrimAtPath('/World/Cube_9').documentation = 'answer'",
+    "in a variant with the attribute": "layer.GetAttributeAtPath('/World/Cube_7.size').default = 4.0\n"
+    "layer.GetPrimAtPath('/Chair{look=rich}Knob').documentation = 'answer'",
+}
+
+
+@pytest.mark.parametrize("answer", ANSWERS.values(), ids=ANSWERS.keys())
 def test_an_edit_that_answers_an_operation_is_part_of_its_step(
-    stage: UsdFileStage, kept: list[Any], path: str
+    stage: UsdFileStage, kept: list[Any], answer: str
 ) -> None:
     """Code can listen to the stage and edit it too. In a variant not selected, the stage does not show it."""
     run(
         stage,
-        "from pxr import Tf, Usd\nlayer = stage.GetRootLayer()\ncount = [0]\n"
+        "from pxr import Sdf, Tf, Usd\nlayer = stage.GetRootLayer()\ncount = [0]\n"
         "def answer(notice, sender):\n"
         "    count[0] += 1\n"
-        f"    if count[0] == 1:\n        layer.GetPrimAtPath('{path}').documentation = 'answer'\n"
+        "    if count[0] == 1:\n        with Sdf.ChangeBlock():\n"
+        f"{indent(answer, ' ' * 12)}\n"
         "kept.append(Tf.Notice.Register(Usd.Notice.ObjectsChanged, answer, stage))",
     )
     assert len(kept) == 1
@@ -250,12 +376,27 @@ def test_an_edit_that_answers_an_operation_is_part_of_its_step(
         assert root_text(stage) == expected
 
 
-def test_code_cannot_edit_the_copy_that_undo_keeps(stage: UsdFileStage) -> None:
+def test_code_that_renames_a_layer_can_be_undone(tmp_path: Path) -> None:
+    (tmp_path / "part.usda").write_text('#usda 1.0\nover "World"\n{\n}\n', encoding="utf-8")
+    file = tmp_path / "root.usda"
+    file.write_text("#usda 1.0\n(\n    subLayers = [\n        @./part.usda@\n    ]\n)\n", encoding="utf-8")
+    stage = UsdFileStage.open(file)
+    before = stage.checkpoint()
+    run(stage, "layer = stage.GetLayerStack()[-1]\nlayer.identifier += '.usda'\nlayer.comment = 'by code'")
+    assert stage.checkpoint() != before
+    stage.restore(before)
+    layers = usd_stage(stage).GetLayerStack(includeSessionLayers=False)
+    assert "by code" not in "".join(layer.ExportToString() for layer in layers)
+
+
+@pytest.mark.parametrize("permission", ["", "layer.SetPermissionToEdit(True)\n        "])
+def test_code_that_edits_every_open_layer_can_be_undone(stage: UsdFileStage, permission: str) -> None:
+    """The copy that undo keeps is one of them."""
     text, before = root_text(stage), stage.checkpoint()
     run(
         stage,
-        "from pxr import Sdf, Tf\nfor layer in Sdf.Layer.GetLoadedLayers():\n    try:\n"
-        "        layer.comment = 'everywhere'\n    except Tf.ErrorException:\n        pass",
+        f"from pxr import Sdf, Tf\nfor layer in Sdf.Layer.GetLoadedLayers():\n    try:\n        {permission}"
+        "layer.comment = 'everywhere'\n    except Tf.ErrorException:\n        pass",
     )
     assert "everywhere" in root_text(stage)
     stage.restore(before)

@@ -62,6 +62,19 @@ async def test_over_the_limit_the_oldest_steps_are_dropped(
     assert least <= undone <= most
 
 
+async def test_a_server_that_can_save_keeps_small_steps_too(tmp_path: Path) -> None:
+    """It reads the USD stage to list its files. After the first checkpoint, undo would take that for code."""
+    stage = UsdFileStage.open(copy_example(tmp_path))
+    server = StageServer(stage, allow_writes=True, save_to=tmp_path / "out.usda")
+    try:
+        async with Client(server.server) as client:
+            await _changed(client)
+            stage.checkpoint()
+            assert 0 < stage.undo_bytes < 1_000 * CHANGES
+    finally:
+        server.close()
+
+
 def test_the_measuring_script_runs() -> None:
     script = REPO_ROOT / "scripts" / "measure_undo.py"
     done = subprocess.run(

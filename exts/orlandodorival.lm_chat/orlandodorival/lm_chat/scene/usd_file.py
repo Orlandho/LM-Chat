@@ -77,7 +77,7 @@ class _Checkpoint(str):
     versions: dict[str, Version]
 
     def __eq__(self, other: object) -> bool:
-        if str.__eq__(self, other):
+        if str.__eq__(self, other) is True:  # NotImplemented for what is not a string
             return True
         return isinstance(other, _Checkpoint) and self.stage is other.stage and self.stage.same(self, other)
 
@@ -142,6 +142,8 @@ class UsdFileStage:
         """The ``pxr.Usd.Stage`` itself, for code that runs against it (``run_python``).
 
         Ask for it again before each run: what the code changes is then looked for in every layer.
+        After the first checkpoint, asking also makes each later change keep the whole layer for
+        undo (``LayerHistory.distrust``), which is slow for a large one.
         """
         for history in self._histories.values():
             history.distrust()
@@ -224,7 +226,8 @@ class UsdFileStage:
             raise SceneError(f"could not restore the stage: {_first_line(error)}") from error
 
     def _restore_layer(self, identifier: str, number: object) -> None:
-        history = self._history(self._find_layer(identifier))
+        # By the name from then: code can give a layer another identifier.
+        history = self._histories.get(identifier) or self._history(self._find_layer(identifier))
         version = history.find(number)
         if version is None:
             name = without_session_argument(identifier)
