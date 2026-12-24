@@ -64,8 +64,9 @@ close the window, then await ``McpHub.aclose`` and ``ChatProvider.aclose`` in a 
 Kit's loop (``LMChatExtension.closing``; ``Connection.close``), and unregister the Kit command of
 ``kit.scene_gateway``. No undo group can be open at that point: ``atomic_undo_group``
 opens and closes its group within one synchronous call, with no ``await`` in between.
-A turn that is not saved yet (a provider error ended it, or its save failed) is saved
-first, in ``ChatController.close``, but never over what another Kit app did to that chat.
+``ChatController.close`` comes first: it waits for the save of the last turn, if a thread is still
+writing it, and saves a turn that is not saved yet (a provider error ended it, or its save failed),
+but never over what another Kit app did to that chat.
 The cancelled turn ends while the services close, and if it had run a call that can change
 something it is saved then, with the same care. The application exit below does the same.
 
@@ -163,7 +164,8 @@ SAVE_HISTORY_SETTING = "/exts/orlandodorival.lm_chat/saveHistory"
 
 # How long application exit waits for the graceful release before killing MCP servers,
 # and the one deadline shared by all kills: exit takes at most about 3 + 2 seconds,
-# however many servers run.
+# however many servers run. A disk that does not answer adds ``app.chat.CLOSE_WAIT_S``, or twice
+# that if a turn was running.
 EXIT_CLOSE_TIMEOUT_S = 3.0
 _KILL_TIMEOUT_S = 2.0
 

@@ -91,10 +91,12 @@ from ..domain.values import JsonObject, JsonValue
 from ..providers.base import ProviderConfig, ProviderKind
 from ..tools.mcp import McpServerConfig
 from ._files import (
+    FileEnd,
     NotReplaced,
+    encode_json,
+    read_content,
     read_json_object,
-    read_json_with_digest,
-    replace_json_if_unchanged,
+    replace_if_unchanged,
     user_path,
     write_json_atomic,
 )
@@ -318,16 +320,16 @@ class SettingsStore:
         Raises:
             ConfigError: the file is not one that ``load`` can read, or it could not be written.
         """
-        found = read_json_with_digest(
-            self._path, object_pairs_hook=_permissions_once, repair=_fix_python_commas
-        )
+        before = read_content(self._path)  # first, so that what changes from here on is noticed
+        found = read_json_object(self._path, object_pairs_hook=_permissions_once, repair=_fix_python_commas)
         new_file: JsonObject = {"schema_version": SCHEMA_VERSION}
-        data, digest = found or (new_file, None)
+        data = new_file if found is None else found
         live = replace(_live_server(data), enabled=on)
         old = data.get("live_server")
         kept = old if isinstance(old, dict) else {}
         data["live_server"] = {**kept, "enabled": live.enabled, "port": live.port}
-        if isinstance(replace_json_if_unchanged(self._path, data, digest), NotReplaced):
+        end = None if before is None else FileEnd.of(before)
+        if isinstance(replace_if_unchanged(self._path, encode_json(data, indent=2), end), NotReplaced):
             raise ConfigError(f"{self._path.name} is in use or was changed by another program; try again")
         return live
 

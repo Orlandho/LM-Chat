@@ -1,0 +1,103 @@
+{
+  "schema_version": 2,
+  "id": "29a71b7b139a4df2ac57cd7e91e85836",
+  "title": "¿Qué cubos hay? Sube la cinta 0,5 m",
+  "created_at": 1790000060.25,
+  "updated_at": 1790000180.25,
+  "messages": [
+    {
+      "role": "user",
+      "content": "¿Qué cubos hay?\nSube la cinta 0,5 m"
+    },
+    {
+      "role": "assistant",
+      "content": "Voy a mirar.",
+      "tool_calls": [
+        {
+          "id": "call_1",
+          "name": "find_prims",
+          "arguments_json": "{\"type_name\": \"Cube\"}",
+          "signature": "Z2VtaW5pLXNpZw=="
+        }
+      ],
+      "reasoning": [
+        {
+          "text": "Look for cubes first.",
+          "signature": "c2lnbmF0dXJl"
+        }
+      ],
+      "blocks": [
+        {
+          "kind": "reasoning",
+          "index": 0,
+          "text": ""
+        },
+        {
+          "kind": "text",
+          "index": 0,
+          "text": "Voy a mirar."
+        },
+        {
+          "kind": "tool_call",
+          "index": 0,
+          "text": ""
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "content": "",
+      "tool_result": {
+        "call_id": "call_1",
+        "tool_name": "find_prims",
+        "content": "2 prims\n/World/Belt (Cube)\n/World/Frame (Cube)",
+        "is_error": false,
+        "trusted": true
+      }
+    },
+    {
+      "role": "assistant",
+      "content": "La cinta está en /World/Belt."
+    },
+    {
+      "role": "user",
+      "content": "And the docs?"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_2",
+          "name": "docs_search",
+          "arguments_json": "{\"query\": \"belt"
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "content": "",
+      "tool_result": {
+        "call_id": "call_2",
+        "tool_name": "docs_search",
+        "content": "not a JSON object",
+        "is_error": true,
+        "trusted": false
+      }
+    },
+    {
+      "role": "assistant",
+      "content": "I could not read them."
+    },
+    {
+      "role": "user",
+      "content": "A refused question",
+      "unsent": true
+    },
+    {
+      "role": "assistant",
+      "content": "No.",
+      "unsent": true
+    }
+  ]
+}
