@@ -279,7 +279,7 @@ not involved, so the trust model is different:
 
 `live_server/` runs inside Omniverse and serves the scene tools on the stage that is open, over HTTP, to
 another AI on the same computer ([how to use it](MCP_SERVER.md#for-the-stage-open-in-omniverse)). It is off
-until the user turns it on. Nothing of its part in Kit has run in Omniverse yet.
+until the user turns it on.
 
 **No change without the user.**
 

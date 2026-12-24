@@ -8,8 +8,107 @@ y este proyecto se adhiere a [Semantic Versioning (SemVer 2.0.0)](https://semver
 
 ## [2.1.0] - 2026-12-24
 
-### Cambios
-- Nueva versión comercial v2.1.0 sincronizada automáticamente para NVIDIA Omniverse Kit.
+LM Chat on servers and without a window, other AIs on the stage that is open in Omniverse, and long chats that stay
+fast.
+
+### Before you update
+
+- **The connection to the model now uses the proxy of the environment,** `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`.
+  If you have a proxy there and your model runs on another computer of your network, add that computer to
+  `NO_PROXY`: 2.0 connected to it directly. A model on the same computer never goes through the proxy. (LMCHAT-98)
+- **`omni.ui`, `omni.kit.uiapp` and `omni.kit.mainwindow` are optional dependencies.** Nothing changes in an app with
+  an interface. A Kit SDK started with only `--enable orlandodorival.lm_chat` now has no chat window: add
+  `--enable omni.kit.uiapp --enable omni.ui`. (LMCHAT-104)
+- **Chats are saved in a new format,** `.jsonl`. Chats of 2.0 open as before and their files are not changed. Going on
+  with one makes a new file, which 2.0 does not see. (LMCHAT-108)
+
+### Added
+
+- Claude Code, Codex and other AIs on your computer can work on the stage that is open in Omniverse, through MCP. It
+  is off by default: turn it on under "Other AIs (MCP)" in LM Chat. You approve each change there, and each one is a
+  single Ctrl+Z. Access needs a private token, and other computers and web pages cannot connect. Omniverse's log
+  has a line for each call, with `asked_by=other_ai`. See `docs/MCP_SERVER.md`. (LMCHAT-81)
+- LM Chat starts in an Omniverse app without an interface. The agent is ready, and the status and the errors go to the
+  log. The Kit setting `/exts/orlandodorival.lm_chat/window` is `auto`, `on` or `off`. (LMCHAT-104)
+- Where nobody can answer, a rule decides the permissions: by default every change is refused.
+  `approval_without_window` or `LM_CHAT_APPROVAL_WITHOUT_WINDOW` can allow the edits of the stage. Python code and
+  the tools of MCP servers are never approved by a rule. (LMCHAT-103)
+- `budgets.approval_timeout_s` sets a time limit to answer any permission. There is none by default. (LMCHAT-103)
+- LM Chat connects by itself when you start the model after Omniverse. If you send a message before that, it tries at
+  once and gives your text back if it cannot send it. (LMCHAT-105)
+- MCP servers that start late or go down come back by themselves, and their tools are available from your next
+  message. (LMCHAT-105)
+- Long chats stay within a limit: old tool results are left out before a request is too long, and then the oldest turns
+  go as an outline. A notice says so, and the chat itself stays complete. `context_window` in a profile sets the size
+  of the model's window when the server does not tell it. (LMCHAT-90)
+- One line in the log for each turn and each tool call: the time, the tokens, who approved it and how it ended, as text
+  or JSON. It is on in Omniverse and optional in the CLI, with `--activity-log`. It has no keys and no text of the
+  chat or the stage. (LMCHAT-106)
+- `/status` in the CLI and `get_extension().status()` in Omniverse tell how LM Chat is doing: model, MCP servers and
+  unsaved changes. (LMCHAT-106)
+- On Linux, one command installs the command line and the MCP server as `lmchat` and `lmchat-mcp`. From this version,
+  each release has that Python package next to the ZIP files. There is a `Dockerfile` too, and a guide:
+  `docs/LINUX_SERVER.md`. (LMCHAT-102)
+- Environment variables choose the settings file, the provider, the address and the model: `LM_CHAT_SETTINGS_PATH`,
+  `LM_CHAT_PROVIDER`, `LM_CHAT_BASE_URL` and `LM_CHAT_MODEL`. LM Chat also starts with no home folder and on a
+  read-only disk. (LMCHAT-98)
+- MCP server: `--save-on-exit` saves the changes to the `--save-to` file when the server ends. Without it, the log says
+  how many changes no file has. (LMCHAT-101)
+
+### Changed
+
+- With Claude, the conversation is cached, so long chats with tools cost less. (LMCHAT-90)
+- Saving a turn only adds what is new and runs in the background, and LM Chat starts faster with many chats.
+  (LMCHAT-108)
+- If two Omniverse apps have the same chat open, the second one goes on as a separate chat, and a notice says so.
+  (LMCHAT-108)
+- In very long chats, the window shows only the newest turns. The chat itself is complete. (LMCHAT-108)
+- CLI and MCP server: a change in a large file takes milliseconds, and undo keeps only what it replaced, 100 MB at
+  most. With 100,000 prims a small change took more than a second. (LMCHAT-99)
+- CLI and MCP server: SIGTERM and SIGHUP end them in order, without cutting a change in half. (LMCHAT-101)
+- An MCP server that starts three times in a row and never answers, for example one that waits for you to sign in, is
+  left alone with a warning. (LMCHAT-105)
+
+### Fixed
+
+- Moving, grouping or renaming a prim that would leave prims specializing each other in a circle is refused with the
+  reason. It made USD hang and use all the memory. (LMCHAT-119)
+- A prim path of thousands of levels, or with thousands of paths in it, no longer freezes or closes Omniverse.
+  (LMCHAT-81)
+- The question before a change shows all of it, also what comes after `##`, and says at the top if a batch deletes
+  something. (LMCHAT-81)
+- If you press Stop just as a change is approved, the change is not made. (LMCHAT-103)
+- When an answer fills the model's context window in LM Studio, the notice says so instead of naming the output token
+  limit, and the next messages of that chat go with the earlier turns shortened. Before, every answer of such a chat
+  was cut. (LMCHAT-110)
+- A key in the address of a model's server, or in the settings of an MCP server, could show in an error message or the
+  log. (LMCHAT-106)
+- A chat that could not be saved made a good answer look like a failed turn. (LMCHAT-98)
+- A chat is saved although the window fails when a turn ends. (LMCHAT-108)
+- A chat that you open again says which turns did not finish. (LMCHAT-101)
+- On Linux and macOS, an MCP server that ends leaves none of its processes running. (LMCHAT-101)
+- When an MCP server ends as soon as it starts, the error always has its exit code. (LMCHAT-121)
+- CLI: saving works after `run_python` code has saved the stage itself. (LMCHAT-120)
+- With Python off, the model tells you the right settings file also when `LM_CHAT_SETTINGS_PATH` names another one.
+  (LMCHAT-81)
+- A settings file with only a few fields brings no warning, and a time limit or a profile that is not valid does.
+  `true` as a time limit was one second. (LMCHAT-81)
+
+### Known gaps
+
+- Opening a file that already has prims specializing each other in a circle can still hang, inside USD.
+- In Kit, moving a prim does not change the path expressions that name it, and LM Chat does not say so.
+- LM Chat has not run in Omniverse on Linux.
+- The gaps of 2.0.1 and 2.0.2 that this version does not name as fixed remain.
+
+### For contributors
+
+- CI runs the Python tests on Linux ARM64 and macOS too, and installs and uses the Python package and the Docker image
+  on x64 and ARM64. (LMCHAT-100, LMCHAT-102)
+- `scripts/run_kit_tests.sh` runs the tests of the extension in Kit on Linux. It and the one for Windows fail if fewer
+  tests ran than there are. (LMCHAT-107)
+- The logic of the chat is in `app/chat.py` and `app/connection.py`, without Kit, and every tool call goes through
+  `agent/tool_executor.py`. (LMCHAT-88, LMCHAT-89, LMCHAT-105)
 
 ## [2.0.2] - 2026-12-24
 

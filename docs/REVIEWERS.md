@@ -105,6 +105,7 @@ rewrite. This page is the short path through it. Package paths are relative to
 - A successful live call to OpenAI and to Gemini.
 - Install from the release ZIP in a full Kit app. It was checked in a clean Kit SDK.
 - A person at the keyboard in Kit: all input was scripted. The ten functional scenarios ran with one
-  local model only; Claude has run in Kit only for the frame-time measurement.
+  local model only. Claude has run in Kit only for the frame-time measurement, and in Claude Code to ask for
+  changes in the open stage.
 - The frame-time target in the viewport during an edit. At Kit's default limit, Kit alone misses it too:
   [record](acceptance/kit-claude.md).

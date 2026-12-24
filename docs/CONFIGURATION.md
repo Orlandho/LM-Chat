@@ -383,7 +383,7 @@ The Kit setting `/exts/orlandodorival.lm_chat/window` says whether LM Chat creat
 is read when the extension starts. If you turn on the interface of a running app later, turn LM Chat off and
 on to get its window.
 
-> **Not tried in Omniverse yet.** Its tests for Kit have not run ([QA matrix](QA_MATRIX.md)).
+> Tried on Windows, with the Kit SDK 110.4.2 and a local model. Not on Linux yet ([QA matrix](QA_MATRIX.md)).
 
 - `--no-window` hides the window of an app, but the app keeps its interface, so `auto` still creates the chat
   window and LM Chat waits for an approval that nobody can give. For such an app on a server, use `off`.

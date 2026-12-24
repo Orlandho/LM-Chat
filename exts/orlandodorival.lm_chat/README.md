@@ -7,6 +7,9 @@ advance, until you open another stage or another chat.
 It can connect to models on your own computer (LM Studio, Ollama) and in the cloud (Claude, and the APIs of
 Google Gemini, OpenAI and NVIDIA). It can also use the tools of MCP servers that you add.
 
+Claude Code, Codex and other AIs on this computer can work on the open scene too, if you turn that on under
+"Other AIs (MCP)" in the window. You approve each of their changes there.
+
 ## Start
 
 1. Start LM Studio on this computer, load a model and start its server. By default, LM Chat connects to it at

@@ -177,9 +177,8 @@ Claude Code, Codex or another AI on the same computer can read the stage that yo
 ask for changes in it. LM Chat shows you each change and makes it only if you click **Approve**. LM Chat needs no
 model for this.
 
-> **Not tried in Omniverse yet.** The server and its rules have tests that need no Omniverse, and were tried by hand
-> on Linux with Claude Code 2.1.358 and Codex 0.180.0. The window, the undo step and the closing of Omniverse have
-> tests for Kit that nobody has run yet ([QA matrix](QA_MATRIX.md)).
+> Tried on Windows in Omniverse 107.3.7 and 110.4.2 with Claude Code 2.1.354. Codex 0.180.0 was tried on Linux,
+> outside Omniverse ([QA matrix](QA_MATRIX.md)).
 
 ### Turn it on
 
