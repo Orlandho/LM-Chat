@@ -6,18 +6,20 @@
     python scripts/measure_turns.py --turns 1000
 
 One process runs a chat of many turns, without Omniverse, a network or a GPU. Only the model is
-simulated: the agent loop, the scene tools, the USD stage (``usd-core``) and the saved chat are the real
-ones, and the chat goes to a temporary folder. It needs ``pip install -r requirements-test.txt``.
+simulated: the logic of the chat window (``app.chat``), the agent loop, the scene tools, the USD stage
+(``usd-core``) and the saved chat are the real ones, and the chat goes to a temporary folder. Nothing is
+drawn: ``kit._transcript`` limits what the window itself keeps. It needs
+``pip install -r requirements-test.txt``.
 
 In each turn the model reads the scene, with two tools whose results have a few thousand characters, and
 answers. Every fifth turn it also moves an object with ``apply_scene_ops``. After each turn the chat is
-saved. At the end, the saved chat must be the whole chat.
+saved. The next turn starts when that has ended. At the end, the saved chat must be the whole chat.
 
 The table has one line for every few turns:
 
 - turn ms: the median time of the last turns up to that one, and its two parts;
 - agent ms: the loop, the tools, and building what the model is sent. The model itself takes no time;
-- save ms: ``SessionManager.record_after_turn``, the save that the window makes;
+- save ms: from there until the chat is on the disk. A thread writes it, and the user can send meanwhile;
 - memory: what the process has resident;
 - chat KB: the size of the file of the chat.
 
@@ -42,8 +44,8 @@ from pathlib import Path
 REPOSITORY = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY / "exts" / "orlandodorival.lm_chat"))
 
-from orlandodorival.lm_chat.agent import TurnEndReason, TurnFinished  # noqa: E402
 from orlandodorival.lm_chat.agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest  # noqa: E402
+from orlandodorival.lm_chat.app.chat import ChatController  # noqa: E402
 from orlandodorival.lm_chat.app.compose import build_services  # noqa: E402
 from orlandodorival.lm_chat.app.history import HistoryStore  # noqa: E402
 from orlandodorival.lm_chat.app.sessions import SessionManager  # noqa: E402
@@ -118,6 +120,17 @@ class ApproveAll(ApprovalGate):
         return ApprovalDecision.APPROVED
 
 
+class TimedChat(ChatController):
+    """The logic of the chat window. ``ready_at`` is when a turn ended and the user could send again."""
+
+    ready_at = 0.0
+
+    def set_status(self, text: str) -> None:
+        """Note the time: the last status of a turn is the one that says it."""
+        super().set_status(text)
+        self.ready_at = time.perf_counter()
+
+
 def write_stage(path: Path) -> None:
     """Write a stage of racks with boxes."""
     lines = ["#usda 1.0", "(", '    defaultPrim = "World"', ")", 'def Xform "World"', "{"]
@@ -179,22 +192,22 @@ async def run(folder: Path, turns: int, every: int) -> Figures:
         provider_factory=lambda _config: model,
     )
     chats = SessionManager(HistoryStore(folder / "chats"))
-    history: list[Message] = []
+    chat = TimedChat(chats)
+    chat.attach(services.loop, services.description)
     figures = Figures()
     for turn in range(1, turns + 1):
         model.start(turn)
         started = time.perf_counter()
-        prompt = Message.user(f"Question {turn}: what is in the racks, and where is each box?")
-        async for event in services.loop.run_turn(tuple(history), prompt):
-            if isinstance(event, TurnFinished):
-                if event.reason != TurnEndReason.COMPLETED:
-                    raise SystemExit(f"turn {turn} ended with {event.reason}")
-                history.extend(event.new_messages)
-        answered = time.perf_counter()
-        if problem := chats.record_after_turn(history):
-            raise SystemExit(f"turn {turn} was not saved: {problem}")
-        figures.save.append(time.perf_counter() - answered)
-        figures.agent.append(answered - started)
+        task = chat.submit(f"Question {turn}: what is in the racks, and where is each box?")
+        if task is None:
+            raise SystemExit(f"turn {turn} did not start: {chat.status}")
+        await task
+        figures.save.append(time.perf_counter() - chat.ready_at)
+        figures.agent.append(chat.ready_at - started)
+        if not chat.history or not chat.history[-1].content.startswith(f"Turn {turn}:"):
+            raise SystemExit(f"turn {turn} has no answer: {chat.status}")
+        if chats.saved_count != len(chat.history):
+            raise SystemExit(f"turn {turn} was not saved")
         if turn % every == 0 or turn in (1, EARLY, turns):
             figures.memory[turn] = memory_mb()
             files = [path for path in (folder / "chats").iterdir() if path.stem == chats.current.id]
@@ -207,10 +220,10 @@ async def run(folder: Path, turns: int, every: int) -> Figures:
                 f"{sum(path.stat().st_size for path in files) / 1024:.0f}",
             )
             print("  ".join(f"{cell:>9}" for cell in row), flush=True)
-    failed = [m.tool_result.content for m in history if m.tool_result and m.tool_result.is_error]
+    failed = [m.tool_result.content for m in chat.history if m.tool_result and m.tool_result.is_error]
     if failed:
         raise SystemExit(f"{len(failed)} tool calls failed, the first with: {failed[0]}")
-    if HistoryStore(folder / "chats").load(chats.current.id).messages != tuple(history):
+    if HistoryStore(folder / "chats").load(chats.current.id).messages != chat.history:
         raise SystemExit("the saved chat is not the chat")
     return figures
 
