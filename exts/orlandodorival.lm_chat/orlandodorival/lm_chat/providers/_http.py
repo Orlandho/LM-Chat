@@ -10,6 +10,7 @@ Owner: work piece (a).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -34,6 +35,7 @@ _LOG = logging.getLogger(__name__)
 _MAX_ERROR_TEXT = 300
 _MAX_ERROR_BODY = 64 * 1024
 _MAX_JSON_BODY = 8 * 1024 * 1024
+ASK_WAIT_S = 3.0
 
 _STATUS_KINDS: dict[int, ProviderErrorKind] = {
     HTTPStatus.UNAUTHORIZED: ProviderErrorKind.AUTH,
@@ -557,6 +559,17 @@ class HttpClient:
         if not isinstance(parsed, dict):
             raise protocol_failure("response is not a JSON object")
         return cast("JsonObject", parsed)
+
+    async def ask(self, path: str) -> JsonObject:
+        """The JSON object at ``path``, or an empty one if it does not come within ``ASK_WAIT_S``.
+
+        For what is good to know but not worth an error, while the user waits.
+        """
+        try:
+            async with asyncio.timeout(ASK_WAIT_S):
+                return await self.get_json(path)
+        except (HttpFailure, TimeoutError):
+            return {}
 
     async def _status_failure(self, response: aiohttp.ClientResponse) -> HttpFailure:
         if self._proxy is not None and response.status == HTTPStatus.PROXY_AUTHENTICATION_REQUIRED:

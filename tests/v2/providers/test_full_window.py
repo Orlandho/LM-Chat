@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -20,7 +21,9 @@ from orlandodorival.lm_chat.agent._window import NO_ROOM_TEXT
 from orlandodorival.lm_chat.agent.events import CUT_TEXTS, answer_notice, shortened_text
 from orlandodorival.lm_chat.cli.output import event_json
 from orlandodorival.lm_chat.domain import ProviderErrorKind
-from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
+from orlandodorival.lm_chat.providers import ChatProvider, ProviderConfig, ProviderKind
+from orlandodorival.lm_chat.providers.base import ASSUMED_WINDOW
+from orlandodorival.lm_chat.providers.gemini import GeminiProvider
 from orlandodorival.lm_chat.providers.openai_compat import OpenAICompatProvider
 
 from ..agent.fakes import FakeTool
@@ -304,7 +307,8 @@ async def test_a_tool_call_that_fills_the_window_is_asked_for_again_with_more_ro
     refused = finished.new_messages[2].tool_result
     assert refused is not None
     assert "cut off by the end of the model's context window" in refused.content
-    assert [type(e).__name__ for e in chat.events].count("HistoryShortened") == 1
+    # This loop is new, so the long chat already starts with its oldest turn as an outline.
+    assert shortened(chat) == [HistoryShortened(0, turns=1), HistoryShortened(1)]
     assert finished.new_messages[-1].content == "Seven."
 
 
@@ -375,6 +379,10 @@ async def test_thinking_that_reaches_an_output_limit_keeps_its_error(server: Fak
 # What the server tells ---------------------------------------------------------------------
 
 
+def _gemini(server: FakeServer) -> ChatProvider:
+    return GeminiProvider(ProviderConfig(ProviderKind.GEMINI, server.base_url, api_key="test-key"))
+
+
 def _model(key: str, *instances: tuple[str, int], kind: str = "llm") -> dict[str, Any]:
     loaded = [{"id": name, "config": {"context_length": length}} for name, length in instances]
     return {"type": kind, "key": key, "loaded_instances": loaded, "max_context_length": 131_072}
@@ -413,6 +421,63 @@ async def test_a_catalog_can_tell_the_window_as_vllm_does(server: FakeServer) ->
     await provider.aclose()
 
 
+async def test_ollama_tells_the_context_of_the_models_it_has_loaded(server: FakeServer) -> None:
+    catalog = {"data": [{"id": "gemma:latest"}, {"id": "q:4b"}]}
+    server.script("GET", "/v1/models", Script(body=json.dumps(catalog)))
+    loaded = [
+        {"name": "gemma:latest", "model": "gemma:latest", "context_length": 4096},
+        {"name": "q:4b", "model": "q:4b", "context_length": 32_768},
+    ]
+    server.script("GET", "/api/ps", Script(body=json.dumps({"models": loaded})))
+    provider = OPENAI.make(server)
+    assert await provider.context_window("gemma") == 4096
+    assert await provider.context_window("q:4b") == 32_768
+    assert await provider.context_window("q") is None  # another tag is another model
+    await provider.aclose()
+
+
+async def test_the_catalog_of_a_cloud_is_read_once(server: FakeServer) -> None:
+    server.script("GET", "/v1/models", Script(body=json.dumps({"data": [{"id": "m", "context_length": 9}]})))
+    config = ProviderConfig(ProviderKind.OPENAI_COMPAT, server.base_url)
+    for upstream, catalogs in (("https://openrouter.ai/api/v1", 1), ("http://vllm:8000/v1", 2)):
+        server.requests.clear()
+        provider = OpenAICompatProvider(config, upstream_url=upstream)
+        assert [await provider.context_window("m") for _ in range(2)] == [9, 9]
+        assert [r.path for r in server.requests].count("/v1/models") == catalogs
+        await provider.aclose()
+
+
+@pytest.mark.parametrize(
+    ("make", "model", "path", "field"),
+    [
+        (ANTHROPIC.make, "claude", "/v1/models/claude", "max_input_tokens"),
+        (_gemini, "gemini-x", "/v1/models/gemini-x", "inputTokenLimit"),
+        (_gemini, "tunedModels/x", "/v1/tunedModels/x", "inputTokenLimit"),
+    ],
+)
+async def test_a_cloud_api_tells_the_window_of_a_model_once(
+    server: FakeServer, make: Callable[[FakeServer], ChatProvider], model: str, path: str, field: str
+) -> None:
+    provider = make(server)
+    for body in ("not json", "{}", json.dumps({field: None}), json.dumps({field: 0})):
+        server.script("GET", path, Script(body=body))
+        assert await provider.context_window(model) is None
+    server.script("GET", path, Script(body=json.dumps({field: 1_000_000})))
+    server.requests.clear()
+    assert [await provider.context_window(model) for _ in range(3)] == [1_000_000] * 3
+    assert [r.path for r in server.requests] == [path]
+    await provider.aclose()
+
+
+@pytest.mark.parametrize(
+    ("host", "window"),
+    [("https://api.openai.com/v1", 128_000), ("http://localhost:1234/v1", ASSUMED_WINDOW)],
+)
+def test_the_window_to_count_on_when_nobody_tells_it(host: str, window: int) -> None:
+    provider = OpenAICompatProvider(ProviderConfig(ProviderKind.OPENAI_COMPAT, host))
+    assert provider.assumed_window() == window
+
+
 async def test_a_server_that_does_not_answer_is_not_waited_for(
     server: FakeServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -422,6 +487,15 @@ async def test_a_server_that_does_not_answer_is_not_waited_for(
     async with asyncio.timeout(5):
         assert await provider.context_window("m") is None
     await provider.aclose()
+
+
+async def test_nor_is_a_cloud_api(server: FakeServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("orlandodorival.lm_chat.providers._http.ASK_WAIT_S", 0.1)
+    server.script("GET", "/v1/models/m", Script(body="{}", delay_s=30.0))
+    for provider in (ANTHROPIC.make(server), _gemini(server)):
+        async with asyncio.timeout(5):
+            assert await provider.context_window("m") is None
+        await provider.aclose()
 
 
 @pytest.mark.parametrize(

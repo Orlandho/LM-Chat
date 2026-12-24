@@ -238,6 +238,16 @@ def test_only_made_up_ids_are_normalised_and_links_are_kept() -> None:
     assert stable_ids({"id": f"gemini_{a}"}) == {"id": "generated-0"}
 
 
+def test_only_the_mark_for_the_cache_is_left_out_of_the_comparison() -> None:
+    mark: JsonObject = {"type": "ephemeral"}
+    old: JsonObject = {"system": [{"text": "s", "cache_control": mark}], "messages": [{"content": "q"}]}
+    new: JsonObject = {"system": [{"text": "s"}], "messages": [{"content": "q"}], "cache_control": mark}
+    assert stable_ids(old) == stable_ids(new)
+    assert stable_ids(old) != stable_ids({**new, "messages": [{"content": "q "}]})
+    assert stable_ids(old) != stable_ids({**new, "tool_choice": {"type": "none"}})
+    assert stable_ids(old) != stable_ids({**new, "cache_control": "a tool argument"})
+
+
 async def test_replay_reports_too_few_and_too_many_recorded_requests(tmp_path: Path) -> None:
     await record(tmp_path, move_call(), answer("Moved."))
     (cassette,) = find_cassettes(tmp_path)

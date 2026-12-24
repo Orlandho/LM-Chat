@@ -91,6 +91,8 @@ contract text is in each docstring.
     network, timeout or protocol failures; those become a `StreamError`. Only
     cancellation propagates. Closing the iterator releases the connection.
   - `list_models()` returns the model catalog.
+  - `context_window(model)` asks the server how many tokens a request and its answer can have
+    together, or returns None; it never raises. `assumed_window()` is what to count on then.
   - `aclose()` releases the session.
 - **`SceneGateway`**
   - Reads: `snapshot(limits)`, `describe_prim(path)`, `find_prims(query)`, and (added
@@ -143,10 +145,14 @@ contract text is in each docstring.
   - The loop decides what a request carries of the history. A refused turn is left out; if a
     tool that can change something had run in it, a note of the app names the tool. A request
     that does not fit the model's context window is sent again with the earlier turns as an
-    outline, then with long results of the current turn cut too, and `HistoryShortened` tells
+    outline, then with long results of the current turn cut too, then without the results of that
+    turn that the model has already seen, and `HistoryShortened` tells
     the host each time. The history itself stays complete (`agent/_conversation.py`).
     After an answer that filled the window, which gives no error, the next requests of that
     conversation go in the shorter form from the start (LMCHAT-110; `agent/_window.py`).
+    So that both stay rare, the loop estimates each request before it sends it. Over a limit it
+    leaves out the text of old tool results, and then the oldest turns go as an outline
+    (LMCHAT-90; `agent/_budget.py`).
 
 ### Error model
 
