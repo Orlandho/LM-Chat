@@ -77,18 +77,21 @@ no live OpenAI call has succeeded yet.
 - **A long conversation is shortened before it is too long** (`agent/_budget.py`). Before each request, LM
   Chat estimates its tokens. Over the limit, older content is left out until the conversation takes half of
   its room: first the text of old tool results, from the oldest on, then the oldest turns but the last two,
-  which go as the outline described below, and then the results of this turn that the model has already
-  seen. A result that the model has not seen yet always goes. In the place of a result, a line tells the
-  model what was left out: it can call a tool that only reads again, and it is told not to repeat an
-  external call only to see its output. The next messages go on in the same form. A notice says what is
-  left out the first time, and again when it is twice as much. The chat you see and the saved file stay
-  complete.
+  which go as the outline described below, and then the tool results of those two. What the model read in
+  this turn stays, whatever it takes, until less than an eighth of the context window is left for the
+  answer, or the server refuses if nobody tells the window: a model that has to read the same again may
+  never answer. A result that the model has not seen
+  yet always goes. In the place of a result, a line tells the model what was left out: it can call a tool
+  that only reads again, and it is told not to repeat an external call only to see its output. The next
+  messages go on in the same form. A notice says what is left out the first time, and again when it is
+  twice as much. The chat you see and the saved file stay complete.
 - **The limit** is the context window of the model minus a quarter for the answer (at most 32,000 tokens),
   and 60,000 tokens at most, so that a chat does not cost more and more with a model that takes a million.
-  LM Chat asks the server for the window, at most once per message and only when the conversation is not
-  short: Claude and Gemini tell it, and so do LM Studio, Ollama for a model that is loaded, and a server
-  whose model list has it, like vLLM or OpenRouter. If nobody tells, it counts on 32,000 tokens, or 128,000
-  for `api.openai.com`, and on less once the server refused a shorter request. `context_window` in the
+  LM Chat asks the server for the window, about once per message, less often if it does not tell, and only
+  when the conversation is not short: Claude and Gemini tell it, and so do LM Studio, Ollama for a model
+  that is loaded, and a server whose model list has it, like vLLM or OpenRouter. If nobody tells, it
+  counts on 32,000 tokens, or 128,000 for `api.openai.com`, and on less once the server refused a shorter
+  request. `context_window` in the
   [profile](#settings-file-and-keys) wins over all of that. Load a model again with more context, and the
   chat goes whole again.
 - If thinking fills most of the window and no answer comes, the turn ends with an error that says so. The
@@ -119,7 +122,10 @@ no live OpenAI call has succeeded yet.
 **Cost with Claude.** The adapter caches the tools, the system prompt and the conversation, so each request
 pays in full only for what is new (`providers/anthropic.py`). The cache lasts five minutes. A change of the
 stage changes the system prompt, which holds a summary of the scene, so the next message writes the
-conversation to the cache again. The CLI and the window do not report cost.
+conversation to the cache again. Writing costs a quarter more than sending without a cache. It is paid for
+nothing if no other request comes in time, as when you wait longer after an answer that used no tools. A
+server that refuses to cache the conversation, as Amazon Bedrock can, gets it without that mark. The CLI
+and the window do not report cost.
 `python scripts/measure_context.py` calculates it for long chats, with simulated answers. The
 [evaluation harness](../evals/README.md#run-it) does, from the reported tokens and
 [`prices.json`](../evals/prices.json), and stops at a cost cap.

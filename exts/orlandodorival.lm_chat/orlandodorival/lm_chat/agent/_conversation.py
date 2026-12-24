@@ -166,7 +166,7 @@ def clear(message: Message, effects: Effects) -> Message:
     size, effect = len(result.content), effects.get(result.tool_name)
     if effect is ToolEffect.READ:
         text = CLEARED_READ.format(size=size)
-    elif effect is ToolEffect.WRITE:
+    elif effect is ToolEffect.WRITE and result.trusted:  # what is not trusted is never quoted
         text = CLEARED_WRITE.format(start=_cut(result.content, _CHANGE_CHARS))
     elif _ran(result):
         text = CLEARED_EXTERNAL.format(size=size)
