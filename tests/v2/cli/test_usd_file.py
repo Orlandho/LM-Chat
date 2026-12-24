@@ -81,9 +81,33 @@ def test_a_stage_that_usd_could_not_open_again_is_not_saved(tmp_path: Path, name
     assert has_prim(open_stage(file), "/World/New")
 
 
-def test_a_failed_undo_keeps_what_usd_cannot_read(tmp_path: Path) -> None:
+# As text: a crate file can hold it.
+_LEAVES_A_LIST = 'stage.GetRootLayer().customLayerData = {"tags": ["a", "b"]}'
+
+
+@pytest.mark.parametrize(
+    "code",
+    [_LEAVES_A_LIST, 'stage.DefinePrim("/World/New", "Not a type")'],
+    ids=["list in a dictionary", "type name with spaces"],
+)
+def test_a_text_file_that_usd_could_not_open_again_does_not_replace_another(
+    tmp_path: Path, code: str
+) -> None:
+    file, other = sample_stage(tmp_path, "stage.usda"), sample_stage(tmp_path, "other.usda")
+    original, files = file.read_bytes(), sorted(tmp_path.iterdir())
+    stage = open_stage(file)
+    assert StagePythonExecutor(stage).execute(code).error is None
+    for save in (stage.save, lambda: stage.export(other)):
+        with pytest.raises(SceneError, match="USD cannot read what it would hold, so no file changed"):
+            save()
+    assert file.read_bytes() == other.read_bytes() == original
+    assert sorted(tmp_path.iterdir()) == files
+
+
+@pytest.mark.parametrize("code", [_LEAVES_WHAT_USD_CANNOT_READ, _LEAVES_A_LIST], ids=["expression", "list"])
+def test_a_failed_undo_keeps_what_usd_cannot_read(tmp_path: Path, code: str) -> None:
     stage = open_stage(copy_example(tmp_path))
-    StagePythonExecutor(stage).execute(_LEAVES_WHAT_USD_CANNOT_READ)
+    assert StagePythonExecutor(stage).execute(code).error is None
     root = usd_stage(stage).GetRootLayer()
     before, text = stage.checkpoint(), root.ExportToString()
     stage.gateway.apply((CreatePrim("/World/New", "Cube"),))
@@ -143,6 +167,43 @@ def test_an_undo_that_cannot_restore_one_layer_changes_none(tmp_path: Path) -> N
     with pytest.raises(SceneError, match="could not restore the stage: USD cannot read what"):
         stage.restore(before)
     assert [layer.ExportToString() for layer in layers] == edited
+
+
+def test_an_undo_that_cannot_read_a_reference_again_changes_no_layer(tmp_path: Path) -> None:
+    reference = tmp_path / "part.usda"
+    reference.write_text('#usda 1.0\n(\n    defaultPrim = "Part"\n)\ndef "Part"\n{\n}\n', encoding="utf-8")
+    file = tmp_path / "root.usda"
+    file.write_text(
+        '#usda 1.0\ndef Xform "World" (\n    references = @./part.usda@\n)\n{\n}\n', encoding="utf-8"
+    )
+    stage = open_stage(file)
+    before = stage.checkpoint()
+    layers = [usd_stage(stage).GetRootLayer(), pxr("Sdf").Layer.FindOrOpen(str(reference))]
+    for layer in layers:
+        pxr("Sdf").CreatePrimInLayer(layer, "/New")
+    edited = [layer.ExportToString() for layer in layers]
+    reference.write_text("#usda 1.0\nnot USD", encoding="utf-8")
+    with pytest.raises(SceneError, match="could not restore the stage"):
+        stage.restore(before)
+    assert [layer.ExportToString() for layer in layers] == edited
+
+
+def test_an_undo_puts_back_a_reference_that_the_stage_uses_again(tmp_path: Path) -> None:
+    """While the edited stage does not use it, only the restored root layer shows that it must."""
+    reference = tmp_path / "part.usda"
+    reference.write_text('#usda 1.0\n(\n    defaultPrim = "Part"\n)\ndef "Part"\n{\n}\n', encoding="utf-8")
+    file = tmp_path / "root.usda"
+    file.write_text(
+        '#usda 1.0\ndef Xform "World" (\n    references = @./part.usda@\n)\n{\n}\n', encoding="utf-8"
+    )
+    stage = open_stage(file)
+    before = stage.checkpoint()
+    part = pxr("Sdf").Layer.FindOrOpen(str(reference))
+    pxr("Sdf").CreatePrimInLayer(part, "/Part/New")
+    usd_stage(stage).GetPrimAtPath("/World").GetReferences().ClearReferences()
+    assert part.identifier not in {layer.identifier for layer in usd_stage(stage).GetUsedLayers()}
+    stage.restore(before)
+    assert not has_prim(stage, "/World/New")
 
 
 @pytest.mark.parametrize("name", ["broken.usda", "broken.usdc"])

@@ -31,8 +31,11 @@ LM Chat on Kit 110.4, and less that a newer Kit can break.
 - CLI and MCP server: moving or grouping a prim that a path expression names, such as that of a collection, to a
   path with an accent or another letter outside a to z is refused. LM Chat made the move, and USD could not
   open the file after it was saved. (LMCHAT-117)
-- CLI and MCP server: a stage with a path expression that USD could not read again is not saved, and the
-  original file stays as it was. A failed edit no longer empties such an expression. (LMCHAT-117)
+- CLI and MCP server: before a save replaces a file, LM Chat reads what it wrote. When USD cannot read it, the
+  original file stays as it was. Until now such a save could leave only a file that does not open: with one of
+  those expressions, or with a Python list that `run_python` put in `customLayerData`. (LMCHAT-117)
+- CLI and MCP server: with such content, a failed edit is undone in full, and an undo that cannot put back one
+  layer changes none. (LMCHAT-117)
 
 ### For contributors
 

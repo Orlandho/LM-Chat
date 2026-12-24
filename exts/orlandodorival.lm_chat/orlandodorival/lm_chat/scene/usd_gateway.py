@@ -59,7 +59,6 @@ from .usd_read import (
     verify_op,
 )
 from .usd_reparent import PrimMover
-from .usd_text import unreadable
 from .usd_values import check_transform_fits, coerce_attribute_value, set_common_ops
 
 _LOGGER = logging.getLogger(__name__)
@@ -106,15 +105,14 @@ class UsdSceneGateway(SceneGateway):
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
         """See ``SceneGateway.apply``.
 
-        The root layer is saved with ``ExportToString`` before the batch and restored
-        with ``ImportFromString`` if an op fails. A layer that USD could not read back from its
-        text is copied instead, which takes longer.
+        The root layer is copied before the batch and restored from the copy if an op fails. A copy
+        as text would not do: USD can write text that it cannot read back (see ``usd_file``).
         """
         if not ops:
             return ApplyResult(applied=0)
         layer = self._stage.GetRootLayer()
-        saved = layer.ExportToString()
-        copy = _copy(layer) if unreadable(saved, quick=True) else None
+        saved = Sdf.Layer.CreateAnonymous(".usda")
+        saved.TransferContent(layer)
         created: list[str] = []
         mover = PrimMover(self._stage, layer)
         try:
@@ -124,10 +122,10 @@ class UsdSceneGateway(SceneGateway):
                     if new_path is not None:
                         created.append(new_path)
         except _OpFailedError as failure:
-            error = SceneApplyError(
-                failure.index, failure.reason, rolled_back=self._restore(layer, saved, copy)
-            )
-            raise error from failure.__cause__
+            rolled_back = self._restore(layer, saved)
+            raise SceneApplyError(
+                failure.index, failure.reason, rolled_back=rolled_back
+            ) from failure.__cause__
         stale, followers = mover.stale_layers(), mover.followers()
         return ApplyResult(
             applied=len(ops),
@@ -197,21 +195,13 @@ class UsdSceneGateway(SceneGateway):
         mover.move(moves)
         return str(group_path)
 
-    def _restore(self, layer: Sdf.Layer, saved: str, copy: Sdf.Layer | None) -> bool:
+    def _restore(self, layer: Sdf.Layer, saved: Sdf.Layer) -> bool:
         try:
-            if copy:
-                layer.TransferContent(copy)
-            restored = bool(copy) or bool(layer.ImportFromString(saved))
+            layer.TransferContent(saved)
         except Exception:
             _LOGGER.exception("could not restore the root layer after a failed batch")
             return False
-        return restored and layer.ExportToString() == saved
-
-
-def _copy(layer: Sdf.Layer) -> Sdf.Layer:
-    copy = Sdf.Layer.CreateAnonymous(".usda")
-    copy.TransferContent(layer)
-    return copy
+        return layer.ExportToString() == saved.ExportToString()
 
 
 def _set_transform(prim: Usd.Prim, translate: Vec3 | None, rotate: Vec3 | None, scale: Vec3 | None) -> None:
