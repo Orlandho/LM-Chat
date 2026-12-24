@@ -59,8 +59,8 @@ from .port import (
     LiveCall,
     LiveClient,
     LiveStage,
-    LoopClock,
     PreparedCall,
+    SystemClock,
 )
 from .questions import MAX_IN_A_ROW, MAX_SHOWN_CHARS, PAUSE_SECONDS, NotAsked, Questions, name_of
 
@@ -176,7 +176,7 @@ class SceneHost(LiveStage):
         on_change: Callable[[], None] = _nothing,
         on_call: CallObserver | None = None,
     ) -> None:
-        self.questions = Questions(clock or LoopClock(), chat_is_busy)
+        self.questions = Questions(clock or SystemClock(), chat_is_busy)
         self._chat_is_busy = chat_is_busy
         self._on_change = on_change
         self._gateway = RecordingGateway(scene)

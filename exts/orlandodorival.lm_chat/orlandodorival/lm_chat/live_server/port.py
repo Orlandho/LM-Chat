@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
@@ -39,7 +40,7 @@ class Clock(Protocol):
     """The time that calls are measured with."""
 
     def time(self) -> float:
-        """Seconds that only go up."""
+        """Seconds that only go up. It can be asked from a click too, when no loop runs (``SystemClock``)."""
         ...
 
     async def sleep(self, seconds: float) -> None:
@@ -47,12 +48,16 @@ class Clock(Protocol):
         ...
 
 
-class LoopClock:
-    """The time of the running asyncio loop."""
+class SystemClock(Clock):
+    """``time.monotonic``, which asyncio's own loops measure with too.
+
+    It does not ask the loop on purpose. In Omniverse the code of a button runs on the thread of the loop, but
+    between two of its steps: no loop is running then, and ``asyncio.get_running_loop`` raises.
+    """
 
     def time(self) -> float:
-        """``loop.time()``."""
-        return asyncio.get_running_loop().time()
+        """See ``Clock.time``."""
+        return time.monotonic()
 
     async def sleep(self, seconds: float) -> None:
         """``asyncio.sleep``."""
@@ -75,7 +80,7 @@ class LiveCall:
 
     ``id`` is unique from the start of the server to its close. ``arguments`` is as the client sent it:
     any JSON object, not checked against the schema of the tool. ``deadline`` is in the time of the
-    server's clock (``loop.time()``, unless the host gave another).
+    server's clock (``SystemClock``, unless the host gave another).
 
     The host cannot start or end a call: that is in ``calls.ServedCall``, for the server only.
     """

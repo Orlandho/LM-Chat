@@ -33,7 +33,7 @@ from ..agent.tool_executor import CallObserver, CallReport
 from ..domain.errors import ConfigError
 from ..live_server.host import SceneHost
 from ..live_server.limits import Limits
-from ..live_server.port import Clock, LiveServerError, LoopClock
+from ..live_server.port import Clock, LiveServerError, SystemClock
 from ..live_server.questions import MAX_IN_A_ROW, PAUSE_SECONDS, Questions, QuestionView
 from ..live_server.security import LOOPBACK
 from ..live_server.server import PATH, LiveServer
@@ -102,7 +102,7 @@ class LiveController:
         ``settings_path`` None is the user's settings file. The token is always next to it.
         """
         self._settings_path = settings_path
-        self._clock = clock or LoopClock()
+        self._clock = clock or SystemClock()
         self._limits = limits
         self._windows = windows
         self._host = SceneHost(

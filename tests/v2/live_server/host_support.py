@@ -30,6 +30,7 @@ from orlandodorival.lm_chat.scene.gateway import SceneGateway
 from orlandodorival.lm_chat.scene.usd_file import UsdFileStage
 
 from ..cli.helpers import CRATE, copy_example
+from .omni_ui import between_frames
 from .support import ManualClock, until
 
 
@@ -89,7 +90,8 @@ class User:
         """Read question ``count`` and click."""
         question = await self.sees(count)
         await self.reads()
-        assert self.questions.answer(question.number, approve=approve)
+        with between_frames():
+            assert self.questions.answer(question.number, approve=approve)
 
 
 async def turns(count: int = 5) -> None:

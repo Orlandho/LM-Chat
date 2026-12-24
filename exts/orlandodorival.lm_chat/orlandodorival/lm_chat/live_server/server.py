@@ -32,7 +32,7 @@ from aiohttp import web
 from .calls import CallRunner
 from .limits import Limits
 from .messages import INTERNAL_ERROR, INVALID_REQUEST, RpcError, error_message
-from .port import Clock, LiveServerError, LiveStage, LoopClock
+from .port import Clock, LiveServerError, LiveStage, SystemClock
 from .protocol import Answer, McpProtocol
 from .security import LOOPBACK, Gatekeeper, Refusal
 
@@ -72,7 +72,7 @@ class LiveServer:
         self._gatekeeper = Gatekeeper(token)
         self._wanted_port = port
         self._limits = limits or Limits()
-        self._clock = clock or LoopClock()
+        self._clock = clock or SystemClock()
         self._lock = asyncio.Lock()
         self._running: _Running | None = None
 
