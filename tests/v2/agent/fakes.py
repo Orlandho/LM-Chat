@@ -9,6 +9,8 @@ import json
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from typing import cast
 
+import pytest
+
 from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalGate, ApprovalRequest, ToolExecutor
 from orlandodorival.lm_chat.domain import (
     Done,
@@ -100,6 +102,16 @@ class FakeGate(ApprovalGate):
         if self.raise_error:
             raise RuntimeError("dialog crashed")
         return self.decision
+
+
+class LoopClock:
+    """The clock of the running event loop. ``ahead`` moves it forward, so no test waits for a time limit."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.ahead = 0.0
+        loop = asyncio.get_running_loop()
+        real = loop.time
+        monkeypatch.setattr(loop, "time", lambda: real() + self.ahead)
 
 
 class FakeTool(Tool):

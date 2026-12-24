@@ -23,18 +23,23 @@ class AgentBudgets:
     ``max_calls_per_round``: calls beyond it get an error result without running.
     ``tool_timeout_s``: applies to awaiting tools (MCP); synchronous tools cannot be
         interrupted.
+    ``approval_timeout_s``: how long a call that needs an approval waits for the answer. Then
+        it is refused, and the turn goes on. None, the default: until somebody answers.
     """
 
     max_tool_rounds: int = 8
     max_repairs: int = 2
     max_calls_per_round: int = 8
     tool_timeout_s: float = 120.0
+    approval_timeout_s: float | None = None
 
     def __post_init__(self) -> None:
         if self.max_tool_rounds < 1 or self.max_calls_per_round < 1:
             raise ValueError("max_tool_rounds and max_calls_per_round must be >= 1")
         if self.max_repairs < 0 or self.tool_timeout_s <= 0:
             raise ValueError("max_repairs must be >= 0 and tool_timeout_s > 0")
+        if self.approval_timeout_s is not None and not self.approval_timeout_s > 0:
+            raise ValueError("approval_timeout_s must be > 0, or None for no limit")
 
 
 @dataclass(frozen=True, slots=True)

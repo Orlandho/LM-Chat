@@ -115,6 +115,7 @@ The window and the CLI read the same variables, so a server or a container needs
 | `LM_CHAT_PROVIDER` | The profile to use: one of the settings file, or a name of the table above. The aliases of `--provider` work too, such as `claude` | `--provider` |
 | `LM_CHAT_BASE_URL` | The address of that profile's server, `http://` or `https://`, with its version path, such as `/v1` | none |
 | `LM_CHAT_MODEL` | The model of that profile | `--model` |
+| `LM_CHAT_APPROVAL_WITHOUT_WINDOW` | What is approved where there is [no window to ask in](#approvals-without-a-window): `deny-all` or `approve-writes` | The CLI ignores it, and has `--approve-writes` and `--deny-all` |
 | `LM_CHAT_STORAGE_PATH` | The folder of the saved chats, instead of `~/.lm_chat/sessions`. The CLI saves no chats | none |
 | `OPENAI_API_KEY` and the others of the table above, or those in `api_key_env` | API keys | none |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | The [proxy](#proxy) for the connection to the model | none |
@@ -131,7 +132,8 @@ The window and the CLI read the same variables, so a server or a container needs
   key must not go to the server of another.
 - An unknown provider or an address that is not valid is an error: the CLI exits with 2, and the window
   says "Not connected" with the reason. If the file of `LM_CHAT_SETTINGS_PATH` does not exist, the built-in
-  settings are used, with a warning.
+  settings are used, with a warning. A value of `LM_CHAT_APPROVAL_WITHOUT_WINDOW` that is not valid is
+  `deny-all`, with a warning.
 
 In a container:
 
@@ -175,8 +177,9 @@ too, and lower case wins.
    "profiles": [{"name": "LM Studio", "kind": "openai_compat",
                  "base_url": "http://localhost:1234/v1", "default_model": ""}],
    "mcp_servers": [{"name": "files", "command": "my-mcp-server", "args": [], "enabled": true}],
-   "budgets": {"max_tool_rounds": 8, "max_repairs": 2},
-   "allow_python_in_kit": false}
+   "budgets": {"max_tool_rounds": 8, "max_repairs": 2, "approval_timeout_s": null},
+   "allow_python_in_kit": false,
+   "approval_without_window": "deny-all"}
   ```
 
   A v1 file is read too. A missing file gives built-in defaults with LM Studio active.
@@ -185,7 +188,16 @@ too, and lower case wins.
   values (`"8080"`, not `8080`), and `enabled` is `true` or `false` without quotes. A server
   that breaks one of these rules is not started.
 - Each MCP server has 60 s in total to start and list its tools (`tools/mcp.py`). One that does
-  not is stopped and skipped, with a message, and the others still work.
+  not is stopped and skipped, with a message, and the others still work. LM Chat goes on trying to
+  start it in the background, first after 5 s and then less and less often, up to once every 5 minutes.
+  When it runs, the model has its tools from the next message on.
+- Each try runs the server's `command` again. A server that runs but does not answer in those 60 s is
+  started 3 times in a row at most, because it may open a page to sign in each time (`npx mcp-remote`
+  does). A warning then says so. Finish the sign-in, or run the command once in a terminal if it has
+  something to download, and turn the LM Chat extension off and on, or restart the command line.
+- An MCP server that goes down later is started again when one of its tools is called next, up to 3
+  times in 10 minutes. The call that was running when it went down fails and is not sent again,
+  because it may have done its work.
 - API keys: each profile can name environment variables in `api_key_env`. The first
   non-empty one wins; the key stored in the file (`api_key`) is the fallback. An empty
   key sends no auth header.
@@ -209,6 +221,44 @@ too, and lower case wins.
 - If the provider cannot be reached at startup (for example, LM Studio is not running), the
   Kit window opens and its status reads "Not connected: …" with the reason, or with a pointer
   to the Kit log for an unexpected error. The CLI prints the reason and exits with 1.
+- In Kit you do not have to connect again when you start the model later. LM Chat keeps trying by itself,
+  after 2 s and then less and less often, up to once a minute. It does so when the server does not answer, is
+  busy or lists no model, and the status says it. To go on at once, send your message: LM Chat tries right
+  then, and sends the message if it can. If it cannot, the text goes back to the prompt.
+- What waiting cannot change is not tried again: a key that the server rejects, an address where another web
+  server answers, or an error in the settings. The settings file is not read at each try. After you change
+  it, turn the LM Chat extension off and on.
+- If the model goes away in the middle of a chat, that turn ends with the error. Nothing is sent again by
+  itself, because a tool may already have changed something. Start the model and send the next message.
+
+## Approvals without a window
+
+A change to the stage, code and the tools of MCP servers need an approval. On a server without a screen there
+is no prompt and nobody to answer it, so a rule that you choose before the start decides at once. It is the
+field `approval_without_window` of the settings file, or the variable `LM_CHAT_APPROVAL_WITHOUT_WINDOW`, which
+wins over the file:
+
+| Value | What runs |
+|---|---|
+| `deny-all`, the default | Nothing that needs an approval. The model can only read the stage |
+| `approve-writes` | The changes to the stage that "Approve stage changes for this session" covers in the window |
+
+- **No value approves code.** `run_python` and the tools of MCP servers are always refused without a window. So is
+  a change that can bring in code or make Omniverse contact another machine, such as the code of a Script Node
+  ([the list, and what it misses](SECURITY_MODEL.md#what-is-not-protected)).
+- The model is told that the call is not allowed here and that nobody was asked, and the chat goes on.
+- Any other value is `deny-all`, with a warning in the log that names the valid ones. So is the field more than
+  once in the file, unless all of them say `approve-writes`. Write the values exactly as they are here.
+- The rule is read when LM Chat connects. To change it, change the file and turn the extension off and on, or
+  set the variable and restart Omniverse.
+- With a window, the prompt asks as always, and this setting does nothing. The CLI ignores it too: its options
+  [`--approve-writes` and `--deny-all`](CLI.md) decide.
+
+**A time limit.** `approval_timeout_s`, in `budgets`, is how many seconds a request for approval waits for an
+answer. By default it is `null`: the prompt waits until somebody answers. When the time runs out, the prompt closes,
+the call does not run, and the model is told that nobody answered. An approval after that changes nothing. It is
+not a denial, so the model may ask again. The CLI has no such limit: a line that you type late would answer its next
+question.
 
 ## Python code in Kit
 
@@ -254,6 +304,78 @@ Then turn the LM Chat extension off and on in **Window > Extensions**, or restar
   [security model](SECURITY_MODEL.md#run_python-is-trusted-code-not-a-sandbox).
 - The CLI reads the same file but ignores this field. It has its own switch,
   [`--enable-run-python`](CLI.md).
+
+## Without a window
+
+The Kit setting `/exts/orlandodorival.lm_chat/window` says whether LM Chat creates its window:
+
+| Value | Window |
+|---|---|
+| `auto` (default) | If the app has an interface: `omni.ui` and a main window (`omni.kit.uiapp` or `omni.kit.mainwindow`) |
+| `on` | Always, if `omni.ui` is there. If it is not, the log has a warning and LM Chat goes on without the window |
+| `off` | Never |
+
+`true` and `false` work as `on` and `off`. Any other value counts as `auto`, with a warning. Set it in the
+`.kit` file of your app or when you start it, for example with `--/exts/orlandodorival.lm_chat/window=off`. It
+is read when the extension starts. If you turn on the interface of a running app later, turn LM Chat off and
+on to get its window.
+
+- `--no-window` hides the window of an app, but the app keeps its interface, so `auto` still creates the chat
+  window and LM Chat waits for an approval that nobody can give. For such an app on a server, use `off`.
+- Without the window there is nobody to ask, so [a rule decides](#approvals-without-a-window). By default the
+  agent only reads: every change is refused, and the model is told so. `run_python` and the tools of MCP
+  servers are always refused.
+- The status, the notices and the errors of the model's server go to the log. What was said in the chat
+  does not: of a message that could not be sent, the log says why, without its text. But some servers repeat
+  part of a request in the error with which they refuse it. LM Chat cuts that text to 300 characters and
+  takes the key out. Kit shows only warnings and errors in the console unless you start it with `--info`.
+- The settings file, the environment variables and the saved chats work as with the window.
+
+Python code inside the app sends the messages. For example, `ask_lm_chat.py`:
+
+```python
+import asyncio
+
+import omni.kit.app
+import omni.usd
+from orlandodorival.lm_chat.kit.extension import get_extension
+
+
+async def ask(text: str) -> str:
+    controller = get_extension().controller
+    for _ in range(600):  # up to a minute, for the server of the model and the MCP servers
+        if controller.connected:
+            break
+        await asyncio.sleep(0.1)
+    before = len(controller.history)  # the last saved chat goes on
+    turn = controller.submit(text)
+    if turn is None:  # it cannot connect, or another message has no answer yet
+        return controller.status
+    await turn
+    new = controller.history[before:]
+    if not new:  # not sent: the model is still not there
+        return controller.status
+    return new[-1].content if new[-1].role == "assistant" else "No answer. The log says why."
+
+
+async def main() -> None:
+    try:
+        opened, error = await omni.usd.get_context().open_stage_async("C:/scenes/robot.usda")
+        print(await ask("What is in the stage?") if opened else error)
+    finally:  # without this, an error would leave Kit running
+        omni.kit.app.get_app().post_quit()
+
+
+asyncio.ensure_future(main())
+```
+
+Kit runs a script with [`--exec`](https://docs.omniverse.nvidia.com/kit/docs/kit-manual/107.0.3/guide/python_scripting.html):
+
+```text
+kit --no-window --ext-folder <folder> --enable omni.kit.loop-default --enable orlandodorival.lm_chat --exec ask_lm_chat.py
+```
+
+This has been tested only outside Kit so far ([QA matrix](QA_MATRIX.md)).
 
 ## Saved chats in the Kit window
 

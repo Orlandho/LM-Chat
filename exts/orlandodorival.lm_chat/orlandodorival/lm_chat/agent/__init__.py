@@ -2,7 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Agent layer: turn loop, tool executor, approval port and UI events."""
 
-from .approval import ApprovalDecision, ApprovalGate, ApprovalRequest, SessionApproval
+from .approval import (
+    ApprovalDecision,
+    ApprovalGate,
+    ApprovalRequest,
+    ApprovalRule,
+    RuleApproval,
+    SessionApproval,
+)
 from .events import (
     AgentEvent,
     CutBy,
@@ -26,6 +33,7 @@ __all__ = [
     "ApprovalDecision",
     "ApprovalGate",
     "ApprovalRequest",
+    "ApprovalRule",
     "CallScope",
     "CutBy",
     "HistoryShortened",
@@ -33,6 +41,7 @@ __all__ = [
     "ReadyCall",
     "RetryScheduled",
     "RoundStarted",
+    "RuleApproval",
     "SessionApproval",
     "ToolCallFinished",
     "ToolCallStarted",
