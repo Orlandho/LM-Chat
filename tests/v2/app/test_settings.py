@@ -743,6 +743,37 @@ def test_profiles_that_cannot_be_used_have_a_warning(
     assert ("provider profile #1 skipped" in caplog.text) is (isinstance(profiles, list) and profiles != [])
 
 
+@pytest.mark.parametrize(
+    "file",
+    [
+        {"profile": [{"name": "Mine", "base_url": "http://localhost:1/v1"}]},
+        {"schema_version": 2, "base_url": "http://localhost:1/v1"},
+        {"providers": {"Mine": "http://localhost:1/v1"}},
+    ],
+)
+def test_a_profile_in_the_wrong_place_has_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, file: dict[str, object]
+) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, file)
+    assert SettingsStore(path).load().profiles == default_settings().profiles
+    assert "no valid provider profile" in caplog.text
+    assert ("provider profile 'Mine' skipped" in caplog.text) is ("providers" in file)
+    assert "localhost" not in caplog.text
+
+
+def test_only_what_is_not_about_profiles_can_go_without_that_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A new field of the settings has to be added to the list too."""
+    path = tmp_path / "settings.json"
+    everything = to_json(default_settings())
+    del everything["profiles"]
+    _write(path, everything)
+    assert SettingsStore(path).load() == default_settings()
+    assert not caplog.records
+
+
 @pytest.mark.parametrize("file", [{}, {"allow_python_in_kit": True}, {"budgets": {"max_tool_rounds": 3}}])
 def test_a_file_with_only_what_the_user_changed_has_no_warning(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, file: dict[str, object]

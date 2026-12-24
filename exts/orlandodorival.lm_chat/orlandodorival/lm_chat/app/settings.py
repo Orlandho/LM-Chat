@@ -122,6 +122,20 @@ _V1_PLACEHOLDER_MODELS = frozenset(
         "local-model",
     }
 )
+# A file with nothing else has no profile on purpose. One more field can be ``profiles`` with a typo.
+_NOT_ABOUT_PROFILES = frozenset(
+    {
+        "schema_version",
+        "active_profile",
+        "live_server",
+        "mcp_servers",
+        "budgets",
+        "allow_python_in_kit",
+        "approval_without_window",
+        "activity_log",
+        "activity_detail",
+    }
+)
 _PYTHON_FIELD = r'"allow_python_in_kit"\s*:\s*(?:true|false)'
 _PYTHON_THEN_FIELD = re.compile(rf'({_PYTHON_FIELD})(?=\s*")')
 _VALUE_THEN_PYTHON = re.compile(rf'(?<=[\w"\]}}])(?=\s*{_PYTHON_FIELD})')
@@ -406,11 +420,22 @@ def _servers_json(settings: AppSettings) -> JsonValue:
 
 
 def _without_link(path: Path) -> Path:
-    """``path``, or the file that it leads to if it is a link: some people keep their settings elsewhere."""
+    """``path``, or the file that it leads to if it is a link: some people keep their settings elsewhere.
+
+    Raises:
+        ConfigError: the folder of that file is not there, as when its disk is not connected.
+    """
     try:
-        return path.resolve() if path.is_symlink() else path
-    except (OSError, RuntimeError):  # a link that leads nowhere: reading it says so
+        if not path.is_symlink():
+            return path
+        target = path.resolve()
+        if target.parent.is_dir():
+            return target
+    except OSError:  # reading the file says what is wrong
         return path
+    except RuntimeError:  # a link that leads to itself
+        pass
+    raise ConfigError(f"{path.name} is a link to a folder that is not there")
 
 
 # --- parsing helpers -------------------------------------------------------------
@@ -673,7 +698,7 @@ def _finish(
     profiles: tuple[ProviderProfile, ...], active: str, data: JsonObject, budgets: AgentBudgets
 ) -> AppSettings:
     if not profiles:
-        if data.get("profiles") is not None or data.get("providers") is not None:  # else nobody wanted others
+        if data.keys() - _NOT_ABOUT_PROFILES:  # else the user did not try to add one
             _LOG.warning("settings: no valid provider profile; using the default profiles")
         defaults = default_settings()
         profiles, fallback = defaults.profiles, defaults.active_profile
@@ -768,7 +793,10 @@ def _from_v1(data: JsonObject) -> AppSettings:
     entries: list[tuple[str, ProviderProfile | Exception]] = []
     if isinstance(providers, dict):
         for name, raw in providers.items():
-            if not isinstance(raw, dict) or _v1_is_cluster(name, cast("JsonObject", raw)):
+            if not isinstance(raw, dict):
+                entries.append((repr(name), ValueError("a provider profile must be an object")))
+                continue
+            if _v1_is_cluster(name, cast("JsonObject", raw)):
                 continue
             try:
                 entries.append((repr(name), _v1_profile(name, cast("JsonObject", raw))))

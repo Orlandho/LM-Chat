@@ -213,7 +213,8 @@ too, and lower case wins.
   ```
 
   A v1 file is read too. A missing file gives built-in defaults with LM Studio active.
-  Fields that you leave out keep their defaults, so the file can hold only what you change.
+  Fields that you leave out keep their defaults, so the file can hold only what you change. `profiles` is one of
+  them: if you write it, it replaces the whole built-in list.
   Invalid entries are skipped with a warning that names the entry, never a value.
   `mcp_servers` is a list. In each server, `args` holds only strings, `env` has only string
   values (`"8080"`, not `8080`), and `enabled` is `true` or `false` without quotes. A server
@@ -251,7 +252,7 @@ too, and lower case wins.
   | `max_tool_rounds` | 8 | Answers of the model that ask for tools |
   | `max_repairs` | 2 | Those answers with a call that is not valid |
   | `max_calls_per_round` | 8 | Calls that run from one answer |
-  | `tool_timeout_s` | 120 | Seconds for a call to an MCP server |
+  | `tool_timeout_s` | 120 | Seconds for a call to an MCP server, 600 at most |
   | `approval_timeout_s` | `null`, no limit | [Seconds to answer a request for approval](#approvals-without-a-window) |
 
   [What happens at each limit](SECURITY_MODEL.md#budgets-and-limits).

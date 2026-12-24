@@ -166,6 +166,17 @@ def test_the_switch_writes_the_file_that_a_link_leads_to(store: SettingsStore, e
     assert [path.name for path in real.parent.iterdir()] == [real.name]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows makes links only for an administrator")
+@pytest.mark.parametrize("target", ["not_connected/lm_chat.json", "settings.json"], ids=["no folder", "loop"])
+def test_the_switch_does_not_make_the_folder_that_a_link_leads_to(store: SettingsStore, target: str) -> None:
+    """It can be on a disk that is not connected: its file would still say the old choice."""
+    store.path.symlink_to(target)
+    with pytest.raises(ConfigError):
+        store.switch_live_server(on=True)
+    assert store.path.is_symlink()
+    assert not (store.path.parent / "not_connected").exists()
+
+
 @pytest.mark.parametrize("content", ["{", "[]", '{"a": tru}'])
 def test_the_switch_leaves_a_damaged_file_alone(store: SettingsStore, content: str) -> None:
     write(store, content)
