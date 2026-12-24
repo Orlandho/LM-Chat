@@ -24,7 +24,8 @@ Rules:
     - A v1 file is never written: continuing its chat saves a copy (``record``).
     - One host per history folder at a time. A second one restores the same newest chat. No save
       replaces what another host wrote: who saves second goes on in a file of its own, and
-      both chats are listed. ``record`` writes a chat again that another host deleted;
+      both chats are listed. ``take_split_notice`` and ``record_before_leaving`` have the words for
+      the user. ``record`` writes a chat again that another host deleted;
       ``record_before_leaving`` and ``record_at_exit``, which the user did not ask for, do not
       restore its file.
     - An operation the user asked for that fails (a save, opening or deleting a chat)
@@ -163,6 +164,7 @@ class SessionManager:
         self._index: dict[str, SessionSummary] = {}
         self._current = self._fresh()
         self._save: _Save | None = None  # the last one that a thread does, until its result is taken
+        self._split: str | None = None  # what ``take_split_notice`` returns
 
     @property
     def store(self) -> HistoryStore:
@@ -201,6 +203,7 @@ class SessionManager:
             return None
         save.write(limit_s)
         self._save = None
+        self._note_split(save.session)
         if save.error is not None:
             old_id, self._current = self._current.id, save.session
             if old_id != self._current.id and (listed := self._index.get(old_id)) is not None:
@@ -210,6 +213,22 @@ class SessionManager:
             return _why_not_saved(save.error)
         self._set_saved(save.session)
         return None
+
+    def take_split_notice(self) -> str | None:
+        """What to tell the user when a save after a turn left the current session in a file of its own.
+
+        That is so when another host had changed its file. Each time, it is returned once.
+        """
+        notice, self._split = self._split, None
+        return notice
+
+    def _note_split(self, saved: ChatSession) -> None:
+        """Keep the notice, if ``saved``, the current session as a save left it, is another chat now."""
+        old_id = self._current.id
+        if saved.id != old_id and not goes_on_in(old_id, saved.id):
+            self._split = (
+                f'"{saved.title}" had changed in another window, so yours goes on as a separate chat.'
+            )
 
     def _finish_save_to_leave(self) -> None:
         """``finish_save`` before another session takes the place of the current one.
@@ -331,6 +350,7 @@ class SessionManager:
         if session_id != self._current.id:
             return False
         self._current = self._fresh()
+        self._split = None
         return True
 
     def record(self, messages: Sequence[Message]) -> None:
@@ -338,7 +358,7 @@ class SessionManager:
 
         A new session is titled after its first user message. A session read from a file of an older
         version gets a new id and goes on in a new file (``app.history``). So does a session whose
-        file another host changed.
+        file another host changed (``take_split_notice``).
 
         Raises:
             ConfigError: the file could not be written. The current session keeps the
@@ -346,7 +366,9 @@ class SessionManager:
         """
         self.finish_save()
         self._current = self._with(messages)
-        self._set_saved(self._store.save(self._current))
+        saved = self._store.save(self._current)
+        self._note_split(saved)
+        self._set_saved(saved)
 
     def record_after_turn(self, messages: Sequence[Message]) -> str | None:
         """``record`` once a turn has ended. Returns why the chat was not saved, or None.

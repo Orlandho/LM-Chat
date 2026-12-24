@@ -517,6 +517,63 @@ def _two_hosts(folder: Path) -> tuple[SessionManager, SessionManager, Path]:
     return ours, theirs, folder / f"{ours.current.id}.jsonl"
 
 
+SPLIT = '"Make a red cube" had changed in another window, so yours goes on as a separate chat.'
+
+
+@pytest.mark.parametrize("in_a_thread", [False, True])
+async def test_a_save_after_another_host_changed_the_chat_has_a_notice_once(
+    folder: Path, in_a_thread: bool
+) -> None:
+    ours = _manager(folder)
+
+    async def save(messages: tuple[Message, ...]) -> None:
+        if in_a_thread:
+            assert await ours.record_after_turn_async(messages) is None
+        else:
+            assert ours.record_after_turn(messages) is None
+
+    await save(FIRST)
+    await save(SECOND)
+    assert ours.take_split_notice() is None
+    shared = ours.current.id
+    theirs = _manager(folder)
+    theirs.restore_latest()
+    theirs.record((*SECOND, Message.user("Elsewhere")))
+    await save(THIRD)
+    assert ours.current.id != shared
+    await save((*THIRD, Message.user("More")))
+    assert ours.take_split_notice() == SPLIT
+    assert ours.take_split_notice() is None
+
+
+async def test_a_chat_that_goes_on_apart_is_listed_although_the_next_save_fails(folder: Path) -> None:
+    """Two saves in threads: the first makes the new file, and the second cannot add to it."""
+
+    class Failing(HistoryStore):
+        def save(self, session: ChatSession) -> ChatSession:
+            if session.messages == THIRD:
+                raise ConfigError("disk full")
+            return super().save(session)
+
+    _, theirs, path = _two_hosts(folder)
+    ours = _manager(folder, Failing(folder))
+    ours.restore_latest()
+    theirs.record((*FIRST, Message.user("Elsewhere")))
+    saves = (ours.record_after_turn_async(m) for m in (SECOND, THIRD))
+    assert await asyncio.gather(*saves) == [None, "disk full"]
+    assert ours.current.id != path.stem
+    assert {s.id for s in ours.summaries()} == {path.stem, ours.current.id}
+    assert ours.take_split_notice() == SPLIT
+
+
+def test_a_chat_that_goes_on_apart_and_is_deleted_has_no_notice(folder: Path) -> None:
+    ours, theirs, _ = _two_hosts(folder)
+    theirs.record((*FIRST, Message.user("Elsewhere")))
+    ours.record(SECOND)
+    assert ours.delete(ours.current.id)
+    assert ours.take_split_notice() is None
+
+
 def _assert_kept_as_a_copy(folder: Path, ours: SessionManager, path: Path) -> None:
     assert ours.current.id != path.stem
     assert _json_files(folder) == sorted([path.name, f"{ours.current.id}.jsonl"])

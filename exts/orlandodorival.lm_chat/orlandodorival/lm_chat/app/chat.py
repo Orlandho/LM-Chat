@@ -24,7 +24,7 @@ Saved chats (``app.sessions.SessionManager``, when chat history is on):
       itself: the next turn that ends well, leaving the chat (Open, New chat), or
       closing the extension saves it too.
     - No save replaces what another Kit app added to the chat: this one goes on as a separate chat,
-      and leaving says so in a notice. If its file is gone, the save after a turn writes it again, leaving
+      and a notice says so, once. If its file is gone, the save after a turn writes it again, leaving
       saves a new chat, with a notice, and closing saves nothing unless a damaged version of it is in
       quarantine.
     - Closing stops the running turn, which ends only when the loop runs again: what it
@@ -438,7 +438,7 @@ class ChatController:
         """Save the chat once its turn is over, while the user goes on. It only raises if it is cancelled.
 
         Who left the chat meanwhile has waited for the save and seen to what it left (``_leave``).
-        So nothing of it is unsaved then.
+        So nothing of it is unsaved then, and there is no notice to take.
         """
         if self._sessions is None:
             return
@@ -447,6 +447,8 @@ class ChatController:
         self._show_sessions()
         if error and self._unsaved():
             self.notify(f"Chat history not saved: {error}")
+        if split := self._sessions.take_split_notice():
+            self.notify(split)
 
     def _leave(self, go: Callable[[], bool], *, then: str, again: str) -> bool:
         """Save what the open chat has unsaved, then ``go``; returns what ``go`` returns.
@@ -471,8 +473,9 @@ class ChatController:
                 self._show_sessions()
         if error is None:
             done = go()
-            if notice:  # after ``go``, which clears the transcript
-                self.notify(notice)
+            split = sessions.take_split_notice() if sessions is not None else None
+            for text in filter(None, (split, notice)):  # after ``go``, which clears the transcript
+                self.notify(text)
             return done
         self._refused = go
         turns = _name_turns(self._unsaved())

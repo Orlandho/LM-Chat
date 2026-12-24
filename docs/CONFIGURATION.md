@@ -286,8 +286,7 @@ Then turn the LM Chat extension off and on in **Window > Extensions**, or restar
   included. A second one opens the same newest chat. No turn is lost and no file is damaged, but one chat
   can become two:
   - If the other app added turns to the chat, or changed it in any other way, your version goes on as a
-    separate chat, with the same title. When you leave a chat, a notice says so. After a turn no notice
-    does; the list shows both chats.
+    separate chat, with the same title. A notice says so, once, and the list shows both chats.
   - If the other app deleted the chat, the save after a turn that ends well brings it back. Leaving a chat
     with an unsaved turn saves it as a new chat, and a notice says so. Closing Kit saves nothing, so a
     deleted chat stays deleted. The exception is a damaged chat that was moved to quarantine: closing

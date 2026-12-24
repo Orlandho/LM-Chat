@@ -579,6 +579,7 @@ async def test_with_chat_history_off_nothing_is_saved() -> None:
 HELD = (Message.user("Slow disk"), Message.assistant("Held."))
 DISK_FULL = ConfigError("disk full")
 NOT_SAVED = "Chat history not saved: disk full"
+SPLIT = '"First" had changed in another window, so yours goes on as a separate chat.'
 
 
 async def test_the_user_goes_on_while_a_turn_is_saved(app: App) -> None:
@@ -720,6 +721,61 @@ async def test_a_save_that_fails_during_the_next_turn_is_made_up_for_by_its_save
     await app.chat("Once more")
     assert app.saved(app.sessions.current.id) == app.controller.history
     assert app.controller.history[:2] == HELD
+
+
+# Two apps with the same chat
+
+
+async def test_a_turn_after_another_app_changed_the_chat_goes_on_apart_and_says_so_once(app: App) -> None:
+    app.connect(text_round("Saved."), text_round("Mine."), text_round("Mine too."), text_round("New."))
+    await app.chat("First")
+    (path,) = app.files()
+    theirs = _change_elsewhere(app, path)
+    await app.chat("Go on")
+    assert app.view.notices() == [SPLIT]
+    assert app.view.transcript[-1] == ("notice", SPLIT)  # after the end of the turn
+    mine = app.sessions.current.id
+    assert mine != path.stem
+    assert app.view.current == mine
+    assert set(app.view.listed) == {mine, path.stem}
+
+    await app.chat("Go on again")
+    assert app.view.notices() == [SPLIT]
+    assert app.saved(mine) == app.controller.history
+    assert app.saved(path.stem) == theirs
+    assert app.controller.new_chat()
+    await app.chat("Something else")
+    assert app.view.notices() == []
+
+    assert app.controller.open_session(mine)
+    app.connect(text_round("Once more."))
+    _change_elsewhere(app, app.folder / f"{mine}.jsonl")
+    await app.chat("Another time")
+    assert app.view.notices() == [SPLIT]  # each time that it happens
+
+
+@pytest.mark.parametrize("action", ["new", "open", "delete it"])
+async def test_a_chat_that_goes_on_apart_while_the_user_leaves_it(app: App, action: str) -> None:
+    """The notice is in the chat where the user is then. Who deletes the chat needs none."""
+    path = app.folder / f"{app.another_chat(SAVED)}.jsonl"
+    other = app.another_chat((Message.user("Other"),))
+    store = app.start_held()
+    store.gate.set()
+    assert app.controller.open_session(path.stem)
+    theirs = _change_elsewhere(app, path)
+    store.gate.clear()
+    app.connect(text_round("Mine."), text_round("Next."))
+    turn = app.send("Go on")
+    await store.wait_for_a_save()
+    assert app.act(action, other)
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    kept = action != "delete it"
+    assert app.view.notices() == ([SPLIT] if kept else [])
+    assert app.saved(path.stem) == theirs
+    copies = {p.stem for p in app.files()} - {path.stem, other}
+    assert [app.saved(copy)[-1] for copy in copies] == ([Message.assistant("Mine.")] if kept else [])
+    await app.chat("Next")
+    assert app.view.notices() == ([SPLIT] if kept else [])
 
 
 # With no view
