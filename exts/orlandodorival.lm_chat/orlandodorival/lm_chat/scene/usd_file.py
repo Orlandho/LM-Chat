@@ -14,10 +14,16 @@ their file again. A checkpoint is an opaque string: compare it or restore it, on
 
 Saving: only the root layer is written. ``changed_sublayers`` names the other layers with
 edits, so that a host can say those are not saved. A save writes a temporary file next to
-the target, in the format the target had (a crate ``.usd`` stays crate), and then
+the target, in the format the target had (a crate ``.usd`` stays crate), reads it, and then
 replaces the target, so a failed save leaves the old file whole. ``save`` refuses when
 the file changed on disk since it was opened or last saved, and ``export`` refuses to
 write over a sublayer or referenced file of the stage.
+
+Why it reads what it wrote: usd-core (24.05 to 26.11) can write a file that it cannot read. Known
+cases are a Python list in ``customLayerData``, and a path expression that has a letter such as ñ or
+that is relative and in a variant: USD writes ``"Lamp"`` as ``"/World/Señal/Lamp"`` or
+``"/World{v=one}Lamp"``. The text of a checkpoint has the same limit, so ``restore`` reads all of it
+before it changes a layer.
 
 Each ``UsdFileStage`` has its own root layer, even for a file that is already open in
 this process. Sdf caches layers by identifier, so a second ``Usd.Stage.Open`` of the
@@ -40,6 +46,7 @@ import os
 import shutil
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -49,7 +56,7 @@ from ..domain.errors import SceneError, SceneUnavailableError
 from .file_lock import retry_while_locked
 from .gateway import SceneGateway
 from .list_stage_files import is_remote, path_key
-from .session_argument import SESSION_ARGUMENT, without_session_argument
+from .session_argument import SESSION_ARGUMENT, error_text, without_session_argument
 from .usd_gateway import UsdSceneGateway
 
 _LOGGER = logging.getLogger(__name__)
@@ -90,12 +97,12 @@ class UsdFileStage:
         try:
             layer = Sdf.Layer.FindOrOpen(str(file), {SESSION_ARGUMENT: uuid.uuid4().hex})
             stage = Usd.Stage.Open(layer) if layer else None
+            if stage:
+                return cls(stage, layer, file, stamp, opened_at)  # a crate file reads its values here
         except Exception as error:  # pxr raises Tf.ErrorException for unreadable files
             _LOGGER.debug("usd-core could not open %s", file, exc_info=True)
             raise SceneUnavailableError(f"usd-core cannot open {file}: {_first_line(error)}") from error
-        if not stage:
-            raise SceneUnavailableError(f"usd-core cannot open {file}")
-        return cls(stage, layer, file, stamp, opened_at)
+        raise SceneUnavailableError(f"usd-core cannot open {file}")
 
     @property
     def path(self) -> Path:
@@ -142,10 +149,28 @@ class UsdFileStage:
         try:
             state = json.loads(checkpoint)
             texts = cast("dict[str, str]", state["layers"])
-            for identifier, text in texts.items():
-                self._restore_layer(identifier, text)
-            for layer in self._other_layers():
-                if layer.identifier not in texts and layer.dirty and not layer.Reload(force=True):
+            layers = {identifier: self._find_layer(identifier) for identifier in texts}
+            changed = [name for name, layer in layers.items() if layer.ExportToString() != texts[name]]
+            for identifier in changed:
+                text = texts[identifier]
+                if reason := _failure(lambda text=text: _read_text(text)):
+                    name = self._layer_name(layers[identifier])
+                    raise SceneError(
+                        f"could not restore the stage: USD cannot read what {name} held: {reason}"
+                    )
+            for layer in self._edited_others(texts):
+                file = Path(layer.realPath)
+                if (
+                    layer.realPath
+                    and file.is_file()
+                    and (reason := _failure(lambda file=file: _read_file(file)))
+                ):
+                    raise SceneError(f"could not restore the stage: USD cannot read {file}: {reason}")
+            # So far no layer has changed. The restored root layer decides which others the stage uses.
+            for identifier in changed:
+                self._restore_layer(layers[identifier], texts[identifier])
+            for layer in self._edited_others(texts):
+                if not layer.Reload(force=True):
                     name = self._layer_name(layer)
                     raise SceneError(f"could not restore the stage: {name} cannot be read again")
             target = self._find_layer(state["edit_target"] or self._layer.identifier)
@@ -155,15 +180,17 @@ class UsdFileStage:
         except Exception as error:  # not a checkpoint, or pxr refused
             raise SceneError(f"could not restore the stage: {_first_line(error)}") from error
 
-    def _restore_layer(self, identifier: str, text: str) -> None:
-        layer = self._find_layer(identifier)
-        if layer.ExportToString() == text:
-            return
+    def _edited_others(self, texts: dict[str, str]) -> list[Sdf.Layer]:
+        """The referenced layers with edits that ``texts`` does not hold: their file is read again."""
+        return [layer for layer in self._other_layers() if layer.dirty and layer.identifier not in texts]
+
+    def _restore_layer(self, layer: Sdf.Layer, text: str) -> None:
         imported = layer.ImportFromString(text)
         if imported and not layer.dirty:
             _mark_edited(layer)
         if not imported or layer.ExportToString() != text:
-            raise SceneError(f"could not restore the stage: layer {without_session_argument(identifier)}")
+            name = without_session_argument(str(layer.identifier))
+            raise SceneError(f"could not restore the stage: layer {name}")
 
     def _find_layer(self, identifier: str) -> Sdf.Layer:
         layer = self._held.get(identifier) or Sdf.Layer.FindOrOpen(identifier)
@@ -303,6 +330,11 @@ class UsdFileStage:
         try:
             if not self._layer.Export(str(temporary), args=arguments):
                 raise SceneError(f"could not write {target}")
+            if reason := _failure(lambda: _read_file(temporary)):
+                raise SceneError(
+                    f"could not write {target}: USD cannot read what it would hold, "
+                    f"so no file changed: {reason}"
+                )
             if target.exists():
                 shutil.copymode(target, temporary)
             retry_while_locked(lambda: temporary.replace(target))
@@ -313,6 +345,24 @@ class UsdFileStage:
         finally:
             with contextlib.suppress(OSError):  # it must not hide why the write failed
                 retry_while_locked(lambda: temporary.unlink(missing_ok=True))
+
+
+def _failure(read: Callable[[], bool]) -> str | None:
+    """Why ``read`` fails; None when it does not."""
+    try:
+        return None if read() else "USD gives no reason"
+    except Exception as error:
+        return _first_line(error)
+
+
+def _read_text(text: str) -> bool:
+    return bool(Sdf.Layer.CreateAnonymous(".usda").ImportFromString(text))
+
+
+def _read_file(path: Path) -> bool:
+    """Read all of ``path``. No layer stays open: Windows does not replace a file that is in use."""
+    layer = Sdf.Layer.OpenAsAnonymous(str(path))
+    return bool(layer) and bool(layer.ExportToString())  # a crate file reads its values only here
 
 
 def _mark_edited(layer: Sdf.Layer) -> None:
@@ -357,5 +407,5 @@ def _same_file(first: Path, second: Path) -> bool:
 
 
 def _first_line(error: Exception) -> str:
-    text = without_session_argument(str(error)).strip()
+    text = error_text(error).strip()
     return text.splitlines()[0] if text else type(error).__name__

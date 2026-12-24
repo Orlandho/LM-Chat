@@ -31,6 +31,7 @@ from ..domain.errors import (
     PrimNotFoundError,
     SceneApplyError,
     SceneUnavailableError,
+    SceneUnsupportedError,
     ToolArgumentError,
     ToolExecutionError,
 )
@@ -720,7 +721,7 @@ class _SceneTool(Tool):
             return self._run(arguments)
         except SceneUnavailableError as exc:
             raise ToolExecutionError(_clean_fault(f"no USD stage is available: {exc}")) from exc
-        except PrimNotFoundError as exc:
+        except (PrimNotFoundError, SceneUnsupportedError) as exc:
             raise ToolExecutionError(_clean_fault(str(exc))) from exc
 
     def _run(self, arguments: JsonObject) -> str:

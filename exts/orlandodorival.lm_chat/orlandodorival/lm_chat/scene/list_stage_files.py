@@ -151,7 +151,11 @@ def main() -> None:
             "missing": sorted(files.missing),
         }
     except Exception as error:  # pxr raises Tf.ErrorException for a layer it cannot parse
-        result = {"error": " ".join(str(error).split())}
+        try:
+            text = str(error)
+        except UnicodeDecodeError as cut:  # USD 26.11 can cut its message in the middle of a letter
+            text = cut.object.decode("utf-8", "replace")
+        result = {"error": " ".join(text.split())}
     with os.fdopen(output, "w", encoding="ascii") as stream:
         json.dump(result, stream)
 

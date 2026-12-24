@@ -28,7 +28,8 @@ Settings: https://github.com/Orlandho/LM-Chat/blob/main/docs/CONFIGURATION.md
   before each run of its `run_python` tool. Code that you approve runs in Omniverse with all of your
   permissions. It is not a sandbox, and Ctrl+Z does not undo changes made with the USD API directly, nor
   changes to files, settings or the network.
-- It is tested in Kit 107.3.7. In Kit 110.1 it loads, but its tests have not been run there.
+- It is tested in Kit 107.3.7, 110.4.1 and 110.4.2, not in other versions. If your Kit lacks something that a tool
+  needs, the tool says what is missing.
 - It has been used live only with LM Studio and Claude. Ollama and NVIDIA are untested, and no live call to
   OpenAI or Gemini has succeeded yet.
 

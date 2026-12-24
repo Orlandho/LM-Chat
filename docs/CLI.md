@@ -30,7 +30,7 @@ python -m orlandodorival.lm_chat.cli --stage scene.usda --provider gemini --mode
 | `--settings FILE`, `--no-mcp` | Settings file (default: the one Kit uses); do not start its MCP servers. |
 | `--prompt TEXT` | Run this turn and exit instead of the REPL. Repeat it for more turns. |
 | `--approve-writes`, `--deny-all` | Approve stage changes without asking, or deny every change. |
-| `--save`, `--save-as FILE` | At the end, write the changes back to the stage file, or to another file. |
+| `--save`, `--save-as FILE` | At the end, write the changes back to the stage file, or to another `.usda`, `.usdc` or `.usd` file. |
 | `--overwrite` | Let `--save-as` and `/save FILE` replace an existing file. |
 | `--enable-run-python` | Offer `run_python`, run in the CLI process. Off by default. The field `allow_python_in_kit` of the settings file is only for Kit: it does not turn it on here. |
 | `--json` | One JSON object per event on stdout (format in `cli/output.py`). |
@@ -71,7 +71,7 @@ and that turn is not sent again either.
 A save never replaces work by surprise: `--save` refuses if the stage file changed on disk
 since it was opened, other existing files need `--overwrite` (in the REPL,
 `/save --overwrite FILE`), and a file the stage uses as a sublayer or reference is always
-refused. Nothing is saved at the end if a `--prompt` turn failed, if Ctrl-C ended the
+refused, and so is a stage that USD could not open again after the save. Nothing is saved at the end if a `--prompt` turn failed, if Ctrl-C ended the
 session, or if a cancelled turn left changes that you did not undo.
 
 Example (REPL, scripted provider; the model's text will differ):
@@ -110,6 +110,10 @@ from another prim, layer or file, such as a child, its type or an attribute: if 
 `/Chair`, a group of `/Chair/Leg` and `/Copy` fails, because `/Copy` would lose its leg, also when
 the content of the leg comes from another file. What does not show is not lost: a value that the
 copy overrides, or a leg that it has deactivated.
+
+A move also fails when a path expression would have to name a path with letters other than a to z,
+digits and `_`, such as `/World/Montaña`. USD writes that expression, but cannot open the file again.
+Prims that no expression names can have any name that USD allows.
 
 Other layers are not edited. The result names those that still point to the old path, such as a
 material binding in a sublayer, and the prims that reference a moved prim and may have moved with

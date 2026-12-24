@@ -6,6 +6,52 @@ y este proyecto se adhiere a [Semantic Versioning (SemVer 2.0.0)](https://semver
 
 ---
 
+## [2.0.2] - 2026-12-24
+
+LM Chat on Kit 110.4, and less that a newer Kit can break.
+
+### Changed
+
+- LM Chat is now tested on Kit 110.4.1 and 110.4.2 too, not only on 107.3.7. (LMCHAT-55)
+- A release has two more ZIP files, for Windows and for Linux, with the names and folders that NVIDIA's
+  community registry asks for. The one to download is still `orlandodorival.lm_chat-vX.Y.Z.zip`.
+  (LMCHAT-114)
+- When a Kit version lacks something that a tool needs, such as a command or the undo groups, that tool says
+  what is missing, and the window, the chat and the other tools go on. Without undo groups, edits are
+  refused and `run_python` does not run. (LMCHAT-113)
+
+### Fixed
+
+- When an edit failed while Kit's undo history was full, 10,000 steps by default in Kit 110.4, LM Chat said that
+  the rollback had failed, although the stage was as before. (LMCHAT-111)
+- When `run_python` fails and the Kit commands it ran could not be undone, the error says so. That can happen
+  after more commands than Kit's undo history holds. (LMCHAT-111)
+- With LM Studio closed, turning the extension off left it in memory for a while, and Kit 110.4 wrote a warning
+  in its log. (LMCHAT-115)
+- With LM Studio, one MCP tool without parameters could make every message fail with status 400: when its server
+  leaves `properties` out of the schema, as MCP allows. LM Chat now adds it, empty. (LMCHAT-118)
+- CLI and MCP server: moving or grouping a prim that a path expression names, such as that of a collection, to a
+  path with an accent or another letter outside a to z is refused. LM Chat made the move, and USD could not
+  open the file after it was saved. (LMCHAT-117)
+- CLI and MCP server: before a save replaces a file, LM Chat reads what it wrote. When USD cannot read it, the
+  original file stays as it was. Until now such a save could leave only a file that does not open: with one of
+  those expressions, or with a Python list that `run_python` put in `customLayerData`. (LMCHAT-117)
+- CLI and MCP server: with such content, a failed edit is undone in full, and an undo that cannot put back one
+  layer changes none. (LMCHAT-117)
+- CLI: `--save-as` with a name that does not end in `.usda`, `.usdc` or `.usd` is refused before the first turn.
+  (LMCHAT-117)
+
+### Known gaps
+
+- In Kit, moving a prim does not change the path expressions that name it, such as that of a collection, and
+  LM Chat does not say so: they keep the old path. The CLI and the MCP server do change them.
+- The known gaps of 2.0.1 remain, except the message about a failed rollback.
+
+### For contributors
+
+- CI also runs the tests of the code that Kit runs with the Python, USD and aiohttp versions of Kit 107.3.7 and
+  110.4.2. `scripts/package_extension.py` builds the ZIP files of a release. (LMCHAT-113, LMCHAT-114)
+
 ## [2.0.1] - 2026-12-23
 
 Fixes for 2.0.0. Python code in Omniverse is now off until you turn it on.
@@ -61,8 +107,9 @@ Fixes for 2.0.0. Python code in Omniverse is now off until you turn it on.
 - When a conversation almost fills the context window of a model in LM Studio, answers can be cut turn after
   turn. LM-Chat names the output limit as the cause and does not shorten the conversation. A new chat, or a
   larger context in LM Studio, helps.
-- `omni.kit.commands` 1.6.1 and later limit the undo stack, to 10,000 entries by default. With a full stack,
-  simulated on Kit 107.3.7, every edit is refused. Not tried on a Kit that has the limit.
+- Newer Kit versions keep at most 10,000 undo entries by default. LM-Chat keeps editing when that history is
+  full, but if an edit fails then, it can say that the rollback failed although the scene is as it was before.
+  (LMCHAT-111)
 - The approval prompt is narrower than intended. Its text can be read in full.
 - Version 2.0.0 opens the chats that this one saves, but sends the declined turns again.
 
