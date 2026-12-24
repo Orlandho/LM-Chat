@@ -53,6 +53,42 @@ def test_unreadable_file_is_unavailable(tmp_path: Path) -> None:
         open_stage(broken)
 
 
+def test_a_file_that_usd_cannot_read_back_is_not_written(tmp_path: Path) -> None:
+    """USD writes a letter such as ñ in a path expression, and then cannot open the file."""
+    file = copy_example(tmp_path)
+    original, files = file.read_bytes(), sorted(tmp_path.iterdir())
+    stage = open_stage(file)
+    before = stage.checkpoint()
+    code = (
+        "from pxr import Sdf\n"
+        "expression = Sdf.PathExpression('/World/Old').ReplacePrefix('/World/Old', '/World/Señal')\n"
+        "attribute = stage.GetPrimAtPath('/World').CreateAttribute('e', Sdf.ValueTypeNames.PathExpression)\n"
+        "attribute.Set(expression)"
+    )
+    assert StagePythonExecutor(stage).execute(code).error is None
+
+    with pytest.raises(SceneError, match="USD cannot read what it would hold, so no file changed"):
+        stage.save()
+    with pytest.raises(SceneError, match="USD cannot read what it would hold, so no file changed"):
+        stage.export(tmp_path / "other.usda")
+    assert file.read_bytes() == original
+    assert sorted(tmp_path.iterdir()) == files
+
+    stage.restore(before)
+    stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
+    stage.save()
+    assert has_prim(open_stage(file), CRATE)
+
+
+def test_the_reason_why_usd_cannot_open_a_file_can_have_any_letter(tmp_path: Path) -> None:
+    broken = tmp_path / "broken.usda"
+    broken.write_text(
+        '#usda 1.0\ndef "World"\n{\n    custom pathExpression e = "/World/Señal"\n}\n', encoding="utf-8"
+    )
+    with pytest.raises(SceneUnavailableError, match=r"usd-core cannot open .*pathExpression"):
+        open_stage(broken)
+
+
 def test_edits_stay_in_memory_until_saved(tmp_path: Path) -> None:
     file = copy_example(tmp_path)
     original = file.read_text(encoding="utf-8")

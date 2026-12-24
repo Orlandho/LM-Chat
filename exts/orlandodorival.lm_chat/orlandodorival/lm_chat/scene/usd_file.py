@@ -303,6 +303,7 @@ class UsdFileStage:
         try:
             if not self._layer.Export(str(temporary), args=arguments):
                 raise SceneError(f"could not write {target}")
+            _check_readable(temporary, target)
             if target.exists():
                 shutil.copymode(target, temporary)
             retry_while_locked(lambda: temporary.replace(target))
@@ -349,6 +350,25 @@ def _usd_format(path: Path) -> str:
         return "usdc" if file.read(len(_CRATE_MAGIC)) == _CRATE_MAGIC else "usda"
 
 
+def _check_readable(written: Path, target: Path) -> None:
+    """Raise ``SceneError`` when USD cannot read the text that it wrote, before that replaces a good file.
+
+    USD can write such a file, for example from Python code that leaves a letter such as ñ in a path
+    expression. A crate file is not checked: it opens, and only that value cannot be read.
+    """
+    if _usd_format(written) != "usda":
+        return
+    try:
+        if Sdf.Layer.OpenAsAnonymous(str(written)):
+            return
+        reason = "no reason given"
+    except Exception as error:
+        reason = _first_line(error)
+    raise SceneError(
+        f"could not write {target}: USD cannot read what it would hold, so no file changed: {reason}"
+    )
+
+
 def _same_file(first: Path, second: Path) -> bool:
     try:
         return first.samefile(second)
@@ -357,5 +377,9 @@ def _same_file(first: Path, second: Path) -> bool:
 
 
 def _first_line(error: Exception) -> str:
-    text = without_session_argument(str(error)).strip()
+    try:
+        text = str(error)
+    except UnicodeDecodeError as cut:  # USD 26.11 can cut its message in the middle of a letter such as ñ
+        text = cut.object.decode("utf-8", "replace")
+    text = without_session_argument(text).strip()
     return text.splitlines()[0] if text else type(error).__name__

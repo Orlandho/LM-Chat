@@ -31,6 +31,8 @@ LM Chat on Kit 110.4, and less that a newer Kit can break.
 - CLI and MCP server: moving or grouping a prim that a path expression names, such as that of a collection, to a
   path with an accent or another letter outside a to z is refused. LM Chat made the move, and USD could not
   open the file after it was saved. (LMCHAT-117)
+- CLI and MCP server: before a text file is replaced, LM Chat checks that USD can read the new one. If it cannot,
+  nothing is saved and the original stays as it was. (LMCHAT-117)
 
 ### For contributors
 
