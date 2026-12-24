@@ -43,6 +43,8 @@ _log = logging.getLogger(__name__)
 # Lines can carry large tool results; asyncio's default limit is 64 KiB.
 _LINE_LIMIT = 16 * 1024 * 1024
 _STDERR_LOG_CHARS = 500
+_EXIT_CODE_WAIT_S = 1.0  # after the end of the server's output
+_EXIT_REASON_WAIT_S = 2.0  # so it is longer
 _CANCELLED_START_GRACE_S = 0.5
 _TASKKILL_TIMEOUT_S = 10.0  # it takes about 2 s on a busy PC
 _LEFT_CHILDREN_GRACE_S = 2.0  # between SIGTERM and SIGKILL, when the server ended by itself
@@ -347,14 +349,14 @@ class StdioConnection:
             TimeoutError: no answer within ``timeout_s``.
         """
         if not self.is_running:
-            raise McpConnectionClosed(self._closed_reason or "the server is not running")
+            raise await self._how_it_ended("the server is not running")
         self._next_id += 1
         request_id = self._next_id
         future: asyncio.Future[JsonObject] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = future
         try:
             async with asyncio.timeout(timeout_s):  # also bounds a write to a server that stopped reading
-                await self._write({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+                await self._send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
                 return await future
         except (TimeoutError, asyncio.CancelledError):
             # Best effort and without awaiting the pipe: a server that does not read its
@@ -373,7 +375,23 @@ class StdioConnection:
 
     async def notify(self, method: str, params: JsonObject) -> None:
         """Send a notification (no answer expected)."""
-        await self._write({"jsonrpc": "2.0", "method": method, "params": params})
+        await self._send({"jsonrpc": "2.0", "method": method, "params": params})
+
+    async def _send(self, message: JsonObject) -> None:
+        """``_write``, whose error says how the server ended. Not for the task that reads its output."""
+        try:
+            await self._write(message)
+        except McpConnectionClosed as exc:
+            self._pending.pop(cast("int", message.get("id")), None)  # this error is its answer
+            raise await self._how_it_ended(str(exc)) from exc
+
+    async def _how_it_ended(self, otherwise: str) -> McpConnectionClosed:
+        """The error for a server that takes no more messages.
+
+        When it has just ended, what reads its output learns that, and its exit code, a moment later.
+        """
+        await asyncio.wait({self._reader}, timeout=_EXIT_REASON_WAIT_S)
+        return McpConnectionClosed(self._closed_reason or otherwise)
 
     async def _write(self, message: JsonObject) -> None:
         stdin = self._process.stdin
@@ -410,7 +428,7 @@ class StdioConnection:
         except (ConnectionError, OSError) as exc:
             _log.debug("MCP server %r stdout closed: %s", self._name, exc)
         finally:
-            await self._wait_exit(1.0)
+            await self._wait_exit(_EXIT_CODE_WAIT_S)
             returncode = self._process.returncode
             reason = f"the MCP server {self._name!r} exited" + (
                 f" with code {returncode}" if returncode is not None else ""
