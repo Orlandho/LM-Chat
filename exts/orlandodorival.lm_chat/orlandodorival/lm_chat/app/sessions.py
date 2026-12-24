@@ -181,10 +181,21 @@ class SessionManager:
             return None
         save.run()
         if save.error is not None:
-            self._current = save.session
+            old_id, self._current = self._current.id, save.session
+            if goes_on_in(old_id, self._current.id) and (listed := self._index.pop(old_id, None)) is not None:
+                self._index[self._current.id] = replace(listed, id=self._current.id)  # an earlier save did it
             return _why_not_saved(save.error)
         self._set_saved(save.session)
         return None
+
+    def _finish_save_to_leave(self) -> None:
+        """``finish_save`` before another session takes the place of the current one.
+
+        Raises:
+            ConfigError: that save failed, and the current session has the only copy of the turn.
+        """
+        if (reason := self.finish_save()) is not None:
+            raise ConfigError(reason)
 
     def refresh(self) -> str | None:
         """Read the list of the saved sessions again. Returns a notice for the user, or None.
@@ -249,9 +260,9 @@ class SessionManager:
 
         Raises:
             ConfigError: it cannot be opened; the message says why. A corrupt file is
-                moved to the quarantine folder first.
+                moved to the quarantine folder first. Or the save that a thread was doing failed.
         """
-        self.finish_save()
+        self._finish_save_to_leave()
         if session_id == self._current.id:
             return self._current
         try:
@@ -271,8 +282,12 @@ class SessionManager:
         return session
 
     def start_new(self) -> ChatSession:
-        """Make a new, empty session current. Nothing is written until it is recorded."""
-        self.finish_save()
+        """Make a new, empty session current. Nothing is written until it is recorded.
+
+        Raises:
+            ConfigError: the save that a thread was doing failed, so the current session stays.
+        """
+        self._finish_save_to_leave()
         self._current = self._fresh()
         return self._current
 
@@ -284,7 +299,10 @@ class SessionManager:
         Raises:
             ConfigError: the file could not be deleted.
         """
+        is_current = session_id == self._current.id
         self.finish_save()
+        if is_current:  # that save can have given it another id
+            session_id = self._current.id
         self._store.delete(session_id)
         self._index.pop(session_id, None)
         if session_id != self._current.id:

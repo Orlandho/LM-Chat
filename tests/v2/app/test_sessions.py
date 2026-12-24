@@ -384,6 +384,29 @@ async def test_what_comes_after_a_save_in_a_thread_waits_for_it(folder: Path, ac
         assert (saved in {s.id for s in manager.summaries()}) == bool(kept)
 
 
+@pytest.mark.parametrize("action", ["new", "open"])
+async def test_a_chat_whose_save_in_a_thread_fails_is_not_left(folder: Path, action: str) -> None:
+    """Its last turn is only in memory, and the host did not know that yet."""
+    other = _manager(folder)
+    other.record(FIRST)
+
+    class Full(_Gate):
+        def save(self, session: ChatSession) -> ChatSession:
+            self.arrived.release()
+            assert self.gate.wait(30)
+            raise ConfigError("disk full")
+
+    store = Full(folder)
+    manager = _manager(folder, store)
+    task = asyncio.create_task(manager.record_after_turn_async(SECOND))
+    await store.wait_for_a_save()
+    store.open_soon()
+    with pytest.raises(ConfigError, match="disk full"):
+        _ = manager.start_new() if action == "new" else manager.open(other.current.id)
+    assert await task == "disk full"
+    assert manager.current.messages == SECOND
+
+
 async def test_a_save_whose_thread_never_starts_is_done_by_the_host(
     folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

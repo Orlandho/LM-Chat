@@ -268,7 +268,7 @@ Then turn the LM Chat extension off and on in **Window > Extensions**, or restar
   on with one, the whole chat goes to a new `.jsonl` file, whose name starts with the old one, and the list
   shows only that one. If you go back to 2.0.2, you find the chat as 2.0.2 left it, without what you added
   since. What you then add there is listed here as a chat of its own. Deleting the chat here deletes both
-  files. Chats that you started here do not show in 2.0.2.
+  files, but deleting it in 2.0.2 leaves the new one. Chats that you started here do not show in 2.0.2.
 - Chats of 1.x can be opened, and their files are not changed either: going on with one saves a copy as a
   new chat, and the old one stays in the list.
 - A turn that you stop is saved if a tool that can change something had started, and otherwise it

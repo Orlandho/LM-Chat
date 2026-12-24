@@ -34,6 +34,7 @@ turn that was refused and that no request carries.
   not like that any more, another host saved something, and it stays as it is: ``save`` writes
   this host's chat to a file of its own, under a new id. If both append at the same moment, each
   one checks the end of the file after its write, and who does not find its line there does that too.
+  Nothing is lost then, but the chat of the first one also ends with that turn of the second one.
 
 Files of older versions, all of them ``.json``, are read and never changed:
 
@@ -44,7 +45,8 @@ Files of older versions, all of them ``.json``, are read and never changed:
   chat until the moment when it has the new one, and never both or neither. A user who goes back
   to 2.0.2 finds ``X.json`` as 2.0.2 left it. If 2.0.2 then adds turns to it, or does so in
   another window now, its digest is another one, and both chats are listed, each with its own turns.
-  Deleting the new chat deletes the old file too, first.
+  Deleting the new chat deletes the old file too, first. So does deleting the old one from a list
+  that another host made old.
 - v1 (``session_id``, ISO times, messages with ``role``/``content``/``metadata``): user and
   assistant text is kept, other roles are dropped (v1 kept no tool-call ids, so its tool messages
   cannot be paired again). Reading one loses data, so it stays listed: its session has ``legacy``
@@ -411,13 +413,13 @@ class HistoryStore:
             path = self._path(session_id)
         except ValueError:
             raise KeyError(session_id) from None
-        if path.is_file():
+        if _is_file(path):
             return self._read(path, wait_for_lock=True)
         old = self._path(session_id, _OLD)
-        if old.is_file():
+        if _is_file(old):
             session = self._read(old, wait_for_lock=True)
             path = self._path(_next_id(session_id, _old_digest(session)))
-            return self._read(path, wait_for_lock=True) if path.is_file() else session
+            return self._read(path, wait_for_lock=True) if _is_file(path) else session
         if (old_file := self._old_file(session_id)) is not None:
             return self._read(old_file, session_id, wait_for_lock=True)
         raise KeyError(session_id)
@@ -432,7 +434,7 @@ class HistoryStore:
         if match is None:
             return None
         path = self._path(match[1], _OLD)
-        content = read_content(path, wait_for_lock=True) if path.is_file() else None
+        content = read_content(path, wait_for_lock=True) if _is_file(path) else None
         if content is None or not content_digest(content).startswith(match[2]):
             return None
         return path
@@ -545,21 +547,25 @@ class HistoryStore:
         return self._path(session.id)
 
     def delete(self, session_id: str) -> None:
-        """Delete one session. Missing sessions are ignored.
+        """Delete the session that ``load`` returns for ``session_id``. Missing sessions are ignored.
 
         The file of 2.0 from which it goes on is deleted first: otherwise it would be listed again,
         and if this stops half-way, the chat is still whole.
 
         Raises:
-            ConfigError: a file exists but could not be deleted.
+            ConfigError: a file exists but could not be deleted, or the folder cannot be read now.
         """
         try:
             path = self._path(session_id)
         except ValueError:
             return
         old = self._old_file(session_id)
-        if old is None and not path.is_file():
-            path = self._path(session_id, _OLD)
+        if old is None and not _is_file(path):
+            old = self._path(session_id, _OLD)
+            content = read_content(old, wait_for_lock=True)
+            if content is None:
+                return
+            path = self._path(_next_id(session_id, content_digest(content)))  # another host went on with it
         for file in (old, path):
             if file is None:
                 continue
@@ -680,6 +686,20 @@ def _old_digest(session: ChatSession) -> str:
     """The digest of the ``.json`` file ``session`` was read from; "" for another file."""
     mark = "" if session.stored is None else session.stored.mark
     return mark if isinstance(mark, str) else ""
+
+
+def _is_file(path: Path) -> bool:
+    """True if there is such a file.
+
+    Raises:
+        ConfigError: it cannot be told now, for example because a network folder is gone.
+    """
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        raise file_error("read", path, exc) from exc
 
 
 def _disappeared(path: Path) -> ConfigError:

@@ -531,6 +531,62 @@ def test_deleting_a_chat_that_went_on_deletes_the_file_of_2_0_too(tmp_path: Path
     assert _names(tmp_path) == []
 
 
+def test_deleting_from_an_old_list_deletes_what_the_chat_went_on_in_too(tmp_path: Path) -> None:
+    """Another window went on with it. The chat would come back at the next start."""
+    path = _chat_of_2_0(tmp_path)
+    ours, theirs = _opened(tmp_path), _opened(tmp_path)
+    theirs.record(MORE)
+    assert [s.id for s in ours.summaries()] == [path.stem]
+    assert ours.delete(path.stem)
+    assert _names(tmp_path) == []
+
+
+async def test_deleting_the_open_chat_of_2_0_while_a_thread_saves_it(tmp_path: Path) -> None:
+    """The save gives it a new id, and the host still has the old one."""
+    path = _chat_of_2_0(tmp_path)
+    manager = _opened(tmp_path)
+    task = asyncio.create_task(manager.record_after_turn_async(MORE))
+    await asyncio.sleep(0)
+    assert manager.current.id == path.stem
+    assert manager.delete(path.stem)
+    assert await task is None
+    assert (manager.current.messages, manager.summaries(), _names(tmp_path)) == ((), (), [])
+
+
+async def test_a_chat_of_2_0_is_listed_once_when_a_later_save_in_a_thread_fails(tmp_path: Path) -> None:
+    class Failing(HistoryStore):
+        def save(self, session: ChatSession) -> ChatSession:
+            if len(session.messages) > len(MORE):
+                raise ConfigError("disk full")
+            return super().save(session)
+
+    path = _chat_of_2_0(tmp_path)
+    manager = SessionManager(Failing(tmp_path))
+    manager.restore_latest()
+    saves = (manager.record_after_turn_async(m) for m in (MORE, (*MORE, Message.user("And again"))))
+    assert await asyncio.gather(*saves) == [None, "disk full"]
+    assert manager.current.id != path.stem
+    assert [s.id for s in manager.summaries()] == [manager.current.id]
+
+
+def test_a_folder_that_goes_away_is_an_error_to_show(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Such as a network folder: the window catches a ConfigError and nothing else."""
+    _chat_of_2_0(tmp_path)
+    manager = _opened(tmp_path)
+    manager.record(MORE)
+
+    def gone(_self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        raise OSError(107, "Transport endpoint is not connected")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "stat", gone)
+        with pytest.raises(ConfigError, match="Transport endpoint is not connected"):
+            manager.delete(manager.current.id)
+        with pytest.raises(ConfigError, match="That chat could not be opened"):
+            manager.open("another")
+    assert _opened(tmp_path).current.messages == MORE
+
+
 def test_a_failed_delete_of_a_chat_that_went_on_leaves_it_whole(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -649,6 +705,49 @@ def test_a_chat_of_2_0_comes_back_when_what_it_went_on_in_is_corrupt(tmp_path: P
     assert again.current.messages == CHAT_OF_2_0
 
 
+def test_a_chat_that_went_on_is_not_listed_as_the_old_one_while_it_is_locked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _chat_of_2_0(tmp_path)
+    manager = _opened(tmp_path)
+    manager.record(MORE)
+    name = f"{manager.current.id}.jsonl"
+    read = Path.read_bytes
+
+    def locked(path: Path) -> bytes:
+        if path.name == name:
+            raise PermissionError(13, "The file is in use")
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", locked)
+    assert HistoryStore(tmp_path).scan() == SessionScan((), unreadable=(name,))
+
+
+def test_opening_from_an_old_list_quarantines_the_file_that_is_corrupt(tmp_path: Path) -> None:
+    """The list has the chat of 2.0, and what another window went on in is damaged."""
+    path = _chat_of_2_0(tmp_path)
+    ours, theirs = _opened(tmp_path), _opened(tmp_path)
+    ours.start_new()
+    theirs.record(MORE)
+    (tmp_path / f"{theirs.current.id}.jsonl").write_bytes(b"{damaged")
+    with pytest.raises(ConfigError, match="was moved to"):
+        ours.open(path.stem)
+    assert _names(tmp_path) == [path.name]
+    assert [s.id for s in ours.summaries()] == [path.stem]
+    assert ours.open(path.stem).messages == CHAT_OF_2_0
+
+
+def test_an_import_does_not_take_the_place_of_a_chat_of_2_0(tmp_path: Path) -> None:
+    """The id of a chat that went on and was deleted: with a file for it, the old chat would not be listed."""
+    path = _chat_of_2_0(tmp_path)
+    store = HistoryStore(tmp_path)
+    gone_on = store.save(replace(store.load(path.stem), messages=MORE))
+    exported = store.export_json(gone_on.id)
+    (tmp_path / f"{gone_on.id}.jsonl").unlink()
+    imported = store.import_json(exported)
+    assert {s.id for s in store.list_sessions()} == {path.stem, imported.id}
+
+
 def test_a_locked_file_of_2_0_is_not_a_reason_for_a_copy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -702,6 +801,21 @@ def test_a_start_reads_only_the_chats_that_changed(tmp_path: Path, monkeypatch: 
     changed, read = reads.of_a_scan(tmp_path)
     assert read == [first.name]
     assert {s.id: s.message_count for s in changed.sessions} == {first.stem: 10, old.stem: len(CHAT_OF_2_0)}
+
+
+@pytest.mark.parametrize("same", ["size", "time"])
+def test_a_chat_is_read_again_if_its_size_or_its_time_is_another_one(tmp_path: Path, same: str) -> None:
+    path = _chat_of_2_0(tmp_path)
+    _settle(tmp_path)
+    (before,) = HistoryStore(tmp_path).scan().sessions
+    info = path.stat()
+    content = path.read_bytes()
+    title = "x" * len(before.title.encode()) if same == "size" else "Another title"
+    path.write_bytes(content.replace(before.title.encode(), title.encode(), 1))
+    assert (path.stat().st_size == info.st_size) == (same == "size")
+    time_ns = info.st_mtime_ns + (0 if same == "time" else 10_000_000_000)
+    os.utime(path, ns=(time_ns, time_ns))
+    assert [s.title for s in HistoryStore(tmp_path).scan().sessions] == [title]
 
 
 def test_opening_a_chat_reads_only_that_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
