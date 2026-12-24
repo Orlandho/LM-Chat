@@ -76,6 +76,10 @@ Deliberate choices:
       same and leaves the messages as they are. The API looks for what was written at most 20
       blocks before a breakpoint, and counts the calls of one answer as one block, and their
       results too. So a round adds four at most (thinking, text, calls and results).
+      The API that Claude has on Amazon Bedrock (``bedrock-runtime``) refuses the field at the top
+      level with a 400, says the page on prompt caching, and other servers with this wire format may
+      too. If a refusal names the field, the request goes again without it, and so do the later ones:
+      the conversation is then not cached.
     - ``ChatRequest.closed_tools`` (the agent's final request, after its tool budget) are
       declared exactly as before with ``tool_choice: none``, so the thinking of the turn
       stays valid and is sent, and a cached ``tools`` and ``system`` prefix is still read. The
@@ -137,9 +141,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable
+from contextlib import aclosing
 from dataclasses import replace
+from http import HTTPStatus
 from typing import Any
 from urllib.parse import quote
 
@@ -148,6 +155,7 @@ from ..domain.events import (
     Done,
     FinishReason,
     ReasoningDelta,
+    StreamError,
     StreamEvent,
     TextDelta,
     ToolCallDelta,
@@ -182,6 +190,8 @@ from ._http import (
 from ._replay import replay_arguments
 from ._sse import SseEvent
 from .base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig, redact_url
+
+_LOG = logging.getLogger(__name__)
 
 # Latest API version (https://platform.claude.com/docs/en/api/versioning).
 ANTHROPIC_VERSION = "2026-10-21"
@@ -564,6 +574,16 @@ def _str(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _refuses_cache_control(event: StreamEvent) -> bool:
+    """Whether the server answered, before any output, that it does not take that field."""
+    return (
+        isinstance(event, StreamError)
+        and event.kind is ProviderErrorKind.BAD_REQUEST
+        and event.status in (HTTPStatus.BAD_REQUEST, HTTPStatus.UNPROCESSABLE_ENTITY)
+        and "cache_control" in event.message
+    )
+
+
 class AnthropicProvider(ChatProvider):
     """``POST {base_url}/messages`` with ``stream: true``; ``GET {base_url}/models``.
 
@@ -578,15 +598,36 @@ class AnthropicProvider(ChatProvider):
             headers["x-api-key"] = config.api_key
         self._http = HttpClient(config, headers)
         self._windows: dict[str, int] = {}
+        self._caches_conversation = True
 
     def __repr__(self) -> str:
         return f"AnthropicProvider(base_url={redact_url(self._config.base_url)!r})"
 
     def stream(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
         """See ``ChatProvider.stream``."""
-        body: dict[str, Any] = build_body(request)
-        parser = _AnthropicParser(self._http.secrets)
-        return stream_events(self._http, self._config, "messages", body, parser)
+        return self._stream(request)
+
+    async def _stream(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
+        """Send ``request``, and once more without the top-level ``cache_control`` if that was refused."""
+        body = build_body(request)
+        if self._caches_conversation and "cache_control" in body:
+            refused = False
+            async with aclosing(self._send(body)) as events:
+                async for event in events:
+                    refused = _refuses_cache_control(event)  # always the last event
+                    if not refused:
+                        yield event
+            if not refused:
+                return
+            _LOG.info("%r refuses the top-level cache_control: the conversation is not cached", self)
+            self._caches_conversation = False
+        body.pop("cache_control", None)
+        async with aclosing(self._send(body)) as events:
+            async for event in events:
+                yield event
+
+    def _send(self, body: dict[str, Any]) -> AsyncGenerator[StreamEvent, None]:
+        return stream_events(self._http, self._config, "messages", body, _AnthropicParser(self._http.secrets))
 
     async def list_models(self) -> tuple[ModelInfo, ...]:
         """See ``ChatProvider.list_models``."""

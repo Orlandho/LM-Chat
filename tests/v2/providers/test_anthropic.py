@@ -550,6 +550,35 @@ def test_the_conversation_is_cached_unless_the_next_request_cannot_read_it() -> 
     assert closes["tools"] == asks["tools"]
 
 
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (400, '{"type": "error", "error": {"message": "cache_control: Extra inputs are not permitted"}}'),
+        (422, '{"detail": [{"type": "extra_forbidden", "loc": ["body", "cache_control"]}]}'),
+    ],
+)
+async def test_a_server_that_refuses_to_cache_the_conversation_still_answers(
+    server: FakeServer, status: int, body: str
+) -> None:
+    """Amazon Bedrock refuses it (``bedrock-runtime``), so a gateway in front of it may too."""
+    refusal, answer = (
+        Script(status=status, body=body),
+        Script(chunks=[START, message_delta("end_turn"), STOP]),
+    )
+    server.script("POST", PATH, Script(choose=lambda sent: refusal if "cache_control" in sent else answer))
+    provider = make(server)
+    for _ in range(2):
+        assert isinstance(terminal_of(await collect(provider, request())), Done)
+    assert ["cache_control" in (sent.body or {}) for sent in server.requests] == [True, False, False]
+
+
+async def test_another_refusal_is_not_sent_again(server: FakeServer) -> None:
+    server.script("POST", PATH, Script(status=400, body='{"error": {"message": "model: unknown"}}'))
+    events = await collect(make(server), request())
+    assert isinstance(terminal_of(events), StreamError)
+    assert len(server.requests) == 1
+
+
 async def test_max_tokens_always_sent_and_temperature_omitted(server: FakeServer) -> None:
     server.script("POST", PATH, Script(chunks=[START, message_delta("end_turn"), STOP]))
     provider = make(server)
