@@ -66,7 +66,8 @@ class _Links:
         """Each way from ``path``: its start and its end."""
         starts = [start for start in path.GetPrefixes()[:-1] if start in self._ends]
         # Not ``Sdf.Path.FindPrefixedRange``: from Python it copies the whole list in each call.
-        for start in itertools.islice(self._starts, bisect.bisect_left(self._starts, path), None):
+        for index in range(bisect.bisect_left(self._starts, path), len(self._starts)):
+            start = self._starts[index]
             if not start.HasPrefix(path):
                 break
             starts.append(start)
@@ -110,7 +111,7 @@ def check_move(stage: Usd.Stage, moves: Mapping[str, str]) -> None:
 def _arcs(stage: Usd.Stage) -> list[_Arc]:
     """The arcs between prims of the stage itself; none when no prim specializes another one."""
     everything = Usd.PrimRange.AllPrims(stage.GetPseudoRoot())
-    if not any(prim.HasAuthoredSpecializes() for prim in everything):  # most stages end here
+    if not any(map(Usd.Prim.HasAuthoredSpecializes, everything)):  # most stages end here: keep it fast
         return []
     prims = [
         prim
