@@ -105,7 +105,7 @@ from ..domain.events import (
     Usage,
 )
 from ..domain.messages import Message, ReasoningBlock, Role, ToolCall
-from ..domain.tools import ToolChoice, ToolChoiceMode
+from ..domain.tools import ToolChoice, ToolChoiceMode, ToolSpec
 from ..domain.values import JsonObject
 from ._http import (
     HttpClient,
@@ -221,7 +221,7 @@ def build_body(request: ChatRequest, dialect: _Dialect | None = None) -> dict[st
         body["tools"] = [
             {
                 "type": "function",
-                "function": {"name": t.name, "description": t.description, "parameters": t.parameters()},
+                "function": {"name": t.name, "description": t.description, "parameters": _wire_schema(t)},
             }
             for t in request.tools
         ]
@@ -234,6 +234,16 @@ def build_body(request: ChatRequest, dialect: _Dialect | None = None) -> dict[st
     if request.max_output_tokens is not None:
         body[dialect.max_tokens_field] = request.max_output_tokens
     return body
+
+
+def _wire_schema(tool: ToolSpec) -> JsonObject:
+    """The parameters of ``tool``, always with ``properties``.
+
+    An MCP server may leave it out for a tool without parameters. LM Studio, and OpenAI's own API, then
+    answer every request with status 400, so one such tool would leave the chat without answers.
+    """
+    schema = tool.parameters()
+    return schema if isinstance(schema.get("properties"), dict) else {**schema, "properties": {}}
 
 
 def _with_note(messages: tuple[Message, ...], note: str) -> tuple[Message, ...]:
