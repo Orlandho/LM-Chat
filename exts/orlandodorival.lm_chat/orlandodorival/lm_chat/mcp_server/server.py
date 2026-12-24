@@ -10,8 +10,10 @@ Tools
     (with ``allow_writes``) and ``save_stage`` (with ``allow_writes`` and ``save_to``).
 
 Approval
-    An MCP server cannot ask the user anything on its own terms: the client asks before
-    each call. The annotations tell it which tools change the stage.
+    The scene tools run through the agent's ``ToolExecutor``, under the same rules as in the
+    chat. An MCP server cannot ask the user anything on its own terms: the client asks before
+    each call, and the annotations tell it which tools change the stage. So the approval gate
+    here (``_FlagGate``) answers at once, and the permission is ``allow_writes``.
 
 Results
     Text plus structured content ``{"notice", "data"}``. Anything read from the stage is
@@ -39,7 +41,7 @@ Undo and saving
     server ends it by force after some seconds.
 
 Apart from that wait, which comes before the save touches the stage, a call runs start to
-finish without awaiting anything, so concurrent requests cannot interleave on the stage.
+finish without waiting for anything, so concurrent requests cannot interleave on the stage.
 """
 
 from __future__ import annotations
@@ -69,8 +71,11 @@ from mcp.types import Tool as McpTool
 
 import orlandodorival.lm_chat as package
 
+from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest
+from ..agent.tool_executor import OutcomeKind, ReadyCall, ToolExecutor, ToolOutcome
 from ..agent.untrusted import wrap_untrusted
 from ..domain.errors import ConfigError, SceneError, ToolArgumentError, ToolError
+from ..domain.messages import ToolCall
 from ..domain.tools import ToolEffect
 from ..domain.values import JsonObject
 from ..scene.gateway import SceneGateway
@@ -78,7 +83,6 @@ from ..scene.stopping import UnsavedChanges
 from ..scene.undo_limit import MAX_UNDO_BYTES, drop_oldest
 from ..scene.user_path import expand_user
 from ..tools._text import quote_line
-from ..tools.base import Tool
 from ..tools.scene_tools import make_scene_tools
 from .recording import RecordingGateway, output_schema
 
@@ -184,6 +188,19 @@ def _same_file(target: Path, other: Path) -> bool:
     return target == other or (target.exists() and other.exists() and target.samefile(other))
 
 
+class _FlagGate(ApprovalGate):
+    """Nobody can be asked here: the user gave the permission, or not, when they started the server."""
+
+    def __init__(self, *, allow_writes: bool) -> None:
+        self._allow_writes = allow_writes
+
+    async def request(self, request: ApprovalRequest) -> ApprovalDecision:
+        """See ``ApprovalGate.request``. Approves WRITE calls with ``allow_writes``, and nothing else."""
+        if self._allow_writes and request.effect is ToolEffect.WRITE:
+            return ApprovalDecision.APPROVED
+        return ApprovalDecision.AUTO_DENIED
+
+
 class StageServer:
     """Serves one stage. ``server`` is the SDK server to connect to a transport."""
 
@@ -208,11 +225,13 @@ class StageServer:
         self._allow_writes = allow_writes
         self._save_to = save_to
         self._gateway = RecordingGateway(stage.gateway)
-        self._tools: dict[str, Tool] = {
-            tool.spec.name: tool
-            for tool in make_scene_tools(self._gateway)
-            if tool.spec.effect is not ToolEffect.EXTERNAL
-        }
+        self._executor = ToolExecutor(
+            [t for t in make_scene_tools(self._gateway) if t.spec.effect is not ToolEffect.EXTERNAL],
+            _FlagGate(allow_writes=allow_writes),
+            self._gateway.stage_key,
+            timeout_s=None,
+        )
+        self._scope = self._executor.new_scope()  # over stdio there is one client
         self._undo: deque[str] = deque(maxlen=MAX_UNDO_STEPS)
         self._unsaved = UnsavedChanges()
         if allow_writes:
@@ -280,9 +299,9 @@ class StageServer:
 
     def _list(self) -> list[McpTool]:
         listed = [
-            _mcp_tool(tool.spec.name, tool.spec.description, tool.spec.parameters(), tool.spec.effect)
-            for tool in self._tools.values()
-            if self._allow_writes or tool.spec.effect is ToolEffect.READ
+            _mcp_tool(spec.name, spec.description, spec.parameters(), spec.effect)
+            for spec in self._executor.specs
+            if self._allow_writes or spec.effect is ToolEffect.READ
         ]
         if self._allow_writes:
             description = (
@@ -311,47 +330,55 @@ class StageServer:
         name = params.name
         arguments: JsonObject = params.arguments or {}
         if name not in self.tool_names:
-            if name in self._tools or name in (UNDO_TOOL, SAVE_TOOL):
+            if name in self._executor.effects or name in (UNDO_TOOL, SAVE_TOOL):
                 return _error(WRITES_OFF if not self._allow_writes else SAVING_OFF)
             raise MCPError(INVALID_PARAMS, f"Unknown tool: {quote_line(name, MAX_SHOWN_NAME)}")
         started = time.time_ns()
         try:
-            if name in self._tools:
-                return await self._run_scene_tool(self._tools[name], arguments, str(ctx.request_id))
+            if name in self._executor.effects:
+                call = ToolCall(str(ctx.request_id), name, json.dumps(arguments))
+                return await self._run_scene_tool(call)
             if arguments:
                 raise ToolArgumentError(f"{name} takes no arguments")
             return self._undo_last() if name == UNDO_TOOL else await self._save()
-        except ToolArgumentError as error:
-            return _error(f"Invalid arguments: {error}")
         except (ToolError, SceneError, ConfigError) as error:
-            # The reason can quote the stage (a USD error message, a type name).
-            return _error(wrap_untrusted(name, str(ctx.request_id), _cut(str(error))))
-        except Exception:
+            return _failure(name, str(ctx.request_id), error)
+        except Exception as error:
             _LOG.exception("tool %s failed unexpectedly", name)
-            return _error(f"{name} failed with an unexpected error; see the server log.")
+            return _failure(name, str(ctx.request_id), error)
         finally:
             # A change can open a file that was missing before, and reading opens value clips.
             if self._files is not None:
                 self._files.note_open_layers(started)
 
-    async def _run_scene_tool(self, tool: Tool, arguments: JsonObject, call_id: str) -> CallToolResult:
-        name = tool.spec.name
-        self._gateway.take()
-        if tool.spec.effect is ToolEffect.READ:
-            text = _cut(await tool.run(arguments))
-            return _result(wrap_untrusted(name, call_id, text), self._gateway.take(), UNTRUSTED_NOTICE)
-        before = self._stage.checkpoint()
+    async def _run_scene_tool(self, call: ToolCall) -> CallToolResult:
+        outcome = await self._executor.prepare(call, self._scope)
+        if isinstance(outcome, ReadyCall):
+            self._gateway.take()  # what the preview read is not a result
+            outcome = await self._run_undoably(outcome)
+        if outcome.error is not None:
+            return _failure(call.name, call.id, outcome.error)
+        if outcome.kind is not OutcomeKind.OK:
+            return _error(outcome.text)
+        text, data = _cut(outcome.text), self._gateway.take()
+        if outcome.effect is ToolEffect.READ:
+            return _result(wrap_untrusted(call.name, call.id, text), data, UNTRUSTED_NOTICE)
+        return _result(text, data, "The change is in memory only.")
+
+    async def _run_undoably(self, ready: ReadyCall) -> ToolOutcome:
+        """Run a call, and make what it changed one undo step."""
+        if ready.effect is ToolEffect.READ:
+            return await ready.run()
+        before, done = self._stage.checkpoint(), False
         try:
-            text = await tool.run(arguments)
-        except BaseException:
-            # A rollback that failed left changes behind: keep them undoable.
-            if self._stage.checkpoint() != before:
+            outcome = await ready.run()
+            done = outcome.kind is OutcomeKind.OK
+        finally:
+            # A rollback that failed leaves changes behind: keep them undoable too.
+            if done or self._stage.checkpoint() != before:
                 self._add_undo_step(before)
                 self._unsaved.add()
-            raise
-        self._add_undo_step(before)
-        self._unsaved.add()
-        return _result(_cut(text), self._gateway.take(), "The change is in memory only.")
+        return outcome
 
     def _add_undo_step(self, before: str) -> None:
         self._undo.append(before)
@@ -437,6 +464,16 @@ def _result(text: str, data: JsonObject | None, notice: str) -> CallToolResult:
         content=[TextContent(type="text", text=text)],
         structured_content={"notice": notice, "data": data},
     )
+
+
+def _failure(name: str, call_id: str, error: Exception) -> CallToolResult:
+    """The result of a call to ``name`` that ended with ``error``. Whoever caught it logs it if need be."""
+    if isinstance(error, ToolArgumentError):
+        return _error(f"Invalid arguments: {error}")
+    if isinstance(error, ToolError | SceneError | ConfigError):
+        # The reason can quote the stage (a USD error message, a type name).
+        return _error(wrap_untrusted(name, call_id, _cut(str(error))))
+    return _error(f"{name} failed with an unexpected error; see the server log.")
 
 
 def _error(text: str) -> CallToolResult:

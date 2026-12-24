@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import copy
 import weakref
@@ -49,6 +50,7 @@ from orlandodorival.lm_chat.domain import (
 )
 from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools
 
+from ..package_scan import PACKAGE, scan
 from ..tools.fake_scene import FakeScene
 from .fakes import FakeGate, FakeProvider, FakeTool, held_by, text_round, tool_round
 
@@ -522,3 +524,37 @@ def test_the_loop_holds_no_tool() -> None:
     held = held_by(loop)
     assert tool.spec in held  # it does look inside
     assert not any(item is tool for item in held)
+
+
+_TOOL_METHODS = {"preview", "must_ask", "run"}
+# Everything else in the package with one of those names. A new entry must not be a ``Tool``.
+_NOT_A_TOOL = {
+    ("agent.approval", "request.must_ask"),
+    ("agent.tool_calling_loop", "outcome.run"),  # a ReadyCall
+    ("cli.main", "asyncio.run"),
+    ("cli.main", "runner.run"),
+    ("kit.approval", "request.must_ask"),
+    ("mcp_server.main", "asyncio.run"),
+    ("mcp_server.main", "server.server.run"),
+    ("mcp_server.server", "ready.run"),  # a ReadyCall
+}
+
+
+def test_only_the_executor_uses_the_methods_of_a_tool() -> None:
+    used: set[tuple[str, str]] = set()
+    makers: set[str] = set()
+    for module in scan():
+        name = module.name.removeprefix(f"{PACKAGE}.")
+        if name.startswith("kit.tests"):
+            continue
+        for node in ast.walk(ast.parse(module.path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Attribute) and node.attr in _TOOL_METHODS:
+                used.add((name, ast.unparse(node)))
+            elif isinstance(node, ast.Constant) and node.value in _TOOL_METHODS:
+                used.add((name, f"getattr or a name: {node.value}"))
+            elif isinstance(node, ast.Call) and ast.unparse(node.func).endswith("ReadyCall"):
+                makers.add(name)
+    executor = {(name, use) for name, use in used if name == "agent.tool_executor"}
+    assert {use for _, use in executor} == {"tool.preview", "tool.must_ask", "prepared.tool.run"}
+    assert used - executor == _NOT_A_TOOL
+    assert makers == {"agent.tool_executor"}
