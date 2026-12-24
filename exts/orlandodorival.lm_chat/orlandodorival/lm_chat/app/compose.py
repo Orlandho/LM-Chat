@@ -13,7 +13,7 @@ model choice, ``ToolCallingAgentLoop``) is built here, in this order:
        enabled MCP server (``McpHub.start``, awaited here, so a host that runs
        ``build_services`` in a task never blocks on server start-up);
     3. model: the profile's ``default_model``, else the first model the provider lists;
-    4. the loop.
+    4. the loop, with the record of what the agent does around it (``app.activity``), if there is one.
 
 If any step fails, whatever was already built is closed before the error propagates.
 ``Services.resources`` lists what the host must close, MCP hub first, provider last.
@@ -41,7 +41,8 @@ from ..tools.base import Tool
 from ..tools.mcp import McpHub
 from ..tools.run_python import CodeExecutor, RunPythonTool
 from ..tools.scene_tools import make_scene_tools
-from .settings import AppSettings, ProviderProfile
+from .activity import ActivityRecord, known_secrets
+from .settings import ActivityLog, AppSettings, ProviderProfile
 
 _LOG = logging.getLogger(__name__)
 
@@ -152,6 +153,18 @@ async def build_tools(
     return tuple(tools), hub
 
 
+def activity_record(
+    settings: AppSettings, model: str, default: ActivityLog, environ: Mapping[str, str] | None
+) -> ActivityRecord:
+    """The record that the settings ask for, else the ``default`` of the host."""
+    return ActivityRecord(
+        settings.activity_log or default,
+        model=model,
+        detail=settings.activity_detail,
+        secrets=known_secrets(settings, environ),
+    )
+
+
 async def build_services(
     settings: AppSettings,
     *,
@@ -163,6 +176,7 @@ async def build_services(
     system_prompt: str | None = None,
     extra_tools: Sequence[Tool] = (),
     sleep: Sleep = asyncio.sleep,
+    activity_log: ActivityLog = ActivityLog.OFF,
 ) -> Services:
     """Build the agent graph from ``settings`` (see the module docstring for the order).
 
@@ -173,6 +187,7 @@ async def build_services(
     ``system_prompt`` None is ``kit_system_prompt`` for the tools offered. ``extra_tools``
     are host-specific tools offered after the scene tools and ``run_python`` (the CLI passes
     its own ``run_python`` this way). ``sleep`` waits before the agent retries a request.
+    ``activity_log`` is how the log tells what the agent did when ``settings.activity_log`` does not say.
 
     Raises:
         ConfigError: the active profile is missing or names no usable model.
@@ -193,7 +208,13 @@ async def build_services(
             resources.append(hub)
         model = await choose_model(provider, profile)
         agent_settings = AgentSettings(model=model, system_prompt=system_prompt, budgets=settings.budgets)
-        loop = ToolCallingAgentLoop(provider, tools, approval, scene, agent_settings, sleep=sleep)
+        record = activity_record(settings, model, activity_log, environ)
+        watched = record.watch_provider(provider)
+        loop = record.watch_loop(
+            ToolCallingAgentLoop(
+                watched, tools, approval, scene, agent_settings, sleep=sleep, on_call=record.on_call
+            )
+        )
     except BaseException:
         await close_resources(reversed(resources))
         raise

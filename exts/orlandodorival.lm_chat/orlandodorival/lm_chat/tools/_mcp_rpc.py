@@ -35,6 +35,7 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 from ..domain.errors import LMChatError
+from ..domain.redaction import argument_secrets, named_secrets, redact
 from ..domain.values import JsonObject, JsonValue
 from ._text import replace_lone_surrogates
 
@@ -278,11 +279,13 @@ class StdioConnection:
     Notifications from the server are ignored.
     """
 
-    def __init__(self, name: str, process: ServerProcess) -> None:
+    def __init__(self, name: str, process: ServerProcess, secrets: tuple[str, ...] = ()) -> None:
+        """``secrets`` are the keys that the server was given: the log of what it writes hides them."""
         self.answered = False  # whether the server has answered any request
         self.quiet = False  # True for a server that failed before: see ``log_level``
         self._name = name
         self._process = process
+        self._secrets = secrets
         self._next_id = 0
         self._pending: dict[int, asyncio.Future[JsonObject]] = {}
         self._closed_reason: str | None = None
@@ -324,7 +327,7 @@ class StdioConnection:
             ) from exc
         except OSError as exc:
             raise McpError(f"cannot start {command!r}: {exc.strerror or exc}") from exc
-        return cls(name, process)
+        return cls(name, process, (*argument_secrets(args), *named_secrets(env.items())))
 
     @property
     def pid(self) -> int:
@@ -525,7 +528,7 @@ class StdioConnection:
             return
         with contextlib.suppress(ConnectionError, OSError, ValueError):
             while line := await stderr.readline():
-                text = line.decode("utf-8", errors="replace").rstrip()
+                text = redact(line.decode("utf-8", errors="replace").rstrip(), self._secrets)
                 _log.debug("MCP server %r stderr: %s", self._name, text[:_STDERR_LOG_CHARS])
 
     def _mark_closed(self, reason: str) -> None:

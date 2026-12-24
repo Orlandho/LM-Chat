@@ -314,7 +314,7 @@ def _modern_version(name: str, probe: asyncio.Future[JsonObject]) -> str | None:
         result = probe.result()
     except McpRpcError as exc:
         if exc.code != UNSUPPORTED_PROTOCOL_VERSION:
-            _log.debug("MCP server %r rejected server/discover (%s)", name, exc)
+            _log.debug("MCP server %r rejected server/discover (error %d)", name, exc.code)
             return None
         supported = exc.data.get("supported") if isinstance(exc.data, dict) else None
         version = _pick(supported, MODERN_VERSIONS)

@@ -61,6 +61,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..domain.errors import ToolExecutionError
+from ..domain.redaction import argument_secrets, named_secrets, redact
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject
 from ._mcp_rpc import (
@@ -105,6 +106,11 @@ class McpServerConfig:
     args: tuple[str, ...] = ()
     env: tuple[tuple[str, str], ...] = ()
     enabled: bool = True
+
+    @property
+    def secrets(self) -> tuple[str, ...]:
+        """What can be a key in ``args`` and ``env``, for ``domain.redaction.redact``."""
+        return (*argument_secrets(self.args), *named_secrets(self.env))
 
     def __repr__(self) -> str:
         return (
@@ -197,10 +203,12 @@ class _Server:
     def note_down(self, reason: str, unexpected: Exception | None = None) -> None:
         """Log why the server does not run: each reason once, until it runs again.
 
-        A server can be down for days, and is tried again all that time.
+        A server can be down for days, and is tried again all that time. Its own words can be in
+        ``reason``, and they can quote the key that it was given.
         """
         if self.hub.closed:
             return
+        reason = redact(reason, self.config.secrets)
         if reason in self._reasons or len(self._reasons) >= _MAX_REASONS:
             _log.debug("MCP server %r %s", self.config.name, reason)
             return

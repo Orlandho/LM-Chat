@@ -15,10 +15,14 @@ from collections.abc import Iterable
 from urllib.parse import unquote, unquote_plus, urlsplit
 
 REDACTED = "[redacted]"
+SHORTEST = 4
+"""No shorter value counts as a key. Some give a local server the key ``x``: hiding every x of a text would
+protect nothing."""
 MIN_LENGTH = 8
 """A value that nobody called a key counts as one from this length. A shorter one, such as ``1`` or
 ``debug``, is a version or a switch, and hiding it would spoil the text."""
 
+_LOOKS_LIKE_A_KEY = re.compile(r"(?=.*[0-9])[A-Za-z0-9_+=~-]{16,}")
 _NAMES_A_SECRET = re.compile(r"key|token|secret|pass|pwd|auth|credential", re.IGNORECASE)
 
 
@@ -40,7 +44,7 @@ def url_secrets(url: str) -> tuple[str, ...]:
     except ValueError:
         return ()
     found: list[str] = []
-    if password or len(user) >= MIN_LENGTH:
+    if len(password) >= SHORTEST or (not password and len(user) >= MIN_LENGTH):
         found += [password or user, unquote(password or user)]
         pair = f"{unquote(user)}:{unquote(password)}"
         found.append(base64.b64encode(pair.encode(errors="surrogateescape")).decode())
@@ -50,7 +54,30 @@ def url_secrets(url: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
-def named_secret(name: str, value: str) -> tuple[str, ...]:
-    """What can be a key in ``value``, of a variable or an option called ``name``: all of it, or a part."""
-    is_one = len(value) >= MIN_LENGTH or (value and _NAMES_A_SECRET.search(name))
-    return (*((value,) if is_one else ()), *url_secrets(value))
+def named_secrets(pairs: Iterable[tuple[str, str]]) -> tuple[str, ...]:
+    """What can be a key in the values of ``pairs``, each with the name of its header or variable."""
+    found: list[str] = []
+    for name, value in pairs:
+        if len(value) >= (SHORTEST if _NAMES_A_SECRET.search(name) else MIN_LENGTH):
+            found.append(value)
+        found += url_secrets(value)
+    return tuple(found)
+
+
+def argument_secrets(args: Iterable[str]) -> tuple[str, ...]:
+    """What can be a key in ``args``, those of a program.
+
+    Most are paths and switches, which a message has to show. So only the value of an option whose name
+    says it, what looks like a key by itself, and the parts of an address.
+    """
+    found: list[str] = []
+    option = ""
+    for arg in args:
+        name, equals, value = arg.partition("=")
+        if not equals:
+            name, value = option, "" if arg.startswith("-") else arg
+        if (len(value) >= SHORTEST and _NAMES_A_SECRET.search(name)) or _LOOKS_LIKE_A_KEY.fullmatch(value):
+            found.append(value)
+        found += (*url_secrets(arg), *url_secrets(value))
+        option = arg if arg.startswith("-") and not equals else ""
+    return tuple(dict.fromkeys(found))
