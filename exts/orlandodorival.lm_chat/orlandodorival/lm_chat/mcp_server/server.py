@@ -214,9 +214,9 @@ class StageServer:
             if tool.spec.effect is not ToolEffect.EXTERNAL
         }
         self._undo: deque[str] = deque(maxlen=MAX_UNDO_STEPS)
+        self._unsaved = UnsavedChanges()
         if allow_writes:
             stage.checkpoint()  # prepares the stage for undo now, so that the first change does not wait
-        self._unsaved = UnsavedChanges()
         self._listed = self._list()
         self.server: Server[Any] = Server(
             SERVER_NAME,

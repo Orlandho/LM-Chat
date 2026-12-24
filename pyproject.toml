@@ -7,7 +7,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "omni-lm-chat"
-version = "2.0.1"
+version = "2.0.2"
 description = "A command line and an MCP server that let a language model read an OpenUSD file and, with the user's approval, edit it through typed tool calls"
 readme = "README.md"
 requires-python = ">=3.11,<3.15" # as usd-core, which has no build for 3.15 yet

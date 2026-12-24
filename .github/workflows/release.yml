@@ -9,8 +9,8 @@ name: Release
 #   2. the tag matches the version in extension.toml;
 #   3. the full CI workflow (.github/workflows/test.yml) passes on that commit, on every system;
 #   4. the Python package has the version of the tag.
-# The release has two files: the ZIP of the Kit extension and the Python package of the command line
-# and the MCP server.
+# The release has the ZIP files of the Kit extension (scripts/package_extension.py) and the Python
+# package of the command line and the MCP server.
 # The Kit tests cannot run on GitHub runners: run scripts/run_kit_tests.ps1 locally first.
 
 on:
@@ -122,18 +122,10 @@ jobs:
             exit 1
           fi
 
-      - name: Build the extension archive
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          # Kit needs the top-level folder to be exactly orlandodorival.lm_chat. Its README.md and
-          # docs/CHANGELOG.md are the extension's own, which the Extensions window shows, not the
-          # repository's. NVIDIA's community registry installs this folder from the tag, not this ZIP.
-          mkdir -p package_staging/orlandodorival.lm_chat
-          cp -r exts/orlandodorival.lm_chat/. package_staging/orlandodorival.lm_chat/
-          cp LICENSE package_staging/orlandodorival.lm_chat/
-          find package_staging -type d -name "__pycache__" -prune -exec rm -rf {} +
-          (cd package_staging && zip -qr "../orlandodorival.lm_chat-${TAG}.zip" orlandodorival.lm_chat)
+      # One ZIP for people and one per platform for NVIDIA's community registry: see the script. The
+      # README.md and docs/CHANGELOG.md inside are the extension's own, not the repository's.
+      - name: Build the extension archives
+        run: python3 scripts/package_extension.py --out dist
 
       - name: Get the Python package
         uses: actions/download-artifact@v8
@@ -145,8 +137,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" "orlandodorival.lm_chat-${TAG}.zip" \
-            "omni_lm_chat-${TAG#v}-py3-none-any.whl" \
+          # All the files in one call: the registry can skip a file that is added after publishing.
+          gh release create "$TAG" dist/*.zip "omni_lm_chat-${TAG#v}-py3-none-any.whl" \
             --verify-tag \
             --title "LM-Chat ${TAG}" \
             --notes-file release-notes.md

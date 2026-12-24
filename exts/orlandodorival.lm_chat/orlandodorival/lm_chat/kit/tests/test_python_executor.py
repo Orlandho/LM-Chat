@@ -14,6 +14,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Sequence
 from typing import cast
+from unittest import mock
 
 import carb.eventdispatcher
 import omni.kit.app
@@ -22,6 +23,9 @@ import omni.kit.test
 import omni.kit.undo
 import omni.usd
 
+from orlandodorival.lm_chat.domain.errors import ToolExecutionError
+
+from .. import undo
 from ..python_executor import KitPythonExecutor
 
 _CREATE_TWO = """
@@ -103,6 +107,23 @@ class TestKitPythonExecutor(omni.kit.test.AsyncTestCase):
         self.assertEqual(outcome.stdout, "before\n")
         self.assertFalse(self._has_prim("/RunPyC"))
         self.assertEqual(len(self._undo_stack()), depth)
+
+    async def test_a_failed_rollback_is_reported(self) -> None:
+        """When the commands of a failed run could not be undone, the error says so."""
+        with mock.patch.object(undo.AtomicUndoGroup, "_roll_back", return_value=False):
+            outcome = self._executor.execute(_CREATE_THEN_RAISE)
+        self.assertIn("ValueError: boom", outcome.error or "")
+        self.assertIn("the rollback FAILED", outcome.error or "")
+        self.assertNotIn("FAILED", self._executor.execute("raise ValueError('boom')").error or "")
+
+    async def test_a_kit_without_undo_groups_runs_no_code(self) -> None:
+        """Code whose edits could not be undone does not run, and the message names what is missing."""
+        with mock.patch.object(undo, "kit_undo", None), self.assertRaises(ToolExecutionError) as raised:
+            self._executor.execute(_CREATE_TWO)
+        text = str(cast("object", raised.exception))
+        self.assertIn("the code did not run", text)
+        self.assertIn("omni.kit.undo", text)
+        self.assertFalse(self._has_prim("/RunPyA"))
 
     async def test_syntax_error_is_reported_without_running(self) -> None:
         """A syntax error is reported before anything runs."""

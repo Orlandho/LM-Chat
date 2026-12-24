@@ -334,6 +334,7 @@ def failure_from_exception(
     exc: BaseException, config: ProviderConfig, proxy: Proxy | None = None
 ) -> HttpFailure:
     """Classify a transport exception. ``CancelledError`` must not reach this."""
+    _forget_frames(exc)
     if isinstance(exc, aiohttp.InvalidURL):  # before ``_endpoint``, which may not be able to parse it either
         return HttpFailure(ProviderErrorKind.NETWORK, "the base URL is not a valid URL; check it")
     where = _endpoint(config)
@@ -365,6 +366,22 @@ def _proxy_refusal(status: int, config: ProviderConfig, proxy: Proxy) -> HttpFai
     return HttpFailure(
         ProviderErrorKind.NETWORK, f"{text} (HTTP {status})", status=status, retryable=retryable
     )
+
+
+def _forget_frames(exc: BaseException) -> None:
+    """Let go of the frames behind ``exc``; nobody logs its traceback.
+
+    When a connection is refused or lost, code under aiohttp keeps the exception in a variable of a
+    frame, or in an object that a frame holds, and the exception keeps that frame. A frame also keeps
+    its callers, so that circle would hold the whole extension until Python's garbage collector runs,
+    and Kit logs that an extension which was just turned off is still in memory.
+    """
+    seen: set[int] = set()
+    link: BaseException | None = exc
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        link.__traceback__ = None
+        link = link.__cause__ or link.__context__
 
 
 def _endpoint(config: ProviderConfig) -> str:

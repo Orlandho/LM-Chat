@@ -315,6 +315,28 @@ async def test_request_body_and_headers(server: FakeServer) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("schema", "sent"),
+    [
+        ('{"type": "object"}', {"type": "object", "properties": {}}),
+        ('{"type": "object", "properties": null}', {"type": "object", "properties": {}}),
+        (
+            '{"type": "object", "additionalProperties": false}',
+            {"type": "object", "additionalProperties": False, "properties": {}},
+        ),
+        (
+            '{"type": "object", "properties": {"options": {"type": "object"}}}',
+            {"type": "object", "properties": {"options": {"type": "object"}}},
+        ),
+    ],
+)
+def test_a_tool_schema_is_sent_with_properties(schema: str, sent: dict[str, object]) -> None:
+    """LM Studio answers status 400 to every request that has a tool without ``properties``."""
+    tool = ToolSpec("mcp__clock__now", "The time.", schema, ToolEffect.EXTERNAL)
+    body = build_body(ChatRequest("m", (Message.user("hi"),), (tool,)))
+    assert body["tools"][0]["function"]["parameters"] == sent
+
+
 def test_a_failed_turn_gets_an_answer_in_the_request_only() -> None:
     """Some chat templates want strict user/assistant turns, tool calls and results aside."""
     call = Message.assistant("", tool_calls=(ToolCall("c1", "get_weather", "{}"),))

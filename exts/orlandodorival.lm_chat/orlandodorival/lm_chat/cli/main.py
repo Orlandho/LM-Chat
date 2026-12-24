@@ -270,8 +270,15 @@ def _save_as_problem(options: CliOptions) -> str | None:
         target = expand_user(options.save_as, ConfigError).resolve()
     except ConfigError as error:
         return str(error)
+    return _target_problem(target, options)
+
+
+def _target_problem(target: Path, options: CliOptions) -> str | None:
+    """``_save_as_problem``, for the absolute path of ``--save-as``."""
     if not target.parent.is_dir():
         return f"the folder of {options.save_as} does not exist"
+    if target.suffix.lower() not in (".usda", ".usdc", ".usd"):
+        return "the name must end in .usda, .usdc or .usd"
     # Without a home folder, ``~`` stays as it is here, and opening the stage reports it.
     if target == Path(os.path.expanduser(options.stage)).resolve():
         return "this is the stage file; use --save to write the changes back to it"

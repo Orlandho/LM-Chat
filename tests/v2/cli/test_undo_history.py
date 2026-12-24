@@ -31,7 +31,7 @@ from orlandodorival.lm_chat.domain import (
     SetAttribute,
     SetTransform,
 )
-from orlandodorival.lm_chat.scene import layer_history
+from orlandodorival.lm_chat.scene import layer_history, usd_reparent
 from orlandodorival.lm_chat.scene.undo_limit import drop_oldest
 from orlandodorival.lm_chat.scene.usd_file import UsdFileStage
 
@@ -239,8 +239,11 @@ def test_a_checkpoint_is_not_equal_to_what_is_no_checkpoint(stage: UsdFileStage)
     assert checkpoint != "another text"
 
 
-def _move_that_usd_cannot_read_again(stage: UsdFileStage) -> tuple[str, str]:
+def _move_that_usd_cannot_read_again(stage: UsdFileStage, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
     """USD writes the new path to the expression, and then refuses to read it: the name is not ASCII.
+
+    The operation itself refuses that, so it is made blind to it here. Undo must not depend on it: there
+    may be other things that USD writes and cannot read.
 
     Returns:
         The checkpoint and the text from before the move.
@@ -249,29 +252,92 @@ def _move_that_usd_cannot_read_again(stage: UsdFileStage) -> tuple[str, str]:
     parts = sdf.AttributeSpec(layer.GetPrimAtPath("/Chair"), "parts", sdf.ValueTypeNames.PathExpression)
     parts.default = sdf.PathExpression("/World/Cube_3")
     before, text = stage.checkpoint(), root_text(stage)
-    stage.gateway.apply((MovePrim("/World/Cube_3", "/World/Señal"),))
+
+    def accept(*_: object) -> None: ...
+
+    with monkeypatch.context() as patched:
+        patched.setattr(usd_reparent, "_check_readable", accept)
+        stage.gateway.apply((MovePrim("/World/Cube_3", "/World/Señal"),))
     assert root_text(stage).count("/World/Señal") == 3  # in the relationships too
     return before, text
 
 
-def test_a_comparison_does_not_change_what_undo_does(stage: UsdFileStage) -> None:
+def test_a_comparison_does_not_change_what_undo_does(
+    stage: UsdFileStage, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The CLI compares after Ctrl-C, and the user may answer with ``/undo``."""
-    before, text = _move_that_usd_cannot_read_again(stage)
+    before, text = _move_that_usd_cannot_read_again(stage, monkeypatch)
     for _ in range(2):
         assert stage.checkpoint() != before
     stage.restore(before)
     assert root_text(stage) == text
 
 
-def test_an_undo_that_the_layer_refuses_can_be_tried_again(stage: UsdFileStage) -> None:
-    before, text = _move_that_usd_cannot_read_again(stage)
-    root_layer(stage).SetPermissionToEdit(False)
-    with pytest.raises(SceneError):
-        stage.restore(before)
+def test_an_undo_that_the_layer_refuses_can_be_tried_again(
+    stage: UsdFileStage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before, text = _move_that_usd_cannot_read_again(stage, monkeypatch)
+
+    def refuse(_: object) -> None:
+        raise SceneError("could not restore the stage: no")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(layer_history.LayerHistory, "_fill_layer", refuse)
+        with pytest.raises(
+            SceneError, match="could not restore the stage: no"
+        ):  # not that USD cannot read it
+            stage.restore(before)
     assert root_text(stage) != text
-    root_layer(stage).SetPermissionToEdit(True)
     stage.restore(before)
     assert root_text(stage) == text
+
+
+@pytest.mark.parametrize("name", ["a.usda", "a.usdc"])
+@pytest.mark.parametrize("refuse", ["SetPermissionToEdit(False)", "SetMuted(True)"])
+def test_code_that_leaves_layers_that_refuse_edits_can_be_undone(
+    tmp_path: Path, name: str, refuse: str
+) -> None:
+    sdf = pxr("Sdf")
+    part = sdf.Layer.CreateAnonymous(".usda")
+    sdf.CreatePrimInLayer(part, "/Part")
+    part.Export(str(tmp_path / name))
+    file = tmp_path / "root.usda"
+    file.write_text(f'#usda 1.0\n(\n    subLayers = [@./{name}@]\n)\ndef "World"\n{{\n}}\n', encoding="utf-8")
+    stage = UsdFileStage.open(file)
+    layers = usd_stage(stage).GetLayerStack(includeSessionLayers=False)
+    before, texts = stage.checkpoint(), [layer.ExportToString() for layer in layers]
+    code = (
+        "from pxr import Sdf\nlayers = stage.GetLayerStack(includeSessionLayers=False)\n"
+        f"for layer in layers:\n    Sdf.CreatePrimInLayer(layer, '/New')\n    layer.{refuse}\n"
+    )
+    failed = StagePythonExecutor(stage).execute(f"{code}raise ValueError('stop')")
+    assert "rolled back to how it was before the run" in str(failed.error)
+    assert [layer.ExportToString() for layer in layers] == texts
+
+    for layer in layers:
+        layer.SetPermissionToEdit(True)
+    run(stage, code)
+    stage.restore(before)
+    assert [layer.ExportToString() for layer in layers] == texts
+    for layer in layers:  # nothing that USD kept aside comes back
+        layer.SetMuted(False)
+    assert [layer.ExportToString() for layer in layers] == texts
+
+
+def test_an_undo_reads_what_it_puts_back_once(stage: UsdFileStage, monkeypatch: pytest.MonkeyPatch) -> None:
+    before = stage.checkpoint()
+    run(stage, "stage.GetRootLayer().comment = 'x'")
+    layer_type: Any = pxr("Sdf").Layer
+    read: Callable[[object, str], bool] = layer_type.ImportFromString
+    texts: list[str] = []
+
+    def count(layer: object, text: str) -> bool:
+        texts.append(text)
+        return read(layer, text)
+
+    monkeypatch.setattr(layer_type, "ImportFromString", count)
+    stage.restore(before)
+    assert len(texts) == 1
 
 
 def test_a_crate_file_with_a_large_array_is_saved_twice_and_undone(tmp_path: Path) -> None:
@@ -479,11 +545,37 @@ def test_a_version_that_usd_cannot_read_again_loses_no_other(stage: UsdFileStage
     odd = stage.checkpoint()
     stage.gateway.apply((DeletePrims(("/World/Cube_7",)),))
     deleted = root_text(stage)
-    with pytest.raises(SceneError, match="USD cannot read that version again"):
+    with pytest.raises(SceneError, match=r"USD cannot read what .*cubes\.usda held: "):
         stage.restore(odd)
     assert root_text(stage) == deleted
     stage.restore(first)
     assert root_text(stage) == text
+
+
+def test_an_operation_is_undone_although_usd_cannot_read_another_part_of_the_layer(tmp_path: Path) -> None:
+    """USD keeps a relative expression with the whole path, and cannot read a letter such as ñ in it."""
+    file = tmp_path / "stage.usda"
+    file.write_text(
+        '#usda 1.0\ndef Xform "Señal"\n{\n    custom pathExpression e = "Lamp"\n}\n', encoding="utf-8"
+    )
+    stage = UsdFileStage.open(file)
+    root = usd_stage(stage).GetRootLayer()
+    before, text = stage.checkpoint(), root.ExportToString()
+    stage.gateway.apply((CreatePrim("/New", "Cube"),))
+    after, changed = stage.checkpoint(), root.ExportToString()
+    for checkpoint, expected in ((before, text), (after, changed), (before, text)):
+        stage.restore(checkpoint)
+        assert root.ExportToString() == expected
+
+
+def test_a_batch_on_a_layer_that_refuses_edits_changes_nothing_and_says_so(stage: UsdFileStage) -> None:
+    before, text = stage.checkpoint(), root_text(stage)
+    run(stage, "stage.GetRootLayer().SetPermissionToEdit(False)")
+    with pytest.raises(SceneApplyError) as caught:
+        stage.gateway.apply((CreatePrim("/World/New", "Cube"),))
+    assert caught.value.rolled_back
+    assert root_text(stage) == text
+    assert stage.checkpoint() == before
 
 
 def test_a_failed_batch_is_no_step(stage: UsdFileStage) -> None:

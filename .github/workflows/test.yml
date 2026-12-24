@@ -4,9 +4,9 @@ name: CI
 # plain Python 3.11 (the version Kit 107 embeds), with aiohttp and the real usd-core, under
 # an 80% branch-coverage gate on the core. The JUnit and coverage XML reports are archived
 # as the artifact test-reports-<commit SHA>. The pytest suite and the replay of the recorded
-# evaluations run on Windows, Linux ARM64 and macOS too. The Python package and the Docker image
-# are built and used on Linux x64 and ARM64, and not published. See docs/QA_MATRIX.md for what
-# each layer covers.
+# evaluations run on Windows, Linux ARM64 and macOS too, and part of the suite with the libraries
+# of each tested Kit. The Python package and the Docker image are built and used on Linux x64 and
+# ARM64, and not published. See docs/QA_MATRIX.md for what each layer covers.
 #
 # What does NOT run here: the Kit tests (orlandodorival.lm_chat.kit.tests). They need a
 # Kit SDK and a GPU-capable desktop, which GitHub runners do not have. Run them locally
@@ -261,3 +261,38 @@ jobs:
       - name: Build the agent and run the end-to-end tests
         working-directory: ts/agent
         run: npm run test:e2e
+
+  # Kit cannot run here, but the Python version, USD and aiohttp that it brings can. These tests
+  # cover the code that the extension runs inside Kit, except kit/. The command line and the MCP
+  # server are not in it: they use the usd-core of requirements-test.txt. The versions are those of
+  # each Kit, from its own files (107.3.7) and NVIDIA's release notes (110.4.2).
+  test-kit-libraries:
+    name: Python tests with the libraries of Kit ${{ matrix.kit }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false # when one Kit fails, the other still shows its result
+      matrix:
+        include:
+          - { kit: "107.3.7", python: "3.11", usd: "24.5", aiohttp: "3.12.14" }
+          - { kit: "110.4.2", python: "3.12", usd: "25.11", aiohttp: "3.14.4" }
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python ${{ matrix.python }} with pip cache
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+
+      - name: Install the libraries of this Kit and the pinned test tools
+        run: |
+          grep -vE '^(usd-core|aiohttp)==' requirements-test.txt > tools.txt
+          python -m pip install -r tools.txt "usd-core==${{ matrix.usd }}" "aiohttp==${{ matrix.aiohttp }}"
+
+      - name: Run the tests of the code that Kit runs (pytest)
+        run: >-
+          python -m pytest tests/v2/agent tests/v2/app tests/v2/providers tests/v2/tools
+          tests/v2/scene/test_usd_read.py tests/v2/scene/test_usd_values.py

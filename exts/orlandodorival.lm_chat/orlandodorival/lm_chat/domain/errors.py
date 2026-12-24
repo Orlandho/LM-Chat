@@ -69,6 +69,13 @@ class SceneUnavailableError(SceneError):
     """No stage is open, or the stage cannot be reached."""
 
 
+class SceneUnsupportedError(SceneError):
+    """This version of the host lacks something that the request needs.
+
+    The message says what is missing and what still works, and is returned to the model.
+    """
+
+
 class PrimNotFoundError(SceneError):
     """The requested prim path does not exist on the stage."""
 
