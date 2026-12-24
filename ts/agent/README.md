@@ -12,8 +12,8 @@ What it shows:
   signatures.
 - **A bounded loop.** Limits on tool rounds, repairs, calls per round, time and output size.
 - **MCP over stdio** with an approval step for tools that are not read-only.
-- **Deterministic tests.** Provider streams are replayed from fixtures through an injected
-  `fetch`; the MCP server in the tests is real.
+- **Deterministic tests.** Provider streams are replayed from fixtures and recordings through an
+  injected `fetch`; the MCP server in the tests is real.
 
 **Status:**
 
@@ -229,7 +229,8 @@ The fixtures in `tests/fixtures/` are written by hand from each API's documented
 format; they are not captures of live calls. The Anthropic adapter is also tested with real
 streams: `tests/providers/anthropic-recorded.test.ts` replays the ones that LM-Chat's
 [evaluation](../../evals/README.md) recorded from three Claude models, and compares each turn
-with what the Python adapter made of it. There are no recordings of OpenAI or Gemini yet.
+that was sent back with what the Python adapter made of it. There are no recordings of OpenAI
+or Gemini yet.
 
 ## Live edit runs
 

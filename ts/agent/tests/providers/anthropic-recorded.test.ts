@@ -6,8 +6,8 @@
  * documentation; these are what the API sent.
  *
  * No expected value comes from this adapter. The text, the stop reason and the token counts are
- * read from the raw events. Each assistant turn is compared with the one that LM-Chat's Python
- * adapter built from the same stream, which is part of the next recorded request.
+ * read from the raw events. Each assistant turn that was sent back is also compared with the one
+ * that LM-Chat's Python adapter built from the same stream, which is in the next recorded request.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
@@ -19,7 +19,6 @@ const RECORDINGS = new URL('../../../../evals/cassettes/anthropic/', import.meta
 
 interface Block {
   readonly type: string;
-  readonly cache_control?: unknown;
 }
 
 interface Interaction {
@@ -32,6 +31,7 @@ interface RawUsage {
   readonly cache_read_input_tokens?: number;
   readonly cache_creation_input_tokens?: number;
   readonly output_tokens?: number;
+  readonly output_tokens_details?: { readonly thinking_tokens?: number };
 }
 
 /** The parts of the raw events that the tests read. */
@@ -53,10 +53,12 @@ const recordings: Recording[] = readdirSync(RECORDINGS, { recursive: true, encod
   .filter((path) => path.endsWith('.json'))
   .map((path) => path.replaceAll('\\', '/'))
   .sort()
-  .map((path) => ({
-    ...(JSON.parse(readFileSync(new URL(path, RECORDINGS), 'utf8')) as Omit<Recording, 'name'>),
-    name: path.replace(/\.json$/, ''),
-  }));
+  .map((path) => {
+    const { model, interactions } = JSON.parse(readFileSync(new URL(path, RECORDINGS), 'utf8')) as Omit<Recording, 'name'>;
+    // A request that failed is recorded too, before the one that was sent again.
+    const answered = interactions.filter((item) => rawEvents(item).some((event) => event.type === 'message_stop'));
+    return { name: path.replace(/\.json$/, ''), model, interactions: answered };
+  });
 
 function rawEvents(interaction: Interaction): RawEvent[] {
   return interaction.chunks
@@ -75,8 +77,7 @@ function replayedTurn(recording: Recording, index: number): Block[] | undefined 
   const sent = recording.interactions[index]?.request.messages.length ?? 0;
   const turn = recording.interactions[index + 1]?.request.messages[sent];
   if (turn?.role !== 'assistant' || typeof turn.content === 'string') return undefined;
-  // The Python adapter marks where the prompt cache ends. That is not part of the turn.
-  return turn.content.map((block) => ({ ...block, cache_control: undefined }));
+  return [...turn.content];
 }
 
 describe('AnthropicProvider with recorded Claude streams', () => {
@@ -104,8 +105,12 @@ describe('AnthropicProvider with recorded Claude streams', () => {
 
       // Each count is cumulative, and the last event that has it is right.
       const usage = raw.reduce<RawUsage>((last, event) => ({ ...last, ...(event.message?.usage ?? event.usage) }), {});
-      expect(lastOf(events, 'usage').usage).toMatchObject({
-        inputTokens: (usage.input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0),
+      const { cachedInputTokens = 0, cacheWriteInputTokens = 0, reasoningTokens = 0, ...counts } = lastOf(events, 'usage').usage;
+      expect(cachedInputTokens).toBe(usage.cache_read_input_tokens);
+      expect(cacheWriteInputTokens).toBe(usage.cache_creation_input_tokens);
+      expect(reasoningTokens).toBe(usage.output_tokens_details?.thinking_tokens);
+      expect(counts).toEqual({
+        inputTokens: (usage.input_tokens ?? 0) + cachedInputTokens + cacheWriteInputTokens,
         outputTokens: usage.output_tokens,
       });
 
