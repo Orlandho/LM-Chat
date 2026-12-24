@@ -188,7 +188,7 @@ class StageSession:
         *,
         description: str = "",
         model: str = "",
-        tool_names: tuple[str, ...] = (),
+        list_tool_names: Callable[[], tuple[str, ...]] = lambda: (),
         resources: Sequence[AsyncClosable] = (),
     ) -> None:
         self._loop = loop
@@ -197,7 +197,7 @@ class StageSession:
         self._layers = stage if isinstance(stage, LayerAwareStage) else None
         self._description = description
         self._model = model
-        self._tool_names = tool_names
+        self._list_tool_names = list_tool_names
         self._resources = tuple(resources)
         self._history: list[Message] = []
         self._undo: deque[_UndoStep] = deque()
@@ -230,8 +230,8 @@ class StageSession:
 
     @property
     def tool_names(self) -> tuple[str, ...]:
-        """The tools the model is offered, in order."""
-        return self._tool_names
+        """The tools that the model is offered now, in order. An MCP server that starts late adds its own."""
+        return self._list_tool_names()
 
     @property
     def history(self) -> tuple[Message, ...]:
@@ -387,6 +387,6 @@ async def open_session(
         stage,
         description=services.description,
         model=services.model,
-        tool_names=services.tool_names,
+        list_tool_names=services.list_tool_names,
         resources=services.resources,
     )
