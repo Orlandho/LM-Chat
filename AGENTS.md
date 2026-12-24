@@ -81,7 +81,7 @@ The ruleset of `main` blocks deletion and force pushes. It takes changes only th
 4. **Tag the new commit on `main`** and push the tag: `git tag -a v2.0.0 <sha> -m "Release v2.0.0" && git push origin v2.0.0`. Never delete the tag of a published release: NVIDIA's community registry installs the extension from it, and without the tag the installation fails.
 5. **Merge `main` back into `develop`** with a merge commit, not a squash. Otherwise `develop` does not contain the squash commit, and the next release PR is not up to date with `main`.
 
-`.github/workflows/release.yml` runs when the tag is pushed. It refuses a tag whose commit is not reachable from `main`, or that does not match the version in `extension.toml`. It requires the full CI workflow to pass, so a failure on Windows, Linux ARM64 or macOS stops the release too. Then it builds the ZIP files with `scripts/package_extension.py`, and publishes the GitHub release with that version's `docs/CHANGELOG.md` section as notes.
+`.github/workflows/release.yml` runs when the tag is pushed. It refuses a tag whose commit is not reachable from `main`, or that does not match the version in `extension.toml`. It requires the full CI workflow to pass, so a failure on Windows, Linux ARM64 or macOS stops the release too. Then it builds the ZIP files with `scripts/package_extension.py` and the Python package, `omni_lm_chat-X.Y.Z-py3-none-any.whl`, whose version must be that of the tag, and publishes the GitHub release with all of them and that version's `docs/CHANGELOG.md` section as notes.
 
 ### 3.4. Packaging for NVIDIA Omniverse
 `scripts/package_extension.py` builds the three ZIP files of a release, with the same extension in all of them:
@@ -91,6 +91,9 @@ The ruleset of `main` blocks deletion and force pushes. It takes changes only th
 
 The manifest pins no version of Kit, Python or another extension, so that a newer Kit still offers LM Chat. A test checks it.
 
+### 3.5. The Python package and the Docker image
+`pyproject.toml` builds the package of the command line and the MCP server for Linux servers ([docs/LINUX_SERVER.md](docs/LINUX_SERVER.md)): everything of `orlandodorival/` except `kit/`, so nothing outside `kit/` may import it. Its `dependencies`, the `mcp-server` extra and `requirements-test.txt` have the same pins; tests check it. The `Dockerfile` installs the same package. Neither is published on PyPI or in a container registry: that waits for the owner's decision.
+
 ---
 
 ## 🧪 4. Testing, Mocks & CI/CD Invariants
@@ -99,6 +102,7 @@ The manifest pins no version of Kit, Python or another extension, so that a newe
   - `test`, on Python 3.11. Locally: `pip install -r requirements-test.txt`, then `ruff check`, `ruff format --check`, `pyright` (strict), `python -m pytest` and `python -m evals run --mode replay --fail-on-stale`.
   - `test-other-systems`, three jobs: the same tests and replay on Windows, Linux ARM64 and macOS, without lint, types and coverage.
   - `test-kit-libraries`, the tests of the code that runs inside Kit, once with the Python, USD and aiohttp versions of each tested Kit. It is no substitute for the Kit tests.
+  - `package`, two jobs: the Python package on a clean Ubuntu and the Docker image, built and used on Linux x64 and ARM64, and not published. Locally, `tests/test_package.py` covers the package, and with Docker you can run the commands of the job.
   - `ts-agent`, on Node 26. Locally, in `ts/agent`: `npm ci --ignore-scripts`, `npm run check` and `npm run build`.
   - `ts-agent-e2e`, the TypeScript agent against the Python MCP server. Locally, in `ts/agent`: `npm run test:e2e`. It needs the packages of both jobs above, and is skipped locally if it finds no Python with `mcp` and `usd-core`.
 - **No Fake Omniverse:** `pytest` runs on plain Python with the real `usd-core` and no stand-ins for `omni` or `pxr`. Code that needs Kit is tested by the Kit tests in `orlandodorival.lm_chat.kit.tests`, run locally with `scripts/run_kit_tests.ps1` (GitHub runners have no Kit SDK).

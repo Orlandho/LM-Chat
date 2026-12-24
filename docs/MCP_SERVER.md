@@ -9,7 +9,10 @@ model; no API key or Omniverse is needed. It uses the official
 [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk), an optional
 dependency that the Kit extension does not have.
 
-**Install and run.** Python 3.11 to 3.14, in a virtual environment:
+**Install and run.** On a Linux server, [as the command `lmchat-mcp`](LINUX_SERVER.md), which also says how a
+client on another computer starts it over SSH, and how to use it in Docker. It takes the place of
+`python -m orlandodorival.lm_chat.mcp_server` below, without `PYTHONPATH`. From a clone or the ZIP, with Python
+3.11 to 3.14, in a virtual environment:
 
 ```bash
 pip install mcp==2.4.0 usd-core==26.11   # the mcp-server extra in pyproject.toml

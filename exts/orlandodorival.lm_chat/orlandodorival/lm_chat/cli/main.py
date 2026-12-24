@@ -305,7 +305,8 @@ def _prepare(
     except ModuleNotFoundError as error:
         if error.name is None or error.name.split(".")[0] != "pxr":
             raise
-        _error(err, "usd-core is not installed; install it with: python -m pip install usd-core")
+        reason = "usd-core is not installed; install LM Chat's Python package again or, in a clone or with "
+        _error(err, reason + "the ZIP, run: python -m pip install usd-core")
         return EXIT_ERROR
     except SceneUnavailableError as error:
         _error(err, f"--stage: {error}")

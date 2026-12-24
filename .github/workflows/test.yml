@@ -5,7 +5,8 @@ name: CI
 # an 80% branch-coverage gate on the core. The JUnit and coverage XML reports are archived
 # as the artifact test-reports-<commit SHA>. The pytest suite and the replay of the recorded
 # evaluations run on Windows, Linux ARM64 and macOS too, and part of the suite with the libraries
-# of each tested Kit. See docs/QA_MATRIX.md for what each layer covers.
+# of each tested Kit. The Python package and the Docker image are built and used on Linux x64 and
+# ARM64, and not published. See docs/QA_MATRIX.md for what each layer covers.
 #
 # What does NOT run here: the Kit tests (orlandodorival.lm_chat.kit.tests). They need a
 # Kit SDK and a GPU-capable desktop, which GitHub runners do not have. Run them locally
@@ -125,6 +126,69 @@ jobs:
       - name: Replay the recorded evaluations
         if: ${{ hashFiles('evals/cassettes/**/*.json') != '' }}
         run: python -m evals run --mode replay --fail-on-stale
+
+  # The command line and the MCP server as a user gets them on a server (docs/LINUX_SERVER.md): the
+  # package on a clean Ubuntu, and the image. tests/check_commands.py talks to the MCP server and gives
+  # the command line a scripted model on this machine. Nothing is published.
+  package:
+    name: Install and use on a Linux ${{ matrix.cpu }} server
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cpu: x64
+            machine: ubuntu-latest
+          - cpu: ARM64
+            machine: ubuntu-24.04-arm
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Build the package
+        run: python -m pip wheel --no-deps --wheel-dir dist .
+
+      - name: Install it on a clean Ubuntu 24.04
+        run: |
+          docker run --detach --name server --network host \
+            --volume "$PWD/dist:/dist:ro" --volume "$PWD/examples/stages:/srv/scenes:ro" \
+            ubuntu:24.04 sleep infinity
+          docker exec server sh -c 'apt-get update && apt-get install -y pipx'
+          docker exec server sh -c \
+            'PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install /dist/omni_lm_chat-*.whl'
+
+      - name: Use the MCP server and the command line of the package, as another user
+        run: >-
+          python tests/check_commands.py
+          --stage /srv/scenes/gemini_industrial_cell.usda --save-to /tmp/out.usda --
+          docker exec --interactive --user 12345:12345
+          --env LM_CHAT_PROVIDER --env LM_CHAT_BASE_URL --env LM_CHAT_MODEL server
+
+      - name: Build the image
+        run: docker build --tag lm-chat .
+
+      - name: Use both commands of the image on a read-only disk, as a user it does not know
+        run: >-
+          python tests/check_commands.py --stage gemini_industrial_cell.usda --
+          docker run --rm --interactive --read-only --user 12345:12345 --network host
+          --env LM_CHAT_PROVIDER --env LM_CHAT_BASE_URL --env LM_CHAT_MODEL
+          --volume "$PWD/examples/stages:/scenes:ro" lm-chat
+
+      # 143: the server got the signal and ended by itself. 137: Docker had to kill it.
+      - name: Stop a container of the image
+        run: |
+          docker run --detach --interactive --name stopped --read-only \
+            --volume "$PWD/examples/stages:/scenes:ro" \
+            lm-chat lmchat-mcp --stage gemini_industrial_cell.usda
+          timeout 60 sh -c 'until docker logs stopped 2>&1 | grep serving; do sleep 0.2; done'
+          docker stop stopped
+          test "$(docker inspect --format '{{.State.ExitCode}}' stopped)" = 143
 
   # The TypeScript agent in ts/agent. No network and no API keys: provider streams are
   # replayed from fixtures. The coverage thresholds are in ts/agent/vitest.config.ts.

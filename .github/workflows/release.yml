@@ -7,7 +7,10 @@ name: Release
 # Gates, in order:
 #   1. the tag points at a commit that is reachable from main;
 #   2. the tag matches the version in extension.toml;
-#   3. the full CI workflow (.github/workflows/test.yml) passes on that commit, on every system.
+#   3. the full CI workflow (.github/workflows/test.yml) passes on that commit, on every system;
+#   4. the Python package has the version of the tag.
+# The release has the ZIP files of the Kit extension (scripts/package_extension.py) and the Python
+# package of the command line and the MCP server.
 # The Kit tests cannot run on GitHub runners: run scripts/run_kit_tests.ps1 locally first.
 
 on:
@@ -62,9 +65,44 @@ jobs:
     needs: verify-tag
     uses: ./.github/workflows/test.yml
 
+  # Not in `release`, so that no build tool runs in the job that can write to the repository.
+  package:
+    name: Build the Python package
+    needs: [verify-tag, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Build the package
+        run: python -m pip wheel --no-deps --wheel-dir dist .
+
+      - name: Its version must be that of the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ ! -f "dist/omni_lm_chat-${TAG#v}-py3-none-any.whl" ]; then
+            echo "::error::Tag $TAG does not match the package that pyproject.toml builds: $(ls dist)."
+            exit 1
+          fi
+
+      - name: Hand it to the next job
+        uses: actions/upload-artifact@v7
+        with:
+          name: python-package
+          path: dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: Package and publish
-    needs: [verify-tag, test]
+    needs: [verify-tag, test, package]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -89,13 +127,18 @@ jobs:
       - name: Build the extension archives
         run: python3 scripts/package_extension.py --out dist
 
+      - name: Get the Python package
+        uses: actions/download-artifact@v8
+        with:
+          name: python-package
+
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           # All the files in one call: the registry can skip a file that is added after publishing.
-          gh release create "$TAG" dist/*.zip \
+          gh release create "$TAG" dist/*.zip "omni_lm_chat-${TAG#v}-py3-none-any.whl" \
             --verify-tag \
             --title "LM-Chat ${TAG}" \
             --notes-file release-notes.md
