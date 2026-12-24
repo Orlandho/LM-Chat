@@ -16,7 +16,8 @@ model choice, ``ToolCallingAgentLoop``) is built here, in this order:
        enabled MCP server (``McpHub.start``, awaited here, so a host that runs
        ``build_services`` in a task never blocks on server start-up);
     4. the loop. With MCP servers it is a ``_LoopWithMcp``, because one that starts late brings
-       its tools then.
+       its tools then. The record of what the agent does (``app.activity``), if there is one, goes
+       around it.
 
 If any step fails, whatever was already built is closed before the error propagates.
 ``Services.resources`` lists what the host must close, MCP hub first, provider last.
@@ -46,7 +47,9 @@ from ..tools.base import Tool
 from ..tools.mcp import McpHub
 from ..tools.run_python import CodeExecutor, RunPythonTool
 from ..tools.scene_tools import make_scene_tools
-from .settings import AppSettings, ProviderProfile
+from .activity import ActivityRecord, known_secrets
+from .settings import ActivityLog, AppSettings, ProviderProfile
+from .status import StatusProbe
 
 _LOG = logging.getLogger(__name__)
 
@@ -99,7 +102,8 @@ class Services:
 
     ``resources`` are closed in order when the graph is replaced or the host shuts
     down (MCP hub first, provider last). ``list_tool_names`` gives ``tool_names``, and
-    ``model`` is the model id the loop uses.
+    ``model`` is the model id the loop uses. ``status`` finds out how the model and the MCP
+    servers are doing, when it is asked.
     """
 
     loop: AgentLoop
@@ -107,6 +111,7 @@ class Services:
     resources: tuple[AsyncClosable, ...] = ()
     list_tool_names: Callable[[], tuple[str, ...]] = lambda: ()
     model: str = ""
+    status: StatusProbe | None = None
 
     @property
     def tool_names(self) -> tuple[str, ...]:
@@ -203,6 +208,21 @@ async def build_tools(
     return tuple(tools), hub
 
 
+def activity_record(
+    settings: AppSettings, model: str, default: ActivityLog, environ: Mapping[str, str] | None
+) -> ActivityRecord:
+    """The record that the settings ask for, else the ``default`` of the host.
+
+    The name of the model is no key, also if an MCP server gets it too, in a variable.
+    """
+    return ActivityRecord(
+        settings.activity_log or default,
+        model=model,
+        detail=settings.activity_detail,
+        secrets=[key for key in known_secrets(settings, environ) if key != model],
+    )
+
+
 async def build_services(
     settings: AppSettings,
     *,
@@ -214,6 +234,7 @@ async def build_services(
     system_prompt: str | None = None,
     extra_tools: Sequence[Tool] = (),
     sleep: Sleep = asyncio.sleep,
+    activity_log: ActivityLog = ActivityLog.OFF,
 ) -> Services:
     """Build the agent graph from ``settings`` (see the module docstring for the order).
 
@@ -224,6 +245,7 @@ async def build_services(
     ``system_prompt`` None is ``kit_system_prompt`` for the tools offered. ``extra_tools``
     are host-specific tools offered after the scene tools and ``run_python`` (the CLI passes
     its own ``run_python`` this way). ``sleep`` waits before the agent retries a request.
+    ``activity_log`` is how the log tells what the agent did when ``settings.activity_log`` does not say.
 
     Raises:
         ConfigError: the active profile is missing or names no usable model.
@@ -244,9 +266,13 @@ async def build_services(
         if hub is not None:
             resources.append(hub)
         agent_settings = AgentSettings(model=model, system_prompt=system_prompt, budgets=settings.budgets)
+        record = activity_record(settings, model, activity_log, environ)
+        watched = record.watch_provider(provider)
 
         def build_loop(tools: Sequence[Tool]) -> AgentLoop:
-            return ToolCallingAgentLoop(provider, tools, approval, scene, agent_settings, sleep=sleep)
+            return ToolCallingAgentLoop(
+                watched, tools, approval, scene, agent_settings, sleep=sleep, on_call=record.on_call
+            )
 
         if hub is None:
             names = tuple(tool.spec.name for tool in tools)
@@ -254,7 +280,9 @@ async def build_services(
         else:
             loop = _LoopWithMcp(build_loop, tools, hub)
             list_names = loop.tool_names
+        loop = record.watch_loop(loop)
     except BaseException:
         await close_resources(reversed(resources))
         raise
-    return Services(loop, f"{profile.name}: {model}", tuple(reversed(resources)), list_names, model)
+    status = StatusProbe(provider, model, hub)
+    return Services(loop, f"{profile.name}: {model}", tuple(reversed(resources)), list_names, model, status)

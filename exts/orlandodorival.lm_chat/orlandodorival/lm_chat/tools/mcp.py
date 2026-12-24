@@ -63,6 +63,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..domain.errors import ToolExecutionError
+from ..domain.redaction import argument_secrets, named_secrets, redact
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject
 from ._mcp_rpc import (
@@ -76,7 +77,7 @@ from ._mcp_rpc import (
 )
 from ._mcp_rpc import kill_all_now as kill_all_connections_now
 from ._mcp_session import McpSession, McpStartTimeout, RemoteTool
-from ._text import quote_line, replace_lone_surrogates, reveal_hidden
+from ._text import one_line, quote_line, replace_lone_surrogates, reveal_hidden
 from .base import Tool
 
 _log = logging.getLogger(__name__)
@@ -108,6 +109,15 @@ class McpServerConfig:
     args: tuple[str, ...] = ()
     env: tuple[tuple[str, str], ...] = ()
     enabled: bool = True
+
+    @property
+    def secrets(self) -> tuple[str, ...]:
+        """What can be a key in ``args`` and ``env``, for ``domain.redaction.redact``.
+
+        And after the first word of ``command``: a whole command line there is an easy mistake, and the
+        error that the server cannot be started quotes it.
+        """
+        return (*argument_secrets((*self.command.split()[1:], *self.args)), *named_secrets(self.env))
 
     def __repr__(self) -> str:
         return (
@@ -207,10 +217,12 @@ class _Server:
         """Log why the server does not run: each reason once, until it runs again.
 
         A server can be down for days, and is tried again all that time. The ``last`` reason is
-        always logged: nothing comes after it.
+        always logged: nothing comes after it. The server's own words can be in ``reason``: they can
+        quote the key that it was given, or hold what passes for another line.
         """
         if self.hub.closed:
             return
+        reason = one_line(redact(reason, self.config.secrets))
         if not last and (reason in self._reasons or len(self._reasons) >= _MAX_REASONS):
             _log.debug("MCP server %r %s", self.config.name, reason)
             return
@@ -404,6 +416,12 @@ class McpHub:
         with its name, also while its server is down.
         """
         return tuple(tool for server in self._servers for tool in server.tools)
+
+    @property
+    def servers(self) -> tuple[tuple[str, bool], ...]:
+        """The name of each server, in the order of the configuration, and whether it runs now."""
+        sessions = ((server.config.name, server.session) for server in self._servers)
+        return tuple((name, live is not None and live.connection.is_running) for name, live in sessions)
 
     async def start(self) -> tuple[Tool, ...]:
         """Start enabled servers and return their tools, named ``mcp__<server>__<tool>``.

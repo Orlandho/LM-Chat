@@ -23,6 +23,7 @@ import aiohttp
 
 from ..domain.errors import ProviderError, ProviderErrorKind
 from ..domain.events import Done, StreamError, StreamEvent, Usage
+from ..domain.redaction import redact, url_secrets
 from ..domain.values import JsonObject
 from ._proxy import Proxy, ProxyError, proxy_for
 from ._sse import SseEvent, SseProtocolError, iter_sse
@@ -234,17 +235,9 @@ def failure_from_error_payload(error: object, secrets: tuple[str, ...]) -> HttpF
     return HttpFailure(kind, text or "the server reported an error mid-stream", retryable=retryable)
 
 
-def redact(text: str, secrets: tuple[str, ...]) -> str:
-    """Replace every occurrence of a secret in ``text`` with a placeholder."""
-    for secret in secrets:
-        if secret:
-            text = text.replace(secret, "[redacted]")
-    return text
-
-
 def secrets_of(config: ProviderConfig) -> tuple[str, ...]:
     """Values that must never appear in messages, logs or events."""
-    values = [config.api_key, *(v for _, v in config.extra_headers)]
+    values = [config.api_key, *(v for _, v in config.extra_headers), *url_secrets(config.base_url)]
     return tuple(v for v in values if v)
 
 

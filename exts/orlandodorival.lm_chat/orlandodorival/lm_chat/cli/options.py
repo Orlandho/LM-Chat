@@ -7,7 +7,7 @@ or from ``--settings FILE``. A missing file gives the built-in profiles (keys fr
 environment). ``--provider`` picks a profile by name, ignoring case and punctuation,
 with a few aliases (``claude`` for Anthropic, ``google`` for Gemini, and the v1 profile
 names); a name the file does not define falls back to the built-in profile of that
-name. ``--model``, ``--max-rounds`` and ``--no-mcp`` then adjust the result.
+name. ``--model``, ``--max-rounds``, ``--no-mcp`` and ``--activity-log`` then adjust the result.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn, TextIO
 
 from ..app.environment import load_settings, profile_key
-from ..app.settings import AppSettings, default_settings_path
+from ..app.settings import ActivityLog, AppSettings, default_settings_path
 from .terminal import ApprovalPolicy
 
 if TYPE_CHECKING:
@@ -62,6 +62,12 @@ environment (for a server or a container; an option wins, then the variable, the
   HTTP_PROXY, HTTPS_PROXY and NO_PROXY apply to the connection with the model, except when
   it runs on this machine.
 
+record:
+  --activity-log json (or text) writes one line on stderr for each turn and each tool call: when,
+  how long, the tokens, which tool, who approved it and how it ended. It has no keys and nothing of
+  the conversation or the stage. LM_CHAT_ACTIVITY_LOG does the same, and LM_CHAT_ACTIVITY_DETAIL=true
+  adds the texts of errors, which can quote both.
+
 saving:
   The stage file is never written unless you ask: --save writes the changes back to it
   at the end, --save-as FILE writes another file, and /save does it during a session.
@@ -72,7 +78,7 @@ saving:
   or if a cancelled turn left changes that were not undone.
 
 REPL commands:
-  /undo, /save [FILE], /help, /quit. Ctrl-C cancels the running turn (code that
+  /undo, /save [FILE], /status, /help, /quit. Ctrl-C cancels the running turn (code that
   run_python is running is stopped and rolled back first); at the prompt it ends the
   session without saving. /undo does not revert files that run_python wrote.
 
@@ -107,6 +113,7 @@ class CliOptions:
     save_as: Path | None = None
     overwrite: bool = False
     json: bool = False
+    activity_log: ActivityLog | None = None
 
     @property
     def settings_path(self) -> Path:
@@ -209,6 +216,11 @@ def build_parser(out: TextIO, err: TextIO) -> argparse.ArgumentParser:
         "--overwrite", action="store_true", help="let --save-as and /save FILE replace an existing file"
     )
     parser.add_argument("--json", action="store_true", help="print one JSON object per event on stdout")
+    parser.add_argument(
+        "--activity-log",
+        choices=[style.value for style in ActivityLog],
+        help="write a line on stderr for each turn and each tool call (default: the settings', else off)",
+    )
     return parser
 
 
@@ -243,6 +255,7 @@ def parse_args(argv: Sequence[str] | None, *, out: TextIO, err: TextIO) -> CliOp
         save_as=namespace.save_as,
         overwrite=namespace.overwrite,
         json=namespace.json,
+        activity_log=None if namespace.activity_log is None else ActivityLog(namespace.activity_log),
     )
 
 
@@ -265,4 +278,11 @@ def resolve_settings(options: CliOptions, environ: Mapping[str, str] | None = No
     if options.max_rounds is not None:
         budgets = replace(budgets, max_tool_rounds=options.max_rounds)
     servers = () if options.no_mcp else base.mcp_servers
-    return AppSettings(profiles, profile.name, servers, budgets)
+    return AppSettings(
+        profiles,
+        profile.name,
+        servers,
+        budgets,
+        activity_log=options.activity_log or base.activity_log,
+        activity_detail=base.activity_detail,
+    )

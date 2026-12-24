@@ -46,7 +46,11 @@ app has an interface. Without one, the agent works the same, and:
 - there is nobody to ask, so the factory gets None as the approval gate, and the settings decide
   (``app.compose.build_services``): by default every change is refused;
 - the controller tells ``app.log_view.LogView``, which logs the status and what goes wrong;
-- code in the app sends messages with ``get_extension().controller.submit(text)``.
+- code in the app sends messages with ``get_extension().controller.submit(text)``, and asks how the agent is
+  doing with ``await get_extension().status()`` (``app.status``).
+
+Kit's log has a line for each turn and each tool call, with a window too (``app.activity``), unless the
+settings turn that off.
 
 Shutdown (extension disabled): cancel the running turn, deny any open approval prompt,
 close the window, then await ``McpHub.aclose`` and ``ChatProvider.aclose`` in a task on
@@ -101,6 +105,7 @@ import omni.kit.app
 import omni.usd
 
 from ..agent.approval import ApprovalGate, SessionApproval
+from ..app.activity import short_line
 from ..app.chat import ChatController
 from ..app.compose import (
     SYSTEM_PROMPT,
@@ -114,7 +119,8 @@ from ..app.connection import Connection, ServiceFactory
 from ..app.environment import load_settings
 from ..app.log_view import LogView
 from ..app.sessions import open_saved_chats
-from ..app.settings import AppSettings
+from ..app.settings import ActivityLog, AppSettings
+from ..app.status import AgentStatus, ModelState
 from ..providers.presets import create_provider
 from ..tools.mcp import kill_all_now
 from ._window_setting import MAIN_WINDOW_EXTENSIONS, UI_EXTENSION, WINDOW_SETTING, plan_window
@@ -192,7 +198,17 @@ class DefaultServiceFactory(ServiceFactory):
             scene=KitSceneGateway(),
             executor=KitPythonExecutor(),
             provider_factory=self._provider_factory,
+            activity_log=ActivityLog.TEXT,
         )
+
+
+def _unsaved_changes() -> bool | None:
+    """Whether the open stage has changes that are not saved. None if none is open, or Kit cannot tell."""
+    context = cast(object, omni.usd.get_context())
+    ask = cast("Callable[[], object] | None", getattr(context, "has_pending_edit", None))
+    if ask is None or cast(object, omni.usd.get_context().get_stage()) is None:
+        return None
+    return bool(ask())
 
 
 def _flag(path: str) -> bool:
@@ -426,6 +442,15 @@ class LMChatExtension(omni.ext.IExt):
     def services(self) -> Services | None:
         """The connected agent graph, if any."""
         return self._connection.services
+
+    async def status(self) -> AgentStatus:
+        """How the agent is doing now. It asks the server of the model, for a few seconds at most."""
+        services = self._connection.services
+        busy, unsaved = self._controller.busy, _unsaved_changes()
+        if services is None or services.status is None:
+            why = short_line(self._controller.status)  # connecting, or why it could not
+            return AgentStatus(ModelState.NOT_CONNECTED, why, turn_running=busy, unsaved_changes=unsaved)
+        return await services.status.ask(turn_running=busy, unsaved_changes=unsaved)
 
     @property
     def closing(self) -> asyncio.Task[None] | None:

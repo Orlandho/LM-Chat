@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalRequest
+from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalRequest, DecidedBy
 from orlandodorival.lm_chat.cli.python_executor import CLI_PYTHON_HOST, StagePythonExecutor
 from orlandodorival.lm_chat.cli.session import open_stage
 from orlandodorival.lm_chat.cli.terminal import ApprovalPolicy, LineReader, TerminalApprovalGate, clean, short
@@ -125,6 +125,35 @@ async def test_deny_all_never_asks() -> None:
     assert await gate.request(EXTERNAL) is ApprovalDecision.AUTO_DENIED
     assert [s[2] for s in seen] == ["policy", "policy"]
     assert "--deny-all" in out.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("policy", "answers", "write", "external"),
+    [
+        (ApprovalPolicy.ASK, "y\nn\n", DecidedBy.USER, DecidedBy.USER),
+        (ApprovalPolicy.ASK, "", DecidedBy.NOBODY, DecidedBy.NOBODY),  # the end of the input
+        (ApprovalPolicy.ASK, None, DecidedBy.NO_TERMINAL, DecidedBy.NO_TERMINAL),
+        (ApprovalPolicy.DENY_ALL, "y\ny\n", DecidedBy.OPTION_DENY_ALL, DecidedBy.OPTION_DENY_ALL),
+        (ApprovalPolicy.APPROVE_WRITES, "y\n", DecidedBy.OPTION_APPROVE_WRITES, DecidedBy.USER),
+        (ApprovalPolicy.APPROVE_WRITES, None, DecidedBy.OPTION_APPROVE_WRITES, DecidedBy.NO_TERMINAL),
+    ],
+)
+async def test_the_gate_says_who_or_what_decided(
+    policy: ApprovalPolicy, answers: str | None, write: DecidedBy, external: DecidedBy
+) -> None:
+    gate, _out, _seen = _gate(answers or "", interactive=answers is not None, policy=policy)
+    told: list[DecidedBy] = []
+    for request in (WRITE, EXTERNAL):
+        await gate.request(replace(request, tell=told.append))
+    assert told == [write, external]
+
+
+async def test_an_answer_for_all_is_the_user_s_and_then_the_session_s() -> None:
+    gate, _out, _seen = _gate("a\n")
+    told: list[DecidedBy] = []
+    for _ in range(2):
+        await gate.request(replace(WRITE, tell=told.append))
+    assert told == [DecidedBy.USER, DecidedBy.SESSION]
 
 
 async def test_prompt_text_from_the_model_is_cleaned() -> None:

@@ -25,7 +25,9 @@ from omni.kit import ui_test
 
 from ...agent.tool_executor import AUTO_DENIED_TEXT
 from ...app import log_view
+from ...app.activity import ACTIVITY_LOGGER
 from ...app.settings import AppSettings, ProviderProfile
+from ...app.status import ModelState
 from ...domain.events import Done, FinishReason, StreamEvent, TextDelta, ToolCallDelta
 from ...domain.messages import Message, ToolCall
 from ...providers.base import ProviderConfig, ProviderKind
@@ -145,6 +147,26 @@ class TestWithoutTheWindow(omni.kit.test.AsyncTestCase):
         self.assertFalse(cast("Sequence[object]", omni.kit.undo.get_undo_stack()))
         self.assertEqual(self._extension.controller.history[-1], Message.assistant(answer))
         self.assertFalse(_window_open(PROMPT_TITLE))
+
+    async def test_the_log_and_the_status_tell_what_happened(self) -> None:
+        """One line for the edit that the rule refused and one for the turn, and the state of the stage."""
+        operation = f'{{"action": "create_prim", "path": "{_NEW_BOX}", "prim_type": "Cube"}}'
+        edit = ToolCall("call-edit", "apply_scene_ops", f'{{"ops": [{operation}]}}')
+        await self._connect(ScriptedProvider([_tool_round(edit), _text_round("I could not add it.")]))
+        with self.assertLogs(ACTIVITY_LOGGER, "INFO") as log:
+            turn = _require(self._extension.controller.submit("Add another cube"), "turn task")
+            await asyncio.wait_for(turn, timeout=30)
+        call_line, turn_line = (record.getMessage() for record in log.records)
+        self.assertIn("tool=apply_scene_ops effect=write outcome=auto_denied ran=false", call_line)
+        self.assertIn("decided_by=rule:deny-all", call_line)
+        self.assertIn("outcome=completed", turn_line)
+
+        for unsaved in (True, False):
+            omni.usd.get_context().set_pending_edit(unsaved)
+            status = await self._extension.status()
+            self.assertIs(status.unsaved_changes, unsaved)
+            self.assertIs(status.connection, ModelState.CONNECTED)
+            self.assertEqual((status.model, status.turn_running), ("scripted-model", False))
 
     async def test_turning_the_extension_off_stops_the_turn_and_closes_the_services(self) -> None:
         """The shutdown is the one with a window, less the window."""

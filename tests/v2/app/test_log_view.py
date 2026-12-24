@@ -121,6 +121,16 @@ async def test_what_goes_wrong_is_one_warning_each(log: pytest.LogCaptureFixture
     assert not [r for r in log.records if r.levelno > logging.WARNING]
 
 
+async def test_a_server_cannot_put_codes_for_a_terminal_in_the_log(log: pytest.LogCaptureFixture) -> None:
+    server = Server()
+    codes = "no credit\x1b[2J\x1b]0;x\x07 \u202eleft \x85[Error] a line. " + "Pay first. " * 27
+    await server.connect([StreamError(ProviderErrorKind.AUTH, codes, status=402)])
+    await server.chat("Hello")
+    (line,) = lines(log, logging.WARNING)
+    shown = "no credit\\u001b[2J\\u001b]0;x\\u0007 \\u202eleft \\u0085[Error] a line. " + "Pay first. " * 27
+    assert line == f"LM-Chat: Provider error (auth): {shown.strip()}"  # whole: it says why the model refuses
+
+
 async def test_a_request_that_is_sent_again_is_logged_once(log: pytest.LogCaptureFixture) -> None:
     server = Server()
     busy = StreamError(ProviderErrorKind.SERVER, "busy", 529, retryable=True, retry_after_s=0.0)
