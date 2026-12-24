@@ -480,7 +480,7 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
 | `why` | What is wrong, if it is not `connected`. A local server that is busy with an answer can take longer than those 5 seconds |
 | `model` | The model |
 | `mcp_servers` | The name of each MCP server that is turned on, and whether it runs |
-| `turn_running` | Whether a turn is running |
+| `turn_running` | Whether a turn is running. Its chat is saved just after it ends: to wait for that too, `await` the task that `submit` returned |
 | `unsaved_changes` | Whether the stage has changes that are not saved. `None` (`null`) if no stage is open |
 
 `to_json()` of the result gives the same as a JSON object.
