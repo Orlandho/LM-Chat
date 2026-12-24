@@ -296,3 +296,10 @@ jobs:
         run: >-
           python -m pytest tests/v2/agent tests/v2/app tests/v2/providers tests/v2/tools
           tests/v2/scene/test_usd_loops.py tests/v2/scene/test_usd_read.py tests/v2/scene/test_usd_values.py
+
+      # The server for the open stage runs inside Kit, on its aiohttp. The stage of these tests is a
+      # file that they edit, which needs the usd-core of requirements-test.txt.
+      - name: Run the tests of the MCP server for the open stage (pytest)
+        run: |
+          python -m pip install "$(grep '^usd-core==' requirements-test.txt)"
+          python -m pytest tests/v2/live_server

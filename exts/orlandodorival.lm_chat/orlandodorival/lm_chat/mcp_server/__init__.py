@@ -8,7 +8,6 @@ no model and no agent loop here: the MCP client brings both, and asks its user b
 each call.
 
 Modules:
-    recording  a ``SceneGateway`` that remembers what it returned, and the JSON form of it;
     server     the MCP handlers: listing, calling, undo and saving;
     main       the command line and the stdio transport.
 
