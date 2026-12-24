@@ -113,13 +113,20 @@ class LivePanel(LiveView):
                 ui.CheckBox(self._switch, width=20, identifier="lm_chat_live_switch")
                 ui.Label("Let other AIs work on the open stage")
             self._status = ui.Label(
-                "", name="status", word_wrap=True, height=0, identifier="lm_chat_live_status"
+                "",
+                name="status",
+                word_wrap=True,
+                hide_text_after_hash=False,
+                height=0,
+                identifier="lm_chat_live_status",
             )
             # The text is cut by the controller to a few lines: the section must not push the chat away.
-            self._activity = ui.Label("", word_wrap=True, height=0, identifier="lm_chat_live_activity")
+            self._activity = ui.Label(
+                "", word_wrap=True, hide_text_after_hash=False, height=0, identifier="lm_chat_live_activity"
+            )
             self._refusals_row = ui.HStack(height=0, spacing=8, visible=False)
             with self._refusals_row:
-                self._refusals = ui.Label("", name="notice", word_wrap=True)
+                self._refusals = ui.Label("", name="notice", word_wrap=True, hide_text_after_hash=False)
                 ui.Button(
                     "Ask me again",
                     width=110,
@@ -188,7 +195,7 @@ class LivePanel(LiveView):
         self._claude_code = self._line("lm_chat_live_claude_code")
         ui.Label("Codex: in a terminal.", word_wrap=True, height=0)
         self._codex = self._line("lm_chat_live_codex")
-        self._token_note = ui.Label("", word_wrap=True, height=0)
+        self._token_note = ui.Label("", word_wrap=True, hide_text_after_hash=False, height=0)
         self._codex_token = self._line("lm_chat_live_codex_token")
 
     @staticmethod
@@ -262,11 +269,12 @@ class LivePanel(LiveView):
                 f"It is not the chat of LM Chat. {displayable(question.who)}",
                 name="other_ai",
                 word_wrap=True,
+                hide_text_after_hash=False,
                 height=0,
                 identifier="lm_chat_live_question_who",
             )
             if question.before:
-                ui.Label(displayable(question.before), word_wrap=True, height=0)
+                ui.Label(displayable(question.before), word_wrap=True, hide_text_after_hash=False, height=0)
             ui.Label(
                 f"{question.tool_name}: changes the open stage. The whole batch is one undo step.",
                 name="effect",
@@ -278,12 +286,16 @@ class LivePanel(LiveView):
                     displayable(question.warning),
                     name="warning",
                     word_wrap=True,
+                    hide_text_after_hash=False,
                     height=0,
                     identifier="lm_chat_live_question_warning",
                 )
             with ui.ScrollingFrame(height=ui.Pixel(180)):
                 ui.Label(
-                    displayable(question.summary), word_wrap=True, identifier="lm_chat_live_question_summary"
+                    displayable(question.summary),
+                    word_wrap=True,
+                    hide_text_after_hash=False,
+                    identifier="lm_chat_live_question_summary",
                 )
             with ui.CollapsableFrame("Arguments", collapsed=True, height=0):
                 ui.StringField(
@@ -292,7 +304,9 @@ class LivePanel(LiveView):
                     read_only=True,
                     height=ui.Pixel(140),
                 )
-            self._progress = ui.Label("", height=0, identifier="lm_chat_live_question_progress")
+            self._progress = ui.Label(
+                "", hide_text_after_hash=False, height=0, identifier="lm_chat_live_question_progress"
+            )
             with ui.HStack(height=0, spacing=8):
                 ui.Button(
                     "Turn off for other AIs",
@@ -332,7 +346,13 @@ class LivePanel(LiveView):
 
     def _build_notice(self, text: str) -> None:
         with ui.VStack(spacing=8, height=0, style=_STYLE):
-            ui.Label(displayable(text), word_wrap=True, height=0, identifier="lm_chat_live_notice")
+            ui.Label(
+                displayable(text),
+                word_wrap=True,
+                hide_text_after_hash=False,
+                height=0,
+                identifier="lm_chat_live_notice",
+            )
             with ui.HStack(height=0):
                 ui.Spacer()
                 ui.Button(

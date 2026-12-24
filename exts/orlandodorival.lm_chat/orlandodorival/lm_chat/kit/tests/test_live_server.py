@@ -222,8 +222,10 @@ class TestLiveServer(omni.kit.test.AsyncTestCase):
         self.assertFalse(_prim_exists(_BOX))
         who: str = ui_test.find(_in_question("Label", "who")).widget.text
         self.assertIn("kit test 1", who)
-        summary: str = ui_test.find(_in_question("Label", "summary")).widget.text
+        shown = ui_test.find(_in_question("Label", "summary")).widget
+        summary: str = shown.text
         self.assertIn(_BOX, summary)
+        self.assertFalse(shown.hide_text_after_hash)  # "##" in one operation must not hide the next ones
 
         await self._click("approve")
         done, text = await asyncio.wait_for(answer, timeout=10)

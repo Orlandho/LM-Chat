@@ -97,7 +97,7 @@ class _Prompt:
         request = self.request
         write = request.effect == ToolEffect.WRITE
         with ui.VStack(spacing=6, height=0, style=_STYLE):
-            ui.Label(displayable(request.tool_name), name="title", height=0)
+            ui.Label(displayable(request.tool_name), name="title", hide_text_after_hash=False, height=0)
             ui.Label(
                 f"Effect: {request.effect.value.upper()}. {_EFFECT_NOTES[request.effect]}",
                 name=f"effect_{request.effect.value}",
@@ -109,11 +109,17 @@ class _Prompt:
                     "Stage changes are approved for this session, but this one always asks: "
                     f"{displayable(request.must_ask)}.",
                     word_wrap=True,
+                    hide_text_after_hash=False,
                     height=0,
                     identifier="lm_chat_approval_reason",
                 )
             with ui.ScrollingFrame(height=ui.Pixel(180)):
-                ui.Label(displayable(request.summary), word_wrap=True, identifier="lm_chat_approval_summary")
+                ui.Label(
+                    displayable(request.summary),
+                    word_wrap=True,
+                    hide_text_after_hash=False,
+                    identifier="lm_chat_approval_summary",
+                )
             with ui.CollapsableFrame("Arguments", collapsed=True, height=0):
                 ui.StringField(
                     ui.SimpleStringModel(displayable(_pretty_arguments(request.arguments_json))),

@@ -63,7 +63,9 @@ class TranscriptEntry:
     def __init__(self, kind: str, text: str, style_name: str) -> None:
         self.kind = kind
         self._raw = text  # kept as received: a surrogate pair can be split between two deltas
-        self.label = ui.Label(displayable(text), name=style_name, word_wrap=True, height=0)
+        self.label = ui.Label(
+            displayable(text), name=style_name, word_wrap=True, hide_text_after_hash=False, height=0
+        )
 
     @property
     def text(self) -> str:
@@ -113,7 +115,12 @@ class ChatWindow(ChatView):
             self._discard_offer = ui.VStack(height=0, spacing=4, visible=False)
             with self._discard_offer:
                 self._discard_text = ui.Label(
-                    "", name="notice", height=0, word_wrap=True, identifier="lm_chat_discard_text"
+                    "",
+                    name="notice",
+                    height=0,
+                    word_wrap=True,
+                    hide_text_after_hash=False,
+                    identifier="lm_chat_discard_text",
                 )
                 with ui.HStack(height=0, spacing=8):
                     ui.Spacer()
@@ -137,7 +144,14 @@ class ChatWindow(ChatView):
                 ui.Button(
                     "Ask again", width=90, identifier="lm_chat_ask_again", clicked_fn=controller.ask_again
                 )
-            self._status = ui.Label("", name="status", height=0, word_wrap=True, identifier="lm_chat_status")
+            self._status = ui.Label(
+                "",
+                name="status",
+                height=0,
+                word_wrap=True,
+                hide_text_after_hash=False,
+                identifier="lm_chat_status",
+            )
             ui.StringField(self._prompt, multiline=True, height=ui.Pixel(72), identifier="lm_chat_prompt")
             with ui.HStack(height=0, spacing=8):
                 ui.Button("New chat", width=90, identifier="lm_chat_new", clicked_fn=self._on_new_chat)
