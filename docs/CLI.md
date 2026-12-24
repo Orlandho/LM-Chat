@@ -91,11 +91,11 @@ and that turn is not sent again either.
 | 143, 129 | Stopped by SIGTERM, by SIGHUP. systemd takes 143 as a failure unless the unit has `SuccessExitStatus=143`. |
 
 A save never replaces work by surprise: `--save` refuses if the stage file changed on disk
-since it was opened, other existing files need `--overwrite` (in the REPL,
-`/save --overwrite FILE`), and a file the stage uses as a sublayer or reference is always
-refused, and so is a stage that USD could not open again after the save. Nothing is saved at the end if
-a `--prompt` turn failed, if Ctrl-C or a signal ended the session, or if a cancelled turn left changes
-that you did not undo.
+since it was opened, unless it was `run_python` code that saved the stage with USD's own `Save()`.
+Other existing files need `--overwrite` (in the REPL, `/save --overwrite FILE`), and a file the
+stage uses as a sublayer or reference is always refused, and so is a stage that USD could not open
+again after the save. Nothing is saved at the end if a `--prompt` turn failed, if Ctrl-C or a signal
+ended the session, or if a cancelled turn left changes that you did not undo.
 
 Example (REPL, scripted provider; the model's text will differ):
 

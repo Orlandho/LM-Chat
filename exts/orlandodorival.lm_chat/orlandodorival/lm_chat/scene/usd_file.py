@@ -26,6 +26,11 @@ replaces the target, so a failed save leaves the old file whole. ``save`` refuse
 the file changed on disk since it was opened or last saved, and ``export`` refuses to
 write over a sublayer or referenced file of the stage.
 
+Code that runs against the stage can save the root layer itself, with ``Save`` of the layer or of
+the stage. USD sends a notice right after it, so that save is known like one of ``save``, whether
+the content changed or not and whatever the code does next. When code writes the file in another
+way, such as ``Export`` to the same path, ``save`` refuses, as after a change by another program.
+
 Why it reads what it wrote: usd-core (24.05 to 26.11) can write a file that it cannot read. Known
 cases are a Python list in ``customLayerData``, and a path expression that has a letter such as ñ or
 that is relative and in a variant: USD writes ``"Lamp"`` as ``"/World/Señal/Lamp"`` or
@@ -58,7 +63,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import cast
 
-from pxr import Sdf, Usd
+from pxr import Sdf, Tf, Usd
 
 from ..domain.errors import SceneError, SceneUnavailableError
 from .file_lock import retry_while_locked
@@ -71,6 +76,8 @@ from .user_path import expand_user
 
 _LOGGER = logging.getLogger(__name__)
 _CRATE_MAGIC = b"PXR-USDC"
+# Sent after a layer wrote its own file. ``Sdf.Notice`` has no Python class for it.
+_LAYER_SAVED = Tf.Type.FindByName("SdfNotice::LayerDidSaveLayerToFile")
 
 _Stamp = tuple[int, int]
 
@@ -112,6 +119,7 @@ class UsdFileStage:
         self._gateway = UsdSceneGateway(stage, self._history(layer))
         # Digest of each local layer as on disk (the session layer: as opened), by identifier.
         self._saved = {item.identifier: self._history(item).digest() for item in self._local_layers()}
+        self._save_listener = Tf.Notice.Register(_LAYER_SAVED, self._note_saved, layer)  # a weak reference
 
     @classmethod
     def open(cls, path: str | os.PathLike[str]) -> UsdFileStage:
@@ -316,6 +324,12 @@ class UsdFileStage:
             self._held[name] = Sdf.Layer.FindOrOpen(name) or layer
             self._histories[name] = LayerHistory(self._held[name])
         return self._histories[name]
+
+    def _note_saved(self, _notice: object, _sender: object) -> None:
+        """The root layer has just written a file: when it is its own, that is what the file holds now."""
+        if _same_file(Path(self._layer.realPath), self._path):
+            self._stamp = _stamp(self._path)
+            self._saved[self._layer.identifier] = self._history(self._layer).digest()
 
     def _note_layers_saved_by_code(self) -> None:
         """A file layer without unsaved edits equals its file: code may have saved it itself."""
