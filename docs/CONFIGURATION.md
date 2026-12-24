@@ -391,7 +391,7 @@ on to get its window.
   agent only reads: every change is refused, and the model is told so. `run_python` and the tools of MCP
   servers are always refused.
 - The chat has no tool to save the stage. If the rule allows edits, your code has to save them before it closes the
-  app. The example below does not.
+  app. The example below shows where.
 - The status, the notices and the errors of the model's server go to the log. What was said in the chat
   does not: of a message that could not be sent, the log says why, without its text. But some servers repeat
   part of a request in the error with which they refuse it. LM Chat cuts that text to 300 characters and
@@ -429,6 +429,9 @@ async def main() -> None:
     try:
         opened, error = await omni.usd.get_context().open_stage_async("C:/scenes/robot.usda")
         print(await ask("What is in the stage?") if opened else error)
+        # LM Chat does not save. With "approve-writes", save here what it changed, for example in a new file:
+        # if opened:
+        #     await omni.usd.get_context().save_as_stage_async("C:/scenes/robot-edited.usda")
     finally:  # without this, an error would leave Kit running
         omni.kit.app.get_app().post_quit()
 
