@@ -935,3 +935,14 @@ async def test_layer_tools_without_a_stage(scene: FakeScene, name: str) -> None:
     scene.fail_with = SceneUnavailableError("no stage")
     with pytest.raises(ToolExecutionError, match="no USD stage"):
         await _tools(scene)[name].run({})
+
+
+def test_the_preview_names_deletions_among_other_ops_at_the_top() -> None:
+    """The last of 64 ops is far below what the prompt shows, and the first ones can look harmless."""
+    tool = _tools(FakeScene())["apply_scene_ops"]
+    create: JsonObject = {"action": "create_prim", "path": "/World/Ok", "prim_type": "Cube"}
+    delete: JsonObject = {"action": "delete_prims", "paths": ["/World"]}
+    header, *_ = tool.preview({"ops": [create, delete, create, delete]}).splitlines()
+    assert header.startswith("4 scene op(s) with deletions (op 2, 4), applied all or nothing")
+    for same in ([create, create], [delete], [delete, delete]):  # what the first op shows is all there is
+        assert tool.preview({"ops": list(same)}).startswith(f"{len(same)} scene op(s), applied")

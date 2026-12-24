@@ -848,9 +848,15 @@ class _ApplySceneOpsTool(_SceneTool):
     _SPEC = _spec("apply_scene_ops", _APPLY_DESCRIPTION, _APPLY_SCHEMA, ToolEffect.WRITE)
 
     def preview(self, arguments: JsonObject) -> str:
-        """List the ops one per line, after full validation."""
+        """List the ops one per line, after full validation.
+
+        A prompt shows the first ones, and the user has to scroll for the others. So deletions among them are
+        named at the top.
+        """
         ops = parse_scene_ops(arguments)
-        lines = [f"{len(ops)} scene op(s), applied all or nothing as one undo step:"]
+        deletions = [str(number) for number, op in enumerate(ops, start=1) if isinstance(op, DeletePrims)]
+        named = f" with deletions (op {', '.join(deletions)})" if 0 < len(deletions) < len(ops) else ""
+        lines = [f"{len(ops)} scene op(s){named}, applied all or nothing as one undo step:"]
         lines.extend(f"{i + 1}. {describe_op(op)}" for i, op in enumerate(ops))
         return "\n".join(lines)
 
