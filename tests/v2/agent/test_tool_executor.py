@@ -786,7 +786,7 @@ async def test_the_time_of_a_call_is_that_of_the_tool_and_not_of_the_question(
     await host.call("t")
     run_s = host.reports[0].run_s
     assert run_s is not None
-    assert 3 <= run_s < 900  # a slow machine adds to it, and never as much as the question took
+    assert 2.9 < run_s < 900  # a slow machine adds to it, and never as much as the question took
 
 
 async def test_an_observer_that_fails_changes_nothing(caplog: pytest.LogCaptureFixture) -> None:

@@ -42,7 +42,6 @@ import os
 import re
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import count
 from urllib.parse import quote
@@ -110,21 +109,21 @@ def known_secrets(settings: AppSettings, environ: Mapping[str, str] | None = Non
     return tuple(dict.fromkeys(form for form in forms if len(form) >= SHORTEST))
 
 
-@dataclass(slots=True)
 class _Turn:
     """What is known of a turn while it runs."""
 
-    started: datetime
-    start: float
-    number: int = field(default_factory=lambda: next(_TURN_NUMBERS))
-    calls: int = 0
-    requests: int = 0
-    requests_without_tokens: int = 0
-    input_tokens: int | None = None  # None until a request says it: it is not known, and not 0
-    output_tokens: int | None = None
-    finished: TurnFinished | None = None
-    broken_by: tuple[str, str] | None = None  # the kind and the text of an exception
-    stopped: bool = False
+    def __init__(self, started: datetime, start: float) -> None:
+        self.started = started
+        self.start = start
+        self.number = next(_TURN_NUMBERS)
+        self.calls = 0
+        self.requests = 0
+        self.requests_without_tokens = 0
+        self.input_tokens: int | None = None  # None until a request says it: it is not known, and not 0
+        self.output_tokens: int | None = None
+        self.finished: TurnFinished | None = None
+        self.broken_by: tuple[str, str] | None = None  # the kind and the text of an exception
+        self.stopped = False
 
     def add(self, usage: Usage | None) -> None:
         """Count the tokens of one request, if they are known."""
