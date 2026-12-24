@@ -53,38 +53,59 @@ def test_unreadable_file_is_unavailable(tmp_path: Path) -> None:
         open_stage(broken)
 
 
-def test_a_file_that_usd_cannot_read_back_is_not_written(tmp_path: Path) -> None:
-    """USD writes a letter such as ñ in a path expression, and then cannot open the file."""
-    file = copy_example(tmp_path)
+# USD writes a letter such as ñ in a path expression, and then cannot read it.
+_LEAVES_WHAT_USD_CANNOT_READ = """
+from pxr import Sdf
+expression = Sdf.PathExpression("/World/Old").ReplacePrefix("/World/Old", "/World/Señal")
+stage.GetPrimAtPath("/World").CreateAttribute("e", Sdf.ValueTypeNames.PathExpression).Set(expression)
+"""
+
+
+@pytest.mark.parametrize("name", FORMATS)
+def test_a_stage_that_usd_could_not_open_again_is_not_saved(tmp_path: Path, name: str) -> None:
+    file = sample_stage(tmp_path, name)
     original, files = file.read_bytes(), sorted(tmp_path.iterdir())
     stage = open_stage(file)
     before = stage.checkpoint()
-    code = (
-        "from pxr import Sdf\n"
-        "expression = Sdf.PathExpression('/World/Old').ReplacePrefix('/World/Old', '/World/Señal')\n"
-        "attribute = stage.GetPrimAtPath('/World').CreateAttribute('e', Sdf.ValueTypeNames.PathExpression)\n"
-        "attribute.Set(expression)"
-    )
-    assert StagePythonExecutor(stage).execute(code).error is None
+    assert StagePythonExecutor(stage).execute(_LEAVES_WHAT_USD_CANNOT_READ).error is None
 
-    with pytest.raises(SceneError, match="USD cannot read what it would hold, so no file changed"):
-        stage.save()
-    with pytest.raises(SceneError, match="USD cannot read what it would hold, so no file changed"):
-        stage.export(tmp_path / "other.usda")
+    for save in (stage.save, lambda: stage.export(tmp_path / f"other_{name}")):
+        with pytest.raises(SceneError, match="USD cannot read what it would hold, so no file changed"):
+            save()
     assert file.read_bytes() == original
     assert sorted(tmp_path.iterdir()) == files
 
     stage.restore(before)
-    stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
+    stage.gateway.apply((CreatePrim("/World/New", "Cube"),))
     stage.save()
-    assert has_prim(open_stage(file), CRATE)
+    assert has_prim(open_stage(file), "/World/New")
 
 
-def test_the_reason_why_usd_cannot_open_a_file_can_have_any_letter(tmp_path: Path) -> None:
-    broken = tmp_path / "broken.usda"
-    broken.write_text(
-        '#usda 1.0\ndef "World"\n{\n    custom pathExpression e = "/World/Señal"\n}\n', encoding="utf-8"
+def test_a_failed_undo_keeps_what_usd_cannot_read(tmp_path: Path) -> None:
+    stage = open_stage(copy_example(tmp_path))
+    StagePythonExecutor(stage).execute(_LEAVES_WHAT_USD_CANNOT_READ)
+    root = usd_stage(stage).GetRootLayer()
+    before, text = stage.checkpoint(), root.ExportToString()
+    stage.gateway.apply((CreatePrim("/World/New", "Cube"),))
+    with pytest.raises(SceneError, match="could not restore the stage: USD cannot read what"):
+        stage.restore(before)
+    assert has_prim(stage, "/World/New")
+    with pytest.raises(SceneApplyError) as raised:
+        stage.gateway.apply((DeletePrims(("/World/New",)), DeletePrims(("/World/Nope",))))
+    assert raised.value.rolled_back
+    stage.gateway.apply((DeletePrims(("/World/New",)),))
+    assert root.ExportToString() == text
+
+
+@pytest.mark.parametrize("name", ["broken.usda", "broken.usdc"])
+def test_a_file_that_usd_cannot_read_is_unavailable(tmp_path: Path, name: str) -> None:
+    """As text USD cannot open it. As a crate file it can, and then cannot read the value."""
+    broken = tmp_path / name
+    stage = open_stage(copy_example(tmp_path))
+    StagePythonExecutor(stage).execute(
+        f"{_LEAVES_WHAT_USD_CANNOT_READ}\nstage.GetRootLayer().Export({str(broken)!r})"
     )
+    assert broken.is_file()
     with pytest.raises(SceneUnavailableError, match=r"usd-core cannot open .*pathExpression"):
         open_stage(broken)
 

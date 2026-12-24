@@ -49,8 +49,9 @@ from ..domain.errors import SceneError, SceneUnavailableError
 from .file_lock import retry_while_locked
 from .gateway import SceneGateway
 from .list_stage_files import is_remote, path_key
-from .session_argument import SESSION_ARGUMENT, without_session_argument
+from .session_argument import SESSION_ARGUMENT, error_text, without_session_argument
 from .usd_gateway import UsdSceneGateway
+from .usd_text import unreadable
 
 _LOGGER = logging.getLogger(__name__)
 _CRATE_MAGIC = b"PXR-USDC"
@@ -90,12 +91,12 @@ class UsdFileStage:
         try:
             layer = Sdf.Layer.FindOrOpen(str(file), {SESSION_ARGUMENT: uuid.uuid4().hex})
             stage = Usd.Stage.Open(layer) if layer else None
+            if stage:
+                return cls(stage, layer, file, stamp, opened_at)  # a crate file reads its values here
         except Exception as error:  # pxr raises Tf.ErrorException for unreadable files
             _LOGGER.debug("usd-core could not open %s", file, exc_info=True)
             raise SceneUnavailableError(f"usd-core cannot open {file}: {_first_line(error)}") from error
-        if not stage:
-            raise SceneUnavailableError(f"usd-core cannot open {file}")
-        return cls(stage, layer, file, stamp, opened_at)
+        raise SceneUnavailableError(f"usd-core cannot open {file}")
 
     @property
     def path(self) -> Path:
@@ -159,6 +160,9 @@ class UsdFileStage:
         layer = self._find_layer(identifier)
         if layer.ExportToString() == text:
             return
+        if reason := unreadable(text):  # to import it would empty what USD cannot read
+            name = self._layer_name(layer)
+            raise SceneError(f"could not restore the stage: USD cannot read what {name} held: {reason}")
         imported = layer.ImportFromString(text)
         if imported and not layer.dirty:
             _mark_edited(layer)
@@ -299,11 +303,14 @@ class UsdFileStage:
             raise SceneError(f"could not write {target}: it is a folder")
         if target.exists() and not os.access(target, os.W_OK):
             raise SceneError(f"could not write {target}: the file is read-only")
+        if reason := unreadable(self._layer.ExportToString()):
+            raise SceneError(
+                f"could not write {target}: USD cannot read what it would hold, so no file changed: {reason}"
+            )
         temporary = target.with_name(f".{target.stem}.{uuid.uuid4().hex}{target.suffix}")
         try:
             if not self._layer.Export(str(temporary), args=arguments):
                 raise SceneError(f"could not write {target}")
-            _check_readable(temporary, target)
             if target.exists():
                 shutil.copymode(target, temporary)
             retry_while_locked(lambda: temporary.replace(target))
@@ -350,25 +357,6 @@ def _usd_format(path: Path) -> str:
         return "usdc" if file.read(len(_CRATE_MAGIC)) == _CRATE_MAGIC else "usda"
 
 
-def _check_readable(written: Path, target: Path) -> None:
-    """Raise ``SceneError`` when USD cannot read the text that it wrote, before that replaces a good file.
-
-    USD can write such a file, for example from Python code that leaves a letter such as ñ in a path
-    expression. A crate file is not checked: it opens, and only that value cannot be read.
-    """
-    if _usd_format(written) != "usda":
-        return
-    try:
-        if Sdf.Layer.OpenAsAnonymous(str(written)):
-            return
-        reason = "no reason given"
-    except Exception as error:
-        reason = _first_line(error)
-    raise SceneError(
-        f"could not write {target}: USD cannot read what it would hold, so no file changed: {reason}"
-    )
-
-
 def _same_file(first: Path, second: Path) -> bool:
     try:
         return first.samefile(second)
@@ -377,9 +365,5 @@ def _same_file(first: Path, second: Path) -> bool:
 
 
 def _first_line(error: Exception) -> str:
-    try:
-        text = str(error)
-    except UnicodeDecodeError as cut:  # USD 26.11 can cut its message in the middle of a letter such as ñ
-        text = cut.object.decode("utf-8", "replace")
-    text = without_session_argument(text).strip()
+    text = error_text(error).strip()
     return text.splitlines()[0] if text else type(error).__name__

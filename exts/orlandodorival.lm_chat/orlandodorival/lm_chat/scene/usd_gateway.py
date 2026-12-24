@@ -46,7 +46,7 @@ from ..domain.scene import (
 )
 from ..domain.values import Vec3
 from .gateway import SceneGateway
-from .session_argument import without_session_argument
+from .session_argument import error_text, without_session_argument
 from .usd_read import (
     audit_missing_assets,
     build_snapshot,
@@ -59,6 +59,7 @@ from .usd_read import (
     verify_op,
 )
 from .usd_reparent import PrimMover
+from .usd_text import unreadable
 from .usd_values import check_transform_fits, coerce_attribute_value, set_common_ops
 
 _LOGGER = logging.getLogger(__name__)
@@ -106,12 +107,14 @@ class UsdSceneGateway(SceneGateway):
         """See ``SceneGateway.apply``.
 
         The root layer is saved with ``ExportToString`` before the batch and restored
-        with ``ImportFromString`` if an op fails.
+        with ``ImportFromString`` if an op fails. A layer that USD could not read back from its
+        text is copied instead, which takes longer.
         """
         if not ops:
             return ApplyResult(applied=0)
         layer = self._stage.GetRootLayer()
         saved = layer.ExportToString()
+        copy = _copy(layer) if unreadable(saved) else None
         created: list[str] = []
         mover = PrimMover(self._stage, layer)
         try:
@@ -121,7 +124,9 @@ class UsdSceneGateway(SceneGateway):
                     if new_path is not None:
                         created.append(new_path)
         except _OpFailedError as failure:
-            error = SceneApplyError(failure.index, failure.reason, rolled_back=self._restore(layer, saved))
+            error = SceneApplyError(
+                failure.index, failure.reason, rolled_back=self._restore(layer, saved, copy)
+            )
             raise error from failure.__cause__
         stale, followers = mover.stale_layers(), mover.followers()
         return ApplyResult(
@@ -143,7 +148,7 @@ class UsdSceneGateway(SceneGateway):
             raise _OpFailedError(index, str(error)) from error
         except Exception as error:
             _LOGGER.warning("scene op #%d raised unexpectedly", index, exc_info=True)
-            reason = without_session_argument(f"{type(error).__name__}: {error}")
+            reason = f"{type(error).__name__}: {error_text(error)}"
             raise _OpFailedError(index, reason) from error
         return new_path
 
@@ -192,13 +197,21 @@ class UsdSceneGateway(SceneGateway):
         mover.move(moves)
         return str(group_path)
 
-    def _restore(self, layer: Sdf.Layer, saved: str) -> bool:
+    def _restore(self, layer: Sdf.Layer, saved: str, copy: Sdf.Layer | None) -> bool:
         try:
-            restored = bool(layer.ImportFromString(saved))
+            if copy:
+                layer.TransferContent(copy)
+            restored = bool(copy) or bool(layer.ImportFromString(saved))
         except Exception:
             _LOGGER.exception("could not restore the root layer after a failed batch")
             return False
         return restored and layer.ExportToString() == saved
+
+
+def _copy(layer: Sdf.Layer) -> Sdf.Layer:
+    copy = Sdf.Layer.CreateAnonymous(".usda")
+    copy.TransferContent(layer)
+    return copy
 
 
 def _set_transform(prim: Usd.Prim, translate: Vec3 | None, rotate: Vec3 | None, scale: Vec3 | None) -> None:

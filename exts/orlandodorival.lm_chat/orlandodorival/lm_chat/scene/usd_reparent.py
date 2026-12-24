@@ -659,7 +659,7 @@ def _check_readable(value: Any, spec: Sdf.AttributeSpec, steps: Sequence[_Moves]
             Sdf.PathExpression(text)
         except Tf.ErrorException:  # its own text may not be valid UTF-8, so it is not shown
             raise ValueError(
-                f"cannot move {_names(steps[-1])}: the path expression {spec.path} would become {text!r}, "
+                f"cannot move {_names(steps[-1])}: the path expression {spec.path} would then be {text!r}, "
                 "which USD cannot read, so the file would not open again; in such a path USD takes only "
                 "the letters a to z, digits and _"
             ) from None

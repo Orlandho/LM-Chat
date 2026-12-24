@@ -24,15 +24,15 @@ LM Chat on Kit 110.4, and less that a newer Kit can break.
 
 - When an edit failed while Kit's undo history was full, 10,000 steps by default in Kit 110.4, LM Chat said that
   the rollback had failed, although the stage was as before. (LMCHAT-111)
-- When `run_python` fails and its edits could not be undone, the error says so. That can happen after more
-  commands than Kit's undo history holds. (LMCHAT-111)
+- When `run_python` fails and the Kit commands it ran could not be undone, the error says so. That can happen
+  after more commands than Kit's undo history holds. (LMCHAT-111)
 - With LM Studio closed, or closed in the middle of an answer, turning the extension off left it in memory for
   a while, and Kit 110.4 wrote a warning in its log. (LMCHAT-115)
 - CLI and MCP server: moving or grouping a prim that a path expression names, such as that of a collection, to a
   path with an accent or another letter outside a to z is refused. LM Chat made the move, and USD could not
   open the file after it was saved. (LMCHAT-117)
-- CLI and MCP server: before a text file is replaced, LM Chat checks that USD can read the new one. If it cannot,
-  nothing is saved and the original stays as it was. (LMCHAT-117)
+- CLI and MCP server: a stage with a path expression that USD could not read again is not saved, and the
+  original file stays as it was. A failed edit no longer empties such an expression. (LMCHAT-117)
 
 ### For contributors
 
