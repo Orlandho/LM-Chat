@@ -23,7 +23,7 @@ Transport and protocol
 
 Servers that are not there (LMCHAT-105)
     A server that fails at start is tried again in the background, after waits that grow
-    up to a limit. When it runs, ``McpHub.tools`` has its tools, and ``McpHub.on_tools`` gets them.
+    up to a limit. When it runs, ``McpHub.tools`` has its tools too.
     One that runs and never answers is started only a few times: each start may do something that the
     user sees, such as ``npx mcp-remote``, which opens a page to sign in. A server that ran and
     went down is started again by the next call of one of its tools, a few times in ten
@@ -363,10 +363,10 @@ class McpHub:
     A server that failed at start is tried again in the background after ``retry_wait_s``, then
     after twice as long each time, up to ``retry_wait_max_s``. That is about 16 tries in the first
     hour and 12 in each later one, and a server that is back is found within five minutes.
-    ``on_tools`` is then called with the same tuple as ``tools``, on the event loop, so maybe in
-    the middle of a turn. After ``max_silent_starts`` starts in a row that ended because the time ran
-    out, a server is not started again: that leaves two more tries to one that is slow only the first
-    time, because it downloads something. A start that ends in another way is not one of those.
+    ``tools`` then has its tools too, maybe in the middle of a turn. After ``max_silent_starts``
+    starts in a row that ended because the time ran out, a server is not started again: that leaves
+    two more tries to one that is slow only the first time, because it downloads something. A start
+    that ends in another way is not one of those.
 
     ``sleep`` waits between the tries, and ``clock`` gives the time in seconds for the restarts.
     """
@@ -388,7 +388,6 @@ class McpHub:
         self.retry_wait_s = 5.0
         self.retry_wait_max_s = 300.0
         self.max_silent_starts = 3
-        self.on_tools: Callable[[tuple[Tool, ...]], None] | None = None
         self.clock = clock
         self.closed = False
         self._sleep = sleep
@@ -402,8 +401,7 @@ class McpHub:
         """Every tool offered now, in the order of the configuration.
 
         It grows when a server that failed at start runs at last. A tool that was offered stays,
-        with its name, also while its server is down. An owner that sets ``on_tools`` some time
-        after ``start`` reads this then, for the servers that came up in between.
+        with its name, also while its server is down.
         """
         return tuple(tool for server in self._servers for tool in server.tools)
 
@@ -498,11 +496,6 @@ class McpHub:
             wait_s = min(wait_s * 2, self.retry_wait_max_s)
             await self._sleep(wait_s)
         server.tools = self._tools_of(server, remote_tools)
-        if server.tools and self.on_tools is not None:
-            try:
-                self.on_tools(self.tools)
-            except Exception:
-                _log.exception("the new tools of MCP server %r could not be offered", server.config.name)
 
     async def aclose(self) -> None:
         """Stop every server process, and the tries to start one. Idempotent.
