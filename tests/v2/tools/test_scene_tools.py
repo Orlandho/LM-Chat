@@ -40,6 +40,7 @@ from orlandodorival.lm_chat.domain import (
     UncheckedAsset,
     UncheckedReason,
 )
+from orlandodorival.lm_chat.domain.scene import MAX_PATH_LEVELS
 from orlandodorival.lm_chat.tools.base import Tool
 from orlandodorival.lm_chat.tools.scene_tools import (
     MAX_AUDIT_RESULTS,
@@ -249,6 +250,17 @@ _MIXED_UP: JsonValue = {"action": "bind_material", "path": "/A", "translate": [3
 def test_the_text_of_ordinary_op_errors_is_fixed(op: JsonValue, line: str) -> None:
     """The evals compare runs by what models do after these texts: a change breaks the comparison."""
     assert _error({"ops": [op]}) == line + _NOTHING_APPLIED
+
+
+@pytest.mark.parametrize("levels", [MAX_PATH_LEVELS + 1, 60_000])
+def test_a_path_that_would_hold_or_end_omniverse_is_refused(levels: int) -> None:
+    """USD makes every prim on the way to a new one: 60,000 of them end the process (LMCHAT-81)."""
+    fault = f"the prim path has {levels} levels, and at most 128 are allowed."
+    deep = "/a" * levels
+    create: JsonObject = {"action": "create_prim", "path": deep, "prim_type": "Xform"}
+    move: JsonObject = {"action": "move_prim", "path": "/A", "new_path": deep}
+    assert _error({"ops": [create]}) == f"ops[0] (create_prim): {fault}{_NOTHING_APPLIED}"
+    assert _error({"ops": [move]}) == f"ops[0] (move_prim): {fault}{_NOTHING_APPLIED}"
 
 
 @pytest.mark.parametrize(
@@ -923,3 +935,14 @@ async def test_layer_tools_without_a_stage(scene: FakeScene, name: str) -> None:
     scene.fail_with = SceneUnavailableError("no stage")
     with pytest.raises(ToolExecutionError, match="no USD stage"):
         await _tools(scene)[name].run({})
+
+
+def test_the_preview_names_deletions_among_other_ops_at_the_top() -> None:
+    """The last of 64 ops is far below what the prompt shows, and the first ones can look harmless."""
+    tool = _tools(FakeScene())["apply_scene_ops"]
+    create: JsonObject = {"action": "create_prim", "path": "/World/Ok", "prim_type": "Cube"}
+    delete: JsonObject = {"action": "delete_prims", "paths": ["/World"]}
+    header, *_ = tool.preview({"ops": [create, delete, create, delete]}).splitlines()
+    assert header.startswith("4 scene op(s) with deletions (op 2, 4), applied all or nothing")
+    for same in ([create, create], [delete], [delete, delete]):  # what the first op shows is all there is
+        assert tool.preview({"ops": list(same)}).startswith(f"{len(same)} scene op(s), applied")

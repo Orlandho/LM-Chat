@@ -1,7 +1,16 @@
-# The MCP server
+# The MCP servers
 
-Paths in this page are relative to
+LM Chat has two, with the same scene tools. Paths in this page are relative to
 `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/`.
+
+| | [For a USD file](#for-a-usd-file) | [For the open stage](#for-the-stage-open-in-omniverse) |
+|---|---|---|
+| What the other AI works on | One file. No Omniverse is needed | The stage that is open in Omniverse, while you work on it |
+| How the client reaches it | It starts the server (stdio) | An address on this computer, with a token (HTTP) |
+| Who approves a change | The client | You, in LM Chat, each one |
+| Code | `mcp_server/` | `live_server/`, `app/live.py`, `kit/live.py` |
+
+## For a USD file
 
 `mcp_server/` serves the agent's scene tools for one USD file over the
 [Model Context Protocol](https://modelcontextprotocol.io) (stdio). The client brings the
@@ -160,3 +169,106 @@ first. Then:
 | 2 | Usage error. |
 | 130 | Ctrl-C. |
 | 143, 129 | SIGTERM, SIGHUP. A program started with `nohup` ignores SIGHUP. While the stage is still being opened, the signal itself ends the process, and shells show the same number. systemd takes 143 as a failure unless the unit has `SuccessExitStatus=143`. |
+
+## For the stage open in Omniverse
+
+Claude Code, Codex or another AI on the same computer can read the stage that you have open in Omniverse, and
+ask for changes in it. LM Chat shows you each change and makes it only if you click **Approve**. LM Chat needs no
+model for this.
+
+> **Not tried in Omniverse yet.** The server and its rules have tests that need no Omniverse, and were tried by hand
+> on Linux with Claude Code 2.1.358 and Codex 0.180.0. The window, the undo step and the closing of Omniverse have
+> tests for Kit that nobody has run yet ([QA matrix](QA_MATRIX.md)).
+
+### Turn it on
+
+It is off until you turn it on. In the LM Chat window, open **Other AIs (MCP)** and tick **Let other AIs work on
+the open stage**. The section then says `On, at http://127.0.0.1:28411/mcp`. From then on it starts with
+Omniverse, until you untick it.
+
+Under **Connect Claude Code or Codex** are the lines to paste. Press **Show the token** first, and then click in a
+line and press Ctrl+A and Ctrl+C. These are the lines, with `TOKEN` in place of yours:
+
+**Claude Code** ([docs](https://code.claude.com/docs/en/mcp)), in a terminal, in the folder where you use it:
+
+```bash
+claude mcp add --transport http lm-chat-live http://127.0.0.1:28411/mcp --header "Authorization: Bearer TOKEN"
+claude mcp get lm-chat-live    # to check: it says Connected
+```
+
+It is added for that folder only, so other projects do not get your stage. Claude Code keeps the token in
+`~/.claude.json`.
+
+**Codex** ([docs](https://learn.chatgpt.com/docs/extend/mcp)) reads the token from an environment variable, and
+keeps only the name of the variable. In Windows, in PowerShell:
+
+```powershell
+setx LM_CHAT_MCP_TOKEN "TOKEN"
+codex mcp add lm-chat-live --url http://127.0.0.1:28411/mcp --bearer-token-env-var LM_CHAT_MCP_TOKEN
+```
+
+`setx` keeps the variable for your user, but what was open before does not see it: open a new terminal, or restart
+the Codex app. On Linux, use `export LM_CHAT_MCP_TOKEN="TOKEN"` in the terminal where you start Codex, or in
+your `~/.profile`.
+
+Another client needs three things: the address, the header `Authorization: Bearer TOKEN`, and MCP over
+Streamable HTTP, version 2026-07-28, 2025-11-25 or 2025-06-18.
+
+- **Use `127.0.0.1`, and not `localhost`.** The server listens only on that address. On some computers `localhost`
+  is `::1` first, where this server does not answer and another program could.
+- **With a proxy** (`HTTP_PROXY`), add `127.0.0.1` to `NO_PROXY` where the client starts. Otherwise the client can
+  send its requests, with the token, to the proxy.
+- **From WSL or a container,** `127.0.0.1` is not Windows. In WSL 2 it is with
+  [mirrored networking](https://learn.microsoft.com/en-us/windows/wsl/networking) (Windows 11 22H2 or later). The
+  easy way is to start the client in Windows. The server never listens on another address.
+
+### What another AI can do
+
+| Can | Cannot |
+|---|---|
+| Read the open stage, without asking you: `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack`. An AI in the cloud sends what it reads to its provider | Run Python, use the MCP servers that you added to LM Chat, or read files |
+| Ask for a change: `apply_scene_ops`, up to 64 operations that are made all together or not at all | Change anything without your click. What you approved in the chat, also for the session, does not count here, and the reverse |
+| | Undo. Each change is one step: you press Ctrl+Z |
+| | Save, or open another stage |
+| | See the chat, or the model that you use in it |
+
+The tools are the same as [for a file](#for-a-usd-file), except `undo_last` and `save_stage`.
+
+### When it asks for a change
+
+A window of its own opens, also when the LM Chat window is closed. It says that another AI asks, the name that it
+gives itself, which **LM Chat cannot check**, and what would change, as in the prompt of the chat. The client can ask
+you too, before it sends the change. That is its own question: only the one in LM Chat makes the change.
+
+- **You have 50 seconds.** Codex documents a limit of 60 seconds for a call, so LM Chat ends it before that, and the
+  other AI is told that nobody approved it. The window says how long is left. If the time ends, the client
+  cancels, or it closes, the question goes away and says why. Nothing changed, and a late click does nothing.
+- **One question at a time.** The others wait, and their 50 seconds go on. Clicks count only after about half a
+  second, so that one meant for something else does not approve a question that has just come up.
+- **After you say no,** the same change is refused without asking you, whoever sends it. After three
+  questions in a row without an approval, nothing is asked for two minutes, and other AIs are told to stop.
+  **Ask me again**, in the section, ends both.
+- **While the chat works,** changes of other AIs are refused, and they can still read. If you send a message in the
+  chat while a question is open, the question goes away.
+- **If you open another stage,** a change that waits is refused, also if you approve it. The server goes on, with the
+  stage that is open now.
+- A change that takes over 20,000 characters to show is refused: you could not check it.
+- **Turn off for other AIs**, in the question, turns the server off.
+
+### The token, the port and the settings
+
+- Whoever has the token can read the stage and ask for changes. It is in `live_server_token.json`, next to the
+  settings file, which only your user can read. It is never in the settings file or in the log, and the window
+  shows it only after you press **Show the token**.
+- **New token** disconnects every AI. Then give it to them again: for Claude Code,
+  `claude mcp remove lm-chat-live` and the new line; for Codex, the line of the variable.
+- The section shows the last five calls. The log of Omniverse has a line for each one, with the tool, how it ended and
+  whether you approved it, and without what it changed ([fields](CONFIGURATION.md#what-the-agent-did)).
+- To take a client away, turn the switch off, or run `claude mcp remove lm-chat-live` or
+  `codex mcp remove lm-chat-live`.
+- The port is 28411. If another program uses it, the section says so, and the rest of LM Chat works. A second
+  Omniverse with LM Chat is such a program: only the first one has the server. To use
+  another port, change it [in the settings file](CONFIGURATION.md#settings-file-and-keys), turn the switch off and
+  on, and add the server to the clients again, because its address is another one.
+
+What protects the server and what does not: [security model](SECURITY_MODEL.md#lm-chat-as-an-mcp-server-for-the-open-stage).

@@ -15,6 +15,7 @@ v2 format::
      "profiles": [{"name", "kind", "base_url", "api_key", "api_key_env": [...],
                    "default_model", "request_timeout_s", "connect_timeout_s",
                    "context_window"}],
+     "live_server": {"enabled": false, "port": 28411},
      "mcp_servers": [{"name", "command", "args": [...], "env": {...}, "enabled"}],
      "budgets": {"max_tool_rounds", "max_repairs", "max_calls_per_round", "tool_timeout_s",
                  "approval_timeout_s"},
@@ -56,6 +57,11 @@ variable named in ``api_key_env``, then the key stored in the file. ``save`` wri
 only the stored key, never a value read from the environment. No key is logged, and
 ``repr`` of a profile shows no key (``ProviderConfig.__repr__``).
 
+``live_server`` is the MCP server for the stage that is open in Omniverse (``app.live``): whether it starts
+with the extension, and its port. It is off unless ``enabled`` is the JSON value ``true``. The switch in the
+window writes it with ``SettingsStore.switch_live_server``, which changes nothing else of the file. The
+token of that server is not here: it has a file of its own (``app.live_token``).
+
 From v1 the loader keeps each provider's name, URL, stored key, environment variable
 (plus the ``GOOGLE_API_KEY`` fallback v1 used for Gemini), timeout and model, and the
 MCP servers. It drops the "Local Cluster" pseudo-provider (v2 has no cluster router)
@@ -84,13 +90,25 @@ from ..domain.errors import ConfigError
 from ..domain.values import JsonObject, JsonValue
 from ..providers.base import ProviderConfig, ProviderKind
 from ..tools.mcp import McpServerConfig
-from ._files import read_json_object, user_path, write_json_atomic
+from ._files import (
+    FileEnd,
+    NotReplaced,
+    decode_json_object,
+    encode_json,
+    read_content,
+    read_json_object,
+    replace_if_unchanged,
+    user_path,
+    write_json_atomic,
+)
 
 _LOG = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 2
 SETTINGS_PATH_VARIABLE = "LM_CHAT_SETTINGS_PATH"
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
+# Free on a usual computer, and below the ports that Windows, Linux and macOS give out by themselves.
+LIVE_SERVER_PORT = 28411
 
 # v1 shipped these as factory defaults; none is a real model id.
 _V1_PLACEHOLDER_MODELS = frozenset(
@@ -184,6 +202,14 @@ class ProviderProfile:
 
 
 @dataclass(frozen=True, slots=True)
+class LiveServerSettings:
+    """The MCP server for the stage that is open in Omniverse: whether it is on, and its TCP port."""
+
+    enabled: bool = False
+    port: int = LIVE_SERVER_PORT
+
+
+@dataclass(frozen=True, slots=True)
 class AppSettings:
     """Everything the composition root needs to build the object graph.
 
@@ -198,6 +224,7 @@ class AppSettings:
     profiles: tuple[ProviderProfile, ...]
     active_profile: str
     mcp_servers: tuple[McpServerConfig, ...] = ()
+    live_server: LiveServerSettings = field(default_factory=LiveServerSettings, kw_only=True)
     budgets: AgentBudgets = field(default_factory=AgentBudgets)
     skipped_mcp_servers: JsonValue = field(default=None, repr=False, hash=False)
     allow_python_in_kit: bool = False
@@ -270,7 +297,7 @@ class SettingsStore:
             return default_settings()
         version = data.get("schema_version")
         if version is None and ("providers" in data or "default_provider" in data):
-            return _from_v1(data)
+            return replace(_from_v1(data), live_server=_live_server(data))
         if not isinstance(version, int) or isinstance(version, bool):
             _LOG.warning("settings: no valid schema_version; reading as version %d", SCHEMA_VERSION)
         elif version > SCHEMA_VERSION:
@@ -279,7 +306,34 @@ class SettingsStore:
                 version,
                 SCHEMA_VERSION,
             )
-        return _from_v2(data)
+        return replace(_from_v2(data), live_server=_live_server(data))
+
+    def live_server(self) -> LiveServerSettings:
+        """Only the field ``live_server`` of the file. Raises as ``load``."""
+        return _live_server(read_json_object(self._path, repair=_fix_python_commas) or {})
+
+    def switch_live_server(self, *, on: bool) -> LiveServerSettings:
+        """Write ``live_server.enabled`` into the file and return the field. The rest of the file stays.
+
+        The content stays, also what this version does not know: only the layout of the text can change. A
+        file that another program changes meanwhile is left alone.
+
+        Raises:
+            ConfigError: the file is not one that ``load`` can read, or it could not be written.
+        """
+        before = read_content(self._path)  # once: a second read could meet another file, or none
+        data: JsonObject = {"schema_version": SCHEMA_VERSION}
+        if before is not None:
+            data = decode_json_object(self._path, before, _permissions_once, _fix_python_commas)
+        live = replace(_live_server(data), enabled=on)
+        old = data.get("live_server")
+        kept = old if isinstance(old, dict) else {}
+        data["live_server"] = {**kept, "enabled": live.enabled, "port": live.port}
+        # All of the file, not only its end: another program can change any part, and keep the size.
+        end = None if before is None else FileEnd(len(before), before)
+        if isinstance(replace_if_unchanged(self._path, encode_json(data, indent=2), end), NotReplaced):
+            raise ConfigError(f"{self._path.name} is in use or was changed by another program; try again")
+        return live
 
     def save(self, settings: AppSettings) -> None:
         """Write settings atomically (temp file, then replace) in the v2 format.
@@ -310,6 +364,7 @@ def to_json(settings: AppSettings) -> JsonObject:
             }
             for p in settings.profiles
         ],
+        "live_server": {"enabled": settings.live_server.enabled, "port": settings.live_server.port},
         "mcp_servers": _servers_json(settings),
         "budgets": {
             "max_tool_rounds": budgets.max_tool_rounds,
@@ -435,6 +490,27 @@ def _mcp_server(raw: JsonValue) -> McpServerConfig:
         raise ValueError("'enabled' must be true or false, without quotes")
     pairs = cast("dict[str, str]", env).items()
     return McpServerConfig(name, command, tuple(cast("list[str]", args)), tuple(pairs), enabled)
+
+
+def _live_server(data: JsonObject) -> LiveServerSettings:
+    """``live_server``. What is not right is off, or the usual port: nothing is guessed.
+
+    Which numbers can be a port is for the server to say, where the user sees it.
+    """
+    value = data.get("live_server")
+    if value is None:
+        return LiveServerSettings()
+    if not isinstance(value, dict):
+        _LOG.warning("settings: 'live_server' is not an object; the MCP server for the open stage stays off")
+        return LiveServerSettings()
+    enabled, port = value.get("enabled", False), value.get("port", LIVE_SERVER_PORT)
+    if not isinstance(enabled, bool):
+        _LOG.warning("settings: 'enabled' of 'live_server' must be true or false, without quotes; it is off")
+        enabled = False
+    if isinstance(port, bool) or not isinstance(port, int):
+        _LOG.warning("settings: 'port' of 'live_server' must be a whole number; %d is used", LIVE_SERVER_PORT)
+        port = LIVE_SERVER_PORT
+    return LiveServerSettings(enabled, port)
 
 
 def _budgets(value: JsonValue) -> AgentBudgets:

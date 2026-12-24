@@ -34,7 +34,7 @@ from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject, JsonValue
 from ..tools._text import one_line, quote_line
 from ..tools.mcp_form import tool_entry
-from .calls import CallRunner
+from .calls import CallRunner, ServedCall
 from .limits import Limits
 from .messages import (
     HEADER_MISMATCH,
@@ -50,7 +50,7 @@ from .messages import (
     read_message,
     result_message,
 )
-from .port import Ending, LiveCall, LiveClient, LiveStage
+from .port import Ending, LiveClient, LiveStage
 
 SERVER_NAME = "lm-chat-live"
 SERVER_TITLE = "LM Chat: the stage open in Omniverse"
@@ -93,7 +93,7 @@ class _Session:
 
     version: str
     client: LiveClient
-    calls: dict[RequestId, LiveCall] = field(default_factory=dict["RequestId", LiveCall])
+    calls: dict[RequestId, ServedCall] = field(default_factory=dict["RequestId", ServedCall])
 
     def end(self) -> None:
         for call in self.calls.values():
@@ -164,7 +164,7 @@ class McpProtocol:
             ]
         }
 
-    def _new_call(self, request: Request, client: LiveClient, has_hung_up: Callable[[], bool]) -> LiveCall:
+    def _new_call(self, request: Request, client: LiveClient, has_hung_up: Callable[[], bool]) -> ServedCall:
         name = request.params.get("name")
         arguments = request.params.get("arguments")
         if not isinstance(name, str):
@@ -197,6 +197,7 @@ class McpProtocol:
             # tells whose call it means.
             return Answer(202)
         client = _checked_client(headers, message)
+        self._stage.heard_from(client)
         if message.method == "server/discover":
             # The older versions are not in the list: they are reached with ``initialize`` instead.
             result: JsonObject = {
@@ -221,6 +222,7 @@ class McpProtocol:
         if message.method == "initialize" and isinstance(message, Request):
             return self._initialize(message)
         _, session = self._session(headers, message.id if isinstance(message, Request) else None)
+        self._stage.heard_from(session.client)
         if isinstance(message, Notification):
             if message.method == "notifications/cancelled":
                 self._cancel(session, message.params.get("requestId"))
@@ -254,7 +256,9 @@ class McpProtocol:
             oldest = next((key for key, session in self._sessions.items() if not session.calls), None)
             self._sessions.pop(oldest or next(iter(self._sessions))).end()
         session_id = secrets.token_urlsafe(32)
-        self._sessions[session_id] = _Session(version, _client(request.params.get("clientInfo")))
+        client = _client(request.params.get("clientInfo"))
+        self._sessions[session_id] = _Session(version, client)
+        self._stage.heard_from(client)
         result = {**self._offer(), "protocolVersion": version, "serverInfo": self._about()}
         return Answer(200, result_message(request.id, result), {SESSION_HEADER: session_id})
 

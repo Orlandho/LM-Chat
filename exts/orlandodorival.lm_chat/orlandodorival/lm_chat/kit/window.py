@@ -19,7 +19,7 @@ it. Here is only what the user sees:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from functools import partial
 
@@ -64,7 +64,9 @@ class TranscriptEntry:
 
     def __init__(self, block: Block) -> None:
         self.block = block
-        self.label = ui.Label(displayable(block.text), name=block.style, word_wrap=True, height=0)
+        self.label = ui.Label(
+            displayable(block.text), name=block.style, word_wrap=True, hide_text_after_hash=False, height=0
+        )
 
     @property
     def text(self) -> str:
@@ -80,9 +82,12 @@ class TranscriptEntry:
 
 
 class ChatWindow(ChatView):
-    """The ``LM Chat`` window: saved chats, transcript, status, prompt, New chat, Send, Stop."""
+    """The ``LM Chat`` window: saved chats, transcript, status, prompt, New chat, Send, Stop.
 
-    def __init__(self, controller: ChatController) -> None:
+    ``build_section`` draws one more section, below the saved chats (``kit.live``).
+    """
+
+    def __init__(self, controller: ChatController, build_section: Callable[[], None] | None = None) -> None:
         self._controller = controller
         self._entries: list[TranscriptEntry] = []
         self._streaming: TranscriptEntry | None = None
@@ -99,6 +104,8 @@ class ChatWindow(ChatView):
         with self._window.frame, ui.VStack(spacing=6, style=_STYLE):
             if controller.sessions is not None:
                 self._build_saved_chats()
+            if build_section is not None:
+                build_section()
             with ui.ScrollingFrame(
                 horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
                 identifier="lm_chat_transcript_scroll",
@@ -110,7 +117,12 @@ class ChatWindow(ChatView):
             self._discard_offer = ui.VStack(height=0, spacing=4, visible=False)
             with self._discard_offer:
                 self._discard_text = ui.Label(
-                    "", name="notice", height=0, word_wrap=True, identifier="lm_chat_discard_text"
+                    "",
+                    name="notice",
+                    height=0,
+                    word_wrap=True,
+                    hide_text_after_hash=False,
+                    identifier="lm_chat_discard_text",
                 )
                 with ui.HStack(height=0, spacing=8):
                     ui.Spacer()
@@ -134,7 +146,14 @@ class ChatWindow(ChatView):
                 ui.Button(
                     "Ask again", width=90, identifier="lm_chat_ask_again", clicked_fn=controller.ask_again
                 )
-            self._status = ui.Label("", name="status", height=0, word_wrap=True, identifier="lm_chat_status")
+            self._status = ui.Label(
+                "",
+                name="status",
+                height=0,
+                word_wrap=True,
+                hide_text_after_hash=False,
+                identifier="lm_chat_status",
+            )
             ui.StringField(self._prompt, multiline=True, height=ui.Pixel(72), identifier="lm_chat_prompt")
             with ui.HStack(height=0, spacing=8):
                 ui.Button("New chat", width=90, identifier="lm_chat_new", clicked_fn=self._on_new_chat)

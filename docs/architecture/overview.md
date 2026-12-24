@@ -16,18 +16,19 @@ listed for it.
 | `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests and the CLI); `UsdFileStage` (a stage opened from a file, with checkpoints and saving); `LayerHistory` (what undo keeps of each layer). | `domain` |
 | `tools/` | `Tool` port; scene tools, `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
 | `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; `ToolExecutor`, the only code that runs a tool; UI events. | `domain`, `providers`, `scene`, `tools` |
-| `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), owner-only JSON files that are written atomically or only added to, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, `LogView` (the view of an app without a window: the log), `ActivityRecord` (a line of the log for each turn and each tool call), `StatusProbe` (the state of the agent, when asked), and `build_services`, the Kit-free composition of the agent graph. | `domain`, `providers`, `scene`, `tools`, `agent` |
+| `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), owner-only JSON files that are written atomically or only added to, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, `LogView` (the view of an app without a window: the log), `ActivityRecord` (a line of the log for each turn and each tool call), `StatusProbe` (the state of the agent, when asked), `build_services`, the Kit-free composition of the agent graph, and `LiveController` (the switch, the token and the state of the MCP server for the open stage) with its `LiveView` port. | `domain`, `providers`, `scene`, `tools`, `agent`, `live_server` |
 | `cli/` | The command-line host: the headless `StageSession` API (`open_stage`, `open_session`), the terminal approval gate, the REPL and `--json` output, and `run_python` in the CLI process (off by default). | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
 | `mcp_server/` | The MCP server on a USD file: the scene tools with annotations and structured results, `undo_last`, `save_stage`, and the stdio command. | `domain`, `scene`, `tools`, `agent` |
-| `live_server/` | An MCP server over HTTP for the stage that is open in Omniverse: the protocol, the token and the limits, and the `LiveStage` port for its host. Not connected to Kit yet. | `domain`, `tools`, `agent` |
-| `kit/` | The single `IExt`, the omni.ui window, `KitApprovalGate`, `KitSceneGateway`, `KitPythonExecutor`, `atomic_undo_group`, and the Kit side of start-up and shutdown. | everything except `cli` and `mcp_server` |
+| `live_server/` | An MCP server over HTTP for the stage that is open in Omniverse: the protocol, the token and the limits; the `LiveStage` port for its host; `SceneHost`, the scene tools with a `ToolExecutor` of their own; and `Questions`, the gate that asks the user about each change. | `domain`, `scene`, `tools`, `agent` |
+| `kit/` | The single `IExt`, the omni.ui window, `KitApprovalGate`, `KitSceneGateway`, `KitPythonExecutor`, `atomic_undo_group`, `LivePanel` (what the user sees of the server for the open stage), and the Kit side of start-up and shutdown. | everything except `cli` and `mcp_server` |
 
 Three more rules: only `kit/` imports `omni` or `carb`, only `scene/` imports `pxr`, and
 only `mcp_server/` imports `mcp`, the MCP Python SDK (an optional extra; `tools/mcp.py` is
 our own client). The Kit window and the CLI are two hosts of the same `build_services`
 graph. The MCP server is a third host of the scene tools only: the MCP client brings the
 model and asks for approval. It runs them through the same `ToolExecutor` as the agent loop,
-with `--allow-writes` as the only permission.
+with `--allow-writes` as the only permission. The server for the open stage is a fourth host, inside Kit: the other
+AI brings the model, and LM Chat asks the user about each change.
 `tests/v2/test_import_boundaries.py` checks the table and these rules on the source of
 every module. `tests/v2/test_import_isolation.py` imports the non-Kit layers in a clean
 interpreter without Kit.
@@ -111,6 +112,10 @@ What the diagram does not show:
   message (`SceneGateway.snapshot`, default limits in `domain/scene.py`: 200 prims,
   depth 6).
 - READ calls skip the gate. WRITE and EXTERNAL calls run only after `APPROVED`.
+- The MCP server for the open stage is a second way to the same `KitSceneGateway`, next to the chat and with nothing in
+  common with it but the scene tools: another AI, HTTP on 127.0.0.1, `LiveServer`, `SceneHost`, a `ToolExecutor` of its own,
+  and `Questions` in place of `KitApprovalGate`. The two meet in one place: while a turn of the chat runs, changes of
+  other AIs are refused (`live_server/host.py`).
 - With no window there is nobody to ask, and `RuleApproval` (`agent/approval.py`) takes the place of
   `KitApprovalGate`: it answers at once, and refuses every change unless the settings say otherwise.
 
@@ -223,8 +228,10 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    window, so the window shows even if the agent cannot start. In an app without an interface
    it creates only the controller, with `LogView`: `kit/_window_setting.py` decides, from the
    setting `/exts/orlandodorival.lm_chat/window` and what the app has. The modules that import
-   `omni.ui` (`kit/window.py`, `kit/approval.py`) are then not imported, and `build_services`
+   `omni.ui` (`kit/window.py`, `kit/approval.py`, `kit/live.py`) are then not imported, and `build_services`
    gets no gate, so the rule of the settings answers in its place.
+   It also creates `LiveController`, and turns the MCP server for the open stage on if the settings say so.
+   If that fails, only its section of the window (`LivePanel`) says why. With no window, other AIs can only read.
 2. `Connection` then runs `DefaultServiceFactory.build` in a task on Kit's loop. It loads the
    settings (`app/environment.py`: the file, then the `LM_CHAT_` variables over it, as in the
    CLI) and calls `build_services` with Kit's scene gateway,
@@ -241,14 +248,14 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    at once when the user sends a message. The model comes before the MCP servers, so such a try is one
    request and starts no process.
 4. When the extension is disabled it cancels the running turn, denies any open approval
-   prompt, closes the window, and awaits `McpHub.aclose` and `ChatProvider.aclose` in a
-   task on Kit's loop.
+   prompt and any question of another AI, closes the window, and awaits the end of the MCP server for the
+   open stage, `McpHub.aclose` and `ChatProvider.aclose` in a task on Kit's loop.
 5. When Kit exits, the extension listens for Kit's pre-shutdown event. It gives the
    release a bounded time, then kills any MCP server still running by its PID and
    process handle (`tools.mcp.kill_all_now`), never by process name.
 
-The setting `/exts/orlandodorival.lm_chat/connectOnStartup` (default true) runs step 2
-at startup. The Kit tests turn it off and call `LMChatExtension.connect` themselves.
+The setting `/exts/orlandodorival.lm_chat/connectOnStartup` (default true) runs step 2, and reads the switch of the
+MCP server, at startup. The Kit tests turn it off and call `LMChatExtension.connect` themselves.
 
 ## Where the tests are
 
@@ -262,7 +269,7 @@ at startup. The Kit tests turn it off and call `LMChatExtension.connect` themsel
 | Settings, history, atomic files, `build_services` with a scripted provider, the logic of the chat window with a recording view, and connecting to a model that comes and goes | `tests/v2/app/` | pytest, CI |
 | CLI end to end: usd-core stage file, real loop, terminal approvals, undo, saving, `--json`, and `python -m` against a local HTTP server | `tests/v2/cli/` | pytest, CI |
 | MCP server through the SDK's client, in memory and as a stdio process | `tests/v2/mcp_server/` | pytest, CI |
-| MCP server for the open stage, over real sockets, and through the SDK's client | `tests/v2/live_server/` | pytest, CI |
+| MCP server for the open stage, over real sockets, and through the SDK's client; its questions, switch and token | `tests/v2/live_server/`, `tests/v2/app/test_live_settings.py` | pytest, CI |
 | Prompt injection and approval bypass, with a scripted model that obeys every injected instruction | `tests/v2/security/` | pytest, CI |
 | Evaluation harness, with scripted models | `tests/v2/evals/` | pytest, CI |
 | When there is a window | `tests/v2/test_kit_window_setting.py` | pytest, CI |

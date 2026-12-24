@@ -205,6 +205,7 @@ too, and lower case wins.
                  "base_url": "http://localhost:1234/v1", "default_model": ""}],
    "mcp_servers": [{"name": "files", "command": "my-mcp-server", "args": [], "enabled": true}],
    "budgets": {"max_tool_rounds": 8, "max_repairs": 2, "approval_timeout_s": null},
+   "live_server": {"enabled": false, "port": 28411},
    "allow_python_in_kit": false,
    "approval_without_window": "deny-all",
    "activity_log": null,
@@ -216,6 +217,11 @@ too, and lower case wins.
   `mcp_servers` is a list. In each server, `args` holds only strings, `env` has only string
   values (`"8080"`, not `8080`), and `enabled` is `true` or `false` without quotes. A server
   that breaks one of these rules is not started.
+- `live_server` is the MCP server for the stage open in Omniverse, for other AIs
+  ([what it is](MCP_SERVER.md#for-the-stage-open-in-omniverse)). The switch in the window writes `enabled`; only the JSON
+  value `true` turns it on. `port` can be changed only here, to a number from 1024 to 65535: then turn the switch
+  off and on. The CLI ignores it. Its token is in a file of its own, `live_server_token.json`, in the same folder,
+  written like the settings file. To replace it, press **New token** in the window.
 - Each MCP server has 60 s in total to start and list its tools (`tools/mcp.py`). One that does
   not is stopped and skipped, with a message, and the others still work. LM Chat goes on trying to
   start it in the background, first after 5 s and then less and less often, up to once every 5 minutes.
@@ -250,7 +256,8 @@ too, and lower case wins.
   text is redacted (`providers/_http.py`).
 - The Kit setting `/exts/orlandodorival.lm_chat/connectOnStartup` (default `true`) builds
   the agent at startup. The Kit tests turn it off.
-- There is no settings screen. Edit the file, then re-enable the extension or restart the CLI.
+- There is no settings screen, except the switch of the MCP server. Edit the file, then re-enable the extension or
+  restart the CLI.
 - If the provider cannot be reached at startup (for example, LM Studio is not running), the
   Kit window opens and its status reads "Not connected: …" with the reason, or with a pointer
   to the Kit log for an unexpected error. The CLI prints the reason and exits with 1.
@@ -439,6 +446,7 @@ your log system keep them.
 | `decided_by` | Who or what approved or refused it, see below |
 | `run_s` | How many seconds the tool took, without the wait for the approval |
 | `error` | The kind of the error |
+| `asked_by` | Only in the lines of [another AI, on the stage open in Omniverse](MCP_SERVER.md#for-the-stage-open-in-omniverse): `other_ai`. They have no `turn`. The name that it gives itself is not in them, because it can be any text. A change that you approved after the other AI stopped waiting was not made, and has no line |
 
 | `decided_by` | |
 |---|---|
@@ -449,7 +457,7 @@ your log system keep them.
 | `option:--deny-all`, `option:--approve-writes` | The option of the CLI |
 | `no_terminal` | The CLI had no terminal to ask in |
 | `nobody` | Nobody answered: the time ran out, the turn was stopped or LM Chat was closing |
-| `not_asked` | The call was wrong, the user had already denied it in this turn, or another stage was open |
+| `not_asked` | The call was wrong, the user had already denied it in this turn, or another stage was open. For another AI also: there is no window, the chat was working, there was a pause after several questions, or the change was too long to show |
 | `gate_failed`, `unknown` | The code that asks failed, or did not say it |
 
 | Field of a turn | |

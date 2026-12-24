@@ -13,7 +13,7 @@ limit of bytes for it, and no second request while the first one waits. It cuts 
 without an answer.
 
 A connection that closes while its call waits cancels the handler (``handler_cancellation``), and that
-ends the call. It takes some turns of the loop, so ``LiveCall.start`` also asks the connection itself.
+ends the call. It takes some turns of the loop, so ``ServedCall.start`` also asks the connection itself.
 """
 
 from __future__ import annotations
@@ -129,7 +129,7 @@ class _Running:
         try:
             self.port = int(sock.getsockname()[1])
             self._listener = await loop.create_server(
-                lambda: _Connection(self, self._web, loop),
+                lambda: self._new_connection(loop),
                 sock=sock,
                 backlog=self.limits.connections,
                 start_serving=False,
@@ -159,6 +159,18 @@ class _Running:
         await self._calls.wait_closed(self.limits.close_seconds)
 
     # ------------------------------------------------------------------ connections
+
+    def _new_connection(self, loop: asyncio.AbstractEventLoop) -> _Connection:
+        """The protocol of a connection that asyncio accepted.
+
+        Raises:
+            ConnectionAbortedError: the server was closed since. asyncio then drops the connection. It would
+                fail a little later without this, and keep it open until Python's garbage collector runs: the
+                client would wait for an answer, and on Windows the port would stay taken.
+        """
+        if self._listener is None:
+            raise ConnectionAbortedError("the MCP server was closed")
+        return _Connection(self, self._web, loop)
 
     def admit(self, connection: _Connection) -> bool:
         """Count a new connection. If there are too many, one that is not being answered makes room.

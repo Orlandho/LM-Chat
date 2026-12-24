@@ -33,6 +33,7 @@ rewrite. This page is the short path through it. Package paths are relative to
 | Adapters cite the provider's documentation for what they do | docstrings of `providers/anthropic.py`, `ts/agent/src/providers/openai.ts` |
 | MCP client without the SDK, and why | module docstring of `tools/mcp.py` |
 | MCP server on the official SDK, outside Kit: one tool registry for the agent and for MCP clients, read-only by default | `mcp_server/server.py`, `tools/recording.py`, `tests/v2/mcp_server/` |
+| MCP server for the stage open in Omniverse, on aiohttp: another AI asks, and only the user's click on that question makes the change, in time and on the same stage | `live_server/calls.py`, `live_server/questions.py`, `live_server/host.py`, `tests/v2/live_server/` |
 | TypeScript agent: three official SDKs behind one event stream, and the same loop design | `ts/agent/src/types.ts`, `ts/agent/src/loop.ts`, `ts/agent/src/providers/` |
 | The two languages tested together: the TypeScript agent edits a USD file through the Python MCP server | `ts/agent/tests/lm-chat-server.e2e.ts` |
 | Evaluation on the final USD stage, without an LLM judge; wrong runs must fail and other correct runs must pass | `evals/checks.py`, `evals/scenarios/`, `tests/v2/evals/test_scenarios.py` |

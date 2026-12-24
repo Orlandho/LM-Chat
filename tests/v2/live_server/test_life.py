@@ -18,9 +18,9 @@ from orlandodorival.lm_chat.live_server.limits import Limits
 from orlandodorival.lm_chat.live_server.port import (
     CallDone,
     CallEndedError,
-    CallRefused,
     LiveCall,
     LiveServerError,
+    PreparedCall,
 )
 from orlandodorival.lm_chat.live_server.server import LiveServer
 
@@ -30,6 +30,7 @@ from .support import (
     PATIENCE,
     TOKEN,
     Host,
+    Prepared,
     asking,
     connected,
     exchange,
@@ -158,13 +159,34 @@ async def test_closing_refuses_the_calls_that_wait_and_tells_the_clients(host: H
     assert not host.has_crate
 
 
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")  # asyncio drops a socket open
+async def test_a_client_that_connects_while_it_closes_is_not_left_waiting(host: Host) -> None:
+    loop = asyncio.get_running_loop()
+    for turns in range(6):
+        server = LiveServer(host, token=TOKEN, port=0)
+        await server.start()
+        with socket.socket() as client:
+            client.setblocking(False)
+            connecting = asyncio.create_task(loop.sock_connect(client, ("127.0.0.1", port_of(server))))
+            for _ in range(turns):
+                await asyncio.sleep(0)
+            await server.aclose()
+            await asyncio.gather(connecting, return_exceptions=True)
+            try:
+                async with asyncio.timeout(PATIENCE):
+                    assert await loop.sock_recv(client, 1) == b"", turns
+            except TimeoutError:
+                pytest.fail(f"the connection is still open, {turns} turns after the client came")
+            except OSError:
+                pass  # reset, or never connected
+
+
 async def test_a_host_that_does_not_end_cannot_hold_the_close(
     host: Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     started, give_up = asyncio.Event(), asyncio.Event()
 
-    async def stuck(_self: Host, call: LiveCall) -> CallDone | CallRefused:
-        call.start()
+    async def stuck() -> CallDone:
         started.set()
         while not give_up.is_set():
             try:
@@ -173,7 +195,10 @@ async def test_a_host_that_does_not_end_cannot_hold_the_close(
                 continue
         return CallDone("")
 
-    monkeypatch.setattr(Host, "call", stuck)
+    async def prepare(_self: Host, _call: LiveCall) -> PreparedCall:
+        return Prepared(stuck)
+
+    monkeypatch.setattr(Host, "prepare", prepare)
     async with serving(host) as server:
         async with connected(server) as wire:
             wire.send(modern_call(server, "apply_scene_ops", MAKE_CRATE))

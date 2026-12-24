@@ -21,10 +21,10 @@ ALLOWED_LAYERS: dict[str, frozenset[str]] = {
     "scene": frozenset({"domain"}),
     "tools": frozenset({"domain", "scene"}),
     "agent": frozenset({"domain", "providers", "scene", "tools"}),
-    "app": frozenset({"domain", "providers", "scene", "tools", "agent"}),
+    "app": frozenset({"domain", "providers", "scene", "tools", "agent", "live_server"}),
     "cli": frozenset({"domain", "providers", "scene", "tools", "agent", "app"}),
     "mcp_server": frozenset({"domain", "scene", "tools", "agent"}),
-    "live_server": frozenset({"domain", "tools", "agent"}),
+    "live_server": frozenset({"domain", "scene", "tools", "agent"}),
     "kit": frozenset(LAYERS) - {"cli", "mcp_server"},
 }
 
@@ -103,7 +103,7 @@ def test_loading_the_extension_does_not_import_omni_ui() -> None:
     assert "omni.ui" not in _loaded_with(f"{PACKAGE}.kit.extension")
     # The rule can fail: it sees through the package, and these modules are what the window needs.
     assert "omni.usd" in _loaded_with(f"{PACKAGE}.kit.extension")
-    drawing = {f"{PACKAGE}.kit.approval", f"{PACKAGE}.kit.window"}
+    drawing = {f"{PACKAGE}.kit.approval", f"{PACKAGE}.kit.live", f"{PACKAGE}.kit.window"}
     assert all("omni.ui" in _loaded_with(name) for name in drawing)
     outside_tests = {m.name for m in MODULES if "omni.ui" in m.imports and ".kit.tests" not in m.name}
     assert outside_tests == drawing

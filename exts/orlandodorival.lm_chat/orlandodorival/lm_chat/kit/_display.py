@@ -1,6 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""Text for omni.ui widgets. No Kit import, so pytest covers it."""
+"""Text for omni.ui widgets. No Kit import, so pytest covers it.
+
+A ``ui.Label`` can hide what comes after "##", which omni.ui uses for ids. NVIDIA documents the option,
+``hide_text_after_hash``, but not what it is by default. Every label with text from outside turns it off: in a
+prompt, "##" in the first operation of a batch would hide the others from the user who approves them
+(LMCHAT-81). ``tests/v2/test_kit_display.py`` checks it.
+"""
 
 from __future__ import annotations
 

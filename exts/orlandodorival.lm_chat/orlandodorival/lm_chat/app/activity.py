@@ -16,6 +16,9 @@ It sees them from three places, which ``app.compose`` puts around the agent loop
 
 One record is for one loop, which runs one turn at a time, as the hosts do.
 
+The calls of other AIs, through the MCP server for the open stage (``app.live``), have a record of their own
+with ``on_call`` alone. They belong to no turn, and ``asked_by`` in each line tells them apart.
+
 A line is a JSON object (``ActivityLog.JSON``), or ``name=value`` pairs (``ActivityLog.TEXT``, where ``-``
 is JSON's null). The fields, which scripts can rely on, are in ``docs/CONFIGURATION.md``.
 
@@ -69,6 +72,8 @@ _ACTIVITY = logging.getLogger(ACTIVITY_LOGGER)
 
 FAILED = "failed"
 """The ``outcome`` of a turn that a bug ended. The others are ``TurnEndReason``."""
+OTHER_AI = "other_ai"
+"""``asked_by`` in the lines of a call that did not come from the model of the chat."""
 NOT_EXECUTED = "not_executed"
 """The ``outcome`` of a call that the loop refused: too many in one answer, or the answer was cut."""
 
@@ -160,14 +165,19 @@ class ActivityRecord:
         model: str = "",
         detail: bool = False,
         secrets: Sequence[str] = (),
+        asked_by: str = "",
         clock: Callable[[], float] = time.perf_counter,
         now: Callable[[], datetime] = _utc_now,
     ) -> None:
-        """``clock`` measures how long a turn takes, and ``now`` says when something happened."""
+        """``clock`` measures how long a turn takes, and ``now`` says when something happened.
+
+        ``asked_by`` is a field of each line of a call, if it is not empty.
+        """
         self._style = style
         self._model = model
         self._detail = detail
         self._secrets = tuple(secrets)
+        self._asked_by = asked_by
         self._clock = clock
         self._now = now
         self._turn: _Turn | None = None
@@ -237,6 +247,8 @@ class ActivityRecord:
             "run_s": None if run_s is None else round(run_s, 3),
             "error": None if error is None else type(error).__name__,
         }
+        if self._asked_by:
+            fields["asked_by"] = self._asked_by
         if self._detail:
             fields["error_text"] = None if error is None else self._outside(str(error))
         self._write(logging.INFO, "tool", fields)

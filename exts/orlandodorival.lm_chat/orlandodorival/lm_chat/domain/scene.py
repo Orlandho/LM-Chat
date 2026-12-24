@@ -14,10 +14,21 @@ from .values import Vec3
 
 AttrValue: TypeAlias = bool | int | float | str | tuple[float, ...]
 
+MAX_PATH_LEVELS = 128
+"""The deepest prim path of an operation, or of the root of a read.
+
+USD makes every prim on the way to a new one, and each level costs more than the one before: 10,000 levels
+hold Omniverse for tens of seconds, and 60,000 end it (LMCHAT-81). A full batch at this depth takes about a
+second. It is four times what ``scene_snapshot`` can show below its root.
+"""
+
 
 def _check_prim_path(path: str) -> None:
     if not path.startswith("/") or path == "/" or path.endswith("/"):
         raise ValueError(f"not an absolute prim path: {path!r}")
+    levels = path.count("/")
+    if levels > MAX_PATH_LEVELS:  # without the path, which is long
+        raise ValueError(f"the prim path has {levels} levels, and at most {MAX_PATH_LEVELS} are allowed")
     if has_control_characters(path):
         raise ValueError(f"control characters are not allowed in a prim path: {path!r}")
 

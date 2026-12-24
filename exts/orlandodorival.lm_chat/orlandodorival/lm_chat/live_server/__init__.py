@@ -7,11 +7,14 @@ gets the scene tools. The server runs inside the Omniverse process, on Kit's asy
 MCP SDK, only aiohttp, so the protocol is written here. ``mcp_server/`` is the other server: a process
 of its own, over stdio, for a USD file.
 
-Nothing here knows Kit, the stage or how a change is approved. A host gives a ``LiveStage``
-(``port``), which lists the tools and runs one call, or says why not.
+Nothing here knows Kit. The server itself knows neither the stage nor how a change is approved: a host
+gives a ``LiveStage`` (``port``), which lists the tools and prepares one call, or says why not. That of LM
+Chat is ``host.SceneHost``, and ``app.live`` puts both together.
 
 Modules:
     port       the contract with the host: ``LiveStage``, ``LiveCall`` and what a call returns;
+    host       LM Chat as the host: the scene tools on the open stage, and what the other AI is told;
+    questions  the questions to the user: their line, their timing, and when the user is not asked;
     calls      runs the calls: the time limit, cancellation, and the form of the results;
     messages   reads one JSON-RPC message from bytes, within limits, and writes the answers;
     protocol   MCP: versions, sessions, the methods;
@@ -39,8 +42,9 @@ Protocol (read on 2026-12-24)
 Calls
     - A call that changes the stage waits for the host, that is, for the user in LM Chat. After
       ``Limits.call_seconds`` the client is told that nobody approved it and that nothing changed.
-      That is true whatever happens later: a call has one state, and ``LiveCall.start`` and
-      ``LiveCall.end`` exclude each other. A late approval finds the call ended.
+      That is true whatever happens later: a call has one state, and ``ServedCall.start`` and
+      ``ServedCall.end`` exclude each other. The host only prepares a call. The server starts and runs it,
+      in one step, so a late approval finds the call ended, whatever the host does.
     - ``notifications/cancelled`` ends a call of the same session. Without sessions, closing the
       connection is the cancellation. The older versions say that a disconnection should not be taken
       for one, because a client could come back for the answer. Here it cannot, so it is one there too:
