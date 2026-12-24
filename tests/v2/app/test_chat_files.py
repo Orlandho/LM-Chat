@@ -520,6 +520,7 @@ async def test_a_chat_of_2_0_goes_on_with_saves_in_threads(tmp_path: Path) -> No
     assert await asyncio.gather(*saves) == [None, None]
     assert _names(tmp_path) == sorted([path.name, f"{manager.current.id}.jsonl"])
     assert [s.id for s in manager.summaries()] == [manager.current.id]
+    assert manager.take_split_notice() is None  # it has another id, and no other window changed it
     assert HistoryStore(tmp_path).load(manager.current.id).messages == longer
 
 

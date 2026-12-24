@@ -324,6 +324,7 @@ async def test_closing_waits_for_the_save_in_a_thread(folder: Path, closing: str
     assert HistoryStore(folder).load(manager.current.id).messages == expected
     if not cancelled:
         assert await task is None
+        assert HistoryStore(folder).load(manager.current.id).messages == expected  # that save came first
     assert _json_files(folder) == [f"{manager.current.id}.jsonl"]
 
 
