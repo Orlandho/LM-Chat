@@ -198,9 +198,8 @@ class UsdSceneGateway(SceneGateway):
     def _restore(self, layer: Sdf.Layer, saved: Sdf.Layer) -> bool:
         try:
             layer.TransferContent(saved)
-        except Exception:
+        except Exception:  # the layer may refuse edits, and then no op changed it
             _LOGGER.exception("could not restore the root layer after a failed batch")
-            return False
         return layer.ExportToString() == saved.ExportToString()
 
 

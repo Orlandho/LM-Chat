@@ -36,6 +36,8 @@ LM Chat on Kit 110.4, and less that a newer Kit can break.
   those expressions, or with a Python list that `run_python` put in `customLayerData`. (LMCHAT-117)
 - CLI and MCP server: with such content, a failed edit is undone in full, and an undo that cannot put back one
   layer changes none. (LMCHAT-117)
+- CLI: `--save-as` with a name that does not end in `.usda`, `.usdc` or `.usd` is refused before the first turn.
+  (LMCHAT-117)
 
 ### For contributors
 

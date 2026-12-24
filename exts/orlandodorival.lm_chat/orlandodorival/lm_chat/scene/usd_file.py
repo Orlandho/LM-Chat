@@ -158,10 +158,21 @@ class UsdFileStage:
                     raise SceneError(
                         f"could not restore the stage: USD cannot read what {name} held: {reason}"
                     )
-            self._reload_edited(texts)
+            for layer in self._edited_others(texts):
+                file = Path(layer.realPath)
+                if (
+                    layer.realPath
+                    and file.is_file()
+                    and (reason := _failure(lambda file=file: _read_file(file)))
+                ):
+                    raise SceneError(f"could not restore the stage: USD cannot read {file}: {reason}")
+            # So far no layer has changed. The restored root layer decides which others the stage uses.
             for identifier in changed:
                 self._restore_layer(layers[identifier], texts[identifier])
-            self._reload_edited(texts)  # those that the stage uses again only now
+            for layer in self._edited_others(texts):
+                if not layer.Reload(force=True):
+                    name = self._layer_name(layer)
+                    raise SceneError(f"could not restore the stage: {name} cannot be read again")
             target = self._find_layer(state["edit_target"] or self._layer.identifier)
             self._stage.SetEditTarget(Usd.EditTarget(target))
         except SceneError:
@@ -169,11 +180,9 @@ class UsdFileStage:
         except Exception as error:  # not a checkpoint, or pxr refused
             raise SceneError(f"could not restore the stage: {_first_line(error)}") from error
 
-    def _reload_edited(self, texts: dict[str, str]) -> None:
-        for layer in self._other_layers():
-            if layer.identifier not in texts and layer.dirty and not layer.Reload(force=True):
-                name = self._layer_name(layer)
-                raise SceneError(f"could not restore the stage: {name} cannot be read again")
+    def _edited_others(self, texts: dict[str, str]) -> list[Sdf.Layer]:
+        """The referenced layers with edits that ``texts`` does not hold: their file is read again."""
+        return [layer for layer in self._other_layers() if layer.dirty and layer.identifier not in texts]
 
     def _restore_layer(self, layer: Sdf.Layer, text: str) -> None:
         imported = layer.ImportFromString(text)

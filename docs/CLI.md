@@ -30,7 +30,7 @@ python -m orlandodorival.lm_chat.cli --stage scene.usda --provider gemini --mode
 | `--settings FILE`, `--no-mcp` | Settings file (default: the one Kit uses); do not start its MCP servers. |
 | `--prompt TEXT` | Run this turn and exit instead of the REPL. Repeat it for more turns. |
 | `--approve-writes`, `--deny-all` | Approve stage changes without asking, or deny every change. |
-| `--save`, `--save-as FILE` | At the end, write the changes back to the stage file, or to another file. |
+| `--save`, `--save-as FILE` | At the end, write the changes back to the stage file, or to another `.usda`, `.usdc` or `.usd` file. |
 | `--overwrite` | Let `--save-as` and `/save FILE` replace an existing file. |
 | `--enable-run-python` | Offer `run_python`, run in the CLI process. Off by default. The field `allow_python_in_kit` of the settings file is only for Kit: it does not turn it on here. |
 | `--json` | One JSON object per event on stdout (format in `cli/output.py`). |

@@ -169,29 +169,51 @@ def test_an_undo_that_cannot_restore_one_layer_changes_none(tmp_path: Path) -> N
     assert [layer.ExportToString() for layer in layers] == edited
 
 
-def test_an_undo_that_cannot_read_a_reference_again_changes_no_layer(tmp_path: Path) -> None:
-    reference = tmp_path / "part.usda"
-    reference.write_text('#usda 1.0\n(\n    defaultPrim = "Part"\n)\ndef "Part"\n{\n}\n', encoding="utf-8")
+_PART = '#usda 1.0\n(\n    defaultPrim = "Part"\n)\ndef "Part"\n{\n}\n'
+
+
+@pytest.mark.parametrize("broken", ["a.usda", "b.usda"])
+def test_an_undo_that_cannot_read_a_reference_again_changes_no_layer(tmp_path: Path, broken: str) -> None:
+    references = [tmp_path / "a.usda", tmp_path / "b.usda"]
+    for reference in references:
+        reference.write_text(_PART, encoding="utf-8")
     file = tmp_path / "root.usda"
     file.write_text(
-        '#usda 1.0\ndef Xform "World" (\n    references = @./part.usda@\n)\n{\n}\n', encoding="utf-8"
+        '#usda 1.0\ndef Xform "World" (\n    references = [@./a.usda@, @./b.usda@]\n)\n{\n}\n',
+        encoding="utf-8",
     )
     stage = open_stage(file)
     before = stage.checkpoint()
-    layers = [usd_stage(stage).GetRootLayer(), pxr("Sdf").Layer.FindOrOpen(str(reference))]
+    find = pxr("Sdf").Layer.FindOrOpen
+    layers = [usd_stage(stage).GetRootLayer(), *(find(str(reference)) for reference in references)]
     for layer in layers:
         pxr("Sdf").CreatePrimInLayer(layer, "/New")
     edited = [layer.ExportToString() for layer in layers]
-    reference.write_text("#usda 1.0\nnot USD", encoding="utf-8")
-    with pytest.raises(SceneError, match="could not restore the stage"):
+    (tmp_path / broken).write_text("#usda 1.0\nnot USD", encoding="utf-8")
+    with pytest.raises(SceneError, match=f"could not restore the stage: USD cannot read .*{broken}"):
         stage.restore(before)
     assert [layer.ExportToString() for layer in layers] == edited
+
+
+def test_an_undo_ignores_a_layer_without_a_file_that_only_the_edits_use(tmp_path: Path) -> None:
+    stage = open_stage(copy_example(tmp_path))
+    before = stage.checkpoint()
+    result = StagePythonExecutor(stage).execute(f"""
+from pxr import Sdf
+layer = Sdf.Layer.New(Sdf.FileFormat.FindById("usda"), {str(tmp_path / "new.usda")!r})
+Sdf.CreatePrimInLayer(layer, "/Part")
+stage.DefinePrim("/World/New").GetReferences().AddReference(layer.identifier, "/Part")
+raise ValueError("stop")
+""")
+    assert result.error is not None
+    assert "rolled back to how it was before the run" in result.error
+    assert stage.checkpoint() == before
 
 
 def test_an_undo_puts_back_a_reference_that_the_stage_uses_again(tmp_path: Path) -> None:
     """While the edited stage does not use it, only the restored root layer shows that it must."""
     reference = tmp_path / "part.usda"
-    reference.write_text('#usda 1.0\n(\n    defaultPrim = "Part"\n)\ndef "Part"\n{\n}\n', encoding="utf-8")
+    reference.write_text(_PART, encoding="utf-8")
     file = tmp_path / "root.usda"
     file.write_text(
         '#usda 1.0\ndef Xform "World" (\n    references = @./part.usda@\n)\n{\n}\n', encoding="utf-8"
