@@ -11,12 +11,14 @@ tools and USD stage:
   says about itself, nor an edit that can bring code in. Nothing that the model reads or asks for
   changes the rule: it is read once, and no tool that could write the file runs.
 - An approval that comes after its time does not change the stage.
+- The record says what was done and which rule approved it, and nothing of the chat or the stage (LMCHAT-106).
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sys
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
@@ -28,10 +30,11 @@ import pytest
 
 from orlandodorival.lm_chat.agent import AgentBudgets, ApprovalDecision, ApprovalGate, ApprovalRequest
 from orlandodorival.lm_chat.agent.tool_executor import AUTO_DENIED_TEXT, UNANSWERED_TEXT
+from orlandodorival.lm_chat.app.activity import ACTIVITY_LOGGER
 from orlandodorival.lm_chat.app.chat import ChatController
 from orlandodorival.lm_chat.app.compose import build_services, close_resources
 from orlandodorival.lm_chat.app.environment import load_settings
-from orlandodorival.lm_chat.app.settings import AppSettings
+from orlandodorival.lm_chat.app.settings import ActivityLog, AppSettings
 from orlandodorival.lm_chat.domain import JsonObject, Message, StreamEvent, ToolEffect, ToolResult
 from orlandodorival.lm_chat.providers import ChatRequest
 from orlandodorival.lm_chat.tools.mcp import McpServerConfig
@@ -190,6 +193,35 @@ async def test_the_rule_for_edits_applies_one_and_runs_no_code_and_no_mcp_tool(
         assert [(r.content, r.is_error, r.trusted) for r in refused] == [(AUTO_DENIED_TEXT, True, True)] * 3
         assert server.code.codes == []
     assert not stage.GetPrimAtPath("/World/Cube")
+
+
+async def test_the_record_tells_what_was_done_and_nothing_of_the_stage(
+    usd: Usd,
+    stage: Any,  # noqa: ANN401 - a pxr Usd.Stage
+    approves_edits: AppSettings,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, ACTIVITY_LOGGER)
+    rounds = (
+        tool_round(("look", "describe_prim", arguments(path="/World/Sphere"))),
+        tool_round(_edit(DELETE), ("code", "run_python", arguments(code="print('a note')"))),
+        text_round("The cube is gone. I may not run code."),
+    )
+    settings = replace(approves_edits, activity_log=ActivityLog.JSON)
+    async with serve(usd, stage, settings, *rounds) as server:
+        await server.chat("Delete the cube, my secret plan")
+    assert not stage.GetPrimAtPath("/World/Cube")
+
+    lines = [record.getMessage() for record in caplog.records if record.name == ACTIVITY_LOGGER]
+    *calls, turn = map(json.loads, lines)
+    assert [(call["tool"], call["outcome"], call["ran"], call["decided_by"]) for call in calls] == [
+        ("describe_prim", "ok", True, "not_needed"),
+        ("apply_scene_ops", "ok", True, "rule:approve-writes"),
+        ("run_python", "auto_denied", False, "rule:approve-writes"),
+    ]
+    assert (turn["type"], turn["outcome"], turn["tool_calls"]) == ("turn", "completed", 3)
+    for private in ("World", "Sphere", "ube", "a note", "secret plan"):
+        assert private not in "".join(lines)
 
 
 @pytest.mark.parametrize(

@@ -36,6 +36,9 @@ script can follow a turn. Every object has a ``type``:
   ``content_filter`` or ``context_window``), ``error`` (null, or ``kind``, ``message``,
   ``status``). A turn that Ctrl-C cancelled has one, with the reason ``stopped`` and before
   ``cancelled``, only if a call that can change something had started;
+- ``status``, for ``/status``: ``connection`` (``connected``, ``not_connected`` or ``unknown``), ``why``
+  (what is wrong, or empty), ``model``, ``mcp_servers`` (an object: the name of each one, and whether it
+  runs), ``turn_running``, ``unsaved_changes`` and ``message``, the same for a person;
 - notices: ``cancelled``, ``undo``, ``saved``, ``not_saved``, ``error``, ``info``,
   each with a ``message`` and sometimes a ``path``. ``not_saved`` has ``changes`` too, how many
   are lost, when the session was stopped before its end (SIGTERM, SIGHUP, a second Ctrl-C).

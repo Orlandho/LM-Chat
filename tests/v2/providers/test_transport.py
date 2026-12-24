@@ -127,6 +127,32 @@ async def test_a_base_url_that_is_not_valid_is_a_normal_error(
     assert SENTINEL_KEY not in repr(provider) + caplog.text
 
 
+@pytest.mark.parametrize(
+    ("before", "after", "quoted"),
+    [
+        (f"user:{SENTINEL_KEY}@", "", SENTINEL_KEY),
+        ("user:p%40ss%2Fword@", "", "no user:p@ss/word here, nor dXNlcjpwQHNzL3dvcmQ= nor p%40ss%2Fword"),
+        ("a-token-as-the-user@", "", "a-token-as-the-user"),
+        ("", "/?api-key=in%2Bthe%2Bquery&v=2", "/v1/?api-key=in%2Bthe%2Bquery&v=2, in+the+query"),
+    ],
+    ids=["password", "escapes", "user", "query"],
+)
+@each_adapter
+async def test_a_key_in_the_base_url_is_not_in_the_error_of_a_server_that_quotes_it(
+    server: FakeServer, adapter: Adapter, before: str, after: str, quoted: str
+) -> None:
+    """Many servers quote the address of a request, or its headers, in the error about it (LMCHAT-106)."""
+    refusal = Script(status=404, body=f"nothing at {quoted}")
+    for method, path in (("POST", adapter.path), ("GET", "/v1/models"), ("POST", "/v1/"), ("GET", "/v1/")):
+        server.script(method, path, refusal)
+    base_url = server.base_url.replace("://", f"://{before}") + after
+    for error in await errors_of(track(adapter.create(ProviderConfig(adapter.kind, base_url)))):
+        assert error.message.startswith("HTTP 404: nothing at ")
+        assert "[redacted]" in error.message
+        for key in (SENTINEL_KEY, "p@ss", "p%40ss", "dXNlcj", "a-token", "in%2Bthe", "in+the"):
+            assert key not in error.message
+
+
 @pytest.mark.parametrize("cut", [False, True], ids=["refused", "cut"])
 @each_adapter
 async def test_a_failed_connection_keeps_nothing_in_memory(adapter: Adapter, cut: bool) -> None:

@@ -19,7 +19,7 @@ from collections.abc import Callable
 from enum import StrEnum
 from typing import TextIO
 
-from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest
+from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest, DecidedBy
 from ..domain.tools import ToolEffect
 from ..tools._text import reveal_hidden
 
@@ -164,13 +164,17 @@ class TerminalApprovalGate(ApprovalGate):
         write = request.effect is ToolEffect.WRITE
         self._show(request)
         if self._policy is ApprovalPolicy.DENY_ALL:
+            request.tell(DecidedBy.OPTION_DENY_ALL)
             self._say("  [denied: --deny-all]\n")
             return ApprovalDecision.AUTO_DENIED, "policy"
         if write and self._approve_writes:
-            source = "policy" if self._policy is ApprovalPolicy.APPROVE_WRITES else "session"
+            by_option = self._policy is ApprovalPolicy.APPROVE_WRITES
+            request.tell(DecidedBy.OPTION_APPROVE_WRITES if by_option else DecidedBy.SESSION)
+            source = "policy" if by_option else "session"
             self._say("  [approved: stage changes are approved for this session]\n")
             return ApprovalDecision.APPROVED, source
         if not self._interactive:
+            request.tell(DecidedBy.NO_TERMINAL)
             hint = (
                 "pass --approve-writes to allow stage changes" if write else "EXTERNAL calls need a terminal"
             )
@@ -178,7 +182,9 @@ class TerminalApprovalGate(ApprovalGate):
             return ApprovalDecision.AUTO_DENIED, "no_terminal"
         choices = "[y]es / [N]o / [a]ll stage changes this session" if write else "[y]es / [N]o"
         self._say(f"Approve? {choices}: ")
-        answer = (await self._reader.readline() or "").strip().lower()
+        line = await self._reader.readline()
+        request.tell(DecidedBy.NOBODY if line is None else DecidedBy.USER)
+        answer = (line or "").strip().lower()
         if answer in ("y", "yes"):
             return ApprovalDecision.APPROVED, "user"
         if write and answer in ("a", "all"):

@@ -14,18 +14,22 @@ import json
 import os
 import signal
 import threading
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from pathlib import Path
+from typing import cast
 
 import pytest
 
 from orlandodorival.lm_chat.agent import (
     AgentEvent,
+    AgentSettings,
     ApprovalDecision,
     ToolCallFinished,
+    ToolCallingAgentLoop,
     TurnEndReason,
     TurnFinished,
 )
+from orlandodorival.lm_chat.app.status import AgentStatus, ModelState
 from orlandodorival.lm_chat.cli.python_executor import CLI_PYTHON_HOST, StagePythonExecutor
 from orlandodorival.lm_chat.cli.session import (
     EditableStage,
@@ -37,6 +41,7 @@ from orlandodorival.lm_chat.cli.session import (
     open_stage,
 )
 from orlandodorival.lm_chat.domain import LMChatError, Message, Role, SceneError, StreamEvent, TextDelta
+from orlandodorival.lm_chat.providers import ModelInfo
 from orlandodorival.lm_chat.scene.gateway import SceneGateway
 
 from ..agent.fakes import FakeGate, FakeProvider, Script, error_round, text_round, tool_round
@@ -534,3 +539,60 @@ def test_headless_prompt_and_answer_text() -> None:
     assert answer_text(TurnFinished(TurnEndReason.COMPLETED, ())) == ""
     messages = (Message.assistant("first"), Message.user("q"), Message.assistant("last"))
     assert answer_text(TurnFinished(TurnEndReason.COMPLETED, messages)) == "last"
+
+
+async def test_the_status_knows_of_the_running_turn_and_of_what_is_not_saved(tmp_path: Path) -> None:
+    provider = FakeProvider(tool_round(apply_call("c1", CREATE_CRATE)), text_round("Done."))
+    session = await _session(tmp_path, provider)
+    seen = [await session.status()]
+    async for event in session.run_turn("Add a crate"):
+        if isinstance(event, ToolCallFinished):
+            seen.append(await session.status())
+    seen.append(await session.status())
+    session.save()
+    seen.append(await session.status())
+    assert [(status.turn_running, status.unsaved_changes) for status in seen] == [
+        (False, False),
+        (True, True),
+        (False, True),
+        (False, False),
+    ]
+    assert {status.connection for status in seen} == {ModelState.CONNECTED}
+    await session.aclose()
+
+
+async def test_the_status_after_a_turn_that_a_script_dropped(tmp_path: Path) -> None:
+    """Python closes that turn while the next one runs."""
+    session = await _session(tmp_path, FakeProvider(text_round("One."), text_round("Two.")))
+    dropped = cast("AsyncGenerator[AgentEvent, None]", session.run_turn("Hi"))
+    await anext(dropped)
+    async for _ in session.run_turn("Hi again"):
+        await dropped.aclose()
+        assert (await session.status()).turn_running
+    assert not (await session.status()).turn_running
+    await session.aclose()
+
+
+async def test_the_status_of_a_closed_session_asks_nobody(tmp_path: Path) -> None:
+    """A request would open a connection that nobody closes."""
+
+    class Counts(FakeProvider):
+        asked = 0
+
+        async def list_models(self) -> tuple[ModelInfo, ...]:
+            self.asked += 1
+            return await super().list_models()
+
+    provider = Counts()
+    session = await _session(tmp_path, provider)
+    await session.aclose()
+    asked = provider.asked
+    closed = AgentStatus(ModelState.NOT_CONNECTED, "the session is closed", "m-1", unsaved_changes=False)
+    assert await session.status() == closed
+    assert provider.asked == asked
+
+
+async def test_a_session_built_by_hand_does_not_know_about_the_model(tmp_path: Path) -> None:
+    loop = ToolCallingAgentLoop(FakeProvider(), [], FakeGate(), None, AgentSettings("m-1", "p"))
+    session = StageSession(loop, open_stage(copy_example(tmp_path)), model="m-1")
+    assert await session.status() == AgentStatus(ModelState.UNKNOWN, model="m-1", unsaved_changes=False)

@@ -121,7 +121,7 @@ from .events import (
     TurnFinished,
 )
 from .loop import AgentBudgets, AgentLoop, AgentSettings
-from .tool_executor import CallScope, ReadyCall, ToolExecutor, tool_result
+from .tool_executor import CallObserver, CallScope, ReadyCall, ToolExecutor, tool_result
 
 _log = logging.getLogger(__name__)
 
@@ -205,7 +205,8 @@ class ToolCallingAgentLoop(AgentLoop):
     """Implements the ``AgentLoop.run_turn`` contract.
 
     ``scene`` may be None (no stage open): the snapshot is then omitted. ``sleep`` waits
-    before a retry; tests and replays pass one that does not wait.
+    before a retry; tests and replays pass one that does not wait. ``on_call`` hears of each call
+    that the executor gets.
     """
 
     def __init__(
@@ -217,6 +218,7 @@ class ToolCallingAgentLoop(AgentLoop):
         settings: AgentSettings,
         *,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        on_call: CallObserver | None = None,
     ) -> None:
         self._sleep = sleep
         self._provider = provider
@@ -231,6 +233,7 @@ class ToolCallingAgentLoop(AgentLoop):
             stage_key,
             timeout_s=settings.budgets.tool_timeout_s,
             approval_timeout_s=settings.budgets.approval_timeout_s,
+            on_call=on_call,
         )
         self._specs = self._executor.specs
         self._effects = self._executor.effects

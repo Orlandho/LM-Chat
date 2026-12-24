@@ -12,6 +12,8 @@ both, and a server or a container needs no file:
     LM_CHAT_APPROVAL_WITHOUT_WINDOW
                             what a host with nobody to ask answers: deny-all or approve-writes. The
                             CLI has its own options for that, and ignores it
+    LM_CHAT_ACTIVITY_LOG    how the log tells what the agent did: text, json or off
+    LM_CHAT_ACTIVITY_DETAIL true adds the texts of errors to that
 
 Order: a command-line option, then the variable, then the file, then the built-in default. An empty
 or blank variable counts as not set. API keys have their own variables (``app.settings``).
@@ -22,7 +24,9 @@ send the key of one provider to the server of another, and the model is not one 
 
 ``LM_CHAT_APPROVAL_WITHOUT_WINDOW`` with any other value is ``deny-all``, with a warning, also over a file
 that says ``approve-writes``. The other variables raise an error when they are not valid. This one does
-not: the chat can still read the stage, and the CLI must not fail for a variable that it ignores.
+not: the chat can still read the stage, and the CLI must not fail for a variable that it ignores. Nor do
+those of the activity log: with a value that is not valid, the first is the default of the host and the
+second is off, with a warning, whatever the file says.
 
 ``LM_CHAT_BASE_URL`` also takes the key of its profile to that address. That is what a gateway needs,
 and it is the user's decision; the CLI shows the address at the start. No message shows a value
@@ -49,11 +53,14 @@ from .settings import (
     AppSettings,
     ProviderProfile,
     SettingsStore,
+    activity_log,
     approval_rule,
     default_settings,
 )
 
 __all__ = [
+    "ACTIVITY_DETAIL_VARIABLE",
+    "ACTIVITY_LOG_VARIABLE",
     "APPROVAL_VARIABLE",
     "BASE_URL_VARIABLE",
     "MODEL_VARIABLE",
@@ -71,6 +78,8 @@ PROVIDER_VARIABLE = "LM_CHAT_PROVIDER"
 BASE_URL_VARIABLE = "LM_CHAT_BASE_URL"
 MODEL_VARIABLE = "LM_CHAT_MODEL"
 APPROVAL_VARIABLE = "LM_CHAT_APPROVAL_WITHOUT_WINDOW"
+ACTIVITY_LOG_VARIABLE = "LM_CHAT_ACTIVITY_LOG"
+ACTIVITY_DETAIL_VARIABLE = "LM_CHAT_ACTIVITY_DETAIL"
 
 # Normalized name -> canonical key. Covers v1 profile names ("Claude API", ...).
 _ALIASES = {
@@ -135,6 +144,17 @@ def _checked_base_url(value: str) -> str:
     return value
 
 
+def _with_activity(settings: AppSettings, environ: Mapping[str, str]) -> AppSettings:
+    """``settings`` with the variables of the activity log applied."""
+    if style := variable(ACTIVITY_LOG_VARIABLE, environ):
+        settings = replace(settings, activity_log=activity_log(style, ACTIVITY_LOG_VARIABLE))
+    if detail := variable(ACTIVITY_DETAIL_VARIABLE, environ):
+        if detail not in ("true", "false"):
+            _LOG.warning("settings: %s must be 'true' or 'false'; it stays off", ACTIVITY_DETAIL_VARIABLE)
+        settings = replace(settings, activity_detail=detail == "true")
+    return settings
+
+
 def apply_environment(
     settings: AppSettings, environ: Mapping[str, str] | None = None, *, provider: str | None = None
 ) -> AppSettings:
@@ -151,6 +171,7 @@ def apply_environment(
     )
     if rule := variable(APPROVAL_VARIABLE, env):
         settings = replace(settings, approval_without_window=approval_rule(rule, APPROVAL_VARIABLE))
+    settings = _with_activity(settings, env)
     chosen = settings
     if provider is not None:
         chosen = _select(settings, provider)
