@@ -1225,6 +1225,20 @@ def test_the_record_is_on_stderr_and_only_when_it_is_asked_for(
     assert "crate" not in "".join(ours).lower()
 
 
+def test_each_line_of_the_record_is_json_in_a_session_through_a_pipe(tmp_path: Path) -> None:
+    """There is no Enter of a person after the prompt, which is on stderr too."""
+    streams: list[str] = []
+    for options in ((), ("--activity-log", "json")):
+        provider = FakeProvider(text_round("Hi."), text_round("Bye."))
+        run = Run(tmp_path, provider, stdin=io.StringIO("Hi\nBye\n"))
+        assert run(*options) == EXIT_OK
+        streams.append(run.err.getvalue())
+    plain, recorded = streams
+    assert plain.endswith("\nyou> \nyou> \nyou> \n")  # as always, when nobody asked for the record
+    lines = [line for line in recorded.splitlines() if '"type"' in line]
+    assert [json.loads(line)["outcome"] for line in lines] == ["completed", "completed"]
+
+
 def test_after_the_record_the_logger_is_as_it_was(tmp_path: Path) -> None:
     """``main`` can run again in the same process, and then without the record."""
     logger = logging.getLogger(ACTIVITY_LOGGER)

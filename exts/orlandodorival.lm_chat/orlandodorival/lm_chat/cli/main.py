@@ -54,7 +54,7 @@ from ..scene.stopping import (
     stop_signals,
 )
 from ..scene.user_path import expand_user
-from .console import EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE, Console
+from .console import EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE, PROMPT, Console
 from .options import PROG, CliOptions, parse_args, resolve_settings
 from .output import EventSink, JsonOutput, TextOutput
 from .session import EditableStage, StageSession, open_session, open_stage
@@ -108,6 +108,10 @@ class _LogFormatter(logging.Formatter):
         return without_session_argument(super().format(record))
 
 
+def _wants_record(settings: AppSettings) -> bool:
+    return settings.activity_log not in (None, ActivityLog.OFF)
+
+
 @contextlib.contextmanager
 def _activity_shown(err: TextIO, settings: AppSettings) -> Generator[None]:
     """Write the record of what the agent did on ``err``, if it is asked for.
@@ -115,7 +119,7 @@ def _activity_shown(err: TextIO, settings: AppSettings) -> Generator[None]:
     A line is written as it is: a log system reads the JSON ones. Those of a failed turn are warnings, and
     must not be shown again by the handler of the package.
     """
-    if settings.activity_log in (None, ActivityLog.OFF):
+    if not _wants_record(settings):
         yield
         return
     logger = logging.getLogger(ACTIVITY_LOGGER)
@@ -223,6 +227,8 @@ class _Runner:
         except LMChatError as error:
             sink.notice("error", f"{PROG}: error: could not start the agent: {error}")
             return EXIT_ERROR
+        # Without a terminal, nobody's Enter ends the line of the prompt, and a line of the record comes next.
+        ends = "\n" if _wants_record(self._settings) and not gate.interactive else ""
         console = Console(
             session,
             reader,
@@ -231,6 +237,7 @@ class _Runner:
             save_in_place=options.save,
             save_as=options.save_as,
             overwrite=options.overwrite,
+            prompt=PROMPT + ends,
         )
         self._console = console
         try:

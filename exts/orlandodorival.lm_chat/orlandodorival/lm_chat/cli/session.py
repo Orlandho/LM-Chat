@@ -202,7 +202,7 @@ class StageSession:
         self._list_tool_names = list_tool_names
         self._resources = tuple(resources)
         self._status = status
-        self._turn_running = False
+        self._running: AsyncIterator[AgentEvent] | None = None  # the turn that runs
         self._history: list[Message] = []
         self._undo: deque[_UndoStep] = deque()
         self._dropped = 0
@@ -279,9 +279,13 @@ class StageSession:
     async def status(self) -> AgentStatus:
         """Whether the server of the model answers now, which MCP servers run, and what is not saved.
 
-        It works during a turn too. It costs nothing, and takes ``STATUS_TIMEOUT_S`` at most.
+        It works during a turn too. It costs nothing, and takes ``STATUS_TIMEOUT_S`` at most. A closed session
+        asks nobody.
         """
-        running, changed = self._turn_running, self.changed
+        running, changed = self._running is not None, self.changed
+        if self._closed:
+            why = "the session is closed"
+            return AgentStatus(ModelState.NOT_CONNECTED, why, self._model, unsaved_changes=changed)
         if self._status is None:
             unknown = ModelState.UNKNOWN
             return AgentStatus(unknown, model=self._model, turn_running=running, unsaved_changes=changed)
@@ -295,15 +299,15 @@ class StageSession:
         cancelled turn is just before the ``CancelledError``, if at all.
         """
         self._undo.append(_UndoStep(self._stage.checkpoint(), len(self._history)))
-        events = self._loop.run_turn(tuple(self._history), Message.user(text))
-        self._turn_running = True
+        self._running = events = self._loop.run_turn(tuple(self._history), Message.user(text))
         try:
             async for event in events:
                 if isinstance(event, TurnFinished):
                     self._history.extend(event.new_messages)
                 yield event
         finally:
-            self._turn_running = False
+            if self._running is events:  # else a script dropped this turn and started another one
+                self._running = None
             if isinstance(events, AsyncGenerator):
                 await events.aclose()
             if (layers := self._layers) is not None:

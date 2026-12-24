@@ -13,7 +13,8 @@ from pathlib import Path
 import pytest
 
 from orlandodorival.lm_chat.agent import RoundStarted, ToolCallFinished, TurnEndReason, TurnFinished
-from orlandodorival.lm_chat.cli.console import EXIT_INTERRUPTED, EXIT_OK, Console, TurnOutcome
+from orlandodorival.lm_chat.app.status import AgentStatus, ModelState
+from orlandodorival.lm_chat.cli.console import EXIT_INTERRUPTED, EXIT_OK, Console, TurnOutcome, status_text
 from orlandodorival.lm_chat.cli.output import JsonOutput, TextOutput
 from orlandodorival.lm_chat.cli.session import StageSession, open_session, open_stage
 from orlandodorival.lm_chat.cli.terminal import LineReader
@@ -89,6 +90,15 @@ async def test_interrupted_prompts_exit_with_130(tmp_path: Path) -> None:
 
     assert await task == EXIT_INTERRUPTED
     await session.aclose()
+
+
+def test_a_name_cannot_add_a_line_to_the_status() -> None:
+    """The name of the model can come from its server."""
+    servers = (("a\nb", True),)
+    status = AgentStatus(ModelState.CONNECTED, model="m\nChanges not saved: no", mcp_servers=servers)
+    assert status_text(status) == (
+        "Model m\\nChanges not saved: no: connected\nMCP servers: a\\nb runs\nChanges not saved: not known"
+    )
 
 
 async def test_ctrl_c_at_the_prompt_ends_the_repl(tmp_path: Path) -> None:
