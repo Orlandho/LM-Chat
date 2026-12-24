@@ -198,10 +198,10 @@ What the server needs:
 - **Ubuntu 22.04 or later and NVIDIA's driver,** in a version that
   [NVIDIA lists for Kit](https://docs.omniverse.nvidia.com/dsx/latest/common/technical-requirements.html).
   `nvidia-smi` has to show the card. No display, desktop or X server.
-- **Libraries that a small Ubuntu lacks.** We found no list for Kit. These are the graphics ones that NVIDIA
-  installs in [its image of Isaac Sim](https://github.com/isaac-sim/IsaacSim/blob/main/tools/docker/Dockerfile),
-  a Kit app, on Ubuntu 24.04:
-  `sudo apt install libatomic1 libegl1 libgl1 libglu1-mesa libglx0 libgomp1 libsm6 libxi6 libxrandr2 libxt6`.
+- **Libraries that a small Ubuntu lacks.** We found no list for Kit. These are the ones that NVIDIA installs in
+  [its image of Isaac Sim](https://github.com/isaac-sim/IsaacSim/blob/main/tools/docker/Dockerfile), a Kit app,
+  on Ubuntu 24.04:
+  `sudo apt install libatomic1 libegl1 libgl1 libglib2.0-0 libglu1-mesa libglx0 libgomp1 libnghttp2-14 libsm6 libxi6 libxrandr2 libxt6`.
 - **A Kit SDK.** [kit-app-template](https://docs.omniverse.nvidia.com/kit/docs/kit-app-template/latest/docs/kit_sdk_overview.html)
   downloads it when you build an app with it. The program is then `_build/linux-x86_64/release/kit/kit`.
 - **A normal user.** Kit does not start as root, and the script says so. In a container where root is the only
