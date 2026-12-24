@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 import uuid
 from collections.abc import Callable, Generator
@@ -226,12 +227,38 @@ class NotReplaced(Enum):
     UNAVAILABLE = "unavailable"  # it could not be read or written (FileUnavailableError)
 
 
+def _name_new_file(temp: Path, path: Path) -> bool:
+    """Give the complete file ``temp`` the name ``path``. False: there is a file with that name, and it stays.
+
+    Two hosts can go on with the same old chat at the same moment, and then both want this name. So the
+    system checks and names in one step. Only a disk without hard links (exFAT, some network folders)
+    needs two, and another process can slip in between them.
+    """
+    try:
+        if sys.platform == "win32":
+            os.rename(temp, path)  # there, it never replaces a file
+        else:
+            os.link(temp, path)  # the caller deletes ``temp``
+        return True
+    except FileExistsError:
+        return False
+    except OSError:
+        if sys.platform == "win32":
+            raise
+    try:
+        path.stat()
+    except FileNotFoundError:
+        os.replace(temp, path)
+        return True
+    return False
+
+
 def replace_if_unchanged(path: Path, content: bytes, expected: FileEnd | None) -> FileEnd | NotReplaced:
     """Write ``content`` to ``path`` only if the file still ends as ``expected`` says.
 
     Returns the new end, or why the file was left as it is. ``expected`` None: write only if
-    there is no file. No portable call compares and replaces in one step. The new file is
-    therefore complete before the check, and ``os.replace`` directly follows it, on every
+    there is no file (``_name_new_file``). No portable call compares and replaces in one step. The new
+    file is therefore complete before the check, and ``os.replace`` directly follows it, on every
     attempt: another process can only slip in between those two calls.
 
     Raises:
@@ -241,15 +268,13 @@ def replace_if_unchanged(path: Path, content: bytes, expected: FileEnd | None) -
     ensure_private_dir(path.parent)
 
     def check_and_replace(temp: Path) -> FileEnd | NotReplaced:
+        if expected is None:
+            return FileEnd.of(content) if _name_new_file(temp, path) else NotReplaced.CHANGED
         try:
-            if expected is None:
-                path.stat()
-                return NotReplaced.CHANGED
             if not _ends_as(path, expected):
                 return NotReplaced.CHANGED
         except FileNotFoundError:
-            if expected is not None:
-                return NotReplaced.MISSING
+            return NotReplaced.MISSING
         os.replace(temp, path)
         return FileEnd.of(content)
 

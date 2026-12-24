@@ -180,6 +180,41 @@ def test_the_content_is_checked_again_after_every_wait_for_a_lock(
     assert list(tmp_path.glob("*.tmp")) == []
 
 
+def test_a_new_file_never_replaces_one_that_appears_at_that_moment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two hosts go on with the same old chat at once, and both want the same new name."""
+    path = tmp_path / "f.jsonl"
+
+    def after_another(name: str) -> None:
+        call = getattr(os, name)
+
+        def change(src: Path, dst: Path) -> None:
+            path.write_bytes(b"theirs")
+            call(src, dst)
+
+        monkeypatch.setattr(_files.os, name, change)
+
+    for name in ("replace", "link", "rename"):
+        after_another(name)
+    assert replace_if_unchanged(path, b"ours", None) is NotReplaced.CHANGED
+    assert path.read_bytes() == b"theirs"
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows names a new file without a hard link")
+def test_a_new_file_on_a_disk_without_hard_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_links(_src: Path, _dst: Path) -> None:
+        raise PermissionError(1, "Operation not permitted")  # what exFAT answers
+
+    monkeypatch.setattr(_files.os, "link", no_links)
+    path = tmp_path / "f.jsonl"
+    assert replace_if_unchanged(path, b"one", None) == FileEnd.of(b"one")
+    assert replace_if_unchanged(path, b"two", None) is NotReplaced.CHANGED
+    assert list(tmp_path.glob("*.tmp")) == []
+    assert path.read_bytes() == b"one"
+
+
 # Appending
 
 
