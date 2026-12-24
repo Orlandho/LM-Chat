@@ -282,4 +282,5 @@ def test_a_move_opens_only_the_lists_that_it_changes(usd: UsdApi, monkeypatch: p
     monkeypatch.setattr(usd.Sdf.Spec, "GetInfo", counted_info)
     _apply(usd, layer, MovePrim("/Old", "/New/Old"))
     assert sorted(opened) == sorted(changed)
-    assert len(read) == 2 * len(_ARCS + _TARGETS)  # the lists there are, not those there could be
+    # The lists there are, not those there could be. The check for a loop reads the arcs of /User first.
+    assert len(read) == len(_ARCS) + 2 * len(_ARCS + _TARGETS)

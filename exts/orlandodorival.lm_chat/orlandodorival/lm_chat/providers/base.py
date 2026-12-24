@@ -14,6 +14,9 @@ from ..domain.events import StreamEvent
 from ..domain.messages import Message, Role
 from ..domain.tools import ToolChoice, ToolChoiceMode, ToolSpec
 
+ASSUMED_WINDOW = 32_000
+"""Tokens. A model with less refuses what is too long for it, and the request then goes shorter."""
+
 
 class ProviderKind(StrEnum):
     """Wire protocol spoken by a provider."""
@@ -157,6 +160,18 @@ class ChatProvider(Protocol):
             ProviderError: the catalog could not be fetched.
         """
         ...
+
+    async def context_window(self, model: str) -> int | None:
+        """How many tokens the request and the answer can have together with ``model`` right now.
+
+        None when the server does not say, or cannot be asked. Never raises, and answers within a few
+        seconds. This is about the model as it is loaded, which can be less than it was trained for.
+        """
+        return None
+
+    def assumed_window(self) -> int:
+        """The context window to count on while ``context_window`` gives none: a prudent size."""
+        return ASSUMED_WINDOW
 
     async def aclose(self) -> None:
         """Release the HTTP session. Idempotent."""

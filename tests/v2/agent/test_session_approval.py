@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""The opt-in to approve stage changes for the session: what it covers and when it ends (LMCHAT-83)."""
+"""What approves without asking: the opt-in for the session (LMCHAT-83), and a rule (LMCHAT-103)."""
 
 from __future__ import annotations
 
@@ -13,11 +13,13 @@ from orlandodorival.lm_chat.agent import (
     ApprovalDecision,
     ApprovalGate,
     ApprovalRequest,
+    ApprovalRule,
+    RuleApproval,
     SessionApproval,
     ToolCallFinished,
     ToolCallingAgentLoop,
 )
-from orlandodorival.lm_chat.agent.tool_calling_loop import DENIED_TEXT
+from orlandodorival.lm_chat.agent.tool_executor import AUTO_DENIED_TEXT, DENIED_TEXT
 from orlandodorival.lm_chat.domain import JsonObject, Message, ToolEffect
 from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools
 
@@ -113,6 +115,32 @@ def test_the_window_hears_of_each_change_once(host: Host) -> None:
     assert host.redrawn == [True, False, True, False]
 
 
+# A rule, where there is nobody to ask --------------------------------------------------------
+
+CODE = ApprovalRequest("c2", "run_python", ToolEffect.EXTERNAL, "print()", "{}")
+MCP_CALL = ApprovalRequest("c3", "mcp__files__write", ToolEffect.EXTERNAL, "Call tool", "{}")
+EDIT_OF_CODE = ApprovalRequest("c4", "apply_scene_ops", ToolEffect.WRITE, "summary", "{}", "it sets code")
+
+
+@pytest.mark.parametrize("request_", [EDIT, CODE, MCP_CALL, EDIT_OF_CODE], ids=lambda r: r.call_id)
+async def test_the_default_rule_refuses_everything_and_says_that_nobody_was_asked(
+    request_: ApprovalRequest,
+) -> None:
+    gate = RuleApproval()
+    assert gate.rule is ApprovalRule.DENY_ALL
+    assert await gate.request(request_) is ApprovalDecision.AUTO_DENIED
+
+
+@pytest.mark.parametrize("request_", [EDIT, CODE, MCP_CALL, EDIT_OF_CODE], ids=lambda r: r.call_id)
+async def test_the_rule_for_edits_approves_what_the_opt_in_covers_and_nothing_else(
+    request_: ApprovalRequest, opted_in: Host
+) -> None:
+    decision = await RuleApproval(ApprovalRule.APPROVE_WRITES).request(request_)
+    covered = opted_in.approval.covers(request_)
+    assert covered is (request_ is EDIT)
+    assert decision is (ApprovalDecision.APPROVED if covered else ApprovalDecision.AUTO_DENIED)
+
+
 # With the loop and the real tool --------------------------------------------------------------
 
 
@@ -139,16 +167,17 @@ def _set(name: str, value: object) -> JsonObject:
     return parsed
 
 
-@pytest.mark.parametrize(
-    ("arguments", "asks"),
-    [
-        (_set("size", 2), False),
-        (_set("inputs:file", "./textures/wood.png"), False),
-        (_set("inputs:file", "https://host.invalid/a.png"), True),
-        (_set("inputs:file", r"\\host.invalid\share\a.png"), True),
-        (_set("inputs:script", "print(1)"), True),
-    ],
-)
+EDITS = [
+    (_set("size", 2), False),
+    (_set("inputs:file", "./textures/wood.png"), False),
+    (_set("inputs:file", "https://host.invalid/a.png"), True),
+    (_set("inputs:file", r"\\host.invalid\share\a.png"), True),
+    (_set("inputs:script", "print(1)"), True),
+]
+"""The arguments of an edit, and whether it can run code or reach another machine."""
+
+
+@pytest.mark.parametrize(("arguments", "asks"), EDITS)
 async def test_an_opted_in_user_is_still_asked_about_hosts_and_code(
     arguments: JsonObject, asks: bool
 ) -> None:
@@ -160,6 +189,17 @@ async def test_an_opted_in_user_is_still_asked_about_hosts_and_code(
     assert len(gate.asked) == int(asks)
     assert len(scene.applied) == int(not asks)
     assert (result.content == DENIED_TEXT) is asks
+
+
+@pytest.mark.parametrize(("arguments", "refused"), EDITS)
+async def test_the_rule_for_edits_refuses_hosts_and_code(arguments: JsonObject, refused: bool) -> None:
+    scene, gate = FakeScene(), RuleApproval(ApprovalRule.APPROVE_WRITES)
+    provider = FakeProvider(tool_round(("c1", "apply_scene_ops", json.dumps(arguments))), text_round("ok"))
+    loop = ToolCallingAgentLoop(provider, make_scene_tools(scene), gate, scene, AgentSettings("m", "p"))
+    events = [event async for event in loop.run_turn((), Message.user("go"))]
+    (result,) = [e.result for e in events if isinstance(e, ToolCallFinished)]
+    assert len(scene.applied) == int(not refused)
+    assert (result.content == AUTO_DENIED_TEXT) is refused
 
 
 async def test_a_call_whose_reason_cannot_be_told_does_not_run() -> None:

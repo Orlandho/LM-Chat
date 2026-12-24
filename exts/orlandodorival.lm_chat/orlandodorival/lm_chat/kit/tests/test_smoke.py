@@ -29,7 +29,13 @@ import omni.usd
 from omni import ui
 from omni.kit import ui_test
 
-from ...agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest, SessionApproval
+from ...agent.approval import (
+    ApprovalDecision,
+    ApprovalGate,
+    ApprovalRequest,
+    RuleApproval,
+    SessionApproval,
+)
 from ...agent.events import (
     CUT_TEXTS,
     NO_ANSWER_TEXT,
@@ -41,18 +47,22 @@ from ...agent.events import (
     retry_text,
     shortened_text,
 )
-from ...agent.loop import AgentSettings
-from ...agent.tool_calling_loop import UNTRUSTED_TAG, ToolCallingAgentLoop
-from ...domain.errors import ProviderErrorKind
+from ...agent.loop import AgentBudgets, AgentSettings
+from ...agent.tool_calling_loop import ToolCallingAgentLoop
+from ...agent.tool_executor import UNANSWERED_TEXT
+from ...agent.untrusted import UNTRUSTED_TAG
+from ...app.settings import AppSettings, ProviderProfile
+from ...domain.errors import ProviderError, ProviderErrorKind
 from ...domain.events import Done, FinishReason, StreamError, StreamEvent, TextDelta, ToolCallDelta
 from ...domain.messages import Message, Role, ToolCall
 from ...domain.tools import ToolEffect, ToolSpec
 from ...domain.values import JsonObject
-from ...providers.base import ChatProvider, ChatRequest, ModelInfo
+from ...providers.base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig, ProviderKind
 from ...tools.base import Tool
 from ..approval import PROMPT_TITLE, KitApprovalGate
 from ..extension import (
     AsyncClosable,
+    DefaultServiceFactory,
     LMChatExtension,
     ServiceFactory,
     Services,
@@ -110,6 +120,24 @@ class ScriptedProvider(ChatProvider):
         self.closed = True
 
 
+class LateProvider(ScriptedProvider):
+    """The server of the model: nobody can reach it until ``up`` is true."""
+
+    up = False
+
+    async def list_models(self) -> tuple[ModelInfo, ...]:
+        """See ``ChatProvider.list_models``."""
+        if not self.up:
+            raise ProviderError(ProviderErrorKind.NETWORK, "cannot reach the test server", retryable=True)
+        return await super().list_models()
+
+    def factory(self) -> ServiceFactory:
+        """The one of the extension, over this provider. The URL is never contacted."""
+        config = ProviderConfig(ProviderKind.OPENAI_COMPAT, "http://127.0.0.1:9/v1")
+        settings = AppSettings((ProviderProfile("Late", config),), "Late")
+        return DefaultServiceFactory(settings=settings, provider_factory=lambda _config: self)
+
+
 class RecordingTool(Tool):
     """A tool with a fixed effect that records its runs. ``reason`` is why it always asks."""
 
@@ -157,15 +185,19 @@ class FakeServiceFactory(ServiceFactory):
         provider: ScriptedProvider,
         tools: Sequence[Tool] = (),
         resources: Sequence[AsyncClosable] = (),
+        budgets: AgentBudgets | None = None,
     ) -> None:
         self._provider = provider
         self._tools = tuple(tools)
         self._resources = tuple(resources)
+        self._budgets = budgets or AgentBudgets()
 
-    async def build(self, approval: ApprovalGate) -> Services:
+    async def build(self, approval: ApprovalGate | None) -> Services:
         """See ``ServiceFactory.build``."""
-        settings = AgentSettings(model="fake-model", system_prompt="You are a test assistant.")
-        loop = ToolCallingAgentLoop(self._provider, self._tools, approval, None, settings)
+        settings = AgentSettings(
+            model="fake-model", system_prompt="You are a test assistant.", budgets=self._budgets
+        )
+        loop = ToolCallingAgentLoop(self._provider, self._tools, approval or RuleApproval(), None, settings)
         return Services(loop, "fake provider", (*self._resources, self._provider))
 
 
@@ -344,6 +376,22 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
             extension.on_startup(ext_id)
         self.assertEqual(running_count(), 1)
 
+    async def test_shutdown_ends_the_tries_to_connect(self) -> None:
+        """The model is off, and a message waits for it when the extension is turned off."""
+        extension = _require(get_extension(), "running extension")
+        provider = LateProvider()
+        await extension.connect(provider.factory())
+        turn = await self._submit(extension, "Are you there?")
+
+        ext_id = extension.ext_id
+        await self._stop(extension)
+        try:
+            self.assertTrue(turn.done())
+            self.assertTrue(provider.closed)
+            self.assertEqual(_pending_extension_tasks(), [])
+        finally:
+            extension.on_startup(ext_id)
+
     async def _stop(self, extension: LMChatExtension) -> None:
         extension.on_shutdown()
         await asyncio.wait_for(_require(extension.closing, "release task"), timeout=10)
@@ -366,6 +414,26 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
         self.assertEqual(extension.controller.history[-2:], expected)
         self.assertIn(("assistant", answer), extension.window.transcript())
         self.assertEqual(extension.window.prompt_text(), "")
+
+    async def test_a_message_to_a_model_that_starts_late_is_answered(self) -> None:
+        """The prompt gets the text back while the model is off. Then the same click sends it."""
+        extension = _require(get_extension(), "running extension")
+        provider = LateProvider([_text_round("Here I am.")])
+        await extension.connect(provider.factory())
+        self.assertFalse(extension.controller.connected)
+        self.assertIn("LM Chat keeps trying.", extension.controller.status)
+
+        extension.window.set_prompt_text("Are you there?")
+        for up in (False, True):
+            provider.up = up
+            before = extension.controller.task
+            await ui_test.find(_SEND).click()
+            self.assertTrue(await _wait_until(lambda old=before: extension.controller.task is not old))
+            await asyncio.wait_for(_require(extension.controller.task, "turn task"), timeout=10)
+            self.assertEqual(extension.window.prompt_text(), "" if up else "Are you there?")
+
+        self.assertEqual(extension.controller.history[-1], Message.assistant("Here I am."))
+        self.assertEqual(len(provider.requests), 1)
 
     async def test_a_raw_tool_call_is_shown_with_a_no_answer_notice(self) -> None:
         """The window keeps the text and says that it is no answer; no call runs."""
@@ -564,6 +632,29 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
         results = [message.tool_result for message in extension.controller.history if message.tool_result]
         self.assertTrue(results)
         self.assertTrue(results[-1].is_error)
+
+    async def test_the_prompt_closes_when_the_time_to_answer_runs_out(self) -> None:
+        """The call does not run, the window says why, and an approval after that changes nothing."""
+        call = ToolCall("call-8", "apply_scene_ops", '{"ops": []}')
+        provider = ScriptedProvider([_tool_round(call), _text_round("Nobody approved it.")])
+        tool = RecordingTool("apply_scene_ops", ToolEffect.WRITE)
+        limit = AgentBudgets(approval_timeout_s=2.0)  # many frames, so that the prompt is seen open
+        extension = _require(get_extension(), "running extension")
+        await extension.connect(FakeServiceFactory(provider, (tool,), budgets=limit))
+
+        turn = await self._submit(extension, "Change it")
+        self.assertTrue(await _wait_until(lambda: True in _window_visibility(PROMPT_TITLE)))
+        await asyncio.wait_for(turn, timeout=10)
+
+        self.assertIsNone(extension.approval.pending)
+        self.assertNotIn(True, _window_visibility(PROMPT_TITLE))
+        shown = ("tool_error", f"{call.name} failed: {UNANSWERED_TEXT}")
+        self.assertIn(shown, extension.window.transcript())
+        extension.approval.answer(ApprovalDecision.APPROVED, remember=True)
+        await ui_test.human_delay()
+        self.assertEqual(tool.runs, [])
+        self.assertFalse(extension.approval.remembers_writes)
+        self.assertEqual(extension.controller.history[-1], Message.assistant("Nobody approved it."))
 
     async def test_external_calls_always_ask_and_render_as_untrusted(self) -> None:
         """EXTERNAL prompts have no "remember" option; their output is marked untrusted."""

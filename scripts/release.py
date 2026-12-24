@@ -202,7 +202,7 @@ def print_next_steps(tag_name: str) -> None:
     print("\nPasos siguientes para publicar (AGENTS.md, sección 3.3):")
     print("  1. Escribe las notas reales en docs/CHANGELOG.md y un resumen en el de la extensión, y")
     print("     abre un PR de esta rama a develop.")
-    print("  2. QA final en el commit exacto de develop: los cuatro jobs de CI en verde y las pruebas")
+    print("  2. QA final en el commit exacto de develop: todos los jobs de CI en verde y las pruebas")
     print("     de Kit en local (scripts/run_kit_tests.ps1).")
     print("  3. Abre un PR de develop a main. El propietario lo fusiona a mano con squash.")
     print("  4. Pon el tag en el commit nuevo de main y sube solo el tag:")

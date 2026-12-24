@@ -9,7 +9,7 @@ from enum import StrEnum
 from typing import TypeAlias
 
 from ..domain.events import ReasoningDelta, StreamError, TextDelta
-from ..domain.messages import Message, ToolCall, ToolResult
+from ..domain.messages import Message, Role, ToolCall, ToolResult
 from ..domain.tools import ToolEffect
 
 
@@ -66,19 +66,51 @@ class HistoryShortened:
 
     It is sent again, shorter, and so is every later request of the turn. ``step`` 1: the
     earlier turns go as an outline. ``step`` 2: long tool results of this turn are cut too.
-    The chat itself does not change.
+    The chat itself does not change. ``error`` None: the request goes shorter from the start,
+    because an earlier answer of this conversation filled the window.
+
+    ``results`` or ``turns`` not 0: the request was not sent yet. It would be over the limit of
+    ``agent._budget``, so it goes, like the later ones, without the text of that many old tool
+    results, and with that many of the oldest turns as an outline. ``step`` then only says in which
+    form the rest already went, and ``error`` is None.
     """
 
     step: int
-    error: StreamError
+    error: StreamError | None = None
+    results: int = 0
+    turns: int = 0
 
 
 def shortened_text(event: HistoryShortened) -> str:
     """What the hosts show for ``event``."""
+    if event.results or event.turns:
+        return _left_out_text(event)
     what = "the earlier turns" if event.step == 1 else "the earlier turns and long tool results"
+    if event.error is None:
+        return (
+            f"This conversation filled the model's context window before. It goes with {what} "
+            "shortened. The chat itself stays complete."
+        )
     return (
         f"The conversation does not fit the model's context window. Trying again with {what} "
         "shortened. The chat itself stays complete."
+    )
+
+
+def _left_out_text(event: HistoryShortened) -> str:
+    """The notice of a conversation that is shortened before it is too long for the model."""
+    results, turns = event.results, event.turns
+    parts: list[str] = []
+    if turns:
+        what = "its oldest turn" if turns == 1 else f"its {turns} oldest turns"
+        parts.append(f"{what} as a short outline")
+    if results == 1:
+        parts.append("1 older tool result without its text")
+    elif results:
+        parts.append(f"{results} older tool results without their text")
+    return (
+        f"This conversation is getting long, so the model gets {' and '.join(parts)}. "
+        "The chat itself stays complete."
     )
 
 
@@ -131,6 +163,10 @@ UNSENT_TEXT = (
     "but it is not sent to the model again, because it could make the model decline your next messages "
     "too. If it keeps declining, start a new chat."
 )
+UNFINISHED_TEXT = (
+    "This turn did not finish: it was stopped, LM Chat was closed, or the provider failed. What it had "
+    "changed by then stays, unless you undid it."
+)
 CUT_TEXTS = {
     CutBy.OUTPUT_LIMIT: "The answer is incomplete: it reached the output token limit.",
     CutBy.CONTENT_FILTER: "The answer is incomplete: a content filter of the provider stopped it.",
@@ -154,6 +190,17 @@ def answer_notice(event: TurnFinished) -> str | None:
     if any(message.unsent for message in event.new_messages):
         notices.append(UNSENT_TEXT)
     return " ".join(notices) or None
+
+
+def saved_turn_notice(last: Message) -> str | None:
+    """What a host shows under a turn of a saved chat that ends with ``last``; None if nothing is special.
+
+    A turn that finished ends with an answer. One that was interrupted has a tool result or the
+    user's own message at its end, so the file needs no mark, and chats saved before have it too.
+    """
+    if last.unsent:
+        return UNSENT_TEXT
+    return None if last.role is Role.ASSISTANT else UNFINISHED_TEXT
 
 
 AgentEvent: TypeAlias = (

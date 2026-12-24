@@ -71,7 +71,7 @@ _MAX_SHOWN_KEYS = 8
 _MAX_SHOWN_KEY = 40
 _MAX_FAULT = 800  # above the longest fault that quotes no path or value, so those are never cut
 _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-# The only characters that NFKC folds to "<" (see agent/tool_calling_loop.py).
+# The only characters that NFKC folds to "<" (see agent/untrusted.py).
 _LESS_THAN_ESCAPES = str.maketrans(
     {char: f"\\u{ord(char):04x}" for char in "<\N{SMALL LESS-THAN SIGN}\N{FULLWIDTH LESS-THAN SIGN}"}
 )
@@ -848,9 +848,15 @@ class _ApplySceneOpsTool(_SceneTool):
     _SPEC = _spec("apply_scene_ops", _APPLY_DESCRIPTION, _APPLY_SCHEMA, ToolEffect.WRITE)
 
     def preview(self, arguments: JsonObject) -> str:
-        """List the ops one per line, after full validation."""
+        """List the ops one per line, after full validation.
+
+        A prompt shows the first ones, and the user has to scroll for the others. So deletions among them are
+        named at the top.
+        """
         ops = parse_scene_ops(arguments)
-        lines = [f"{len(ops)} scene op(s), applied all or nothing as one undo step:"]
+        deletions = [str(number) for number, op in enumerate(ops, start=1) if isinstance(op, DeletePrims)]
+        named = f" with deletions (op {', '.join(deletions)})" if 0 < len(deletions) < len(ops) else ""
+        lines = [f"{len(ops)} scene op(s){named}, applied all or nothing as one undo step:"]
         lines.extend(f"{i + 1}. {describe_op(op)}" for i, op in enumerate(ops))
         return "\n".join(lines)
 

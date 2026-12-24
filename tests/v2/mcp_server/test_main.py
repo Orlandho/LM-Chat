@@ -10,18 +10,29 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 import tomllib
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
 
 import pytest
 from mcp import Client, StdioServerParameters, stdio_client
 
 from orlandodorival.lm_chat.mcp_server.main import main
+from orlandodorival.lm_chat.mcp_server.server import EXIT_WAIT_SECONDS
 
-from ..cli.helpers import CRATE, CREATE_CRATE, REPO_ROOT, copy_example
+from ..cli.helpers import (
+    CRATE,
+    CREATE_CRATE,
+    CREATE_LID,
+    EXAMPLE_STAGE,
+    LID,
+    REPO_ROOT,
+    copy_example,
+    on_disk,
+)
 
 EXTENSION_ROOT = REPO_ROOT / "exts" / "orlandodorival.lm_chat"
 MODULE = "orlandodorival.lm_chat.mcp_server"
@@ -96,6 +107,24 @@ def send(child: subprocess.Popen[str], message: object) -> None:
     pipe(child.stdin).flush()
 
 
+def call(child: subprocess.Popen[str], tool: str, **arguments: object) -> dict[str, Any]:
+    """The result of a tool call. The server is idle again when this returns."""
+    params = {"name": tool, "arguments": arguments}
+    send(child, {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": params})
+    answer = json.loads(pipe(child.stdout).readline())
+    assert answer["id"] == 3
+    return answer["result"]
+
+
+def change(child: subprocess.Popen[str], *ops: object) -> None:
+    result = call(child, "apply_scene_ops", ops=list(ops))
+    assert not result["isError"], result
+
+
+def log_of(tmp_path: Path) -> str:
+    return (tmp_path / "server.log").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
 async def test_stdio_process_end_to_end(tmp_path: Path, mode: str) -> None:
     """Both protocol eras: the 2026-07-28 revision, and the older initialize handshake."""
@@ -151,6 +180,128 @@ def test_a_client_that_closes_stdout_has_disconnected(process: subprocess.Popen[
     assert "Traceback" not in (tmp_path / "server.log").read_text(encoding="utf-8")
 
 
+needs_signals = pytest.mark.skipif(sys.platform == "win32", reason="Windows ends a process without a signal")
+
+
+@needs_signals
+@pytest.mark.parametrize(("name", "code"), [("SIGTERM", 143), ("SIGHUP", 129)])
+def test_a_stopped_server_says_how_many_changes_are_lost(tmp_path: Path, name: str, code: int) -> None:
+    file = copy_example(tmp_path)
+    with idle_server(tmp_path, ["-m", MODULE, "--stage", str(file), "--allow-writes"]) as server:
+        change(server, CREATE_CRATE)
+        change(server, CREATE_LID)
+        call(server, "undo_last")
+        change(server, CREATE_LID)
+        server.send_signal(getattr(signal, name))
+        server.send_signal(getattr(signal, name))  # one more changes nothing
+        assert server.wait(timeout=60) == code
+    assert "the server ends, and 2 changes were not saved" in log_of(tmp_path)
+    assert "Traceback" not in log_of(tmp_path)
+    assert file.read_bytes() == EXAMPLE_STAGE.read_bytes()
+
+
+def saving_server(tmp_path: Path) -> list[str]:
+    arguments = ["-m", MODULE, "--stage", str(tmp_path / "cell.usda"), "--allow-writes"]
+    return [*arguments, "--save-to", str(tmp_path / "out.usda"), "--save-on-exit"]
+
+
+@pytest.mark.parametrize(
+    ("how", "code"),
+    [
+        pytest.param("SIGTERM", 143, marks=needs_signals),
+        ("interrupted", 130),
+        ("stdin closed", 0),
+        ("stdout closed", 0),
+    ],
+)
+def test_save_on_exit_saves_what_no_file_has(tmp_path: Path, how: str, code: int) -> None:
+    file, out = copy_example(tmp_path), tmp_path / "out.usda"
+    with idle_server(tmp_path, saving_server(tmp_path)) as server:
+        change(server, CREATE_CRATE)
+        while call(server, "save_stage")["isError"]:
+            pass  # a busy machine can need more than one wait for the list of the stage's files
+        out.unlink()
+        change(server, CREATE_LID)
+        asked = time.monotonic()
+        if how == "stdin closed":
+            pipe(server.stdin).close()
+        elif how == "stdout closed":
+            pipe(server.stdout).close()
+            send(server, LIST_TOOLS)
+        elif how == "interrupted":
+            server.send_signal(getattr(signal, "CTRL_BREAK_EVENT", signal.SIGINT))
+        else:
+            server.send_signal(signal.SIGTERM)
+        assert server.wait(timeout=60) == code
+        if how == "SIGTERM":
+            assert time.monotonic() - asked < 5  # what LMCHAT-101 allows; it takes about 0.3 s
+    assert f"the server ends, and 1 change was saved to {out.resolve()}" in log_of(tmp_path)
+    assert "Traceback" not in log_of(tmp_path)
+    assert all(f'def Cube "{path.rpartition("/")[2]}"' in on_disk(out) for path in (CRATE, LID))
+    assert file.read_bytes() == EXAMPLE_STAGE.read_bytes()
+
+
+def test_a_server_without_changes_writes_nothing_on_exit(tmp_path: Path) -> None:
+    """Clients start servers often: the file can hold the work of an earlier one."""
+    copy_example(tmp_path)
+    out = tmp_path / "out.usda"
+    out.write_text("#usda 1.0\n# the work of an earlier session\n", encoding="utf-8")
+    earlier = out.read_bytes()
+    with idle_server(tmp_path, saving_server(tmp_path)) as server:
+        change(server, CREATE_CRATE)
+        call(server, "undo_last")
+        pipe(server.stdin).close()
+        assert server.wait(timeout=60) == 0
+    assert out.read_bytes() == earlier
+    assert "the server ends" not in log_of(tmp_path)
+
+
+SLOW_CHANGE = """
+import os, sys, time
+from orlandodorival.lm_chat.scene.usd_gateway import UsdSceneGateway
+applying, go_on = sys.argv.pop(1), sys.argv.pop(1)
+apply = UsdSceneGateway.apply
+
+def slow(self, ops):
+    open(applying, "w").close()
+    while not os.path.exists(go_on):
+        time.sleep(0.01)
+    return apply(self, ops)
+
+UsdSceneGateway.apply = slow
+from orlandodorival.lm_chat.mcp_server.main import main
+sys.exit(main())
+"""
+
+
+@needs_signals
+def test_the_change_that_is_running_finishes_first(tmp_path: Path) -> None:
+    file, applying, go_on = copy_example(tmp_path), tmp_path / "applying", tmp_path / "go_on"
+    script = ["-c", SLOW_CHANGE, str(applying), str(go_on), "--stage", str(file), "--allow-writes"]
+    with idle_server(tmp_path, script) as server:
+        params = {"name": "apply_scene_ops", "arguments": {"ops": [CREATE_CRATE]}}
+        send(server, {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": params})
+        while not applying.exists():
+            assert server.poll() is None
+            time.sleep(0.01)
+        server.send_signal(signal.SIGTERM)
+        go_on.touch()
+        assert server.wait(timeout=60) == 143
+    assert "the server ends, and 1 change was not saved" in log_of(tmp_path)
+
+
+@needs_signals
+def test_a_server_started_with_nohup_ignores_the_end_of_its_terminal(tmp_path: Path) -> None:
+    ignore = "import signal, sys; signal.signal(signal.SIGHUP, signal.SIG_IGN); "
+    script = f"{ignore}from {MODULE}.main import main; sys.exit(main())"
+    with idle_server(tmp_path, ["-c", script, "--stage", str(copy_example(tmp_path))]) as server:
+        server.send_signal(signal.SIGHUP)
+        send(server, LIST_TOOLS)
+        assert json.loads(pipe(server.stdout).readline())["id"] == 2
+        pipe(server.stdin).close()
+        assert server.wait(timeout=60) == 0
+
+
 SERVE_WITH_LISTING_SCRIPT = """
 import sys
 from orlandodorival.lm_chat.scene import list_stage_files
@@ -166,7 +317,9 @@ with socket.create_connection(("127.0.0.1", {port})) as test:
 """
 
 
-@pytest.mark.parametrize("how", ["stdin closed", "stdout closed", "interrupted"])
+@pytest.mark.parametrize(
+    "how", ["stdin closed", "stdout closed", "interrupted", pytest.param("SIGTERM", marks=needs_signals)]
+)
 def test_the_process_that_lists_the_files_ends_with_the_server(tmp_path: Path, how: str) -> None:
     script = tmp_path / "listing.py"
     with socket.create_server(("127.0.0.1", 0)) as listener:
@@ -184,11 +337,30 @@ def test_the_process_that_lists_the_files_ends_with_the_server(tmp_path: Path, h
                 elif how == "stdout closed":
                     pipe(server.stdout).close()
                     send(server, LIST_TOOLS)
+                elif how == "SIGTERM":
+                    server.send_signal(signal.SIGTERM)
                 else:
                     server.send_signal(getattr(signal, "CTRL_BREAK_EVENT", signal.SIGINT))
-                assert server.wait(timeout=60) == (130 if how == "interrupted" else 0)
+                assert server.wait(timeout=60) == {"interrupted": 130, "SIGTERM": 143}.get(how, 0)
                 with suppress(ConnectionResetError):  # how Windows can report the same
                     assert listing.recv(1) == b""  # its end closed the connection
+
+
+def test_a_save_on_exit_that_cannot_be_checked_in_time_is_an_error(tmp_path: Path) -> None:
+    """The list of the stage's files never ends. Waiting for it has a limit, also when more signals come."""
+    script, file = tmp_path / "listing.py", copy_example(tmp_path)
+    script.write_text("import time; time.sleep(600)", encoding="utf-8")
+    arguments = ["-c", SERVE_WITH_LISTING_SCRIPT, str(script), *saving_server(tmp_path)[2:]]
+    with idle_server(tmp_path, arguments) as server:
+        change(server, CREATE_CRATE)
+        pipe(server.stdin).close()
+        if sys.platform != "win32":
+            server.send_signal(signal.SIGTERM)  # some clients send it soon after closing stdin
+        assert server.wait(timeout=60) == 1
+    assert EXIT_WAIT_SECONDS < 5
+    assert "the server ends, and 1 change was not saved: the check of which files" in log_of(tmp_path)
+    assert not (tmp_path / "out.usda").exists()
+    assert file.read_bytes() == EXAMPLE_STAGE.read_bytes()
 
 
 TAKE_STDOUT = """
@@ -224,7 +396,19 @@ def test_usage_and_stage_errors(tmp_path: Path, capsys: pytest.CaptureFixture[st
     assert main(["--stage", file, "--allow-writes", "--save-to", file]) == 2
     assert "must not be the --stage file" in capsys.readouterr().err
     assert main(["--stage", file, "--save-to", str(tmp_path / "out.usda")]) == 2
+    assert main(["--stage", file, "--allow-writes", "--save-on-exit"]) == 2
+    assert "--save-on-exit needs --save-to" in capsys.readouterr().err
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.usefixtures("stdout_restored", "no_home")
+def test_with_no_home_a_path_with_a_tilde_is_a_clear_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--stage", "~/scene.usda"]) == 1
+    assert "error: no home folder is known for '~' in " in capsys.readouterr().err
+    assert main(["--stage", str(copy_example(tmp_path)), "--allow-writes", "--save-to", "~/out.usda"]) == 2
+    assert "error: no home folder is known for '~' in " in capsys.readouterr().err
 
 
 @pytest.mark.usefixtures("stdout_restored")

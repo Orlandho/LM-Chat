@@ -24,18 +24,21 @@ rewrite. This page is the short path through it. Package paths are relative to
 |---|---|
 | Contracts first: frozen values, one stream event union, ports as Protocols | `domain/events.py`, `providers/base.py`, `scene/gateway.py`, `tools/base.py`, `agent/loop.py` |
 | Layering enforced by tests, not by convention | `tests/v2/test_import_boundaries.py`, `tests/v2/test_import_isolation.py` |
-| The loop enforces approval and budgets; every turn that is not cancelled ends with `TurnFinished`, and when the tool-round or repair budget runs out, one last request asks for an answer | `agent/tool_calling_loop.py` (module docstring, `_prepare`, `_TurnState`) |
-| Untrusted output is enveloped and escaped | `wrap_untrusted` in `agent/tool_calling_loop.py` |
+| One piece asks for approval and runs a tool, for the chat and for the MCP server; neither holds a tool | `agent/tool_executor.py`, `tests/v2/agent/test_tool_executor.py` |
+| The loop enforces budgets; every turn that is not cancelled ends with `TurnFinished`, and when the tool-round or repair budget runs out, one last request asks for an answer | `agent/tool_calling_loop.py` (module docstring, `_run_calls`, `_TurnState`) |
+| Untrusted output is enveloped and escaped | `wrap_untrusted` in `agent/untrusted.py` |
 | All-or-nothing scene batches as one undo step, with rollback | `kit/undo.py`, `kit/scene_gateway.py` (module docstrings explain Kit command quirks) |
 | `run_python` is off by default, and documented as trusted code, not a sandbox | `app/compose.py`, `tools/run_python.py`, `kit/python_executor.py` |
 | Provider streams never raise; failures become one `StreamError` | `providers/_http.py`, `providers/openai_compat.py`, `providers/anthropic.py`, `providers/gemini.py` |
 | Adapters cite the provider's documentation for what they do | docstrings of `providers/anthropic.py`, `ts/agent/src/providers/openai.ts` |
 | MCP client without the SDK, and why | module docstring of `tools/mcp.py` |
-| MCP server on the official SDK, outside Kit: one tool registry for the agent and for MCP clients, read-only by default | `mcp_server/server.py`, `mcp_server/recording.py`, `tests/v2/mcp_server/` |
+| MCP server on the official SDK, outside Kit: one tool registry for the agent and for MCP clients, read-only by default | `mcp_server/server.py`, `tools/recording.py`, `tests/v2/mcp_server/` |
+| MCP server for the stage open in Omniverse, on aiohttp: another AI asks, and only the user's click on that question makes the change, in time and on the same stage | `live_server/calls.py`, `live_server/questions.py`, `live_server/host.py`, `tests/v2/live_server/` |
 | TypeScript agent: three official SDKs behind one event stream, and the same loop design | `ts/agent/src/types.ts`, `ts/agent/src/loop.ts`, `ts/agent/src/providers/` |
 | The two languages tested together: the TypeScript agent edits a USD file through the Python MCP server | `ts/agent/tests/lm-chat-server.e2e.ts` |
 | Evaluation on the final USD stage, without an LLM judge; wrong runs must fail and other correct runs must pass | `evals/checks.py`, `evals/scenarios/`, `tests/v2/evals/test_scenarios.py` |
 | Kit-free composition: settings in, a running loop out; secrets from the environment first | `app/compose.py`, `app/settings.py` |
+| Connecting again by itself: what is tried again and what never is, and no process or client left at any moment | `app/connection.py`, `tests/v2/app/test_connection.py` |
 | One `IExt`, start-up in a task, shutdown and exit order, MCP servers killed by PID and handle | `kit/extension.py`, `tools/_mcp_rpc.py` |
 | End-to-end test in Kit: scripted provider, real loop, scene gateway and approval | `kit/tests/test_acceptance.py` |
 
@@ -59,11 +62,13 @@ rewrite. This page is the short path through it. Package paths are relative to
   npm run test:e2e
   ```
 
-- GitHub Actions runs both on every pull request (`.github/workflows/test.yml`), with an 80%
-  coverage gate, branches included, on `evals/` and the package without `kit/`, and 85% of lines
-  on the TypeScript agent. Each run keeps the JUnit and coverage reports of pytest as the
+- GitHub Actions runs both on every pull request (`.github/workflows/test.yml`), pytest on Linux
+  (x64 and ARM64), Windows and macOS. On Linux x64 there is an 80% coverage gate, branches
+  included, on `evals/` and the package without `kit/`, and 85% of lines on the TypeScript
+  agent. Each run keeps the JUnit and coverage reports of pytest as the
   artifact `test-reports-<commit SHA>`.
-- Kit tests, locally with a Kit SDK (GitHub runners have none):
+- Kit tests, locally with a Kit SDK (GitHub runners have none). On Linux, `scripts/run_kit_tests.sh --kit
+  <kit-sdk>/kit` is the same, not tried with a real Kit yet:
 
   ```powershell
   ./scripts/run_kit_tests.ps1 -KitExe <kit-sdk>/kit.exe
@@ -100,6 +105,7 @@ rewrite. This page is the short path through it. Package paths are relative to
 - A successful live call to OpenAI and to Gemini.
 - Install from the release ZIP in a full Kit app. It was checked in a clean Kit SDK.
 - A person at the keyboard in Kit: all input was scripted. The ten functional scenarios ran with one
-  local model only; Claude has run in Kit only for the frame-time measurement.
+  local model only. Claude has run in Kit only for the frame-time measurement, and in Claude Code to ask for
+  changes in the open stage.
 - The frame-time target in the viewport during an edit. At Kit's default limit, Kit alone misses it too:
   [record](acceptance/kit-claude.md).

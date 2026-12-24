@@ -13,8 +13,9 @@ from ..domain.values import JsonObject
 class Tool(Protocol):
     """A capability the model can call.
 
-    The agent loop, not the tool, enforces approval: READ tools run directly; WRITE
-    and EXTERNAL tools run only after ``ApprovalGate`` approves the call.
+    ``ToolExecutor``, not the tool, enforces approval: READ tools run directly; WRITE
+    and EXTERNAL tools run only after ``ApprovalGate`` approves the call. No other code
+    calls these methods.
     """
 
     @property

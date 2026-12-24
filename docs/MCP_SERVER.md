@@ -1,7 +1,16 @@
-# The MCP server
+# The MCP servers
 
-Paths in this page are relative to
+LM Chat has two, with the same scene tools. Paths in this page are relative to
 `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/`.
+
+| | [For a USD file](#for-a-usd-file) | [For the open stage](#for-the-stage-open-in-omniverse) |
+|---|---|---|
+| What the other AI works on | One file. No Omniverse is needed | The stage that is open in Omniverse, while you work on it |
+| How the client reaches it | It starts the server (stdio) | An address on this computer, with a token (HTTP) |
+| Who approves a change | The client | You, in LM Chat, each one |
+| Code | `mcp_server/` | `live_server/`, `app/live.py`, `kit/live.py` |
+
+## For a USD file
 
 `mcp_server/` serves the agent's scene tools for one USD file over the
 [Model Context Protocol](https://modelcontextprotocol.io) (stdio). The client brings the
@@ -9,17 +18,22 @@ model; no API key or Omniverse is needed. It uses the official
 [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk), an optional
 dependency that the Kit extension does not have.
 
-**Install and run.** Python 3.11 to 3.14, in a virtual environment:
+**Install and run.** On a Linux server, [as the command `lmchat-mcp`](LINUX_SERVER.md), which also says how a
+client on another computer starts it over SSH, and how to use it in Docker. It takes the place of
+`python -m orlandodorival.lm_chat.mcp_server` below, without `PYTHONPATH`. From a clone or the ZIP, with Python
+3.11 to 3.14, in a virtual environment:
 
 ```bash
 pip install mcp==2.4.0 usd-core==26.11   # the mcp-server extra in pyproject.toml
 export PYTHONPATH=<path-to-clone>/exts/orlandodorival.lm_chat
-python -m orlandodorival.lm_chat.mcp_server --stage scene.usda [--allow-writes] [--save-to out.usda]
+python -m orlandodorival.lm_chat.mcp_server --stage scene.usda \
+    [--allow-writes] [--save-to out.usda [--save-on-exit]]
 ```
 
 The client normally starts this command itself. Use absolute paths in its configuration.
 The server has been used live from the [TypeScript agent](../ts/agent/README.md#live-edit-runs).
-The two configurations below follow each client's documentation and have not been tried yet.
+Claude Code has connected to it on Windows and listed its tools; an edit asked from there has not been tried yet. The
+configuration for Claude Desktop follows its documentation and has not been tried.
 
 **Claude Desktop.** Add the server to `claude_desktop_config.json`
 ([where it is](https://modelcontextprotocol.io/docs/develop/connect-local-servers)), then
@@ -45,6 +59,9 @@ claude mcp add --env PYTHONPATH=<path-to-clone>/exts/orlandodorival.lm_chat --tr
 ```
 
 On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
+
+On a server or in a container it needs no home folder, no settings and no environment variables. Without a
+home folder, a path that starts with `~` is an error: write it in full.
 
 **Tools.** Names, descriptions and input schemas are the agent's own
 (`tools/scene_tools.py`):
@@ -85,8 +102,27 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
 - The client is responsible for asking you before each call. The server only marks which
   tools change the stage. Without `--allow-writes` it refuses them.
 - Changes stay in memory. Each `apply_scene_ops` call is all or nothing and is one
-  `undo_last` step (the last 50 are kept).
-- Only `save_stage` writes a file, and only to `--save-to`, replacing it if it exists. The
+  `undo_last` step. The last 50 are kept, or fewer when together they take over 100 MB
+  (`MAX_UNDO_BYTES` in `scene/undo_limit.py`): then the oldest are dropped, the server log says
+  so, and those changes stay. The newest step is always kept. `remaining_steps`, in the answer of
+  `undo_last`, is how many more can be undone.
+- A step keeps only what its change replaced, compressed: under 1 KB to move an object, whatever
+  the size of the file. Deleting prims keeps those prims. A call that changes over 1,000 places
+  keeps the text of the whole layer instead. For this the server holds one more copy of the stage's
+  layers in memory (`scene/layer_history.py`), from the start with `--allow-writes`. Without it
+  there is no copy.
+- What that gives, with usd-core 26.11 and Python 3.11 on a Linux server with 4 cores and no GPU,
+  measured with `python scripts/measure_undo.py` (100 changes that move one cube each):
+
+  | Prims | Move one cube (median, slowest) | `undo_last` | Memory after opening | After the changes |
+  |---|---|---|---|---|
+  | 10,000 | 2 ms, 14 ms | 25 ms | 178 MB | 181 MB |
+  | 100,000 | 2 ms, 11 ms | 0.44 s | 366 MB | 369 MB |
+
+  `move_prim` and `group_prims` take longer in a large file, about 1.4 s with 100,000 prims: they
+  read every prim to find what points to the ones that move.
+- Only `save_stage`, and the server itself with `--save-on-exit` (below), write a file, and only
+  to `--save-to`, replacing it if it exists. The
   server refuses a `--save-to` that is the `--stage` file or any other file the stage
   names, even one that is missing or not in use (an unselected variant, a value clip). One
   exception: of a name with variables that stands for several files, only one is known
@@ -106,3 +142,134 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
   `--stage`, the next save would replace the file you just saved.
 - As with the CLI, only the root layer is saved, and a relative reference breaks if
   `--save-to` is in another folder.
+
+**When the server ends.** It ends when the client closes stdin or stdout, on Ctrl-C (Ctrl-Break on
+Windows), and on Linux and macOS on SIGTERM and SIGHUP too. The call that is running finishes
+first. Then:
+
+- If changes were made since the last save, the log on stderr says how many are lost, for example
+  `the server ends, and 3 changes were not saved`. One `apply_scene_ops` call is one change,
+  however many of them can still be undone, and so is an `undo_last` of something already saved.
+- With `--save-on-exit`, which needs `--save-to`, they are saved to `--save-to` instead, never to
+  the `--stage` file. The checks are those of `save_stage`, except that the server waits at most 3
+  seconds for the list of the stage's files. If it cannot save, the log says how many changes were
+  not saved and why, and the exit code is 1.
+- Without unsaved changes it writes nothing, so a server that a client only starts and stops leaves
+  the file of an earlier one alone. One that did change something replaces it, as `save_stage` does.
+  To go on with that earlier work, give it as `--stage`, with another `--save-to`.
+- A client that follows the MCP specification closes stdin and ends the server by force some seconds
+  later: the official SDKs wait 2 seconds, and on Linux and macOS 2 more after SIGTERM. The save takes
+  well under a second for a small scene, and longer for a very large one. It writes another file first
+  and then replaces the target, so a server that is killed in the middle leaves the old file whole. On
+  Windows a client ends a server without a signal, so only the closed stdin gives it time to save.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The client disconnected, with or without unsaved changes. |
+| 1 | The stage could not be opened, a package is missing, or `--save-on-exit` could not save. |
+| 2 | Usage error. |
+| 130 | Ctrl-C. |
+| 143, 129 | SIGTERM, SIGHUP. A program started with `nohup` ignores SIGHUP. While the stage is still being opened, the signal itself ends the process, and shells show the same number. systemd takes 143 as a failure unless the unit has `SuccessExitStatus=143`. |
+
+## For the stage open in Omniverse
+
+Claude Code, Codex or another AI on the same computer can read the stage that you have open in Omniverse, and
+ask for changes in it. LM Chat shows you each change and makes it only if you click **Approve**. LM Chat needs no
+model for this.
+
+> Tried on Windows in Omniverse 107.3.7 and 110.4.2 with Claude Code 2.1.354. Codex 0.180.0 was tried on Linux,
+> outside Omniverse ([QA matrix](QA_MATRIX.md)).
+
+### Turn it on
+
+It is off until you turn it on. In the LM Chat window, open **Other AIs (MCP)** and tick **Let other AIs work on
+the open stage**. The section then says `On, at http://127.0.0.1:28411/mcp`. From then on it starts with
+Omniverse, until you untick it.
+
+Under **Connect Claude Code or Codex** are the lines to paste. Press **Show the token** first, and then click in a
+line and press Ctrl+A and Ctrl+C. These are the lines, with `TOKEN` in place of yours:
+
+**Claude Code** ([docs](https://code.claude.com/docs/en/mcp)), in a terminal, in the folder where you use it:
+
+```bash
+claude mcp add --transport http lm-chat-live http://127.0.0.1:28411/mcp --header "Authorization: Bearer TOKEN"
+claude mcp get lm-chat-live    # to check: it says Connected
+```
+
+It is added for that folder only, so other projects do not get your stage. Claude Code keeps the token in
+`~/.claude.json`.
+
+**Codex** ([docs](https://learn.chatgpt.com/docs/extend/mcp)) reads the token from an environment variable, and
+keeps only the name of the variable. In Windows, in PowerShell:
+
+```powershell
+setx LM_CHAT_MCP_TOKEN "TOKEN"
+codex mcp add lm-chat-live --url http://127.0.0.1:28411/mcp --bearer-token-env-var LM_CHAT_MCP_TOKEN
+```
+
+`setx` keeps the variable for your user, but what was open before does not see it: open a new terminal, or restart
+the Codex app. On Linux, use `export LM_CHAT_MCP_TOKEN="TOKEN"` in the terminal where you start Codex, or in
+your `~/.profile`.
+
+Another client needs three things: the address, the header `Authorization: Bearer TOKEN`, and MCP over
+Streamable HTTP, version 2026-07-28, 2025-11-25 or 2025-06-18.
+
+- **Use `127.0.0.1`, and not `localhost`.** The server listens only on that address. On some computers `localhost`
+  is `::1` first, where this server does not answer and another program could.
+- **With a proxy** (`HTTP_PROXY`), add `127.0.0.1` to `NO_PROXY` where the client starts. Otherwise the client can
+  send its requests, with the token, to the proxy.
+- **From WSL or a container,** `127.0.0.1` is not Windows. In WSL 2 it is with
+  [mirrored networking](https://learn.microsoft.com/en-us/windows/wsl/networking) (Windows 11 22H2 or later). The
+  easy way is to start the client in Windows. The server never listens on another address.
+
+### What another AI can do
+
+| Can | Cannot |
+|---|---|
+| Read the open stage, without asking you: `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack`. An AI in the cloud sends what it reads to its provider | Run Python, use the MCP servers that you added to LM Chat, or read files |
+| Ask for a change: `apply_scene_ops`, up to 64 operations that are made all together or not at all | Change anything without your click. What you approved in the chat, also for the session, does not count here, and the reverse |
+| | Undo. Each change is one step: you press Ctrl+Z |
+| | Save, or open another stage |
+| | See the chat, or the model that you use in it |
+
+The tools are the same as [for a file](#for-a-usd-file), except `undo_last` and `save_stage`.
+
+### When it asks for a change
+
+A window of its own opens, also when the LM Chat window is closed. It says that another AI asks, the name that it
+gives itself, which **LM Chat cannot check**, and what would change, as in the prompt of the chat. The client can ask
+you too, before it sends the change. That is its own question: only the one in LM Chat makes the change.
+
+- **You have 50 seconds.** Codex documents a limit of 60 seconds for a call, so LM Chat ends it before that, and the
+  other AI is told that nobody approved it. The window says how long is left. If the time ends, the client
+  cancels, or it closes, the question goes away and says why. Nothing changed, and a late click does nothing.
+- **One question at a time.** The others wait, and their 50 seconds go on. Clicks count only after about half a
+  second, so that one meant for something else does not approve a question that has just come up.
+- **After you say no,** the same change is refused without asking you, whoever sends it. After three
+  questions in a row without an approval, nothing is asked for two minutes, and other AIs are told to stop.
+  **Ask me again**, in the section, ends both.
+- **While the chat works,** changes of other AIs are refused, and they can still read. If you send a message in the
+  chat while a question is open, the question goes away.
+- **If you open another stage,** a change that waits is refused, also if you approve it. The server goes on, with the
+  stage that is open now.
+- A change that takes over 20,000 characters to show is refused: you could not check it.
+- **Turn off for other AIs**, in the question, turns the server off.
+
+### The token, the port and the settings
+
+- Whoever has the token can read the stage and ask for changes. It is in `live_server_token.json`, next to the
+  settings file, which only your user can read. It is never in the settings file or in the log, and the window
+  shows it only after you press **Show the token**.
+- **New token** disconnects every AI. Then give it to them again: for Claude Code,
+  `claude mcp remove lm-chat-live` and the new line; for Codex, the line of the variable.
+- The section shows the last five calls. The log of Omniverse has a line for each one, with the tool, how it ended and
+  whether you approved it, and without what it changed ([fields](CONFIGURATION.md#what-the-agent-did)), unless
+  `activity_log` is `off`.
+- To take a client away, turn the switch off, or run `claude mcp remove lm-chat-live` or
+  `codex mcp remove lm-chat-live`.
+- The port is 28411. If another program uses it, the section says so, and the rest of LM Chat works. A second
+  Omniverse with LM Chat is such a program: only the first one has the server. To use
+  another port, change it [in the settings file](CONFIGURATION.md#settings-file-and-keys), turn the switch off and
+  on, and add the server to the clients again, because its address is another one.
+
+What protects the server and what does not: [security model](SECURITY_MODEL.md#lm-chat-as-an-mcp-server-for-the-open-stage).

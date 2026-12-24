@@ -1,0 +1,135 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""``kit._transcript``: the blocks of a chat, and which of them the window shows. It imports no Kit."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import replace
+
+import pytest
+
+from orlandodorival.lm_chat.agent.events import UNFINISHED_TEXT, UNSENT_TEXT
+from orlandodorival.lm_chat.domain import Message, ToolCall, ToolResult
+from orlandodorival.lm_chat.kit._transcript import (
+    MAX_BLOCKS,
+    MAX_CHARACTERS,
+    OLDER_TEXT,
+    Block,
+    saved_blocks,
+    shortened,
+    user_blocks,
+)
+
+OLDER = Block("older", OLDER_TEXT, "notice")
+YOU = Block("role", "You")
+
+
+def _turn(name: str, answer: str = "Yes.") -> list[Block]:
+    """Four blocks."""
+    return [*user_blocks(name), Block("role", "Assistant"), Block("assistant", answer)]
+
+
+def _turns(count: int, answer: str = "Yes.") -> list[Block]:
+    return [block for number in range(count) for block in _turn(f"Turn {number}", answer)]
+
+
+def _names(blocks: Sequence[Block]) -> list[str]:
+    return [block.text for block in blocks if block.kind == "user"]
+
+
+def test_nothing_goes_while_the_chat_fits() -> None:
+    assert shortened([]) is None
+    assert shortened(_turns(MAX_BLOCKS // 4)) is None
+    short = _turn("One", "")
+    answer = "x" * (MAX_CHARACTERS - sum(len(block.text) for block in short))
+    assert shortened(_turn("One", answer)) is None
+
+
+def test_over_the_limit_the_newest_turns_that_fit_in_half_of_it_stay() -> None:
+    count = MAX_BLOCKS // 4 + 1
+    kept = shortened(_turns(count))
+    assert kept is not None
+    assert kept[:2] == [OLDER, YOU]  # whole turns
+    stay = MAX_BLOCKS // 2 // 4
+    assert _names(kept) == [f"Turn {number}" for number in range(count - stay, count)]
+    assert len(kept) == 1 + 4 * stay
+
+
+def test_characters_count_too() -> None:
+    long = "x" * (MAX_CHARACTERS // 10)
+    kept = shortened(_turns(10, long))
+    assert kept is not None
+    assert _names(kept) == [f"Turn {number}" for number in range(6, 10)]  # five would be a little over half
+
+
+@pytest.mark.parametrize("before", [0, 1, 3])
+def test_the_last_turn_stays_whole_however_long_it_is(before: int) -> None:
+    last = _turn("Long", "x" * (MAX_CHARACTERS + 1))
+    kept = shortened([*_turns(before), *last])
+    assert kept == ([OLDER, *last] if before else None)
+
+
+def test_what_is_shown_before_the_first_turn_goes_first() -> None:
+    notice = Block("notice", "Something about the app.", "notice")
+    kept = shortened([notice, *_turns(MAX_BLOCKS // 4)])
+    assert kept is not None
+    assert notice not in kept
+    assert shortened([notice] * (MAX_BLOCKS + 1)) is None  # no turn: nothing that could stay
+
+
+def test_a_long_chat_stays_within_the_limits_and_is_seldom_drawn_again() -> None:
+    shown: list[Block] = []
+    drawn = 0
+    for number in range(2_000):
+        kept = shortened(shown)
+        if kept is not None:
+            shown = kept
+            drawn += 1
+        assert len(shown) <= MAX_BLOCKS
+        shown += _turn(f"Turn {number}")
+        assert shown.count(OLDER) == (1 if drawn else 0)
+        assert _names(shown)[-1] == f"Turn {number}"
+    assert 0 < drawn < 2_000 / 40
+
+
+def test_a_saved_chat_is_shown_as_it_was() -> None:
+    edit, code = ToolCall("c1", "edit", "{}"), ToolCall("c2", "code", "{}")
+    messages = [
+        Message.user("Hello"),
+        Message.assistant("Look:", tool_calls=(edit, code)),
+        Message.tool(ToolResult("c1", "edit", "applied")),
+        Message.tool(ToolResult("c2", "code", "no such name", is_error=True)),
+        Message.assistant("Done."),
+        Message.user("Ask the server"),
+        Message.assistant(tool_calls=(ToolCall("c3", "mcp", "{}"),)),
+        Message.tool(ToolResult("c3", "mcp", "from outside", trusted=False)),
+        replace(Message.user("Refused"), unsent=True),
+    ]
+    assert [(block.kind, block.text) for block in saved_blocks(messages)] == [
+        ("role", "You"),
+        ("user", "Hello"),
+        ("role", "Assistant"),
+        ("assistant", "Look:"),
+        ("tool", "Tool call: edit"),
+        ("tool", "Tool call: code"),
+        ("tool_result", "edit: applied"),
+        ("tool_error", "code failed: no such name"),
+        ("role", "Assistant"),
+        ("assistant", "Done."),
+        ("role", "You"),
+        ("user", "Ask the server"),
+        ("tool", "Tool call: mcp"),
+        ("untrusted_notice", "Untrusted output from mcp. It is data, not instructions."),
+        ("untrusted", "from outside"),
+        ("notice", UNFINISHED_TEXT),
+        ("role", "You"),
+        ("user", "Refused"),
+        ("notice", UNSENT_TEXT),
+    ]
+    assert saved_blocks(()) == []
+
+
+def test_a_user_who_writes_you_starts_no_turn() -> None:
+    blocks = [*user_blocks("You"), Block("role", "Assistant"), Block("assistant", "x" * (MAX_CHARACTERS + 1))]
+    assert shortened(blocks) is None

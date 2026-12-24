@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalRequest, SessionApproval
-from orlandodorival.lm_chat.agent.tool_calling_loop import STAGE_CHANGED_TEXT
+from orlandodorival.lm_chat.agent.tool_executor import STAGE_CHANGED_TEXT
 from orlandodorival.lm_chat.domain import (
     ApplyResult,
     AssetAuditLimits,

@@ -14,6 +14,9 @@ asked for a half-finished turn on disk. An explicit ``/save`` always saves. A sc
 with an incomplete turn (``EXIT_INCOMPLETE``) does save: its changes were approved and
 applied, and the exit code tells that the work may not be finished.
 
+A session that is stopped before its end (SIGTERM, SIGHUP, a second Ctrl-C) saves nothing
+either, for the same reason: ``report_unsaved`` says how many changes are lost.
+
 An existing file other than the stage file is replaced only with ``--overwrite`` (the
 option, or ``/save --overwrite FILE``), or when this session wrote it and nothing else
 has changed it since.
@@ -22,13 +25,20 @@ has changed it since.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Coroutine, Sequence
 from enum import Enum
 from pathlib import Path
 from typing import Any, TextIO, TypeVar
 
-from ..agent.events import TurnEndReason
+from ..agent.events import AgentEvent, ToolCallFinished, ToolCallStarted, TurnEndReason
+from ..app.status import AgentStatus, ModelState
 from ..domain.errors import LMChatError, SceneError
+from ..domain.tools import ToolEffect
+from ..domain.values import JsonValue
+from ..scene.stopping import UnsavedChanges, changes_were
+from ..scene.user_path import expand_user
+from ..tools._text import one_line
 from .output import EventSink
 from .session import StageSession
 from .terminal import LineReader
@@ -48,6 +58,7 @@ Commands:
   /undo         revert the last turn: the stage and the conversation (repeatable)
   /save [FILE]  write the stage to FILE, else to the --save-as file, else back to the stage file;
                 /save --overwrite FILE replaces an existing file
+  /status       say whether the model answers, which MCP servers run, and whether changes are not saved
   /help         show this help
   /quit         end the session (also Ctrl-D, or Ctrl-Z then Enter on Windows)
 Ctrl-C cancels a running turn; at the prompt it ends the session without saving."""
@@ -75,6 +86,8 @@ class _Mark(Enum):
 
 
 OVERWRITE_FLAG = "--overwrite"
+PROMPT = "\nyou> "
+_PYTHON_TOOL = "run_python"  # the only EXTERNAL tool that can change the stage
 _QUOTES = "\"'"
 
 
@@ -87,6 +100,25 @@ def _unquoted(text: str) -> str:
     """``text`` without the pair of quotes a shell would remove."""
     quoted = len(text) > 1 and text[0] == text[-1] and text[0] in _QUOTES
     return text[1:-1] if quoted else text
+
+
+_CONNECTION_TEXTS = {
+    ModelState.CONNECTED: "connected",
+    ModelState.NOT_CONNECTED: "not connected",
+    ModelState.UNKNOWN: "not known: its server gives no list of models",
+}
+
+
+def status_text(status: AgentStatus) -> str:
+    """``status`` for a person, one thing on each line."""
+    why = f" ({status.why})" if status.why else ""
+    servers = [f"{one_line(name)} {'runs' if runs else 'does not run'}" for name, runs in status.mcp_servers]
+    unsaved = {True: "yes", False: "no", None: "not known"}[status.unsaved_changes]
+    return (
+        f"Model {one_line(status.model)}: {_CONNECTION_TEXTS[status.connection]}{why}\n"
+        f"MCP servers: {', '.join(servers) or 'none'}\n"
+        f"Changes not saved: {unsaved}"
+    )
 
 
 class Console:
@@ -102,6 +134,7 @@ class Console:
         save_in_place: bool = False,
         save_as: Path | None = None,
         overwrite: bool = False,
+        prompt: str = PROMPT,
     ) -> None:
         self._session = session
         self._reader = reader
@@ -110,11 +143,15 @@ class Console:
         self._save_in_place = save_in_place
         self._save_as = save_as
         self._overwrite = overwrite
+        self._prompt_text = prompt
         self._written: dict[Path, tuple[int, int]] = {}  # files this session exported, with their stamps
-        self._exported: tuple[str, Path] | None = None  # the checkpoint last exported, and where
+        self._exported: tuple[str, Path] | None = None  # the content last exported, and where
         self._current: asyncio.Future[Any] | None = None
         self._cancel_sent: asyncio.Future[Any] | None = None
         self._marks: list[_Mark] = []  # one per turn that was not undone
+        self._unsaved = UnsavedChanges()
+        self._before_turns: list[int] = []  # ``_unsaved.made`` when each of those turns started
+        self._can_change = False  # whether the running tool call can change the stage
 
     # ------------------------------------------------------------------ Ctrl-C
 
@@ -155,8 +192,9 @@ class Console:
     async def turn(self, text: str) -> TurnOutcome:
         """Run one turn for ``text``; the sink prints it as it goes."""
         self._marks.append(_Mark.NEUTRAL)
+        self._before_turns.append(self._unsaved.made)
         try:
-            finished = await self._guarded(self._session.ask(text, self._sink.handle))
+            finished = await self._guarded(self._session.ask(text, self._handle))
         except _Interrupted:
             if self._session.last_turn_changed_stage:
                 self._marks[-1] = _Mark.PARTIAL
@@ -173,6 +211,16 @@ class Console:
         if finished.no_answer or finished.reason is not TurnEndReason.COMPLETED:
             return TurnOutcome.INCOMPLETE
         return TurnOutcome.ANSWERED
+
+    def _handle(self, event: AgentEvent) -> None:
+        """Count the calls that changed the stage, and pass every event on."""
+        if isinstance(event, ToolCallStarted):
+            self._can_change = event.effect is ToolEffect.WRITE or event.call.name == _PYTHON_TOOL
+        elif isinstance(event, ToolCallFinished):
+            if self._can_change and not event.result.is_error:
+                self._unsaved.add()
+            self._can_change = False  # a call that is refused finishes without having started
+        self._sink.handle(event)
 
     async def run_prompts(self, prompts: Sequence[str]) -> int:
         """Run one turn per prompt, in order; stop at the first that fails or is cancelled.
@@ -194,7 +242,7 @@ class Console:
     async def repl(self) -> int:
         """Read prompts until /quit or the end of the input (0), or Ctrl-C at the prompt (130)."""
         while True:
-            self._prompt("\nyou> ")
+            self._prompt(self._prompt_text)
             try:
                 line = await self._guarded(self._reader.readline())
             except _Interrupted:
@@ -205,6 +253,10 @@ class Console:
                 return EXIT_OK
             text = line.strip()
             if not text:
+                continue
+            if text.split()[0].lower() == "/status":
+                with contextlib.suppress(_Interrupted):  # Ctrl-C goes back to the prompt
+                    await self._guarded(self.status())
                 continue
             if text.startswith("/"):
                 if not self.command(text):
@@ -228,6 +280,11 @@ class Console:
             self._sink.notice("info", f"Unknown command {command}. Type /help.")
         return True
 
+    async def status(self) -> None:
+        """``/status``: say how the agent is doing. It asks the server of the model."""
+        status = await self._session.status()
+        self._sink.notice("status", status_text(status), **status.to_json())
+
     def undo(self) -> bool:
         """Revert the last turn (stage and conversation); False when there is nothing to undo."""
         try:
@@ -236,10 +293,13 @@ class Console:
             self._sink.notice("error", f"Undo failed: {error}")
             return False
         if not undone:
-            self._sink.notice("info", "Nothing to undo.")
+            dropped = self._session.dropped_undo_steps
+            why = f" {dropped} earlier turn(s) took too much memory to keep." if dropped else ""
+            self._sink.notice("info", f"Nothing to undo.{why}")
             return False
         if self._marks:
             self._marks.pop()
+            self._unsaved.undone_to(self._before_turns.pop())
         self._sink.notice("undo", "Reverted the last turn: the stage and the conversation are as before it.")
         return True
 
@@ -265,17 +325,18 @@ class Console:
                 self._check_overwrite(destination, overwrite=overwrite or self._overwrite)
                 path = self._session.export(destination)
                 self._written[path] = _file_stamp(path)
-                self._exported = (self._session.stage.checkpoint(), path)
+                self._exported = (self._session.content_id(), path)
         except (SceneError, OSError) as error:
             self._sink.notice("error", f"lmchat: error: {error}")
             return False
         self._marks = [_Mark.ACCEPTED for _ in self._marks]
+        self._unsaved.saved()
         self._sink.notice("saved", f"Saved the stage to {path}", path=str(path))
         return not self._report_sublayers()
 
     def _check_overwrite(self, target: Path, *, overwrite: bool) -> None:
         """Raise SceneError when ``target`` holds something that may not be replaced."""
-        file = target.expanduser().resolve()
+        file = expand_user(target, SceneError).resolve()
         if overwrite or not file.is_file() or file.samefile(self._session.stage.path):
             return  # the stage itself refuses a stage file that changed on disk
         if self._written.get(file) != _file_stamp(file):
@@ -313,9 +374,20 @@ class Console:
             self._not_saved("The changes were not saved (use /save, --save or --save-as to keep them).")
         return code
 
+    def report_unsaved(self, reason: str) -> None:
+        """Say how many changes are lost, because ``reason`` ended the session before its end.
+
+        A ``run_python`` call that worked counts as one change, whatever it did.
+        """
+        if not self._session.changed or self._exported_file() is not None:
+            return
+        count = max(1, self._unsaved.count)  # code that failed, and could not be rolled back, is not counted
+        with contextlib.suppress(OSError):  # the terminal can be gone
+            self._not_saved(f"{changes_were(count)} not saved: {reason} ended the session.", changes=count)
+
     def _exported_file(self) -> Path | None:
         """The other file that already holds the stage as it is now, if any."""
-        if self._exported is None or self._exported[0] != self._session.stage.checkpoint():
+        if self._exported is None or self._exported[0] != self._session.content_id():
             return None
         return self._exported[1]
 
@@ -336,8 +408,8 @@ class Console:
             )
         return bool(layers)
 
-    def _not_saved(self, message: str) -> None:
-        self._sink.notice("not_saved", message, path=str(self._session.stage.path))
+    def _not_saved(self, message: str, **data: JsonValue) -> None:
+        self._sink.notice("not_saved", message, path=str(self._session.stage.path), **data)
 
     def _prompt(self, text: str) -> None:
         self._prompt_stream.write(text)

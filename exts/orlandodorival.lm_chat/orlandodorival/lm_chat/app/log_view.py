@@ -1,0 +1,77 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""``ChatView`` of a host that has no window: what its user has to know goes to the log (LMCHAT-104).
+
+Each status is one line at info, and so is each reason why a message was not sent or a turn has no complete
+answer, at warning. What was said in the chat is not logged: neither the prompts, nor the answers, nor the
+tool calls. Only the text of an error comes as the model's server wrote it, cut and without keys
+(``providers._http``), and a server can repeat part of the request there. What another module logs itself is
+not repeated: the notices of ``ChatController.notify``, a chat that was saved as another one, a turn that
+fails with a bug, and a request that the agent loop sends again or shorter.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+
+from ..agent.events import AgentEvent, TurnFinished, answer_notice
+from ..domain.messages import Message
+from .activity import flat_line
+from .chat import END_NOTICES, ChatView
+from .history import SessionSummary
+
+_LOG = logging.getLogger(__name__)
+
+
+def _log(level: int, text: str) -> None:
+    """Log ``text`` as one line: a server's error message can have several, and codes for a terminal."""
+    _LOG.log(level, "LM-Chat: %s", flat_line(text))
+
+
+class LogView(ChatView):
+    """Logs what a window would show around the conversation, and nothing of the conversation itself."""
+
+    def set_status(self, text: str) -> None:
+        """See ``ChatView.set_status``."""
+        _log(logging.INFO, text)
+
+    def turn_started(self, user_text: str) -> None:
+        """See ``ChatView.turn_started``: the status says it."""
+
+    def message_not_sent(self, user_text: str, reason: str) -> None:
+        """See ``ChatView.message_not_sent``."""
+        _log(logging.WARNING, f"A message was not sent. {reason}")
+
+    def show_event(self, event: AgentEvent) -> None:
+        """See ``ChatView.show_event``: only what went wrong, at the end of the turn."""
+        if not isinstance(event, TurnFinished):
+            return
+        if event.error is not None:
+            _log(logging.WARNING, f"Provider error ({event.error.kind.value}): {event.error.message}")
+        for notice in (answer_notice(event), END_NOTICES.get(event.reason)):
+            if notice:
+                _log(logging.WARNING, notice)
+
+    def turn_stopped(self) -> None:
+        """See ``ChatView.turn_stopped``: the status says it."""
+
+    def turn_failed(self, message: str) -> None:
+        """See ``ChatView.turn_failed``: the controller logs the exception."""
+
+    def show_notice(self, text: str) -> None:
+        """See ``ChatView.show_notice``: ``ChatController``, or what saves the chats, logs it."""
+
+    def show_messages(self, messages: Sequence[Message]) -> None:
+        """See ``ChatView.show_messages``: they are in ``ChatController.history``."""
+
+    def show_sessions(self, sessions: Sequence[SessionSummary], current_id: str) -> None:
+        """See ``ChatView.show_sessions``: they are in ``ChatController.sessions``."""
+
+    def show_discard_offer(self, text: str) -> None:
+        """See ``ChatView.show_discard_offer``. ``text`` quotes prompts; the controller logs the reason."""
+        if text:
+            _log(logging.WARNING, "This chat stays open because it could not be saved.")
+
+    def show_session_approval(self, active: bool) -> None:
+        """See ``ChatView.show_session_approval``: without a window, nobody can give it."""

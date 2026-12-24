@@ -29,7 +29,7 @@ import omni.usd
 from omni.kit import ui_test
 
 from ...agent.approval import ApprovalDecision
-from ...agent.tool_calling_loop import DENIED_TEXT, STAGE_CHANGED_TEXT, ToolCallingAgentLoop
+from ...agent.tool_executor import DENIED_TEXT, STAGE_CHANGED_TEXT
 from ...app.settings import AppSettings, ProviderProfile
 from ...domain.events import Done, FinishReason, StreamEvent, TextDelta, ToolCallDelta
 from ...domain.messages import Message, Role, ToolCall, ToolResult
@@ -169,8 +169,6 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         await self._extension.connect(factory)
         controller = self._extension.controller
         self.assertTrue(controller.connected, controller.status)
-        services = _require(self._extension.services, "connected services")
-        self.assertIsInstance(services.loop, ToolCallingAgentLoop)
 
     async def _run_turn(self, text: str, decision: ApprovalDecision, effect: ToolEffect, tool: str) -> None:
         turn = _require(self._extension.controller.submit(text), "turn task")

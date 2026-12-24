@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from orlandodorival.lm_chat.app.settings import default_settings_path
+from orlandodorival.lm_chat.agent import AgentBudgets, ApprovalRule
+from orlandodorival.lm_chat.app.settings import ActivityLog, default_settings_path
 from orlandodorival.lm_chat.cli.options import CliOptions, parse_args, profile_key, resolve_settings
 from orlandodorival.lm_chat.cli.terminal import ApprovalPolicy
 from orlandodorival.lm_chat.domain import ConfigError
@@ -38,6 +39,7 @@ def test_every_flag() -> None:
     options = _parse(
         "--prompt", "a", "--prompt", "b", "--provider", "gemini", "--model", "m", "--settings", "x.json",
         "--no-mcp", "--max-rounds", "3", "--deny-all", "--enable-run-python", "--save-as", "o.usda", "--json",
+        "--activity-log", "json",
     )  # fmt: skip
     assert options.prompts == ("a", "b")
     assert (options.provider, options.model, options.max_rounds) == ("gemini", "m", 3)
@@ -47,7 +49,26 @@ def test_every_flag() -> None:
     assert options.enable_python
     assert options.save_as == Path("o.usda")
     assert options.json
+    assert options.activity_log is ActivityLog.JSON
     assert _parse("--approve-writes", "--save").approval is ApprovalPolicy.APPROVE_WRITES
+
+
+@pytest.mark.parametrize(
+    ("in_file", "variable", "option", "expected"),
+    [
+        (None, "", (), None),  # and then ``main`` writes nothing
+        ("text", "", (), ActivityLog.TEXT),
+        ("text", "json", (), ActivityLog.JSON),
+        ("text", "json", ("--activity-log", "off"), ActivityLog.OFF),
+        (None, "", ("--activity-log", "text"), ActivityLog.TEXT),
+    ],
+)
+def test_the_option_of_the_activity_log_wins_over_the_variable_and_the_file(
+    tmp_path: Path, in_file: str | None, variable: str, option: tuple[str, ...], expected: ActivityLog | None
+) -> None:
+    path = write_settings(tmp_path / "settings.json", activity_log=in_file, activity_detail=True)
+    settings = resolve_settings(_parse("--settings", str(path), *option), {"LM_CHAT_ACTIVITY_LOG": variable})
+    assert (settings.activity_log, settings.activity_detail) == (expected, True)
 
 
 @pytest.mark.parametrize(
@@ -94,6 +115,32 @@ def test_unknown_provider_lists_the_choices(tmp_path: Path) -> None:
         resolve_settings(_parse("--settings", str(file), "--provider", "nope"))
 
 
+def test_an_option_wins_over_its_variable(tmp_path: Path) -> None:
+    file = write_settings(tmp_path / "s.json")
+    environ = {"LM_CHAT_PROVIDER": "openai", "LM_CHAT_BASE_URL": "https://gw/v1", "LM_CHAT_MODEL": "env"}
+
+    from_variables = resolve_settings(_parse("--settings", str(file)), environ).profile()
+    assert (from_variables.name, from_variables.default_model) == ("OpenAI", "env")
+    assert from_variables.config.base_url == "https://gw/v1"
+
+    model = resolve_settings(_parse("--settings", str(file), "--model", "typed"), environ).profile()
+    assert (model.name, model.default_model) == ("OpenAI", "typed")
+    assert model.config.base_url == "https://gw/v1"
+
+    other = resolve_settings(_parse("--settings", str(file), "--provider", "scripted"), environ).profile()
+    assert (other.name, other.default_model) == ("Scripted", "m-1")
+    assert other.config.base_url == "http://127.0.0.1:9/v1"
+
+
+def test_the_settings_option_wins_over_its_variable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        "LM_CHAT_SETTINGS_PATH", str(write_settings(tmp_path / "variable.json", "from-variable"))
+    )
+    typed = write_settings(tmp_path / "typed.json", "from-option")
+    assert resolve_settings(_parse()).profile().default_model == "from-variable"
+    assert resolve_settings(_parse("--settings", str(typed))).profile().default_model == "from-option"
+
+
 def test_model_rounds_and_mcp_adjustments(tmp_path: Path) -> None:
     server = {"name": "fs", "command": "npx", "args": ["server"]}
     file = write_settings(tmp_path / "s.json", mcp_servers=[server], budgets={"max_tool_rounds": 5})
@@ -108,6 +155,17 @@ def test_model_rounds_and_mcp_adjustments(tmp_path: Path) -> None:
     assert adjusted.profile().default_model == "big"
     assert adjusted.budgets.max_tool_rounds == 2
     assert adjusted.mcp_servers == ()
+
+
+def test_the_command_line_takes_neither_the_rule_nor_the_limit_of_the_window(tmp_path: Path) -> None:
+    """Its options decide, and a line typed after a limit would answer the next question."""
+    budgets = {"max_tool_rounds": 5, "approval_timeout_s": 50}
+    file = write_settings(tmp_path / "s.json", approval_without_window="approve-writes", budgets=budgets)
+    settings = resolve_settings(
+        _parse("--settings", str(file)), {"LM_CHAT_APPROVAL_WITHOUT_WINDOW": "approve-writes"}
+    )
+    assert settings.approval_without_window is ApprovalRule.DENY_ALL
+    assert settings.budgets == AgentBudgets(max_tool_rounds=5)
 
 
 def test_unreadable_settings_file_is_a_config_error(tmp_path: Path) -> None:

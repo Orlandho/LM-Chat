@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import ast
 import sys
 
 import pytest
@@ -20,9 +21,10 @@ ALLOWED_LAYERS: dict[str, frozenset[str]] = {
     "scene": frozenset({"domain"}),
     "tools": frozenset({"domain", "scene"}),
     "agent": frozenset({"domain", "providers", "scene", "tools"}),
-    "app": frozenset({"domain", "providers", "scene", "tools", "agent"}),
+    "app": frozenset({"domain", "providers", "scene", "tools", "agent", "live_server"}),
     "cli": frozenset({"domain", "providers", "scene", "tools", "agent", "app"}),
     "mcp_server": frozenset({"domain", "scene", "tools", "agent"}),
+    "live_server": frozenset({"domain", "scene", "tools", "agent"}),
     "kit": frozenset(LAYERS) - {"cli", "mcp_server"},
 }
 
@@ -72,7 +74,48 @@ def test_package_inits_of_kit_and_scene_stay_light() -> None:
     assert not by_name[f"{PACKAGE}.app"].imports
     assert not by_name[f"{PACKAGE}.cli"].imports
     assert not by_name[f"{PACKAGE}.mcp_server"].imports
+    assert not by_name[f"{PACKAGE}.live_server"].imports
     scene_init = by_name[f"{PACKAGE}.scene"]
     for name in scene_init.imports:
         target = by_name.get(name)
         assert target is None or not target.imports_top_level("pxr"), name
+
+
+def _loaded_with(name: str) -> frozenset[str]:
+    """Every name that importing the module ``name`` imports, following the modules of the package."""
+    by_name = {m.name: m for m in MODULES}
+    names: set[str] = set()
+    todo = [name]
+    while todo:
+        parts = todo.pop().split(".")
+        # Importing a module runs the ``__init__`` of its packages too.
+        for size in range(1, len(parts) + 1):
+            module = ".".join(parts[:size])
+            if module not in names:
+                names.add(module)
+                if module in by_name:
+                    todo.extend(by_name[module].imports_on_load)
+    return frozenset(names)
+
+
+def test_loading_the_extension_does_not_import_omni_ui() -> None:
+    """An app without an interface does not have it: only the modules that draw may need it (LMCHAT-104)."""
+    assert "omni.ui" not in _loaded_with(f"{PACKAGE}.kit.extension")
+    # The rule can fail: it sees through the package, and these modules are what the window needs.
+    assert "omni.usd" in _loaded_with(f"{PACKAGE}.kit.extension")
+    drawing = {f"{PACKAGE}.kit.approval", f"{PACKAGE}.kit.live", f"{PACKAGE}.kit.window"}
+    assert all("omni.ui" in _loaded_with(name) for name in drawing)
+    outside_tests = {m.name for m in MODULES if "omni.ui" in m.imports and ".kit.tests" not in m.name}
+    assert outside_tests == drawing
+
+
+def test_the_chat_logic_stays_out_of_the_window() -> None:
+    """CI does not run ``kit/``, so what is there again would lose its tests (``app/test_chat.py``)."""
+    names = {"ChatController", "ChatView"}
+    defined = [
+        (module.name, node.name)
+        for module in MODULES
+        for node in ast.walk(ast.parse(module.path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.ClassDef) and node.name in names
+    ]
+    assert sorted(defined) == [(f"{PACKAGE}.app.chat", name) for name in sorted(names)]

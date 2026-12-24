@@ -24,7 +24,13 @@ import json
 
 from omni import ui
 
-from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest, SessionApproval
+from ..agent.approval import (
+    ApprovalDecision,
+    ApprovalGate,
+    ApprovalRequest,
+    DecidedBy,
+    SessionApproval,
+)
 from ..domain.tools import ToolEffect
 from ._display import displayable
 
@@ -91,7 +97,7 @@ class _Prompt:
         request = self.request
         write = request.effect == ToolEffect.WRITE
         with ui.VStack(spacing=6, height=0, style=_STYLE):
-            ui.Label(displayable(request.tool_name), name="title", height=0)
+            ui.Label(displayable(request.tool_name), name="title", hide_text_after_hash=False, height=0)
             ui.Label(
                 f"Effect: {request.effect.value.upper()}. {_EFFECT_NOTES[request.effect]}",
                 name=f"effect_{request.effect.value}",
@@ -103,11 +109,17 @@ class _Prompt:
                     "Stage changes are approved for this session, but this one always asks: "
                     f"{displayable(request.must_ask)}.",
                     word_wrap=True,
+                    hide_text_after_hash=False,
                     height=0,
                     identifier="lm_chat_approval_reason",
                 )
             with ui.ScrollingFrame(height=ui.Pixel(180)):
-                ui.Label(displayable(request.summary), word_wrap=True, identifier="lm_chat_approval_summary")
+                ui.Label(
+                    displayable(request.summary),
+                    word_wrap=True,
+                    hide_text_after_hash=False,
+                    identifier="lm_chat_approval_summary",
+                )
             with ui.CollapsableFrame("Arguments", collapsed=True, height=0):
                 ui.StringField(
                     ui.SimpleStringModel(displayable(_pretty_arguments(request.arguments_json))),
@@ -215,14 +227,18 @@ class KitApprovalGate(ApprovalGate):
         stage = self._session.stage_key()  # now: the user can open another one while this waits
         async with self._lock:
             if self._closed:
+                request.tell(DecidedBy.NOBODY)
                 return ApprovalDecision.DENIED
             if self._session.covers(request):
+                request.tell(DecidedBy.SESSION)
                 return ApprovalDecision.APPROVED
             future: asyncio.Future[ApprovalDecision] = asyncio.get_running_loop().create_future()
             prompt = _Prompt(request, future, stage=stage, opted_in=self._session.active)
             self._prompt = prompt
             try:
                 decision = await future
+                # ``close`` denies what is open: the user did not.
+                request.tell(DecidedBy.NOBODY if self._closed else DecidedBy.USER)
             finally:
                 self._prompt = None
                 prompt.destroy()

@@ -1,21 +1,49 @@
+# The Python package of the command line and the MCP server: `lmchat` and `lmchat-mcp`
+# (docs/LINUX_SERVER.md). Each release from 2.1.0 has it, as a wheel, next to the ZIP of the Kit
+# extension, which uses nothing of this file.
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
 [project]
 name = "omni-lm-chat"
-version = "2.0.2"
-description = "LM-Chat: an Omniverse Kit extension where a language model reads the open OpenUSD stage and, with the user's approval, edits it through typed tool calls"
+version = "2.1.0"
+description = "A command line and an MCP server that let a language model read an OpenUSD file and, with the user's approval, edit it through typed tool calls"
 readme = "README.md"
-requires-python = ">=3.11"
-license = { text = "Apache-2.0" }
+requires-python = ">=3.11,<3.15" # as usd-core, which has no build for 3.15 yet
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [
     { name = "Orlando Dorival" }
 ]
 keywords = [
     "ai", "llm", "mcp", "chat", "usd", "omniverse", "agent"
 ]
+# Exact versions, the ones CI tests with: this is a program with an environment of its own, not a
+# library that shares one with others. Keep them equal to requirements-test.txt.
+dependencies = ["aiohttp==3.14.5", "mcp==2.4.0", "usd-core==26.11"]
 
-# What `python -m orlandodorival.lm_chat.mcp_server` needs (README, "Use LM Chat as an MCP
-# server"). The Kit extension does not use it. Keep the pins equal to requirements-test.txt.
+[project.scripts]
+lmchat = "orlandodorival.lm_chat.cli.main:main"
+lmchat-mcp = "orlandodorival.lm_chat.mcp_server.main:run_command"
+
+[project.urls]
+Source = "https://github.com/Orlandho/LM-Chat"
+
+# What `python -m orlandodorival.lm_chat.mcp_server` needs in a clone or in the ZIP, where nothing is
+# installed (README, "Use LM Chat as an MCP server"). Keep the pins equal to requirements-test.txt.
 [project.optional-dependencies]
 mcp-server = ["mcp==2.4.0", "usd-core==26.11"]
+
+# kit/ stays out: it only runs inside Omniverse Kit, and nothing outside it needs it.
+[tool.hatch.build]
+exclude = ["/exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["exts/orlandodorival.lm_chat/orlandodorival"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["exts/orlandodorival.lm_chat/orlandodorival"]
 
 # Versions are bumped only with scripts/release.py. The pre-commit commitizen hook just
 # checks that commit messages follow Conventional Commits; it does not bump anything.

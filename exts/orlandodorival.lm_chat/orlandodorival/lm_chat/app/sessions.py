@@ -7,32 +7,43 @@
 one, and save the current chat after every turn.
 
 Rules:
-    - Every method is synchronous. Session files are small JSON files and the host
-      runs on one thread with no thread pool (AGENTS.md 2.2): ``record`` writes one file
-      after a turn; ``refresh`` and ``restore_latest`` read every session file once, at
-      startup or when the user asks; ``summaries`` reads nothing.
-    - Writes are atomic (``HistoryStore.save``): a crash leaves the old file or the new
-      one, never half of it.
+    - The host calls everything from one thread. ``record`` adds what is new to one file
+      after a turn; ``refresh`` and ``restore_latest`` read the session files that changed since
+      the last time, at startup or when the user asks; ``summaries`` reads nothing.
+    - Only ``record_after_turn_async`` uses another thread (AGENTS.md 2.2). What to save is
+      decided at once, on the thread of the host: a ``ChatSession``, which nobody changes. A
+      thread only writes it (``_Save``). Saves are done one at a time and in order, and every
+      method that reads or writes files first waits for the one that is under way
+      (``finish_save``), so it never goes on from an old state.
+    - A crash leaves the chat as it was before the save, or as it is after it (``HistoryStore.save``).
     - A new session gets its file with its first ``record``, so an empty chat leaves no
       file.
     - A bad file never stops the host. A corrupt file is moved to the quarantine folder
       (``HistoryStore.quarantine``) and reported in a notice; a file that cannot be read
       for another reason is skipped and reported, and left where it is.
     - A v1 file is never written: continuing its chat saves a copy (``record``).
-    - One host per history folder at a time. A second one restores the same newest chat,
-      and the last ``record`` of that chat wins; no file is damaged. The saves the user
-      did not ask for never replace what another host wrote, nor restore the file it
-      deleted: ``record_before_leaving`` and ``record_at_exit``.
+    - One host per history folder at a time. A second one restores the same newest chat. No save
+      replaces what another host wrote: who saves second goes on in a file of its own, and
+      both chats are listed. ``take_split_notice`` and ``record_before_leaving`` have the words for
+      the user. ``record`` writes a chat again that another host deleted;
+      ``record_before_leaving`` and ``record_at_exit``, which the user did not ask for, do not
+      restore its file.
     - An operation the user asked for that fails (a save, opening or deleting a chat)
       raises ``ConfigError`` with a message the host shows as is. The current session
       is unchanged then.
+    - The save after a turn never raises (``record_after_turn``): the turn ended well, whatever
+      becomes of its file.
+    - With no home folder and no ``LM_CHAT_STORAGE_PATH`` there is no place for the files, and the
+      host keeps its chats in memory only (``open_saved_chats``).
     - Only messages are saved. Provider settings, and with them API keys and request
       headers, are never part of a session.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
@@ -48,10 +59,11 @@ from .history import (
     NotReplaced,
     SessionSummary,
     generate_title,
+    goes_on_in,
     new_session_id,
 )
 
-__all__ = ["Clock", "SessionManager", "describe_session", "filter_sessions"]
+__all__ = ["Clock", "SessionManager", "describe_session", "filter_sessions", "open_saved_chats"]
 
 _LOG = logging.getLogger(__name__)
 
@@ -92,6 +104,57 @@ def _title(messages: Sequence[Message]) -> str:
     return DEFAULT_TITLE
 
 
+def _why_not_saved(exc: Exception) -> str:
+    """The reason of a failed save after a turn, for a notice."""
+    if isinstance(exc, ConfigError):
+        _LOG.warning("history: the chat was not saved: %s", exc)
+        return str(exc)
+    _LOG.error("history: the chat was not saved", exc_info=exc)
+    return "unexpected error. See the log for details."
+
+
+class _Save:
+    """One save, which any thread can write. ``before`` is the save that has to come first, if any.
+
+    ``write`` does it once. A second thread that calls it waits for the first one. So the host never
+    depends on a thread that has not started: it can do the save itself. Afterwards ``session`` says
+    what is in the file, and ``error`` why the save failed. After a failure the next save writes
+    everything that is missing, because its session has all the messages.
+    """
+
+    def __init__(self, store: HistoryStore, session: ChatSession, before: _Save | None) -> None:
+        self.session = session
+        self.error: Exception | None = None
+        self._store = store
+        self._before = before
+        self._done = False
+        self._lock = threading.Lock()
+
+    def write(self, limit_s: float | None = None) -> None:
+        """Do the save, or wait until it is done. A save that fails does not raise.
+
+        Raises:
+            TimeoutError: another thread is doing it, and did not end in ``limit_s`` seconds.
+        """
+        if not self._lock.acquire(timeout=-1 if limit_s is None else limit_s):
+            raise TimeoutError
+        try:
+            if self._done:
+                return
+            if self._before is not None:
+                self._before.write(limit_s)
+                left = self._before.session  # its file can have another name now
+                self.session = replace(self.session, id=left.id, stored=left.stored)
+                self._before = None
+            try:
+                self.session = self._store.save(self.session)
+            except Exception as exc:
+                self.error = exc
+            self._done = True
+        finally:
+            self._lock.release()
+
+
 class SessionManager:
     """The current session and the index of saved sessions (see the module docstring)."""
 
@@ -100,6 +163,8 @@ class SessionManager:
         self._clock = clock
         self._index: dict[str, SessionSummary] = {}
         self._current = self._fresh()
+        self._save: _Save | None = None  # the last one that a thread does, until its result is taken
+        self._split: str | None = None  # what ``take_split_notice`` returns
 
     @property
     def store(self) -> HistoryStore:
@@ -111,13 +176,71 @@ class SessionManager:
         """The session the host shows, as last recorded or opened."""
         return self._current
 
+    @property
+    def saved_count(self) -> int:
+        """How many messages of the current session are in its file, the first ones.
+
+        A save that a thread is doing does not count before ``finish_save``.
+        """
+        stored = self._current.stored
+        return 0 if stored is None else len(stored.messages)
+
     def summaries(self, query: str = "") -> tuple[SessionSummary, ...]:
         """Saved sessions, newest first, from the index (no disk access); see ``filter_sessions``."""
         ordered = sorted(self._index.values(), key=lambda s: (s.updated_at, s.id), reverse=True)
         return filter_sessions(ordered, query)
 
+    def finish_save(self, limit_s: float | None = None) -> str | None:
+        """Wait for the save that a thread is doing, if any. Returns why the chat was not saved, or None.
+
+        A host that closes calls it first, with the seconds that it can wait.
+
+        Raises:
+            TimeoutError: the save did not end in ``limit_s`` seconds. It goes on.
+        """
+        save = self._save
+        if save is None:
+            return None
+        save.write(limit_s)
+        self._save = None
+        self._note_split(save.session)
+        if save.error is not None:
+            old_id, self._current = self._current.id, save.session
+            if old_id != self._current.id and (listed := self._index.get(old_id)) is not None:
+                self._index[self._current.id] = replace(listed, id=self._current.id)  # an earlier save did it
+                if goes_on_in(old_id, self._current.id):
+                    del self._index[old_id]
+            return _why_not_saved(save.error)
+        self._set_saved(save.session)
+        return None
+
+    def take_split_notice(self) -> str | None:
+        """What to tell the user when a save after a turn left the current session in a file of its own.
+
+        That is so when another host had changed its file. Each time, it is returned once.
+        """
+        notice, self._split = self._split, None
+        return notice
+
+    def _note_split(self, saved: ChatSession) -> None:
+        """Keep the notice, if ``saved``, the current session as a save left it, is another chat now."""
+        old_id = self._current.id
+        if saved.id != old_id and not goes_on_in(old_id, saved.id):
+            self._split = (
+                f'"{saved.title}" had changed in another window, so yours goes on as a separate chat.'
+            )
+
+    def _finish_save_to_leave(self) -> None:
+        """``finish_save`` before another session takes the place of the current one.
+
+        Raises:
+            ConfigError: that save failed, and the current session has the only copy of the turn.
+        """
+        if (reason := self.finish_save()) is not None:
+            raise ConfigError(reason)
+
     def refresh(self) -> str | None:
-        """Re-read the saved sessions into the index. Returns a notice for the user, or None.
+        """Read the list of the saved sessions again. Returns a notice for the user, or None.
 
         Corrupt files are moved to the quarantine folder; other unreadable files are
         skipped. Both are named in the notice.
@@ -126,6 +249,7 @@ class SessionManager:
             ConfigError: the history directory exists but cannot be listed; the index
                 is unchanged.
         """
+        self.finish_save()
         scan = self._store.scan()
         moved: list[Path] = []
         skipped = list(scan.unreadable)
@@ -178,8 +302,9 @@ class SessionManager:
 
         Raises:
             ConfigError: it cannot be opened; the message says why. A corrupt file is
-                moved to the quarantine folder first.
+                moved to the quarantine folder first. Or the save that a thread was doing failed.
         """
+        self._finish_save_to_leave()
         if session_id == self._current.id:
             return self._current
         try:
@@ -188,17 +313,23 @@ class SessionManager:
             self._index.pop(session_id, None)
             raise ConfigError("That chat no longer exists.") from None
         except CorruptFileError as exc:
-            self._index.pop(session_id, None)
+            self._index.pop(Path(exc.file_name).stem, None)
             _LOG.warning("history: %s is not a valid session: %s", session_id, exc)
-            raise ConfigError(self._quarantine_note(f"{session_id}.json")) from None
+            raise ConfigError(self._quarantine_note(exc.file_name)) from None
         except ConfigError as exc:
             raise ConfigError(f"That chat could not be opened: {exc}") from None
+        self._index.pop(session_id, None)  # the list was old, and the chat has another id now
         self._current = session
         self._index[session.id] = _summary(session)
         return session
 
     def start_new(self) -> ChatSession:
-        """Make a new, empty session current. Nothing is written until it is recorded."""
+        """Make a new, empty session current. Nothing is written until it is recorded.
+
+        Raises:
+            ConfigError: the save that a thread was doing failed, so the current session stays.
+        """
+        self._finish_save_to_leave()
         self._current = self._fresh()
         return self._current
 
@@ -210,27 +341,65 @@ class SessionManager:
         Raises:
             ConfigError: the file could not be deleted.
         """
+        is_current = session_id == self._current.id
+        self.finish_save()
+        if is_current:  # that save can have given it another id
+            session_id = self._current.id
         self._store.delete(session_id)
         self._index.pop(session_id, None)
         if session_id != self._current.id:
             return False
         self._current = self._fresh()
+        self._split = None
         return True
 
     def record(self, messages: Sequence[Message]) -> None:
         """Set the messages of the current session and save it.
 
-        A new session is titled after its first user message. A session read from a v1
-        file gets a new id first: the chat goes on in a new file, and the v1 file stays
-        as it was, still listed.
+        A new session is titled after its first user message. A session read from a file of an older
+        version gets a new id and goes on in a new file (``app.history``). So does a session whose
+        file another host changed (``take_split_notice``).
 
         Raises:
             ConfigError: the file could not be written. The current session keeps the
                 messages, so the next ``record`` writes them all.
         """
+        self.finish_save()
         self._current = self._with(messages)
-        self._current = self._store.save(self._current)
-        self._index[self._current.id] = _summary(self._current)
+        saved = self._store.save(self._current)
+        self._note_split(saved)
+        self._set_saved(saved)
+
+    def record_after_turn(self, messages: Sequence[Message]) -> str | None:
+        """``record`` once a turn has ended. Returns why the chat was not saved, or None.
+
+        It never raises: the answer is there and the changes are made, so the host reports the
+        turn as it ended and shows the reason in a notice.
+        """
+        try:
+            self.record(messages)
+        except Exception as exc:
+            return _why_not_saved(exc)
+        return None
+
+    async def record_after_turn_async(self, messages: Sequence[Message]) -> str | None:
+        """``record_after_turn`` that leaves the disk to a thread, so the host does not wait for it.
+
+        The messages are in ``current`` at once. If the task is cancelled, the save goes on, or
+        the next method that is called does it.
+        """
+        try:
+            self._current = self._with(messages)
+            save = self._save = _Save(self._store, self._current, self._save)
+            try:
+                await asyncio.to_thread(save.write)
+            except RuntimeError:  # the event loop is closing and has no more threads
+                save.write()
+            if self._save is save:
+                return self.finish_save()
+        except Exception as exc:
+            return _why_not_saved(exc)
+        return None if save.error is None else _why_not_saved(save.error)
 
     def record_at_exit(self, messages: Sequence[Message]) -> None:
         """``record`` for a host that closes: the user did not ask for this save.
@@ -247,6 +416,7 @@ class SessionManager:
         Raises:
             ConfigError: nothing could be written; every existing file is unchanged.
         """
+        self.finish_save()
         session = self._with(messages)
         old_id = self._current.id
         result = self._save_if_unchanged(session)
@@ -266,6 +436,7 @@ class SessionManager:
             ConfigError: nothing was saved, also when the file cannot be checked or
                 replaced now: the user can try again. Every existing file is unchanged.
         """
+        self.finish_save()
         session = self._with(messages)
         old_id = self._current.id
         result = self._save_if_unchanged(session)
@@ -281,8 +452,7 @@ class SessionManager:
 
     def _save_if_unchanged(self, session: ChatSession) -> ChatSession | NotReplaced:
         """Save ``session``, the current one with new messages, unless another host touched its file."""
-        known = self._current.digest is not None
-        if self._current.legacy and known and self._store.is_missing(self._current.id):
+        if self._current.legacy and self._store.is_missing(self._current):
             return NotReplaced.MISSING
         result = self._store.save_if_unchanged(session)
         if not isinstance(result, NotReplaced):
@@ -290,7 +460,7 @@ class SessionManager:
         return result
 
     def _save_copy(self, session: ChatSession, reason: NotReplaced) -> None:
-        copy = self._store.save(replace(session, id=new_session_id(), digest=None))
+        copy = self._store.save(replace(session, id=new_session_id()))
         _LOG.warning(
             "history: the file of chat %s is %s; this window's chat was saved as %s",
             session.id,
@@ -300,14 +470,16 @@ class SessionManager:
         self._set_saved(copy)
 
     def _set_saved(self, session: ChatSession) -> None:
-        self._current = session
+        old_id, self._current = self._current.id, session
+        if goes_on_in(old_id, session.id):
+            self._index.pop(old_id, None)  # its file is not listed any more
         self._index[session.id] = _summary(session)
 
     def _with(self, messages: Sequence[Message]) -> ChatSession:
         """The current session with ``messages``; under a new id if its file is a v1 file."""
         session = self._current
         if session.legacy:
-            session = replace(session, id=new_session_id(), legacy=False, digest=None)
+            session = replace(session, id=new_session_id(), legacy=False)
         now = self._clock()
         title = session.title if session.title != DEFAULT_TITLE else _title(messages)
         created = session.created_at if session.messages else now
@@ -325,3 +497,15 @@ class SessionManager:
         except (ConfigError, ValueError) as exc:
             return f"That chat could not be read: {exc}"
         return f"That chat could not be read and was moved to {moved}."
+
+
+def open_saved_chats() -> tuple[SessionManager | None, str | None]:
+    """The saved chats of this user, for a host that starts.
+
+    When there is no place to save them (see the module docstring), None and a notice for the user.
+    """
+    try:
+        return SessionManager(HistoryStore()), None
+    except ConfigError as exc:
+        _LOG.warning("history: chats are not saved: %s", exc)
+        return None, f"Chats are not saved: {exc}."

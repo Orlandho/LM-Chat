@@ -308,6 +308,21 @@ class TestKitSceneGateway(omni.kit.test.AsyncTestCase):
         self.assertEqual(len(_undo_stack()), 0)
         self.assertEqual(len(_redo_stack()), 0)
 
+    async def test_a_move_that_makes_a_loop_is_refused(self) -> None:
+        """With the USD of Kit 110.4, Kit would never answer again (``scene/usd_loops.py``)."""
+        stage = cast("Any", omni.usd.get_context().get_stage())
+        names = ("Lamp", "Mid", "Base", "Other")
+        self._gateway.apply([CreatePrim(f"{_ROOT}/{name}", "Xform") for name in names])
+        for name, base in (("Lamp", "Mid"), ("Mid", "Base"), ("Other", "Lamp")):
+            stage.GetPrimAtPath(f"{_ROOT}/{name}").GetSpecializes().AddSpecialize(f"{_ROOT}/{base}")
+        before, entries = self._scene(), len(_undo_stack())
+        with self.assertRaises(SceneApplyError) as raised:
+            self._gateway.apply([MovePrim(f"{_ROOT}/Base", f"{_ROOT}/Lamp/Base")])
+        reason = f"cannot move {_ROOT}/Base: {_ROOT}/Lamp would reference itself"
+        self.assertEqual(raised.exception.reason, reason)
+        self.assertEqual(self._scene(), before)
+        self.assertEqual(len(_undo_stack()), entries)
+
     async def test_command_returning_false_raises(self) -> None:
         """``(False, None)`` from ``omni.kit.commands.execute`` fails the batch and rolls back."""
         before = self._scene()

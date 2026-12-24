@@ -29,3 +29,9 @@ def error_text(error: Exception) -> str:
     except UnicodeDecodeError as cut:
         text = cut.object.decode("utf-8", "replace")
     return without_session_argument(text)
+
+
+def first_line(error: Exception) -> str:
+    """The first line of ``error_text``, or the name of the type when there is no text."""
+    text = error_text(error).strip()
+    return text.splitlines()[0] if text else type(error).__name__

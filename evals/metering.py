@@ -202,6 +202,10 @@ class MeteredProvider(ChatProvider):
         """See ``ChatProvider.list_models``."""
         return await self._inner.list_models()
 
+    async def context_window(self, model: str) -> int | None:
+        """None: the question would be a request that is in no recording. The scenarios are short."""
+        return None
+
     async def aclose(self) -> None:
         """See ``ChatProvider.aclose``."""
         await self._inner.aclose()

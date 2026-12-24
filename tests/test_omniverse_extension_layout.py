@@ -79,6 +79,25 @@ def test_no_dependency_or_target_ties_the_extension_to_a_kit_version() -> None:
     assert set(data["package"]["writeTarget"].values()) == {False}
 
 
+def test_an_app_without_an_interface_can_load_the_extension() -> None:
+    """Kit does not bring what only the window needs, and the Kit tests ask for it (LMCHAT-104)."""
+    with (EXT_DIR / "config" / "extension.toml").open("rb") as handle:
+        data = tomllib.load(handle)
+    optional = {name for name, options in data["dependencies"].items() if options.get("optional")}
+    interface = {"omni.ui", "omni.kit.uiapp", "omni.kit.mainwindow"}
+    assert optional == interface | {"omni.client"}
+    (with_window,) = (test for test in data["test"] if test.get("name") != "startup")
+    assert "omni.kit.uiapp" in with_window["dependencies"]
+
+
+def test_every_kit_test_process_runs_without_a_window() -> None:
+    """A server has no display. Kit adds a ``startup`` process by itself, and only on CI without a window."""
+    with (EXT_DIR / "config" / "extension.toml").open("rb") as handle:
+        processes = tomllib.load(handle)["test"]
+    assert "startup" in [process.get("name") for process in processes]
+    assert all("--no-window" in process["args"] for process in processes)
+
+
 def test_release_has_a_zip_for_people_and_one_per_platform_for_the_registry(tmp_path: Path) -> None:
     from scripts.package_extension import build  # noqa: PLC0415
 

@@ -23,29 +23,39 @@ class AgentBudgets:
     ``max_calls_per_round``: calls beyond it get an error result without running.
     ``tool_timeout_s``: applies to awaiting tools (MCP); synchronous tools cannot be
         interrupted.
+    ``approval_timeout_s``: how long a call that needs an approval waits for the answer. Then
+        it is refused, and the turn goes on. None, the default: until somebody answers.
     """
 
     max_tool_rounds: int = 8
     max_repairs: int = 2
     max_calls_per_round: int = 8
     tool_timeout_s: float = 120.0
+    approval_timeout_s: float | None = None
 
     def __post_init__(self) -> None:
         if self.max_tool_rounds < 1 or self.max_calls_per_round < 1:
             raise ValueError("max_tool_rounds and max_calls_per_round must be >= 1")
         if self.max_repairs < 0 or self.tool_timeout_s <= 0:
             raise ValueError("max_repairs must be >= 0 and tool_timeout_s > 0")
+        if self.approval_timeout_s is not None and not self.approval_timeout_s > 0:
+            raise ValueError("approval_timeout_s must be > 0, or None for no limit")
 
 
 @dataclass(frozen=True, slots=True)
 class AgentSettings:
-    """Per-loop settings. ``system_prompt`` excludes the scene snapshot."""
+    """Per-loop settings. ``system_prompt`` excludes the scene snapshot.
+
+    ``context_window``: how many tokens a request and its answer can have together. None: the
+    provider is asked.
+    """
 
     model: str
     system_prompt: str
     budgets: AgentBudgets = field(default_factory=AgentBudgets)
     temperature: float | None = None
     snapshot_limits: SnapshotLimits = field(default_factory=SnapshotLimits)
+    context_window: int | None = None
 
 
 class AgentLoop(Protocol):
@@ -77,8 +87,12 @@ class AgentLoop(Protocol):
         7. Messages of ``history`` with ``unsent`` set are not sent. The loop tells the model
            which tools had run in that turn, if any can change something.
         8. A request that does not fit the model's context window, and had no text or tool
-           call yet, is sent again in a shorter form, twice at most, each time after
-           HistoryShortened. ``history`` and ``new_messages`` stay complete.
+           call yet, is sent again in a shorter form, three times at most, each time after
+           HistoryShortened. If an answer fills the window instead, the next request of that
+           conversation is the shorter one. ``history`` and ``new_messages`` stay complete.
+        9. A request that would be over a limit goes without the text of old tool results, and with
+           the oldest turns as an outline if that is not enough. HistoryShortened says so when
+           more is left out than before. A call never goes without its result.
     """
 
     def run_turn(self, history: Sequence[Message], user_message: Message) -> AsyncIterator[AgentEvent]:

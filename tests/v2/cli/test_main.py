@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import signal
 from collections.abc import AsyncIterator
 from dataclasses import replace
@@ -21,6 +22,7 @@ import pytest
 
 from orlandodorival.lm_chat.agent import CutBy, HistoryShortened
 from orlandodorival.lm_chat.agent.events import CUT_TEXTS, UNSENT_TEXT, shortened_text
+from orlandodorival.lm_chat.app.activity import ACTIVITY_LOGGER
 from orlandodorival.lm_chat.cli import main as cli_main
 from orlandodorival.lm_chat.cli.console import (
     EXIT_ERROR,
@@ -37,6 +39,7 @@ from orlandodorival.lm_chat.domain import (
     FinishReason,
     JsonObject,
     Message,
+    ProviderError,
     ProviderErrorKind,
     StreamError,
     StreamEvent,
@@ -44,7 +47,7 @@ from orlandodorival.lm_chat.domain import (
 )
 from orlandodorival.lm_chat.providers import ChatProvider, ModelInfo, ProviderConfig
 
-from ..agent.fakes import FakeProvider, error_round, text_round, tool_round
+from ..agent.fakes import FakeProvider, Script, error_round, text_round, tool_round
 from .helpers import (
     CRATE,
     CREATE_CRATE,
@@ -121,6 +124,16 @@ def test_without_a_terminal_a_write_is_denied_and_the_file_is_untouched(tmp_path
     assert "denied: stdin is not a terminal" in run.err.getvalue()
     assert "stage changes: denied (stdin is not a terminal)" in run.err.getvalue()
     assert "key: none" in run.err.getvalue()
+
+
+def test_the_rule_for_no_window_does_not_approve_for_the_command_line(tmp_path: Path) -> None:
+    run = Run(tmp_path, _crate_turn("I could not add it."))
+    write_settings(run.settings, approval_without_window="approve-writes")
+
+    assert run("--prompt", "Add a crate", "--save") == EXIT_OK
+
+    assert run.untouched
+    assert "denied: stdin is not a terminal" in run.err.getvalue()
 
 
 def test_approve_writes_and_save_as_write_another_file(tmp_path: Path) -> None:
@@ -544,6 +557,101 @@ def test_start_failure_exits_with_1(tmp_path: Path) -> None:
     assert "could not start the agent: no usable key" in err.getvalue()
 
 
+def _main_with(
+    provider: FakeProvider, environ: dict[str, str], *args: str, typed: str = ""
+) -> tuple[int, str, list[ProviderConfig]]:
+    """Run ``main`` with these variables: the exit code, stderr and what the provider was built from."""
+    err = io.StringIO()
+    built: list[ProviderConfig] = []
+
+    def factory(config: ProviderConfig) -> ChatProvider:
+        built.append(config)
+        return provider
+
+    code = main(
+        args,
+        stdin=Terminal(typed),
+        stdout=io.StringIO(),
+        stderr=err,
+        environ=environ,
+        provider_factory=factory,
+    )
+    return code, err.getvalue(), built
+
+
+def test_the_banner_shows_the_address_of_the_environment_without_its_password(tmp_path: Path) -> None:
+    environ = {
+        "LM_CHAT_PROVIDER": "openai",
+        "LM_CHAT_BASE_URL": "https://bob:pw-SENTINEL@gw.example/v1?key=SENTINEL",
+        "LM_CHAT_MODEL": "m-env",
+        "OPENAI_API_KEY": "sk-SENTINEL",
+    }
+    stage = str(copy_example(tmp_path))
+    code, err, built = _main_with(
+        FakeProvider(text_round("Hi.")), environ, "--stage", stage, "--prompt", "hi"
+    )
+
+    assert code == EXIT_OK
+    assert (built[0].base_url, built[0].api_key) == (environ["LM_CHAT_BASE_URL"], "sk-SENTINEL")
+    assert "LM-Chat CLI | OpenAI: m-env | key: env:OPENAI_API_KEY" in err
+    assert "server: https://gw.example/v1 (LM_CHAT_BASE_URL)" in err
+    assert "SENTINEL" not in err
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "message"),
+    [
+        (
+            "LM_CHAT_PROVIDER",
+            "nope",
+            "error: LM_CHAT_PROVIDER: unknown provider 'nope'; choose one of: Anthropic,",
+        ),
+        ("LM_CHAT_BASE_URL", "gw.example", "error: LM_CHAT_BASE_URL must be an http:// or https:// address"),
+    ],
+)
+def test_a_variable_that_is_not_valid_is_a_usage_error(
+    tmp_path: Path, name: str, value: str, message: str
+) -> None:
+    code, err, built = _main_with(FakeProvider(), {name: value}, "--stage", str(copy_example(tmp_path)))
+    assert code == EXIT_USAGE
+    assert message in err
+    assert built == []
+
+
+@pytest.mark.usefixtures("no_home")
+def test_with_no_home_only_a_path_with_a_tilde_is_an_error(tmp_path: Path) -> None:
+    stage = str(copy_example(tmp_path))
+    out = str(tmp_path / "out.usda")
+    provider = FakeProvider(text_round("Hi."))
+    code, err, _ = _main_with(
+        provider, {}, "--stage", stage, "--model", "m", "--prompt", "hi", "--save-as", out
+    )
+    assert code == EXIT_OK
+    assert "settings: built-in (this user has no home folder)" in err
+
+    for arguments, message in (
+        (("--stage", "~/s.usda"), "error: --stage: no home folder is known for '~' in "),
+        (
+            ("--stage", stage, "--save-as", "~/o.usda"),
+            "error: --save-as: no home folder is known for '~' in ",
+        ),
+        (("--stage", "~/s.usda", "--save-as", out, "--overwrite"), "error: --stage: no home folder is known"),
+    ):
+        code, err, _ = _main_with(FakeProvider(), {}, *arguments)
+        assert code == EXIT_USAGE
+        assert message in err
+
+
+@pytest.mark.usefixtures("no_home")
+def test_with_no_home_saving_to_a_tilde_does_not_end_the_session(tmp_path: Path) -> None:
+    stage = str(copy_example(tmp_path))
+    typed = f"/save ~/o.usda\n/save {tmp_path / 'o.usda'}\n/quit\n"
+    code, err, _ = _main_with(FakeProvider(), {}, "--stage", stage, "--model", "m", typed=typed)
+    assert code == EXIT_OK
+    assert "no home folder is known for '~' in " in err
+    assert (tmp_path / "o.usda").is_file()
+
+
 def test_repl_with_approval_undo_and_save(tmp_path: Path) -> None:
     script = "\n".join(["Add a crate", "y", "/save", "/undo", "/undo", "/help", "/bogus", "", "/quit"]) + "\n"
     run = Run(tmp_path, _crate_turn("Added it."), stdin=Terminal(script))
@@ -888,6 +996,136 @@ def test_sigint_before_the_session_starts_stops_the_run(tmp_path: Path) -> None:
     assert signal.getsignal(signal.SIGINT) is before
 
 
+async def _sigterm_then_hang() -> AsyncIterator[StreamEvent]:
+    """A provider round during which the system stops the process."""
+    yield TextDelta("thinking")
+    signal.raise_signal(signal.SIGTERM)
+    await asyncio.Event().wait()
+
+
+def _changes_then(last: Script) -> FakeProvider:
+    return FakeProvider(
+        tool_round(apply_call("c1", CREATE_CRATE)), tool_round(apply_call("c2", CREATE_LID)), last
+    )
+
+
+def test_sigterm_ends_the_session_and_says_how_many_changes_are_lost(tmp_path: Path) -> None:
+    before = signal.getsignal(signal.SIGTERM)
+    provider = _changes_then(_sigterm_then_hang)
+    run = Run(tmp_path, provider)
+
+    assert run("--prompt", "go", "--prompt", "never", "--approve-writes", "--save") == 143
+
+    assert "2 changes were not saved: SIGTERM ended the session." in run.err.getvalue()
+    assert run.err.getvalue().endswith("lmchat: stopped by SIGTERM\n")
+    assert run.untouched
+    assert len(provider.requests) == 3  # the second prompt never ran
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_sigterm_in_json_gives_the_number_of_lost_changes(tmp_path: Path) -> None:
+    run = Run(tmp_path, _changes_then(_sigterm_then_hang))
+
+    assert run("--prompt", "go", "--approve-writes", "--json") == 143
+
+    end = run.json_lines()[-1]
+    assert (end["type"], end["changes"], end["path"]) == ("not_saved", 2, str(run.stage.resolve()))
+
+
+def test_sigterm_during_run_python_stops_the_code_and_ends_the_session(tmp_path: Path) -> None:
+    code = "import signal\nstage.DefinePrim('/World/Lid')\nsignal.raise_signal(signal.SIGTERM)\n"
+
+    async def wait_for_the_network() -> AsyncIterator[StreamEvent]:
+        await asyncio.Event().wait()  # a real provider waits here, where the cancellation arrives
+        yield TextDelta("not reached")
+
+    provider = FakeProvider(
+        tool_round(apply_call("c1", CREATE_CRATE)),
+        tool_round(("p1", "run_python", json.dumps({"code": code}))),
+        wait_for_the_network,
+    )
+    run = Run(tmp_path, provider, stdin=Terminal("go\ny\ny\n"))
+
+    assert run("--enable-run-python") == 143
+
+    assert "1 change was not saved: SIGTERM ended the session." in run.err.getvalue()  # not the code's
+    assert "<- run_python error" in run.out.getvalue()
+
+
+class _SigtermAtThePrompt(Terminal):
+    """Input whose end is a SIGTERM at the prompt instead of an end of input."""
+
+    def readline(self, size: int | None = -1) -> str:
+        line = super().readline(-1 if size is None else size)
+        if not line:
+            handler = signal.getsignal(signal.SIGTERM)
+            assert callable(handler)
+            handler(signal.SIGTERM, None)  # this is the reader thread, where raise_signal would not do
+        return line
+
+
+@pytest.mark.parametrize(
+    ("commands", "lost"),
+    [
+        ("/save", None),
+        ("/undo", None),
+        ("/save\n/undo", "1 change was"),
+        ("/save\ngo", "1 change was"),
+        ("go", "2 changes were"),
+    ],
+)
+def test_sigterm_at_the_prompt_counts_from_the_last_save(
+    tmp_path: Path, commands: str, lost: str | None
+) -> None:
+    provider = FakeProvider(
+        tool_round(apply_call("c1", CREATE_CRATE)),
+        text_round("Done."),
+        tool_round(apply_call("c2", CREATE_LID)),
+        text_round("Done."),
+    )
+    run = Run(tmp_path, provider, stdin=_SigtermAtThePrompt(f"go\n{commands}\n"))
+
+    assert run("--approve-writes") == 143
+
+    if lost is None:
+        assert "not saved" not in run.err.getvalue()
+    else:
+        assert f"{lost} not saved: SIGTERM ended the session." in run.err.getvalue()
+
+
+def test_sigterm_before_the_session_starts_stops_the_run(tmp_path: Path) -> None:
+    class SlowStart(FakeProvider):
+        async def list_models(self) -> tuple[ModelInfo, ...]:
+            signal.raise_signal(signal.SIGTERM)
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    run = Run(tmp_path, SlowStart())
+    write_settings(run.settings, model="")
+
+    assert run("--prompt", "hi") == 143
+
+    assert "lmchat: stopped by SIGTERM" in run.err.getvalue()
+
+
+def test_sigterm_while_the_session_closes_does_not_change_how_it_ended(tmp_path: Path) -> None:
+    class SlowClose(FakeProvider):
+        closed = False
+
+        async def aclose(self) -> None:
+            signal.raise_signal(signal.SIGTERM)
+            await asyncio.sleep(0.05)  # long enough for a cancellation to arrive
+            self.closed = True
+
+    provider = SlowClose(tool_round(apply_call("c1", CREATE_CRATE)), text_round("Done."))
+    run = Run(tmp_path, provider)
+
+    assert run("--prompt", "go", "--approve-writes", "--save") == EXIT_OK
+
+    assert provider.closed
+    assert CRATE_DEF in run.stage.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     "args",
     [
@@ -944,3 +1182,98 @@ def test_other_missing_modules_are_not_hidden(tmp_path: Path, monkeypatch: pytes
     monkeypatch.setattr(cli_main, "open_stage", broken)
     with pytest.raises(ModuleNotFoundError):
         Run(tmp_path, FakeProvider())("--prompt", "hi")
+
+
+# The record of what the agent did, and its state (LMCHAT-106)
+
+
+def _talk() -> FakeProvider:
+    """An edit that is approved, code that is refused, and an error of the server at the end."""
+    return FakeProvider(
+        tool_round(apply_call("c1", CREATE_CRATE), ("c2", "run_python", '{"code": "print(1)"}')),
+        [StreamError(ProviderErrorKind.AUTH, "wrong key for the crate", 401)],
+    )
+
+
+TALK = ("--prompt", "Add a crate", "--approve-writes", "--enable-run-python")
+
+
+@pytest.mark.parametrize("output", [(), ("--json",)], ids=["text", "json"])
+def test_the_record_is_on_stderr_and_only_when_it_is_asked_for(
+    tmp_path: Path, output: tuple[str, ...], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    plain = Run(tmp_path, _talk())
+    assert plain(*TALK, *output) == EXIT_ERROR
+    assert [record for record in caplog.records if record.name == ACTIVITY_LOGGER] == []
+    recorded = Run(tmp_path, _talk())
+    assert recorded(*TALK, *output, "--activity-log", "json") == EXIT_ERROR
+
+    assert recorded.out.getvalue() == plain.out.getvalue()
+    lines = recorded.err.getvalue().splitlines()
+    ours = [line for line in lines if line.startswith('{"type": ')]
+    # The rest is what it was, with no line twice: that of the failed turn is a warning.
+    assert [line for line in lines if line not in ours] == plain.err.getvalue().splitlines()
+    edit, code, turn = map(json.loads, ours)
+    assert (edit["tool"], edit["outcome"], edit["decided_by"]) == (
+        "apply_scene_ops",
+        "ok",
+        "option:--approve-writes",
+    )
+    assert (code["tool"], code["outcome"], code["decided_by"]) == ("run_python", "auto_denied", "no_terminal")
+    assert (turn["type"], turn["outcome"], turn["error"]) == ("turn", "provider_error", "auth")
+    assert "crate" not in "".join(ours).lower()
+
+
+def test_each_line_of_the_record_is_json_in_a_session_through_a_pipe(tmp_path: Path) -> None:
+    """There is no Enter of a person after the prompt, which is on stderr too."""
+    streams: list[str] = []
+    for options in ((), ("--activity-log", "json")):
+        provider = FakeProvider(text_round("Hi."), text_round("Bye."))
+        run = Run(tmp_path, provider, stdin=io.StringIO("Hi\nBye\n"))
+        assert run(*options) == EXIT_OK
+        streams.append(run.err.getvalue())
+    plain, recorded = streams
+    assert plain.endswith("\nyou> \nyou> \nyou> \n")  # as always, when nobody asked for the record
+    lines = [line for line in recorded.splitlines() if '"type"' in line]
+    assert [json.loads(line)["outcome"] for line in lines] == ["completed", "completed"]
+
+
+def test_after_the_record_the_logger_is_as_it_was(tmp_path: Path) -> None:
+    """``main`` can run again in the same process, and then without the record."""
+    logger = logging.getLogger(ACTIVITY_LOGGER)
+    logger.setLevel(logging.ERROR)
+    try:
+        run = Run(tmp_path, _talk())
+        run(*TALK, "--activity-log", "text")
+        assert "LM-Chat turn: turn=" in run.err.getvalue()
+        assert (logger.level, logger.propagate, logger.handlers) == (logging.ERROR, True, [])
+    finally:
+        logger.setLevel(logging.NOTSET)
+
+
+@pytest.mark.parametrize("output", [(), ("--json",)], ids=["text", "json"])
+def test_status_says_how_the_agent_is_doing(tmp_path: Path, output: tuple[str, ...]) -> None:
+    class Off(FakeProvider):
+        async def list_models(self) -> tuple[ModelInfo, ...]:
+            raise ProviderError(ProviderErrorKind.NETWORK, "cannot reach\x1b[2J it")
+
+    typed = "/status\nAdd a crate\ny\n/STATUS please\n/quit\n"
+    run = Run(tmp_path, Off(*_crate_turn()._scripts), stdin=Terminal(typed))  # pyright: ignore[reportPrivateUsage]
+    assert run(*output) == EXIT_OK
+    if output:
+        before, after = (line for line in run.json_lines() if line["type"] == "status")
+        assert before.pop("message") != after.pop("message")
+        expected: JsonObject = {
+            "type": "status",
+            "connection": "not_connected",
+            "why": "cannot reach\\u001b[2J it",
+            "model": "m-1",
+            "mcp_servers": {},
+            "turn_running": False,
+        }
+        assert before == {**expected, "unsaved_changes": False}
+        assert after == {**expected, "unsaved_changes": True}
+        return
+    shown = "Model m-1: not connected (cannot reach\\u001b[2J it)\nMCP servers: none\nChanges not saved: "
+    assert [text[:3] for text in run.err.getvalue().split(shown)[1:]] == ["no\n", "yes"]

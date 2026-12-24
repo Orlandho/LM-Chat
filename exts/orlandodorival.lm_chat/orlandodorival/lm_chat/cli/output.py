@@ -16,7 +16,10 @@ script can follow a turn. Every object has a ``type``:
   ``turn_finished``): the request failed before any output and is sent again after the wait;
 - ``history_shortened``: ``step`` and ``error`` (as above): the request did not fit the
   model's context window and is sent again with the earlier turns as an outline (``step`` 1),
-  or also with long tool results of this turn cut (2). The later requests of the turn too;
+  or also with long tool results of this turn cut (2). The later requests of the turn too.
+  ``error`` is null when no request failed: an earlier answer had filled the window. With
+  ``results`` and ``turns``, the conversation got long and no request failed either: that many old
+  tool results go without their text, and that many of the oldest turns as an outline;
 - ``text_delta`` and ``reasoning_delta``: ``text``;
 - ``approval``: ``call_id``, ``tool``, ``effect``, ``decision`` (``approved`` or
   ``denied``) and ``source`` (``user``, ``policy``, ``session`` or ``no_terminal``). One
@@ -33,8 +36,12 @@ script can follow a turn. Every object has a ``type``:
   ``content_filter`` or ``context_window``), ``error`` (null, or ``kind``, ``message``,
   ``status``). A turn that Ctrl-C cancelled has one, with the reason ``stopped`` and before
   ``cancelled``, only if a call that can change something had started;
+- ``status``, for ``/status``: ``connection`` (``connected``, ``not_connected`` or ``unknown``), ``why``
+  (what is wrong, or empty), ``model``, ``mcp_servers`` (an object: the name of each one, and whether it
+  runs), ``turn_running``, ``unsaved_changes`` and ``message``, the same for a person;
 - notices: ``cancelled``, ``undo``, ``saved``, ``not_saved``, ``error``, ``info``,
-  each with a ``message`` and sometimes a ``path``.
+  each with a ``message`` and sometimes a ``path``. ``not_saved`` has ``changes`` too, how many
+  are lost, when the session was stopped before its end (SIGTERM, SIGHUP, a second Ctrl-C).
 
 Strings are escaped to ASCII, so the stream is safe on any console encoding.
 """
@@ -198,8 +205,13 @@ def event_json(event: AgentEvent) -> JsonObject:
                 "delay_s": delay_s,
                 "error": _error_json(error),
             }
-        case HistoryShortened(step=step, error=error):
-            payload = {"type": "history_shortened", "step": step, "error": _error_json(error)}
+        case HistoryShortened(step=step, error=error, results=results, turns=turns):
+            payload = {
+                "type": "history_shortened",
+                "step": step,
+                "error": _error_json(error) if error is not None else None,
+                **({"results": results, "turns": turns} if results or turns else {}),
+            }
         case ToolCallStarted(call=call, effect=effect):
             payload = {
                 "type": "tool_call_started",

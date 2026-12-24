@@ -17,9 +17,10 @@ from pathlib import Path
 
 import pytest
 
-from orlandodorival.lm_chat.agent import AgentBudgets
+from orlandodorival.lm_chat.agent import AgentBudgets, ApprovalRule
 from orlandodorival.lm_chat.app.settings import (
     SCHEMA_VERSION,
+    ActivityLog,
     AppSettings,
     ProviderProfile,
     SettingsStore,
@@ -165,6 +166,35 @@ def test_v2_round_trip(tmp_path: Path) -> None:
     store = SettingsStore(tmp_path / "dir" / "settings.json")
     store.save(_sample())
     assert store.load() == _sample()
+
+
+def test_the_context_window_of_a_profile_is_read_and_written_back(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    sample = _sample()
+    first, second = sample.profiles
+    with_window = replace(sample, profiles=(first, replace(second, context_window=8192)))
+    SettingsStore(path).save(with_window)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert [profile.get("context_window", "not there") for profile in data["profiles"]] == ["not there", 8192]
+    assert SettingsStore(path).load() == with_window
+
+
+@pytest.mark.parametrize("value", [0, -1, 8192.5, "8192", True, [8192]], ids=repr)
+def test_a_context_window_that_is_not_valid_is_left_out_with_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: object
+) -> None:
+    path = tmp_path / "settings.json"
+    SettingsStore(path).save(_sample())
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["profiles"][1]["context_window"] = value
+    _write(path, data)
+    with caplog.at_level(logging.WARNING):
+        assert SettingsStore(path).load() == _sample()  # the profile stays
+    (warning,) = [r.getMessage() for r in caplog.records]
+    assert warning == (
+        "settings: 'context_window' of profile 'Local' skipped: it must be a whole number above 0, "
+        "without quotes"
+    )
 
 
 def test_default_settings_round_trip_every_provider_kind(tmp_path: Path) -> None:
@@ -335,6 +365,184 @@ def test_python_in_kit_round_trip(tmp_path: Path, allowed: bool) -> None:
     store.save(settings)
     assert json.loads(store.path.read_text(encoding="utf-8"))["allow_python_in_kit"] is allowed
     assert store.load() == settings
+
+
+# What a host with nobody to ask answers
+
+
+DENIES = "without a window, 'deny-all' is used"  # the command line reads the file too, and its options decide
+NOT_VALID = f"settings: 'approval_without_window' must be 'deny-all' or 'approve-writes'; {DENIES}"
+TWICE = f"settings: 'approval_without_window' is in the file more than once; {DENIES}"
+
+
+def _rule_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [m for m in caplog.messages if "approval_without_window" in m]
+
+
+@pytest.mark.parametrize("file", [{"schema_version": SCHEMA_VERSION}, V1_FILE], ids=["v2", "v1"])
+def test_changes_without_a_window_are_refused_until_the_file_approves_them(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, file: dict[str, object]
+) -> None:
+    assert default_settings().approval_without_window is ApprovalRule.DENY_ALL  # a new installation
+    path = tmp_path / "settings.json"
+    _write(path, file)  # as an older version wrote it
+    denies = SettingsStore(path).load()
+    assert denies.approval_without_window is ApprovalRule.DENY_ALL
+    _write(path, {**file, "approval_without_window": "deny-all"})
+    assert SettingsStore(path).load() == denies
+    _write(path, {**file, "approval_without_window": "approve-writes"})
+    assert SettingsStore(path).load() == replace(denies, approval_without_window=ApprovalRule.APPROVE_WRITES)
+    assert _rule_warnings(caplog) == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Approve-Writes",
+        " approve-writes",
+        "approve_writes",
+        "APPROVE_WRITES",
+        "approve-all",
+        "ask",
+        "",
+        True,
+        1,
+        None,
+        ["approve-writes"],
+        {"approve-writes": True},
+        PLACEHOLDER,
+    ],
+    ids=repr,
+)
+def test_a_rule_that_is_not_one_of_them_refuses_changes(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: object
+) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, {"schema_version": SCHEMA_VERSION, "approval_without_window": value})
+    assert SettingsStore(path).load().approval_without_window is ApprovalRule.DENY_ALL
+    assert _rule_warnings(caplog) == [NOT_VALID]  # it names the valid values, not the one of the file
+
+
+@pytest.mark.parametrize(
+    ("values", "rule", "warnings"),
+    [
+        (('"deny-all"', '"approve-writes"'), ApprovalRule.DENY_ALL, [TWICE]),
+        (('"approve-writes"', '"deny-all"'), ApprovalRule.DENY_ALL, [TWICE]),
+        (("null", '"approve-writes"', '"approve-writes"'), ApprovalRule.DENY_ALL, [TWICE]),
+        (('"approve-writes"', '"approve-writes"'), ApprovalRule.APPROVE_WRITES, []),
+    ],
+)
+def test_a_rule_that_the_file_has_twice_refuses_changes_unless_all_approve(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    values: tuple[str, ...],
+    rule: ApprovalRule,
+    warnings: list[str],
+) -> None:
+    path = tmp_path / "settings.json"
+    fields = ", ".join(f'"approval_without_window": {value}' for value in values)
+    path.write_text(f'{{"schema_version": 2, {fields}}}', encoding="utf-8")
+    assert SettingsStore(path).load().approval_without_window is rule
+    assert _rule_warnings(caplog) == warnings
+
+
+# The record of what the agent did
+
+
+def _activity_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [m for m in caplog.messages if "activity" in m]
+
+
+@pytest.mark.parametrize("file", [{"schema_version": SCHEMA_VERSION}, V1_FILE], ids=["v2", "v1"])
+def test_the_host_decides_about_the_activity_log_until_the_file_does(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, file: dict[str, object]
+) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, file)
+    old = SettingsStore(path).load()
+    assert (old.activity_log, old.activity_detail) == (None, False)
+    for style in ActivityLog:
+        _write(path, {**file, "activity_log": style.value, "activity_detail": True})
+        assert SettingsStore(path).load() == replace(old, activity_log=style, activity_detail=True)
+    assert _activity_warnings(caplog) == []
+
+
+@pytest.mark.parametrize("value", ["JSON", " json", "on", "", True, 1, ["json"], PLACEHOLDER], ids=repr)
+def test_an_activity_log_that_is_not_one_of_them_is_the_default_of_the_host(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: object
+) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, {"schema_version": SCHEMA_VERSION, "activity_log": value})
+    assert SettingsStore(path).load().activity_log is None
+    assert _activity_warnings(caplog) == [
+        "settings: 'activity_log' must be 'text', 'json' or 'off'; the default is used"
+    ]
+
+
+@pytest.mark.parametrize("value", ['"true"', "1", "null", '"yes"', "false, " + '"activity_detail": true'])
+def test_the_texts_of_errors_stay_out_unless_the_file_says_true_once(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: str
+) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(f'{{"schema_version": 2, "activity_detail": {value}}}', encoding="utf-8")
+    assert SettingsStore(path).load().activity_detail is False
+    (warning,) = _activity_warnings(caplog)
+    assert warning.startswith("settings: 'activity_detail' ")
+    assert warning.endswith("; it stays off")
+
+
+@pytest.mark.parametrize("style", [None, *ActivityLog])
+@pytest.mark.parametrize("detail", [True, False])
+def test_the_activity_log_round_trip(tmp_path: Path, style: ActivityLog | None, detail: bool) -> None:
+    store = SettingsStore(tmp_path / "settings.json")
+    settings = replace(_sample(), activity_log=style, activity_detail=detail)
+    store.save(settings)
+    assert store.load() == settings
+
+
+@pytest.mark.parametrize("rule", ApprovalRule)
+@pytest.mark.parametrize("limit", [None, 50.0])
+def test_the_rule_and_the_limit_to_answer_round_trip(
+    tmp_path: Path, rule: ApprovalRule, limit: float | None
+) -> None:
+    store = SettingsStore(tmp_path / "settings.json")
+    settings = replace(
+        _sample(), approval_without_window=rule, budgets=AgentBudgets(approval_timeout_s=limit)
+    )
+    store.save(settings)
+    written = json.loads(store.path.read_text(encoding="utf-8"))
+    assert written["approval_without_window"] == rule.value
+    assert written["budgets"]["approval_timeout_s"] == limit
+    assert store.load() == settings
+
+
+@pytest.mark.parametrize(
+    ("value", "limit"),
+    [
+        (50, 50.0),
+        (0.5, 0.5),
+        (None, None),
+        (0, None),
+        (-1, None),
+        ("50", None),
+        (True, None),
+        (10**400, None),
+    ],
+    ids=lambda value: repr(value)[:20],
+)
+def test_the_limit_to_answer_comes_from_the_budgets(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: object, limit: float | None
+) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, {"schema_version": SCHEMA_VERSION, "budgets": {"approval_timeout_s": value}})
+    assert SettingsStore(path).load().budgets == AgentBudgets(approval_timeout_s=limit)
+    assert ("'budgets'" in caplog.text) is (limit is None and value is not None)
+
+
+def test_a_limit_to_answer_added_to_a_v1_file_counts(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, {**V1_FILE, "budgets": {"approval_timeout_s": 50}})
+    assert SettingsStore(path).load().budgets == AgentBudgets(approval_timeout_s=50.0)
 
 
 def test_env_var_wins_over_the_file_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -522,6 +730,84 @@ def test_no_valid_profile_falls_back_to_defaults(tmp_path: Path) -> None:
     path = tmp_path / "settings.json"
     _write(path, {"schema_version": 2, "profiles": []})
     assert SettingsStore(path).load().profiles == default_settings().profiles
+
+
+@pytest.mark.parametrize("profiles", [[], {}, "LM Studio", ["LM Studio"], [{"name": "Mine"}]])
+def test_profiles_that_cannot_be_used_have_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, profiles: object
+) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, {"schema_version": 2, "profiles": profiles})
+    assert SettingsStore(path).load().profiles == default_settings().profiles
+    assert "no valid provider profile" in caplog.text
+    assert ("provider profile #1 skipped" in caplog.text) is (isinstance(profiles, list) and profiles != [])
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        {"profile": [{"name": "Mine", "base_url": "http://localhost:1/v1"}]},
+        {"schema_version": 2, "base_url": "http://localhost:1/v1"},
+        {"providers": {"Mine": "http://localhost:1/v1"}},
+    ],
+)
+def test_a_profile_in_the_wrong_place_has_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, file: dict[str, object]
+) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, file)
+    assert SettingsStore(path).load().profiles == default_settings().profiles
+    assert "no valid provider profile" in caplog.text
+    assert ("provider profile 'Mine' skipped" in caplog.text) is ("providers" in file)
+    assert "localhost" not in caplog.text
+
+
+def test_only_what_is_not_about_profiles_can_go_without_that_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A new field of the settings has to be added to the list too."""
+    path = tmp_path / "settings.json"
+    everything = to_json(default_settings())
+    del everything["profiles"]
+    _write(path, everything)
+    assert SettingsStore(path).load() == default_settings()
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("file", [{}, {"allow_python_in_kit": True}, {"budgets": {"max_tool_rounds": 3}}])
+def test_a_file_with_only_what_the_user_changed_has_no_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, file: dict[str, object]
+) -> None:
+    """The prompt of Kit tells the user to make such a file."""
+    path = tmp_path / "settings.json"
+    _write(path, file)
+    assert SettingsStore(path).load().profiles == default_settings().profiles
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("value", [True, "30", 0, -1, [], pytest.param(10**400, id="huge")])
+@pytest.mark.parametrize("field", ["request_timeout_s", "connect_timeout_s"])
+def test_a_time_of_a_profile_that_is_not_valid_is_the_default_with_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, field: str, value: object
+) -> None:
+    path = tmp_path / "settings.json"
+    profile = {"name": "Mine", "base_url": "http://localhost:1/v1"}
+    _write(path, {"schema_version": 2, "profiles": [profile]})
+    usual = SettingsStore(path).load()
+    assert not caplog.records
+    _write(path, {"schema_version": 2, "profiles": [{**profile, field: value}]})
+    assert SettingsStore(path).load() == usual
+    assert f"'{field}' of a provider profile must be a number above 0" in caplog.text
+
+
+@pytest.mark.parametrize("field", ["tool_timeout_s", "approval_timeout_s"])
+def test_true_is_not_a_limit_of_one_second(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, field: str
+) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, {"schema_version": 2, "budgets": {field: True}})
+    assert SettingsStore(path).load().budgets == AgentBudgets()
+    assert "'budgets' has a value of the wrong type" in caplog.text
 
 
 def test_unknown_profile_raises_config_error() -> None:

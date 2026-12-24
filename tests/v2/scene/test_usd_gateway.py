@@ -11,6 +11,7 @@ import pytest
 
 from orlandodorival.lm_chat.domain.errors import SceneApplyError
 from orlandodorival.lm_chat.domain.scene import (
+    MAX_PATH_LEVELS,
     ApplyResult,
     BindMaterial,
     CreatePrim,
@@ -37,6 +38,15 @@ def test_create_prim(usd: UsdApi) -> None:
     result = usd.gateway.UsdSceneGateway(stage).apply([CreatePrim("/World/Box", "Cube")])
     assert result == ApplyResult(applied=1, created_paths=("/World/Box",))
     assert stage.GetPrimAtPath("/World/Box").GetTypeName() == "Cube"
+
+
+def test_create_prim_at_the_deepest_level_that_is_allowed(usd: UsdApi) -> None:
+    stage = usd.new_world()
+    deepest = "/World" + "/Level" * (MAX_PATH_LEVELS - 1)
+    result = usd.gateway.UsdSceneGateway(stage).apply([CreatePrim(deepest, "Cube")])
+    assert result == ApplyResult(applied=1, created_paths=(deepest,))
+    with pytest.raises(ValueError, match=f"{MAX_PATH_LEVELS + 1} levels, and at most {MAX_PATH_LEVELS}"):
+        CreatePrim(f"{deepest}/Level", "Cube")
 
 
 def test_delete_prims_with_descendants(usd: UsdApi) -> None:

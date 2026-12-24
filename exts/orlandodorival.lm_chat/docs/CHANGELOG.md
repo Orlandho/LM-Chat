@@ -3,6 +3,27 @@
 The main changes of each version. The full list is at
 https://github.com/Orlandho/LM-Chat/blob/main/docs/CHANGELOG.md
 
+## 2.1.0
+
+Other AIs on your open scene, long chats that stay fast, and LM Chat without a window.
+
+- Claude Code, Codex and other AIs on your computer can work on the scene that is open. It is off until you turn it on
+  under "Other AIs (MCP)", and you approve each change in LM Chat.
+- LM Chat connects by itself when you start the model after Omniverse. MCP servers that go down come back too.
+- Long chats stay within what the model can read, and a notice says when old turns go shortened. The chat itself stays
+  complete.
+- Chats save in the background. Chats of 2.0 open as before; what you add to one goes to a new file that 2.0 does not
+  see.
+- The question before a change shows all of it, and says at the top if something is deleted.
+- LM Chat also starts in an app without an interface, for servers. Nobody can approve there, so it only reads unless you
+  allow edits in the settings.
+- A move that would make Omniverse hang is refused with the reason.
+
+Before you update
+
+- If your computer has a proxy in `HTTP_PROXY` and your model runs on another computer of your network, add that
+  computer to `NO_PROXY`.
+
 ## 2.0.2
 
 LM Chat on Kit 110.4, the stable version of Omniverse.

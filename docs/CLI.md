@@ -7,7 +7,9 @@ The CLI runs the same agent loop as the Kit window on one USD file, with usd-cor
 of Kit. It builds the agent with the same `build_services` (`app/compose.py`); only the
 scene gateway (`scene/usd_file.py`), the approval prompt and `run_python` differ.
 
-**Install.** Python 3.11 to 3.14, from a clone, in a virtual environment:
+**Install.** On a Linux server, [as the command `lmchat`](LINUX_SERVER.md), which also says how to run it as a
+service or in Docker. It takes the place of `python -m orlandodorival.lm_chat.cli` below. From a clone,
+with Python 3.11 to 3.14, in a virtual environment:
 
 ```bash
 pip install aiohttp==3.14.5 usd-core==26.11   # or: pip install -r requirements-test.txt
@@ -27,13 +29,22 @@ python -m orlandodorival.lm_chat.cli --stage scene.usda --provider gemini --mode
 | Option | Effect |
 |---|---|
 | `--provider NAME`, `--model ID` | Profile (`lm_studio`, `ollama`, `openai`, `anthropic`, `gemini`, `gemini_openai`, `nvidia`, or one from the settings file) and model. Keys come from the environment, as in [CONFIGURATION.md](CONFIGURATION.md). |
-| `--settings FILE`, `--no-mcp` | Settings file (default: the one Kit uses); do not start its MCP servers. |
+| `--settings FILE`, `--no-mcp` | Settings file (default: `$LM_CHAT_SETTINGS_PATH`, else the one Kit uses); do not start its MCP servers. |
 | `--prompt TEXT` | Run this turn and exit instead of the REPL. Repeat it for more turns. |
-| `--approve-writes`, `--deny-all` | Approve stage changes without asking, or deny every change. |
+| `--approve-writes`, `--deny-all` | Approve stage changes without asking, or deny every change. The field `approval_without_window` of the settings file, and its variable, are only for Kit without a window: they do nothing here. |
 | `--save`, `--save-as FILE` | At the end, write the changes back to the stage file, or to another `.usda`, `.usdc` or `.usd` file. |
 | `--overwrite` | Let `--save-as` and `/save FILE` replace an existing file. |
 | `--enable-run-python` | Offer `run_python`, run in the CLI process. Off by default. The field `allow_python_in_kit` of the settings file is only for Kit: it does not turn it on here. |
 | `--json` | One JSON object per event on stdout (format in `cli/output.py`). |
+| `--activity-log text`, `json` or `off` | [One line on stderr for each turn and each tool call](CONFIGURATION.md#what-the-agent-did): the time, the tokens, who approved and how it ended, without keys or texts of the chat. By default there is none, unless the settings file or `LM_CHAT_ACTIVITY_LOG` asks for it. What goes to stdout does not change. |
+
+**Servers and containers.** `LM_CHAT_PROVIDER`, `LM_CHAT_BASE_URL`, `LM_CHAT_MODEL` and
+`LM_CHAT_SETTINGS_PATH` replace the settings file, and `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` name
+the proxy: see [CONFIGURATION.md](CONFIGURATION.md#environment-variables). An option wins over its
+variable. The CLI needs no home folder and no disk that can be written, except to save.
+
+**Tools.** The line `tools:` at the start (`tools` in the first object of `--json`) lists those that there are
+then. An MCP server that starts later adds its own from the next request on.
 
 **Approvals.** READ tools run without asking. Each WRITE call (`apply_scene_ops`) and each
 EXTERNAL call (`run_python`, MCP) shows the tool, its effect and a preview, then asks
@@ -44,16 +55,34 @@ bidirectional and invisible characters in a preview are shown as escapes (`\u202
 
 **Saving and undo.** The stage is opened in memory, and the file is written only when you
 ask: `--save`, `--save-as`, or `/save [FILE]` in the REPL. The REPL also has `/undo`, which
-reverts the last turn as a whole (every batch it applied, and its messages), and `/help`.
+reverts the last turn as a whole (every batch it applied, and its messages), `/status`, which says whether the
+model answers, which MCP servers run and whether there are changes that are not saved, and `/help`.
 Ctrl-C cancels the running turn; at the prompt it ends the session without saving. A cancelled
 turn that had started a stage change or an EXTERNAL call stays in the conversation, so the model
-knows about it, until you revert it with `/undo`.
+knows about it, until you revert it with `/undo`. Each turn is one undo step, and there is no
+limit to their number. Together they may take 100 MB of memory: over that the oldest are dropped,
+and `/undo` says how many when it reaches them. A turn that only used `apply_scene_ops` usually
+takes a few KB. One that ran `run_python` takes the text of each layer that the code changed,
+compressed. After the first `run_python` of a session, each `apply_scene_ops` takes the text of the
+root layer too, because the code can have left something behind that edits the stage. In a large file
+every change is then slower: about 1.7 s with 100,000 prims.
+
+**When the system stops it.** SIGTERM (a service or a container that ends) and SIGHUP (the terminal
+or SSH session is gone) end the session at once, on Linux and macOS. The scene operation that is
+running finishes, `run_python` code is stopped and rolled back, and the MCP servers that the CLI
+started are closed, which takes about 4 seconds at most. Nothing is saved, not even with `--save` or
+`--save-as`, because the work is unfinished: the CLI says how many changes are lost. Each
+`apply_scene_ops` and `run_python` call that worked is one. With `--json` the number is `changes` in
+the object `not_saved`.
 
 **Notices.** A line in brackets says when an answer is incomplete and why (output limit, content
-filter, context window), when the conversation did not fit the model and was sent again shortened,
-and when the model declined a turn, which is then not sent again. The details are in
+filter, context window), when the conversation did not fit the model and was sent again shortened, when
+it got long and older content is left out, and when the model declined a turn, which is then not sent again. The details are in
 [CONFIGURATION.md](CONFIGURATION.md). With `--json`, the first is `cut_by` in `turn_finished`, the
-second is the object `history_shortened`, and the third is the error kind `refusal`. The first two
+second is the object `history_shortened`, and the third is the error kind `refusal`. The `error` of
+`history_shortened` is null when no request failed: an earlier answer had filled the window, or the
+conversation got long. In the last case it has `results` and `turns` too: how many old tool results go
+without their text, and how many of the oldest turns as an outline. The first two
 do not change the exit code. A declined turn is a failed one, as before. A content filter that stops
 the answer before any text gives no error: `cut_by` is then `content_filter` and `answer` is empty,
 and that turn is not sent again either.
@@ -67,12 +96,14 @@ and that turn is not sent again either.
 | 2 | Usage error. |
 | 3 | Incomplete: a `--prompt` turn used up its tool round or repair budget, even if the model then answered, or ended with a tool call written as text instead of an answer. The changes you approved are still saved when `--save` or `--save-as` is given. |
 | 130 | Interrupted. |
+| 143, 129 | Stopped by SIGTERM, by SIGHUP. systemd takes 143 as a failure unless the unit has `SuccessExitStatus=143`. |
 
 A save never replaces work by surprise: `--save` refuses if the stage file changed on disk
-since it was opened, other existing files need `--overwrite` (in the REPL,
-`/save --overwrite FILE`), and a file the stage uses as a sublayer or reference is always
-refused, and so is a stage that USD could not open again after the save. Nothing is saved at the end if a `--prompt` turn failed, if Ctrl-C ended the
-session, or if a cancelled turn left changes that you did not undo.
+since it was opened, unless it was `run_python` code that saved the stage with USD's own `Save()`.
+Other existing files need `--overwrite` (in the REPL, `/save --overwrite FILE`), and a file the
+stage uses as a sublayer or reference is always refused, and so is a stage that USD could not open
+again after the save. Nothing is saved at the end if a `--prompt` turn failed, if Ctrl-C or a signal
+ended the session, or if a cancelled turn left changes that you did not undo.
 
 Example (REPL, scripted provider; the model's text will differ):
 
@@ -94,7 +125,7 @@ Saved the stage to /path/to/out.usda
 
 **For scripts.** `cli/session.py` exposes the same session without argparse:
 `open_stage(path)`, `open_session(stage, settings, approval=...)` and `StageSession`
-(`ask`, `run_turn`, `undo`, `save`, `export`). The [evaluation harness](../evals/README.md)
+(`ask`, `run_turn`, `undo`, `save`, `export`, `status`). The [evaluation harness](../evals/README.md)
 uses it.
 
 **Live runs.** Every recorded run with a real model, failures included:
@@ -110,6 +141,10 @@ from another prim, layer or file, such as a child, its type or an attribute: if 
 `/Chair`, a group of `/Chair/Leg` and `/Copy` fails, because `/Copy` would lose its leg, also when
 the content of the leg comes from another file. What does not show is not lost: a value that the
 copy overrides, or a leg that it has deactivated.
+
+A move, a rename or a group fails when, after it, a `specializes` would lead from a prim back to itself
+or to a prim above or below it, also through other prims. USD 25.11 and later may never finish such a
+scene. If the loop was there before, remove one of its `specializes` first.
 
 A move also fails when a path expression would have to name a path with letters other than a to z,
 digits and `_`, such as `/World/Montaña`. USD writes that expression, but cannot open the file again.

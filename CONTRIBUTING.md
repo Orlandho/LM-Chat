@@ -8,7 +8,7 @@ También puedes escribir en español, en issues, discussions y pull requests.
 ## Ways to help
 
 - **Try it and tell us how it went.** There is no record yet of a run in a full Kit app such as USD
-  Composer, of the test suite on a Kit version that the README does not name, of a model in Ollama, or of
+  Composer, of the Kit tests on Linux or on a Kit version that the README does not name, of a model in Ollama, or of
   an MCP client such as Claude Desktop, and no call to an OpenAI or Gemini model has succeeded. Send a
   [compatibility report](https://github.com/Orlandho/LM-Chat/issues/new?template=compatibility_report.yml),
   even if everything worked.
@@ -70,9 +70,10 @@ only need the line that sets `PYTHONPATH`. To run the extension from your clone,
 
 ## Check your change
 
-Run the checks of the part you changed. CI runs the first two groups on every pull request, and the Python
-tests on Windows too. It also asks for 80% coverage and replays the recorded evaluations. Run
-`python -m evals run --mode replay --fail-on-stale` too if you change `evals/`, `agent/`, `providers/` or
+Run the checks of the part you changed. CI runs the first two groups on every pull request, on Linux, and the
+Python tests on Windows, Linux ARM64 and macOS too. It also installs the Python package on a clean Ubuntu
+and builds the Docker image. It asks for 80% coverage and replays the recorded
+evaluations. Run `python -m evals run --mode replay --fail-on-stale` too if you change `evals/`, `agent/`, `providers/` or
 anything else that is sent to the model: the system prompt of the command line, or the text, the arguments
 or the results of a scene tool. If it names stale recordings, say so in the pull request: they have to be
 recorded again with the real models, which costs money, and the maintainer does it.
@@ -86,8 +87,8 @@ pyright
 python -m pytest
 ```
 
-`ruff format` fixes the format. The tests take a minute or two. On Linux, run them as a normal user and with a
-UTF-8 locale. As root, or without a UTF-8 locale, up to three tests fail because of the environment.
+`ruff format` fixes the format. The tests take a minute or two. Run them as a normal user: root can open
+every file, so on Linux and macOS the tests about files without permissions are skipped for root.
 
 **TypeScript,** with Node 26.13 or later, from `ts/agent`:
 
@@ -101,12 +102,21 @@ The last command builds the agent and tests it against the Python MCP server, wi
 active. Check that its tests passed: if it finds no Python with `mcp` and `usd-core`, it skips them all and
 ends without an error.
 
-**Code in `kit/`,** on a Windows desktop with a Kit SDK. The suite has passed on Kit 107.3.7, 110.4.1 and 110.4.2. CI cannot run
-it. Use the path of your own SDK:
+**Code in `kit/`,** with a Kit SDK. The suite has passed on Kit 107.3.7, 110.4.1 and 110.4.2, on Windows. CI cannot run
+it. Use the path of your own SDK, on a Windows desktop:
 
 ```powershell
 ./scripts/run_kit_tests.ps1 -KitExe C:\kit-sdk\kit.exe
 ```
+
+Or on Linux, which needs no display. Nobody has done this with a real Kit yet:
+[what the server needs](docs/LINUX_SERVER.md#test-the-extension-in-omniverse-kit).
+
+```bash
+./scripts/run_kit_tests.sh --kit ~/kit-sdk/kit
+```
+
+Both count the tests in `kit/tests/` and fail when fewer ran, so a new test needs no number anywhere.
 
 If you have no Kit SDK, say so in the pull request, and the maintainer runs the suite.
 
@@ -124,10 +134,11 @@ The Python package is `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/`. Its
 | `scene/` | Reading and editing USD | `tests/v2/scene/` |
 | `tools/` | The tools that the model can call, and the MCP client | `tests/v2/tools/` |
 | `agent/` | The loop between the model, the approval and the tools | `tests/v2/agent/` |
-| `app/` | Settings, saved chats, and how the parts are put together | `tests/v2/app/` |
+| `app/` | Settings, saved chats, what the chat window does, and how the parts are put together | `tests/v2/app/` |
 | `cli/` | The command line | `tests/v2/cli/` |
-| `mcp_server/` | The MCP server | `tests/v2/mcp_server/` |
-| `kit/` | The window, the approval prompt and the scene inside Omniverse | `kit/tests/` |
+| `mcp_server/` | The MCP server for a USD file | `tests/v2/mcp_server/` |
+| `live_server/` | The MCP server for the stage open in Omniverse | `tests/v2/live_server/` |
+| `kit/` | What the window draws, the approval prompt and the scene inside Omniverse | `kit/tests/` |
 
 Outside the package:
 

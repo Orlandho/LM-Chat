@@ -4,15 +4,34 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
+import shutil
 import sys
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from orlandodorival.lm_chat.agent import ApprovalDecision, ToolCallingAgentLoop, TurnEndReason, TurnFinished
-from orlandodorival.lm_chat.app.compose import SYSTEM_PROMPT, Services, build_services, kit_system_prompt
+from orlandodorival.lm_chat.agent import (
+    AgentBudgets,
+    ApprovalDecision,
+    ApprovalRule,
+    ToolCallingAgentLoop,
+    TurnEndReason,
+    TurnFinished,
+)
+from orlandodorival.lm_chat.agent.tool_executor import AUTO_DENIED_TEXT, DENIED_TEXT, UNANSWERED_TEXT
+from orlandodorival.lm_chat.app import compose
+from orlandodorival.lm_chat.app.compose import (
+    SYSTEM_PROMPT,
+    NoModelsError,
+    Services,
+    build_services,
+    close_resources,
+    kit_system_prompt,
+)
 from orlandodorival.lm_chat.app.settings import (
     AppSettings,
     ProviderProfile,
@@ -20,7 +39,7 @@ from orlandodorival.lm_chat.app.settings import (
     default_settings,
     default_settings_path,
 )
-from orlandodorival.lm_chat.domain import ConfigError, Message, ToolCall, ToolResult
+from orlandodorival.lm_chat.domain import ConfigError, Message, StreamEvent, ToolCall, ToolResult
 from orlandodorival.lm_chat.providers import ChatProvider, ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig
 from orlandodorival.lm_chat.tools.run_python import ExecutionOutcome
@@ -100,6 +119,19 @@ async def test_builds_the_real_loop_with_scene_python_and_env_key() -> None:
     assert {"run_python", "apply_scene_ops", "describe_prim", "scene_snapshot", "find_prims"} <= names
 
 
+async def test_the_context_window_of_the_profile_reaches_the_loop() -> None:
+    settings = _settings()
+    limited = replace(settings, profiles=(replace(settings.profile(), context_window=9_000),))
+    history = (Message.user("q" * 20_000), Message.assistant("ok")) * 3
+    for chosen, outlined in ((settings, False), (limited, True)):
+        provider = FakeProvider(text_round("ok"))
+        services = await build_services(
+            chosen, approval=FakeGate(), scene=None, provider_factory=Recorder(provider), environ={}
+        )
+        await _run(services, "hello", history)
+        assert ("[LM-Chat]" in provider.requests[0].messages[1].content) is outlined
+
+
 def test_the_kit_prompt_with_python_is_the_one_of_2_0_0() -> None:
     assert kit_system_prompt(python=True) == SYSTEM_PROMPT
     assert SYSTEM_PROMPT == (
@@ -137,6 +169,28 @@ def test_the_kit_prompt_without_python_says_that_it_is_off_and_has_the_model_tel
     assert f"{path.parent.name}/{path.name} in their home folder" in prompt
     assert path.parent.parent == Path.home()
     assert "turn the LM Chat extension off and on" in prompt
+
+
+@pytest.mark.parametrize("window", [True, False])
+async def test_the_kit_prompt_sends_the_user_only_to_what_can_help(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, window: bool
+) -> None:
+    """Not to a file that LM Chat does not read, nor to a setting that does nothing without a window."""
+    monkeypatch.setenv("LM_CHAT_SETTINGS_PATH", str(tmp_path / "mine.json"))
+    provider = FakeProvider(text_round("No."))
+    services = await build_services(
+        _settings(),
+        approval=FakeGate() if window else None,
+        scene=FakeScene(),
+        executor=Executor(),
+        provider_factory=Recorder(provider),
+    )
+    await _run(services, "Export the stage as glTF")
+    prompt = provider.requests[0].messages[0].content
+    assert ".omni_lm_chat" not in prompt
+    assert ("LM_CHAT_SETTINGS_PATH" in prompt, "allow_python_in_kit" in prompt) == (window, window)
+    assert "mine.json" not in prompt  # a path can have the name of the user
+    assert ("Python code cannot run here" in prompt) is not window
 
 
 @pytest.mark.parametrize("before", ["no file", "no field", "false"])
@@ -197,6 +251,44 @@ async def test_an_old_chat_with_python_calls_goes_on_when_python_is_off() -> Non
     assert (gate.requests, executor.codes) == ([], [])  # nobody was asked, and nothing ran
 
 
+EDIT = tool_round(
+    ("c1", "apply_scene_ops", '{"ops": [{"action": "delete_prims", "paths": ["/World/Cube"]}]}')
+)
+
+
+async def _edit(settings: AppSettings, gate: FakeGate | None) -> tuple[int, str]:
+    """How many edits a turn with one applied, and what the model was told about it."""
+    scene = FakeScene()
+    provider = Recorder(FakeProvider(EDIT, text_round("Done.")))
+    services = await build_services(settings, approval=gate, scene=scene, provider_factory=provider)
+    finished = await asyncio.wait_for(_run(services, "Delete the cube"), 10)
+    result = finished.new_messages[2].tool_result
+    assert result is not None
+    return len(scene.applied), result.content
+
+
+async def test_with_nobody_to_ask_the_rule_of_the_settings_decides() -> None:
+    assert await _edit(_settings(), None) == (0, AUTO_DENIED_TEXT)
+    approves = replace(_settings(), approval_without_window=ApprovalRule.APPROVE_WRITES)
+    applied, told = await _edit(approves, None)
+    assert (applied, told.startswith("applied 1 op(s)")) == (1, True)
+
+
+@pytest.mark.parametrize("rule", ApprovalRule)
+async def test_with_a_gate_the_rule_for_no_window_does_nothing(rule: ApprovalRule) -> None:
+    settings = replace(_settings(), approval_without_window=rule)
+    assert await _edit(settings, no := FakeGate(ApprovalDecision.DENIED)) == (0, DENIED_TEXT)
+    assert (await _edit(settings, yes := FakeGate(ApprovalDecision.APPROVED)))[0] == 1
+    assert len(no.requests) == len(yes.requests) == 1
+
+
+async def test_the_limit_to_answer_of_the_settings_reaches_the_gate() -> None:
+    gate = FakeGate()
+    gate.block = True
+    settings = replace(_settings(), budgets=AgentBudgets(approval_timeout_s=0.02))
+    assert await _edit(settings, gate) == (0, UNANSWERED_TEXT)
+
+
 async def test_without_executor_or_scene_there_are_no_such_tools() -> None:
     provider = FakeProvider(text_round("hi"))
     services = await build_services(
@@ -255,3 +347,96 @@ async def test_mcp_servers_start_and_are_closed_first(tmp_path: Path) -> None:
     finally:
         for resource in services.resources:
             await resource.aclose()
+
+
+async def test_a_model_that_is_not_there_costs_no_mcp_server(tmp_path: Path) -> None:
+    """``app.connection`` tries again every minute: a try starts no process."""
+    server = McpServerConfig("fake", sys.executable, ("-I", MCP_SERVER, "modern", str(tmp_path / "pid")))
+    provider = Closing()
+    with pytest.raises(NoModelsError):
+        await build_services(
+            _settings("", (server,)), approval=FakeGate(), scene=None, provider_factory=Recorder(provider)
+        )
+    assert provider.closed == 1
+    assert not (tmp_path / "pid.starts").exists()
+
+
+async def test_the_tools_of_an_mcp_server_that_starts_late_are_offered_from_the_next_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server appears while the model answers. That turn goes on with the tools that it had."""
+    script = tmp_path / "server.py"
+    server = McpServerConfig("late", sys.executable, ("-I", str(script), "modern", str(tmp_path / "pid")))
+    appears = asyncio.Event()
+
+    async def sleep(_delay: float) -> None:
+        await appears.wait()
+
+    def hub_with_that_sleep(servers: Sequence[McpServerConfig]) -> McpHub:
+        return McpHub(servers, sleep=sleep)
+
+    monkeypatch.setattr(compose, "McpHub", hub_with_that_sleep)
+
+    async def the_server_appears() -> AsyncIterator[StreamEvent]:
+        shutil.copy(MCP_SERVER, script)
+        appears.set()
+        async with asyncio.timeout(60):
+            while len(services.tool_names) == before:  # noqa: ASYNC110 - another process starts
+                await asyncio.sleep(0.02)
+        for event in tool_round(("c1", "mcp__late__echo", '{"a": 1}')):
+            yield event
+
+    provider = FakeProvider(
+        the_server_appears,
+        text_round("Not yet."),
+        tool_round(("c2", "mcp__late__echo", '{"a": 2}')),
+        text_round("Now it works."),
+    )
+    gate = FakeGate()
+    services = await build_services(
+        _settings(servers=(server,)), approval=gate, scene=FakeScene(), provider_factory=Recorder(provider)
+    )
+    try:
+        before = len(services.tool_names)
+        first = await _run(services, "Echo")
+        second = await _run(services, "Echo", first.new_messages)
+    finally:
+        await close_resources(services.resources)
+
+    offered = [{spec.name for spec in request.tools} for request in provider.requests]
+    assert offered[0] == offered[1]
+    assert offered[2] == offered[3] == set(services.tool_names)
+    assert {name.split("__")[1] for name in offered[2] - offered[0]} == {"late"}
+    results = [m.tool_result for m in (*first.new_messages, *second.new_messages) if m.tool_result]
+    assert [r.is_error for r in results] == [True, False]
+    assert "unknown tool 'mcp__late__echo'" in results[0].content
+    assert '{"a": 2}' in results[1].content
+    assert len(gate.requests) == 1
+
+
+async def test_the_tools_of_an_mcp_server_that_goes_down_stay_offered(tmp_path: Path) -> None:
+    """The next call starts it again, and nothing repeats the call that it was running."""
+    server = McpServerConfig("fake", sys.executable, ("-I", MCP_SERVER, "modern", str(tmp_path / "pid")))
+    provider = FakeProvider(
+        tool_round(("c1", "mcp__fake__crash", "{}")),
+        text_round("It went down."),
+        tool_round(("c2", "mcp__fake__echo", '{"a": 1}')),
+        text_round("It is back."),
+    )
+    services = await build_services(
+        _settings(servers=(server,)),
+        approval=FakeGate(),
+        scene=None,
+        provider_factory=Recorder(provider),
+    )
+    try:
+        names = services.tool_names
+        first = await _run(services, "Crash it")
+        assert services.tool_names == names
+        second = await _run(services, "Echo", first.new_messages)
+    finally:
+        await close_resources(services.resources)
+    results = [m.tool_result for m in (*first.new_messages, *second.new_messages) if m.tool_result]
+    assert [r.is_error for r in results] == [True, False]
+    assert {tuple(spec.name for spec in request.tools) for request in provider.requests} == {names}
+    assert (tmp_path / "pid.calls").read_text(encoding="utf-8").split() == ["crash", "echo"]

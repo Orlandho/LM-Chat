@@ -9,6 +9,8 @@ import contextlib
 import json
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from dataclasses import replace
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -34,13 +36,16 @@ from orlandodorival.lm_chat.agent._bad_arguments import (
     NOT_RUN_TEXTS,
 )
 from orlandodorival.lm_chat.agent._conversation import STOPPED_NOT_RUN_TEXT, STOPPED_RUNNING_TEXT
-from orlandodorival.lm_chat.agent.tool_calling_loop import (
+from orlandodorival.lm_chat.agent.events import UNFINISHED_TEXT, UNSENT_TEXT, saved_turn_notice
+from orlandodorival.lm_chat.agent.tool_executor import (
     AUTO_DENIED_TEXT,
     DENIED_TEXT,
     REPEATED_DENIAL_TEXT,
-    UNTRUSTED_FOOTER,
-    wrap_untrusted,
+    UNANSWERED_TEXT,
 )
+from orlandodorival.lm_chat.agent.untrusted import UNTRUSTED_FOOTER, wrap_untrusted
+from orlandodorival.lm_chat.app.history import HistoryStore
+from orlandodorival.lm_chat.app.sessions import SessionManager
 from orlandodorival.lm_chat.domain import (
     Done,
     FinishReason,
@@ -553,6 +558,25 @@ async def test_a_turn_stopped_after_a_change_reports_it_and_stays_cancelled() ->
     assert end.new_messages == WRITTEN
 
 
+async def test_an_interrupted_turn_is_told_from_a_finished_one_in_a_saved_chat(tmp_path: Path) -> None:
+    """What the window shows when the chat is opened again, after Stop or after LM Chat was closed."""
+    hang = _Hang()
+    end = _finished(await _stopped(_loop(FakeProvider(WRITE_ROUND, hang), [_write()]), hang.started))
+    finished = (USER, Message.assistant("Done."))
+    host = SessionManager(HistoryStore(tmp_path))
+    host.record_at_exit((*finished, *end.new_messages))
+
+    opened = SessionManager(HistoryStore(tmp_path))
+    assert opened.restore_latest() is None
+    saved = opened.current.messages
+
+    assert saved == (*finished, *WRITTEN)
+    assert saved_turn_notice(saved[1]) is None
+    assert saved_turn_notice(saved[-1]) == UNFINISHED_TEXT
+    assert saved_turn_notice(USER) == UNFINISHED_TEXT  # the provider failed before any answer
+    assert saved_turn_notice(replace(USER, unsent=True)) == UNSENT_TEXT
+
+
 @pytest.mark.parametrize("effect", [ToolEffect.WRITE, ToolEffect.EXTERNAL])
 async def test_a_call_that_ran_when_the_turn_stopped_may_have_changed_something(effect: ToolEffect) -> None:
     slow = FakeTool("slow", effect, sleep_s=60)
@@ -835,6 +859,25 @@ async def test_awaiting_tool_times_out() -> None:
     (result,) = _tool_results(events)
     assert result.is_error and result.trusted
     assert "did not finish within 0.05s" in result.content
+
+
+async def test_a_call_that_nobody_answers_in_time_does_not_run_and_the_turn_goes_on() -> None:
+    write, gate = FakeTool("write", ToolEffect.WRITE), FakeGate()
+    gate.block = True
+    provider = FakeProvider(tool_round(("c1", "write", "{}")), text_round("Nobody approved it."))
+    loop = _loop(provider, [write], gate, budgets=AgentBudgets(approval_timeout_s=0.02))
+    events = await asyncio.wait_for(_collect(loop), 10)
+    assert _tool_results(events) == [ToolResult("c1", "write", UNANSWERED_TEXT, is_error=True)]
+    assert not any(isinstance(event, ToolCallStarted) for event in events)
+    assert write.calls == []
+    assert _finished(events).reason is TurnEndReason.COMPLETED
+
+
+@pytest.mark.parametrize("limit", [0, -1.0, float("nan")])
+def test_a_limit_to_answer_is_more_than_zero(limit: float) -> None:
+    with pytest.raises(ValueError, match="approval_timeout_s must be > 0"):
+        AgentBudgets(approval_timeout_s=limit)
+    assert AgentBudgets().approval_timeout_s is None
 
 
 async def test_long_results_are_truncated() -> None:

@@ -4,6 +4,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from collections.abc import Callable
 
 import pytest
@@ -236,3 +239,59 @@ def test_transform_spec_paths_with_the_session_layer_as_edit_target(usd: UsdApi)
 
     assert [layer for layer, _ in targets] == [session]
     assert targets[0][1] == ("/World/Cube",)
+
+
+_NESTED = """
+import threading
+from pxr import Usd
+from orlandodorival.lm_chat.domain.errors import PrimNotFoundError
+from orlandodorival.lm_chat.domain.scene import DeletePrims, MovePrim, PrimQuery, SnapshotLimits
+from orlandodorival.lm_chat.scene.usd_gateway import UsdSceneGateway
+from orlandodorival.lm_chat.scene.usd_read import validate_op
+
+stage = Usd.Stage.CreateInMemory()
+stage.DefinePrim("/A", "Cube")
+gateway = UsdSceneGateway(stage)
+path = "/A.r" + "[B.r" * 20_000 + "]" * 20_000
+
+def ask_with_it():
+    for ask in (
+        lambda: gateway.describe_prim(path),
+        lambda: gateway.find_prims(PrimQuery(root=path)),
+        lambda: gateway.snapshot(SnapshotLimits(root=path)),
+        lambda: validate_op(stage, DeletePrims((path,))),  # before every edit, also in Kit
+        lambda: validate_op(stage, MovePrim("/A", path)),
+    ):
+        try:
+            ask()
+        except (PrimNotFoundError, ValueError) as error:
+            print(type(error).__name__)
+
+threading.stack_size(1 << 20)  # as the main thread of a program has in Windows
+thread = threading.Thread(target=ask_with_it)
+thread.start()
+thread.join()
+"""
+
+
+def test_a_path_with_thousands_of_paths_in_it_does_not_end_the_process() -> None:
+    """USD reads them by recursion, until its stack is full, so another process does it."""
+    done = subprocess.run(
+        [sys.executable, "-c", _NESTED],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+    )
+    assert done.stdout.split() == ["PrimNotFoundError"] * 3 + ["ValueError"] * 2
+
+
+def test_a_path_that_usd_cannot_read_is_not_written_to_the_log(
+    usd: UsdApi, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """USD would repeat it there, as long as it is, for whoever asks."""
+    gateway = usd.gateway.UsdSceneGateway(usd.new_world())
+    with pytest.raises(PrimNotFoundError):
+        gateway.describe_prim("/World" + "/.." * 1000)
+    assert "Ill-formed" not in "".join(capfd.readouterr())

@@ -1,7 +1,7 @@
 [package]
 title = "LM Chat"
 description = "Edit your USD scene by chatting with AI. Nothing changes until you approve it. Works with local and cloud models."
-version = "2.0.2"
+version = "2.1.0"
 category = "other"  # Kit documents a fixed list of categories, without one for AI
 keywords = ["lm chat", "ai", "llm", "chat", "assistant", "agent", "mcp", "usd", "openusd", "claude", "lm studio"]
 changelog = "docs/CHANGELOG.md"
@@ -31,25 +31,32 @@ name = "orlandodorival.lm_chat.kit"
 # No versions here: with one, Kit would refuse LM Chat as soon as it has another major version.
 [dependencies]
 "omni.kit.pip_archive" = {}  # bundles aiohttp, used by the provider adapters
-"omni.kit.uiapp" = {}
+"omni.kit.async_engine" = {}  # runs the asyncio loop of Kit, where the agent runs
 "omni.kit.commands" = {}
 "omni.kit.usd_undo" = {}  # UsdLayerUndo, for the exact undo of SetTransform
-"omni.ui" = {}
 "omni.usd" = {}
 "omni.client" = { optional = true }  # asset search folders; only two tools need them
+# Only the window needs these. Kit does not enable an optional dependency, but starts it before LM Chat
+# if the app has it, as every app with an interface does.
+"omni.kit.uiapp" = { optional = true }
+"omni.kit.mainwindow" = { optional = true }
+"omni.ui" = { optional = true }
 
 [settings]
 # Build the agent from the user's settings when the extension starts.
 exts."orlandodorival.lm_chat".connectOnStartup = true
 # Save each chat session and restore the newest one at startup (app/history.py).
 exts."orlandodorival.lm_chat".saveHistory = true
+# The chat window: "auto" (if the app has an interface), "on" or "off" (kit/_window_setting.py).
+exts."orlandodorival.lm_chat".window = "auto"
 
 # Kit tests never read the user's settings or chat history, nor start MCP servers: they
 # connect fakes, and the history tests use a temporary folder.
-# Run them with scripts/run_kit_tests.ps1.
+# Run them with scripts/run_kit_tests.ps1 on Windows, or scripts/run_kit_tests.sh on Linux.
 [[test]]
 name = "startup"
 args = [
+    "--no-window",
     "--/exts/orlandodorival.lm_chat/connectOnStartup=false",
     "--/exts/orlandodorival.lm_chat/saveHistory=false",
 ]
@@ -62,4 +69,4 @@ args = [
     "--/exts/orlandodorival.lm_chat/connectOnStartup=false",
     "--/exts/orlandodorival.lm_chat/saveHistory=false",
 ]
-dependencies = ["omni.kit.ui_test"]
+dependencies = ["omni.kit.uiapp", "omni.kit.ui_test"]  # the first one makes LM Chat create its window

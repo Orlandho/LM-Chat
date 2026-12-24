@@ -5,7 +5,8 @@
 Usage: ``python mcp_fake_server.py MODE PID_FILE [TOOLS]``
 
 It writes its PID to ``PID_FILE`` and the names (never the values) of its
-environment variables to ``PID_FILE.env``.
+environment variables to ``PID_FILE.env``. It adds a line to ``PID_FILE.starts`` each time it
+starts, and the name of each tool to ``PID_FILE.calls`` as soon as it gets the call.
 
 ``TOOLS`` is the text of a JSON list. A modern server lists it, exactly as written, instead of
 its own tools. Calling one of them gives the text of the argument ``answer``, also as written.
@@ -32,7 +33,11 @@ Modes:
     +stubborn      reads at once, but keeps running when its input ends. It then creates
                    ``PID_FILE.eof``.
     +mute          runs and reads, but never answers.
+    +listless      answers all but ``tools/list``.
     +exit          exits at once with code 7.
+    +child         starts a process that keeps the server's pipes open and does not end by itself.
+                   When it runs, ``PID_FILE.child`` has its PID.
+    +deaf-child    like ``+child``, but that process ignores SIGTERM.
 
 While a file ``PID_FILE.hold`` exists, the server waits before it reads anything. The ``slow``
 tool creates ``PID_FILE.busy`` when it starts. The id that a ``notifications/cancelled`` names is
@@ -43,6 +48,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
 from collections.abc import Iterable, Iterator
@@ -104,8 +110,14 @@ def write_note(suffix: str, request_id: RequestId) -> None:
         note.write(json.dumps(request_id))
 
 
+def add_line(suffix: str, line: str) -> None:
+    with open(f"{sys.argv[2]}.{suffix}", "a", encoding="utf-8", errors="backslashreplace") as lines:
+        lines.write(line + "\n")
+
+
 def call_tool(request_id: RequestId, params: dict[str, Any]) -> None:
     name = params.get("name")
+    add_line("calls", str(name))
     arguments = params.get("arguments", {})
     if name in RAW_NAMES and "answer" not in arguments:
         write_note("unanswered", request_id)
@@ -243,6 +255,17 @@ def held_until_initialize(incoming: Iterator[dict[str, Any]]) -> Iterable[dict[s
     return held if START == "late" else reversed(held)
 
 
+CHILD = """
+import os, signal, sys, time
+if sys.argv[2] == "deaf-child":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open(sys.argv[1] + ".new", "w", encoding="utf-8") as pid_file:
+    pid_file.write(str(os.getpid()))
+os.replace(sys.argv[1] + ".new", sys.argv[1])
+time.sleep(600)
+"""
+
+
 def main() -> None:
     started_before = os.path.exists(sys.argv[2])
     with open(sys.argv[2], "w", encoding="utf-8") as pid_file:
@@ -251,9 +274,12 @@ def main() -> None:
     # the values may be secrets and are never written.
     with open(sys.argv[2] + ".env", "w", encoding="utf-8") as env_file:
         env_file.write("\n".join(sorted(os.environ)))
+    add_line("starts", str(os.getpid()))
     print(f"fake MCP server starting in mode {MODE}", file=sys.stderr, flush=True)
     if START == "exit":
         sys.exit(7)
+    if START in ("child", "deaf-child"):
+        subprocess.Popen([sys.executable, "-I", "-c", CHILD, sys.argv[2] + ".child", START])
     while os.path.exists(sys.argv[2] + ".hold"):
         time.sleep(0.01)
     handler = handle_modern if MODE.startswith("modern") else handle_legacy
@@ -262,7 +288,7 @@ def main() -> None:
         for message in held_until_initialize(incoming):
             handler(message)
     for message in incoming:
-        if START != "mute":
+        if START != "mute" and not (START == "listless" and message.get("method") == "tools/list"):
             handler(message)
     if START == "stubborn":
         with open(sys.argv[2] + ".eof", "w", encoding="utf-8"):
