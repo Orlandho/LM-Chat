@@ -2,39 +2,65 @@
 # SPDX-License-Identifier: Apache-2.0
 """Chat session persistence, Kit-free (port of v1 ``logic/chat_history.py``).
 
-One JSON file per session, ``<id>.json``, in ``default_history_dir()``:
-``$LM_CHAT_STORAGE_PATH`` when set, else ``~/.lm_chat/sessions`` (both as in v1). The
-directory is ``0o700`` and every file is written atomically with mode ``0o600``.
+One file per session in ``default_history_dir()``: ``$LM_CHAT_STORAGE_PATH`` when set, else
+``~/.lm_chat/sessions`` (both as in v1). The directory is ``0o700`` and every file ``0o600``.
+The file name is the session id.
 
-v2 file::
+What this version writes, ``<id>.jsonl``, has one JSON object per line: a header, and then
+one line for each save, with the messages that it added::
 
-    {"schema_version": 2, "id", "title", "created_at", "updated_at",   # Unix seconds
-     "messages": [{"role", "content", "tool_calls": [{"id", "name", "arguments_json", "signature"}],
-                   "tool_result": {"call_id", "tool_name", "content", "is_error", "trusted"},
-                   "reasoning": [{"text", "signature"}],
-                   "blocks": [{"kind", "index", "text"}],
-                   "unsent": true}]}
+    {"schema_version": 3, "id", "title", "created_at"}                  # Unix seconds
+    {"title", "messages": [{"role", "content",
+                            "tool_calls": [{"id", "name", "arguments_json", "signature"}],
+                            "tool_result": {"call_id", "tool_name", "content", "is_error", "trusted"},
+                            "reasoning": [{"text", "signature"}],
+                            "blocks": [{"kind", "index", "text"}],
+                            "unsent": true}], "updated_at"}
 
-Empty message fields are left out. Reasoning signatures, the ``trusted`` flag of tool
-results and the block order are kept, so a restored conversation can be sent back to
-the provider unchanged. ``unsent`` marks the messages of a turn that was refused and
-that no request carries; 2.0.0 does not know it, reads the file and sends them.
+``title`` is in a save only if it changed. Empty message fields are left out. Reasoning
+signatures, the ``trusted`` flag of tool results and the block order are kept, so a restored
+conversation can be sent back to the provider unchanged. ``unsent`` marks the messages of a
+turn that was refused and that no request carries.
 
-v1 files (``session_id``, ISO times, messages with ``role``/``content``/``metadata``)
-are read too: user and assistant text is kept, other roles are dropped (v1 kept no
-tool-call ids, so its tool messages cannot be paired again). Reading one loses data, so
-a file this version did not write is never overwritten: its session has ``legacy`` set,
-``save`` refuses it, and ``SessionManager`` saves the continued chat under a new id.
+- **A save appends one line**, so its cost does not depend on the length of the chat. The first
+  save of a file writes the header and one line atomically. So does a save that is not an
+  addition: ``save`` says when.
+- **A cut save is nothing.** If the last line has no newline or is not a JSON object, the
+  process or the system stopped in the middle of it. Reading ignores it, with a warning in the
+  log, and the next save writes the whole chat to a new file that replaces this one, so no line
+  is ever glued to it. Any other bad line means a corrupt file.
+- **Two hosts can have the same chat open.** ``ChatSession.stored`` says what this one knows
+  of the file: its size and its last bytes, which hold the time of the last save. If the file is
+  not like that any more, another host saved something, and it stays as it is: ``save`` writes
+  this host's chat to a file of its own, under a new id. If both append at the same moment, each
+  one checks the end of the file after its write, and who does not find its line there does that too.
+  Nothing is lost then, but the chat of the first one also ends with that turn of the second one.
 
-A file that is not JSON, or a v2 file whose content is not a valid session, raises
-``CorruptFileError``. ``quarantine`` moves such a file into the ``quarantine``
-subdirectory, where it is kept, untouched, for the user to inspect; ``scan`` and
-``list_sessions`` never look there. A file that cannot be used for another reason (an
-I/O error, a ``schema_version`` newer than ``SCHEMA_VERSION``, a v1 file with a bad
-date) raises a plain ``ConfigError`` and stays where it is.
+Files of older versions, all of them ``.json``, are read and never changed:
 
-Session files have no size limit: what was saved can be read again.
-``MAX_IMPORT_BYTES`` limits ``import_json`` only.
+- v2, up to 2.0.2: one object with ``schema_version`` 2, ``id``, ``title``, the two times and
+  ``messages`` as above. When such a chat goes on, the whole of it is written once, atomically,
+  to a file whose name has the old id and the digest of the old content: ``X.json`` goes on in
+  ``X-<digest>.jsonl``. While that file is there, ``X.json`` is not listed. So the list has the old
+  chat until the moment when it has the new one, and never both or neither. A user who goes back
+  to 2.0.2 finds ``X.json`` as 2.0.2 left it. If 2.0.2 then adds turns to it, or does so in
+  another window now, its digest is another one, and both chats are listed, each with its own turns.
+  Deleting the new chat deletes the old file too, first. So does deleting the old one from a list
+  that another host made old.
+- v1 (``session_id``, ISO times, messages with ``role``/``content``/``metadata``): user and
+  assistant text is kept, other roles are dropped (v1 kept no tool-call ids, so its tool messages
+  cannot be paired again). Reading one loses data, so it stays listed: its session has ``legacy``
+  set, ``save`` refuses it, and ``SessionManager`` saves the continued chat under a new id.
+
+A file with a line or a message that is not valid raises ``CorruptFileError``. ``quarantine``
+moves such a file into the ``quarantine`` subdirectory, where it is kept, untouched, for the user
+to inspect; ``scan`` and ``list_sessions`` never look there. A file that cannot be used for another
+reason (an I/O error, a newer ``schema_version``, a v1 file with a bad date) raises a plain
+``ConfigError`` and stays where it is.
+
+``scan`` reads only the files that are new or changed since the last time: ``_chat_index`` has the
+rest. Session files have no size limit: what was saved can be read again. ``MAX_IMPORT_BYTES``
+limits ``import_json`` only, and ``export_json`` writes the v2 object, which 2.0.2 can import.
 
 Only messages are stored: the provider settings, and with them API keys and request
 headers, never reach a session file.
@@ -47,10 +73,13 @@ import logging
 import math
 import os
 import re
+import stat
 import time
 import uuid
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import cast
 
@@ -58,20 +87,29 @@ from ..domain.errors import ConfigError
 from ..domain.messages import BlockKind, ContentBlock, Message, ReasoningBlock, Role, ToolCall, ToolResult
 from ..domain.values import JsonObject, JsonValue
 from ..scene.file_lock import retry_while_locked
+from ._chat_index import IndexEntry, read_index, write_index
 from ._files import (
     CorruptFileError,
+    FileEnd,
+    FileUnavailableError,
     NotReplaced,
+    append_if_unchanged,
+    content_digest,
+    corrupt_file,
+    encode_json,
     ensure_private_dir,
     file_error,
+    read_content,
     read_json_with_digest,
     remove_stale_temp_files,
-    replace_json_if_unchanged,
+    replace_if_unchanged,
     user_path,
-    write_json_atomic,
+    write_atomic,
 )
 
 __all__ = [
     "DEFAULT_TITLE",
+    "LINES_SCHEMA_VERSION",
     "MAX_IMPORT_BYTES",
     "MAX_TITLE_CHARS",
     "QUARANTINE_DIR",
@@ -83,8 +121,10 @@ __all__ = [
     "NotReplaced",
     "SessionScan",
     "SessionSummary",
+    "StoredFile",
     "default_history_dir",
     "generate_title",
+    "goes_on_in",
     "new_session_id",
     "safe_session_id",
     "session_from_json",
@@ -93,13 +133,19 @@ __all__ = [
 
 _LOG = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 2  # of one JSON object: the files up to 2.0.2, and exported chats
+LINES_SCHEMA_VERSION = 3  # of the files with one JSON object per line
 DEFAULT_TITLE = "New chat"
 MAX_TITLE_CHARS = 120  # longer titles in a file are cut when it is read
 MAX_IMPORT_BYTES = 10_000_000  # as v1: a bound on memory for one imported text
 STORAGE_PATH_VARIABLE = "LM_CHAT_STORAGE_PATH"
 QUARANTINE_DIR = "quarantine"
 _UNSAFE_ID_CHARS = re.compile(r"[^A-Za-z0-9_-]")
+_LINES = ".jsonl"  # the suffix of the files that this version writes
+_OLD = ".json"  # and of those that it only reads
+_DIGEST_CHARS = 12  # of the digest of an old file, in the id of the chat that goes on from it
+_MAX_OLD_ID_CHARS = 200  # so that the longest id still gives a file name
+_GOES_ON = re.compile(rf"(.+)-([0-9a-f]{{{_DIGEST_CHARS}}})")
 
 
 def default_history_dir() -> Path:
@@ -125,6 +171,17 @@ def safe_session_id(session_id: str) -> str:
 def new_session_id() -> str:
     """A random session id."""
     return uuid.uuid4().hex
+
+
+def _next_id(old_id: str, digest: str) -> str:
+    """The id under which the chat of a ``.json`` file with this content goes on."""
+    return f"{old_id[:_MAX_OLD_ID_CHARS]}-{digest[:_DIGEST_CHARS]}"
+
+
+def goes_on_in(old_id: str, session_id: str) -> bool:
+    """True if ``session_id`` is the id of a chat that went on from the ``.json`` file of ``old_id``."""
+    match = _GOES_ON.fullmatch(session_id)
+    return match is not None and match[1] == old_id[:_MAX_OLD_ID_CHARS]
 
 
 def generate_title(prompt: str, max_chars: int = 42) -> str:
@@ -163,14 +220,32 @@ class SessionScan:
 
 
 @dataclass(frozen=True, slots=True)
+class StoredFile:
+    """What this host knows of the file that holds a session: what it last read or wrote there.
+
+    ``mark`` tells whether another host changed the file since: the ``FileEnd`` of a ``.jsonl`` file,
+    or the digest of all of an older ``.json`` file, which is read whole only when the chat goes on.
+    """
+
+    session_id: str  # the id it belongs to: with another one, a session has no file yet
+    name: str
+    mark: FileEnd | str
+    title: str
+    created_at: float
+    messages: tuple[Message, ...]
+    cut: bool = False  # it ends in a save that was cut
+
+
+@dataclass(frozen=True, slots=True)
 class ChatSession:
     """A stored conversation, including tool calls, tool results and reasoning.
 
-    ``legacy``: read from a file in another format than v2 (v1). ``HistoryStore.save``
-    refuses it, so that file is never overwritten; save a copy with a new id instead.
+    ``legacy``: read from a v1 file. ``HistoryStore.save`` refuses it, so that file is never
+    overwritten; save a copy with a new id instead.
 
-    ``digest``: identifies the content of the file this session was last read from or
-    written to (None: no file yet). A changed session keeps it until it is saved.
+    ``stored``: the file it was last read from or written to (None: no file yet). A changed
+    session keeps it until it is saved, and ``save`` writes what the file lacks. Nothing here
+    ever changes, so a thread can save a session while the host goes on.
     """
 
     id: str
@@ -179,11 +254,11 @@ class ChatSession:
     updated_at: float
     messages: tuple[Message, ...]
     legacy: bool = False
-    digest: str | None = field(default=None, compare=False)
+    stored: StoredFile | None = field(default=None, compare=False, repr=False)
 
 
 class HistoryStore:
-    """One JSON file per session in ``directory``; reads v1 session files too."""
+    """One file per session in ``directory`` (see the module docstring)."""
 
     def __init__(self, directory: Path | None = None) -> None:
         self._directory = default_history_dir() if directory is None else directory
@@ -193,7 +268,7 @@ class HistoryStore:
         """Where session files are stored."""
         return self._directory
 
-    def _path(self, session_id: str) -> Path:
+    def _path(self, session_id: str, suffix: str = _LINES) -> Path:
         """The file of ``session_id``.
 
         Raises:
@@ -202,7 +277,7 @@ class HistoryStore:
         """
         if safe_session_id(session_id) != session_id:
             raise ValueError("a session id may hold only letters, digits, '_' and '-'")
-        return self._directory / f"{session_id}.json"
+        return self._directory / f"{session_id}{suffix}"
 
     @property
     def quarantine_directory(self) -> Path:
@@ -214,10 +289,11 @@ class HistoryStore:
         return self.scan().sessions
 
     def scan(self) -> SessionScan:
-        """Read every session file; see ``SessionScan``. Nothing is moved or changed.
+        """List the saved sessions; see ``SessionScan``. No session file is moved or changed.
 
-        Files whose name is not a session id (``safe_session_id``), and temporary files
-        of an interrupted write, are not session files and are ignored. A file that
+        Only the files that the index does not know as they are now are read, and then the index
+        is corrected. Files whose name is not a session id (``safe_session_id``), and temporary
+        files of an interrupted write, are not session files and are ignored. A file that
         cannot be read is tried once more after all the others, without waiting: another
         process may have held it for a moment.
 
@@ -227,10 +303,11 @@ class HistoryStore:
         try:
             if not self._directory.is_dir():
                 return SessionScan(())
-            paths = sorted(p for p in self._directory.glob("*.json") if p.is_file())
+            paths = sorted(p for suffix in (_OLD, _LINES) for p in self._directory.glob(f"*{suffix}"))
         except OSError as exc:
             raise file_error("list", self._directory, exc) from exc
-        summaries: list[SessionSummary] = []
+        known = read_index(self._directory)
+        found: dict[str, IndexEntry] = {}
         corrupt: list[str] = []
         unreadable: list[str] = []
         pending = [p for p in paths if p.stem and not _UNSAFE_ID_CHARS.search(p.stem)]
@@ -238,7 +315,7 @@ class HistoryStore:
             failed: list[Path] = []
             for path in pending:
                 try:
-                    session = self._read(path)
+                    entry = self._entry(path, known.get(path.name))
                 except CorruptFileError as exc:
                     _LOG.warning("history: %s is not a valid session: %s", path.name, exc)
                     corrupt.append(path.name)
@@ -249,12 +326,39 @@ class HistoryStore:
                     else:
                         failed.append(path)
                 else:
-                    summaries.append(
-                        SessionSummary(session.id, session.title, session.updated_at, len(session.messages))
-                    )
+                    if entry is not None:
+                        found[path.name] = entry
             pending = failed
-        summaries.sort(key=lambda s: s.updated_at, reverse=True)
-        return SessionScan(tuple(summaries), tuple(corrupt), tuple(unreadable))
+        settled = {name: entry for name, entry in found.items() if entry.settled}
+        if settled != known:
+            write_index(self._directory, settled)
+        summaries = _summaries(found, frozenset(unreadable))
+        return SessionScan(summaries, tuple(sorted(corrupt)), tuple(sorted(unreadable)))
+
+    def _entry(self, path: Path, known: IndexEntry | None) -> IndexEntry | None:
+        """What the list needs of one file: ``known`` if the file is as noted there. None: not a file.
+
+        Raises: as ``_read``.
+        """
+        try:
+            info = path.stat()  # before reading: what is added after this makes the entry an old one
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise file_error("read", path, exc) from exc
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        if known is not None and (known.size, known.time_ns) == (info.st_size, info.st_mtime_ns):
+            return known
+        session = self._read(path)
+        return IndexEntry(
+            info.st_size,
+            info.st_mtime_ns,
+            session.title,
+            session.updated_at,
+            len(session.messages),
+            _old_digest(session),
+        )
 
     def remove_stale_temp_files(self) -> int:
         """Delete temporary files that interrupted writes left here; return how many."""
@@ -263,7 +367,7 @@ class HistoryStore:
     def quarantine(self, file_name: str) -> Path:
         """Move the session file ``file_name`` into ``quarantine_directory``; return its new path.
 
-        The file keeps its content and gets a unique name, ``<id>.<UTC time>[.<n>].json``,
+        The file keeps its content and gets a unique name, ``<id>.<UTC time>[.<n>]`` and its suffix,
         so a later file with the same name never overwrites it.
 
         Raises:
@@ -271,8 +375,9 @@ class HistoryStore:
             ValueError: ``file_name`` is not the name of a session file.
             ConfigError: the file exists but could not be moved.
         """
-        stem, dot, suffix = file_name.rpartition(".")
-        if not (dot and stem and suffix == "json") or _UNSAFE_ID_CHARS.search(stem):
+        stem, dot, end = file_name.rpartition(".")
+        suffix = dot + end
+        if not stem or suffix not in (_OLD, _LINES) or _UNSAFE_ID_CHARS.search(stem):
             raise ValueError(f"not a session file name: {file_name!r}")
         source = self._directory / file_name
         if not source.is_file():
@@ -280,10 +385,10 @@ class HistoryStore:
         target_dir = self.quarantine_directory
         ensure_private_dir(target_dir)
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-        target = target_dir / f"{stem}.{stamp}.json"
+        target = target_dir / f"{stem}.{stamp}{suffix}"
         number = 1
         while target.exists():
-            target = target_dir / f"{stem}.{stamp}.{number}.json"
+            target = target_dir / f"{stem}.{stamp}.{number}{suffix}"
             number += 1
         try:
             os.replace(source, target)
@@ -296,6 +401,9 @@ class HistoryStore:
     def load(self, session_id: str) -> ChatSession:
         """Load one session.
 
+        A list that another host made old can still ask for a chat of 2.0 that has gone on since:
+        the chat is then the one that went on, with its new id.
+
         Raises:
             KeyError: no session with ``session_id``.
             CorruptFileError: the file's content is not a valid session.
@@ -305,37 +413,121 @@ class HistoryStore:
             path = self._path(session_id)
         except ValueError:
             raise KeyError(session_id) from None
-        if not path.is_file():
-            raise KeyError(session_id)
-        return self._read(path, wait_for_lock=True)
+        if _is_file(path):
+            return self._read(path, wait_for_lock=True)
+        old = self._path(session_id, _OLD)
+        if _is_file(old):
+            session = self._read(old, wait_for_lock=True)
+            path = self._path(_next_id(session_id, _old_digest(session)))
+            return self._read(path, wait_for_lock=True) if _is_file(path) else session
+        if (old_file := self._old_file(session_id)) is not None:
+            return self._read(old_file, session_id, wait_for_lock=True)
+        raise KeyError(session_id)
 
-    def save(self, session: ChatSession) -> ChatSession:
-        """Write one session atomically, whatever its file holds now; return it with its new digest.
+    def _old_file(self, session_id: str) -> Path | None:
+        """The ``.json`` file from which the chat ``session_id`` goes on, if it still has that content.
 
         Raises:
-            ConfigError: the file could not be written; the previous file is unchanged.
+            ConfigError: the file cannot be read.
+        """
+        match = _GOES_ON.fullmatch(session_id)
+        if match is None:
+            return None
+        path = self._path(match[1], _OLD)
+        content = read_content(path, wait_for_lock=True) if _is_file(path) else None
+        if content is None or not content_digest(content).startswith(match[2]):
+            return None
+        return path
+
+    def save(self, session: ChatSession) -> ChatSession:
+        """Write what ``session`` has and its file lacks; return the session with its new file.
+
+        - Its file is as ``session.stored`` says: one line is appended. If the change is not an
+          addition (other messages before the new ones), or the file ends in a cut save, the
+          whole chat replaces the file.
+        - Another host changed the file: it stays, and the whole chat is saved under a new id.
+        - The file is gone: the whole chat is written again.
+        - No ``stored``: the whole chat is written, whatever a file with this id holds.
+        - ``stored`` is a file of 2.0: the whole chat goes on in a new file (see the module docstring).
+
+        A session is only ever saved by one thread at a time, and it can be any thread.
+
+        Raises:
+            ConfigError: the file could not be written; what it held is unchanged.
             ValueError: the session id is not a safe file name (see ``safe_session_id``),
                 or the session is ``legacy`` (see ``ChatSession``).
         """
-        digest = write_json_atomic(self._writable_path(session), session_to_json(session))
-        return replace(session, digest=digest)
+        result = self._save(session)
+        if result is NotReplaced.MISSING:
+            result = self._replace(session, None)
+        if not isinstance(result, NotReplaced):
+            return result
+        copy = self._write(replace(session, id=new_session_id()))
+        _LOG.warning("history: another host changed chat %s; this one goes on as %s", session.id, copy.id)
+        return copy
 
     def save_if_unchanged(self, session: ChatSession) -> ChatSession | NotReplaced:
-        """``save`` only if the file still has the content of ``session.digest``.
+        """``save`` only if the file is still as ``session.stored`` says.
 
-        With no digest, only if there is no file. Returns the session with its new digest,
-        or why its file was left as it is. See ``replace_json_if_unchanged``.
+        With no ``stored``, only if there is no file. Returns the session with its new file, or
+        why nothing was written.
 
         Raises: as ``save``.
         """
-        path = self._writable_path(session)
-        result = replace_json_if_unchanged(path, session_to_json(session), session.digest)
-        return result if isinstance(result, NotReplaced) else replace(session, digest=result)
-
-    def is_missing(self, session_id: str) -> bool:
-        """True if there is certainly no file for ``session_id`` (not: it cannot be checked)."""
         try:
-            self._path(session_id).stat()
+            return self._replace(session, None) if _stored(session) is None else self._save(session)
+        except FileUnavailableError:
+            return NotReplaced.UNAVAILABLE
+
+    def _save(self, session: ChatSession) -> ChatSession | NotReplaced:
+        """Save in the file of ``session``, if it is still as ``session.stored`` says.
+
+        Raises: as ``save``, and FileUnavailableError.
+        """
+        path = self._writable_path(session)
+        stored = _stored(session)
+        if stored is None:
+            return self._write(session)
+        if isinstance(stored.mark, str):
+            return self._go_on(session, stored.name, stored.mark)
+        added = _added_line(session, stored)
+        if added is None:
+            return self._replace(session, stored.mark)
+        end = append_if_unchanged(path, added, stored.mark)
+        return end if isinstance(end, NotReplaced) else _with_file(session, path, end)
+
+    def _go_on(self, session: ChatSession, old_name: str, digest: str) -> ChatSession | NotReplaced:
+        """Save a chat read from a ``.json`` file in a file of its own. The old one stays."""
+        old = self._directory / old_name
+        try:
+            content = retry_while_locked(old.read_bytes)
+        except FileNotFoundError:
+            return NotReplaced.MISSING
+        except OSError as exc:
+            raise FileUnavailableError(str(file_error("read", old, exc))) from exc
+        if content_digest(content) != digest:
+            return NotReplaced.CHANGED
+        return self._replace(replace(session, id=_next_id(old.stem, digest)), None)
+
+    def _write(self, session: ChatSession) -> ChatSession:
+        """Write the whole chat, whatever its file holds."""
+        path = self._writable_path(session)
+        content = _whole_file(session)
+        write_atomic(path, content)
+        return _with_file(session, path, FileEnd.of(content))
+
+    def _replace(self, session: ChatSession, expected: FileEnd | None) -> ChatSession | NotReplaced:
+        """Write the whole chat if its file is as expected (None: if there is none)."""
+        path = self._writable_path(session)
+        end = replace_if_unchanged(path, _whole_file(session), expected)
+        return end if isinstance(end, NotReplaced) else _with_file(session, path, end)
+
+    def is_missing(self, session: ChatSession) -> bool:
+        """True if the file ``session`` was read from is certainly gone (not: it cannot be checked)."""
+        if session.stored is None:
+            return False
+        try:
+            (self._directory / session.stored.name).stat()
         except FileNotFoundError:
             return True
         except OSError:
@@ -345,7 +537,7 @@ class HistoryStore:
     def in_quarantine(self, session_id: str) -> bool:
         """True if a file of ``session_id`` was ever quarantined, or that cannot be checked."""
         try:
-            return any(self.quarantine_directory.glob(f"{safe_session_id(session_id)}.*.json"))
+            return any(self.quarantine_directory.glob(f"{safe_session_id(session_id)}.*"))
         except OSError:
             return True
 
@@ -355,19 +547,32 @@ class HistoryStore:
         return self._path(session.id)
 
     def delete(self, session_id: str) -> None:
-        """Delete one session. Missing sessions are ignored.
+        """Delete the session that ``load`` returns for ``session_id``. Missing sessions are ignored.
+
+        The file of 2.0 from which it goes on is deleted first: otherwise it would be listed again,
+        and if this stops half-way, the chat is still whole.
 
         Raises:
-            ConfigError: the file exists but could not be deleted.
+            ConfigError: a file exists but could not be deleted, or the folder cannot be read now.
         """
         try:
             path = self._path(session_id)
         except ValueError:
             return
-        try:
-            retry_while_locked(lambda: path.unlink(missing_ok=True))
-        except OSError as exc:
-            raise file_error("delete", path, exc) from exc
+        old = self._old_file(session_id)
+        if old is None and not _is_file(path):
+            old = self._path(session_id, _OLD)
+            content = read_content(old, wait_for_lock=True)
+            if content is None:
+                return
+            path = self._path(_next_id(session_id, content_digest(content)))  # another host went on with it
+        for file in (old, path):
+            if file is None:
+                continue
+            try:
+                retry_while_locked(partial(file.unlink, missing_ok=True))
+            except OSError as exc:
+                raise file_error("delete", file, exc) from exc
 
     def export_json(self, session_id: str) -> str:
         """The session as v2 JSON text, for sharing or backup.
@@ -400,34 +605,131 @@ class HistoryStore:
             session_id = safe_session_id(session.id)
         except ValueError:
             session_id = new_session_id()
-        if (self._directory / f"{session_id}.json").exists():
+        taken = any(self._path(session_id, suffix).exists() for suffix in (_LINES, _OLD))
+        if taken or self._old_file(session_id) is not None:
             session_id = new_session_id()
         session = replace(session, id=session_id, legacy=False)
         ensure_private_dir(self._directory)
         return self.save(session)
 
-    def _read(self, path: Path, *, wait_for_lock: bool = False) -> ChatSession:
-        """Read one session file. The file name is the id; an id inside the file is ignored.
+    def _read(self, path: Path, session_id: str | None = None, *, wait_for_lock: bool = False) -> ChatSession:
+        """Read one session file. The file name is the id, if ``session_id`` is not another one.
+
+        An id inside the file is ignored.
 
         Raises:
-            CorruptFileError: the content is not JSON, or not a valid v2 session.
-            ConfigError: the file cannot be read, is gone, or is not a v2 file and
-                cannot be used (newer, or damaged v1): it is not ours to move.
+            CorruptFileError: the content is not JSON, or not a valid session of ours.
+            ConfigError: the file cannot be read, is gone, or is of a newer version or a
+                damaged v1 file: it is not ours to move.
         """
+        if path.suffix == _LINES:
+            return self._read_lines(path, wait_for_lock=wait_for_lock)
         found = read_json_with_digest(path, wait_for_lock=wait_for_lock)
         if found is None:
-            raise ConfigError(f"{path.name} disappeared while it was read")
+            raise _disappeared(path)
         data, digest = found
         try:
-            mtime = path.stat().st_mtime
-        except OSError:
-            mtime = time.time()
-        try:
-            session = session_from_json(data, path.stem, mtime)
+            session = session_from_json(data, path.stem, _time_of(path))
         except ConfigError as exc:
-            error = CorruptFileError if data.get("schema_version") == SCHEMA_VERSION else ConfigError
-            raise error(f"{path.name}: {exc}") from None
-        return replace(session, id=path.stem, digest=digest)
+            problem = f"{path.name}: {exc}"
+            if data.get("schema_version") == SCHEMA_VERSION:
+                raise CorruptFileError(problem, path.name) from None
+            raise ConfigError(problem) from None
+        return _with_file(replace(session, id=session_id or path.stem), path, digest)
+
+    def _read_lines(self, path: Path, *, wait_for_lock: bool) -> ChatSession:
+        """``_read`` for a ``.jsonl`` file."""
+        content = read_content(path, wait_for_lock=wait_for_lock)
+        if content is None:
+            raise _disappeared(path)
+        *lines, rest = content.split(b"\n")
+        header = _json_line(lines[0]) if lines else None
+        if header is None:
+            raise corrupt_file(path, "is not valid JSON (line 1)")
+        try:
+            _check_schema(header, LINES_SCHEMA_VERSION)
+            if header.get("schema_version") != LINES_SCHEMA_VERSION:
+                raise ConfigError("it is not a chat file")
+        except ConfigError as exc:
+            raise ConfigError(f"{path.name}: {exc}") from None
+        saves = [_json_line(line) for line in lines[1:]]
+        cut = bool(rest)
+        if not cut and saves and saves[-1] is None:
+            saves.pop()
+            cut = True
+        if None in saves:
+            raise corrupt_file(path, f"is not valid JSON (line {saves.index(None) + 2})")
+        if cut:
+            _LOG.warning("history: the last save of %s was cut: it is ignored", path.name)
+        try:
+            session = _session_from_lines(
+                header, [save for save in saves if save is not None], _time_of(path)
+            )
+        except ConfigError as exc:
+            raise CorruptFileError(f"{path.name}: {exc}", path.name) from None
+        return _with_file(replace(session, id=path.stem), path, FileEnd.of(content), cut=cut)
+
+
+def _stored(session: ChatSession) -> StoredFile | None:
+    """The file of ``session``; None if it has none yet under this id."""
+    stored = session.stored
+    return stored if stored is not None and stored.session_id == session.id else None
+
+
+def _with_file(session: ChatSession, path: Path, mark: FileEnd | str, *, cut: bool = False) -> ChatSession:
+    """``session`` once it is what the file ``path`` holds."""
+    stored = StoredFile(session.id, path.name, mark, session.title, session.created_at, session.messages, cut)
+    return replace(session, stored=stored)
+
+
+def _old_digest(session: ChatSession) -> str:
+    """The digest of the ``.json`` file ``session`` was read from; "" for another file."""
+    mark = "" if session.stored is None else session.stored.mark
+    return mark if isinstance(mark, str) else ""
+
+
+def _is_file(path: Path) -> bool:
+    """True if there is such a file.
+
+    Raises:
+        ConfigError: it cannot be told now, for example because a network folder is gone.
+    """
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        raise file_error("read", path, exc) from exc
+
+
+def _disappeared(path: Path) -> ConfigError:
+    return ConfigError(f"{path.name} disappeared while it was read")
+
+
+def _time_of(path: Path) -> float:
+    """When the file changed, for a session without its own times."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return time.time()
+
+
+def _summaries(found: Mapping[str, IndexEntry], unreadable: frozenset[str]) -> tuple[SessionSummary, ...]:
+    """The list of the readable files, newest first, without the old files whose chat went on.
+
+    A file whose chat went on in a corrupt one is listed: the caller moves the corrupt one away.
+    """
+    summaries: list[SessionSummary] = []
+    for name, entry in found.items():
+        session_id, _, _ = name.rpartition(".")
+        if name.endswith(_OLD):
+            next_id = _next_id(session_id, entry.digest)
+            if any(f"{next_id}{_LINES}" in names for names in (found, unreadable)):
+                continue
+            if any(f"{session_id}{_LINES}" in names for names in (found, unreadable)):
+                session_id = next_id  # another chat has its id: see ``HistoryStore.load``
+        summaries.append(SessionSummary(session_id, entry.title, entry.updated_at, entry.message_count))
+    return tuple(sorted(summaries, key=lambda s: s.updated_at, reverse=True))
 
 
 # --- serialization ------------------------------------------------------------------
@@ -472,6 +774,62 @@ def session_to_json(session: ChatSession) -> JsonObject:
         "updated_at": session.updated_at,
         "messages": [_message_to_json(m) for m in session.messages],
     }
+
+
+def _save_line(session: ChatSession, first: int = 0, **changed: JsonValue) -> bytes:
+    """The line of one save: ``changed``, the messages from ``first`` on, and last the time.
+
+    The end of the file (``FileEnd``) tells one save from another by that time.
+    """
+    messages: list[JsonValue] = [_message_to_json(m) for m in session.messages[first:]]
+    return encode_json({**changed, "messages": messages, "updated_at": session.updated_at})
+
+
+def _whole_file(session: ChatSession) -> bytes:
+    """The content of a new ``.jsonl`` file: the header and one save."""
+    header: JsonObject = {
+        "schema_version": LINES_SCHEMA_VERSION,
+        "id": session.id,
+        "title": session.title,
+        "created_at": session.created_at,
+    }
+    return encode_json(header) + _save_line(session)
+
+
+def _added_line(session: ChatSession, stored: StoredFile) -> bytes | None:
+    """The line that brings ``stored`` up to ``session``; None if no added line can."""
+    count = len(stored.messages)
+    if stored.cut or session.created_at != stored.created_at or session.messages[:count] != stored.messages:
+        return None
+    if session.title != stored.title:
+        return _save_line(session, count, title=session.title)
+    return _save_line(session, count)
+
+
+def _json_line(line: bytes) -> JsonObject | None:
+    """The object on one line; None if there is no JSON object."""
+    try:
+        data: object = json.loads(line.decode("utf-8-sig"))
+    except (ValueError, RecursionError):
+        return None
+    return cast("JsonObject", data) if isinstance(data, dict) else None
+
+
+def _session_from_lines(header: JsonObject, saves: Sequence[JsonObject], fallback_time: float) -> ChatSession:
+    """The session of a ``.jsonl`` file.
+
+    Raises:
+        ConfigError: a time or a message is not valid.
+    """
+    title = header.get("title")
+    created = _time(header.get("created_at"), fallback_time)
+    updated = created
+    messages: list[Message] = []
+    for save in saves:
+        title = save.get("title", title)
+        updated = _time(save.get("updated_at"), updated)
+        messages.extend(_messages(save.get("messages"), len(messages) + 1))
+    return ChatSession(_text(header.get("id")), _title(title), created, updated, tuple(messages))
 
 
 def _text(value: JsonValue) -> str:
@@ -522,7 +880,7 @@ def _title(value: JsonValue) -> str:
     return title or DEFAULT_TITLE
 
 
-def _check_schema(data: JsonObject) -> None:
+def _check_schema(data: JsonObject, newest: int = SCHEMA_VERSION) -> None:
     """Refuse a ``schema_version`` this version does not know. v1 files have none.
 
     Raises:
@@ -533,7 +891,7 @@ def _check_schema(data: JsonObject) -> None:
     version = data["schema_version"]
     if not isinstance(version, int) or isinstance(version, bool) or version < 1:
         raise ConfigError("schema_version is not a version number")
-    if version > SCHEMA_VERSION:
+    if version > newest:
         raise ConfigError(f"written by a newer version of LM-Chat (schema_version {version})")
 
 
@@ -576,6 +934,45 @@ def _message_from_json(raw: JsonObject) -> Message:
     return Message(role, _text(raw.get("content")), calls, result, reasoning, blocks, unsent)
 
 
+def _messages(value: JsonValue, first: int = 1) -> list[Message]:
+    """The messages of a list in one of our files; ``first`` is the number of the first one.
+
+    Raises:
+        ConfigError: it is not a list of valid messages.
+    """
+    try:
+        entries = _objects(value, "messages")
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from None
+    messages: list[Message] = []
+    for number, raw in enumerate(entries, start=first):
+        try:
+            message = _message_from_json(raw)
+        except ValueError as exc:
+            raise ConfigError(f"message #{number} is not valid: {exc}") from None
+        if message.role != Role.SYSTEM:  # the loop builds its own system message
+            messages.append(message)
+    return messages
+
+
+def _v1_messages(value: JsonValue) -> list[Message]:
+    """The user and assistant text of a v1 file.
+
+    Raises:
+        ConfigError: it is not a list of objects.
+    """
+    try:
+        entries = _objects(value, "messages")
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from None
+    kept = (Role.USER.value, Role.ASSISTANT.value)
+    return [
+        Message(Role(role), _text(raw.get("content")))
+        for raw in entries
+        if (role := _text(raw.get("role"))) in kept
+    ]
+
+
 def session_from_json(data: JsonObject, fallback_id: str, fallback_time: float | None = None) -> ChatSession:
     """Parse a v2 or v1 session object.
 
@@ -590,23 +987,6 @@ def session_from_json(data: JsonObject, fallback_id: str, fallback_time: float |
     raw_id = _text(data.get("session_id" if is_v1 else "id")) or fallback_id
     created = _time(data.get("created_at"), now)
     updated = _time(data.get("updated_at"), created)
-    messages: list[Message] = []
-    try:
-        entries = _objects(data.get("messages"), "messages")
-    except ValueError as exc:
-        raise ConfigError(str(exc)) from None
-    for number, raw in enumerate(entries, start=1):
-        if is_v1:
-            role = _text(raw.get("role"))
-            if role in (Role.USER.value, Role.ASSISTANT.value):
-                messages.append(Message(Role(role), _text(raw.get("content"))))
-            continue
-        try:
-            message = _message_from_json(raw)
-        except ValueError as exc:
-            raise ConfigError(f"message #{number} is not valid: {exc}") from None
-        if message.role == Role.SYSTEM:
-            continue  # the loop builds its own system message
-        messages.append(message)
+    messages = (_v1_messages if is_v1 else _messages)(data.get("messages"))
     legacy = data.get("schema_version") != SCHEMA_VERSION
     return ChatSession(raw_id, _title(data.get("title")), created, updated, tuple(messages), legacy)

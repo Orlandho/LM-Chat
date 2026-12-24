@@ -386,9 +386,10 @@ Other limits:
   through a proxy. The user and the password of a proxy go only to the proxy, and they are in no error,
   log or `repr`; an error page of the proxy is redacted. `~/.netrc` is not read, because aiohttp would send
   a password from it to the model server.
-- The settings file and chat session files are written atomically, with mode `0o600` in
-  a `0o700` directory (`app/_files.py`). Two processes that share the folder never use the same temporary file. On Windows these modes are best effort; the
-  files live in the user's profile.
+- The settings file, the chat session files and the index of their titles, `index.cache`, have mode `0o600`
+  in a `0o700` directory (`app/_files.py`). They are written atomically, except that a save adds a line at
+  the end of its chat. Two processes that share the folder never use the same temporary file. On Windows
+  these modes are best effort; the files live in the user's profile.
 - Keys stored in the settings file are plain text. Prefer `api_key_env`.
 
 ## How these rules are tested

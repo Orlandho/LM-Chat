@@ -231,13 +231,32 @@ async def test_a_chat_that_cannot_be_saved_does_not_put_its_prompts_in_the_log(
     server = Server(tmp_path)
     await server.connect(text_round("Hello."))
 
-    def fail(_src: object, _dst: object) -> None:
+    def fail(_fd: int) -> None:
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(_files.os, "replace", fail)
+    monkeypatch.setattr(_files.os, "fsync", fail)
     await server.chat("My secret plan")
     assert not server.controller.new_chat()
     assert lines(log, logging.WARNING)[-1] == "LM-Chat: This chat stays open because it could not be saved."
+    assert "secret" not in log.text
+
+
+async def test_a_turn_saved_in_another_chat_is_in_the_log_by_its_id(
+    log: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    server = Server(tmp_path)
+    await server.connect(text_round("Hello."), text_round("Hello again."))
+    await server.chat("My secret plan")
+    store = HistoryStore(tmp_path)  # another host adds to the same chat
+    (chat,) = store.list_sessions()
+    session = store.load(chat.id)
+    store.save(replace(session, messages=(*session.messages, Message.user("Hi"), Message.assistant("Hi."))))
+    log.clear()
+
+    await server.chat("More of my secret plan")
+    (copy,) = (saved.id for saved in store.list_sessions() if saved.id != chat.id)
+    (line,) = (line for line in lines(log, logging.INFO) + lines(log, logging.WARNING) if chat.id in line)
+    assert copy in line
     assert "secret" not in log.text
 
 

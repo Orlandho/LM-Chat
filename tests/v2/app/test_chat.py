@@ -31,7 +31,7 @@ from orlandodorival.lm_chat.agent import (
     TurnEndReason,
     TurnFinished,
 )
-from orlandodorival.lm_chat.app import _files
+from orlandodorival.lm_chat.app import _files, chat
 from orlandodorival.lm_chat.app.chat import DISCARD_LABEL, ChatController, ChatView
 from orlandodorival.lm_chat.app.history import (
     QUARANTINE_DIR,
@@ -41,6 +41,7 @@ from orlandodorival.lm_chat.app.history import (
 )
 from orlandodorival.lm_chat.app.sessions import SessionManager
 from orlandodorival.lm_chat.domain import (
+    ConfigError,
     Message,
     ProviderErrorKind,
     Role,
@@ -52,6 +53,7 @@ from orlandodorival.lm_chat.domain import (
 from orlandodorival.lm_chat.tools.base import Tool
 
 from ..agent.fakes import FakeProvider, FakeTool, Script, error_round, text_round, tool_round
+from .held_store import HeldStore
 
 TIMEOUT_S = 30.0  # only a broken test waits this long
 EDIT = tool_round(("c1", "edit", "{}"))
@@ -66,6 +68,7 @@ class RecordingView(ChatView):
         self.broken = broken
         self.unshown: tuple[type[AgentEvent], ...] = ()  # the kinds of event that ``show_event`` refuses
         self.statuses: list[str] = []
+        self.ready = asyncio.Event()  # the status says that the user can send
         self.transcript: list[tuple[str, object]] = []
         self.returned: list[tuple[str, str]] = []  # the messages that were not sent, and why
         self.listed: tuple[str, ...] = ()
@@ -84,9 +87,15 @@ class RecordingView(ChatView):
         return [what for kind, what in self.transcript if kind == "event"]
 
     def set_status(self, text: str) -> None:
+        self._check("set_status")
         self.statuses.append(text)
+        if text.startswith("Ready."):
+            self.ready.set()
+        else:
+            self.ready.clear()
 
     def turn_started(self, user_text: str) -> None:
+        self._check("turn_started")
         self.transcript.append(("user", user_text))
 
     def message_not_sent(self, user_text: str, reason: str) -> None:
@@ -99,9 +108,11 @@ class RecordingView(ChatView):
         self.transcript.append(("event", event))
 
     def turn_stopped(self) -> None:
+        self._check("turn_stopped")
         self.transcript.append(("stopped", ""))
 
     def turn_failed(self, message: str) -> None:
+        self._check("turn_failed")
         self.transcript.append(("failed", message))
 
     def show_notice(self, text: str) -> None:
@@ -154,6 +165,15 @@ class Hang:
         yield TextDelta("never")
 
 
+class _WaitingManager(SessionManager):
+    """Opens the gate of its store as soon as the app waits for a save: it has to wait, and the wait ends."""
+
+    def finish_save(self, limit_s: float | None = None) -> str | None:
+        if isinstance(self.store, HeldStore):
+            self.store.gate.set()
+        return super().finish_save(limit_s)
+
+
 class App:
     """The chat as ``kit/extension.py`` builds it, over the files of ``folder``."""
 
@@ -162,8 +182,8 @@ class App:
         self._clock = count(1_800_000_000.0).__next__  # one second later on every call
         self.start()
 
-    def start(self, view: RecordingView | None = None) -> None:
-        self.sessions = self.manager()
+    def start(self, view: RecordingView | None = None, sessions: SessionManager | None = None) -> None:
+        self.sessions = sessions or self.manager()
         approval = SessionApproval()
         self.gate = Gate(approval)
         self.controller = ChatController(self.sessions, approval)
@@ -179,6 +199,53 @@ class App:
     def manager(self) -> SessionManager:
         """The saved chats, as this app and any other one on the same folder has them."""
         return SessionManager(HistoryStore(self.folder), clock=self._clock)
+
+    def start_held(self, *, waits: bool = True) -> HeldStore:
+        """Start with a store whose saves after a turn wait for the test to open its gate.
+
+        With ``waits``, the gate also opens when the app begins to wait for a save.
+        """
+        store = HeldStore(self.folder)
+        kind = _WaitingManager if waits else SessionManager
+        self.start(sessions=kind(store, clock=self._clock))
+        store.gate.clear()
+        return store
+
+    async def hold_a_save(
+        self, *scripts: Script, problem: Exception | None = None
+    ) -> tuple[HeldStore, asyncio.Task[None]]:
+        """Start with such a store, and one turn (``HELD``) in a new chat. Returns during its save.
+
+        ``scripts`` are for the turns after it. With a ``problem``, saves after a turn fail with it.
+        """
+        store = self.start_held()
+        assert self.controller.new_chat()
+        store.gate.clear()
+        store.problem = problem
+        self.connect(text_round("Held."), *scripts)
+        turn = self.send("Slow disk")
+        await store.wait_for_a_save()
+        assert not turn.done()
+        return store, turn
+
+    def another_chat(self, messages: Sequence[Message]) -> str:
+        """Save a chat as another app does. Returns its id."""
+        other = self.manager()
+        other.record(messages)
+        return other.current.id
+
+    def act(self, action: str, other: str) -> bool:
+        """What the user does: "new", "open", "delete it", "delete another" or "refresh"."""
+        if action == "new":
+            return self.controller.new_chat()
+        if action == "open":
+            return self.controller.open_session(other)
+        if action.startswith("delete"):
+            return self.controller.delete_session(
+                self.sessions.current.id if action == "delete it" else other
+            )
+        self.controller.refresh_sessions()
+        return True
 
     def connect(self, *scripts: Script, tools: Sequence[Tool] = ()) -> FakeProvider:
         provider = FakeProvider(*scripts)
@@ -209,7 +276,7 @@ class App:
         await self.chat("First")
         await self.chat("Failed")
         assert self.controller.history == FAILED
-        path = self.folder / f"{self.sessions.current.id}.json"
+        path = self.folder / f"{self.sessions.current.id}.jsonl"
         assert "Failed" not in path.read_text(encoding="utf-8")
         return path
 
@@ -234,7 +301,7 @@ def app(tmp_path: Path) -> App:
 
 
 def _json_files(folder: Path) -> list[Path]:
-    return sorted(folder.glob("*.json"))
+    return sorted(folder.glob("*.json*"))
 
 
 def _edit_tool() -> FakeTool:
@@ -249,13 +316,13 @@ async def _cancelled(turn: asyncio.Task[None]) -> None:
 
 @contextmanager
 def _disk_full(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
-    """While active, no file can be written."""
+    """While active, nothing that is written reaches the disk."""
 
-    def fail(_src: object, _dst: object) -> None:
+    def fail(_fd: int) -> None:
         raise OSError(28, "No space left on device")
 
     with monkeypatch.context() as patched:
-        patched.setattr(_files.os, "replace", fail)
+        patched.setattr(_files.os, "fsync", fail)
         yield
 
 
@@ -536,7 +603,7 @@ async def test_a_failed_save_is_a_notice_and_the_next_one_saves_all(
     app.connect(text_round("Here it is."), text_round("Again."))
     with _disk_full(monkeypatch):
         await app.chat("Hello")
-    name = f"{app.sessions.current.id}.json"
+    name = f"{app.sessions.current.id}.jsonl"
     notice = f"Chat history not saved: cannot write {name}: No space left on device"
     assert app.view.notices() == [notice]  # the file, not its folder
     assert app.controller.history[-1] == Message.assistant("Here it is.")
@@ -549,13 +616,40 @@ async def test_a_failed_save_is_a_notice_and_the_next_one_saves_all(
 
 
 async def test_a_turn_whose_end_cannot_be_shown_is_saved(app: App) -> None:
-    """The file is written before the end of the turn is shown."""
     app.view.unshown = (TurnFinished,)
     app.connect(text_round("Kept."))
     await app.chat("Save me")
     assert app.saved(app.sessions.current.id)[-1] == Message.assistant("Kept.")
     assert app.view.notices() == ["Part of this turn could not be shown. See the log for details."]
     assert app.controller.status == "Ready. test-model"
+
+
+class _BreaksAfterTheEnd(AgentLoop):
+    """A bug in the loop, after its last event."""
+
+    async def run_turn(self, history: Sequence[Message], user_message: Message) -> AsyncIterator[AgentEvent]:
+        yield TurnFinished(TurnEndReason.COMPLETED, (user_message, Message.assistant("Kept.")))
+        raise RuntimeError("a bug")
+
+
+@pytest.mark.parametrize("end", ["it works", "the user stops it", "a bug"])
+async def test_a_turn_is_saved_although_the_window_fails_when_it_ends(app: App, end: str) -> None:
+    if end == "the user stops it":
+        turn = await app.change_and_hang()
+    else:
+        app.connect(text_round("Kept."))
+        if end == "a bug":
+            app.controller.attach(_BreaksAfterTheEnd(), "broken")
+        turn = app.send("Save me")
+    app.view.broken = ("set_status", "turn_stopped", "turn_failed")
+    if end == "the user stops it":
+        app.controller.stop()
+        await _cancelled(turn)
+    else:
+        await asyncio.wait_for(turn, TIMEOUT_S)
+    assert len(app.controller.history) > 1
+    assert app.saved(app.sessions.current.id) == app.controller.history
+    assert not app.controller.busy
 
 
 async def test_a_change_that_cannot_be_shown_does_not_end_the_turn(app: App) -> None:
@@ -566,6 +660,15 @@ async def test_a_change_that_cannot_be_shown_does_not_end_the_turn(app: App) -> 
     assert app.controller.history[-1] == Message.assistant("A cube.")
     notices = app.view.notices()
     assert notices == ["Part of this turn could not be shown. See the log for details."]  # once a turn
+
+
+async def test_a_turn_whose_start_cannot_be_shown_runs(app: App) -> None:
+    app.view.broken = ("turn_started",)
+    app.view.unshown = (TextDelta,)
+    app.connect(text_round("Hi."))
+    await app.chat("Hello")
+    assert app.controller.history[-1] == Message.assistant("Hi.")
+    assert app.view.notices() == ["Part of this turn could not be shown. See the log for details."]  # once
 
 
 async def test_with_chat_history_off_nothing_is_saved() -> None:
@@ -590,6 +693,210 @@ async def test_with_chat_history_off_nothing_is_saved() -> None:
     assert view.transcript == []
     controller.close()
     assert _json_files(default_history_dir()) == []
+
+
+# While a thread saves: the test holds the save back
+
+HELD = (Message.user("Slow disk"), Message.assistant("Held."))
+DISK_FULL = ConfigError("disk full")
+NOT_SAVED = "Chat history not saved: disk full"
+SPLIT = '"First" had changed in another window, so yours goes on as a separate chat.'
+
+
+async def test_the_user_goes_on_while_a_turn_is_saved(app: App) -> None:
+    store, first = await app.hold_a_save(text_round("Already."), text_round("Yes."))
+    controller, view = app.controller, app.view
+    assert not controller.busy
+    assert controller.status == "Ready. test-model"
+    assert isinstance(view.events()[-1], TurnFinished)
+    assert view.listed == ()  # it is listed once it is saved
+    controller.stop()  # no turn runs, so there is nothing to stop
+
+    second = app.send("Next")
+    assert controller.busy
+    view.ready.clear()
+    await asyncio.wait_for(view.ready.wait(), TIMEOUT_S)
+    assert (first.done(), second.done(), app.files()) == (False, False, [])
+    store.gate.set()
+    await asyncio.wait_for(asyncio.gather(first, second), TIMEOUT_S)
+
+    (path,) = app.files()
+    assert app.saved(path.stem) == controller.history
+    assert len(controller.history) == 4
+    assert view.listed == (path.stem,)
+    assert view.notices() == []
+    assert ("stopped", "") not in view.transcript
+    assert controller.status == "Ready. test-model"
+    await app.chat("Still there?")
+    assert len(app.saved(path.stem)) == 6
+
+
+async def test_a_stopped_turn_is_saved_while_the_user_goes_on(app: App) -> None:
+    store = app.start_held()
+    turn = await app.change_and_hang()
+    app.controller.stop()
+    await store.wait_for_a_save()
+    assert app.controller.status == "Stopped."
+    assert app.view.transcript[-1] == ("stopped", "")
+    app.connect(text_round("A cube."))
+    after = app.send("What did you change?")
+    store.gate.set()
+    await _cancelled(turn)
+    await asyncio.wait_for(after, TIMEOUT_S)
+    assert app.controller.history[-1] == Message.assistant("A cube.")
+    assert app.saved(app.sessions.current.id) == app.controller.history
+
+
+@pytest.mark.parametrize("action", ["new", "open", "delete it", "delete another", "refresh"])
+async def test_what_the_user_does_while_a_turn_is_saved(app: App, action: str) -> None:
+    """It waits for the save, and then does the same as after it."""
+    other = app.another_chat(SAVED)
+    _, turn = await app.hold_a_save()
+    held = app.sessions.current.id
+    assert app.act(action, other)
+    left = {path.stem for path in app.files()}  # already now: the turn has not heard of its save
+    assert not turn.done()
+    await asyncio.wait_for(turn, TIMEOUT_S)
+
+    assert left == {held, other} - {"delete it": {held}, "delete another": {other}}.get(action, set())
+    if held in left:
+        assert app.saved(held) == HELD
+        assert (app.folder / f"{held}.jsonl").read_bytes().count(b"\n") == 2  # the header, and one save
+    assert app.controller.history == {"new": (), "open": SAVED, "delete it": ()}.get(action, HELD)
+    assert set(app.view.listed) == left
+    assert app.view.current == app.sessions.current.id
+    assert (app.view.notices(), app.view.offer) == ([], "")
+
+
+@pytest.mark.parametrize("action", ["new", "open"])
+async def test_a_chat_whose_save_fails_while_the_user_leaves_it_stays_open(app: App, action: str) -> None:
+    """As if the save had failed before the click. The disk is still full for a second try."""
+    other = app.another_chat(SAVED)
+    store, turn = await app.hold_a_save(problem=DISK_FULL)
+    current = app.sessions.current.id
+    store.refuse_all = True
+    assert not app.act(action, other)
+    assert app.view.offer.startswith(
+        'This chat stays open because it could not be saved: disk full\nNot saved: 1 turn ("Slow disk"). '
+    )
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    assert app.view.offer  # the end of that save takes nothing back
+    assert app.view.notices() == [NOT_SAVED]
+    assert app.controller.history == HELD
+    assert app.view.current == app.sessions.current.id == current
+
+    assert app.controller.discard_and_continue()
+    assert app.controller.history == (() if action == "new" else SAVED)
+    assert app.view.offer == ""
+    assert app.files() == [app.folder / f"{other}.jsonl"]
+
+
+@pytest.mark.parametrize("action", ["new", "open"])
+async def test_leaving_makes_up_for_a_save_that_fails_meanwhile(app: App, action: str) -> None:
+    other = app.another_chat(SAVED)
+    _, turn = await app.hold_a_save(problem=DISK_FULL)
+    current = app.sessions.current.id
+    assert app.act(action, other)  # this save works
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    assert app.saved(current) == HELD
+    assert (app.view.notices(), app.view.offer) == ([], "")  # the other chat hears nothing of it
+
+
+async def test_a_chat_that_was_saved_by_trying_to_leave_does_not_say_that_it_is_not(app: App) -> None:
+    other = app.another_chat(SAVED)
+    _, turn = await app.hold_a_save(problem=DISK_FULL)
+    (app.folder / f"{other}.jsonl").unlink()
+    assert not app.controller.open_session(other)
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    assert app.view.notices() == ["That chat no longer exists."]
+    assert app.saved(app.sessions.current.id) == app.controller.history == HELD
+
+
+@pytest.mark.parametrize("action", ["delete another", "refresh"])
+async def test_a_save_that_fails_while_the_chat_stays_open_is_a_notice(app: App, action: str) -> None:
+    other = app.another_chat(SAVED)
+    _, turn = await app.hold_a_save(problem=DISK_FULL)
+    assert app.act(action, other)
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    assert app.view.notices() == [NOT_SAVED]
+    assert app.controller.new_chat()  # and leaving saves it
+    assert HELD in {app.saved(path.stem) for path in app.files()}
+
+
+async def test_a_save_that_fails_during_the_next_turn_is_made_up_for_by_its_save(app: App) -> None:
+    hang = Hang()
+    store, first = await app.hold_a_save(problem=DISK_FULL)
+    app.connect(hang)
+    second = app.send("Next")
+    await asyncio.wait_for(hang.reached.wait(), TIMEOUT_S)
+    store.gate.set()
+    await asyncio.wait_for(first, TIMEOUT_S)
+    assert app.view.notices() == [NOT_SAVED]
+    assert app.controller.busy  # the end of the first save is not the end of the second turn
+    assert app.controller.status == "Thinking..."
+    app.controller.stop()
+    await _cancelled(second)
+
+    store.problem = None
+    app.connect(text_round("Saved with it."))
+    await app.chat("Once more")
+    assert app.saved(app.sessions.current.id) == app.controller.history
+    assert app.controller.history[:2] == HELD
+
+
+# Two apps with the same chat
+
+
+async def test_a_turn_after_another_app_changed_the_chat_goes_on_apart_and_says_so_once(app: App) -> None:
+    app.connect(text_round("Saved."), text_round("Mine."), text_round("Mine too."), text_round("New."))
+    await app.chat("First")
+    (path,) = app.files()
+    theirs = _change_elsewhere(app, path)
+    await app.chat("Go on")
+    assert app.view.notices() == [SPLIT]
+    assert app.view.transcript[-1] == ("notice", SPLIT)  # after the end of the turn
+    mine = app.sessions.current.id
+    assert mine != path.stem
+    assert app.view.current == mine
+    assert set(app.view.listed) == {mine, path.stem}
+
+    await app.chat("Go on again")
+    assert app.view.notices() == [SPLIT]
+    assert app.saved(mine) == app.controller.history
+    assert app.saved(path.stem) == theirs
+    assert app.controller.new_chat()
+    await app.chat("Something else")
+    assert app.view.notices() == []
+
+    assert app.controller.open_session(mine)
+    app.connect(text_round("Once more."))
+    _change_elsewhere(app, app.folder / f"{mine}.jsonl")
+    await app.chat("Another time")
+    assert app.view.notices() == [SPLIT]  # each time that it happens
+
+
+@pytest.mark.parametrize("action", ["new", "open", "delete it"])
+async def test_a_chat_that_goes_on_apart_while_the_user_leaves_it(app: App, action: str) -> None:
+    """The notice is in the chat where the user is then. Who deletes the chat needs none."""
+    path = app.folder / f"{app.another_chat(SAVED)}.jsonl"
+    other = app.another_chat((Message.user("Other"),))
+    store = app.start_held()
+    store.gate.set()
+    assert app.controller.open_session(path.stem)
+    theirs = _change_elsewhere(app, path)
+    store.gate.clear()
+    app.connect(text_round("Mine."), text_round("Next."))
+    turn = app.send("Go on")
+    await store.wait_for_a_save()
+    assert app.act(action, other)
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    kept = action != "delete it"
+    assert app.view.notices() == ([SPLIT] if kept else [])
+    assert app.saved(path.stem) == theirs
+    copies = {p.stem for p in app.files()} - {path.stem, other}
+    assert [app.saved(copy)[-1] for copy in copies] == ([Message.assistant("Mine.")] if kept else [])
+    await app.chat("Next")
+    assert app.view.notices() == ([SPLIT] if kept else [])
 
 
 # With no view
@@ -733,11 +1040,11 @@ async def test_a_chat_that_cannot_be_opened_or_deleted_is_a_notice(
         patched.setattr(Path, "unlink", denied)
         assert not controller.delete_session(other)
     assert app.view.notices()[-1] == (
-        f"The chat could not be deleted: cannot delete {other}.json: Permission denied"
+        f"The chat could not be deleted: cannot delete {other}.jsonl: Permission denied"
     )
     assert app.view.listed == (current, other)
 
-    (app.folder / f"{other}.json").write_text("[]", encoding="utf-8")
+    (app.folder / f"{other}.jsonl").write_text("[]", encoding="utf-8")
     assert not controller.open_session(other)
     assert "could not be read and was moved to" in str(app.view.notices()[-1])
     assert app.view.listed == (current,)
@@ -886,7 +1193,7 @@ async def test_leaving_keeps_the_turns_another_app_saved(app: App) -> None:
 
 async def test_leaving_a_chat_another_app_deleted_saves_a_new_one(app: App) -> None:
     other, current = await app.two_chats()
-    (app.folder / f"{current}.json").unlink()
+    (app.folder / f"{current}.jsonl").unlink()
     assert app.controller.open_session(other)
     notice = '"First" is no longer in the history folder, so it was saved as a new chat.'
     assert app.view.transcript[-1] == ("notice", notice)
@@ -905,8 +1212,8 @@ async def test_an_unsaved_turn_is_never_discarded_by_trying_again(
         for _ in range(3):
             assert not controller.open_session(other)
         assert app.view.offer == (
-            "This chat stays open because it could not be saved: its file could not be read or replaced; "
-            'another program may be using it\nNot saved: 1 turn ("Failed"). '
+            f"This chat stays open because it could not be saved: cannot write {current}.jsonl: "
+            'No space left on device\nNot saved: 1 turn ("Failed"). '
             f'"{DISCARD_LABEL}" deletes what is not saved for good and opens "Other chat". '
             "Clicking that chat again tries to save first."
         )
@@ -931,7 +1238,7 @@ async def test_a_copy_that_cannot_be_saved_keeps_the_chat_open(
     theirs = _change_elsewhere(app, path)
     with _disk_full(monkeypatch):
         assert not app.controller.new_chat()
-    assert ".json: No space left on device" in app.view.offer
+    assert ".jsonl: No space left on device" in app.view.offer
     assert app.folder.name not in app.view.offer
     assert app.controller.history == FAILED
     assert app.files() == [path]
@@ -968,7 +1275,7 @@ async def test_discard_keeps_the_turn_if_the_other_chat_cannot_be_opened(
     other, _current = await app.two_chats()
     with _disk_full(monkeypatch):
         assert not app.controller.open_session(other)
-    (app.folder / f"{other}.json").unlink()
+    (app.folder / f"{other}.jsonl").unlink()
     assert not app.controller.discard_and_continue()
     assert app.view.notices()[-1] == "That chat no longer exists."
     assert app.controller.history == FAILED
@@ -1090,14 +1397,81 @@ async def test_a_save_that_fails_does_not_stop_the_shutdown(
 ) -> None:
     path = await app.fail_a_turn()
 
-    def fail(_src: object, _dst: object) -> None:
+    def fail(_path: object, _flags: int, _mode: int = 0) -> int:
         raise error
 
     with monkeypatch.context() as patched:
-        patched.setattr(_files.os, "replace", fail)
+        patched.setattr(_files.os, "open", fail)
         app.controller.close()
     assert "LM-Chat" in caplog.text
     assert app.saved(path.stem) == SAVED
+
+
+@pytest.mark.parametrize("problem", [None, DISK_FULL], ids=["it works", "it fails"])
+async def test_closing_waits_for_a_save(app: App, problem: Exception | None) -> None:
+    """If that save fails, the one at closing has everything."""
+    _, turn = await app.hold_a_save(problem=problem)
+    assert app.controller.close() is None  # no turn runs
+    (path,) = app.files()
+    assert app.saved(path.stem) == HELD
+    assert path.read_bytes().count(b"\n") == 2  # the header, and one save
+    shown = list(app.view.transcript)
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    assert app.view.transcript == shown
+    app.controller.close()
+    assert app.files() == [path]
+
+
+async def test_closing_during_a_turn_waits_for_the_save_of_the_one_before(app: App) -> None:
+    _, first = await app.hold_a_save()
+    second = await app.change_and_hang()
+    assert app.controller.close() is second
+    (path,) = app.files()
+    assert app.saved(path.stem) == HELD
+    await _cancelled(second)
+    await asyncio.wait_for(first, TIMEOUT_S)
+    assert app.files() == [path]
+    assert app.saved(path.stem)[:2] == HELD
+    _assert_change_kept(app.saved(path.stem))
+
+
+async def test_closing_does_not_need_the_task_that_saves(app: App) -> None:
+    """At its exit, Kit cancels every task."""
+    store, turn = await app.hold_a_save()
+    turn.cancel()
+    await _cancelled(turn)
+    assert not store.gate.is_set()
+    app.controller.close()
+    assert app.saved(app.sessions.current.id) == HELD
+
+
+def test_closing_does_not_need_the_loop_to_run_again(app: App) -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        _, turn = loop.run_until_complete(app.hold_a_save())
+        app.controller.close()
+        assert app.saved(app.sessions.current.id) == HELD
+        loop.run_until_complete(turn)  # only for a clean end of this test
+    finally:
+        loop.close()
+
+
+async def test_closing_does_not_hang_on_a_disk_that_does_not_answer(
+    app: App, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(chat, "CLOSE_WAIT_S", 0.01)
+    store = app.start_held(waits=False)
+    app.connect(text_round("Held."))
+    first = app.send("Slow disk")
+    await store.wait_for_a_save()
+    second = await app.change_and_hang()
+    assert app.controller.close() is second  # the gate is closed, so this cannot have waited for the save
+    await _cancelled(second)  # neither does the end of the turn
+    assert app.files() == []
+    assert "the disk does not answer" in caplog.text
+    store.gate.set()
+    await asyncio.wait_for(first, TIMEOUT_S)
+    assert app.saved(app.sessions.current.id) == HELD  # what was under way is not lost
 
 
 # A view that raises

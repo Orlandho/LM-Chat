@@ -163,7 +163,8 @@ terminal event.
 
 ### Concurrency model
 
-- One asyncio loop, Kit's own, on the main thread.
+- One asyncio loop, Kit's own, on the main thread. Since LMCHAT-108 a thread writes the chat to the disk
+  after each turn (`app/sessions.py`).
 - `ChatController` starts a turn with `asyncio.ensure_future` and keeps the task so it can
   cancel it. omni.ui callbacks have no running loop.
 - Scene calls are synchronous inside the coroutine, so they run on the main thread.

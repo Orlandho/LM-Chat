@@ -15,8 +15,10 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from functools import partial
@@ -50,6 +52,7 @@ from ...domain.messages import Message, Role, ToolCall
 from ...domain.tools import ToolEffect
 from ...providers.base import ProviderConfig, ProviderKind
 from ...tools.base import Tool
+from .. import _transcript
 from ..extension import SAVE_HISTORY_SETTING, DefaultServiceFactory, LMChatExtension, get_extension
 from ..window import WINDOW_TITLE, ChatWindow
 from .test_smoke import FakeServiceFactory, RecordingTool, ScriptedProvider
@@ -59,6 +62,7 @@ _T = TypeVar("_T")
 _FRAME = f"{WINDOW_TITLE}//Frame/**/CollapsableFrame[*].identifier=='lm_chat_saved_chats'"
 _NEW = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_new'"
 _REFRESH = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_refresh'"
+_SEND = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_send'"
 _STOP = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_stop'"
 _DISCARD = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_discard'"
 _KEEP = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_keep'"
@@ -142,7 +146,8 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         shutil.rmtree(self._folder, ignore_errors=True)
 
     def _files(self) -> list[Path]:
-        return sorted(self._folder.glob("*.json"))
+        """The chat files, those of 2.0 (``.json``) included."""
+        return sorted(p for p in self._folder.iterdir() if p.suffix in (".json", ".jsonl"))
 
     async def _connect(self, provider: ScriptedProvider, tools: Sequence[Tool] = ()) -> None:
         await self._extension.connect(FakeServiceFactory(provider, tools))
@@ -454,7 +459,7 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         messages = (Message.user("First"), Message.assistant("Saved."), Message.user("Failed"))
         self.assertEqual(self._extension.controller.history, messages)
         current = _require(self._extension.controller.sessions, "sessions").current.id
-        saved = (self._folder / f"{current}.json").read_text(encoding="utf-8")
+        saved = (self._folder / f"{current}.jsonl").read_text(encoding="utf-8")
         self.assertNotIn("Failed", saved)
         return messages
 
@@ -659,6 +664,23 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         other.record(theirs)
         return theirs
 
+    async def test_a_turn_after_another_app_changed_the_chat_goes_on_apart_and_says_so_once(self) -> None:
+        """Both versions are listed, and the notice does not come with every turn."""
+        await self._connect(ScriptedProvider([_answer("Saved."), _answer("Mine."), _answer("Mine too.")]))
+        await self._chat("First")
+        path = self._files()[0]
+        theirs = self._change_elsewhere(path)
+        await self._chat("Go on")
+        await self._chat("Go on again")
+        controller, window = self._extension.controller, self._extension.window
+        notices = [text for kind, text in window.transcript() if kind == "notice"]
+        split = '"First" had changed in another window, so yours goes on as a separate chat.'
+        self.assertEqual(notices, [split])
+        self.assertEqual(len(controller.history), 6)
+        self.assertEqual(len(window.listed_sessions()), 2)
+        self.assertTrue(controller.open_session(path.stem))
+        self.assertEqual(controller.history, theirs)
+
     async def test_leaving_keeps_the_turns_another_app_saved(self) -> None:
         """New chat saves a separate copy and says so."""
         messages = await self._fail_a_turn()
@@ -680,7 +702,7 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         other, messages = await self._two_chats()
         controller, window = self._extension.controller, self._extension.window
         deleted = _require(controller.sessions, "sessions").current.id
-        (self._folder / f"{deleted}.json").unlink()
+        (self._folder / f"{deleted}.jsonl").unlink()
         self.assertTrue(controller.open_session(other))
         notice = '"First" is no longer in the history folder, so it was saved as a new chat.'
         self.assertEqual(window.transcript()[-1], ("notice", notice))
@@ -748,7 +770,6 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
     async def test_a_failed_write_never_shows_the_folder(self) -> None:
         """The offer after a refused New chat, and the notice after a turn, name only the file."""
         await self._fail_a_turn()
-        name = self._files()[0].name
         controller, window = self._extension.controller, self._extension.window
 
         def fail(_src: object, _dst: object) -> None:
@@ -760,9 +781,10 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
             offer = window.discard_offer()
             await self._connect(ScriptedProvider([_answer("Not saved.")]))
             await self._chat("Once more")
-        self.assertIn(".json: No space left on device", offer)
+        failed = re.compile(r"cannot write [0-9a-f]+\.jsonl: No space left on device")
+        self.assertRegex(offer, failed)
         notices = [text for kind, text in window.transcript() if kind == "notice"]
-        self.assertIn(f"Chat history not saved: cannot write {name}: No space left on device", notices)
+        self.assertRegex("\n".join(notices), f"Chat history not saved: {failed.pattern}")
         for text in (offer, *notices):
             self.assertNotIn(self._folder.name, text)
 
@@ -785,6 +807,83 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
 
         await self._chat("And now?")  # this save works, and has both turns
         self.assertIn("Here it is.", self._files()[0].read_text(encoding="utf-8"))
+
+    @contextmanager
+    def _slow_disk(self) -> Generator[None]:
+        """While active, a save after a turn ends only once the window starts to wait for it."""
+        store = _require(self._extension.controller.sessions, "sessions").store
+        save, finish_save = store.save, SessionManager.finish_save
+        gate = threading.Event()
+
+        def wait_and_save(session: ChatSession) -> ChatSession:
+            if not gate.wait(30):
+                raise ConfigError("nothing waited for this save")
+            return save(session)
+
+        def open_and_finish(manager: SessionManager, limit_s: float | None = None) -> str | None:
+            gate.set()
+            return finish_save(manager, limit_s)
+
+        with (
+            patch.object(store, "save", wait_and_save),
+            patch.object(SessionManager, "finish_save", open_and_finish),
+        ):
+            try:
+                yield
+            finally:
+                gate.set()
+
+    async def _turn_over(self) -> None:
+        """Wait until the running turn ends. Its save can go on."""
+        for _ in range(300):
+            if not self._extension.controller.busy:
+                return
+            await omni.kit.app.get_app().next_update_async()
+        raise AssertionError("the turn did not end")
+
+    async def test_the_window_is_ready_while_a_turn_is_saved_and_closing_waits_for_it(self) -> None:
+        """With a slow disk the user sends the next message at once, and nothing is lost."""
+        await self._connect(ScriptedProvider([_answer("One."), _answer("Two.")]))
+        controller, window = self._extension.controller, self._extension.window
+        with self._slow_disk():
+            first = _require(controller.submit("First"), "turn task")
+            await self._turn_over()
+            self.assertTrue(controller.status.startswith("Ready."), controller.status)
+            window.set_prompt_text("Second")
+            await ui_test.find(_SEND).click()
+            self.assertEqual(window.prompt_text(), "")  # it was sent
+            await self._turn_over()
+            self.assertEqual(len(controller.history), 4)
+            self.assertFalse(first.done())
+            self.assertEqual(self._files(), [])
+            await _restart(self._extension)
+        self.assertEqual(self._extension.controller.history, controller.history)
+        self.assertEqual(len(self._files()), 1)
+
+    async def test_a_long_chat_shows_its_newest_turns_and_stays_whole(self) -> None:
+        """While it grows and when it is opened: the first line says that there is more."""
+        provider = ScriptedProvider([_answer(f"Answer {number}") for number in range(1, 6)])
+        await self._connect(provider)
+
+        def turn(number: int) -> tuple[tuple[str, str], ...]:
+            question, answer = ("user", f"Question {number}"), ("assistant", f"Answer {number}")
+            return ("role", "You"), question, ("role", "Assistant"), answer
+
+        older = ("older", _transcript.OLDER_TEXT)
+        with patch.object(_transcript, "MAX_BLOCKS", 12):  # three turns, and one stays
+            for number in range(1, 5):
+                await self._chat(f"Question {number}")
+            transcript = self._extension.window.transcript()
+            self.assertEqual(transcript, (*turn(1), *turn(2), *turn(3), *turn(4)))
+            await self._chat("Question 5")
+            self.assertEqual(self._extension.window.transcript(), (older, *turn(4), *turn(5)))
+            self.assertIn("Question 1", repr(provider.requests[-1].messages))
+
+            history = self._extension.controller.history
+            self.assertEqual(len(history), 10)
+            await _restart(self._extension)
+            self.assertEqual(self._extension.controller.history, history)
+            self.assertEqual(self._extension.window.transcript(), (older, *turn(5)))
 
     async def test_with_no_home_folder_the_window_works_and_says_that_chats_are_not_saved(self) -> None:
         """As in a container. The chats stay in memory, as with the setting off."""
@@ -811,7 +910,7 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         self.assertEqual(self._extension.controller.history, messages[:2])
 
     async def test_a_turn_is_saved_even_if_its_end_cannot_be_shown(self) -> None:
-        """The file is written before the final event is rendered."""
+        """The window that refuses the final event does not stop the save."""
         await self._connect(ScriptedProvider([_answer("Kept.")]))
         with self._window_refuses(TurnFinished):
             await self._chat("Save me")

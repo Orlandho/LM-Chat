@@ -11,6 +11,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -61,6 +62,16 @@ MESSAGES = (
 SESSION = ChatSession("abc-123", "Cube", 1_700_000_000.0, 1_700_000_100.5, MESSAGES)
 
 
+def _lines(path: Path) -> list[JsonObject]:
+    """The objects of a chat file of this version."""
+    return [json.loads(line) for line in path.read_bytes().split(b"\n")[:-1]]
+
+
+def _saved_messages(path: Path) -> list[JsonObject]:
+    """The messages of every save of a chat file."""
+    return [message for save in _lines(path)[1:] for message in cast("list[JsonObject]", save["messages"])]
+
+
 def test_round_trip_keeps_tool_calls_results_reasoning_and_blocks(tmp_path: Path) -> None:
     store = HistoryStore(tmp_path / "sessions")
     store.save(SESSION)
@@ -72,12 +83,10 @@ def test_the_mark_of_a_refused_turn_is_stored_only_when_it_is_set(tmp_path: Path
     refused = replace(SESSION, messages=tuple(replace(m, unsent=True) for m in MESSAGES))
     store.save(refused)
     assert store.load("abc-123") == refused
-    stored = json.loads((tmp_path / "abc-123.json").read_text(encoding="utf-8"))["messages"]
-    assert [m["unsent"] for m in stored] == [True] * len(MESSAGES)
+    assert [m["unsent"] for m in _saved_messages(tmp_path / "abc-123.jsonl")] == [True] * len(MESSAGES)
 
     store.save(SESSION)
-    stored = json.loads((tmp_path / "abc-123.json").read_text(encoding="utf-8"))["messages"]
-    assert not any("unsent" in m for m in stored)
+    assert not any("unsent" in m for m in _saved_messages(tmp_path / "abc-123.jsonl"))
 
 
 def test_list_is_newest_first_and_skips_bad_files(tmp_path: Path) -> None:
@@ -85,7 +94,7 @@ def test_list_is_newest_first_and_skips_bad_files(tmp_path: Path) -> None:
     store.save(SESSION)
     store.save(ChatSession("newer", "New", 1.0, 1_800_000_000.0, (Message.user("hi"),)))
     (tmp_path / "broken.json").write_text("{nope", encoding="utf-8")
-    (tmp_path / ".abc-123.json.99.tmp").write_text("partial", encoding="utf-8")
+    (tmp_path / ".abc-123.jsonl.99.tmp").write_text("partial", encoding="utf-8")
     summaries = store.list_sessions()
     assert [s.id for s in summaries] == ["newer", "abc-123"]
     assert summaries[1].message_count == len(MESSAGES)
@@ -133,11 +142,13 @@ def test_ids_that_sanitise_alike_never_share_a_file(tmp_path: Path) -> None:
 def test_the_file_name_is_the_id(tmp_path: Path) -> None:
     store = HistoryStore(tmp_path)
     store.save(ChatSession("real", "t", 0.0, 0.0, ()))
-    data = json.loads((tmp_path / "real.json").read_text(encoding="utf-8"))
-    data["id"] = "other"
-    (tmp_path / "real.json").write_text(json.dumps(data), encoding="utf-8")
+    text = (tmp_path / "real.jsonl").read_text(encoding="utf-8")
+    (tmp_path / "real.jsonl").write_text(text.replace('"real"', '"other"'), encoding="utf-8")
+    old = '{"schema_version": 2, "id": "other", "messages": []}'
+    (tmp_path / "old.json").write_text(old, encoding="utf-8")
     assert store.load("real").id == "real"
-    assert [s.id for s in store.list_sessions()] == ["real"]
+    assert store.load("old").id == "old"
+    assert {s.id for s in store.list_sessions()} == {"real", "old"}
 
 
 def test_tool_call_signature_round_trips(tmp_path: Path) -> None:
@@ -146,12 +157,12 @@ def test_tool_call_signature_round_trips(tmp_path: Path) -> None:
     store = HistoryStore(tmp_path)
     store.save(session)
     assert store.load("sig") == session
-    stored = json.loads((tmp_path / "sig.json").read_text(encoding="utf-8"))
-    assert stored["messages"][1]["tool_calls"][0]["signature"] == "Z2VtaW5pLXNpZw=="
+    stored = cast("list[JsonObject]", _saved_messages(tmp_path / "sig.jsonl")[1]["tool_calls"])
+    assert stored[0]["signature"] == "Z2VtaW5pLXNpZw=="
     # A call without a signature stores no key, and reads back as None.
     store.save(SESSION)
-    plain = json.loads((tmp_path / "abc-123.json").read_text(encoding="utf-8"))
-    assert "signature" not in plain["messages"][1]["tool_calls"][0]
+    plain = cast("list[JsonObject]", _saved_messages(tmp_path / "abc-123.jsonl")[1]["tool_calls"])
+    assert "signature" not in plain[0]
     assert store.load("abc-123").messages[1].tool_calls[0].signature is None
 
 
@@ -211,16 +222,16 @@ def test_an_unknown_schema_version_is_refused(tmp_path: Path, version: object) -
 def test_scan_tries_a_locked_file_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store = HistoryStore(tmp_path)
     store.save(SESSION)
-    read = history.read_json_with_digest
+    read = history.read_content
     calls: list[Path] = []
 
-    def locked_once(path: Path, *, wait_for_lock: bool = False) -> tuple[JsonObject, str] | None:
+    def locked_once(path: Path, *, wait_for_lock: bool = False) -> bytes | None:
         calls.append(path)
         if len(calls) == 1:
             raise ConfigError("cannot read it: in use")
         return read(path, wait_for_lock=wait_for_lock)
 
-    monkeypatch.setattr(history, "read_json_with_digest", locked_once)
+    monkeypatch.setattr(history, "read_content", locked_once)
     scan = store.scan()
     assert [s.id for s in scan.sessions] == ["abc-123"]
     assert scan.unreadable == ()
@@ -233,14 +244,14 @@ def test_a_failed_action_shows_the_name_and_logs_the_path(
     store = HistoryStore(folder)
     store.save(SESSION)
     cases: list[tuple[object, str, Callable[[], object], str]] = [
-        (Path, "read_bytes", lambda: store.load("abc-123"), "read abc-123.json"),
+        (Path, "read_bytes", lambda: store.load("abc-123"), "read abc-123.jsonl"),
         (Path, "glob", store.scan, "list sessions"),
-        (os, "replace", lambda: store.quarantine("abc-123.json"), "move abc-123.json"),
-        (Path, "unlink", lambda: store.delete("abc-123"), "delete abc-123.json"),
+        (os, "replace", lambda: store.quarantine("abc-123.jsonl"), "move abc-123.jsonl"),
+        (Path, "unlink", lambda: store.delete("abc-123"), "delete abc-123.jsonl"),
     ]
 
     def denied(*_args: object, **_options: object) -> None:
-        raise PermissionError(13, "Access is denied", str(folder / "abc-123.json"))
+        raise PermissionError(13, "Access is denied", str(folder / "abc-123.jsonl"))
 
     for owner, method, action, text in cases:
         caplog.clear()
@@ -258,7 +269,7 @@ def test_a_session_over_the_import_limit_can_be_loaded(
     monkeypatch.setattr(history, "MAX_IMPORT_BYTES", 100)
     store = HistoryStore(tmp_path)
     store.save(SESSION)
-    assert (tmp_path / "abc-123.json").stat().st_size > 100
+    assert (tmp_path / "abc-123.jsonl").stat().st_size > 100
     assert store.load("abc-123") == SESSION
     with pytest.raises(ConfigError, match="larger than"):
         store.import_json(store.export_json("abc-123"))
@@ -303,8 +314,10 @@ def test_scan_ignores_files_that_are_not_sessions(tmp_path: Path) -> None:
     store = HistoryStore(tmp_path)
     store.save(SESSION)
     (tmp_path / "not a session.json").write_text("{", encoding="utf-8")
-    (tmp_path / ".abc-123.json.42.tmp").write_text("{", encoding="utf-8")
+    (tmp_path / "not a session.jsonl").write_text("{", encoding="utf-8")
+    (tmp_path / ".abc-123.jsonl.42.tmp").write_text("{", encoding="utf-8")
     (tmp_path / "folder.json").mkdir()
+    (tmp_path / "folder.jsonl").mkdir()
     (tmp_path / QUARANTINE_DIR).mkdir()
     (tmp_path / QUARANTINE_DIR / "old.json").write_text("{", encoding="utf-8")
     assert store.scan() == SessionScan(store.list_sessions())
@@ -430,7 +443,7 @@ def test_export_and_import(tmp_path: Path) -> None:
 def test_files_are_private(tmp_path: Path) -> None:
     store = HistoryStore(tmp_path / "sessions")
     store.save(SESSION)
-    assert stat.S_IMODE((tmp_path / "sessions" / "abc-123.json").stat().st_mode) == 0o600
+    assert stat.S_IMODE((tmp_path / "sessions" / "abc-123.jsonl").stat().st_mode) == 0o600
     assert stat.S_IMODE((tmp_path / "sessions").stat().st_mode) == 0o700
 
 

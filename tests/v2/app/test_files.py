@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""``app._files``: only new directories are made private; bad JSON is a ConfigError."""
+"""``app._files``: only new directories are made private; bad JSON is a ConfigError; safe appends."""
 
 from __future__ import annotations
 
@@ -17,12 +17,16 @@ import pytest
 from orlandodorival.lm_chat.app import _files
 from orlandodorival.lm_chat.app._files import (
     STALE_TEMP_AGE_S,
+    TAIL_BYTES,
     CorruptFileError,
+    FileEnd,
+    FileUnavailableError,
     NotReplaced,
+    append_if_unchanged,
     ensure_private_dir,
     read_json_object,
     remove_stale_temp_files,
-    replace_json_if_unchanged,
+    replace_if_unchanged,
     write_json_atomic,
 )
 from orlandodorival.lm_chat.domain import ConfigError, JsonObject
@@ -150,7 +154,7 @@ def test_a_failed_write_shows_the_name_and_logs_the_path(
     monkeypatch.setattr(_files.os, "fsync", full)
     with pytest.raises(ConfigError) as error:
         if conditional:
-            replace_json_if_unchanged(path, {"n": 1}, None)
+            replace_if_unchanged(path, b"{}", None)
         else:
             write_json_atomic(path, {"n": 1})
     text = str(error.value)
@@ -163,16 +167,155 @@ def test_the_content_is_checked_again_after_every_wait_for_a_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "f.json"
-    digest = write_json_atomic(path, {"n": 1})
+    write_json_atomic(path, {"n": 1})
+    end = FileEnd.of(path.read_bytes())
 
     def locked_then_changed(_src: object, _dst: object) -> None:
         path.write_bytes(b'{"n": 9}')  # the process that held the file wrote it
         raise PermissionError(13, "The file is in use")
 
     monkeypatch.setattr(_files.os, "replace", locked_then_changed)
-    assert replace_json_if_unchanged(path, {"n": 2}, digest) is NotReplaced.CHANGED
+    assert replace_if_unchanged(path, b'{"n": 2}', end) is NotReplaced.CHANGED
     assert path.read_bytes() == b'{"n": 9}'
     assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_a_new_file_never_replaces_one_that_appears_at_that_moment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two hosts go on with the same old chat at once, and both want the same new name."""
+    path = tmp_path / "f.jsonl"
+
+    def after_another(name: str) -> None:
+        call = getattr(os, name)
+
+        def change(src: Path, dst: Path) -> None:
+            path.write_bytes(b"theirs")
+            call(src, dst)
+
+        monkeypatch.setattr(_files.os, name, change)
+
+    for name in ("replace", "link", "rename"):
+        after_another(name)
+    assert replace_if_unchanged(path, b"ours", None) is NotReplaced.CHANGED
+    assert path.read_bytes() == b"theirs"
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows names a new file without a hard link")
+def test_a_new_file_on_a_disk_without_hard_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_links(_src: Path, _dst: Path) -> None:
+        raise PermissionError(1, "Operation not permitted")  # what exFAT answers
+
+    monkeypatch.setattr(_files.os, "link", no_links)
+    path = tmp_path / "f.jsonl"
+    assert replace_if_unchanged(path, b"one", None) == FileEnd.of(b"one")
+    assert replace_if_unchanged(path, b"two", None) is NotReplaced.CHANGED
+    assert list(tmp_path.glob("*.tmp")) == []
+    assert path.read_bytes() == b"one"
+
+
+# Appending
+
+
+def _file(path: Path, content: bytes) -> tuple[Path, FileEnd]:
+    path.write_bytes(content)
+    return path, FileEnd.of(content)
+
+
+@pytest.mark.parametrize("size", [0, 10, TAIL_BYTES, TAIL_BYTES + 1, 3 * TAIL_BYTES])
+def test_an_append_adds_the_line_and_returns_the_new_end(tmp_path: Path, size: int) -> None:
+    path, end = _file(tmp_path / "f.jsonl", b"x" * size)
+    for line in (b"short\n", b"y" * (2 * TAIL_BYTES) + b"\n"):
+        before = path.read_bytes()
+        end = append_if_unchanged(path, line, end)
+        assert isinstance(end, FileEnd)
+        assert path.read_bytes() == before + line
+        assert end == FileEnd.of(before + line)
+
+
+def test_nothing_is_appended_to_a_file_that_changed_or_is_gone(tmp_path: Path) -> None:
+    path, end = _file(tmp_path / "f.jsonl", b"x" * TAIL_BYTES * 2)
+    for content in (b"x" * TAIL_BYTES * 2 + b"y", b"x" * TAIL_BYTES, b"x" * (TAIL_BYTES * 2 - 1) + b"y"):
+        path.write_bytes(content)
+        assert append_if_unchanged(path, b"more\n", end) is NotReplaced.CHANGED
+        assert path.read_bytes() == content
+    path.unlink()
+    assert append_if_unchanged(path, b"more\n", end) is NotReplaced.MISSING
+    assert not path.exists()  # it is not created
+
+
+@pytest.mark.parametrize("written", [0, 3, 5])
+def test_what_a_failed_append_wrote_is_taken_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: int
+) -> None:
+    path, end = _file(tmp_path / "f.jsonl", b"one\n")
+
+    def full(_fd: int) -> None:
+        os.truncate(path, 4 + written)
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(_files.os, "fsync", full)
+        with pytest.raises(ConfigError, match=r"cannot write f\.jsonl: No space left on device"):
+            append_if_unchanged(path, b"two!\n", end)
+    assert path.read_bytes() == b"one\n"
+    assert isinstance(append_if_unchanged(path, b"two!\n", end), FileEnd)
+
+
+def test_a_failed_append_leaves_what_another_process_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, end = _file(tmp_path / "f.jsonl", b"one\n")
+
+    def full(_fd: int) -> None:
+        path.write_bytes(b"one\ntheirs\n")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(_files.os, "fsync", full)
+    with pytest.raises(ConfigError, match="No space left"):
+        append_if_unchanged(path, b"ours\n", end)
+    assert path.read_bytes() == b"one\ntheirs\n"
+
+
+@pytest.mark.parametrize("theirs", [b"one\ntheirs\n", b"one\ntheirs\nours\n", None])
+def test_an_append_at_the_same_moment_as_another_process_is_noticed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, theirs: bytes | None
+) -> None:
+    """The other one writes, or deletes the file, between the check and the write."""
+    path, end = _file(tmp_path / "f.jsonl", b"one\n")
+    sync = os.fsync
+
+    def interfere(fd: int) -> None:
+        sync(fd)
+        if theirs is not None:
+            path.write_bytes(theirs)
+
+    monkeypatch.setattr(_files.os, "fsync", interfere)
+    if theirs is None:
+        ends = iter([True, FileNotFoundError(2, "gone")])
+
+        def ends_as(_path: Path, _end: FileEnd) -> bool:
+            if isinstance(answer := next(ends), Exception):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(_files, "_ends_as", ends_as)
+    expected = NotReplaced.MISSING if theirs is None else NotReplaced.CHANGED
+    assert append_if_unchanged(path, b"ours\n", end) is expected
+
+
+def test_an_append_waits_for_a_file_locked_for_a_moment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path, end = _file(tmp_path / "f.jsonl", b"one\n")
+    monkeypatch.setattr(_files.os, "open", locked := _Locked(os.open, 2))
+    assert isinstance(append_if_unchanged(path, b"two\n", end), FileEnd)
+    assert locked.calls == 3
+    monkeypatch.setattr(_files.os, "open", _Locked(os.open, 99))
+    with pytest.raises(FileUnavailableError, match=r"cannot write f\.jsonl: The file is in use"):
+        append_if_unchanged(path, b"three\n", end.plus(b"two\n"))
+    assert path.read_bytes() == b"one\ntwo\n"
 
 
 def test_only_abandoned_temporary_files_are_deleted(tmp_path: Path) -> None:
@@ -180,20 +323,20 @@ def test_only_abandoned_temporary_files_are_deleted(tmp_path: Path) -> None:
     unique = uuid.uuid4().hex
     stale = tmp_path / ".abc.json.123.tmp"  # as up to 2.0.1
     stale_too = tmp_path / f".abc.json.123.{unique}.tmp"
+    of_chats = [tmp_path / f".{name}.123.{unique}.tmp" for name in ("abc.jsonl", "index.cache")]
     others = [
         tmp_path / name
         for name in (".notes.tmp", "abc.json", "abc.json.123.tmp", ".x.json.tmp", f".x.json.{unique}.tmp")
     ]
-    for path in (stale, stale_too, *others):
+    for path in (stale, stale_too, *of_chats, *others):
         path.write_text("{", encoding="utf-8")
         os.utime(path, (old, old))
     young = [tmp_path / ".abc.json.456.tmp", tmp_path / f".abc.json.456.{unique}.tmp"]
     for path in young:  # maybe writes of other processes
         path.write_text("{", encoding="utf-8")
 
-    assert remove_stale_temp_files(tmp_path) == 2
-    assert not stale.exists()
-    assert not stale_too.exists()
+    assert remove_stale_temp_files(tmp_path) == 4
+    assert not any(path.exists() for path in (stale, stale_too, *of_chats))
     assert all(path.exists() for path in (*young, *others))
     assert remove_stale_temp_files(tmp_path / "missing") == 0
 

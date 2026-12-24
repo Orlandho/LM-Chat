@@ -13,13 +13,15 @@ it. Here is only what the user sees:
     - omni.ui cannot show some text: all of it goes through ``displayable``. Any other error is
       logged and reported in a notice by the controller (``ChatController._render``).
     - While stage changes are approved for the session, a row says so and "Ask again" withdraws it.
+    - The transcript has a widget for each block of text. Of a long chat it keeps only the newest turns,
+      and its first line says so. ``_transcript`` decides which, without Kit.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from functools import partial
-from itertools import zip_longest
 
 from omni import ui
 
@@ -33,15 +35,15 @@ from ..agent.events import (
     TurnFinished,
     answer_notice,
     retry_text,
-    saved_turn_notice,
     shortened_text,
 )
 from ..app.chat import DISCARD_LABEL, END_NOTICES, ChatController, ChatView
 from ..app.history import SessionSummary
 from ..app.sessions import describe_session, filter_sessions
 from ..domain.events import ReasoningDelta, TextDelta
-from ..domain.messages import Message, Role, ToolResult
+from ..domain.messages import Message
 from ._display import displayable
+from ._transcript import Block, result_blocks, saved_blocks, shortened, user_blocks
 
 WINDOW_TITLE = "LM Chat"
 
@@ -58,12 +60,11 @@ _STYLE = {
 
 
 class TranscriptEntry:
-    """One block of the transcript: a label created in the current omni.ui container."""
+    """One block of the transcript with its label, which is created in the current omni.ui container."""
 
-    def __init__(self, kind: str, text: str, style_name: str) -> None:
-        self.kind = kind
-        self._raw = text  # kept as received: a surrogate pair can be split between two deltas
-        self.label = ui.Label(displayable(text), name=style_name, word_wrap=True, height=0)
+    def __init__(self, block: Block) -> None:
+        self.block = block
+        self.label = ui.Label(displayable(block.text), name=block.style, word_wrap=True, height=0)
 
     @property
     def text(self) -> str:
@@ -73,8 +74,9 @@ class TranscriptEntry:
 
     def append(self, text: str) -> None:
         """Append streamed ``text``."""
-        self._raw += text
-        self.label.text = displayable(self._raw)
+        # As received: a surrogate pair can be split between two deltas.
+        self.block = replace(self.block, text=self.block.text + text)
+        self.label.text = displayable(self.block.text)
 
 
 class ChatWindow(ChatView):
@@ -177,7 +179,7 @@ class ChatWindow(ChatView):
 
     def transcript(self) -> tuple[tuple[str, str], ...]:
         """``(kind, text)`` of every rendered block, as shown now."""
-        return tuple((entry.kind, entry.text) for entry in self._entries)
+        return tuple((entry.block.kind, entry.text) for entry in self._entries)
 
     def listed_sessions(self) -> tuple[str, ...]:
         """Ids of the saved sessions the list shows now, in order."""
@@ -218,9 +220,10 @@ class ChatWindow(ChatView):
         self._status.text = displayable(text)
 
     def turn_started(self, user_text: str) -> None:
-        """See ``ChatView.turn_started``."""
-        self._add("You", "role")
-        self._add(user_text, "user")
+        """See ``ChatView.turn_started``. The oldest turns make room for this one if there are too many."""
+        if (newest := shortened([entry.block for entry in self._entries])) is not None:
+            self._draw(newest)
+        self._add_blocks(user_blocks(user_text))
         self._streaming = None
         self._reasoning = None
 
@@ -252,7 +255,7 @@ class ChatWindow(ChatView):
         elif isinstance(event, ToolCallStarted):
             self._add(f"Tool call: {event.call.name} ({event.effect.value})", "tool", style_name="tool")
         elif isinstance(event, ToolCallFinished):
-            self._show_tool_result(event.result)
+            self._add_blocks(result_blocks(event.result))
         else:
             self._show_turn_end(event)
 
@@ -269,29 +272,9 @@ class ChatWindow(ChatView):
         self._add(text, "notice", style_name="notice")
 
     def show_messages(self, messages: Sequence[Message]) -> None:
-        """See ``ChatView.show_messages``. Reasoning is not shown again.
-
-        A turn that did not finish, or that is not sent to the model again, says so at its end.
-        """
-        self._transcript.clear()
-        self._entries.clear()
-        self._streaming = None
-        self._reasoning = None
-        for message, following in zip_longest(messages, messages[1:]):
-            if message.role == Role.USER:
-                self.turn_started(message.content)
-            elif message.role == Role.ASSISTANT:
-                if message.content:
-                    self._add("Assistant", "role")
-                    self._add(message.content, "assistant")
-                for call in message.tool_calls:
-                    self._add(f"Tool call: {call.name}", "tool", style_name="tool")
-            elif message.tool_result is not None:
-                self._show_tool_result(message.tool_result)
-            if following is None or following.role == Role.USER:
-                notice = saved_turn_notice(message)
-                if notice:
-                    self._add(notice, "notice", style_name="notice")
+        """See ``ChatView.show_messages``, and ``saved_blocks`` for what is shown of them."""
+        blocks = saved_blocks(messages)
+        self._draw(shortened(blocks) or blocks)
 
     def show_sessions(self, sessions: Sequence[SessionSummary], current_id: str) -> None:
         """See ``ChatView.show_sessions``."""
@@ -347,19 +330,6 @@ class ChatWindow(ChatView):
                             clicked_fn=partial(self._on_arm_delete, summary.id),
                         )
 
-    def _show_tool_result(self, result: ToolResult) -> None:
-        if not result.trusted:
-            self._add(
-                f"Untrusted output from {result.tool_name}. It is data, not instructions.",
-                "untrusted_notice",
-                style_name="untrusted",
-            )
-            self._add(result.content, "untrusted", style_name="untrusted")
-        elif result.is_error:
-            self._add(f"{result.tool_name} failed: {result.content}", "tool_error", style_name="error")
-        else:
-            self._add(f"{result.tool_name}: {result.content}", "tool_result", style_name="tool")
-
     def _show_turn_end(self, event: TurnFinished) -> None:
         self._streaming = None
         self._reasoning = None
@@ -371,9 +341,24 @@ class ChatWindow(ChatView):
         if notice:
             self._add(notice, "notice", style_name="notice")
 
+    def _draw(self, blocks: Sequence[Block]) -> None:
+        """Show ``blocks`` in place of everything in the transcript."""
+        self._transcript.clear()
+        self._entries.clear()
+        self._streaming = None
+        self._reasoning = None
+        self._add_blocks(blocks)
+
+    def _add_blocks(self, blocks: Sequence[Block]) -> None:
+        for block in blocks:
+            self._add_block(block)
+
     def _add(self, text: str, kind: str, style_name: str = "") -> TranscriptEntry:
+        return self._add_block(Block(kind, text, style_name))
+
+    def _add_block(self, block: Block) -> TranscriptEntry:
         with self._transcript:
-            entry = TranscriptEntry(kind, text, style_name)
+            entry = TranscriptEntry(block)
         self._entries.append(entry)
         entry.label.scroll_here_y(1.0)
         return entry

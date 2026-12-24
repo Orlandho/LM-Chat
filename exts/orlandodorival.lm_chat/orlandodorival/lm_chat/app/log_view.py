@@ -60,7 +60,7 @@ class LogView(ChatView):
         """See ``ChatView.turn_failed``: the controller logs the exception."""
 
     def show_notice(self, text: str) -> None:
-        """See ``ChatView.show_notice``: ``ChatController`` or ``SessionManager`` logs it."""
+        """See ``ChatView.show_notice``: ``ChatController``, or what saves the chats, logs it."""
 
     def show_messages(self, messages: Sequence[Message]) -> None:
         """See ``ChatView.show_messages``: they are in ``ChatController.history``."""

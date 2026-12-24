@@ -236,14 +236,14 @@ too, and lower case wins.
   can have together. Set it when the server does not tell it, or to keep requests shorter. It belongs to the
   profile, so change it when you use another model there. A value above the real window makes long chats
   cost a refused request again.
-- Settings and history files are written atomically with mode `0o600` in a `0o700`
-  directory (`app/_files.py`; best effort on Windows). Chat sessions go to
-  `~/.lm_chat/sessions`, or `$LM_CHAT_STORAGE_PATH` when set (`app/history.py`). They
+- Settings and history files have mode `0o600` in a `0o700` directory (`app/_files.py`; best
+  effort on Windows), and a write that stops half-way leaves what was there before. Chat
+  sessions go to `~/.lm_chat/sessions`, or `$LM_CHAT_STORAGE_PATH` when set, in the files that
+  [Saved chats in the Kit window](#saved-chats-in-the-kit-window) describes. They
   hold messages only, never API keys or headers. If a chat cannot be saved after a turn, the
   turn stays as it ended and a notice says why. A session file that is not valid JSON
-  (v1 files too), or a v2 file that is not a valid session, is moved unchanged to
-  `quarantine/` in that folder, and the window names it. v1 chats can be opened, but the
-  content of their files is never changed: going on with one saves a copy as a new chat. Set
+  (v1 files too), or a file of 2.0 or later that is not a valid session, is moved unchanged to
+  `quarantine/` in that folder, and the window names it. Set
   `/exts/orlandodorival.lm_chat/saveHistory` to false to keep chats in memory only.
 - `repr` hides secrets: `ProviderConfig` leaves out `api_key` and `extra_headers`, and
   `McpServerConfig` shows only how many `args` and `env` entries it has. Provider error
@@ -480,7 +480,7 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
 | `why` | What is wrong, if it is not `connected`. A local server that is busy with an answer can take longer than those 5 seconds |
 | `model` | The model |
 | `mcp_servers` | The name of each MCP server that is turned on, and whether it runs |
-| `turn_running` | Whether a turn is running |
+| `turn_running` | Whether a turn is running. Its chat is saved just after it ends: to wait for that too, `await` the task that `submit` returned |
 | `unsaved_changes` | Whether the stage has changes that are not saved. `None` (`null`) if no stage is open |
 
 `to_json()` of the result gives the same as a JSON object.
@@ -488,6 +488,23 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
 ## Saved chats in the Kit window
 
 - Saved chats can be filtered by title only; there is no search in message text.
+- Each chat is a file `<id>.jsonl` (`app/history.py`): a header, and one line for each save, with the
+  messages that it added. So a save takes as long in a long chat as in a short one. If Kit or the
+  computer stops in the middle of a save, that turn is lost and the rest of the chat is whole.
+- The save after a turn runs next to Omniverse, not in its way: you can send the next message at once. What
+  needs the saved chats (open, new, delete, Refresh) and closing Kit wait for it first, which takes
+  milliseconds. If the disk does not answer, closing gives up on that save after two seconds, and the last
+  turn may be lost.
+- `index.cache`, in the same folder, has the title, the date and the number of messages of each chat, so
+  that a start does not read them all. It is safe to delete: the next start reads the chats and writes
+  it again.
+- Chats of 2.0, in `<id>.json` files, open as before, and LM Chat does not change those files. When you go
+  on with one, the whole chat goes to a new `.jsonl` file, whose name starts with the old one, and the list
+  shows only that one. If you go back to 2.0.2, you find the chat as 2.0.2 left it, without what you added
+  since. What you then add there is listed here as a chat of its own. Deleting the chat here deletes both
+  files, but deleting it in 2.0.2 leaves the new one. Chats that you started here do not show in 2.0.2.
+- Chats of 1.x can be opened, and their files are not changed either: going on with one saves a copy as a
+  new chat, and the old one stays in the list.
 - A turn that you stop is saved if a tool that can change something had started, and otherwise it
   leaves nothing. This includes the turn that closing Kit stops. A turn that a provider error ends
   stays in the open chat and is saved with the next turn that ends well, when you open another chat
@@ -497,11 +514,20 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
   saves a separate copy. What is not saved is lost only if nothing can be written, for example on
   a full disk.
 - Run one Kit app with LM-Chat per history folder at a time, containers that share the folder
-  included. A second one opens the same newest chat. No file is damaged, but:
-  - Not protected: the save after each turn that ends well. The last save of the chat wins, so
-    turns the other app added are lost, and a chat it deleted comes back.
-  - Protected: the save of an unsaved turn when you leave the chat or when Kit closes. If the
-    other app changed the chat, your version is saved as a separate chat. If the chat is no longer
-    in the history folder, leaving saves it as a new chat, and closing Kit saves nothing, so a
-    deleted chat stays deleted. The exception is a damaged chat that was moved to quarantine:
-    closing saves it too. When you leave a chat, a notice says what was saved.
+  included. A second one opens the same newest chat. No turn is lost and no file is damaged, but one chat
+  can become two:
+  - If the other app added turns to the chat, or changed it in any other way, your version goes on as a
+    separate chat, with the same title. A notice says so, once, and the list shows both chats.
+  - If the other app deleted the chat, the save after a turn that ends well brings it back. Leaving a chat
+    with an unsaved turn saves it as a new chat, and a notice says so. Closing Kit saves nothing, so a
+    deleted chat stays deleted. The exception is a damaged chat that was moved to quarantine: closing
+    saves it too.
+- Of a long chat, the window shows only the newest turns, and its first line says so. When there are more than
+  400 blocks of text (headings, messages, tool calls and results) or 400,000 characters, the oldest turns go
+  until half of that is left: about 20 turns with three tool calls each. The chat itself stays complete: its
+  file and what the model gets do not change. The limits are in `kit/_transcript.py`; there is no setting.
+- `scripts/measure_turns.py` runs a chat of 500 turns without Omniverse, with a simulated model and the real
+  chat logic, tools, stage and files. On a Linux container with 4 cores, the chat was on the disk 1 ms after
+  the end of a turn, at turn 50 and at turn 500. 2.0.2 took 8 ms and 52 ms, and the window waited for it. The
+  whole turn, without the time of the model, took 1.1 to 1.4 times as long at turn 500 as at turn 50; what
+  still grows is the building of the request. The memory of the process grew by 2%.
