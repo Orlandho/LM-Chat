@@ -455,6 +455,12 @@ def test_the_limit_to_answer_comes_from_the_budgets(
     assert ("'budgets'" in caplog.text) is (limit is None and value is not None)
 
 
+def test_a_limit_to_answer_added_to_a_v1_file_counts(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, {**V1_FILE, "budgets": {"approval_timeout_s": 50}})
+    assert SettingsStore(path).load().budgets == AgentBudgets(approval_timeout_s=50.0)
+
+
 def test_env_var_wins_over_the_file_key(monkeypatch: pytest.MonkeyPatch) -> None:
     profile = _sample().profile("Cloud")
     monkeypatch.delenv("LMCHAT_TEST_KEY", raising=False)

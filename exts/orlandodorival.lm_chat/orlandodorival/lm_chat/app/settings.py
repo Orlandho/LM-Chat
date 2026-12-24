@@ -49,6 +49,8 @@ MCP servers. It drops the "Local Cluster" pseudo-provider (v2 has no cluster rou
 and v1's factory-default model names, which were placeholders rather than real
 model ids; such a profile picks the first model the provider lists. ``extra_headers``
 are not persisted.
+v1 wrote no ``budgets``, but they count if the user adds them to the file they have: a limit
+must not be ignored in silence.
 """
 
 from __future__ import annotations
@@ -606,4 +608,4 @@ def _from_v1(data: JsonObject) -> AppSettings:
                 entries.append((repr(name), exc))
     profiles = _collect_profiles(entries)
     active = _v1_active(_str(data.get("default_provider")), {p.name for p in profiles})
-    return _finish(profiles, active, data, AgentBudgets())
+    return _finish(profiles, active, data, _budgets(data.get("budgets")))
