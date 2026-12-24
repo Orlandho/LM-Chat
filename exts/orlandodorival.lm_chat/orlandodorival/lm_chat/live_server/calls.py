@@ -126,6 +126,7 @@ class CallRunner:
         self._limits = limits
         self._made = 0
         self._running: dict[asyncio.Task[_Answer], ServedCall] = {}
+        self._reading = asyncio.Lock()
         self._closed = False
 
     def new_call(
@@ -195,7 +196,13 @@ class CallRunner:
             return prepared
         if call.tool.effect is not ToolEffect.READ:
             call.start()
-        return await prepared.run()  # with nothing awaited since ``start``
+            return await prepared.run()  # with nothing awaited since ``start``
+        # One read in each turn of the loop, which in Omniverse is a frame. A read can take a good part of a
+        # second in a large stage, and clients send several at once: together they would hold one frame.
+        async with self._reading:
+            answer = await prepared.run()
+            await asyncio.sleep(0)
+            return answer
 
     async def _wait(self, task: asyncio.Task[_Answer], call: ServedCall) -> None:
         """Return when the task is done, or the call ended without having started."""

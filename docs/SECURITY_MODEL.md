@@ -308,7 +308,7 @@ until the user turns it on. Nothing of its part in Kit has run in Omniverse yet.
 | Another computer | The server listens on 127.0.0.1 only, and there is no option for another address |
 | A web page in the user's browser | A request with an `Origin` header is refused, whatever it says, and no answer has a CORS header. The `Host` header must be this computer, which stops DNS rebinding. And a page does not have the token |
 | Another user of the computer, or a program without the token | The token, 256 random bits, compared in constant time. Without it a request learns only that a token is missing. The file of the token can be read only by its user (on Windows, as far as the user's profile is protected) |
-| A client with the token | It can read the stage and ask for changes, and nothing else. Its messages, connections, waiting calls and times are limited (`live_server/limits.py`), so that it cannot fill the memory or hold Omniverse for long |
+| A client with the token | It can read the stage and ask for changes, and nothing else. Its messages, connections, waiting calls and times are limited (`live_server/limits.py`), and at most one read runs in each frame, so that it cannot fill the memory or hold Omniverse for long. One that reads a very large stage all the time makes Omniverse slow until you turn the server off |
 
 **What does not protect it.**
 

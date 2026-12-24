@@ -12,6 +12,7 @@ import dataclasses
 import socket
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
 from pathlib import Path
 
 import pytest
@@ -219,6 +220,35 @@ async def test_a_read_that_takes_too_long_is_stopped(
         answer = await reply
     assert answer.result["isError"] is True
     assert "did not end within 50 seconds" in answer.text
+
+
+async def test_reads_that_come_together_run_in_different_turns_of_the_loop(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In Omniverse a turn is a frame. A read of a large stage takes long, so several would hold one."""
+    loop = asyncio.get_running_loop()
+    turn, ran_in = 0, list[int]()
+
+    def count() -> None:
+        nonlocal turn, counting
+        turn += 1
+        counting = loop.call_soon(count)
+
+    async def read() -> CallDone:
+        ran_in.append(turn)
+        return CallDone("read")
+
+    _will_run(monkeypatch, read)
+    counting = loop.call_soon(count)
+    calls = Limits().calls
+    async with serving(host) as server, AsyncExitStack() as stack:
+        wires = [await stack.enter_async_context(connected(server)) for _ in range(calls)]
+        for wire in wires:
+            wire.send(modern_call(server, "find_prims", {}))
+        time.sleep(0.1)  # noqa: ASYNC251 - the loop stands still, so that it finds all of them in one turn
+        assert all(["read" in (await wire.reply()).text for wire in wires])
+    counting.cancel()
+    assert len(set(ran_in)) == calls
 
 
 # --------------------------------------------------------------------------- the client gives up
