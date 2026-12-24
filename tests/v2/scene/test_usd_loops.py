@@ -92,6 +92,15 @@ def test_a_group_with_a_loop_is_refused(usd: UsdApi) -> None:
     assert _reason(usd, stage, group) == reason
 
 
+def test_a_group_of_prims_with_the_same_name(usd: UsdApi) -> None:
+    """One of them gets another name, so an arc between them makes no loop. The check has those names."""
+    pair = GroupPrims(("/P/Lamp", "/Q/Lamp"))
+    assert not _reason(usd, _stage(usd, ["/P/Lamp s /Q/Lamp"]), pair)
+    stage = _stage(usd, ["/P/Lamp s /Q/Lamp", "/Q/Lamp s /P/Lamp"], "/Group")
+    reason = "cannot move /P/Lamp, /Q/Lamp: /Group_01/Lamp would reference itself"
+    assert _reason(usd, stage, pair) == reason
+
+
 @pytest.mark.parametrize("name", ["/A", "/B"])
 def test_an_arc_that_another_layer_has(usd: UsdApi, name: str) -> None:
     """Kit makes it follow the moved prim, usd-core does not: the check allows for both."""

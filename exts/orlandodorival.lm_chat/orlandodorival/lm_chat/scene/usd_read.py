@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import re
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
@@ -64,6 +65,8 @@ MAX_LAYER_STACK = 256
 MAX_SUBLAYER_PATHS = 4 * MAX_LAYER_STACK
 UNCHECKED_EXAMPLES = 3
 _SEQUENCE_ITEMS_SHOWN = 8
+_GROUP_NAME = "Group"
+_INDEX_SUFFIX = re.compile(r"_(\d+)$")
 
 
 def build_snapshot(stage: Usd.Stage, limits: SnapshotLimits, selection: Sequence[str] = ()) -> SceneSnapshot:
@@ -428,6 +431,32 @@ def group_parent_path(paths: Sequence[str]) -> str:
     return str(common)
 
 
+def group_moves(stage: Usd.Stage, paths: Sequence[str]) -> tuple[Sdf.Path, dict[str, str]]:
+    """Return the path of a new group of ``paths``, and the old and the new path of each prim in it.
+
+    The names are those of ``GroupPrimsCommand`` in Kit, also when two of the prims share one.
+    """
+    group = _next_free_path(stage, Sdf.Path(group_parent_path(paths)).AppendChild(_GROUP_NAME))
+    moves: dict[str, str] = {}
+    taken: dict[str, int] = {}
+    for source in Sdf.Path.RemoveDescendentPaths([Sdf.Path(path) for path in paths]):
+        name = source.name
+        count = taken.get(name, -1) + 1
+        taken[name] = count
+        moves[str(source)] = str(group.AppendChild(name if count == 0 else f"{name}_{count - 1}"))
+    return group, moves
+
+
+def _next_free_path(stage: Usd.Stage, path: Sdf.Path) -> Sdf.Path:
+    """Return ``path`` or the first free ``<path>_01``, ``_02``... (Kit's naming)."""
+    text = str(path)
+    while stage.GetPrimAtPath(text):
+        match = _INDEX_SUFFIX.search(text)
+        number = int(match.group(1)) + 1 if match else 1
+        text = _INDEX_SUFFIX.sub("", text) + f"_{number:02d}"
+    return Sdf.Path(text)
+
+
 # Every property Kit's TransformPrimSRT command may author on the prim it transforms.
 TRANSFORM_PROPERTIES = (
     "xformOpOrder",
@@ -527,12 +556,8 @@ def _validate_move(stage: Usd.Stage, path: str, new_path: str) -> None:
 def _validate_group(stage: Usd.Stage, paths: Sequence[str]) -> None:
     for path in paths:
         _prim_or_raise(stage, path)
-    # Each gateway names the group in its own way: for the check, any name that is free will do.
-    group = Sdf.Path(group_parent_path(paths)).AppendChild("Group")
-    while stage.GetPrimAtPath(group):
-        group = group.ReplaceName(f"{group.name}_")
-    sources = Sdf.Path.RemoveDescendentPaths([Sdf.Path(path) for path in paths])
-    check_move(stage, {str(source): str(group.AppendChild(source.name)) for source in sources})
+    _, moves = group_moves(stage, paths)
+    check_move(stage, moves)
 
 
 def _authored_translate(prim: Usd.Prim) -> Vec3 | None:
