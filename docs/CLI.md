@@ -111,6 +111,10 @@ from another prim, layer or file, such as a child, its type or an attribute: if 
 the content of the leg comes from another file. What does not show is not lost: a value that the
 copy overrides, or a leg that it has deactivated.
 
+A move also fails when a path expression would have to name a path with letters other than a to z,
+digits and `_`, such as `/World/Montaña`. USD writes that expression, but cannot open the file again.
+Prims that no expression names can have any name that USD allows.
+
 Other layers are not edited. The result names those that still point to the old path, such as a
 material binding in a sublayer, and the prims that reference a moved prim and may have moved with
 it. But the move fails when a reference, an inherit or another arc in such a layer or in a file

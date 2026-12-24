@@ -28,6 +28,9 @@ LM Chat on Kit 110.4, and less that a newer Kit can break.
   commands than Kit's undo history holds. (LMCHAT-111)
 - With LM Studio closed, or closed in the middle of an answer, turning the extension off left it in memory for
   a while, and Kit 110.4 wrote a warning in its log. (LMCHAT-115)
+- CLI and MCP server: moving or grouping a prim that a path expression names, such as that of a collection, to a
+  path with an accent or another letter outside a to z is refused. LM Chat made the move, and USD could not
+  open the file after it was saved. (LMCHAT-117)
 
 ### For contributors
 
