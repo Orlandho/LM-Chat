@@ -188,7 +188,13 @@ too, and lower case wins.
   values (`"8080"`, not `8080`), and `enabled` is `true` or `false` without quotes. A server
   that breaks one of these rules is not started.
 - Each MCP server has 60 s in total to start and list its tools (`tools/mcp.py`). One that does
-  not is stopped and skipped, with a message, and the others still work.
+  not is stopped and skipped, with a message, and the others still work. LM Chat goes on trying to
+  start it in the background, first after 5 s and then less and less often, up to once every 5 minutes.
+  Each try runs its `command` again. So a server that opens a page to sign in when it starts opens it
+  each time, until it can start or you turn it off with `"enabled": false`.
+- An MCP server that goes down later is started again when one of its tools is called next, up to 3
+  times in 10 minutes. The call that was running when it went down fails and is not sent again,
+  because it may have done its work.
 - API keys: each profile can name environment variables in `api_key_env`. The first
   non-empty one wins; the key stored in the file (`api_key`) is the fallback. An empty
   key sends no auth header.
