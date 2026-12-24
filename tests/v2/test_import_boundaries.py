@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import ast
 import sys
 
 import pytest
@@ -76,3 +77,15 @@ def test_package_inits_of_kit_and_scene_stay_light() -> None:
     for name in scene_init.imports:
         target = by_name.get(name)
         assert target is None or not target.imports_top_level("pxr"), name
+
+
+def test_the_chat_logic_stays_out_of_the_window() -> None:
+    """CI does not run ``kit/``, so what is there again would lose its tests (``app/test_chat.py``)."""
+    names = {"ChatController", "ChatView"}
+    defined = [
+        (module.name, node.name)
+        for module in MODULES
+        for node in ast.walk(ast.parse(module.path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.ClassDef) and node.name in names
+    ]
+    assert sorted(defined) == [(f"{PACKAGE}.app.chat", name) for name in sorted(names)]
