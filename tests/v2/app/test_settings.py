@@ -340,8 +340,9 @@ def test_python_in_kit_round_trip(tmp_path: Path, allowed: bool) -> None:
 # What a host with nobody to ask answers
 
 
-NOT_VALID = "settings: 'approval_without_window' must be 'deny-all' or 'approve-writes'; 'deny-all' is used"
-TWICE = "settings: 'approval_without_window' is in the file more than once; 'deny-all' is used"
+DENIES = "without a window, 'deny-all' is used"  # the command line reads the file too, and its options decide
+NOT_VALID = f"settings: 'approval_without_window' must be 'deny-all' or 'approve-writes'; {DENIES}"
+TWICE = f"settings: 'approval_without_window' is in the file more than once; {DENIES}"
 
 
 def _rule_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:

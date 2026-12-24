@@ -467,7 +467,10 @@ def _permissions_once(pairs: list[tuple[str, JsonValue]]) -> JsonObject:
         data["allow_python_in_kit"] = False
     rules = [value for key, value in pairs if key == "approval_without_window"]
     if len(rules) > 1 and any(rule != ApprovalRule.APPROVE_WRITES for rule in rules):
-        _LOG.warning("settings: 'approval_without_window' is in the file more than once; 'deny-all' is used")
+        _LOG.warning(
+            "settings: 'approval_without_window' is in the file more than once; "
+            "without a window, 'deny-all' is used"
+        )
         data["approval_without_window"] = ApprovalRule.DENY_ALL.value
     return data
 
@@ -502,7 +505,9 @@ def approval_rule(value: JsonValue, name: str) -> ApprovalRule:
     """
     if isinstance(value, str) and value in {rule.value for rule in ApprovalRule}:
         return ApprovalRule(value)
-    _LOG.warning("settings: %s must be 'deny-all' or 'approve-writes'; 'deny-all' is used", name)
+    _LOG.warning(
+        "settings: %s must be 'deny-all' or 'approve-writes'; without a window, 'deny-all' is used", name
+    )
     return ApprovalRule.DENY_ALL
 
 
