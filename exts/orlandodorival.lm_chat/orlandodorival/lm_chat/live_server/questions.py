@@ -249,9 +249,14 @@ class Questions(ApprovalGate):
         self._not_approved = 0
         self._paused_until = -math.inf
 
-    def close(self) -> None:
-        """Put away what is shown, now, and ask nothing more. The calls that wait are ended by the server."""
+    def put_away(self) -> None:
+        """Take the open question away now, before the server ends its call. No click counts any more."""
+        self._open = None
         self._put_away("")
+
+    def close(self) -> None:
+        """``put_away``, and ask nothing more: the window can be gone when the loop runs again."""
+        self.put_away()
         self.view = None
 
     # ------------------------------------------------------------------

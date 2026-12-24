@@ -1,0 +1,303 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""The section "Other AIs (MCP)" of the window: the switch, the state and the token of the server. Kit-free.
+
+``LiveController`` puts together the MCP server for the open stage (``live_server``), its settings
+(``app.settings``) and its token (``app.live_token``). What there is to show goes to a ``LiveView``. In Kit
+that is ``kit.live``, which only draws and passes the clicks on. With no view the server can run too: other
+AIs read the stage, and every change is refused, because there is nobody to ask.
+
+    - Off by default. The switch is saved in the settings file, so the server starts with Omniverse from
+      then on. If it cannot be saved, it holds for this time, and the window says so.
+    - The server follows the switch in one task, which looks again after each step. So clicks that come
+      while it starts or closes are not lost, and there are never two servers.
+    - A server that cannot start, for example because its port is taken, is a message in the section.
+      Nothing of this module raises into the window, the chat or the start of the extension.
+    - The token is shown only after the user asks for it. A new one closes the server and starts it again,
+      which ends every connection.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+from ..domain.errors import ConfigError
+from ..live_server.host import SceneHost
+from ..live_server.limits import Limits
+from ..live_server.port import Clock, LiveServerError, LoopClock
+from ..live_server.questions import MAX_IN_A_ROW, PAUSE_SECONDS, Questions, QuestionView
+from ..live_server.security import LOOPBACK
+from ..live_server.server import PATH, LiveServer
+from ..scene.gateway import SceneGateway
+from ._files import NoHomeError
+from .live_setup import SetupLines, setup_lines
+from .live_token import TOKEN_FILE, TokenStore
+from .settings import LIVE_SERVER_PORT, SettingsStore
+
+__all__ = ["LiveController", "LiveState", "LiveView"]
+
+_LOG = logging.getLogger(__name__)
+
+_OFF = "Off. No other AI can reach the stage."
+_PORT_HINT = 'The port is "port" in "live_server", in the settings file. Then turn this off and on.'
+_PAUSED = (
+    f"The last {MAX_IN_A_ROW} questions brought no approval, so for {PAUSE_SECONDS / 60:g} minutes other AIs "
+    "are refused without asking you."
+)
+_REMEMBERED = "A change that you said no to is refused without asking you again."
+
+
+@dataclass(frozen=True, slots=True)
+class LiveState:
+    """What the section shows. ``clients`` and ``calls`` have one line for each.
+
+    ``refusals`` says why other AIs are refused without a question, next to a button for
+    ``LiveController.ask_again``; empty when they are not.
+    """
+
+    on: bool
+    status: str
+    clients: tuple[str, ...]
+    calls: tuple[str, ...]
+    refusals: str
+    setup: SetupLines
+    token_is_shown: bool
+
+
+class LiveView(QuestionView, Protocol):
+    """What the controller tells the window. All calls happen on the main thread."""
+
+    def show_live(self, state: LiveState) -> None:
+        """Show ``state`` in the section."""
+        ...
+
+
+class LiveController:
+    """The MCP server for the open stage, as the user turns it on and off."""
+
+    def __init__(
+        self,
+        scene: SceneGateway,
+        chat_is_busy: Callable[[], bool],
+        *,
+        settings_path: Path | None = None,
+        clock: Clock | None = None,
+        limits: Limits | None = None,
+        windows: bool = sys.platform == "win32",
+    ) -> None:
+        """Take the parts. Nothing is read or written, and nothing listens, until ``start`` or ``switch``.
+
+        ``settings_path`` None is the user's settings file. The token is always next to it.
+        """
+        self._settings_path = settings_path
+        self._clock = clock or LoopClock()
+        self._limits = limits
+        self._windows = windows
+        self._host = SceneHost(scene, chat_is_busy, clock=self._clock, on_change=self._show)
+        self._view: LiveView | None = None
+        self._server: LiveServer | None = None
+        self._task: asyncio.Task[None] | None = None
+        self._on = False
+        self._port = LIVE_SERVER_PORT
+        self._restart = False  # the running server has an old token
+        self._error = ""  # why the server is not running although it is on
+        self._note = ""  # what else went wrong
+        self._token: str | None = None  # only while the user looks at it
+        self._closed = False
+
+    # ------------------------------------------------------------------ for the window
+
+    @property
+    def questions(self) -> Questions:
+        """The questions to the user. The window gives it the clicks."""
+        return self._host.questions
+
+    @property
+    def url(self) -> str | None:
+        """The address of the server while it runs."""
+        return None if self._server is None else self._server.url
+
+    @property
+    def task(self) -> asyncio.Task[None] | None:
+        """The task that starts or closes the server. Done when the server is as the switch says."""
+        return self._task
+
+    @property
+    def state(self) -> LiveState:
+        """What the section shows now."""
+        address = self.url or f"http://{LOOPBACK}:{self._port}{PATH}"
+        return LiveState(
+            self._on,
+            "\n".join(line for line in (self._status(), self._note) if line),
+            self._host.clients if self._server else (),
+            self._host.calls,
+            self._refusals(),
+            setup_lines(address, self._token, windows=self._windows),
+            token_is_shown=self._token is not None,
+        )
+
+    def bind_view(self, view: LiveView | None) -> None:
+        """Show everything in ``view`` from now on. None: there is nobody to ask."""
+        self._view = view
+        self._host.questions.view = view
+        self._show()
+
+    def start(self) -> None:
+        """At start-up: turn the server on if the settings say so."""
+        try:
+            settings = SettingsStore(self._settings_path).live_server()
+        except NoHomeError:  # nobody can have turned it on
+            return
+        except ConfigError as error:
+            self._note = f"The settings could not be read: {error}"
+            self._show()
+            return
+        self._port = settings.port
+        if settings.enabled:
+            self._turn(on=True)
+
+    def switch(self, *, on: bool) -> None:
+        """The user turned the server on or off. The settings file remembers it."""
+        if self._closed or on == self._on:
+            return
+        self._note = ""
+        try:
+            self._port = SettingsStore(self._settings_path).switch_live_server(on=on).port
+        except ConfigError as error:
+            _LOG.warning("LM Chat could not save that the MCP server is %s: %s", "on" if on else "off", error)
+            self._note = f"This could not be saved, so the next Omniverse starts with the old choice: {error}"
+        self._turn(on=on)
+
+    def ask_again(self) -> None:
+        """The user wants to be asked again about what they said no to."""
+        self._host.ask_again()
+
+    def show_token(self, *, shown: bool) -> None:
+        """Put the token into the lines to paste, or take it out."""
+        self._note = ""
+        self._token = None
+        if shown:
+            try:
+                self._token = self._tokens().read()
+            except ConfigError as error:
+                self._note = f"The token could not be read: {error}"
+            else:
+                if self._token is None:
+                    self._note = "There is no token yet. Turn this on, or make a new token."
+        self._show()
+
+    def new_token(self) -> None:
+        """Make a new token. Every AI loses its connection, and needs the new token to come back."""
+        if self._closed:
+            return
+        self._note = ""
+        self._token = None
+        try:
+            self._tokens().renew()
+        except ConfigError as error:
+            self._note = f"The token is still the old one: {error}"
+            self._show()
+            return
+        self._restart = True
+        self._error = ""
+        self._follow()
+
+    def close(self) -> asyncio.Task[None]:
+        """Put away the question, tell the window nothing more, and close the server. The switch is kept.
+
+        Returns the task that closes it, which takes ``4 * Limits.close_seconds`` at most.
+        """
+        self._closed = True
+        self._host.questions.close()
+        self._view = None
+        self._token = None
+        self._on = False
+        return self._follow()
+
+    # ------------------------------------------------------------------ the server
+
+    def _turn(self, *, on: bool) -> None:
+        self._on = on
+        self._error = ""
+        self._token = None
+        if not on:
+            self.questions.put_away()  # now, and not when the server has closed
+        self._follow()
+
+    def _follow(self) -> asyncio.Task[None]:
+        """Have the server become what the switch says."""
+        self._show()
+        if self._task is None or self._task.done():
+            self._task = asyncio.ensure_future(self._reach())
+        return self._task
+
+    async def _reach(self) -> None:
+        """Close and start the server, one step after the other, until nothing is left to do."""
+        while True:
+            if self._server is not None and (self._restart or not self._on):
+                try:
+                    await self._server.aclose()
+                finally:
+                    self._server = None
+            elif self._server is None and self._on and not self._error:
+                await self._open()
+            else:
+                return
+            self._show()
+
+    async def _open(self) -> None:
+        self._restart = False  # before the token is read: a newer one starts the server again
+        self._host.forget()
+        try:
+            token = self._tokens().read_or_make()
+            server = LiveServer(
+                self._host, token=token, port=self._port, limits=self._limits, clock=self._clock
+            )
+            await server.start()
+        except LiveServerError as error:
+            self._error = f"{error} {_PORT_HINT}"
+        except ConfigError as error:
+            self._error = f"The token of the server: {error}"
+        except Exception:
+            _LOG.exception("the MCP server for the open stage could not start")
+            self._error = "It could not start. The log of Omniverse tells more."
+        else:
+            self._server = server
+            _LOG.info("LM Chat serves the open stage to other AIs at %s", server.url)
+            return
+        _LOG.warning("the MCP server for the open stage is not running: %s", self._error)
+
+    def _tokens(self) -> TokenStore:
+        """The file of the token. Raises NoHomeError."""
+        path = self._settings_path
+        return TokenStore(None if path is None else path.with_name(TOKEN_FILE))
+
+    # ------------------------------------------------------------------ what is shown
+
+    def _status(self) -> str:
+        if self._on and self._error:
+            return f"Not running. {self._error}"
+        if self._on:
+            url = self.url
+            return "Starting..." if url is None else f"On, at {url}, for this computer only."
+        return _OFF if self._server is None else "Closing..."
+
+    def _refusals(self) -> str:
+        if not (self._on and self._host.refuses_without_asking):
+            return ""
+        return _PAUSED if self.questions.paused_for > 0 else _REMEMBERED
+
+    def _show(self) -> None:
+        """Boundary of the window: what it cannot show must not end a call, or the start of LM Chat."""
+        if self._view is None:
+            return
+        try:
+            self._view.show_live(self.state)
+        except Exception:
+            _LOG.exception("LM Chat could not update the section for other AIs")
