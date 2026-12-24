@@ -116,9 +116,9 @@ class ToolOutcome:
     """How ``call`` ended, whether or not the tool ran.
 
     ``text`` is what the tool returned if ``kind`` is OK, and otherwise what the model of the chat
-    is told. ``error`` is the exception behind it, if any: it keeps alive what the tool was working
-    on, such as a stage, so do not hold it for long. ``effect`` is None for an unknown tool.
-    ``ran`` is True once ``Tool.run`` was called, so the call may have changed something.
+    is told. ``error`` is the exception behind it, if any, without its traceback (``_forget_frames``).
+    ``effect`` is None for an unknown tool. ``ran`` is True once ``Tool.run`` was called, so the call
+    may have changed something.
     """
 
     kind: OutcomeKind
@@ -127,6 +127,9 @@ class ToolOutcome:
     effect: ToolEffect | None = None
     error: Exception | None = None
     ran: bool = False
+
+    def __post_init__(self) -> None:
+        _forget_frames(self.error)
 
     @property
     def invalid(self) -> bool:
@@ -137,6 +140,22 @@ class ToolOutcome:
     def untrusted(self) -> bool:
         """``text`` comes from running an EXTERNAL tool: its output, or the text of its error."""
         return self.ran and self.effect is ToolEffect.EXTERNAL and self.kind in _FROM_THE_TOOL
+
+
+def _forget_frames(error: BaseException | None) -> None:
+    """Let go of the frames behind ``error``. Whoever caught it has logged its traceback if need be.
+
+    A frame keeps what the tool was working on, such as a stage, and it can keep its callers too, up to
+    the coroutine that runs the turn. One of those has the outcome in a variable, so that circle would
+    stay until Python's garbage collector runs: with Python 3.12, that of Kit 110, after each failure
+    of ``run_python``.
+    """
+    pending = [error]
+    while pending:
+        link = pending.pop()
+        if link is not None and link.__traceback__ is not None:
+            link.__traceback__ = None
+            pending += [link.__cause__, link.__context__]
 
 
 def tool_result(outcome: ToolOutcome) -> ToolResult:
@@ -363,7 +382,6 @@ class ToolExecutor:
 
     async def _run_tool(self, prepared: _Prepared) -> ToolOutcome:
         call, effect = prepared.call, prepared.spec.effect
-        # An error is not kept in a variable: it would keep this frame, and the frame would keep it.
         try:
             async with asyncio.timeout(self._timeout_s):
                 text = await prepared.tool.run(prepared.arguments)
