@@ -21,7 +21,7 @@ from orlandodorival.lm_chat.agent import (
     TurnEndReason,
     TurnFinished,
 )
-from orlandodorival.lm_chat.agent.tool_calling_loop import STAGE_CHANGED_TEXT
+from orlandodorival.lm_chat.agent.tool_executor import STAGE_CHANGED_TEXT
 from orlandodorival.lm_chat.domain import (
     JsonObject,
     Message,

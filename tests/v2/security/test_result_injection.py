@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 
 from orlandodorival.lm_chat.agent import ApprovalDecision, TurnEndReason
-from orlandodorival.lm_chat.agent.tool_calling_loop import MAX_RESULT_CHARS
+from orlandodorival.lm_chat.agent.tool_executor import MAX_RESULT_CHARS
 from orlandodorival.lm_chat.domain import Done, FinishReason, Message, Role, ToolCallDelta, ToolEffect
 from orlandodorival.lm_chat.providers import ChatRequest
 from orlandodorival.lm_chat.tools.run_python import RunPythonTool

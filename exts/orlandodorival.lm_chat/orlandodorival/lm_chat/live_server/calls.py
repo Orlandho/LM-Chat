@@ -18,7 +18,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 
-from ..agent.tool_calling_loop import wrap_untrusted
+from ..agent.untrusted import wrap_untrusted
 from ..domain.errors import SceneError, ToolArgumentError, ToolError
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject

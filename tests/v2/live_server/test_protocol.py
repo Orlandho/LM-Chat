@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from orlandodorival.lm_chat.agent.tool_calling_loop import UNTRUSTED_FOOTER
+from orlandodorival.lm_chat.agent.untrusted import UNTRUSTED_FOOTER
 from orlandodorival.lm_chat.domain import JsonObject
 from orlandodorival.lm_chat.domain.tools import ToolEffect, ToolSpec
 from orlandodorival.lm_chat.live_server.limits import Limits

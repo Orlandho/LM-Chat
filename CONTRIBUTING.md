@@ -125,11 +125,11 @@ The Python package is `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/`. Its
 | `scene/` | Reading and editing USD | `tests/v2/scene/` |
 | `tools/` | The tools that the model can call, and the MCP client | `tests/v2/tools/` |
 | `agent/` | The loop between the model, the approval and the tools | `tests/v2/agent/` |
-| `app/` | Settings, saved chats, and how the parts are put together | `tests/v2/app/` |
+| `app/` | Settings, saved chats, what the chat window does, and how the parts are put together | `tests/v2/app/` |
 | `cli/` | The command line | `tests/v2/cli/` |
 | `mcp_server/` | The MCP server for a USD file | `tests/v2/mcp_server/` |
 | `live_server/` | The MCP server for the stage open in Omniverse | `tests/v2/live_server/` |
-| `kit/` | The window, the approval prompt and the scene inside Omniverse | `kit/tests/` |
+| `kit/` | What the window draws, the approval prompt and the scene inside Omniverse | `kit/tests/` |
 
 Outside the package:
 
