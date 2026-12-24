@@ -24,7 +24,13 @@ import json
 
 from omni import ui
 
-from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest, SessionApproval
+from ..agent.approval import (
+    ApprovalDecision,
+    ApprovalGate,
+    ApprovalRequest,
+    DecidedBy,
+    SessionApproval,
+)
 from ..domain.tools import ToolEffect
 from ._display import displayable
 
@@ -215,14 +221,18 @@ class KitApprovalGate(ApprovalGate):
         stage = self._session.stage_key()  # now: the user can open another one while this waits
         async with self._lock:
             if self._closed:
+                request.tell(DecidedBy.NOBODY)
                 return ApprovalDecision.DENIED
             if self._session.covers(request):
+                request.tell(DecidedBy.SESSION)
                 return ApprovalDecision.APPROVED
             future: asyncio.Future[ApprovalDecision] = asyncio.get_running_loop().create_future()
             prompt = _Prompt(request, future, stage=stage, opted_in=self._session.active)
             self._prompt = prompt
             try:
                 decision = await future
+                # ``close`` denies what is open: the user did not.
+                request.tell(DecidedBy.NOBODY if self._closed else DecidedBy.USER)
             finally:
                 self._prompt = None
                 prompt.destroy()

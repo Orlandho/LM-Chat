@@ -10,6 +10,7 @@ Owner: work piece (a).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -23,6 +24,7 @@ import aiohttp
 
 from ..domain.errors import ProviderError, ProviderErrorKind
 from ..domain.events import Done, StreamError, StreamEvent, Usage
+from ..domain.redaction import redact, url_secrets
 from ..domain.values import JsonObject
 from ._proxy import Proxy, ProxyError, proxy_for
 from ._sse import SseEvent, SseProtocolError, iter_sse
@@ -33,6 +35,7 @@ _LOG = logging.getLogger(__name__)
 _MAX_ERROR_TEXT = 300
 _MAX_ERROR_BODY = 64 * 1024
 _MAX_JSON_BODY = 8 * 1024 * 1024
+ASK_WAIT_S = 3.0
 
 _STATUS_KINDS: dict[int, ProviderErrorKind] = {
     HTTPStatus.UNAUTHORIZED: ProviderErrorKind.AUTH,
@@ -234,17 +237,9 @@ def failure_from_error_payload(error: object, secrets: tuple[str, ...]) -> HttpF
     return HttpFailure(kind, text or "the server reported an error mid-stream", retryable=retryable)
 
 
-def redact(text: str, secrets: tuple[str, ...]) -> str:
-    """Replace every occurrence of a secret in ``text`` with a placeholder."""
-    for secret in secrets:
-        if secret:
-            text = text.replace(secret, "[redacted]")
-    return text
-
-
 def secrets_of(config: ProviderConfig) -> tuple[str, ...]:
     """Values that must never appear in messages, logs or events."""
-    values = [config.api_key, *(v for _, v in config.extra_headers)]
+    values = [config.api_key, *(v for _, v in config.extra_headers), *url_secrets(config.base_url)]
     return tuple(v for v in values if v)
 
 
@@ -564,6 +559,17 @@ class HttpClient:
         if not isinstance(parsed, dict):
             raise protocol_failure("response is not a JSON object")
         return cast("JsonObject", parsed)
+
+    async def ask(self, path: str) -> JsonObject:
+        """The JSON object at ``path``, or an empty one if it does not come within ``ASK_WAIT_S``.
+
+        For what is good to know but not worth an error, while the user waits.
+        """
+        try:
+            async with asyncio.timeout(ASK_WAIT_S):
+                return await self.get_json(path)
+        except (HttpFailure, TimeoutError):
+            return {}
 
     async def _status_failure(self, response: aiohttp.ClientResponse) -> HttpFailure:
         if self._proxy is not None and response.status == HTTPStatus.PROXY_AUTHENTICATION_REQUIRED:

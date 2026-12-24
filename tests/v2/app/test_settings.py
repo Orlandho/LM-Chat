@@ -20,6 +20,7 @@ import pytest
 from orlandodorival.lm_chat.agent import AgentBudgets, ApprovalRule
 from orlandodorival.lm_chat.app.settings import (
     SCHEMA_VERSION,
+    ActivityLog,
     AppSettings,
     ProviderProfile,
     SettingsStore,
@@ -165,6 +166,35 @@ def test_v2_round_trip(tmp_path: Path) -> None:
     store = SettingsStore(tmp_path / "dir" / "settings.json")
     store.save(_sample())
     assert store.load() == _sample()
+
+
+def test_the_context_window_of_a_profile_is_read_and_written_back(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    sample = _sample()
+    first, second = sample.profiles
+    with_window = replace(sample, profiles=(first, replace(second, context_window=8192)))
+    SettingsStore(path).save(with_window)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert [profile.get("context_window", "not there") for profile in data["profiles"]] == ["not there", 8192]
+    assert SettingsStore(path).load() == with_window
+
+
+@pytest.mark.parametrize("value", [0, -1, 8192.5, "8192", True, [8192]], ids=repr)
+def test_a_context_window_that_is_not_valid_is_left_out_with_a_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: object
+) -> None:
+    path = tmp_path / "settings.json"
+    SettingsStore(path).save(_sample())
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["profiles"][1]["context_window"] = value
+    _write(path, data)
+    with caplog.at_level(logging.WARNING):
+        assert SettingsStore(path).load() == _sample()  # the profile stays
+    (warning,) = [r.getMessage() for r in caplog.records]
+    assert warning == (
+        "settings: 'context_window' of profile 'Local' skipped: it must be a whole number above 0, "
+        "without quotes"
+    )
 
 
 def test_default_settings_round_trip_every_provider_kind(tmp_path: Path) -> None:
@@ -414,6 +444,60 @@ def test_a_rule_that_the_file_has_twice_refuses_changes_unless_all_approve(
     path.write_text(f'{{"schema_version": 2, {fields}}}', encoding="utf-8")
     assert SettingsStore(path).load().approval_without_window is rule
     assert _rule_warnings(caplog) == warnings
+
+
+# The record of what the agent did
+
+
+def _activity_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [m for m in caplog.messages if "activity" in m]
+
+
+@pytest.mark.parametrize("file", [{"schema_version": SCHEMA_VERSION}, V1_FILE], ids=["v2", "v1"])
+def test_the_host_decides_about_the_activity_log_until_the_file_does(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, file: dict[str, object]
+) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, file)
+    old = SettingsStore(path).load()
+    assert (old.activity_log, old.activity_detail) == (None, False)
+    for style in ActivityLog:
+        _write(path, {**file, "activity_log": style.value, "activity_detail": True})
+        assert SettingsStore(path).load() == replace(old, activity_log=style, activity_detail=True)
+    assert _activity_warnings(caplog) == []
+
+
+@pytest.mark.parametrize("value", ["JSON", " json", "on", "", True, 1, ["json"], PLACEHOLDER], ids=repr)
+def test_an_activity_log_that_is_not_one_of_them_is_the_default_of_the_host(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: object
+) -> None:
+    path = tmp_path / "settings.json"
+    _write(path, {"schema_version": SCHEMA_VERSION, "activity_log": value})
+    assert SettingsStore(path).load().activity_log is None
+    assert _activity_warnings(caplog) == [
+        "settings: 'activity_log' must be 'text', 'json' or 'off'; the default is used"
+    ]
+
+
+@pytest.mark.parametrize("value", ['"true"', "1", "null", '"yes"', "false, " + '"activity_detail": true'])
+def test_the_texts_of_errors_stay_out_unless_the_file_says_true_once(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: str
+) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(f'{{"schema_version": 2, "activity_detail": {value}}}', encoding="utf-8")
+    assert SettingsStore(path).load().activity_detail is False
+    (warning,) = _activity_warnings(caplog)
+    assert warning.startswith("settings: 'activity_detail' ")
+    assert warning.endswith("; it stays off")
+
+
+@pytest.mark.parametrize("style", [None, *ActivityLog])
+@pytest.mark.parametrize("detail", [True, False])
+def test_the_activity_log_round_trip(tmp_path: Path, style: ActivityLog | None, detail: bool) -> None:
+    store = SettingsStore(tmp_path / "settings.json")
+    settings = replace(_sample(), activity_log=style, activity_detail=detail)
+    store.save(settings)
+    assert store.load() == settings
 
 
 @pytest.mark.parametrize("rule", ApprovalRule)

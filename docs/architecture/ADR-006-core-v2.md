@@ -91,6 +91,8 @@ contract text is in each docstring.
     network, timeout or protocol failures; those become a `StreamError`. Only
     cancellation propagates. Closing the iterator releases the connection.
   - `list_models()` returns the model catalog.
+  - `context_window(model)` asks the server how many tokens a request and its answer can have
+    together, or returns None; it never raises. `assumed_window()` is what to count on then.
   - `aclose()` releases the session.
 - **`SceneGateway`**
   - Reads: `snapshot(limits)`, `describe_prim(path)`, `find_prims(query)`, and (added
@@ -108,7 +110,8 @@ contract text is in each docstring.
 - **`ApprovalGate`**: `async request(ApprovalRequest) -> ApprovalDecision`. `SessionApproval`
   holds the opt-in to approve `WRITE` calls for the session, without Kit. `RuleApproval` is the gate of
   a host with nobody to ask (LMCHAT-103): `build_services(approval=None)` makes one with the rule of the
-  settings.
+  settings. A gate says who or what decided with `ApprovalRequest.tell(DecidedBy)`, for the record
+  (LMCHAT-106). The decision does not depend on it, and a gate that says nothing works as before.
 - **`ToolExecutor`** (added by LMCHAT-89; `agent/tool_executor.py`) is the only code that calls a
   `Tool`, for every host in which a model calls tools: the agent loop and the MCP server.
   - `ToolExecutor(tools, approval, stage_key, timeout_s, approval_timeout_s)` keeps the tools. A host
@@ -123,6 +126,9 @@ contract text is in each docstring.
     that the user denied.
   - `ToolOutcome` has a kind, the text and the exception. `tool_result` words it for the model of the
     chat; the MCP server has its own words.
+  - An optional `on_call` hears of each call once, when it has ended, also when it was cancelled
+    (LMCHAT-106): the outcome, who or what decided, and how long the tool ran. It changes nothing, and
+    if it fails the call goes on.
   - Undo is not in it. The MCP server takes its checkpoints around `ReadyCall.run()`.
 - **`AgentLoop`**: `run_turn(history, user_message) -> AsyncIterator[AgentEvent]`.
   - `AgentBudgets` has separate limits: `max_tool_rounds`, `max_repairs` and
@@ -139,10 +145,14 @@ contract text is in each docstring.
   - The loop decides what a request carries of the history. A refused turn is left out; if a
     tool that can change something had run in it, a note of the app names the tool. A request
     that does not fit the model's context window is sent again with the earlier turns as an
-    outline, then with long results of the current turn cut too, and `HistoryShortened` tells
+    outline, then with long results of the current turn cut too, then without the results of that
+    turn that the model has already seen, and `HistoryShortened` tells
     the host each time. The history itself stays complete (`agent/_conversation.py`).
     After an answer that filled the window, which gives no error, the next requests of that
     conversation go in the shorter form from the start (LMCHAT-110; `agent/_window.py`).
+    So that both stay rare, the loop estimates each request before it sends it. Over a limit it
+    leaves out the text of old tool results, and then the oldest turns go as an outline
+    (LMCHAT-90; `agent/_budget.py`).
 
 ### Error model
 
@@ -278,6 +288,12 @@ MCP runs on our side for every provider, as `EXTERNAL` tools.
 - **Logging.** Library code uses stdlib `logging` only, with no file handlers. `kit/`
   decides where logs go. (v1's logger writes to the user's home directory, including
   during tests.)
+- **What the agent did** (LMCHAT-106; `app/activity.py`): one line for each turn and each tool call, in the logger
+  `orlandodorival.lm_chat.activity`, as text or as JSON. `ActivityRecord` is around the loop and its provider, and
+  observes the executor, so neither the loop nor its events know of it. It writes no file: systemd, Docker and Kit
+  already keep the output. It has kinds, names and numbers, and texts only if the owner asks for them.
+- **The state** (`app/status.py`) is found when somebody asks for it, with the list of models of the server. There
+  is no check in the background, which would wake a local server and cost requests on a remote one.
 - **Linting and type checking.**
   - `ruff.toml` and `pyrightconfig.json` cover only the v2 package and `tests/v2`.
   - pyright runs in strict mode. Its rules are relaxed only for missing stubs: `omni`

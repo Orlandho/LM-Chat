@@ -17,6 +17,7 @@ from collections.abc import Sequence
 
 from ..agent.events import AgentEvent, TurnFinished, answer_notice
 from ..domain.messages import Message
+from .activity import flat_line
 from .chat import END_NOTICES, ChatView
 from .history import SessionSummary
 
@@ -24,8 +25,8 @@ _LOG = logging.getLogger(__name__)
 
 
 def _log(level: int, text: str) -> None:
-    """Log ``text`` as one line: a server's error message can have several."""
-    _LOG.log(level, "LM-Chat: %s", " ".join(text.split()))
+    """Log ``text`` as one line: a server's error message can have several, and codes for a terminal."""
+    _LOG.log(level, "LM-Chat: %s", flat_line(text))
 
 
 class LogView(ChatView):

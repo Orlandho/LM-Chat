@@ -74,15 +74,33 @@ no live OpenAI call has succeeded yet.
   outline described below, and a notice says so. They go whole again when the server says that the model
   has more context than before, for example because you loaded it again in LM Studio. LM Chat forgets this
   when you close it or change the settings (`agent/_window.py`).
+- **A long conversation is shortened before it is too long** (`agent/_budget.py`). Before each request, LM
+  Chat estimates its tokens. Over the limit, older content is left out until the conversation takes half of
+  its room: first the text of old tool results, from the oldest on, then the oldest turns but the last two,
+  which go as the outline described below, and then the tool results of those two, which go as an outline
+  too if the window has no room for the rest. What the model read in
+  this turn stays, because a model that has to read the same again may never answer; if the server refuses
+  the request, it goes in a shorter form, as described below. In the place of a result, a line tells the
+  model what was left out: it can call a tool that only reads again, and it is told not to repeat an
+  external call only to see its output. The next messages go on in the same form. A notice says what is left
+  out the first time, and again when it is twice as much. The chat you see and the saved file stay complete.
+- **The limit** is the context window of the model minus a quarter for the answer (at most 32,000 tokens),
+  and 60,000 tokens at most, so that a chat does not cost more and more with a model that takes a million.
+  LM Chat asks the server for the window, about once per message, less often if it does not tell, and only
+  when the conversation is not short. Claude and Gemini tell it, and so do LM Studio, Ollama for a model
+  that is loaded, and a server whose model list has it, like vLLM or OpenRouter. If nobody tells, it
+  counts on 32,000 tokens, or 128,000 for `api.openai.com`, and on less once the server refused a shorter
+  request. `context_window` in the [profile](#settings-file-and-keys) wins over all of that. Load a model
+  again with more context, and the chat goes whole again.
 - If thinking fills most of the window and no answer comes, the turn ends with an error that says so. The
   chat is not to blame, so it is neither sent again nor shortened.
-- If a request does not fit the model's context window, it is sent again with the earlier turns as a
-  short outline: what you wrote, the final answers and the changes made, with long texts cut and the
-  oldest turns left out. If that does not fit either, the outline gets shorter and long tool results of
-  the current turn are cut. A notice says so each time. The chat you see and the saved file stay
-  complete. This starts only after the provider has refused the request, so every message of a chat
-  that is too long costs a failed request first; a new chat avoids that (`agent/_conversation.py`).
-  A server that shortens a conversation by itself, without an error, gets it whole. If the provider
+- If a request does not fit the model's context window all the same, it is sent again with the earlier
+  turns as a short outline: what you wrote, the final answers and the changes made, with long texts cut and
+  the oldest turns left out. If that does not fit either, the outline gets shorter and long tool results of
+  the current turn are cut, and at last the results of this turn that the model has seen are left out. A
+  notice says so each time. The chat you see and the saved file stay complete (`agent/_conversation.py`).
+  Some servers, like Ollama, do not refuse a conversation that is too long: they drop its oldest messages
+  without a word. There, only the limit above helps, and it does not shorten what one turn reads. If the provider
   reports the full window as an error after the answer has started, the turn ends with that error and
   nothing is sent again.
   The next message then goes with the outline, or a later one if the provider starts to answer that
@@ -99,8 +117,14 @@ no live OpenAI call has succeeded yet.
   not in the saved chat. Whether Omniverse closes in order when the system stops it (SIGTERM on Linux) has
   not been checked yet.
 
-**Cost with Claude.** The adapter caches the tools and the system prompt between the requests of a
-turn (`providers/anthropic.py`). The CLI and the window do not report cost. The
+**Cost with Claude.** The adapter caches the tools, the system prompt and the conversation, so each request
+pays in full only for what is new (`providers/anthropic.py`). The cache lasts five minutes. A change of the
+stage changes the system prompt, which holds a summary of the scene, so the next message writes the
+conversation to the cache again. Writing costs a quarter more than sending without a cache. It is paid for
+nothing if no other request comes in time, as when you wait longer after an answer that used no tools. A
+server that refuses to cache the conversation, as Amazon Bedrock can, gets it without that mark. The CLI
+and the window do not report cost.
+`python scripts/measure_context.py` calculates it for long chats, with simulated answers. The
 [evaluation harness](../evals/README.md#run-it) does, from the reported tokens and
 [`prices.json`](../evals/prices.json), and stops at a cost cap.
 
@@ -116,6 +140,8 @@ The window and the CLI read the same variables, so a server or a container needs
 | `LM_CHAT_BASE_URL` | The address of that profile's server, `http://` or `https://`, with its version path, such as `/v1` | none |
 | `LM_CHAT_MODEL` | The model of that profile | `--model` |
 | `LM_CHAT_APPROVAL_WITHOUT_WINDOW` | What is approved where there is [no window to ask in](#approvals-without-a-window): `deny-all` or `approve-writes` | The CLI ignores it, and has `--approve-writes` and `--deny-all` |
+| `LM_CHAT_ACTIVITY_LOG` | [The record of what the agent did](#what-the-agent-did): `text`, `json` or `off` | `--activity-log` |
+| `LM_CHAT_ACTIVITY_DETAIL` | `true` adds the texts of errors to that record | none |
 | `LM_CHAT_STORAGE_PATH` | The folder of the saved chats, instead of `~/.lm_chat/sessions`. The CLI saves no chats | none |
 | `OPENAI_API_KEY` and the others of the table above, or those in `api_key_env` | API keys | none |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | The [proxy](#proxy) for the connection to the model | none |
@@ -133,7 +159,8 @@ The window and the CLI read the same variables, so a server or a container needs
 - An unknown provider or an address that is not valid is an error: the CLI exits with 2, and the window
   says "Not connected" with the reason. If the file of `LM_CHAT_SETTINGS_PATH` does not exist, the built-in
   settings are used, with a warning. A value of `LM_CHAT_APPROVAL_WITHOUT_WINDOW` that is not valid is
-  `deny-all`, with a warning.
+  `deny-all`, with a warning. One of `LM_CHAT_ACTIVITY_LOG` is the default, and one of
+  `LM_CHAT_ACTIVITY_DETAIL` is `false`, with a warning too.
 
 In a container:
 
@@ -180,7 +207,9 @@ too, and lower case wins.
    "budgets": {"max_tool_rounds": 8, "max_repairs": 2, "approval_timeout_s": null},
    "live_server": {"enabled": false, "port": 28411},
    "allow_python_in_kit": false,
-   "approval_without_window": "deny-all"}
+   "approval_without_window": "deny-all",
+   "activity_log": null,
+   "activity_detail": false}
   ```
 
   A v1 file is read too. A missing file gives built-in defaults with LM Studio active.
@@ -209,6 +238,10 @@ too, and lower case wins.
   key sends no auth header.
 - With no `default_model`, the first model the provider lists is used
   (`choose_model` in `app/compose.py`).
+- `context_window` in a profile, a whole number like `32768`, says how many tokens a request and its answer
+  can have together. Set it when the server does not tell it, or to keep requests shorter. It belongs to the
+  profile, so change it when you use another model there. A value above the real window makes long chats
+  cost a refused request again.
 - Settings and history files are written atomically with mode `0o600` in a `0o700`
   directory (`app/_files.py`; best effort on Windows). Chat sessions go to
   `~/.lm_chat/sessions`, or `$LM_CHAT_STORAGE_PATH` when set (`app/history.py`). They
@@ -383,6 +416,81 @@ kit --no-window --ext-folder <folder> --enable omni.kit.loop-default --enable or
 ```
 
 This has been tested only outside Kit so far ([QA matrix](QA_MATRIX.md)).
+
+## What the agent did
+
+LM Chat can write one line in the log for each turn and one for each tool call, so that the owner of a server
+knows what it did (`app/activity.py`). The field `activity_log` of the settings file, or the variable
+`LM_CHAT_ACTIVITY_LOG`, says how:
+
+| Value | Lines |
+|---|---|
+| `text` | `LM-Chat tool: name=value name=value ...`, where `-` means that there is nothing, or that it is not known |
+| `json` | One JSON object on each line, for a system that collects logs. `null` is the `-` of the text |
+| `off` | None |
+
+With `null`, or without the field, it is `text` in Omniverse and `off` in the CLI. In Omniverse the lines go to
+Kit's log at the info level, or as a warning if the turn failed. To see them in the console too, start Kit with
+`--info`. Kit puts its own prefix before each line, also before the JSON. The CLI writes them on stderr, without a
+prefix ([`--activity-log`](CLI.md)). LM Chat writes no file of its own and sends them nowhere: systemd, Docker or
+your log system keep them.
+
+| Field of a call | |
+|---|---|
+| `type` and `time` | `tool`, and when the call ended, in UTC (RFC 3339). Only in JSON |
+| `turn` | The number of the turn. It starts at 1 with the process |
+| `tool` | The name of the tool. Nothing if the model asked for a tool that does not exist |
+| `effect` | What the tool says that it does: `read`, `write` (changes the stage) or `external` (code and MCP servers) |
+| `outcome` | `ok`, `tool_error`, `invalid_arguments`, `not_an_object`, `unknown_tool`, `denied`, `auto_denied`, `repeated_denial`, `unanswered`, `stage_changed`, `timeout`, `unexpected`, `not_prepared`, `cancelled` or `not_executed` |
+| `ran` | Whether the tool started. A `write` or `external` call that ran may have changed something, also if it failed |
+| `decided_by` | Who or what approved or refused it, see below |
+| `run_s` | How many seconds the tool took, without the wait for the approval |
+| `error` | The kind of the error |
+
+| `decided_by` | |
+|---|---|
+| `not_needed` | The tool only reads |
+| `user` | The user answered the prompt |
+| `session` | The user had approved the changes of the stage for the session |
+| `rule:deny-all`, `rule:approve-writes` | [The rule for no window](#approvals-without-a-window) |
+| `option:--deny-all`, `option:--approve-writes` | The option of the CLI |
+| `no_terminal` | The CLI had no terminal to ask in |
+| `nobody` | Nobody answered: the time ran out, the turn was stopped or LM Chat was closing |
+| `not_asked` | The call was wrong, the user had already denied it in this turn, or another stage was open |
+| `gate_failed`, `unknown` | The code that asks failed, or did not say it |
+
+| Field of a turn | |
+|---|---|
+| `type`, `time` and `turn` | As above. `type` is `turn` |
+| `outcome` | `completed`, `tool_budget_exhausted`, `repair_budget_exhausted`, `provider_error`, `stopped` or `failed` (a bug) |
+| `started`, `duration_s` | When it started, in UTC, and how many seconds it took, with the wait for approvals |
+| `model` | The model |
+| `requests` | How many requests went to the model, those that were sent again included. One that the server refuses and that goes again at once without a field that it does not know counts once |
+| `input_tokens`, `output_tokens` | The tokens that the server reported for them. Not known is not 0: it is `-` or `null` |
+| `requests_without_tokens` | How many of the requests did not report all their tokens. If it is not 0, more tokens than those may have been used |
+| `tool_calls` | How many lines of calls the turn has |
+| `no_answer`, `cut_by` | Whether the model gave no answer, and what cut it: `output_limit`, `content_filter` or `context_window` |
+| `error`, `http_status` | The kind of the error of the model's server, such as `auth`, `rate_limit` or `network`, and its HTTP status |
+
+**What is not in it.** Neither the messages, nor the content of the stage, nor the arguments and the results of the
+tools, nor any key. With `"activity_detail": true`, or `LM_CHAT_ACTIVITY_DETAIL=true`, each line also has
+`error_text`: the first 300 characters of the error. That text comes from the model's server, from an MCP server or
+from USD, and it can quote the conversation or the stage. Every key of the settings, and of the variables that they
+name, is replaced in it by `[redacted]` ([what counts as a key](SECURITY_MODEL.md#secrets)).
+
+**How it is doing now.** You can ask for the state: `/status` in the CLI, or `await get_extension().status()` from
+Python code in Omniverse (`app/status.py`). It is found when you ask, never in the background:
+
+| Field | |
+|---|---|
+| `connection` | `connected`, `not_connected`, or `unknown` if the model's server answers but has no list of models. It asks for that list, which costs nothing, and waits up to 5 seconds |
+| `why` | What is wrong, if it is not `connected`. A local server that is busy with an answer can take longer than those 5 seconds |
+| `model` | The model |
+| `mcp_servers` | The name of each MCP server that is turned on, and whether it runs |
+| `turn_running` | Whether a turn is running |
+| `unsaved_changes` | Whether the stage has changes that are not saved. `None` (`null`) if no stage is open |
+
+`to_json()` of the result gives the same as a JSON object.
 
 ## Saved chats in the Kit window
 

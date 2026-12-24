@@ -36,6 +36,7 @@ python -m orlandodorival.lm_chat.cli --stage scene.usda --provider gemini --mode
 | `--overwrite` | Let `--save-as` and `/save FILE` replace an existing file. |
 | `--enable-run-python` | Offer `run_python`, run in the CLI process. Off by default. The field `allow_python_in_kit` of the settings file is only for Kit: it does not turn it on here. |
 | `--json` | One JSON object per event on stdout (format in `cli/output.py`). |
+| `--activity-log text`, `json` or `off` | [One line on stderr for each turn and each tool call](CONFIGURATION.md#what-the-agent-did): the time, the tokens, who approved and how it ended, without keys or texts of the chat. By default there is none, unless the settings file or `LM_CHAT_ACTIVITY_LOG` asks for it. What goes to stdout does not change. |
 
 **Servers and containers.** `LM_CHAT_PROVIDER`, `LM_CHAT_BASE_URL`, `LM_CHAT_MODEL` and
 `LM_CHAT_SETTINGS_PATH` replace the settings file, and `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` name
@@ -54,7 +55,8 @@ bidirectional and invisible characters in a preview are shown as escapes (`\u202
 
 **Saving and undo.** The stage is opened in memory, and the file is written only when you
 ask: `--save`, `--save-as`, or `/save [FILE]` in the REPL. The REPL also has `/undo`, which
-reverts the last turn as a whole (every batch it applied, and its messages), and `/help`.
+reverts the last turn as a whole (every batch it applied, and its messages), `/status`, which says whether the
+model answers, which MCP servers run and whether there are changes that are not saved, and `/help`.
 Ctrl-C cancels the running turn; at the prompt it ends the session without saving. A cancelled
 turn that had started a stage change or an EXTERNAL call stays in the conversation, so the model
 knows about it, until you revert it with `/undo`. Each turn is one undo step, and there is no
@@ -74,11 +76,13 @@ started are closed, which takes about 4 seconds at most. Nothing is saved, not e
 the object `not_saved`.
 
 **Notices.** A line in brackets says when an answer is incomplete and why (output limit, content
-filter, context window), when the conversation did not fit the model and was sent again shortened,
-and when the model declined a turn, which is then not sent again. The details are in
+filter, context window), when the conversation did not fit the model and was sent again shortened, when
+it got long and older content is left out, and when the model declined a turn, which is then not sent again. The details are in
 [CONFIGURATION.md](CONFIGURATION.md). With `--json`, the first is `cut_by` in `turn_finished`, the
 second is the object `history_shortened`, and the third is the error kind `refusal`. The `error` of
-`history_shortened` is null when no request failed: an earlier answer had filled the window. The first two
+`history_shortened` is null when no request failed: an earlier answer had filled the window, or the
+conversation got long. In the last case it has `results` and `turns` too: how many old tool results go
+without their text, and how many of the oldest turns as an outline. The first two
 do not change the exit code. A declined turn is a failed one, as before. A content filter that stops
 the answer before any text gives no error: `cut_by` is then `content_filter` and `answer` is empty,
 and that turn is not sent again either.
@@ -121,7 +125,7 @@ Saved the stage to /path/to/out.usda
 
 **For scripts.** `cli/session.py` exposes the same session without argparse:
 `open_stage(path)`, `open_session(stage, settings, approval=...)` and `StageSession`
-(`ask`, `run_turn`, `undo`, `save`, `export`). The [evaluation harness](../evals/README.md)
+(`ask`, `run_turn`, `undo`, `save`, `export`, `status`). The [evaluation harness](../evals/README.md)
 uses it.
 
 **Live runs.** Every recorded run with a real model, failures included:

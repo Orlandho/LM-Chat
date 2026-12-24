@@ -13,19 +13,27 @@ v2 format::
     {"schema_version": 2,
      "active_profile": "LM Studio",
      "profiles": [{"name", "kind", "base_url", "api_key", "api_key_env": [...],
-                   "default_model", "request_timeout_s", "connect_timeout_s"}],
+                   "default_model", "request_timeout_s", "connect_timeout_s",
+                   "context_window"}],
      "live_server": {"enabled": false, "port": 28411},
      "mcp_servers": [{"name", "command", "args": [...], "env": {...}, "enabled"}],
      "budgets": {"max_tool_rounds", "max_repairs", "max_calls_per_round", "tool_timeout_s",
                  "approval_timeout_s"},
      "allow_python_in_kit": false,
-     "approval_without_window": "deny-all"}
+     "approval_without_window": "deny-all",
+     "activity_log": null,
+     "activity_detail": false}
 
 Tolerant load: unknown fields are ignored; a profile, server or budget entry that is
 not valid is skipped with a warning that names the entry, never a value; a file from a
 newer schema is read for the fields this version knows. A missing file gives
 ``default_settings()``. A file that is not a JSON object raises ``ConfigError``. ``save``
 writes a skipped server back as it was.
+
+``context_window`` is how many tokens a request and its answer can have together with the model
+of the profile, for a server that does not tell it, or tells it wrong. It wins over what the
+server says. It is optional and written only if it is set. A value that is not a whole number above
+0 is left out with a warning, and the profile stays.
 
 ``allow_python_in_kit`` offers ``run_python`` in Kit. Only the JSON value ``true`` turns it
 on. It is off when it is missing, so also with a file written before 2.0.1, with any other
@@ -38,6 +46,11 @@ not valid JSON. ``load`` reads such a file as if the comma were right, next to t
 (``agent.approval.ApprovalRule``). Anything else is ``deny-all``, with a warning, and so is the field more
 than once in the file, unless every one of them says ``approve-writes``. A variable goes over it
 (``app.environment``). The CLI ignores it: its own switches are ``--approve-writes`` and ``--deny-all``.
+
+``activity_log`` is how the log tells what the agent did (``app.activity``): ``text``, ``json`` or ``off``.
+Null, or no field, is the default of the host: ``text`` in Kit and ``off`` in the CLI. So is any other value,
+with a warning. ``activity_detail`` adds the texts of errors to it, and is on only for ``true``, as
+``allow_python_in_kit``. Variables go over both.
 
 API keys: ``ProviderProfile.resolved_config`` takes the first non-empty environment
 variable named in ``api_key_env``, then the key stored in the file. ``save`` writes
@@ -66,6 +79,7 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from enum import StrEnum
 from pathlib import Path
 from typing import cast
 from urllib.parse import urlsplit
@@ -137,22 +151,34 @@ def default_settings_path() -> Path:
     return user_path(SETTINGS_PATH_VARIABLE, ".omni_lm_chat", "settings.json")
 
 
+class ActivityLog(StrEnum):
+    """How the log tells what the agent did (``app.activity``)."""
+
+    OFF = "off"
+    TEXT = "text"
+    JSON = "json"
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderProfile:
     """A named provider endpoint and its preferred model.
 
     ``config.api_key`` is the key stored in the settings file. ``api_key_env`` names
-    environment variables checked first, in order, by ``resolved_config``.
+    environment variables checked first, in order, by ``resolved_config``. ``context_window``
+    None: the provider is asked (see the module docstring).
     """
 
     name: str
     config: ProviderConfig
     default_model: str = ""
     api_key_env: tuple[str, ...] = ()
+    context_window: int | None = None
 
     def __post_init__(self) -> None:
         if not self.name.strip():
             raise ValueError("a profile needs a name")
+        if self.context_window is not None and self.context_window <= 0:
+            raise ValueError("context_window must be above 0")
 
     def resolved_config(self, environ: Mapping[str, str] | None = None) -> ProviderConfig:
         """The config to connect with: the first non-empty ``api_key_env`` variable, else the stored key."""
@@ -188,7 +214,8 @@ class AppSettings:
     the file, so that ``save`` does not lose it. It is not in ``repr``: an ``env`` in it may
     hold a secret. ``allow_python_in_kit`` is off unless the user turned it on.
     ``approval_without_window`` decides where there is nobody to ask (``agent.approval.RuleApproval``):
-    it refuses every change unless the user chose otherwise.
+    it refuses every change unless the user chose otherwise. ``activity_log`` None is the default of the
+    host.
     """
 
     profiles: tuple[ProviderProfile, ...]
@@ -199,6 +226,8 @@ class AppSettings:
     skipped_mcp_servers: JsonValue = field(default=None, repr=False, hash=False)
     allow_python_in_kit: bool = False
     approval_without_window: ApprovalRule = ApprovalRule.DENY_ALL
+    activity_log: ActivityLog | None = None
+    activity_detail: bool = False
 
     def profile(self, name: str | None = None) -> ProviderProfile:
         """The profile ``name`` (default: the active one).
@@ -327,6 +356,7 @@ def to_json(settings: AppSettings) -> JsonObject:
                 "default_model": p.default_model,
                 "request_timeout_s": p.config.request_timeout_s,
                 "connect_timeout_s": p.config.connect_timeout_s,
+                **({} if p.context_window is None else {"context_window": p.context_window}),
             }
             for p in settings.profiles
         ],
@@ -341,6 +371,8 @@ def to_json(settings: AppSettings) -> JsonObject:
         },
         "allow_python_in_kit": settings.allow_python_in_kit,
         "approval_without_window": settings.approval_without_window.value,
+        "activity_log": None if settings.activity_log is None else settings.activity_log.value,
+        "activity_detail": settings.activity_detail,
     }
 
 
@@ -411,7 +443,22 @@ def _profile_v2(raw: JsonObject) -> ProviderProfile:
         config,
         default_model=_str(raw.get("default_model")),
         api_key_env=_str_tuple(raw.get("api_key_env")),
+        context_window=_context_window(raw),
     )
+
+
+def _context_window(profile: JsonObject) -> int | None:
+    """``context_window`` of ``profile``, if it is there and valid."""
+    value = profile.get("context_window")
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    _LOG.warning(
+        "settings: 'context_window' of profile %r skipped: it must be a whole number above 0, without quotes",
+        _str(profile.get("name")),
+    )
+    return None
 
 
 def _mcp_server(raw: JsonValue) -> McpServerConfig:
@@ -533,12 +580,14 @@ def _collect_servers(raw: JsonValue) -> tuple[tuple[McpServerConfig, ...], JsonV
 def _permissions_once(pairs: list[tuple[str, JsonValue]]) -> JsonObject:
     """An object of the file, in which a repeated field allows nothing: JSON would silently take the last.
 
-    ``allow_python_in_kit`` is off, and ``approval_without_window`` is DENY_ALL unless all of them approve.
+    ``allow_python_in_kit`` and ``activity_detail`` are off, and ``approval_without_window`` is DENY_ALL
+    unless all of them approve.
     """
     data = dict(pairs)
-    if [key for key, _value in pairs].count("allow_python_in_kit") > 1:
-        _LOG.warning("settings: 'allow_python_in_kit' is in the file more than once; it stays off")
-        data["allow_python_in_kit"] = False
+    for name in ("allow_python_in_kit", "activity_detail"):
+        if [key for key, _value in pairs].count(name) > 1:
+            _LOG.warning("settings: '%s' is in the file more than once; it stays off", name)
+            data[name] = False
     rules = [value for key, value in pairs if key == "approval_without_window"]
     if len(rules) > 1 and any(rule != ApprovalRule.APPROVE_WRITES for rule in rules):
         _LOG.warning(
@@ -563,11 +612,11 @@ def _fix_python_commas(text: str) -> str:
     return fixed
 
 
-def _allow_python(data: JsonObject) -> bool:
-    """``allow_python_in_kit``: on only for the JSON value ``true``. Nothing is guessed from another type."""
-    value = data.get("allow_python_in_kit", False)
+def _is_on(data: JsonObject, name: str) -> bool:
+    """The field ``name``: on only for the JSON value ``true``. Nothing is guessed from another type."""
+    value = data.get(name, False)
     if not isinstance(value, bool):
-        _LOG.warning("settings: 'allow_python_in_kit' must be true or false, without quotes; it stays off")
+        _LOG.warning("settings: '%s' must be true or false, without quotes; it stays off", name)
         return False
     return value
 
@@ -583,6 +632,16 @@ def approval_rule(value: JsonValue, name: str) -> ApprovalRule:
         "settings: %s must be 'deny-all' or 'approve-writes'; without a window, 'deny-all' is used", name
     )
     return ApprovalRule.DENY_ALL
+
+
+def activity_log(value: JsonValue, name: str) -> ActivityLog | None:
+    """The style that the field or variable ``name`` asks for. None, the default of the host, if not valid."""
+    if value is None:
+        return None
+    if isinstance(value, str) and value in {style.value for style in ActivityLog}:
+        return ActivityLog(value)
+    _LOG.warning("settings: %s must be 'text', 'json' or 'off'; the default is used", name)
+    return None
 
 
 def _finish(
@@ -602,7 +661,17 @@ def _finish(
     rule = approval_rule(
         data.get("approval_without_window", ApprovalRule.DENY_ALL.value), "'approval_without_window'"
     )
-    return AppSettings(profiles, active, servers, budgets, skipped, _allow_python(data), rule)
+    return AppSettings(
+        profiles,
+        active,
+        servers,
+        budgets,
+        skipped,
+        allow_python_in_kit=_is_on(data, "allow_python_in_kit"),
+        approval_without_window=rule,
+        activity_log=activity_log(data.get("activity_log"), "'activity_log'"),
+        activity_detail=_is_on(data, "activity_detail"),
+    )
 
 
 def _from_v2(data: JsonObject) -> AppSettings:

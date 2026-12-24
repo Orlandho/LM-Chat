@@ -119,6 +119,19 @@ async def test_builds_the_real_loop_with_scene_python_and_env_key() -> None:
     assert {"run_python", "apply_scene_ops", "describe_prim", "scene_snapshot", "find_prims"} <= names
 
 
+async def test_the_context_window_of_the_profile_reaches_the_loop() -> None:
+    settings = _settings()
+    limited = replace(settings, profiles=(replace(settings.profile(), context_window=9_000),))
+    history = (Message.user("q" * 20_000), Message.assistant("ok")) * 3
+    for chosen, outlined in ((settings, False), (limited, True)):
+        provider = FakeProvider(text_round("ok"))
+        services = await build_services(
+            chosen, approval=FakeGate(), scene=None, provider_factory=Recorder(provider), environ={}
+        )
+        await _run(services, "hello", history)
+        assert ("[LM-Chat]" in provider.requests[0].messages[1].content) is outlined
+
+
 def test_the_kit_prompt_with_python_is_the_one_of_2_0_0() -> None:
     assert kit_system_prompt(python=True) == SYSTEM_PROMPT
     assert SYSTEM_PROMPT == (
