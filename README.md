@@ -247,7 +247,8 @@ Not done yet:
   ([what was tried](docs/QA_MATRIX.md)). Some of it has only automated tests there: long chats, a model or an MCP
   server that starts late, and two Omniverse apps with the same chat. Codex has used the server for the open stage
   only outside Omniverse.
-- LM Chat has not run in Omniverse on Linux. The command line and the MCP server for a USD file have.
+- LM Chat has not run in Omniverse on Linux. The command line and the MCP server for a USD file run on Linux, but they
+  do not use Omniverse.
 - Claude Code has connected to the MCP server for a USD file and listed its tools, but has not made an edit with
   it. Claude Desktop has not been tried.
 - The MCP client has been used inside Kit with LM Chat's own server and with a small test server; not with

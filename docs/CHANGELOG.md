@@ -31,8 +31,8 @@ fast.
 - LM Chat starts in an Omniverse app without an interface. The agent is ready, and the status and the errors go to the
   log. The Kit setting `/exts/orlandodorival.lm_chat/window` is `auto`, `on` or `off`. (LMCHAT-104)
 - Where nobody can answer, a rule decides the permissions: by default every change is refused.
-  `approval_without_window` or `LM_CHAT_APPROVAL_WITHOUT_WINDOW` can allow the edits of the stage. Python code and
-  the tools of MCP servers are never approved by a rule. (LMCHAT-103)
+  `approval_without_window` or `LM_CHAT_APPROVAL_WITHOUT_WINDOW` can allow the edits of the stage, which LM Chat does
+  not save. Python code and the tools of MCP servers are never approved by a rule. (LMCHAT-103)
 - `budgets.approval_timeout_s` sets a time limit to answer any permission. There is none by default. (LMCHAT-103)
 - LM Chat connects by itself when you start the model after Omniverse. If you send a message before that, it tries at
   once and gives your text back if it cannot send it. (LMCHAT-105)
@@ -66,6 +66,8 @@ fast.
 - CLI and MCP server: a change in a large file takes milliseconds, and undo keeps only what it replaced, 100 MB at
   most. With 100,000 prims a small change took more than a second. (LMCHAT-99)
 - CLI and MCP server: SIGTERM and SIGHUP end them in order, without cutting a change in half. (LMCHAT-101)
+- CLI: with `--json`, the `error` of `history_shortened` can be null, and `/status` prints a new object, `status`. See
+  `docs/CLI.md`. (LMCHAT-90, LMCHAT-106, LMCHAT-110)
 - An MCP server that starts three times in a row and never answers, for example one that waits for you to sign in, is
   left alone with a warning. (LMCHAT-105)
 
@@ -77,20 +79,16 @@ fast.
   (LMCHAT-81)
 - The question before a change shows all of it, also what comes after `##`, and says at the top if a batch deletes
   something. (LMCHAT-81)
-- If you press Stop just as a change is approved, the change is not made. (LMCHAT-103)
 - When an answer fills the model's context window in LM Studio, the notice says so instead of naming the output token
   limit, and the next messages of that chat go with the earlier turns shortened. Before, every answer of such a chat
   was cut. (LMCHAT-110)
 - A key in the address of a model's server, or in the settings of an MCP server, could show in an error message or the
   log. (LMCHAT-106)
 - A chat that could not be saved made a good answer look like a failed turn. (LMCHAT-98)
-- A chat is saved although the window fails when a turn ends. (LMCHAT-108)
 - A chat that you open again says which turns did not finish. (LMCHAT-101)
 - On Linux and macOS, an MCP server that ends leaves none of its processes running. (LMCHAT-101)
 - When an MCP server ends as soon as it starts, the error always has its exit code. (LMCHAT-121)
 - CLI: saving works after `run_python` code has saved the stage itself. (LMCHAT-120)
-- With Python off, the model tells you the right settings file also when `LM_CHAT_SETTINGS_PATH` names another one.
-  (LMCHAT-81)
 - A settings file with only a few fields brings no warning, and a time limit or a profile that is not valid does.
   `true` as a time limit was one second. (LMCHAT-81)
 

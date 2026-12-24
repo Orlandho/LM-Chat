@@ -390,6 +390,8 @@ on to get its window.
 - Without the window there is nobody to ask, so [a rule decides](#approvals-without-a-window). By default the
   agent only reads: every change is refused, and the model is told so. `run_python` and the tools of MCP
   servers are always refused.
+- The chat has no tool to save the stage. If the rule allows edits, your code has to save them before it closes the
+  app. The example below does not.
 - The status, the notices and the errors of the model's server go to the log. What was said in the chat
   does not: of a message that could not be sent, the log says why, without its text. But some servers repeat
   part of a request in the error with which they refuse it. LM Chat cuts that text to 300 characters and
@@ -439,8 +441,6 @@ Kit runs a script with [`--exec`](https://docs.omniverse.nvidia.com/kit/docs/kit
 ```text
 kit --no-window --ext-folder <folder> --enable omni.kit.loop-default --enable orlandodorival.lm_chat --exec ask_lm_chat.py
 ```
-
-This has been tested only outside Kit so far ([QA matrix](QA_MATRIX.md)).
 
 ## What the agent did
 

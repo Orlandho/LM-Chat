@@ -61,10 +61,10 @@ the keys were those of Kit's own UI test tools, not of a person. The chat used L
 
 At 43b7a49:
 
-- **MCP server for the open stage,** on 107.3.7 and 110.4.2, with Claude Code 2.1.354: it connected with the line that
-  the section shows. Approve made the change, and one Ctrl+Z undid it. After Deny nothing changed, and the same
-  change was refused without a question. Approve after opening another stage changed nothing, and LM Chat said why.
-  Enter in the chat approved nothing. The token showed and hid with its buttons.
+- **MCP server for the open stage,** on 107.3.7 and 110.4.2, with Claude Code 2.1.354: Approve made the change, and
+  one Ctrl+Z undid it. After Deny nothing changed, and the same change was refused without a question. Approve after
+  opening another stage changed nothing, and LM Chat said why. Enter in the chat approved nothing. The token showed
+  and hid with its buttons.
 - **Saved chats,** on 110.4.2: a chat of 2.0.2 was listed once, complete, and went on in a new file, with the old file
   unchanged. A turn was in the chat after Omniverse was closed just when it ended.
 - **A move that makes a loop,** on 110.4.2: refused, with the reason, and Kit went on. Another move worked, and was
@@ -72,14 +72,15 @@ At 43b7a49:
 
 At 767ca27, the commit before two fixes: the clock of that server, and how the scripts count the tests of Kit 110:
 
-- **MCP server for the open stage,** on both versions: a read without a question. 50 seconds without an answer, and
-  Claude Code stopped while it waited, changed nothing. A question showed the two operations of a batch in full, with
-  `##` in one of them, and "with deletions" at the top. Omniverse closed with a question open.
+- **MCP server for the open stage,** on both versions: Claude Code connected, and a read asked no question. 50
+  seconds without an answer, and Claude Code stopped while it waited, changed nothing. A question showed the two
+  operations of a batch in full, with `##` in one of them, and "with deletions" at the top. Omniverse closed with a
+  question open.
 - **The chat,** on 110.4.2: send, Stop, a new chat, a saved one, an approved cube and its undo, an approval after
   opening another stage, and the window again after a restart with Autoload on.
-- **No window,** in the Kit SDK 110.4.2: the example of [CONFIGURATION.md](CONFIGURATION.md#without-a-window) answered and
-  closed Kit. A change was refused at once, and made with `approve-writes`. With `omni.ui` the window came back, and
-  with `window=off` it did not.
+- **No window,** in the Kit SDK 110.4.2: the example of [CONFIGURATION.md](CONFIGURATION.md#without-a-window) answered
+  and closed Kit. A change was refused at once, and made with `approve-writes`. With `omni.ui` the window came back,
+  and with `window=off` it did not.
 - **Time to answer,** on 110.4.2: with a limit of 10 seconds, the prompt closed by itself and nothing changed.
 
 At 2.0.2 the suite had 95 tests (saved chats 31, scene gateway 22, smoke 21, acceptance 9, Python executor 7,
