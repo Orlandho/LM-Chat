@@ -14,7 +14,7 @@ Two kinds of past turns spoil the next requests if they are sent as they were:
   outline: what the user wrote, the final answer and the changes of each turn, newest turns
   first until ``OUTLINE_CHARS`` is used up. Step 2 gives that outline a quarter of the room and
   cuts the long tool results of the current turn. This is a safety net for a request that
-  already failed: nothing here counts tokens.
+  already failed, or whose answer filled the window (``_window``): nothing here counts tokens.
 
 Every function is pure, and the chat itself never changes. The notes are user messages that
 start with "[LM-Chat]" and say that they come from the app. They never go into an assistant
@@ -104,12 +104,17 @@ def shorter(
     history: tuple[Message, ...], turn: tuple[Message, ...], fit: Fit, effects: Effects
 ) -> Fit | None:
     """The next step after ``fit`` that makes the request shorter; None when there is none."""
-    size = _size(conversation(history, turn, fit, effects))
+    size = size_at(history, turn, fit, effects)
     for step in range(fit.step + 1, len(_OUTLINE_ROOM)):
         following = Fit(step, plain=len(turn))
-        if _size(conversation(history, turn, following, effects)) < size:
+        if size_at(history, turn, following, effects) < size:
             return following
     return None
+
+
+def size_at(history: tuple[Message, ...], turn: tuple[Message, ...], fit: Fit, effects: Effects) -> int:
+    """About how many characters the messages of ``conversation`` take."""
+    return _size(conversation(history, turn, fit, effects))
 
 
 def _size(messages: Iterable[Message]) -> int:

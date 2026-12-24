@@ -122,6 +122,8 @@ contract text is in each docstring.
     that does not fit the model's context window is sent again with the earlier turns as an
     outline, then with long results of the current turn cut too, and `HistoryShortened` tells
     the host each time. The history itself stays complete (`agent/_conversation.py`).
+    After an answer that filled the window, which gives no error, the next requests of that
+    conversation go in the shorter form from the start (LMCHAT-110; `agent/_window.py`).
 
 ### Error model
 

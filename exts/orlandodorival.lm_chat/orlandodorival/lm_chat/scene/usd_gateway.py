@@ -20,7 +20,6 @@ Writes go to the root layer and mirror the Kit commands closely enough for tests
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Sequence
 
 from pxr import Kind, Sdf, Tf, Usd, UsdGeom, UsdShade
@@ -54,7 +53,7 @@ from .usd_read import (
     describe_prim,
     existing_prims,
     find_prims,
-    group_parent_path,
+    group_moves,
     layer_stack,
     validate_op,
     verify_op,
@@ -64,8 +63,6 @@ from .usd_values import check_transform_fits, coerce_attribute_value, set_common
 
 _LOGGER = logging.getLogger(__name__)
 _MAX_NAMES = 20  # stale layers, and followers, that a result names
-_GROUP_NAME = "Group"
-_INDEX_SUFFIX = re.compile(r"_(\d+)$")
 _TRANSFORM = "xformOp"  # how the names of the transform attributes start, and that of their order
 _BINDING = "material:binding"
 
@@ -194,21 +191,10 @@ class UsdSceneGateway(SceneGateway):
         return new_path
 
     def _group(self, mover: PrimMover, paths: tuple[str, ...]) -> str:
-        sources = Sdf.Path.RemoveDescendentPaths([Sdf.Path(p) for p in paths])
-        parent = Sdf.Path(group_parent_path([str(p) for p in sources]))
-        group_path = _next_free_path(self._stage, parent.AppendChild(_GROUP_NAME))
+        group_path, moves = group_moves(self._stage, paths)
         mover.edits.subtree(group_path)
         group = UsdGeom.Xform.Define(self._stage, group_path)
         Usd.ModelAPI(group.GetPrim()).SetKind(Kind.Tokens.group)
-        moves: dict[str, str] = {}
-        taken: dict[str, int] = {}
-        for source in sources:
-            # Same naming as Kit's GroupPrimsCommand when two prims share a name.
-            name = source.name
-            count = taken.get(name, -1) + 1
-            taken[name] = count
-            target = group_path.AppendChild(name if count == 0 else f"{name}_{count - 1}")
-            moves[str(source)] = str(target)
         mover.move(moves)
         return str(group_path)
 
@@ -219,13 +205,3 @@ def _set_transform(prim: Usd.Prim, translate: Vec3 | None, rotate: Vec3 | None, 
     if not set_common_ops(prim, translate, rotate, scale):
         check_transform_fits(prim, translate, rotate, scale)  # it may have added the op that is too narrow
         raise ValueError(f"could not set the transform of {prim.GetPath()}")
-
-
-def _next_free_path(stage: Usd.Stage, path: Sdf.Path) -> Sdf.Path:
-    """Return ``path`` or the first free ``<path>_01``, ``_02``... (Kit's naming)."""
-    text = str(path)
-    while stage.GetPrimAtPath(text):
-        match = _INDEX_SUFFIX.search(text)
-        number = int(match.group(1)) + 1 if match else 1
-        text = _INDEX_SUFFIX.sub("", text) + f"_{number:02d}"
-    return Sdf.Path(text)

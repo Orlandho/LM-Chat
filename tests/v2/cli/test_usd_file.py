@@ -345,6 +345,93 @@ def test_save_refuses_a_file_that_changedon_disk(tmp_path: Path) -> None:
     assert has_prim(open_stage(stage.export(tmp_path / "mine.usda")), CRATE)
 
 
+_SAVES = {
+    "without a change": "stage.GetRootLayer().Save(force=True)",
+    "the same content again": 'stage.DefinePrim("/World/T"); stage.RemovePrim("/World/T"); stage.Save()',
+    "a change": 'stage.DefinePrim("/World/T"); stage.Save()',
+    "and then changes more": 'stage.GetRootLayer().Save(force=True); stage.DefinePrim("/World/T")',
+}
+
+
+@pytest.mark.parametrize("name", FORMATS)
+@pytest.mark.parametrize("code", _SAVES.values(), ids=_SAVES)
+def test_save_works_after_code_saved_the_root_layer(tmp_path: Path, name: str, code: str) -> None:
+    file = sample_stage(tmp_path, name)
+    os.utime(file, ns=(10**18, 10**18))  # so that every write gives it another time
+    stage = open_stage(file)
+    assert StagePythonExecutor(stage).execute(code).error is None
+    assert file.stat().st_mtime_ns != 10**18
+    stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
+    assert stage.save() == file
+
+    saved = open_stage(file)
+    assert has_prim(saved, CRATE)
+    assert has_prim(saved, "/World/T") is has_prim(stage, "/World/T")
+
+
+_IN_A_BLOCK = """
+from pxr import Sdf
+layer = stage.GetRootLayer()
+with Sdf.ChangeBlock():  # USD holds back what tells of a change
+    Sdf.CreatePrimInLayer(layer, "/World/T")
+    layer.Save()
+    del layer.GetPrimAtPath("/World").nameChildren["T"]
+"""
+
+
+@pytest.mark.parametrize("name", FORMATS)
+@pytest.mark.parametrize(
+    "code",
+    ['stage.DefinePrim("/World/T"); stage.Save(); stage.RemovePrim("/World/T")', _IN_A_BLOCK],
+    ids=["one by one", "in a block"],
+)
+def test_what_code_saved_is_replaced_when_the_stage_is_as_it_was_opened(
+    tmp_path: Path, name: str, code: str
+) -> None:
+    """The stage has nothing new, but its file does."""
+    file = sample_stage(tmp_path, name)
+    stage = open_stage(file)
+    assert StagePythonExecutor(stage).execute(code).error is None
+    assert has_prim(open_stage(file), "/World/T")
+    assert isinstance(stage, LayerAwareStage)
+    assert stage.changed
+    stage.save()
+    assert not has_prim(open_stage(file), "/World/T")
+
+
+@pytest.mark.parametrize("code", _SAVES.values(), ids=_SAVES)
+def test_save_refuses_a_file_that_changed_after_code_saved_it(tmp_path: Path, code: str) -> None:
+    file = copy_example(tmp_path)
+    stage = open_stage(file)
+    assert StagePythonExecutor(stage).execute(code).error is None
+    theirs = file.read_text(encoding="utf-8") + "# someone else's comment\n"
+    file.write_text(theirs, encoding="utf-8")
+    stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
+    with pytest.raises(SceneError, match="changed on disk"):
+        stage.save()
+    assert file.read_text(encoding="utf-8") == theirs
+
+
+def test_save_refuses_when_code_saved_the_root_layer_as_another_file(tmp_path: Path) -> None:
+    """That save says nothing about the file of the stage."""
+    file, other = copy_example(tmp_path), tmp_path / "other.usda"
+    stage = open_stage(file)
+    code = f"""
+from pxr import Sdf
+layer = stage.GetRootLayer()
+name = layer.identifier
+layer.identifier = Sdf.Layer.CreateIdentifier({str(other)!r}, layer.GetFileFormatArguments())
+layer.Save(force=True)
+layer.identifier = name
+"""
+    file.write_text("#usda 1.0\n# someone else's version\n", encoding="utf-8")
+    assert StagePythonExecutor(stage).execute(code).error is None
+    assert other.is_file()
+    stage.gateway.apply((CreatePrim(CRATE, "Cube"),))
+    with pytest.raises(SceneError, match="changed on disk"):
+        stage.save()
+
+
 @pytest.mark.parametrize("name", ["base.usda", "part.usda"])
 def test_export_refuses_a_file_the_stage_is_made_of(tmp_path: Path, name: str) -> None:
     stage = open_stage(layered_stage(tmp_path))
