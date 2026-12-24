@@ -429,7 +429,8 @@ def test_an_edit_that_answers_an_operation_is_part_of_its_step(
         "    count[0] += 1\n"
         "    if count[0] == 1:\n        with Sdf.ChangeBlock():\n"
         f"{indent(answer, ' ' * 12)}\n"
-        "kept.append(Tf.Notice.Register(Usd.Notice.ObjectsChanged, answer, stage))",
+        "kept.append(Tf.Notice.Register(Usd.Notice.ObjectsChanged, answer, stage))\n"
+        "kept[0].calls = answer",  # USD holds it weakly: the garbage collector could take it
     )
     assert len(kept) == 1
     text, before = root_text(stage), stage.checkpoint()
