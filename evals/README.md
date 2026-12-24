@@ -188,6 +188,9 @@ measure the model again: tokens and latencies are the recorded ones.
 - Commit the results of a live run together with its cassettes. A test fails if committed
   results have no recordings of that model, or if CI looks in another folder, so the replay
   cannot stop running unnoticed.
+- The tests of the [TypeScript agent](../ts/agent/README.md#test) replay the Claude recordings too, with its
+  own adapter. They read whatever is in `cassettes/anthropic/`. An answer of a kind that is not there today,
+  such as a refusal or a call cut by the output limit, may need a change in them.
 - If anything that is sent to the model changed, the recorded answers are for another request: the
   prompt, a tool or its results, a stage, the agent loop or a provider adapter. The replay marks
   it `stale`, and fails with `--fail-on-stale`. So one changed word in the headless system prompt,
