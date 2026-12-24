@@ -226,7 +226,10 @@ the approval questions and check the saved USD file with usd-core. They use the 
 `usd-core`, they are skipped with a message; in CI they fail.
 
 The fixtures in `tests/fixtures/` are written by hand from each API's documented stream
-format; they are not captures of live calls.
+format; they are not captures of live calls. The Anthropic adapter is also tested with real
+streams: `tests/providers/anthropic-recorded.test.ts` replays the ones that LM-Chat's
+[evaluation](../../evals/README.md) recorded from three Claude models, and compares each turn
+with what the Python adapter made of it. There are no recordings of OpenAI or Gemini yet.
 
 ## Live edit runs
 
