@@ -35,6 +35,11 @@ Startup:
        in Kit. The extension observes the stage events OPENED and CLOSED only to refresh what
        the window says about it: the opt-in itself compares stages when it is used.
 
+    5. ``app.live.LiveController``, the MCP server that lets another AI work on the open stage, and
+       ``kit.live.LivePanel``, what the user sees of it. It has its own gateway and its own questions,
+       and starts only if the settings say so. That is read with ``connectOnStartup`` too. It closes with
+       the services.
+
 Shutdown (extension disabled): cancel the running turn, deny any open approval prompt,
 close the window, then await ``McpHub.aclose`` and ``ChatProvider.aclose`` in a task on
 Kit's loop (``LMChatExtension.closing``), and unregister the Kit command of
@@ -96,12 +101,14 @@ from ..app.compose import (
     close_resources,
 )
 from ..app.environment import load_settings
+from ..app.live import LiveController
 from ..app.sessions import open_saved_chats
 from ..app.settings import AppSettings
 from ..domain.errors import LMChatError
 from ..providers.presets import create_provider
 from ..tools.mcp import kill_all_now
 from .approval import KitApprovalGate
+from .live import LivePanel
 from .python_executor import KitPythonExecutor
 from .scene_gateway import KitSceneGateway, unregister_commands
 from .window import ChatWindow
@@ -267,7 +274,10 @@ class LMChatExtension(omni.ext.IExt):
         self._approval = KitApprovalGate(self._session_approval)
         sessions, notice = open_saved_chats() if _flag(SAVE_HISTORY_SETTING) else (None, None)
         self._controller = ChatController(sessions, self._session_approval)
-        self._window = ChatWindow(self._controller)
+        self._live = LiveController(KitSceneGateway(), lambda: self._controller.busy)
+        self._live_panel = LivePanel(self._live)
+        self._window = ChatWindow(self._controller, self._live_panel.build)
+        self._live.bind_view(self._live_panel)
         self._controller.restore_latest()
         if notice:
             self._controller.notify(notice)
@@ -292,6 +302,7 @@ class LMChatExtension(omni.ext.IExt):
         _running.append(self)
         if _flag(CONNECT_ON_STARTUP_SETTING):
             self.connect(DefaultServiceFactory())
+            self._live.start()
 
     def on_shutdown(self) -> None:
         """Release every resource created in ``on_startup``."""
@@ -303,6 +314,7 @@ class LMChatExtension(omni.ext.IExt):
         if may_be_exit:
             self._close_for_exit()
         self._window.destroy()
+        self._live_panel.destroy()
         unregister_commands()
         if self in _running:
             _running.remove(self)
@@ -316,9 +328,10 @@ class LMChatExtension(omni.ext.IExt):
         if connecting is not None:
             connecting.cancel()
         self._approval.close()
+        live = self._live.close()
         services, self._services = self._services, None
         # Releases of replaced graphs are awaited, not cancelled.
-        pending = (*(task for task in (turn, connecting) if task is not None), *self._releases)
+        pending = (*(task for task in (turn, connecting, live) if task is not None), *self._releases)
         resources = services.resources if services is not None else ()
         self._closing = asyncio.ensure_future(_release(pending, resources))
         return self._closing
@@ -361,6 +374,16 @@ class LMChatExtension(omni.ext.IExt):
     def window(self) -> ChatWindow:
         """The chat window."""
         return self._window
+
+    @property
+    def live(self) -> LiveController:
+        """The MCP server for the open stage, for other AIs."""
+        return self._live
+
+    @property
+    def live_panel(self) -> LivePanel:
+        """What the user sees of ``live``."""
+        return self._live_panel
 
     @property
     def approval(self) -> KitApprovalGate:

@@ -17,7 +17,7 @@ it. Here is only what the user sees:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import partial
 from itertools import zip_longest
 
@@ -84,9 +84,12 @@ class TranscriptEntry:
 
 
 class ChatWindow(ChatView):
-    """The ``LM Chat`` window: saved chats, transcript, status, prompt, New chat, Send, Stop."""
+    """The ``LM Chat`` window: saved chats, transcript, status, prompt, New chat, Send, Stop.
 
-    def __init__(self, controller: ChatController) -> None:
+    ``build_section`` draws one more section, below the saved chats (``kit.live``).
+    """
+
+    def __init__(self, controller: ChatController, build_section: Callable[[], None] | None = None) -> None:
         self._controller = controller
         self._entries: list[TranscriptEntry] = []
         self._streaming: TranscriptEntry | None = None
@@ -103,6 +106,8 @@ class ChatWindow(ChatView):
         with self._window.frame, ui.VStack(spacing=6, style=_STYLE):
             if controller.sessions is not None:
                 self._build_saved_chats()
+            if build_section is not None:
+                build_section()
             with ui.ScrollingFrame(
                 horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
                 identifier="lm_chat_transcript_scroll",
