@@ -200,6 +200,13 @@ async def test_a_server_that_went_away_is_logged_once_and_found_when_it_is_back(
             time.now += HOUR
             assert await echo.run({}) == "{}"
             assert _logged(caplog, logging.INFO) == ["MCP server 's' is available now"]
+            # It ran, so the same reason is news again.
+            await _crash(hub, "s")
+            script.write_text(BROKEN_SERVER, encoding="utf-8")
+            caplog.clear()
+            with pytest.raises(ToolExecutionError, match="could not be restarted"):
+                await echo.run({})
+            assert warnings[1] in _logged(caplog, logging.WARNING)
     finally:
         await hub.aclose()
 

@@ -479,7 +479,9 @@ class McpHub:
     async def aclose(self) -> None:
         """Stop every server process, and the tries to start one. Idempotent.
 
-        A cancellation takes effect once they have stopped.
+        A cancellation takes effect once they have stopped. A server that ``start`` or a call is
+        starting at that moment is stopped when it has started or failed, up to ``start_timeout_s``
+        later: cancel those first, as the window does, and nothing is left when this returns.
         """
         self.close_now()
         await self._stop(self._servers, tuple(self._retries))
