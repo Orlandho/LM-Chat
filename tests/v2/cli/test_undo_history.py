@@ -35,7 +35,7 @@ from orlandodorival.lm_chat.scene import layer_history
 from orlandodorival.lm_chat.scene.undo_limit import drop_oldest
 from orlandodorival.lm_chat.scene.usd_file import UsdFileStage
 
-from .helpers import pxr, usd_stage
+from .helpers import on_disk, pxr, usd_stage
 
 PRIMS = 1_500
 CHAIR = """
@@ -272,6 +272,26 @@ def test_an_undo_that_the_layer_refuses_can_be_tried_again(stage: UsdFileStage) 
     root_layer(stage).SetPermissionToEdit(True)
     stage.restore(before)
     assert root_text(stage) == text
+
+
+def test_a_crate_file_with_a_large_array_is_saved_twice_and_undone(tmp_path: Path) -> None:
+    """USD maps the file for such an array, and undo keeps the array: that must not stop a save on Windows."""
+    file, sdf = tmp_path / "mesh.usdc", pxr("Sdf")
+    layer = sdf.Layer.CreateAnonymous(".usda")
+    mesh = sdf.PrimSpec(layer, "Mesh", sdf.SpecifierDef, "Mesh")
+    sizes = sdf.AttributeSpec(mesh, "sizes", sdf.ValueTypeNames.FloatArray)
+    sizes.default = pxr("Vt").FloatArray([number / 7 for number in range(20_000)])
+    layer.Export(str(file))
+    stage = UsdFileStage.open(file)
+    texts, held = [usd_stage(stage).GetRootLayer().ExportToString()], [stage.checkpoint()]
+    for number in range(3):
+        stage.gateway.apply((SetTransform("/Mesh", (float(number), 0.0, 0.0)),))
+        assert stage.save() == file
+        texts.append(on_disk(file))
+        held.append(stage.checkpoint())
+    for text, checkpoint in zip(texts[::-1], held[::-1], strict=True):
+        stage.restore(checkpoint)
+        assert usd_stage(stage).GetRootLayer().ExportToString() == text
 
 
 # --------------------------------------------------------------------------- changes that no operation names
