@@ -22,7 +22,8 @@ Saved chats (``app.sessions.SessionManager``, when chat history is on):
       of it is in quarantine. A notice says what leaving saved. The save after a
       turn replaces the file in any case.
     - Closing stops the running turn, which ends only when the loop runs again: what it
-      leaves is saved at that point, with the same care as the other saves at closing.
+      leaves is saved at that point, with the same care as the other saves at closing. When
+      the chat is opened again, a notice says that the turn did not finish.
     - If the save before Open or New chat fails, the chat stays open and the window
       offers "Discard and continue", a separate button, for that one action. Clicking
       the original control again only tries to save again, and any other action
@@ -53,7 +54,6 @@ from omni import ui
 
 from ..agent.approval import SessionApproval
 from ..agent.events import (
-    UNSENT_TEXT,
     AgentEvent,
     HistoryShortened,
     RetryScheduled,
@@ -64,6 +64,7 @@ from ..agent.events import (
     TurnFinished,
     answer_notice,
     retry_text,
+    saved_turn_notice,
     shortened_text,
 )
 from ..agent.loop import AgentLoop
@@ -736,7 +737,7 @@ class ChatWindow(ChatView):
     def show_messages(self, messages: Sequence[Message]) -> None:
         """See ``ChatView.show_messages``. Reasoning is not shown again.
 
-        A turn that is not sent to the model again says so at its end.
+        A turn that did not finish, or that is not sent to the model again, says so at its end.
         """
         self._transcript.clear()
         self._entries.clear()
@@ -753,8 +754,10 @@ class ChatWindow(ChatView):
                     self._add(f"Tool call: {call.name}", "tool", style_name="tool")
             elif message.tool_result is not None:
                 self._show_tool_result(message.tool_result)
-            if message.unsent and (following is None or following.role == Role.USER):
-                self._add(UNSENT_TEXT, "notice", style_name="notice")
+            if following is None or following.role == Role.USER:
+                notice = saved_turn_notice(message)
+                if notice:
+                    self._add(notice, "notice", style_name="notice")
 
     def show_sessions(self, sessions: Sequence[SessionSummary], current_id: str) -> None:
         """See ``ChatView.show_sessions``."""
