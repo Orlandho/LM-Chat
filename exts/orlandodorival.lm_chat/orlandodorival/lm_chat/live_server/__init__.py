@@ -8,7 +8,7 @@ MCP SDK, only aiohttp, so the protocol is written here. ``mcp_server/`` is the o
 of its own, over stdio, for a USD file.
 
 Nothing here knows Kit, the stage or how a change is approved. A host gives a ``LiveStage``
-(``port``), which lists the tools and runs one call, or says why not.
+(``port``), which lists the tools and prepares one call, or says why not.
 
 Modules:
     port       the contract with the host: ``LiveStage``, ``LiveCall`` and what a call returns;
@@ -39,8 +39,9 @@ Protocol (read on 2026-12-24)
 Calls
     - A call that changes the stage waits for the host, that is, for the user in LM Chat. After
       ``Limits.call_seconds`` the client is told that nobody approved it and that nothing changed.
-      That is true whatever happens later: a call has one state, and ``LiveCall.start`` and
-      ``LiveCall.end`` exclude each other. A late approval finds the call ended.
+      That is true whatever happens later: a call has one state, and ``ServedCall.start`` and
+      ``ServedCall.end`` exclude each other. The host only prepares a call. The server starts and runs it,
+      in one step, so a late approval finds the call ended, whatever the host does.
     - ``notifications/cancelled`` ends a call of the same session. Without sessions, closing the
       connection is the cancellation. The older versions say that a disconnection should not be taken
       for one, because a client could come back for the answer. Here it cannot, so it is one there too:

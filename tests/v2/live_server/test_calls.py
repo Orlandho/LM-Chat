@@ -11,22 +11,22 @@ import asyncio
 import dataclasses
 import socket
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
 
 from orlandodorival.lm_chat.domain.errors import ToolExecutionError
 from orlandodorival.lm_chat.domain.values import JsonValue
-from orlandodorival.lm_chat.live_server.calls import CallRunner
+from orlandodorival.lm_chat.live_server.calls import CallRunner, ServedCall
 from orlandodorival.lm_chat.live_server.limits import Limits
 from orlandodorival.lm_chat.live_server.port import (
     CallDone,
     CallEndedError,
-    CallRefused,
     Ending,
     LiveCall,
     LiveClient,
+    PreparedCall,
 )
 
 from ..cli.helpers import copy_example
@@ -35,6 +35,7 @@ from .support import (
     MAKE_CRATE,
     Host,
     ManualClock,
+    Prepared,
     asking,
     connected,
     exchange,
@@ -57,6 +58,15 @@ def host(tmp_path: Path) -> Host:
 @pytest.fixture
 def clock() -> ManualClock:
     return ManualClock()
+
+
+def _will_run(monkeypatch: pytest.MonkeyPatch, work: Callable[[], Awaitable[CallDone]]) -> None:
+    """Make every call approved at once, and ``work`` what it does."""
+
+    async def prepare(_self: Host, _call: LiveCall) -> PreparedCall:
+        return Prepared(work)
+
+    monkeypatch.setattr(Host, "prepare", prepare)
 
 
 # --------------------------------------------------------------------------- the time
@@ -143,20 +153,20 @@ async def test_a_host_that_ignores_its_cancellation_cannot_change_anything(
     approved = asyncio.Event()
     outcomes: list[str] = []
 
-    async def stubborn(_self: Host, call: LiveCall) -> CallDone | CallRefused:
+    async def change() -> CallDone:
+        outcomes.append("changed")
+        return CallDone("changed")
+
+    async def stubborn(_self: Host, _call: LiveCall) -> PreparedCall:
         while not approved.is_set():
             try:
                 await approved.wait()
             except asyncio.CancelledError:
                 outcomes.append("cancelled")
-        try:
-            call.start()
-        except CallEndedError:
-            outcomes.append("refused")
-            raise
-        return CallDone("changed")
+        outcomes.append("goes on")
+        return Prepared(change)
 
-    monkeypatch.setattr(Host, "call", stubborn)
+    monkeypatch.setattr(Host, "prepare", stubborn)
     async with (
         serving(host, clock=clock) as server,
         asking(server, modern_call(server, "apply_scene_ops", MAKE_CRATE)) as reply,
@@ -165,8 +175,8 @@ async def test_a_host_that_ignores_its_cancellation_cannot_change_anything(
         clock.advance(50)
         assert "Nothing changed" in (await reply).text  # it did not wait for the host
         approved.set()
-        await until(lambda: "refused" in outcomes)
-    assert outcomes == ["cancelled", "refused"]
+        await until(lambda: "goes on" in outcomes)
+    assert outcomes == ["cancelled", "goes on"]
 
 
 async def test_a_change_that_started_is_waited_for(
@@ -174,13 +184,12 @@ async def test_a_change_that_started_is_waited_for(
 ) -> None:
     started, finish = asyncio.Event(), asyncio.Event()
 
-    async def slow(_self: Host, call: LiveCall) -> CallDone | CallRefused:
-        call.start()
+    async def slow() -> CallDone:
         started.set()
         await finish.wait()
         return CallDone("changed")
 
-    monkeypatch.setattr(Host, "call", slow)
+    _will_run(monkeypatch, slow)
     async with (
         serving(host, clock=clock) as server,
         asking(server, modern_call(server, "apply_scene_ops", MAKE_CRATE)) as reply,
@@ -196,11 +205,11 @@ async def test_a_change_that_started_is_waited_for(
 async def test_a_read_that_takes_too_long_is_stopped(
     host: Host, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def never(_self: Host, _call: LiveCall) -> CallDone | CallRefused:
+    async def never() -> CallDone:
         await asyncio.Event().wait()
         raise AssertionError
 
-    monkeypatch.setattr(Host, "call", never)
+    _will_run(monkeypatch, never)
     async with (
         serving(host, clock=clock) as server,
         asking(server, modern_call(server, "find_prims", {})) as reply,
@@ -319,16 +328,59 @@ async def test_calls_that_end_leave_room_for_others(host: Host) -> None:
         assert "isError" not in (await exchange(server, modern_call(server, "find_prims", {}))).result
 
 
+# --------------------------------------------------------------------------- the server starts every change
+
+
+def test_a_host_can_neither_start_nor_end_a_call() -> None:
+    """So a host that forgets the end of the time cannot be written: only ``CallRunner`` lets a call act."""
+    offered = {name for name in dir(LiveCall) if not name.startswith("_")}
+    assert offered == {"ending"}  # with the fields, which are the attributes of an instance
+    assert {"start", "end"} <= set(dir(ServedCall))
+
+
+@pytest.mark.parametrize("ending", [*Ending, None])
+async def test_what_a_host_prepared_runs_only_if_the_call_still_counts(
+    host: Host, clock: ManualClock, monkeypatch: pytest.MonkeyPatch, ending: Ending | None
+) -> None:
+    """The host does not look at the end of the call at all, as one that forgot it."""
+    ran: list[bool] = []
+    calls: list[ServedCall] = []
+
+    async def change() -> CallDone:
+        ran.append(calls[0].started)
+        return CallDone("changed")
+
+    async def prepare(_self: Host, call: LiveCall) -> PreparedCall:
+        assert isinstance(call, ServedCall)
+        calls.append(call)
+        if ending is not None:
+            call.end(ending)
+        return Prepared(change)
+
+    monkeypatch.setattr(Host, "prepare", prepare)
+    async with serving(host, clock=clock) as server:
+        reply = await exchange(server, modern_call(server, "apply_scene_ops", MAKE_CRATE))
+    if ending is None:
+        assert (reply.text, ran) == ("changed", [True])
+    else:
+        assert "Nothing changed" in reply.text
+        assert ran == []
+
+
 # --------------------------------------------------------------------------- the host fails
 
 
+@pytest.mark.parametrize("where", ["prepare", "run"])
 async def test_an_unexpected_error_is_a_generic_result_and_goes_to_the_log(
-    host: Host, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    host: Host, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, where: str
 ) -> None:
-    async def broken(_self: Host, _call: LiveCall) -> CallDone | CallRefused:
+    async def broken(*_: object) -> CallDone:
         raise RuntimeError("internal detail")
 
-    monkeypatch.setattr(Host, "call", broken)
+    if where == "prepare":
+        monkeypatch.setattr(Host, "prepare", broken)
+    else:
+        _will_run(monkeypatch, broken)
     async with serving(host) as server:
         reply = await exchange(server, modern_call(server, "find_prims", {}))
     assert reply.result["isError"] is True
@@ -341,13 +393,12 @@ async def test_the_error_of_a_change_that_nobody_waits_for_goes_to_the_log(
 ) -> None:
     started, finish = asyncio.Event(), asyncio.Event()
 
-    async def breaks_late(_self: Host, call: LiveCall) -> CallDone | CallRefused:
-        call.start()
+    async def breaks_late() -> CallDone:
         started.set()
         await finish.wait()
         raise RuntimeError("late detail")
 
-    monkeypatch.setattr(Host, "call", breaks_late)
+    _will_run(monkeypatch, breaks_late)
     async with serving(host) as server:
         async with connected(server) as wire:
             wire.send(modern_call(server, "apply_scene_ops", MAKE_CRATE))
@@ -360,32 +411,20 @@ async def test_the_error_of_a_change_that_nobody_waits_for_goes_to_the_log(
 async def test_a_host_that_cancels_its_own_call_answers_too(
     host: Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def cancelled(_self: Host, _call: LiveCall) -> CallDone | CallRefused:
+    async def cancelled() -> CallDone:
         raise asyncio.CancelledError
 
-    monkeypatch.setattr(Host, "call", cancelled)
+    _will_run(monkeypatch, cancelled)
     async with serving(host) as server:
         reply = await exchange(server, modern_call(server, "find_prims", {}))
     assert reply.result["isError"] is True
 
 
-async def test_a_change_without_start_is_reported_as_a_fault_of_the_host(
-    host: Host, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    async def hasty(_self: Host, _call: LiveCall) -> CallDone | CallRefused:
-        return CallDone("changed")
-
-    monkeypatch.setattr(Host, "call", hasty)
-    async with serving(host) as server:
-        assert (await exchange(server, modern_call(server, "apply_scene_ops", MAKE_CRATE))).text == "changed"
-        assert "apply_scene_ops without LiveCall.start" in caplog.text
-
-
 async def test_a_long_error_is_cut(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fails(_self: Host, _call: LiveCall) -> CallDone | CallRefused:
+    async def fails() -> CallDone:
         raise ToolExecutionError("x" * 100_000)
 
-    monkeypatch.setattr(Host, "call", fails)
+    _will_run(monkeypatch, fails)
     async with serving(host) as server:
         reply = await exchange(server, modern_call(server, "find_prims", {}))
     assert "60000 more characters truncated]" in reply.text

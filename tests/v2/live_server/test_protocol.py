@@ -14,6 +14,7 @@ from orlandodorival.lm_chat.agent.untrusted import UNTRUSTED_FOOTER
 from orlandodorival.lm_chat.domain import JsonObject
 from orlandodorival.lm_chat.domain.tools import ToolEffect, ToolSpec
 from orlandodorival.lm_chat.live_server.limits import Limits
+from orlandodorival.lm_chat.live_server.port import LiveClient
 from orlandodorival.lm_chat.live_server.protocol import VERSIONS
 
 from ..cli.helpers import copy_example
@@ -364,6 +365,18 @@ async def test_the_name_of_a_client_is_shown_on_one_line_and_cut(host: Host) -> 
             await reply
     assert question.call.client.name.startswith(r"Evil\n\u202eclientxxx")
     assert len(question.call.client.name) == 64
+
+
+async def test_the_host_hears_who_is_there(host: Host) -> None:
+    """Also a client that only looks at the tools, and never one that was refused."""
+    async with serving(host) as server:
+        await exchange(server, http(server, rpc("initialize"), {"Authorization": "Bearer wrong"}))
+        await exchange(server, in_session(server, "unknown", "tools/list"))
+        assert host.heard == []
+        await exchange(server, modern(server, "tools/list"))
+        session = await open_session(server)
+        await exchange(server, in_session(server, session, "notifications/initialized", request_id=None))
+    assert host.heard == [LiveClient("test client", "1.2"), *2 * [LiveClient("old client", "0.1")]]
 
 
 async def test_a_broken_host_is_an_internal_error_not_a_dead_server(

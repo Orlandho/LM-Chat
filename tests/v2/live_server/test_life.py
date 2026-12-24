@@ -18,9 +18,9 @@ from orlandodorival.lm_chat.live_server.limits import Limits
 from orlandodorival.lm_chat.live_server.port import (
     CallDone,
     CallEndedError,
-    CallRefused,
     LiveCall,
     LiveServerError,
+    PreparedCall,
 )
 from orlandodorival.lm_chat.live_server.server import LiveServer
 
@@ -30,6 +30,7 @@ from .support import (
     PATIENCE,
     TOKEN,
     Host,
+    Prepared,
     asking,
     connected,
     exchange,
@@ -163,8 +164,7 @@ async def test_a_host_that_does_not_end_cannot_hold_the_close(
 ) -> None:
     started, give_up = asyncio.Event(), asyncio.Event()
 
-    async def stuck(_self: Host, call: LiveCall) -> CallDone | CallRefused:
-        call.start()
+    async def stuck() -> CallDone:
         started.set()
         while not give_up.is_set():
             try:
@@ -173,7 +173,10 @@ async def test_a_host_that_does_not_end_cannot_hold_the_close(
                 continue
         return CallDone("")
 
-    monkeypatch.setattr(Host, "call", stuck)
+    async def prepare(_self: Host, _call: LiveCall) -> PreparedCall:
+        return Prepared(stuck)
+
+    monkeypatch.setattr(Host, "prepare", prepare)
     async with serving(host) as server:
         async with connected(server) as wire:
             wire.send(modern_call(server, "apply_scene_ops", MAKE_CRATE))

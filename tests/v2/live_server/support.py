@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,17 +19,21 @@ from typing import Any
 
 from orlandodorival.lm_chat.domain.tools import ToolEffect, ToolSpec
 from orlandodorival.lm_chat.domain.values import JsonObject
+from orlandodorival.lm_chat.live_server.calls import ServedCall
 from orlandodorival.lm_chat.live_server.limits import Limits
 from orlandodorival.lm_chat.live_server.port import (
     CallDone,
     CallRefused,
     Clock,
     LiveCall,
+    LiveClient,
     LiveStage,
+    PreparedCall,
 )
 from orlandodorival.lm_chat.live_server.security import new_token
 from orlandodorival.lm_chat.live_server.server import LiveServer
 from orlandodorival.lm_chat.scene.usd_file import UsdFileStage
+from orlandodorival.lm_chat.tools.base import Tool
 from orlandodorival.lm_chat.tools.recording import RecordingGateway
 from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools
 
@@ -81,11 +85,21 @@ class ManualClock(Clock):
 
 @dataclass
 class Question:
-    """A change that waits for the user."""
+    """A change that waits for the user. ``call`` is what the server holds, to look at how it ends."""
 
-    call: LiveCall
+    call: ServedCall
     preview: str
     answer: asyncio.Future[bool]
+
+
+@dataclass
+class Prepared(PreparedCall):
+    """A call that may run, with what running it does."""
+
+    work: Callable[[], Awaitable[CallDone | CallRefused]]
+
+    async def run(self) -> CallDone | CallRefused:
+        return await self.work()
 
 
 @dataclass
@@ -93,12 +107,14 @@ class Host(LiveStage):
     """The scene tools of ``file``. A WRITE call puts a ``Question`` in ``questions``.
 
     ``extra`` are more tools that it claims to have. ``gone`` counts the questions put away unanswered.
+    ``heard`` are the clients that sent something.
     """
 
     file: Path
     extra: Sequence[ToolSpec] = ()
     gone: int = 0
     called: list[str] = field(default_factory=list[str])
+    heard: list[LiveClient] = field(default_factory=list[LiveClient])
 
     def __post_init__(self) -> None:
         self.stage = UsdFileStage.open(self.file)
@@ -114,10 +130,14 @@ class Host(LiveStage):
     def tools(self) -> Sequence[ToolSpec]:
         return [*self.extra, *(tool.spec for tool in self._tools.values())]
 
-    async def call(self, call: LiveCall) -> CallDone | CallRefused:
+    def heard_from(self, client: LiveClient) -> None:
+        self.heard.append(client)
+
+    async def prepare(self, call: LiveCall) -> PreparedCall | CallRefused:
         self.called.append(call.tool.name)
         tool = self._tools[call.tool.name]
         if call.tool.effect is ToolEffect.WRITE:
+            assert isinstance(call, ServedCall)
             answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
             self.questions.put_nowait(Question(call, tool.preview(call.arguments), answer))
             try:
@@ -127,9 +147,11 @@ class Host(LiveStage):
                 raise
             if not approved:
                 return CallRefused(DENIED)
-            call.start()
+        return Prepared(lambda: self._run(tool, call.arguments))
+
+    async def _run(self, tool: Tool, arguments: JsonObject) -> CallDone:
         self._gateway.take()
-        text = await tool.run(call.arguments)
+        text = await tool.run(arguments)
         return CallDone(text, self._gateway.take())
 
     async def question(self) -> Question:

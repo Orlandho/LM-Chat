@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Runs the calls: one task of the host for each, with a time limit, and the form of the result.
 
-A call ends in one of two ways, never both (``LiveCall``). Either the host starts it, and the client
-gets what the tool returned. Or it ends first, because of the time, a cancellation, a closed connection
-or the end of the server: then its task is cancelled, ``LiveCall.start`` refuses, and the client can be
-told at once that nothing changed, without waiting for the host to put away its question.
+A call ends in one of two ways, never both (``ServedCall``). Either it starts, and the client gets what
+the tool returned. Or it ends first, because of the time, a cancellation, a closed connection or the end
+of the server: then its task is cancelled, ``ServedCall.start`` refuses, and the client can be told at
+once that nothing changed, without waiting for the host to put away its question.
+
+The host prepares a call, which includes the question to the user, and ``CallRunner`` starts it and runs
+it. So no host can make a change that the server did not let start.
 
 Results have the form of ``mcp_server/`` (``tools.mcp_form``): what a READ tool returns, and the message of
 a tool that failed, is untrusted data in the agent's envelope (``wrap_untrusted``), because it can quote
@@ -17,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
+from typing import TypeAlias
 
 from ..agent.untrusted import wrap_untrusted
 from ..domain.errors import SceneError, ToolArgumentError, ToolError
@@ -25,6 +29,8 @@ from ..domain.values import JsonObject
 from ..tools.mcp_form import cut, error_result, tool_result
 from .limits import Limits
 from .port import CallDone, CallEndedError, CallRefused, Clock, Ending, LiveCall, LiveClient, LiveStage
+
+_Answer: TypeAlias = "CallDone | CallRefused"
 
 _LOG = logging.getLogger(__name__)
 
@@ -56,6 +62,61 @@ def too_slow_text(seconds: float) -> str:
     return f"The tool did not end within {seconds:g} seconds, and was stopped. It changed nothing."
 
 
+class ServedCall(LiveCall):
+    """A ``LiveCall`` with what only the server may do: let it act, or end it. They exclude each other."""
+
+    def __init__(
+        self,
+        call_id: str,
+        client: LiveClient,
+        tool: ToolSpec,
+        arguments: JsonObject,
+        *,
+        deadline: float,
+        clock: Clock,
+        has_hung_up: Callable[[], bool],
+    ) -> None:
+        super().__init__(call_id, client, tool, arguments, deadline=deadline)
+        self._clock = clock
+        self._has_hung_up = has_hung_up
+        self._started = False
+        self._ended = asyncio.Event()
+
+    @property
+    def started(self) -> bool:
+        """Whether ``start`` let the call act."""
+        return self._started
+
+    def start(self) -> None:
+        """Let the call act on the stage: called after the approval, right before the change.
+
+        From then on the client gets the real result, however long it takes, because the change cannot
+        be taken back. So nothing may be awaited between this and the change.
+
+        Raises:
+            CallEndedError: the time is over, or the client does not wait any more. Change nothing.
+        """
+        if self._clock.time() >= self.deadline:
+            self.end(Ending.TIME)
+        elif self._has_hung_up():  # asked now: the loop can need a few frames to tell of it
+            self.end(Ending.HUNG_UP)
+        if self._ending is not None:
+            raise CallEndedError(f"the call of {self.tool.name} ended before it could start")
+        self._started = True
+
+    def end(self, ending: Ending) -> bool:
+        """End the call. False, and nothing happens, if it had started or ended."""
+        if self._started or self._ending is not None:
+            return False
+        self._ending = ending
+        self._ended.set()
+        return True
+
+    async def wait_ended(self) -> None:
+        """Return once ``end`` has ended the call."""
+        await self._ended.wait()
+
+
 class CallRunner:
     """The calls of all clients. Made for one run of the server: ``close`` is final."""
 
@@ -64,15 +125,15 @@ class CallRunner:
         self._clock = clock
         self._limits = limits
         self._made = 0
-        self._running: dict[asyncio.Task[CallDone | CallRefused], LiveCall] = {}
+        self._running: dict[asyncio.Task[_Answer], ServedCall] = {}
         self._closed = False
 
     def new_call(
         self, client: LiveClient, tool: ToolSpec, arguments: JsonObject, has_hung_up: Callable[[], bool]
-    ) -> LiveCall:
+    ) -> ServedCall:
         """A call whose time starts now. ``run`` runs it."""
         self._made += 1
-        return LiveCall(
+        return ServedCall(
             f"live-{self._made}",
             client,
             tool,
@@ -82,7 +143,7 @@ class CallRunner:
             has_hung_up=has_hung_up,
         )
 
-    async def run(self, call: LiveCall) -> JsonObject:
+    async def run(self, call: ServedCall) -> JsonObject:
         """Give ``call`` to the host and return the result for the client.
 
         Cancelling this means that the client hung up. That ends the call too, unless it had started:
@@ -92,7 +153,7 @@ class CallRunner:
             return error_result(STOPPED_TEXT)
         if len(self._running) >= self._limits.calls:
             return error_result(BUSY_TEXT)
-        task = asyncio.create_task(self._stage.call(call))
+        task = asyncio.create_task(self._serve(call))
         self._running[task] = call
         task.add_done_callback(self._ended)
         try:
@@ -127,7 +188,16 @@ class CallRunner:
                 if last:
                     _LOG.error("the call of %s does not end", self._running[task].tool.name)
 
-    async def _wait(self, task: asyncio.Task[CallDone | CallRefused], call: LiveCall) -> None:
+    async def _serve(self, call: ServedCall) -> _Answer:
+        """Have the host prepare the call, and run it. No other code runs a ``PreparedCall``."""
+        prepared = await self._stage.prepare(call)
+        if isinstance(prepared, CallRefused):
+            return prepared
+        if call.tool.effect is not ToolEffect.READ:
+            call.start()
+        return await prepared.run()  # with nothing awaited since ``start``
+
+    async def _wait(self, task: asyncio.Task[_Answer], call: ServedCall) -> None:
         """Return when the task is done, or the call ended without having started."""
         timer = asyncio.ensure_future(self._clock.sleep(call.deadline - self._clock.time()))
         ended = asyncio.create_task(call.wait_ended())
@@ -143,7 +213,7 @@ class CallRunner:
             timer.cancel()
             ended.cancel()
 
-    def _ending_text(self, call: LiveCall) -> str:
+    def _ending_text(self, call: ServedCall) -> str:
         if call.ending is Ending.STOPPED:
             return STOPPED_TEXT
         if call.ending is not Ending.TIME:
@@ -151,7 +221,7 @@ class CallRunner:
         text = too_slow_text if call.tool.effect is ToolEffect.READ else not_approved_text
         return text(self._limits.call_seconds)
 
-    def _ended(self, task: asyncio.Task[CallDone | CallRefused]) -> None:
+    def _ended(self, task: asyncio.Task[_Answer]) -> None:
         """Forget the task. Its unexpected error goes to the log here, also when nobody waits for it."""
         call = self._running.pop(task)
         if task.cancelled():
@@ -161,7 +231,7 @@ class CallRunner:
             _LOG.error("the call of %s failed unexpectedly", call.tool.name, exc_info=error)
 
 
-def _result_of(task: asyncio.Task[CallDone | CallRefused], call: LiveCall) -> JsonObject:
+def _result_of(task: asyncio.Task[_Answer], call: ServedCall) -> JsonObject:
     """The result of a task that is done."""
     if task.cancelled():  # by the host itself
         return error_result(HOST_CANCELLED_TEXT)
@@ -174,14 +244,11 @@ def _result_of(task: asyncio.Task[CallDone | CallRefused], call: LiveCall) -> Js
     text = cut(outcome.text)
     if call.tool.effect is ToolEffect.READ:
         return tool_result(wrap_untrusted(call.tool.name, call.id, text), outcome.data, UNTRUSTED_NOTICE)
-    if not call.started:
-        # Then another client could be told that nothing changed after the host changed something.
-        _LOG.error("the host ran %s without LiveCall.start", call.tool.name)
     # It can name layers and prims of the stage, for example the ones that still point to an old path.
     return tool_result(text, outcome.data, f"{CHANGED_NOTICE} {UNTRUSTED_NOTICE}")
 
 
-def _error_text(error: BaseException, call: LiveCall) -> str:
+def _error_text(error: BaseException, call: ServedCall) -> str:
     if isinstance(error, ToolArgumentError):
         return f"Invalid arguments: {cut(str(error))}"
     if isinstance(error, ToolError | SceneError):

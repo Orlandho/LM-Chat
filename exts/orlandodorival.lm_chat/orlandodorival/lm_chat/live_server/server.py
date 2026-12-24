@@ -13,7 +13,7 @@ limit of bytes for it, and no second request while the first one waits. It cuts 
 without an answer.
 
 A connection that closes while its call waits cancels the handler (``handler_cancellation``), and that
-ends the call. It takes some turns of the loop, so ``LiveCall.start`` also asks the connection itself.
+ends the call. It takes some turns of the loop, so ``ServedCall.start`` also asks the connection itself.
 """
 
 from __future__ import annotations
