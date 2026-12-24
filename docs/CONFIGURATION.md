@@ -395,9 +395,10 @@ knows what it did (`app/activity.py`). The field `activity_log` of the settings 
 | `off` | None |
 
 With `null`, or without the field, it is `text` in Omniverse and `off` in the CLI. In Omniverse the lines go to
-Kit's log at the info level, or as a warning if the turn failed. There, Kit puts its own prefix before each line,
-also before the JSON. The CLI writes them on stderr, without a prefix ([`--activity-log`](CLI.md)). LM Chat writes no
-file of its own and sends them nowhere: systemd, Docker or your log system keep them.
+Kit's log at the info level, or as a warning if the turn failed. To see them in the console too, start Kit with
+`--info`. Kit puts its own prefix before each line, also before the JSON. The CLI writes them on stderr, without a
+prefix ([`--activity-log`](CLI.md)). LM Chat writes no file of its own and sends them nowhere: systemd, Docker or
+your log system keep them.
 
 | Field of a call | |
 |---|---|
@@ -420,7 +421,7 @@ file of its own and sends them nowhere: systemd, Docker or your log system keep 
 | `option:--deny-all`, `option:--approve-writes` | The option of the CLI |
 | `no_terminal` | The CLI had no terminal to ask in |
 | `nobody` | Nobody answered: the time ran out, the turn was stopped or LM Chat was closing |
-| `not_asked` | The call was wrong, or the user had already denied it in this turn |
+| `not_asked` | The call was wrong, the user had already denied it in this turn, or another stage was open |
 | `gate_failed`, `unknown` | The code that asks failed, or did not say it |
 
 | Field of a turn | |
@@ -429,7 +430,7 @@ file of its own and sends them nowhere: systemd, Docker or your log system keep 
 | `outcome` | `completed`, `tool_budget_exhausted`, `repair_budget_exhausted`, `provider_error`, `stopped` or `failed` (a bug) |
 | `started`, `duration_s` | When it started, in UTC, and how many seconds it took, with the wait for approvals |
 | `model` | The model |
-| `requests` | How many requests went to the model, those that were sent again included |
+| `requests` | How many requests went to the model, those that were sent again included. One that the server refuses and that goes again at once without a field that it does not know counts once |
 | `input_tokens`, `output_tokens` | The tokens that the server reported for them. Not known is not 0: it is `-` or `null` |
 | `requests_without_tokens` | How many of the requests did not report all their tokens. If it is not 0, more tokens than those may have been used |
 | `tool_calls` | How many lines of calls the turn has |

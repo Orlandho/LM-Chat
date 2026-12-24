@@ -36,7 +36,7 @@ from orlandodorival.lm_chat.agent import (
     TurnFinished,
 )
 from orlandodorival.lm_chat.app.activity import ACTIVITY_LOGGER, ActivityRecord
-from orlandodorival.lm_chat.app.compose import build_services
+from orlandodorival.lm_chat.app.compose import activity_record, build_services
 from orlandodorival.lm_chat.app.settings import ActivityLog, AppSettings, ProviderProfile
 from orlandodorival.lm_chat.domain import (
     Done,
@@ -54,6 +54,7 @@ from orlandodorival.lm_chat.domain import (
 from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.scene.usd_gateway import UsdSceneGateway
 from orlandodorival.lm_chat.tools.base import Tool
+from orlandodorival.lm_chat.tools.mcp import McpServerConfig
 from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools
 
 from ..agent.fakes import FakeGate, FakeProvider, FakeTool, LoopClock, Script, text_round, tool_round
@@ -361,6 +362,21 @@ async def test_a_key_that_the_cut_goes_through_leaves_no_part(log: pytest.LogCap
     _, (turn,) = lines_of(log)
     assert turn["model"] == "m-[redacted]"
     assert turn["error_text"] == "x" * 290 + "[redacted]"
+
+
+async def test_the_model_keeps_its_name_when_an_mcp_server_gets_it_too(log: pytest.LogCaptureFixture) -> None:
+    """Any longer value of ``env`` counts as a key, and that one is not."""
+    server = McpServerConfig("s", "s", env=(("MODEL", "qwen3-8b"), ("NOTES_ID", "note-0001")))
+    config = ProviderConfig(ProviderKind.OPENAI_COMPAT, "http://127.0.0.1:9/v1")
+    settings = AppSettings((ProviderProfile("P", config),), "P", (server,), activity_detail=True)
+    record = activity_record(settings, "qwen3-8b", ActivityLog.JSON, {})
+    error = StreamError(ProviderErrorKind.NOT_FOUND, "no qwen3-8b for note-0001")
+    provider = record.watch_provider(FakeProvider([error]))
+    loop = record.watch_loop(ToolCallingAgentLoop(provider, [], FakeGate(), None, AgentSettings("m", "p")))
+    async for _ in loop.run_turn((), Message.user("hi")):
+        pass
+    _, (turn,) = lines_of(log)
+    assert picked(turn, "model", "error_text") == ("qwen3-8b", "no qwen3-8b for [redacted]")
 
 
 async def _stop(host: Host, begun: asyncio.Event) -> list[AgentEvent]:

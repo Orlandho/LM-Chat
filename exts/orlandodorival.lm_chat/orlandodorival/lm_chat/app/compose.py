@@ -211,12 +211,15 @@ async def build_tools(
 def activity_record(
     settings: AppSettings, model: str, default: ActivityLog, environ: Mapping[str, str] | None
 ) -> ActivityRecord:
-    """The record that the settings ask for, else the ``default`` of the host."""
+    """The record that the settings ask for, else the ``default`` of the host.
+
+    The name of the model is no key, also if an MCP server gets it too, in a variable.
+    """
     return ActivityRecord(
         settings.activity_log or default,
         model=model,
         detail=settings.activity_detail,
-        secrets=known_secrets(settings, environ),
+        secrets=[key for key in known_secrets(settings, environ) if key != model],
     )
 
 
