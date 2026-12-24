@@ -44,7 +44,7 @@ _log = logging.getLogger(__name__)
 _LINE_LIMIT = 16 * 1024 * 1024
 _STDERR_LOG_CHARS = 500
 _EXIT_CODE_WAIT_S = 1.0  # after the end of the server's output
-_EXIT_REASON_WAIT_S = 2.0  # so it is longer
+_EXIT_REASON_WAIT_S = 2.0  # after a message that the server did not take
 _CANCELLED_START_GRACE_S = 0.5
 _TASKKILL_TIMEOUT_S = 10.0  # it takes about 2 s on a busy PC
 _LEFT_CHILDREN_GRACE_S = 2.0  # between SIGTERM and SIGKILL, when the server ended by itself
@@ -388,10 +388,17 @@ class StdioConnection:
     async def _how_it_ended(self, otherwise: str) -> McpConnectionClosed:
         """The error for a server that takes no more messages.
 
-        When it has just ended, what reads its output learns that, and its exit code, a moment later.
+        When it has just ended, its exit code is known a moment later. Its output can stay open for
+        longer, or without end: a process that it started can hold it.
         """
-        await asyncio.wait({self._reader}, timeout=_EXIT_REASON_WAIT_S)
+        if self._closed_reason is None and await self._wait_exit(_EXIT_REASON_WAIT_S):
+            otherwise = self._exit_text()
         return McpConnectionClosed(self._closed_reason or otherwise)
+
+    def _exit_text(self) -> str:
+        returncode = self._process.returncode
+        code = f" with code {returncode}" if returncode is not None else ""
+        return f"the MCP server {self._name!r} exited{code}"
 
     async def _write(self, message: JsonObject) -> None:
         stdin = self._process.stdin
@@ -429,11 +436,7 @@ class StdioConnection:
             _log.debug("MCP server %r stdout closed: %s", self._name, exc)
         finally:
             await self._wait_exit(_EXIT_CODE_WAIT_S)
-            returncode = self._process.returncode
-            reason = f"the MCP server {self._name!r} exited" + (
-                f" with code {returncode}" if returncode is not None else ""
-            )
-            self._mark_closed(reason)
+            self._mark_closed(self._exit_text())
 
     async def _dispatch_line(self, line: bytes) -> None:
         text = line.decode("utf-8", errors="replace").strip()

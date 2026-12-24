@@ -261,28 +261,22 @@ def _close_stdin(connection: StdioConnection) -> None:
     stdin.close()
 
 
-async def test_a_request_to_a_server_that_has_just_ended_says_how_it_ended(
+async def test_a_request_to_a_server_that_has_ended_says_how_it_ended(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Its exit is known before its output was read to the end, which is what gives the reason."""
-    read, may_read = StdioConnection._read_stdout, asyncio.Event()  # pyright: ignore[reportPrivateUsage]
+    """Also before its output was read to the end, which a child of the server can hold open."""
 
-    async def read_later(self: StdioConnection) -> None:
-        await may_read.wait()
-        await read(self)
+    async def never_read(_self: StdioConnection) -> None:
+        await asyncio.Event().wait()
 
-    monkeypatch.setattr(StdioConnection, "_read_stdout", read_later)
+    monkeypatch.setattr(StdioConnection, "_read_stdout", never_read)
     config = _config("bad", "modern+exit", tmp_path)
     connection = await StdioConnection.start(config.name, config.command, config.args, {})
     try:
         await _until(lambda: not connection.is_running)
-        request = asyncio.create_task(connection.request("server/discover", {}, 60))
-        await asyncio.sleep(0)
-        may_read.set()
         with pytest.raises(McpConnectionClosed, match="the MCP server 'bad' exited with code 7"):
-            await request
+            await connection.request("server/discover", {}, 60)
     finally:
-        may_read.set()
         await connection.aclose(0.5)
 
 
