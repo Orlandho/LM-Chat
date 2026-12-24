@@ -236,6 +236,21 @@ def test_a_run_with_missing_tests_is_not_good(launch: Launch, count: int) -> Non
     assert "tests are missing" in done.stdout
 
 
+@pytest.mark.parametrize("source", ["missing", "without a test"])
+def test_nothing_starts_when_the_source_has_no_tests(launch: Launch, source: str) -> None:
+    """Otherwise any run would have as many tests as expected."""
+    copy = launch.folder / "copy"
+    shutil.copytree(SCRIPTS, copy / "scripts")
+    if source != "missing":
+        tests = copy / KIT_TESTS.relative_to(REPO_ROOT)
+        tests.mkdir(parents=True)
+        (tests / "test_nothing.py").write_text("# def test_nothing\n", "ascii")
+    command = [part.replace(str(SCRIPTS), str(copy / "scripts")) for part in launch.command()]
+    done = subprocess.run(command, env=launch.variables({}), capture_output=True, timeout=300, check=False)
+    assert done.returncode != 0
+    assert not launch.record.exists()
+
+
 @pytest.mark.parametrize(("count", "code"), [(1, 0), (0, MISSING_TESTS)])
 def test_with_a_filter_one_test_is_enough(launch: Launch, count: int, code: int) -> None:
     assert launch.run(case={"count": count}, filter="test_smoke").returncode == code

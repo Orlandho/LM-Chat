@@ -60,6 +60,17 @@ if ($env:LOCALAPPDATA) {
         throw "PortableRoot must not be inside $kitDataDir (Kit's shared data and extension cache)."
     }
 }
+
+# One line for each test: a method of a test class. tests/test_run_kit_tests.py checks this rule.
+# Before the run, while a file that cannot be read still stops the script.
+$testsDir = Join-Path $repoRoot "exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/tests"
+$testLines = @(Get-ChildItem -LiteralPath $testsDir -Filter "test*.py" | Get-Content |
+        Where-Object { $_ -cmatch '^    (async )?def test_' })
+$expected = $testLines.Count
+if ($expected -eq 0) {
+    throw "No tests in $testsDir."
+}
+
 New-Item -ItemType Directory -Force -Path $PortableRoot | Out-Null
 $PortableRoot = (Resolve-Path -LiteralPath $PortableRoot).Path -replace "\\", "/"
 $outputDir = "$PortableRoot/testoutput"
@@ -129,11 +140,6 @@ $ran = 0
 foreach ($count in $counts.Values) {
     $ran += $count
 }
-# One line for each test: a method of a test class. tests/test_run_kit_tests.py checks this rule.
-$testsDir = Join-Path $repoRoot "exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/tests"
-$testLines = @(Get-ChildItem -LiteralPath $testsDir -Filter "test*.py" | Get-Content |
-        Where-Object { $_ -cmatch '^    (async )?def test_' })
-$expected = $testLines.Count
 
 Write-Host "Kit exit code: $exitCode (per-process logs in $outputDir)"
 Write-Host "Tests: $ran ran, $expected in the source"
@@ -141,7 +147,7 @@ if ($exitCode -ne 0) {
     Write-Host "Failed: Kit reported a failure or crashed."
     exit $exitCode
 }
-$needed = if ($TestFilter) { 1 } else { [Math]::Max(1, $expected) }
+$needed = if ($TestFilter) { 1 } else { $expected }
 if ($ran -lt $needed) {
     Write-Host "Failed: Kit found no failure, but tests are missing."
     exit 3
