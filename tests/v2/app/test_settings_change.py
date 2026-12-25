@@ -253,6 +253,8 @@ def test_limits_that_were_not_valid_do_not_stop_the_change_of_one(store: Setting
             "max_calls_per_round": 3,
         }
     }
+    _write(store, {"budgets": {"max_repairs": True}})  # not a 1, although Python says that they are equal
+    assert store.change(_budget(max_repairs=1)).settings.budgets == AgentBudgets(max_repairs=1)
 
 
 def test_a_permission_that_is_twice_in_the_file_stays_off(store: SettingsStore) -> None:
@@ -812,6 +814,26 @@ def test_a_change_waits_for_another_program_that_is_alive_and_for_no_dead_one(
     assert lock.exists() is (ends == "is killed" or sys.platform == "win32")
     assert store.change(_field(save_history=False)).settings.save_history is False
     assert lock.exists() is (sys.platform == "win32")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows does not delete a file that is open")
+def test_the_lock_of_a_file_that_is_deleted_meanwhile_does_not_count(
+    store: SettingsStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next program would make a new file, and both of them would hold a lock."""
+    lock = store.path.with_name(".settings.json.lock")
+    take, tries = _lock._is_ours, list[int]()  # pyright: ignore[reportPrivateUsage]
+
+    def late(fd: int) -> bool:
+        if not tries:
+            lock.unlink()  # the program before lets go when this one has the file open already
+        tries.append(fd)
+        return take(fd)
+
+    monkeypatch.setattr(_lock, "_is_ours", late)
+    with _lock.lock_file(store.path):
+        assert len(tries) == 2
+        assert lock.exists()
 
 
 def test_a_folder_that_cannot_have_the_lock_gets_the_change_without_it(
