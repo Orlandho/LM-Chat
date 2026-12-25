@@ -26,7 +26,12 @@ from orlandodorival.lm_chat.agent import (
     DecidedBy,
     SessionApproval,
 )
-from orlandodorival.lm_chat.agent.tool_executor import AUTO_DENIED_TEXT, DENIED_TEXT, SETTING_DENIED_TEXT
+from orlandodorival.lm_chat.agent.tool_executor import (
+    AUTO_DENIED_TEXT,
+    DENIED_TEXT,
+    REPEATED_DENIAL_TEXT,
+    SETTING_DENIED_TEXT,
+)
 from orlandodorival.lm_chat.app.chat import ChatController
 from orlandodorival.lm_chat.app.compose import Services, build_services
 from orlandodorival.lm_chat.app.connection import Connection, ServiceFactory
@@ -158,9 +163,15 @@ async def test_by_default_the_window_asks_about_each_change(tmp_path: Path, fiel
     await window.close()
 
 
-async def test_the_window_makes_plain_changes_without_asking_and_asks_about_the_rest(tmp_path: Path) -> None:
+PYTHON_ON = pytest.mark.parametrize("python", [{}, {"allow_python": True}], ids=["no field", "true"])
+
+
+@PYTHON_ON
+async def test_the_window_makes_plain_changes_without_asking_and_asks_about_the_rest(
+    tmp_path: Path, python: Fields
+) -> None:
     code = ("p", "run_python", '{"code": "print(1)"}')
-    window = Window(tmp_path, {"stage_changes": "approve-writes", "allow_python": True})
+    window = Window(tmp_path, {"stage_changes": "approve-writes", **python})
     await window.connect(calls(EDIT, CODE_EDIT), text_round("ok"), tool_round(code), text_round("ok"))
     assert (window.view.statuses[-1], window.view.approved) == (RUNS, True)
 
@@ -174,9 +185,12 @@ async def test_the_window_makes_plain_changes_without_asking_and_asks_about_the_
     await window.close()
 
 
-async def test_the_window_refuses_every_change_and_the_model_can_say_why(tmp_path: Path) -> None:
+@PYTHON_ON
+async def test_the_window_refuses_every_change_and_the_model_can_say_why(
+    tmp_path: Path, python: Fields
+) -> None:
     code = ("p", "run_python", '{"code": "print(1)"}')
-    window = Window(tmp_path, {"stage_changes": "deny-all", "allow_python": True})
+    window = Window(tmp_path, {"stage_changes": "deny-all", **python})
     window.gate.answer = ApprovalDecision.APPROVED
     await window.connect(calls(EDIT, CODE_EDIT), text_round("ok"), tool_round(code), text_round("ok"))
     assert (window.view.statuses[-1], window.view.approved) == (REFUSES, False)
@@ -237,10 +251,49 @@ async def test_the_log_says_that_the_setting_decided(
 # ``allow_python`` and ``allow_python_in_kit``
 
 
+@pytest.mark.parametrize("rule", ["ask", "approve-writes"])
+async def test_each_run_of_python_asks_and_no_yes_is_kept(tmp_path: Path, rule: str) -> None:
+    """Python is on as LM Chat comes, because of this: a yes is for the code that the user has seen."""
+    same = tool_round(*((f"p{n}", "run_python", '{"code": "print(1)"}') for n in range(2)))
+    window = Window(tmp_path, {"stage_changes": rule})
+    await window.connect(*(same, text_round("ok")) * 3)
+    window.approval.remember(window.scene.stage_key())  # the box of the prompt, which is about plain changes
+    window.gate.answer = ApprovalDecision.APPROVED
+    assert all("ran print(1)" in result for result in await window.turn())
+    assert window.gate.asked == ["run_python"] * 2
+    window.gate.answer = ApprovalDecision.DENIED
+    assert await window.turn() == [DENIED_TEXT, REPEATED_DENIAL_TEXT]  # the same code, refused in this turn
+    assert window.gate.asked == ["run_python"] * 3
+    assert window.controller.new_chat()
+    assert (await window.turn())[0] == DENIED_TEXT
+    assert window.gate.asked == ["run_python"] * 4
+    await window.close()
+
+
+@pytest.mark.parametrize("without_window", ["deny-all", "approve-writes"])
+@pytest.mark.parametrize("fields", [{}, {"allow_python": True}, {"allow_python_in_kit": True}])
+async def test_without_a_window_no_setting_offers_python(
+    tmp_path: Path, fields: Fields, without_window: str
+) -> None:
+    code = ("p", "run_python", '{"code": "print(1)"}')
+    window = Window(tmp_path, {**fields, "approval_without_window": without_window}, has_window=False)
+    await window.connect(tool_round(code), text_round("ok"))
+    (result,) = await window.turn()
+    assert result.startswith("Error: unknown tool 'run_python'")
+    request = window.provider.requests[0]
+    assert "run_python" not in {spec.name for spec in request.tools}
+    assert "Python code cannot run here, because there is no window" in request.messages[0].content
+    await window.close()
+
+
 @pytest.mark.parametrize(
     ("fields", "offered"),
     [
-        ({}, False),
+        ({}, True),
+        ({"allow_python": False}, False),
+        ({"allow_python_in_kit": False}, False),
+        ({"allow_python_in_kit": "true"}, False),
+        ({"allow_python": False, "allow_python_in_kit": False}, False),
         ({"allow_python": True}, True),
         ({"allow_python_in_kit": True}, True),
         ({"allow_python": True, "allow_python_in_kit": False}, True),

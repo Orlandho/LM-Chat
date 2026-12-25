@@ -88,7 +88,7 @@ async def test_a_permission_that_the_file_has_waits_for_two_clicks_in_this_windo
 
 
 async def test_each_thing_that_waits_is_below_its_setting_with_its_own_risk(tmp_path: Path) -> None:
-    window = await OpenWindow(tmp_path, {"stage_changes": "deny-all"}).open()
+    window = await OpenWindow(tmp_path, {"stage_changes": "deny-all", "allow_python": False}).open()
     window.write(
         stage_changes="ask",
         allow_python_in_kit=True,
@@ -116,6 +116,7 @@ async def test_each_thing_that_waits_is_below_its_setting_with_its_own_risk(tmp_
     panel.press(asks.buttons[0].id)
     assert window.in_use.settings.stage_changes is StageChanges.ASK
     assert not window.in_use.settings.allow_python_in_kit
+    assert not window.in_use.settings.allow_python
     await window.close()
 
 
@@ -190,7 +191,7 @@ async def test_a_stricter_choice_counts_in_an_answer_also_if_another_program_mad
 
 
 async def test_what_the_user_applies_in_this_window_does_not_wait_in_it(tmp_path: Path) -> None:
-    window = await OpenWindow(tmp_path).open()
+    window = await OpenWindow(tmp_path, {"allow_python": False}).open()
     panel = WindowPanel(window)
     panel.controller.open()
     panel.go(Tab.PERMISSIONS).set("allow_python", True)
@@ -205,7 +206,7 @@ async def test_what_the_user_applies_in_this_window_does_not_wait_in_it(tmp_path
 @pytest.mark.parametrize("has_gear", [False, True])
 def test_only_a_window_with_the_gear_sends_the_user_there(tmp_path: Path, has_gear: bool) -> None:
     file = tmp_path / "settings.json"
-    file.write_text("{}", encoding="utf-8")
+    file.write_text('{"allow_python": false}', encoding="utf-8")
     in_use = SettingsInUse(file, environ={}, has_gear=has_gear)
     _ = in_use.settings
     file.write_text('{"allow_python": true}', encoding="utf-8")

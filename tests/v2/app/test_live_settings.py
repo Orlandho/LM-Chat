@@ -128,11 +128,13 @@ def test_the_switch_changes_nothing_else_of_the_file(store: SettingsStore) -> No
 
 def test_the_switch_does_not_turn_python_on(store: SettingsStore) -> None:
     """The field twice is off. Writing only the last one back would turn it on."""
-    write(store, '{"allow_python_in_kit": false, "allow_python_in_kit": true, "schema_version": 2}')
-    assert store.load().allow_python_in_kit is False
-    store.switch_live_server(on=True)
-    assert store.load().allow_python_in_kit is False
-    assert written(store)["allow_python_in_kit"] is False
+    for name in ("allow_python_in_kit", "allow_python"):
+        write(store, f'{{"{name}": false, "{name}": true, "schema_version": 2}}')
+        for _ in range(2):
+            settings = store.load()
+            assert (settings.allow_python, settings.allow_python_in_kit) == (False, False)
+            store.switch_live_server(on=True)
+        assert written(store)[name] is False
 
 
 def test_the_switch_works_in_a_file_with_the_usual_comma_missing(store: SettingsStore) -> None:

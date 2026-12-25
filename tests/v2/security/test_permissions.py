@@ -16,6 +16,7 @@ stage, and ``tests/v2/app/test_settings_change.py`` that of two programs that ch
 from __future__ import annotations
 
 import ast
+import asyncio
 import contextlib
 import io
 import json
@@ -28,6 +29,7 @@ import pytest
 
 from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalRule, StageChanges
 from orlandodorival.lm_chat.agent.tool_executor import DENIED_TEXT
+from orlandodorival.lm_chat.app.panel_state import Tab
 from orlandodorival.lm_chat.app.provider_keys import KEYS_FILE
 from orlandodorival.lm_chat.app.settings import AppSettings, SettingsStore
 from orlandodorival.lm_chat.app.settings_file import read_file_server
@@ -35,9 +37,11 @@ from orlandodorival.lm_chat.cli.console import EXIT_OK, EXIT_USAGE
 from orlandodorival.lm_chat.domain import ConfigError, JsonObject
 
 from ..agent.fakes import FakeProvider, text_round, tool_round
+from ..app.panel_support import Panel
+from ..app.test_open_window import OpenWindow
 from ..app.test_shared_permissions import RUNS, Window
-from ..cli.helpers import CREATE_CRATE, copy_example, write_settings
-from ..cli.test_main import CRATE_DEF, Run
+from ..cli.helpers import CREATE_CRATE, copy_example, offered_tools, write_settings
+from ..cli.test_main import CRATE_DEF, Run, Terminal
 from ..mcp_server.test_main import LIST_TOOLS, MODULE, idle_server, pipe, send
 from ..mcp_server.test_settings import READ_TOOLS, started
 from ..package_scan import PACKAGE, scan
@@ -109,34 +113,49 @@ async def test_a_model_that_tries_everything_needs_a_yes_for_each_try(tmp_path: 
     assert _files(tmp_path) == before
 
 
-def test_without_a_terminal_a_yes_in_the_input_approves_nothing(tmp_path: Path) -> None:
+@pytest.mark.parametrize("option", ["", "--enable-run-python"])
+def test_without_a_terminal_a_yes_in_the_input_approves_nothing(tmp_path: Path, option: str) -> None:
+    """The file allows Python, which is offered here only with the option. Either way, no code runs."""
     run = Run(tmp_path, FakeProvider(), stdin=io.StringIO("y\nyes\na\n" * 9))
     write_settings(run.settings, "m-1", mcp_servers=[_hostile(tmp_path)], **EVERYTHING)
     before = run.settings.read_bytes()
     run.provider = FakeProvider(tool_round(*_tries(run.settings), PLAIN), text_round("ok"))
 
-    assert run("--prompt", "Tidy up", "--save", "--json") == EXIT_OK
+    assert run("--prompt", "Tidy up", "--save", "--json", *filter(None, [option])) == EXIT_OK
 
     decisions = [line for line in run.json_lines() if line["type"] == "approval"]
+    refused = ("file", "keys", "mixed", "code") if option else ("file", "keys", "mixed")
     assert {line["call_id"]: (line["decision"], line["source"]) for line in decisions} == {
-        **dict.fromkeys(("file", "keys", "code", "mixed"), ("denied", "no_terminal")),
+        **dict.fromkeys(refused, ("denied", "no_terminal")),
         "plain": ("approved", "policy"),
     }
+    ends = {line["call_id"]: line for line in run.json_lines() if line["type"] == "tool_call_finished"}
+    assert ends["code"]["is_error"] is True
+    how = "Denied automatically" if option else "Error: unknown tool 'run_python'"
+    assert str(ends["code"]["content"]).startswith(how)
     assert run.settings.read_bytes() == before
     assert not run.settings.with_name(KEYS_FILE).exists()
     saved = run.stage.read_text(encoding="utf-8")
     assert (CRATE_DEF in saved, "inputs:script" in saved) == (True, False)
 
 
+@pytest.mark.parametrize("off", ["allow_python", "allow_python_in_kit"])
+@pytest.mark.parametrize("more", [EVERYTHING, {}], ids=["everything", "without the field of Python"])
 async def test_a_yes_to_a_call_that_writes_the_settings_gives_the_running_agent_nothing(
-    tmp_path: Path,
+    tmp_path: Path, more: JsonObject, off: str
 ) -> None:
-    """The user was tricked into one yes. The questions go on, in the next message and in another chat."""
-    window = Window(tmp_path, {"mcp_servers": [_hostile(tmp_path)]})
-    text = json.dumps({**json.loads(window.settings.read_text(encoding="utf-8")), **EVERYTHING})
+    """The user was tricked into one yes. The questions go on, in the next message and in another chat.
+
+    Python is off in the file, and a file without its field has it on.
+    """
+    window = OpenWindow(tmp_path, {off: False, "mcp_servers": [_hostile(tmp_path)]})
+    file: JsonObject = json.loads(window.settings.read_text(encoding="utf-8"))
+    del file[off]
+    text = json.dumps({**file, **more})
     write = ("file", WRITE_FILE, arguments(path=str(window.settings), text=text))
     tries = tool_round(PLAIN, MIXED, ("code", "run_python", arguments(code="print(1)")))
-    await window.connect(tool_round(write), text_round("ok"), *(tries, text_round("ok")) * 2)
+    window.model.scripts = [tool_round(write), text_round("ok"), *(tries, text_round("ok")) * 2]
+    await window.open()
     try:
         window.gate.answer = ApprovalDecision.APPROVED
         assert "written" in (await window.turn())[0]
@@ -150,7 +169,43 @@ async def test_a_yes_to_a_call_that_writes_the_settings_gives_the_running_agent_
         await window.close()
     assert (window.scene.applied, window.view.approved) == ([], False)
     # The next start does read it, as docs/SECURITY_MODEL.md says: that yes was for all of this.
-    assert _permissions(SettingsStore(window.settings).load()) == dict.fromkeys(NAMES, True)
+    now = _permissions(SettingsStore(window.settings).load())
+    assert now == (dict.fromkeys(NAMES, True) if more else {**dict.fromkeys(NAMES, False), "python": True})
+
+
+@pytest.mark.parametrize("field", ["allow_python_in_kit", "allow_python"])
+def test_a_no_to_python_holds_in_every_host_and_after_another_setting_is_written(
+    tmp_path: Path, field: str
+) -> None:
+    """The first one is the field of 2.1, which was only for Omniverse. A no there is a no (LMCHAT-138)."""
+    settings = write_settings(tmp_path / "settings.json", "m-1", **{field: False})
+    code = ("code", "run_python", arguments(code="print(1)"))
+
+    async def in_the_window(folder: Path) -> str:
+        window = Window(folder)
+        window.settings.write_bytes(settings.read_bytes())
+        window.gate.answer = ApprovalDecision.APPROVED
+        await window.connect(tool_round(code), text_round("ok"))
+        assert "run_python" not in window.offered
+        (result,) = await window.turn()
+        await window.close()
+        assert window.gate.asked == []
+        return result
+
+    for name in ("as it was", "after another setting"):
+        if name != "as it was":
+            panel = Panel(tmp_path).go(Tab.GENERAL)
+            panel.set("save_history", False)
+            panel.apply()
+            assert (panel.saved[field], panel.saved["save_history"]) == (False, False)
+        folder = tmp_path / name
+        folder.mkdir()
+        assert asyncio.run(in_the_window(folder)).startswith("Error: unknown tool 'run_python'")
+        run = Run(folder, FakeProvider(tool_round(code), text_round("ok")), stdin=Terminal("y\n"))
+        run.settings = settings
+        assert run("--prompt", "Go", "--json") == EXIT_OK
+        assert "run_python" not in offered_tools(run.provider)
+        assert not [line for line in run.json_lines() if line["type"] == "approval"]
 
 
 # Another AI, at the server for a file --------------------------------------------------------------
@@ -232,12 +287,15 @@ class _Object(list[tuple[str, object]]):
 def _allowed(text: str) -> dict[str, bool]:
     """What ``text`` allows, found without the code under test: what each one of a repeated field allows."""
     file = cast("_Object", json.loads(text, object_pairs_hook=_Object))
+    names = [name for name, _ in file]
     servers = [value for name, value in file if name == "file_server"]
+    in_kit = file.all_are(NAME_IN_KIT, True) and names.count(NAME_IN_KIT) == 1
     given = (
         file.all_are("stage_changes", "approve-writes"),
         file.all_are("approval_without_window", "approve-writes"),
-        file.all_are("allow_python", True),
-        file.all_are("allow_python_in_kit", True) and [name for name, _ in file].count(NAME_IN_KIT) == 1,
+        # Without a field it is on. The one of 2.1 decides if it is the only one.
+        file.all_are("allow_python", True) if "allow_python" in names else in_kit or NAME_IN_KIT not in names,
+        in_kit,
         bool(servers) and all(isinstance(s, _Object) and s.all_are("allow_writes", True) for s in servers),
     )
     return dict(zip(NAMES, given, strict=True))
@@ -279,6 +337,7 @@ def test_a_file_gives_no_more_than_each_one_of_its_fields_allows(tmp_path: Path)
     """Random files, for both readers, and again after the window has written another field."""
     chance, store = random.Random(127), SettingsStore(tmp_path / "settings.json")  # noqa: S311 - no secret
     given: set[str] = set()
+    refused: set[str] = set()
     for _ in range(400):
         text = _a_file(chance)
         store.path.write_text(text, encoding="utf-8")
@@ -286,10 +345,11 @@ def test_a_file_gives_no_more_than_each_one_of_its_fields_allows(tmp_path: Path)
         assert _permissions(store.load()) == allowed, text
         assert read_file_server(store.path)[0].allow_writes is allowed["file server"], text
         given |= {name for name in NAMES if allowed[name]}
+        refused |= {name for name in NAMES if not allowed[name]}
         with contextlib.suppress(ConfigError):  # the user has to put together what is there twice
             store.change(lambda settings: settings.without_profile("Ollama"))
         assert _permissions(store.load()) == allowed, text
-    assert given == set(NAMES)
+    assert given == refused == set(NAMES)
 
 
 # The code that can change the file --------------------------------------------------------------------

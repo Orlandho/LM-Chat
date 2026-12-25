@@ -34,9 +34,18 @@ from orlandodorival.lm_chat.domain import (
 )
 from orlandodorival.lm_chat.providers import ChatProvider, ModelInfo
 
-from ..agent.fakes import FakeGate, FakeProvider, text_round, tool_round
+from ..agent.fakes import FakeGate, FakeProvider, Script, text_round, tool_round
 from ..tools.test_mcp import has_ended
-from .helpers import ClosingProvider, apply_call, copy_example, has_prim, scripted_settings, write_settings
+from .helpers import (
+    ClosingProvider,
+    apply_call,
+    copy_example,
+    factory_for,
+    has_prim,
+    offered_tools,
+    scripted_settings,
+    write_settings,
+)
 from .test_main import Terminal
 from .test_subprocess import (
     TIMEOUT_S,
@@ -176,12 +185,11 @@ async def test_the_next_message_goes_to_the_model_that_another_process_wrote(tmp
 
 
 async def test_what_allows_less_counts_from_the_next_message(tmp_path: Path) -> None:
-    async with _open(
-        tmp_path, stage_changes="approve-writes", allow_python=True, use_mcp_servers=True
-    ) as session:
+    """Not Python, which is offered only on a terminal: see ``test_python_on_a_terminal_goes_at_once``."""
+    async with _open(tmp_path, stage_changes="approve-writes", use_mcp_servers=True) as session:
         told, notices = await session.edit()
         assert "applied 1 op(s)" in told
-        assert (notices, session.offered) == ([], {"scene", "python", "mcp"})
+        assert (notices, session.offered) == ([], {"scene", "mcp"})
         pid = int((tmp_path / "pid").read_text(encoding="utf-8"))
 
         session.write(stage_changes="ask")
@@ -194,12 +202,11 @@ async def test_what_allows_less_counts_from_the_next_message(tmp_path: Path) -> 
         assert notices == [
             "Stage changes, Python code and MCP tools are refused (stage_changes in the settings file)."
         ]
-        assert session.offered == {"scene", "python", "mcp"}
+        assert session.offered == {"scene", "mcp"}
         assert len((tmp_path / "pid.starts").read_text(encoding="utf-8").split()) == 1
 
-        session.write(allow_python=False, use_mcp_servers=False)
+        session.write(use_mcp_servers=False)
         assert await session.notices() == [
-            "Python code is off now, as the settings file says.",
             'MCP server "fake" is stopped: it is off, gone or changed in the settings.',
         ]
         assert session.offered == {"scene"}
@@ -207,7 +214,7 @@ async def test_what_allows_less_counts_from_the_next_message(tmp_path: Path) -> 
 
 
 async def test_what_allows_more_waits_for_the_next_start(tmp_path: Path) -> None:
-    more = {"stage_changes": "approve-writes", "allow_python": True, "use_mcp_servers": True}
+    more = {"stage_changes": "approve-writes", "use_mcp_servers": True}
     async with _open(tmp_path) as session:
         assert await session.notices() == []
         session.write(**more)
@@ -215,7 +222,6 @@ async def test_what_allows_more_waits_for_the_next_start(tmp_path: Path) -> None
         assert "applied" not in told
         assert notices == [
             f'stage_changes is "approve-writes" in the settings now, which allows more; it counts {LATER}',
-            f"Python code is on in the settings now; the model can use it {LATER}",
             f'MCP server "fake" is new in the settings, or changed; it starts {LATER}',
         ]
         assert session.offered == {"scene"}
@@ -225,7 +231,7 @@ async def test_what_allows_more_waits_for_the_next_start(tmp_path: Path) -> None
     async with _open(tmp_path, **more) as session:  # the next start
         told, notices = await session.edit()
         assert "applied 1 op(s)" in told
-        assert (notices, session.offered) == ([], {"scene", "python", "mcp"})
+        assert (notices, session.offered) == ([], {"scene", "mcp"})
 
 
 async def test_the_options_of_the_run_stay_above_the_file(tmp_path: Path) -> None:
@@ -338,6 +344,78 @@ async def test_a_session_that_did_not_connect_keeps_the_stage_and_can_connect_la
         assert session.undo()  # the turn that changed nothing
         assert session.undo()
         assert not has_prim(stage, "/World/Crate")
+
+
+def _writes(settings: Path, fields: dict[str, object] | None) -> Script:
+    """A round during which another program writes the settings file, or deletes it."""
+
+    def write() -> None:
+        if fields is None:
+            settings.unlink()
+        else:
+            write_settings(settings, "m-1", **fields)
+
+    async def writes() -> AsyncIterator[StreamEvent]:
+        write()
+        for event in text_round("ok"):
+            yield event
+
+    return writes
+
+
+def _python_on_a_terminal(
+    stage: Path, settings: Path, typed: str, *scripts: Script, option: str = ""
+) -> tuple[list[bool], list[str]]:
+    """``lmchat`` with what the user types: which requests offered Python, and what was told about it."""
+    out, provider = io.StringIO(), FakeProvider(*scripts)
+    argv = ["--stage", str(stage), "--settings", str(settings), "--json", *filter(None, [option])]
+    code = main(
+        argv,
+        stdin=Terminal(typed),
+        stdout=out,
+        stderr=io.StringIO(),
+        environ={},
+        provider_factory=factory_for(provider),
+    )
+    assert code == 0
+    objects = [json.loads(line) for line in out.getvalue().splitlines()]
+    offered = ["run_python" in offered_tools(provider, number) for number in range(len(provider.requests))]
+    return offered, [o["message"] for o in objects if o["type"] == "settings" and "Python" in o["message"]]
+
+
+CODE = tool_round(("p", "run_python", '{"code": "print(1)"}'))
+
+
+@pytest.mark.parametrize("start", [{}, {"allow_python": True}, {"allow_python_in_kit": True}], ids=str)
+@pytest.mark.parametrize("off", ["allow_python", "allow_python_in_kit"])
+@pytest.mark.parametrize("then", [{"allow_python": True}, {}, None], ids=["on", "no field", "no file"])
+def test_python_on_a_terminal_goes_at_once(
+    tmp_path: Path, start: dict[str, object], off: str, then: dict[str, object] | None
+) -> None:
+    """And it does not come back. It is on without the field, so an agent could take out that, or the file."""
+    stage, settings = copy_example(tmp_path), write_settings(tmp_path / "settings.json", "m-1", **start)
+    offered, told = _python_on_a_terminal(
+        stage, settings, "one\ny\ntwo\nthree\nfour\n",
+        CODE, _writes(settings, {off: False}), _writes(settings, then), text_round("ok"), text_round("ok"),
+    )  # fmt: skip
+    assert offered == [True, True, False, False, False]
+    assert told == [
+        "Python code is off now, as the settings file says.",
+        f"Python code is on in the settings now; the model can use it {LATER}",
+    ]
+    offered, told = _python_on_a_terminal(stage, settings, "one\n", text_round("ok"))  # the next start
+    assert (offered, told) == ([True], [])
+
+
+@pytest.mark.parametrize("option", ["--enable-run-python", "--no-run-python"])
+def test_an_option_for_python_stays_above_the_file_while_it_changes(tmp_path: Path, option: str) -> None:
+    says = option == "--enable-run-python"
+    stage, settings = copy_example(tmp_path), write_settings(tmp_path / "settings.json", allow_python=says)
+    writes = _writes(settings, {"allow_python": not says})
+    offered, told = _python_on_a_terminal(
+        stage, settings, "one\ntwo\n", writes, text_round("ok"), option=option
+    )
+    assert (offered, told) == ([says, says], [])
 
 
 def test_sigint_while_it_connects_again_gives_the_message_back(tmp_path: Path) -> None:

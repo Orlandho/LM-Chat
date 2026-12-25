@@ -200,20 +200,22 @@ def test_default_settings_round_trip_every_provider_kind(tmp_path: Path) -> None
     ],
     ids=["v2", "v1", "nothing else"],
 )
-def test_python_in_kit_is_off_until_the_file_says_true(
+def test_the_field_of_2_1_for_python_decides_if_it_is_the_only_one(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, file: dict[str, object]
 ) -> None:
+    """No version wrote it by itself. So a ``false`` in it is what the user wants, in every host."""
     assert default_settings().allow_python_in_kit is False  # a new installation
     path = tmp_path / "settings.json"
     with caplog.at_level(logging.WARNING):
         _write(path, file)
-        off = SettingsStore(path).load()
+        usual = SettingsStore(path).load()
         _write(path, {**file, "allow_python_in_kit": False})
-        assert SettingsStore(path).load() == off
+        off = SettingsStore(path).load()
         _write(path, {**file, "allow_python_in_kit": True})
         on = SettingsStore(path).load()
-    assert off.allow_python_in_kit is False
-    assert on == replace(off, allow_python_in_kit=True)
+    assert (usual.allow_python, usual.allow_python_in_kit) == (True, False)
+    assert off == replace(usual, allow_python=False)
+    assert on == replace(usual, allow_python_in_kit=True)
     assert "allow_python_in_kit" not in caplog.text
 
 
@@ -225,7 +227,8 @@ def test_python_in_kit_stays_off_with_a_value_that_is_not_true_or_false(
     path = tmp_path / "settings.json"
     _write(path, {**file, "allow_python_in_kit": value})
     with caplog.at_level(logging.WARNING):
-        assert SettingsStore(path).load().allow_python_in_kit is False
+        settings = SettingsStore(path).load()
+    assert (settings.allow_python, settings.allow_python_in_kit) == (False, False)
     (warning,) = [r.getMessage() for r in caplog.records if "allow_python_in_kit" in r.getMessage()]
     assert warning == (
         "settings: 'allow_python_in_kit' must be true or false, without quotes; it stays off"
@@ -242,7 +245,8 @@ def test_python_in_kit_stays_off_when_the_file_has_the_field_twice(
     field = '"allow_python_in_kit": '
     path.write_text(f"{{{field}{first}, {rest}, {field}{last}}}", encoding="utf-8")
     with caplog.at_level(logging.WARNING):
-        assert SettingsStore(path).load().allow_python_in_kit is False
+        settings = SettingsStore(path).load()
+    assert (settings.allow_python, settings.allow_python_in_kit) == (False, False)
     (warning,) = [r.getMessage() for r in caplog.records if "allow_python_in_kit" in r.getMessage()]
     assert warning == "settings: 'allow_python_in_kit' is in the file more than once; it stays off"
 
@@ -303,7 +307,8 @@ def test_python_in_kit_goes_on_with_a_comma_too_many(tmp_path: Path, text: str) 
 def test_a_missing_comma_does_not_turn_python_on_by_itself(tmp_path: Path, value: str) -> None:
     path = tmp_path / "settings.json"
     path.write_text(f'{{"allow_python_in_kit": {value} "schema_version": 2}}', encoding="utf-8")
-    assert SettingsStore(path).load().allow_python_in_kit is False
+    settings = SettingsStore(path).load()
+    assert (settings.allow_python, settings.allow_python_in_kit) == (False, False)
 
 
 @pytest.mark.parametrize(

@@ -70,6 +70,7 @@ MESSY: JsonObject = {
     "file_server": {"later": True},
     "stage_changes": "yes",
     "use_mcp_servers": "no",
+    "allow_python": False,
     "allow_python_in_kit": True,
     "default_provider": "claude",
     "providers": {"Claude API": {"base_url": "https://c/v1", "api_key": KEY}},
@@ -213,6 +214,46 @@ def test_one_change_leaves_the_rest_of_the_file_as_it_was(
     assert store.load() == load.settings
 
 
+@pytest.mark.parametrize("file", [{"schema_version": 2}, V1], ids=["v2", "v1"])
+def test_a_no_to_python_of_2_1_stays_when_another_field_is_written(
+    store: SettingsStore, file: JsonObject
+) -> None:
+    before: JsonObject = {**file, "allow_python_in_kit": False}
+    _write(store, before)
+    assert not store.load().allow_python
+    load = store.change(_field(save_history=False))
+    assert _written(store) == {**before, "save_history": False}
+    assert (load.settings.allow_python, load.settings.allow_python_in_kit) == (False, False)
+    store.switch_live_server(on=True)
+    assert store.load().allow_python is False
+
+    load = store.change(_field(allow_python=True))  # the user turns it on, and it is on in every host
+    assert _written(store)["allow_python"] is True
+    assert _written(store)["allow_python_in_kit"] is False
+    assert load.settings.allow_python
+    assert store.load() == load.settings
+
+
+def test_the_older_field_of_python_does_not_change_without_the_new_one(store: SettingsStore) -> None:
+    """Where only the older one is in the file it decides for both. So the new one is written with it."""
+    _write(store, {"allow_python_in_kit": True})
+    load = store.change(_field(allow_python_in_kit=False))
+    assert _written(store) == {"allow_python_in_kit": False, "allow_python": True}
+    assert load.settings.allow_python
+    assert store.load() == load.settings
+    _write(store, {"allow_python_in_kit": False})
+    load = store.change(_field(allow_python_in_kit=True))  # only in Kit
+    assert _written(store) == {"allow_python_in_kit": True, "allow_python": False}
+    assert not load.settings.allow_python
+    assert store.load() == load.settings
+
+
+def test_python_that_nobody_turned_on_or_off_is_not_written(store: SettingsStore) -> None:
+    """A later version could have another default, as 2.2 has another one than 2.1."""
+    store.change(_field(save_history=False))
+    assert _written(store) == {"schema_version": 2, "save_history": False}
+
+
 def test_a_change_adds_and_takes_out_entries_and_leaves_the_others(store: SettingsStore) -> None:
     _write(store, MESSY)
     profiles, servers = (cast("list[JsonValue]", MESSY[name]) for name in ("profiles", "mcp_servers"))
@@ -262,6 +303,9 @@ def test_a_permission_that_is_twice_in_the_file_stays_off(store: SettingsStore) 
     _write(store, '{"allow_python": false, "allow_python": true, "schema_version": 2}')
     store.change(_field(save_history=False))
     assert _written(store) == {"allow_python": False, "schema_version": 2, "save_history": False}
+    _write(store, '{"allow_python_in_kit": false, "allow_python_in_kit": true}')
+    assert not store.change(_field(save_history=False)).settings.allow_python
+    assert _written(store) == {"allow_python_in_kit": False, "save_history": False}
 
 
 @pytest.mark.parametrize(
