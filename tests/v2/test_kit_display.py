@@ -41,12 +41,14 @@ def test_displayable_text_is_always_valid_utf8(text: str, shown: str) -> None:
         ("", ""),
         ("  two\n\nlines\r\n\tand a tab ", "  two\n\nlines\r\n\tand a tab "),
         (
-            "caf\u00e9 \u200b\u202e\x07 \\ud83d ##x",
-            "caf\u00e9 \u200b\u202e\x07 \\ud83d ##x",
+            "caf\u00e9 \u200b\u202e \\ud83d ##x",
+            "caf\u00e9 \u200b\u202e \\ud83d ##x",
         ),  # as in the message
         ("a pair in two parts: \ud83d" + "\ude00", "a pair in two parts: \U0001f600"),
         ("half \ud83d!", "half \ufffd!"),
         ("before\0after", "before\ufffdafter"),
+        # What a terminal obeys: the end of a paste, one more key, and Enter where the window shows no line.
+        ("ls\x1b[201~\x03\x9b# all\rrm -r x", "ls\ufffd[201~\ufffd\ufffd# all\ufffdrm -r x"),
     ],
 )
 def test_what_is_copied_is_the_message_and_not_how_the_window_shows_it(text: str, copied: str) -> None:
