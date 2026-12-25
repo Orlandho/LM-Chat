@@ -43,8 +43,9 @@ from ...agent.events import (
     TurnFinished,
 )
 from ...agent.tool_calling_loop import ToolCallingAgentLoop
-from ...app.chat import ChatController
-from ...app.history import QUARANTINE_DIR, STORAGE_PATH_VARIABLE, ChatSession, HistoryStore
+from ...app import chat as chat_module
+from ...app.chat import IMPORT_NOTE, ChatController
+from ...app.history import EXPORTS_DIR, QUARANTINE_DIR, STORAGE_PATH_VARIABLE, ChatSession, HistoryStore
 from ...app.sessions import SessionManager
 from ...app.settings import SETTINGS_PATH_VARIABLE, AppSettings, ProviderProfile
 from ...domain.errors import ConfigError, ProviderErrorKind
@@ -64,6 +65,11 @@ _CHATS = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_chats'"
 _NEW = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_new'"
 _REFRESH = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_refresh'"
 _SEND = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_send'"
+_EXPORT = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_export'"
+_EXPORTED = f"{WINDOW_TITLE}//Frame/**/StringField[*].identifier=='lm_chat_exported'"
+_OPEN_FOLDER = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_open_folder'"
+_IMPORT = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_import'"
+_IMPORT_FILE = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_import_file'"
 _DISCARD = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_discard'"
 _KEEP = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_keep'"
 _FAKE_KEY = "sk-lmchat-kit-test-placeholder"
@@ -272,8 +278,64 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         self.assertFalse(extension.approval.remembers_writes)
         self.assertFalse(extension.window.session_approval_shown())
 
+    async def test_a_chat_is_exported_and_imported_with_the_buttons(self) -> None:
+        """Export shows the path of the file, and Import adds its chat as another one and opens it."""
+        await self._connect(ScriptedProvider([_answer("A1")]))
+        await self._chat("Make a table")
+        window, controller = self._extension.window, self._extension.controller
+        await self._open_saved_chats()
+        self.assertEqual(window.exported_path(), "")
+        await ui_test.find(_EXPORT).click()
+        await ui_test.human_delay()
+        (file,) = (self._folder / EXPORTS_DIR).iterdir()
+        self.assertEqual(window.exported_path(), str(file))
+        self.assertIn(str(file), window.transcript()[-1][1])
+        self.assertEqual(ui_test.find(_EXPORTED).widget.model.get_value_as_string(), str(file))
+        with patch.object(chat_module, "show_folder", return_value=True) as show_folder:
+            await ui_test.find(_OPEN_FOLDER).click()
+        show_folder.assert_called_once_with(file.parent)
+
+        (exported,) = window.listed_sessions()
+        self.assertFalse(window.import_shown())
+        await ui_test.find(_IMPORT).click()
+        await ui_test.human_delay()
+        self.assertTrue(window.import_shown())
+        window.set_import_path(f'"{file}"')  # as Windows copies a path
+        await ui_test.find(_IMPORT_FILE).click()
+        await ui_test.human_delay()
+        self.assertFalse(window.import_shown())
+        self.assertEqual(len(window.listed_sessions()), 2)
+        imported = _require(controller.sessions, "saved chats").current.id
+        self.assertNotEqual(imported, exported)
+        self.assertIn(imported, window.listed_sessions())
+        self.assertEqual(controller.history, (Message.user("Make a table"), Message.assistant("A1")))
+        self.assertEqual(window.transcript()[-1], ("notice", IMPORT_NOTE))
+
+    async def test_a_file_that_is_no_chat_is_not_imported(self) -> None:
+        """A notice says why, and the path stays there to correct it."""
+        file = self._settings_folder / "package.json"
+        file.write_text('{"name": "web"}', encoding="utf-8")
+        window = self._extension.window
+        await self._open_saved_chats()
+        await ui_test.find(_IMPORT).click()
+        await ui_test.human_delay()
+        window.set_import_path(str(file))
+        await ui_test.find(_IMPORT_FILE).click()
+        await ui_test.human_delay()
+        problem = "No chat was imported. package.json: it is not a chat of LM Chat."
+        self.assertIn(("notice", problem), window.transcript())
+        self.assertTrue(window.import_shown())
+        self.assertEqual(window.import_path(), str(file))
+        self.assertEqual(window.listed_sessions(), ())
+        self.assertEqual(self._files(), [])
+
+        await ui_test.find(_IMPORT).click()  # a second click takes the question away
+        await ui_test.human_delay()
+        self.assertFalse(window.import_shown())
+        self.assertEqual(window.import_path(), "")
+
     async def test_chats_cannot_change_while_a_turn_runs(self) -> None:
-        """New chat, Open and Delete are refused until the turn ends."""
+        """New chat, Open, Delete, Export and Import are refused until the turn ends."""
         await self._connect(ScriptedProvider([_answer("Saved.")]))
         await self._chat("Keep me")
         saved = self._extension.window.listed_sessions()[0]
@@ -286,6 +348,8 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         self.assertFalse(controller.new_chat())
         self.assertFalse(controller.open_session(saved))
         self.assertFalse(controller.delete_session(saved))
+        self.assertIsNone(controller.export_chat())
+        self.assertFalse(controller.import_chat(str(self._files()[0])))
         self.assertIn("Stop the running turn", controller.status)
         self.assertEqual(len(self._files()), 1)
 

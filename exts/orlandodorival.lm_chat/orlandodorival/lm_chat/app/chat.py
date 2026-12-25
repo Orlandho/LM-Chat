@@ -98,7 +98,7 @@ from ..agent.loop import AgentLoop
 from ..domain.errors import ConfigError
 from ..domain.events import StreamError
 from ..domain.messages import Message, Role
-from .chat_files import too_large_to_import
+from .chat_files import show_folder, too_large_to_import
 from .history import SessionSummary
 from .problems import END_NOTICES, ModelServer, Problem, Retry, bug_problem, turn_problem
 from .sessions import SessionManager
@@ -736,19 +736,19 @@ class ChatController:
             self._show_sessions()
         return True
 
-    def export_chat(self) -> bool:
-        """Write the chat on screen to a file for the user, and say where. False when refused or it failed."""
+    def export_chat(self) -> Path | None:
+        """Write the chat on screen to a file for the user, and say where. None when refused or it failed."""
         self.withdraw_discard()
         if self._sessions is None or self._refused_while_busy("export this chat"):
-            return False
+            return None
         try:
             path = self._sessions.export_current(self._history)
         except ConfigError as exc:
             self.notify(f"The chat was not exported: {exc}.")
-            return False
+            return None
         large = " It is too large to import it again." if too_large_to_import(path) else ""
         self._show_notice(f"This chat is now also in {path}. {EXPORT_NOTE}{large}")
-        return True
+        return path
 
     def import_chat(self, typed: str) -> bool:
         """Save the chat of the exported file at the path ``typed`` as a new one, and open it.
@@ -768,10 +768,13 @@ class ChatController:
             self.notify(IMPORT_NOTE)
         return True
 
-    @property
-    def exports_directory(self) -> Path | None:
-        """Where ``export_chat`` writes, and where ``import_chat`` looks for a name without a folder."""
-        return None if self._sessions is None else self._sessions.store.exports_directory
+    def show_exports(self) -> None:
+        """Open the folder of the exported chats in the file manager of the computer."""
+        if self._sessions is None:
+            return
+        folder = self._sessions.store.exports_directory
+        if not show_folder(folder):
+            self.notify(f"The folder could not be opened from here: {folder}")
 
     def _refused_while_busy(self, action: str) -> bool:
         if not self.busy:

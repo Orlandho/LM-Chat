@@ -293,6 +293,32 @@ def test_an_export_says_when_it_is_too_large_to_import(app: App, monkeypatch: py
     assert not app.controller.import_chat(_exported(app).name)
 
 
+def test_the_folder_of_the_exports_opens_in_the_file_manager(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened: list[object] = []
+
+    class Started:
+        def __init__(self, command: list[object], **_options: object) -> None:
+            opened.append(command[-1])
+
+    if sys.platform == "win32":
+        monkeypatch.setattr(chat_files.os, "startfile", opened.append)
+    else:
+        monkeypatch.setattr(chat_files.subprocess, "Popen", Started)
+    app.controller.show_exports()
+    assert opened == [app.folder / history.EXPORTS_DIR]
+    assert app.view.notices() == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows always has a file manager")
+def test_a_computer_without_a_file_manager(app: App, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    app.controller.show_exports()
+    folder = app.folder / history.EXPORTS_DIR
+    assert app.view.notices() == [f"The folder could not be opened from here: {folder}"]
+
+
 async def test_nothing_is_exported_or_imported_during_a_turn(app: App) -> None:
     app.sessions.record(SAVED)
     app.restart()

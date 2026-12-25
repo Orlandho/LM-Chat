@@ -287,6 +287,21 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         self.assertIsNotNone(ui_test.find(_path("Button", f"lm_chat_confirm_delete_{chat}")))
         self._assert_nothing_is_cut()
 
+    async def test_export_and_import_fit_in_a_narrow_window(self) -> None:
+        """The path of the export, the hint, the field and the buttons, 320 points wide."""
+        await self._connect(ScriptedProvider([_text_round("Done.")]))
+        await self._chat(_LONG)
+        await self._resize(_NARROW)
+        for button in ("lm_chat_chats", "lm_chat_export", "lm_chat_import"):
+            await ui_test.find(_path("Button", button)).click()
+            await ui_test.human_delay(10)
+        self.assertTrue(self._window.import_shown())
+        self.assertNotEqual(self._window.exported_path(), "")
+        self.assertGreater(
+            ui_test.find(_path("StringField", "lm_chat_import_path")).widget.computed_width, 100
+        )
+        self._assert_nothing_is_cut()
+
     async def test_a_question_is_whole_in_a_narrow_window(self) -> None:
         """Two changes with long paths and values, the reason, the box and the buttons."""
         await self._resize(_NARROW)

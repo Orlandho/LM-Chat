@@ -21,8 +21,11 @@ to the chats (``HistoryStore.exports_directory``), and the user types or pastes 
 from __future__ import annotations
 
 import itertools
+import os
 import re
 import stat
+import subprocess
+import sys
 import time
 import unicodedata
 from collections.abc import Callable
@@ -41,7 +44,14 @@ from ._files import (
 )
 from .history import MAX_IMPORT_BYTES, ChatSession, HistoryStore, generate_title, session_to_json
 
-__all__ = ["export_chat", "export_to_folder", "import_chat", "too_large_to_import", "typed_path"]
+__all__ = [
+    "export_chat",
+    "export_to_folder",
+    "import_chat",
+    "show_folder",
+    "too_large_to_import",
+    "typed_path",
+]
 
 _NOT_IN_A_NAME = re.compile(r"[^A-Za-z0-9]+")
 # Windows puts quotes around a copied path, and its Properties window an invisible mark before it.
@@ -78,6 +88,25 @@ def export_to_folder(session: ChatSession, folder: Path) -> Path:
     ensure_private_dir(folder)
     names = itertools.chain((f"{name}.json",), (f"{name}-{number}.json" for number in itertools.count(2)))
     return next(p for p in map(folder.joinpath, names) if not _is(p) and _write_new(p, content))
+
+
+def show_folder(folder: Path) -> bool:
+    """Open ``folder`` in the file manager of this computer, and do not wait for it. False if it has none."""
+    try:
+        if sys.platform == "win32":
+            os.startfile(folder)  # noqa: S606 - a folder of ours, not a program
+        else:
+            quiet = subprocess.DEVNULL
+            subprocess.Popen(  # noqa: S603 - the same
+                ["xdg-open", folder],  # noqa: S607 - where it is depends on the system
+                stdin=quiet,
+                stdout=quiet,
+                stderr=quiet,
+                start_new_session=True,
+            )
+    except OSError:
+        return False
+    return True
 
 
 def typed_path(text: str, folder: Path) -> Path:
