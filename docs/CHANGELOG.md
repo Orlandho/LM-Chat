@@ -44,8 +44,8 @@ fast.
 - One line in the log for each turn and each tool call: the time, the tokens, who approved it and how it ended, as text
   or JSON. It is on in Omniverse and optional in the CLI, with `--activity-log`. It has no keys and no text of the
   chat or the stage. (LMCHAT-106)
-- `/status` in the CLI and `get_extension().status()` in Omniverse tell how LM Chat is doing: model, MCP servers and
-  unsaved changes. (LMCHAT-106)
+- `/status` in the CLI and `await get_extension().status()` in Omniverse tell how LM Chat is doing: model, MCP servers
+  and unsaved changes. (LMCHAT-106)
 - On Linux, one command installs the command line and the MCP server as `lmchat` and `lmchat-mcp`. From this version,
   each release has that Python package next to the ZIP files. There is a `Dockerfile` too, and a guide:
   `docs/LINUX_SERVER.md`. (LMCHAT-102)
@@ -97,6 +97,8 @@ fast.
 - Opening a file that already has prims specializing each other in a circle can still hang, inside USD.
 - In Kit, moving a prim does not change the path expressions that name it, and LM Chat does not say so.
 - LM Chat has not run in Omniverse on Linux.
+- If the settings name a model and its server is off, the window says "Ready" all the same, as in 2.0.2. A message then
+  ends with an error that says why.
 - The gaps of 2.0.1 and 2.0.2 that this version does not name as fixed remain.
 
 ### For contributors

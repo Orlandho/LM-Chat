@@ -1,7 +1,7 @@
 # QA matrix (v2)
 
 What is tested, where it runs and how far it is done. Checked against `develop` at
-43b7a49 (2026-12-24), the code of 2.1.0. Paths are relative to the
+5036c76 (2026-12-24), the code of 2.1.0. Paths are relative to the
 repository root.
 
 Where it runs:
@@ -48,10 +48,10 @@ Where it runs:
 | Live runs with real models, outside Kit | Manual | CLI with a local model: [acceptance/cli-lm-studio.md](acceptance/cli-lm-studio.md). Gemini adapter: [acceptance/gemini.md](acceptance/gemini.md#the-adapter). TypeScript agent with Claude, Gemini and a local model, through the MCP server: [ts/agent/README.md](../ts/agent/README.md#live-edit-runs). Evaluation harness with Claude and a local model: [results](../README.md#evaluation-results) | Partly done. No successful call to OpenAI |
 | Live runs with real models in Kit | Manual | The window with a local model, eleven scenarios with scripted input: [acceptance/kit-lm-studio.md](acceptance/kit-lm-studio.md). The seven scenarios that depend on the model, with Gemini: [acceptance/gemini.md](acceptance/gemini.md#in-kit). Frame time with Claude, in a visible window: [acceptance/kit-claude.md](acceptance/kit-claude.md) | Partly done: ten of ten functional scenarios with the local model and seven of seven with Gemini, without a visible window. Frame time: the update loop passes; the viewport misses the target, 60 frames per second at the 95th percentile, during an edit and for some seconds after it, at Kit's default limit with and without LM-Chat |
 | Scripts that run the Kit tests | CI | `tests/test_run_kit_tests.py`, with a program that prints what Kit prints: the same launch from both scripts; a failed test, an empty run, fewer tests than `kit/tests/` has and a crash all fail, also with the results of an older run in the folder, and with a Kit that writes its summary only to a file, as 110 does; Kit's own data folders are refused. Only for Linux: the time limit and Ctrl+C end Kit and its children. `run_kit_tests.ps1` is tested on Windows, with PowerShell 5.1 and 7, and on Linux where there is PowerShell | Done. `run_kit_tests.ps1` also ran the three real Kits, with both versions of PowerShell; `run_kit_tests.sh` has not run a real one |
-| Release ZIP install in a clean Kit | Manual | See below | Done for 2.0.1 on the bare Kit SDK 107.3.7; 2.0.2 loads on 110.4.1 and 110.4.2. Not yet for 2.1.0, nor in a full Kit app |
+| Release ZIP install in a clean Kit | Manual | See below | Done for 2.0.1 on the bare Kit SDK 107.3.7. That of 2.1.0 opens in clean SDKs 107.3.7 and 110.4.2. Not in a full Kit app |
 
 The Kit suite has 118 tests (saved chats 36, smoke 24, scene gateway 23, acceptance 9, MCP server for the open stage
-9, Python executor 7, scene editing 5, no window 5). On the maintainer's machine, with Windows, at commit 43b7a49
+9, Python executor 7, scene editing 5, no window 5). On the maintainer's machine, with Windows, at commit 5036c76
 (2026-12-24), all passed on Kit 110.4.1 and 110.4.2. On 107.3.7, 117 passed and one was skipped: it needs the limit
 of undo steps that newer Kit versions have. LM Chat left no error in the log.
 
@@ -59,7 +59,34 @@ Also for 2.1.0, on the same machine, a script drove Kit from the inside, mostly 
 the keys were those of Kit's own UI test tools, not of a person. The chat used LM Studio with a local model
 (`gemma-4-12b-qat`).
 
-At 43b7a49:
+At 5036c76, the code of 2.1.0, on 110.4.2 if nothing else is said:
+
+- **Release ZIP,** built with `scripts/package_extension.py`: the usual one, in clean Kit SDKs 107.3.7 and 110.4.2, and
+  the one for Windows, in 110.4.2. Each opens the window, shows version 2.1.0 and leaves no error in the log. The one
+  for Linux was built, not opened.
+- **Long chats:** with a window of 8,192 tokens and a stage of 100 prims, seven questions in a row were answered. The
+  notice of what is left out came three times: for one tool result, for two, and when the oldest turns went as an
+  outline. With the model loaded again with 32,768 tokens, the chat went whole and the model answered about its first
+  answer. With 4,096 tokens, an answer filled the window: the notice said so, and the next message was answered.
+- **A model that starts late:** the window said that LM Chat keeps trying, a message went back to the box, also with
+  another text already typed there, and LM Chat connected by itself once the server was on. Closing Kit while it tried
+  left nothing running.
+- **An MCP server that appears late:** its tools reached the model without a restart, and its process ended with Kit.
+- **Saved chats,** with two Omniverse apps: each kept its turns, as two chats, and the second one said so once. A chat
+  of 2.0 deleted in one did not come back from the other. After Kit was killed just when a turn ended, the turn was
+  there. A turn added with 2.0.2 and those of 2.1.0 were both listed.
+- **MCP server for the open stage,** with Claude Code 2.1.354: 50 seconds without an answer changed nothing. A second
+  Omniverse said that the port is in use, and went on. With a new token, the old one was refused and the new one
+  worked. In a window 300 pixels wide the section can be read, and Ctrl+C copied its line.
+- **No window:** the example of [CONFIGURATION.md](CONFIGURATION.md#without-a-window), with `approve-writes` and its
+  lines that save, wrote a new file with the cube, and closed Kit.
+- **Record and state:** the lines of a change that a person approved, one approved for the session and one after
+  turning the record to JSON; none with `off`; and `status()` with the model on and off, and with unsaved changes.
+- **CLI and MCP server for a USD file,** without Kit: `/save` after `run_python` had saved, and its refusal after
+  another program changed the file; `/status` with the model on and off; and a read, an edit and `undo_last` asked by
+  Claude Code. No process was left.
+
+At 43b7a49, where the suite gave the same result:
 
 - **MCP server for the open stage,** on 107.3.7 and 110.4.2, with Claude Code 2.1.354: Approve made the change, and
   one Ctrl+Z undid it. After Deny nothing changed, and the same change was refused without a question. Approve after
@@ -120,8 +147,8 @@ Page in **Window > Extensions** of the same SDK, at 3b62291, with the extension 
 search path: searching for `lm chat` gave one result, and its title, icon, page, preview image and
 changelog were shown. The copy in NVIDIA's registry has not been checked with version 2.
 
-[CI at 43b7a49](https://github.com/Orlandho/LM-Chat/actions/runs/51607757856): 4,966 pytest tests
-passed and 3 were skipped, with 97.2% coverage; 4,910 passed and 59 were skipped on Windows, and 4,906
+[CI at 5036c76](https://github.com/Orlandho/LM-Chat/actions/runs/51628917117): 4,986 pytest tests
+passed and 3 were skipped, with 97.2% coverage; 4,930 passed and 59 were skipped on Windows, and 4,926
 and 63 on macOS; 287 vitest tests passed and 1 was skipped, with 96.7% of lines; 26 end-to-end tests
 passed.
 
