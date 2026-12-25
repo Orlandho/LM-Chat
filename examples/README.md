@@ -13,6 +13,21 @@ LM Chat. Test files are not here.
 
 *Drawn from the shapes in the file. It is not a screenshot of Omniverse.*
 
+## Edited scenes
+
+Scenes from trying LM Chat, each with its request. They are simple edits, and none was made to move or react.
+
+| Scene | What you see | Who made the change |
+|---|---|---|
+| [Add a 1 m orange crate](edits/add-1m-orange-crate/add-1m-orange-crate.usda) | The industrial cell with a 1 m orange crate on the floor | Claude Haiku 5.5 ([request](edits/add-1m-orange-crate/prompt.md)) |
+| [Add a 2 m orange crate](edits/add-2m-orange-crate/add-2m-orange-crate.usda) | The cell with a 2 m orange crate, partly below the floor | Claude Haiku 5.5 ([request](edits/add-2m-orange-crate/prompt.md)) |
+| [Move the blue box](edits/move-blue-box/move-blue-box.usda) | The cell with its blue box in another place | Claude Haiku 5.5 ([request](edits/move-blue-box/prompt.md)) |
+| [Add a 1 m box](edits/add-1m-box/add-1m-box.usda) | The cell with a plain 1 m box at the center | Gemma 4 12B ([request](edits/add-1m-box/prompt.md)) |
+| [Add a 2 m box](edits/add-2m-box/add-2m-box.usda) | The cell with a plain 2 m box, partly below the floor | No AI: a test server gave the answer ([request](edits/add-2m-box/prompt.md)) |
+| [Add a cube at the origin](edits/add-cube-at-origin/add-cube-at-origin.usda) | The cell with a plain 2 m cube, half below the floor | Gemma 4 12B ([request](edits/add-cube-at-origin/prompt.md)) |
+| [Add a cube with Python](edits/add-cube-with-python/add-cube-with-python.usda) | The same change, made with `run_python` | Gemma 4 12B ([request](edits/add-cube-with-python/prompt.md)) |
+| [A grid of 100 shapes](edits/grid-of-100-shapes/grid-of-100-shapes.usda) | Spheres, cylinders, cones and cubes in rows | No AI: a script wrote it, and LM Chat only read it ([request](edits/grid-of-100-shapes/prompt.md)) |
+
 ## Interactive scenes
 
 Scenes that an AI makes through LM Chat and that move or react. There are none yet.
