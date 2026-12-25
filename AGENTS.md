@@ -24,12 +24,13 @@ Any contribution, fork, or variant of this codebase MUST comply with the followi
 
 ### 2.1. Non-Destructive USD Mutations (Command Pattern)
 - **Hard Rule:** Never mutate the `pxr.Usd` Stage directly via destructive writes that bypass Omniverse history.
-- **Implementation:** In Kit, the typed write tool (`apply_scene_ops`) runs every operation as a Kit command inside one undo group (`kit/scene_gateway.py`), so one `Ctrl+Z` reverts the whole batch. New write tools must do the same.
+- **Implementation:** In Kit, the typed write tools (`apply_scene_ops`, which builds the scene, and `apply_motion_ops`, which makes it move) run every operation as a Kit command inside one undo group (`kit/scene_gateway.py`), so one `Ctrl+Z` reverts the whole batch. So does `add_scene_script`, for the program that it keeps in the scene. New write tools must do the same. An operation for which Kit has no command that undoes exactly gets a `Plan` (`scene/usd_author.py`) and goes through the command `LMChatAuthor`.
+- **While a scene plays:** `play_scene`, the third tool with the effect WRITE, leaves no change. What the reactions and the programs of a scene change goes to an anonymous layer that is thrown away on Stop (`scene/scene_player.py`). It is never written to a layer of the user, so there is nothing to undo.
 - **Exception:** `run_python`. Only what its code does through `omni.kit.commands` can be undone. Direct USD API edits bypass Kit's undo stack and are neither undone nor rolled back, so prefer `apply_scene_ops`.
 
 ### 2.2. Sacred 60 FPS Async Execution Loop
 - **Hard Rule:** Heavy computation, network I/O, or LLM token streaming must **NEVER** block the Omniverse main rendering thread.
-- **Implementation:** The agent runs as tasks on Kit's asyncio loop. Network I/O is asynchronous: aiohttp requests and streamed responses read with `async for`, and MCP servers run as subprocesses over stdio. `SessionManager.record_after_turn_async` (`app/sessions.py`) gives `asyncio.to_thread` the write of a saved chat, disk work on values that nobody changes; the chat window (`app/chat.py`) calls it after every turn, and the user can go on meanwhile. The main thread waits for a write that is under way only when the user opens, starts, deletes, refreshes, exports or imports chats, and when Omniverse closes; a write only adds what the turn added. When a start finds many chats that the index of the list does not know, as after an update from 2.0, a thread reads the older ones too (`SessionManager.read_rest_async`), and the main thread then lists them. Nothing else uses a thread pool or `run_in_executor`. Scene tools and `run_python` run synchronously on the main thread, so they must stay short; `run_python` has no timeout (see `docs/SECURITY_MODEL.md`).
+- **Implementation:** The agent runs as tasks on Kit's asyncio loop. Network I/O is asynchronous: aiohttp requests and streamed responses read with `async for`, and MCP servers run as subprocesses over stdio. `SessionManager.record_after_turn_async` (`app/sessions.py`) gives `asyncio.to_thread` the write of a saved chat, disk work on values that nobody changes; the chat window (`app/chat.py`) calls it after every turn, and the user can go on meanwhile. The main thread waits for a write that is under way only when the user opens, starts, deletes, refreshes, exports or imports chats, and when Omniverse closes; a write only adds what the turn added. When a start finds many chats that the index of the list does not know, as after an update from 2.0, a thread reads the older ones too (`SessionManager.read_rest_async`), and the main thread then lists them. Nothing else uses a thread pool or `run_in_executor`. Scene tools and `run_python` run synchronously on the main thread, so they must stay short; `run_python` has no timeout (see `docs/SECURITY_MODEL.md`). `play_scene` waits for each frame while the scene plays, and holds none of them. The logic of a scene runs on the main thread in every frame (`kit/_playback.py`), so each step of it must be short.
 
 ### 2.3. Tool Failures Go Back to the Model, Within Budgets
 - **Hard Rule:** When a tool call fails, the turn must not crash or leave the user stranded.
@@ -38,6 +39,14 @@ Any contribution, fork, or variant of this codebase MUST comply with the followi
 ### 2.4. Contract-First Modular Decomposition (Swarm & Jules Ready)
 - **Hard Rule:** All major features must define typed contracts (`Protocol`s and the types in `orlandodorival/lm_chat/domain/`) before writing concrete logic. See `docs/architecture/ADR-006-core-v2.md`.
 - **Purpose:** Enables concurrent, parallel development by autonomous swarms (e.g. multiple concurrent Jules instances) on separate branches with zero merge conflicts.
+
+### 2.5. Every Round of Tests Has Scenes That Move and Interact
+- **Hard Rule (from the owner, 2026-12-25):** Every round of tests of LM Chat, automatic or by hand, includes scenes that move and interact, and the AI makes them through LM Chat. A scene that only stands still does not show that LM Chat works.
+- **Always in it,** word for word, as two requests to the model:
+  - "Make a ball roll down a ramp and knock over a row of dominoes"
+  - "Make a door that opens when a box comes near it and closes when it goes away"
+- **What counts:** play the scene and look at it. That the model says that it works is no proof. In the command line, physics does not run, so the ball can only be tried in Omniverse.
+- **Keep the scenes that come out** in `examples/interactive/`, each in a folder of its own, with the code that it needs. Keep also the ones that fail, and say so in a line at the top of their README.
 
 ---
 
@@ -76,7 +85,7 @@ The software version MUST remain 100% identical across all target files:
 The ruleset of `main` blocks deletion and force pushes. It takes changes only through a PR, squash merged, that is up to date with `main` and green in the `test` check. Nobody can bypass it.
 
 1. **Version and changelog, in a normal PR to `develop`.** On a branch from `develop`: `python scripts/release.py <patch|minor|major> --no-tag`. It syncs the version in every file above, sets the date in `CITATION.cff`, adds a placeholder section to `docs/CHANGELOG.md` and makes one local commit. Example: `major` takes `1.2.0` to `2.0.0`. Then edit the changelog: replace the placeholder with real release notes. If the version already has an `unreleased` section, put the date on that one and delete the placeholder; with both, the GitHub release would publish both. Last, add a `## X.Y.Z` section (no brackets or date) with the main changes to `exts/orlandodorival.lm_chat/docs/CHANGELOG.md`, the short one that Omniverse shows; a test requires it.
-2. **Final QA on the exact `develop` commit to release.** All its CI jobs must be green (the ruleset only checks `test`), and the Kit tests must pass locally (`scripts/run_kit_tests.ps1` on Windows, `scripts/run_kit_tests.sh` on Linux); they cannot run on GitHub runners.
+2. **Final QA on the exact `develop` commit to release.** All its CI jobs must be green (the ruleset only checks `test`), and the Kit tests must pass locally (`scripts/run_kit_tests.ps1` on Windows, `scripts/run_kit_tests.sh` on Linux); they cannot run on GitHub runners. The round includes the scenes of [section 2.5](#25-every-round-of-tests-has-scenes-that-move-and-interact).
 3. **PR from `develop` to `main`.** The owner squash merges it by hand.
 4. **Tag the new commit on `main`** and push the tag: `git tag -a v2.0.0 <sha> -m "Release v2.0.0" && git push origin v2.0.0`. Never delete the tag of a published release: NVIDIA's community registry installs the extension from it, and without the tag the installation fails.
 5. **Merge `main` back into `develop`** with a merge commit, not a squash. Otherwise `develop` does not contain the squash commit, and the next release PR is not up to date with `main`.
