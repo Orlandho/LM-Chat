@@ -108,7 +108,9 @@ contract text is in each docstring.
   also acts on the stage), `preview(arguments)`, `must_ask(arguments)` (why the user must be
   asked even after approving changes in advance; "" by default) and `async run(arguments) -> str`.
 - **`ApprovalGate`**: `async request(ApprovalRequest) -> ApprovalDecision`. `SessionApproval`
-  holds the opt-in to approve `WRITE` calls for the session, without Kit. `RuleApproval` is the gate of
+  holds the opt-in to approve `WRITE` calls for the session, without Kit. `WindowApproval`
+  (`app/window_approval.py`, LMCHAT-132) is the gate of the window: it says what to ask, which clicks count and
+  when the question goes away, and `kit/approval.py` draws it. `RuleApproval` is the gate of
   a host with nobody to ask (LMCHAT-103): `build_services(approval=None)` makes one with the rule of the
   settings. A gate says who or what decided with `ApprovalRequest.tell(DecidedBy)`, for the record
   (LMCHAT-106). The decision does not depend on it, and a gate that says nothing works as before.
@@ -202,7 +204,7 @@ Since LMCHAT-104 the extension also runs in a Kit app without an interface.
   so in an app with an interface nothing changes. NVIDIA
   [allows this](https://github.com/NVIDIA-Omniverse/kit-app-template/blob/main/templates/apps/kit_service/README.md#customization)
   for an extension that a headless service also uses, if its imports are guarded too.
-- Only `kit/window.py` and `kit/approval.py` import `omni.ui`, and `kit/extension.py` imports them only when
+- Only `kit/window.py`, `kit/approval.py` and `kit/live.py` import `omni.ui`, and `kit/extension.py` imports them only when
   it creates the window. A test checks it on the source.
 - The setting `/exts/orlandodorival.lm_chat/window` is `auto`, `on` or `off`. `auto` looks for what the
   window needs, never for a Kit version or for `--no-window`, which keeps the interface.

@@ -15,8 +15,10 @@ says what is known today, and how to report a barrier.
   colors and text sizes, with no setting to change them. In the chat window, text has a contrast of at least
   4.5 to 1. What you wrote is in a card at the right, and the answers are at the left, with no words that say who
   speaks. What LM Chat itself says starts with "Note:". One thing is shown by color alone: which saved chat is
-  open. Send, Stop, Approve and Deny are buttons without a keyboard shortcut. If the window is a barrier for you,
-  try the command line.
+  open. Send, Stop, Approve and Deny are buttons without a keyboard shortcut. A question about a change comes
+  up as a card at the end of the chat, and the window comes to the front. The header and the line above the prompt say
+  in words that it waits. Approve and Deny can be pressed about half a second after the card stands still, with no
+  hurry after that unless you set a time limit. If the window is a barrier for you, try the command line.
 
 ## Report a barrier
 

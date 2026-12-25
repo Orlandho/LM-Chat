@@ -20,7 +20,7 @@ listed for it.
 | `cli/` | The command-line host: the headless `StageSession` API (`open_stage`, `open_session`), the terminal approval gate, the REPL and `--json` output, and `run_python` in the CLI process (off by default). | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
 | `mcp_server/` | The MCP server on a USD file: the scene tools with annotations and structured results, `undo_last`, `save_stage`, and the stdio command. | `domain`, `scene`, `tools`, `agent`, and of `app` only `settings_file.py` |
 | `live_server/` | An MCP server over HTTP for the stage that is open in Omniverse: the protocol, the token and the limits; the `LiveStage` port for its host; `SceneHost`, the scene tools with a `ToolExecutor` of their own; and `Questions`, the gate that asks the user about each change. | `domain`, `scene`, `tools`, `agent` |
-| `kit/` | The single `IExt`, the omni.ui window, `KitApprovalGate`, `KitSceneGateway`, `KitPythonExecutor`, `atomic_undo_group`, `LivePanel` (what the user sees of the server for the open stage), and the Kit side of start-up and shutdown. | everything except `cli` and `mcp_server` |
+| `kit/` | The single `IExt`, the omni.ui window, `ApprovalCard` (the question about a change), `KitSceneGateway`, `KitPythonExecutor`, `atomic_undo_group`, `LivePanel` (what the user sees of the server for the open stage), and the Kit side of start-up and shutdown. | everything except `cli` and `mcp_server` |
 
 Three more rules: only `kit/` imports `omni` or `carb`, only `scene/` imports `pxr`, and
 only `mcp_server/` imports `mcp`, the MCP Python SDK (an optional extra; `tools/mcp.py` is
@@ -41,7 +41,6 @@ flowchart TD
 
     subgraph KIT["kit/ (only layer that imports omni and carb)"]
         Window["ChatWindow<br/>kit/window.py, _plan.py"]
-        Gate["KitApprovalGate<br/>kit/approval.py"]
         KitScene["KitSceneGateway<br/>kit/scene_gateway.py"]
         Executor["KitPythonExecutor<br/>kit/python_executor.py"]
         UndoGroup["atomic_undo_group<br/>kit/undo.py"]
@@ -49,6 +48,7 @@ flowchart TD
 
     subgraph APP["app/"]
         Chat["ChatController<br/>app/chat.py"]
+        Gate["WindowApproval<br/>app/window_approval.py"]
         Connect["Connection<br/>app/connection.py"]
         Compose["build_services<br/>app/compose.py"]
         Settings[("settings.json<br/>app/settings.py")]
@@ -89,7 +89,8 @@ flowchart TD
     Agent -->|"tool call"| Calls
     Calls -->|"outcome"| Agent
     Calls -->|"WRITE or EXTERNAL call"| Gate
-    Gate -->|"prompt"| User
+    Gate -->|"what to ask, in a card"| Window
+    Window -->|"where the card is, and the clicks"| Gate
     Gate -->|"APPROVED or DENIED"| Calls
     Calls -->|"READ call, or approved call"| ReadTools
     Calls --> ApplyOps
@@ -114,10 +115,10 @@ What the diagram does not show:
 - READ calls skip the gate. WRITE and EXTERNAL calls run only after `APPROVED`.
 - The MCP server for the open stage is a second way to the same `KitSceneGateway`, next to the chat and with nothing in
   common with it but the scene tools: another AI, HTTP on 127.0.0.1, `LiveServer`, `SceneHost`, a `ToolExecutor` of its own,
-  and `Questions` in place of `KitApprovalGate`. The two meet in one place: while a turn of the chat runs, changes of
+  and `Questions` in place of `WindowApproval`. The two meet in one place: while a turn of the chat runs, changes of
   other AIs are refused (`live_server/host.py`).
 - With no window there is nobody to ask, and `RuleApproval` (`agent/approval.py`) takes the place of
-  `KitApprovalGate`: it answers at once, and refuses every change unless the settings say otherwise.
+  `WindowApproval`: it answers at once, and refuses every change unless the settings say otherwise.
 
 ## One turn
 
@@ -127,7 +128,7 @@ sequenceDiagram
     participant Window as ChatWindow / ChatController
     participant Agent as ToolCallingAgentLoop with its ToolExecutor
     participant Provider as ChatProvider
-    participant Gate as KitApprovalGate
+    participant Gate as WindowApproval
     participant Tool as apply_scene_ops
     participant Scene as KitSceneGateway
     participant Undo as omni.kit.undo
@@ -141,7 +142,7 @@ sequenceDiagram
     Provider-->>Agent: Done, assistant message with tool calls
     Agent->>Tool: preview(arguments)
     Agent->>Gate: request(ApprovalRequest)
-    Gate->>User: prompt with tool, effect and preview
+    Gate->>User: card in the chat with what the call does
     alt user approves
         User-->>Gate: Approve
         Gate-->>Agent: APPROVED
@@ -156,7 +157,7 @@ sequenceDiagram
             Scene-->>Tool: SceneApplyError, rolled back
         end
         Tool-->>Agent: result text, or ToolExecutionError
-    else user denies or closes the prompt
+    else user denies or closes the window
         User-->>Gate: Deny
         Gate-->>Agent: DENIED, the call does not run
     end
@@ -178,7 +179,7 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 - Tool calls of one round run one after another, in the order the model sent them.
 - `ToolExecutor` (`agent/tool_executor.py`) checks each call, asks the gate about it and runs it. The
   loop holds no tool, so it cannot run one in another way. Undo stays with the host.
-- The gate has `approval_timeout_s` to answer, if the budgets set one. Then the prompt closes and the call
+- The gate has `approval_timeout_s` to answer, if the budgets set one. Then the question goes away and the call
   is refused as one that nobody answered, not as one that the user denied.
 - Budgets (`AgentBudgets`) are counted separately: tool rounds, repairs (rounds with
   at least one invalid call) and calls per round. When `max_tool_rounds` or
@@ -243,7 +244,7 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    them and the real
    `ToolCallingAgentLoop`, with the `ActivityRecord` around it unless the settings turn it off.
    The setting `stage_changes` goes with the graph to `ChatController.attach`, which gives it to the
-   `SessionApproval` of the gate: it decides before the prompt does.
+   `SessionApproval` of the gate: it decides before the user is asked.
    `McpHub` goes on trying to start a server that fails: when it runs, the next turn gets a new
    loop with its tools too. A failure to build
    closes what was built and shows "Not connected: …" in the window status; it is not raised.
@@ -269,7 +270,7 @@ MCP server, at startup. The Kit tests turn it off and call `LMChatExtension.conn
 | Scene reads and `UsdSceneGateway` on usd-core | `tests/v2/scene/` | pytest, CI |
 | Agent loop with scripted fake providers, and the tool executor | `tests/v2/agent/` | pytest, CI |
 | Scene tools, `run_python` lint, MCP against a fake stdio server | `tests/v2/tools/` | pytest, CI |
-| Settings, history, atomic files, `build_services` with a scripted provider, the logic of the chat window with a recording view, and connecting to a model that comes and goes | `tests/v2/app/` | pytest, CI |
+| Settings, history, atomic files, `build_services` with a scripted provider, the logic of the chat window with a recording view, its questions and which clicks count, and connecting to a model that comes and goes | `tests/v2/app/` | pytest, CI |
 | CLI end to end: usd-core stage file, real loop, terminal approvals, undo, saving, `--json`, and `python -m` against a local HTTP server | `tests/v2/cli/` | pytest, CI |
 | MCP server through the SDK's client, in memory and as a stdio process | `tests/v2/mcp_server/` | pytest, CI |
 | MCP server for the open stage, over real sockets, and through the SDK's client; its questions, switch and token | `tests/v2/live_server/`, `tests/v2/app/test_live_settings.py` | pytest, CI |
@@ -277,12 +278,12 @@ MCP server, at startup. The Kit tests turn it off and call `LMChatExtension.conn
 | Evaluation harness, with scripted models | `tests/v2/evals/` | pytest, CI |
 | When there is a window | `tests/v2/test_kit_window_setting.py` | pytest, CI |
 | What the window draws of a chat, its folded lines and how many widgets they take; its colors | `tests/v2/test_kit_transcript.py`, `test_kit_plan.py`, `test_kit_display.py`, `test_kit_theme.py` | pytest, CI |
-| Extension, window and approval prompt (real loop; scripted provider and recording tools) | `kit/tests/test_smoke.py` | Kit, local |
+| Extension, window and approval card (real loop; scripted provider and recording tools) | `kit/tests/test_smoke.py` | Kit, local |
 | The extension without its window | `kit/tests/test_no_window.py` | Kit, local |
 | End to end: scripted provider, real loop, `KitSceneGateway`, approval | `kit/tests/test_acceptance.py` | Kit, local |
 | `KitSceneGateway` commands, undo and rollback | `kit/tests/test_scene_gateway.py` | Kit, local |
 | Scene editing through `apply_scene_ops`, with undo | `kit/tests/test_editing.py` | Kit, local |
 | Saved chats in the window | `kit/tests/test_history.py` | Kit, local |
-| How the window looks: header, folded lines, the user's card, the prompt, and 320 points of width | `kit/tests/test_window.py` | Kit, local |
+| How the window looks: header, folded lines, the user's card, the card of a question, the prompt, and 320 points of width | `kit/tests/test_window.py` | Kit, local |
 | The MCP server for the open stage: questions, switch and closing | `kit/tests/test_live_server.py` | Kit, local |
 | `KitPythonExecutor` (stdout, one undo step, `sys.exit`) | `kit/tests/test_python_executor.py` | Kit, local |

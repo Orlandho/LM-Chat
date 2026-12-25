@@ -22,7 +22,7 @@ Every tool declares one effect in its `ToolSpec` (`domain/tools.py`, `ToolEffect
 | Effect | Meaning | Tools | Approval |
 |---|---|---|---|
 | `READ` | Reads the stage or app state. | `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack` | Never asked. |
-| `WRITE` | Changes the open stage through `SceneGateway.apply`, as one undo step. | `apply_scene_ops` | Asked before each call. The prompt offers "Approve stage changes for this session (this stage and chat only)", off by default. Some changes ask even then (see the gate, below). |
+| `WRITE` | Changes the open stage through `SceneGateway.apply`, as one undo step. | `apply_scene_ops` | Asked before each call. The question offers "Approve stage changes for this session (this stage and chat only)", off by default. Some changes ask even then (see the gate, below). |
 | `EXTERNAL` | May act beyond the stage: files, network, processes, Kit settings. | `run_python` (off by default), every MCP tool (`mcp__<server>__<tool>`) | Asked before every call. Never remembered. No setting approves one. |
 
 Who enforces it:
@@ -46,9 +46,10 @@ Who enforces it:
   - A call acts on the stage that was open when the turn started, or not at all. The executor
     compares `SceneGateway.stage_key` before it asks the user, and again right before the tool
     runs, with nothing in between. So if the user opens another stage (or the same file
-    again) while a prompt waits and then approves, neither stage changes, and the window says
-    why. This covers `apply_scene_ops` and `run_python` (`ToolSpec.on_stage`), not MCP tools.
-    It lasts for the rest of the turn.
+    again) while a question waits, neither stage changes, and the window says why. The question goes away
+    by itself, and an approval that comes before that changes nothing either. This covers
+    `apply_scene_ops` and `run_python` (`ToolSpec.on_stage`), not MCP tools. It lasts for the rest of the
+    turn.
   - There is one way to another stage within a turn: approved `run_python` code that opens it, as
     in "make a new stage and build a table". The turn goes on in the stage that is open when the
     code ends, and its next edit asks, because an approval for the session ended with the first
@@ -63,19 +64,30 @@ Who enforces it:
   - Stopping the turn while a question waits runs nothing, also if the answer comes at the same moment.
     The executor checks this itself too.
 - **The approval contract.** `ApprovalRequest` refuses a READ effect (`agent/approval.py`).
-- **The gate** (`kit/approval.py`, `KitApprovalGate`). It shows the tool name, the
-  effect, the preview and, on demand, the raw arguments. Only WRITE prompts offer
-  "remember". Closing the prompt, cancelling the turn or shutting the extension down
-  counts as `DENIED`. Requests are shown one at a time.
+- **The gate of the window** (`app/window_approval.py`, `WindowApproval`; LMCHAT-132). It asks in an amber card at
+  the end of the chat, one question at a time. The window comes to the front, also if it was closed.
+  - **What the card shows.** For a batch, one line for each change, in words, with everything that the operation says:
+    the paths, the names and every digit of the values. It does not say the value of before, because the operation
+    does not. Deletions among other changes are named at the top. For code and MCP calls, the whole preview, in a
+    box that scrolls. Also the tool, its effect, why it always asks if it does, and the raw arguments on demand.
+    Nothing is cut: texts wrap, and a long one is in a box that scrolls and says that there is more.
+  - **Which clicks count.** A question can come up under the mouse, or move there, just when the user clicks on
+    something else. So Approve, Deny and the box for the session take a click only once the card has stood in the same
+    place for about half a second, and only if it is still there. Until then they are off. A click for an earlier
+    question does nothing. No key answers a question, and nothing is chosen in advance.
+  - **What says no.** Deny, and closing the window while it asks. The question also goes away, and nothing runs, when
+    the turn is stopped, the time to answer runs out, the extension closes, or another stage is opened (not for an
+    MCP call, which does not act on the stage).
+  - Only questions about the stage offer the approval for the session, and it is off by default.
 - **The approval for the session** (`agent/approval.py`, `SessionApproval`). While it is
   active, the window shows "Stage changes are approved for this session." with an "Ask again"
   button that withdraws it.
   - It ends when another stage is open, compared at each call, and when the user opens another
-    chat, starts a new one or deletes the open one. Ticking "remember" in a prompt that was
-    shown for a stage that is no longer open approves nothing in advance.
+    chat, starts a new one or deletes the open one. Ticking the box in a question that was
+    asked for a stage that is no longer open approves nothing in advance.
   - It does not cover a `set_attribute` whose name or value shows that it can run code or make USD
     contact another machine (`Tool.must_ask`; "What is not protected" lists what this misses).
-    The prompt then says why it asks. Those are:
+    The card always says why, also without this approval. Those are:
     - a value that names another machine: a UNC path or any `scheme://` (`scene/host_names.py`);
     - a USD variable expression (it starts with a backtick), because it can stand for any path;
     - `inputs:script`, `inputs:scriptPath` and `inputs:usePath`, which hold or choose the code of
@@ -128,9 +140,9 @@ Who enforces it:
   the file is read only then. Until then the model can still ask to run code, whatever the file says.
 - The code runs in the Kit process, on the main thread, with every right that process
   has: files, network, subprocesses, Kit settings and extensions.
-- Its effect is EXTERNAL, so every call is confirmed. The approval prompt shows the full
+- Its effect is EXTERNAL, so every call is confirmed. The question shows the full
   code and the `lint` warnings.
-- The prompt shows a fixed table of hidden characters (`tools/_text.py`) as `\uXXXX`
+- The question shows a fixed table of hidden characters (`tools/_text.py`) as `\uXXXX`
   escapes, and `lint` names the lines that hold them. The code that runs is unchanged.
   - In the table: control characters except tab and line breaks; format characters,
     including the bidirectional overrides of "Trojan Source" (CVE-2021-42574); private
@@ -144,8 +156,8 @@ Who enforces it:
     spaces other than U+0020.
   - The same escapes are used in the `lint` warnings, the ops listed for
     `apply_scene_ops` (where tabs and line breaks inside a path, name or value are
-    escaped too, so each op stays on its line) and MCP calls (below). The raw arguments
-    that Kit's prompt shows on demand are the exception: they are not escaped.
+    escaped too, so each op stays on its line), MCP calls (below) and the raw arguments that the window
+    shows on demand.
 - `lint` flags a fixed list of risky calls, modules and patterns (`os.system`,
   `subprocess`, `shutil.rmtree`, `while True` without `break`, and others). These come
   first; then the first 20 lines with hidden characters and how many more there are. It is a
@@ -156,7 +168,7 @@ Who enforces it:
   A run with more commands than Kit's undo stack holds, 10,000 by default in Kit 110.4, cannot be
   undone or rolled back. Direct USD API edits (`attr.Set(...)`)
   bypass Kit's undo stack and are neither undone nor rolled back. Neither are changes to
-  files, settings or the network. The approval prompt says so above the code.
+  files, settings or the network. The question says so above the code.
 - `sys.exit()`, `exit()` and `quit()` are reported as errors and do not close Kit. Code
   that calls `omni.kit.app.get_app().post_quit()` or `os._exit()` still ends Kit.
 - There is no timeout for this synchronous code. An endless loop freezes Kit.
@@ -508,6 +520,9 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
 - The approval summary shows the characters of the hidden-character table as escapes,
   and the code that runs is the code that was shown. The tests keep their own copy of
   the table (`tests/v2/security/invisible.py`).
+- In the window that asks, clicks while the card comes up or moves change nothing, a value with line breaks and hidden
+  characters stays in the line of its change, and a question for a stage that is not open any more goes away
+  (`test_window_card.py`).
 - With two real stages, approving `apply_scene_ops` or `run_python` after opening the second
   one changes neither. When approved code opens the second one, the next edit asks, also with
   an approval for the session, and changes only that one.
@@ -576,7 +591,7 @@ that come too early or for another question, and a stage or a chat turn that cha
 - **Denial of service by the model's code.** Synchronous tools have no timeout, and a slow
   or endless `run_python` blocks Kit.
 - **Edits outside Kit's undo stack.** Direct USD API writes in `run_python` cannot be
-  undone or rolled back. The approval prompt warns about it, but does not detect such writes.
+  undone or rolled back. The question warns about it, but does not detect such writes.
 - **Plain HTTP.** Local presets (LM Studio, Ollama) use `http://`. The adapters accept any
   `http` or `https` base URL. The key and the messages to an `http://` server on another machine can be
   read on the way, by the proxy of `HTTP_PROXY` too.
