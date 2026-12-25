@@ -14,6 +14,7 @@ import io
 import json
 import logging
 import signal
+import sys
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
@@ -46,8 +47,10 @@ from orlandodorival.lm_chat.domain import (
     TextDelta,
 )
 from orlandodorival.lm_chat.providers import ChatProvider, ModelInfo, ProviderConfig
+from orlandodorival.lm_chat.tools.mcp import kill_all_now
 
 from ..agent.fakes import FakeProvider, Script, error_round, text_round, tool_round
+from ..tools.test_mcp import SERVER as MCP_SERVER
 from .helpers import (
     CRATE,
     CREATE_CRATE,
@@ -1436,3 +1439,79 @@ def test_status_says_how_the_agent_is_doing(tmp_path: Path, output: tuple[str, .
         return
     shown = "Model m-1: not connected (cannot reach\\u001b[2J it)\nMCP servers: none\nChanges not saved: "
     assert [text[:3] for text in run.err.getvalue().split(shown)[1:]] == ["no\n", "yes"]
+
+
+# MCP servers that are slow to start (LMCHAT-65) --------------------------------------------------
+
+
+STARTING = (
+    'The MCP server "slow" is still starting. Once it is ready, its tools come with your next message. '
+    "/status says which MCP servers run."
+)
+
+
+def _with_mcp_server(run: Run, tmp_path: Path, model: str = "m-1") -> None:
+    server = {
+        "name": "slow",
+        "command": sys.executable,
+        "args": ["-I", MCP_SERVER, "modern", str(tmp_path / "pid")],
+    }
+    write_settings(run.settings, model, mcp_servers=[server])
+
+
+def _wait_for_no_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whoever is not to wait for a server that is not ready does not wait at all."""
+    monkeypatch.setattr(cli_main, "MCP_GRACE_S", 0.0)
+
+
+@pytest.mark.parametrize("output", [(), ("--json",)], ids=["text", "json"])
+def test_a_person_at_a_terminal_does_not_wait_for_a_slow_mcp_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: tuple[str, ...]
+) -> None:
+    """The server never gets ready here. The second message comes after another model in the settings."""
+    _wait_for_no_server(monkeypatch)
+    (tmp_path / "pid.hold").touch()
+
+    async def another_model() -> AsyncIterator[StreamEvent]:
+        _with_mcp_server(run, tmp_path, "m-2")
+        for event in text_round("One."):
+            yield event
+
+    provider = FakeProvider(another_model, text_round("Two."))
+    run = Run(tmp_path, provider, stdin=Terminal("/status\nHi\nHi\n/quit\n"))
+    _with_mcp_server(run, tmp_path)
+
+    assert run(*output) == EXIT_OK
+
+    assert [request.model for request in provider.requests] == ["m-1", "m-2"]
+    assert not any("mcp__" in name for request in (0, 1) for name in offered_tools(provider, request))
+    lines = run.err.getvalue().splitlines()
+    assert lines[lines.index(STARTING) - 1].startswith("tools: ")
+    if output:
+        (status,) = (line for line in run.json_lines() if line["type"] == "status")
+        assert (status["mcp_servers"], status["mcp_servers_starting"]) == ({"slow": False}, ["slow"])
+        notices = [line["message"] for line in run.json_lines() if line["type"] == "settings"]
+        assert notices[-1] == STARTING
+    else:
+        assert "MCP servers: slow is still starting" in lines
+        assert lines.count(STARTING) == 2  # also with the connection to the other model
+    assert "skipped" not in run.err.getvalue()  # nothing failed
+    assert kill_all_now() == 0
+
+
+@pytest.mark.parametrize(
+    ("options", "stdin"),
+    [(("--prompt", "Hi"), Terminal), ((), io.StringIO)],
+    ids=["--prompt", "no terminal"],
+)
+def test_a_script_waits_for_every_mcp_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: tuple[str, ...], stdin: type[io.StringIO]
+) -> None:
+    """Its first message can be the only one."""
+    _wait_for_no_server(monkeypatch)
+    provider = FakeProvider(text_round("Hello."))
+    run = Run(tmp_path, provider, stdin=stdin("Hi\n"))
+    _with_mcp_server(run, tmp_path)
+    assert run(*options) == EXIT_OK
+    assert "mcp__slow__echo" in offered_tools(provider)
+    assert "still starting" not in run.err.getvalue()

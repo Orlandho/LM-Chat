@@ -24,6 +24,10 @@ what the agent did (``app.activity``) goes to stderr too, and only when it is as
 
 Settings that change while the session is open (LMCHAT-126): before each message the runner looks at the
 settings file, with ``app.settings_in_use``, which has the rules. The options of this run stay above the file.
+
+MCP servers that are slow to start (LMCHAT-65): a person at a terminal waits ``MCP_GRACE_S`` for them at most,
+and is told which ones are still starting. With ``--prompt``, or without a terminal, the first message can be
+the only one, so it waits for every server, as long as each may take.
 """
 
 from __future__ import annotations
@@ -45,8 +49,9 @@ from urllib.parse import urljoin
 
 from ..agent.approval import STAGE_CHANGES_NOTES, StageChanges
 from ..app.activity import ACTIVITY_LOGGER
-from ..app.compose import ProviderFactory
+from ..app.compose import MCP_GRACE_S, ProviderFactory
 from ..app.environment import BASE_URL_VARIABLE, NoHomeError, variable
+from ..app.problems import mcp_starting_text
 from ..app.settings import ActivityLog, AppSettings
 from ..app.settings_in_use import SettingsInUse
 from ..domain.errors import ConfigError, LMChatError, SceneUnavailableError
@@ -246,6 +251,7 @@ class _Runner:
                 enable_python=self._settings.allow_python,
                 provider_factory=self._provider_factory,
                 environ=self._environ,
+                mcp_grace_s=MCP_GRACE_S if gate.interactive and not options.prompts else None,
             )
         except LMChatError as error:
             sink.notice("error", f"{PROG}: error: could not start the agent: {error}")
@@ -299,6 +305,8 @@ class _Runner:
         settings = self._in_use.settings
         gate.follow(settings.stage_changes)
         await session.change_settings(settings, enable_python=settings.allow_python, reconnect=reconnect)
+        if reconnect and (starting := _starting(session)):
+            sink.notice("settings", starting)
 
     def _banner(self, session: StageSession, gate: TerminalApprovalGate, sink: EventSink) -> None:
         profile = self._settings.profile()
@@ -311,6 +319,8 @@ class _Runner:
             *_allowed_by_the_file(self._options, self._settings),
             f"tools: {', '.join(session.tool_names)}",
         ]
+        if starting := _starting(session):
+            lines.append(starting)
         if variable(BASE_URL_VARIABLE, self._environ) == profile.config.base_url:
             # The key goes there too, so the user sees where. Only the server: the path can hold a key.
             server = redact_url(urljoin(profile.config.base_url, "/")).removesuffix("/")
@@ -332,6 +342,12 @@ class _Runner:
                     "interactive": gate.interactive,
                 }
             )
+
+
+def _starting(session: StageSession) -> str:
+    """One line about the MCP servers that are still starting, if any."""
+    text = mcp_starting_text(session.mcp_servers)
+    return f"{text} /status says which MCP servers run." if text else ""
 
 
 def _settings_text(options: CliOptions) -> str:
