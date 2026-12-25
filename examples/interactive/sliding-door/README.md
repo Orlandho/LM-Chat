@@ -4,6 +4,18 @@
 
 The scene should have a door that opens when a ball comes near and closes when it goes away. Each `attempt-N.usda` is the scene at the end of that attempt. Each `attempt-N.py.txt` has all the Python that the AI wrote in that attempt, in order and as it wrote it. Only the lines that number each code were added. The last code of attempt 3 was in its answer, and was not run.
 
+Attempt 3, with two walls, the door and the ball:
+
+![A blue door between two grey walls, and an orange ball in front of it](attempt-3.jpg)
+
+Attempt 2, with the door and the frame as two flat plates:
+
+![A blue plate that crosses a grey one, with an orange ball in the middle](attempt-2.jpg)
+
+Attempt 1 has only the ball: its door has no shape.
+
+*Drawn from the shapes in the files, with colors that the scenes do not have. They are not screenshots of Omniverse.*
+
 ## Requests
 
 Attempt 1, in an empty stage:

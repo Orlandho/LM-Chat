@@ -1,7 +1,7 @@
 # Example scenes
 
-Scenes to open in NVIDIA Omniverse, with the code that builds them or makes them work. They come from trying
-LM Chat. Test files are not here.
+Scenes to open in NVIDIA Omniverse, with their code. They come from trying LM Chat, and some of them fail. Test
+files are not here.
 
 ## Scenes
 
@@ -15,27 +15,33 @@ LM Chat. Test files are not here.
 
 ## Edited scenes
 
-Scenes from trying LM Chat. They are simple edits, and none was made to move or react. Each `prompt.md`
-has the request and, when an AI made the change, a drawing of the result.
+Scenes from trying LM Chat, most of them simple changes to the industrial cell. Open one to see the request, the
+model and, when an AI made the change, a drawing of the result.
 
 | Scene | What you see | Who made the change |
 |---|---|---|
-| [Add a 1 m orange crate](edits/add-1m-orange-crate/add-1m-orange-crate.usda) | The cell with a 1 m orange crate on the floor, beside the conveyor | Claude Haiku 5.5 ([request and drawing](edits/add-1m-orange-crate/prompt.md)) |
-| [Add a 2 m orange crate](edits/add-2m-orange-crate/add-2m-orange-crate.usda) | The cell with a 2 m orange crate, partly below the floor and inside the conveyor | Claude Haiku 5.5 ([request and drawing](edits/add-2m-orange-crate/prompt.md)) |
-| [Move the blue box](edits/move-blue-box/move-blue-box.usda) | The cell with its blue box in the air beside the conveyor, away from the robot | Claude Haiku 5.5 ([request and drawing](edits/move-blue-box/prompt.md)) |
-| [Add a 1 m box](edits/add-1m-box/add-1m-box.usda) | The cell with a plain 1 m box that hides most of the robot | Gemma 4 12B ([request and drawing](edits/add-1m-box/prompt.md)) |
-| [Add a 2 m box](edits/add-2m-box/add-2m-box.usda) | The cell with a plain 2 m box, partly below the floor, that hides the robot | No AI: a test server gave the answer ([request](edits/add-2m-box/prompt.md)) |
-| [Add a cube at the origin](edits/add-cube-at-origin/add-cube-at-origin.usda) | The cell with a plain 2 m cube, half below the floor, that hides most of the robot and part of the conveyor | Gemma 4 12B ([request and drawing](edits/add-cube-at-origin/prompt.md)) |
-| [Add a cube with Python](edits/add-cube-with-python/add-cube-with-python.usda) | The same change, made with `run_python` | Gemma 4 12B ([request and drawing](edits/add-cube-with-python/prompt.md)) |
-| [A grid of 100 shapes](edits/grid-of-100-shapes/grid-of-100-shapes.usda) | Spheres, cylinders, cones and cubes in rows | No AI: a script wrote it, and LM Chat only read it ([request](edits/grid-of-100-shapes/prompt.md)) |
+| [Add a 1 m orange crate](edits/add-1m-orange-crate) | The cell with a 1 m orange crate on the floor, beside the conveyor | Claude Haiku 5.5 |
+| [Add a 2 m orange crate](edits/add-2m-orange-crate) | The cell with a 2 m orange crate, partly below the floor and inside the conveyor | Claude Haiku 5.5 |
+| [Move the blue box](edits/move-blue-box) | The cell with its blue box in the air beside the conveyor, away from the robot | Claude Haiku 5.5 |
+| [Add a 1 m box](edits/add-1m-box) | The cell with a plain 1 m box that hides most of the robot | Gemma 4 12B |
+| [Add a cube at the origin](edits/add-cube-at-origin) | The cell with a plain 2 m cube, half below the floor, that hides most of the robot and part of the conveyor | Gemma 4 12B |
+| [Add a cube with Python](edits/add-cube-with-python) | The same change, made with `run_python` | Gemma 4 12B |
+| [Add a 2 m box](edits/add-2m-box) | The cell with a plain 2 m box, partly below the floor, that hides the robot | No AI: a test server gave the answer |
+| [A grid of 100 shapes](edits/grid-of-100-shapes) | Spheres, cylinders, cones and cubes in rows | No AI: a script wrote it, and LM Chat only read it |
 
 ## Interactive scenes
 
-Scenes that an AI makes through LM Chat and that move or react. There are none yet.
+Scenes that an AI makes through LM Chat and that should move or react. The ones that fail stay here too: they show
+what an AI can do with LM Chat today, and an AI may fix them later.
+
+| Scene | What it should do | Does it work? | Who made it |
+|---|---|---|---|
+| [Sliding door](interactive/sliding-door) | A door opens when a ball comes near and closes when it goes away | **No** | Gemma 4 12B |
+| [Ball and dominoes](interactive/ball-and-dominoes) | A ball rolls down a ramp and knocks over five dominoes | **No.** There is only code, no scene | Gemma 4 12B |
 
 ## Open a scene
 
-1. Open its file in GitHub and press **Download raw file**.
+1. Open its `.usda` file in GitHub and press **Download raw file**.
 2. In Omniverse, open it with **File > Open**.
 3. To change it with LM Chat, [install the extension](../README.md#use-lm-chat-in-omniverse-kit) and ask in
    its window.
@@ -70,12 +76,15 @@ The file stays as it is, because the [evaluations](../evals/README.md) are recor
 
 ## Add a scene
 
+Keep here what an AI makes with LM Chat, whether it works or not. Do not make scenes only to fill this folder.
+
 | Folder | What goes in it |
 |---|---|
 | `stages/` | A scene to start from. Its code and its picture have the same name. |
 | `edits/<name>/` | A scene that an AI changed through LM Chat |
-| `interactive/<name>/` | A scene that an AI made through LM Chat and that moves or reacts, with its code |
+| `interactive/<name>/` | A scene that an AI made through LM Chat and that should move or react, with its code |
 
-In the last two, add a `prompt.md` with the request word for word, the model, the version of LM Chat and what
-was checked in Omniverse, and a drawing or a screenshot if you can. Then add a line for the scene above. Leave
-out test files, private scenes, keys and personal data.
+In the last two, add a `README.md` with the request word for word, the model and the version of LM Chat, and a
+drawing or a screenshot if you can. If the scene fails, say so at the top. The reason is not needed.
+
+Then add a line for the scene above. Leave out test files, private scenes, keys and personal data.
