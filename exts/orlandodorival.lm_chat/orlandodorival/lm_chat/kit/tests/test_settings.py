@@ -456,6 +456,35 @@ class TestSettings(omni.kit.test.AsyncTestCase):
         finally:  # the settings file of this one goes away with its folder
             await extension.connect(FakeServiceFactory(ScriptedProvider()))
 
+    async def test_the_settings_stay_behind_another_tab_and_go_when_the_window_closes(self) -> None:
+        """Going to another tab of the same dock is not leaving. It has its own window, which stays docked."""
+        title, other_title = "LM Chat, one in a dock", "LM Chat, another tab"
+        chat = ChatController()
+        settings = SettingsController(settings_path=self._file, environ={})
+        with patch.object(window_module, "WINDOW_TITLE", title):
+            window = ChatWindow(chat, settings=settings)
+        other = ui.Window(other_title, width=300, height=300)
+        try:
+            await ui_test.human_delay(10)
+            handle, front = ui.Workspace.get_window(title), ui.Workspace.get_window(other_title)
+            front.dock_in(handle, ui.DockPosition.SAME)
+            await ui_test.human_delay(10)
+            window.show()
+            window.open_settings(Tab.MODEL)
+            await ui_test.human_delay(10)
+            front.focus()
+            await ui_test.human_delay(10)
+            self.assertFalse(handle.is_selected_in_dock())
+            self.assertTrue(window.settings_shown())
+            handle.visible = False  # what the close button of the window does
+            await ui_test.human_delay(10)
+            self.assertFalse(window.settings_shown())
+        finally:
+            settings.close()
+            window.destroy()
+            other.destroy()
+            await ui_test.human_delay(10)
+
     async def test_a_window_with_its_settings_is_released(self) -> None:
         """Every tab was drawn. No callback of a widget or of a model keeps the window in memory."""
         chat = ChatController()
