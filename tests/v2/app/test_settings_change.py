@@ -262,6 +262,15 @@ def test_a_permission_that_is_twice_in_the_file_stays_off(store: SettingsStore) 
     assert _written(store) == {"allow_python": False, "schema_version": 2, "save_history": False}
 
 
+def test_what_is_deep_in_a_field_that_is_not_known_stays(store: SettingsStore) -> None:
+    deep: JsonValue = []
+    for _level in range(500):
+        deep = [deep]
+    _write(store, {"later": deep})
+    store.change(_field(save_history=False))
+    assert _written(store) == {"later": deep, "save_history": False}
+
+
 def test_a_change_of_nothing_does_not_touch_the_file(store: SettingsStore) -> None:
     text = json.dumps(MESSY, indent=7)
     _write(store, text)

@@ -105,7 +105,6 @@ must not be ignored in silence.
 from __future__ import annotations
 
 import contextlib
-import copy
 import logging
 import math
 import os
@@ -648,7 +647,8 @@ def _edited(path: Path, before: bytes | None, edit: SettingsEdit) -> tuple[Setti
         new.profile()
         if _comparable(new) == _comparable(old):
             return SettingsLoad(old, None if before is None else content_digest(before)), None
-        content = encode_json(_merged(data, old, new), indent=2)
+        _merge_change(data, old, new)
+        content = encode_json(data, indent=2)
     except ValueError as error:
         raise ConfigError(f"{path.name} was not changed: {error}") from None
     with _problems() as found:
@@ -670,9 +670,8 @@ def _comparable(settings: AppSettings) -> AppSettings:
     return replace(settings, profiles=profiles, skipped_mcp_servers=None)
 
 
-def _merged(data: JsonObject, old: AppSettings, new: AppSettings) -> JsonObject:
-    """A copy of ``data``, the object of the file, that says ``new`` where ``new`` differs from ``old``."""
-    data = copy.deepcopy(data)
+def _merge_change(data: JsonObject, old: AppSettings, new: AppSettings) -> None:
+    """Make ``data``, the object of the file, say ``new`` where ``new`` differs from ``old``."""
     if _is_v1(data) and (new.profiles, new.active_profile) != (old.profiles, old.active_profile):
         _add_v2(data, old)
     before, after, builtin = (
@@ -682,7 +681,6 @@ def _merged(data: JsonObject, old: AppSettings, new: AppSettings) -> JsonObject:
     with _problems():  # a file can name a profile that it does not have: one that is added must not take over
         if _read(data).active_profile != new.active_profile:
             data["active_profile"] = new.active_profile
-    return data
 
 
 def _add_v2(data: JsonObject, settings: AppSettings) -> None:
