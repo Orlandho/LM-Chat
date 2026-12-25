@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import shutil
 import sys
@@ -38,6 +39,7 @@ from orlandodorival.lm_chat.app.settings import (
     SettingsStore,
     default_settings,
     default_settings_path,
+    to_json,
 )
 from orlandodorival.lm_chat.domain import ConfigError, Message, StreamEvent, ToolCall, ToolResult
 from orlandodorival.lm_chat.providers import ChatProvider, ProviderConfig, ProviderKind
@@ -206,12 +208,11 @@ def test_what_the_kit_prompt_quotes_turns_python_on_when_it_is_typed_as_it_is(be
 
     store = SettingsStore()
     old = default_settings() if before == "no file" else _settings()
+    store.path.parent.mkdir()
     if before == "no file":
-        store.path.parent.mkdir()
         text = whole_file
     else:
-        store.save(old)
-        text = store.path.read_text(encoding="utf-8")
+        text = json.dumps(to_json(old), indent=2)
         assert text.count('"allow_python_in_kit": false') == 1
         if before == "no field":  # as 2.0.0 wrote it
             text = re.sub(r',\s+"allow_python_in_kit": false', "", text)

@@ -83,12 +83,6 @@ def test_it_is_off_without_a_file_and_in_files_from_before(store: SettingsStore)
     assert store.live_server() == store.load().live_server == OFF
 
 
-def test_save_keeps_it(store: SettingsStore) -> None:
-    settings = replace(default_settings(), live_server=LiveServerSettings(enabled=True, port=5000))
-    store.save(settings)
-    assert store.load() == settings
-
-
 def test_the_switch_makes_a_file_that_keeps_the_defaults(store: SettingsStore) -> None:
     assert store.switch_live_server(on=True) == ON
     assert written(store) == {"schema_version": 2, "live_server": {"enabled": True, "port": 28411}}

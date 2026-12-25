@@ -32,8 +32,8 @@ second is off, with a warning, whatever the file says.
 and it is the user's decision; the CLI shows the address at the start. No message shows a value
 that can hold a password.
 
-The result builds the agent and is never written: ``SettingsStore.save`` would put into the user's
-file what holds only for this process.
+The result builds the agent and is never written: what holds only for this process has no place in the
+user's file. ``SettingsStore.change`` starts from the file for that reason.
 """
 
 from __future__ import annotations
