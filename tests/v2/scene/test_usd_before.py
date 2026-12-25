@@ -378,6 +378,20 @@ def test_an_edit_that_a_stronger_layer_hides_is_not_the_value_before(usd: UsdApi
     assert lines == [f"Set {CUBE}: size 9 -> 5", f"Set {CUBE}: size 5 -> 5"]
 
 
+def test_an_edit_into_a_variant_is_not_the_value_before(usd: UsdApi, stage: Stage) -> None:
+    """In Omniverse the edits can go into a variant, which is weaker than what the prim itself has."""
+    cube = stage.GetPrimAtPath(CUBE)
+    cube.GetAttribute("size").Set(2.0)
+    variants = cube.GetVariantSets().AddVariantSet("lod")
+    variants.AddVariant("big")
+    variants.SetVariantSelection("big")
+    stage.SetEditTarget(variants.GetVariantEditTarget())
+    lines = [describe_change(SIZE, old) for old in usd.before.values_before(stage, (SIZE, SIZE))]
+    assert lines == [f"Set {CUBE}: size 2 -> 5", SIZE_ALONE]
+    cube.GetAttribute("size").Set(5.0)
+    assert cube.GetAttribute("size").Get() == 2
+
+
 def test_a_prim_that_gets_its_values_from_an_edited_one_has_no_value_before(
     usd: UsdApi, stage: Stage
 ) -> None:
