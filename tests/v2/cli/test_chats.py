@@ -185,27 +185,21 @@ def test_a_command_line_that_makes_no_sense(chats: Chats, arguments: tuple[str, 
     assert not chats.folder.exists()
 
 
-def test_a_real_process_exports_what_another_one_saves(chats: Chats, tmp_path: Path) -> None:
-    """While the other adds turns, each export has whole turns. The key of the user is in none."""
-    chat = chats.store.load(chats.save("Cubes", 1_700_000_000.0))
+def _process(*arguments: str) -> subprocess.Popen[bytes]:
     environment = {
         **os.environ,
         "PYTHONPATH": str(REPO_ROOT / "exts" / "orlandodorival.lm_chat"),
         "OPENAI_API_KEY": KEY,
     }
+    command = [sys.executable, "-m", "orlandodorival.lm_chat.cli", *arguments]
+    return subprocess.Popen(command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def test_a_real_process_exports_what_another_one_saves(chats: Chats, tmp_path: Path) -> None:
+    """While the other adds turns, each export has whole turns. The key of the user is in none."""
+    chat = chats.store.load(chats.save("Cubes", 1_700_000_000.0))
     file = tmp_path / "cubes.json"
-    command = [
-        sys.executable,
-        "-m",
-        "orlandodorival.lm_chat.cli",
-        "--export-chat",
-        chat.id,
-        "--to",
-        str(file),
-    ]
-    with subprocess.Popen(
-        command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-    ) as process:
+    with _process("--export-chat", chat.id, "--to", str(file)) as process:
         while process.poll() is None:
             chat = chats.store.save(replace(chat, messages=(*chat.messages, *MESSAGES)))
         assert process.stdout is not None
@@ -216,3 +210,15 @@ def test_a_real_process_exports_what_another_one_saves(chats: Chats, tmp_path: P
     contents = [message["content"] for message in json.loads(text)["messages"]]
     assert contents == ["Make a cube", "Done."] * (len(contents) // 2)
     assert KEY not in text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a closed pipe is another error there")
+def test_who_reads_the_list_can_stop_early(chats: Chats) -> None:
+    """As in ``lmchat --list-chats | head``."""
+    chats.save("Cubes", 1_700_000_000.0)
+    with _process("--list-chats") as process:
+        assert process.stdout is not None
+        assert process.stderr is not None
+        process.stdout.close()
+        assert process.stderr.read() == b""
+    assert process.returncode == 0

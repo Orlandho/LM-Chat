@@ -595,8 +595,11 @@ Other limits:
 
 An exported chat can come from somebody else, so what it says is input from outside (`app/chat_files.py`, LMCHAT-57):
 
-- LM Chat reads one regular file of up to 10 MB, with up to 50,000 messages and tool calls. Anything else is refused,
-  and the saved chats stay as they were.
+- LM Chat reads one regular file of up to 10 MB, with up to 50,000 messages and tool calls, 5,000 in one turn. Anything
+  else is refused, and the saved chats stay as they were.
+- The window does not look at a path that names another computer, such as `\\server\share\chat.json`. Somebody else can
+  have written the path that you paste, and Windows may send your credentials (NTLM) to that computer. `--import-chat`
+  of the command line takes it.
 - No path in the file is used. The chat gets a new id, so it cannot take the place of another one.
 - What it says that was done or approved is only its history. An approval for the session ends when the chat opens, and
   each change is asked as in any chat. With `stage_changes` `approve-writes`, plain changes are made without asking here

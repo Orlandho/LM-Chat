@@ -32,6 +32,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ..domain.errors import ConfigError
+from ..scene.host_names import names_host
 from ..scene.user_path import expand_user
 from ..tools._text import one_line
 from ._files import (
@@ -61,14 +62,19 @@ _AROUND_A_PATH = " \t\r\n\"'\u202a\u202c"
 def export_chat(session: ChatSession, path: Path, *, overwrite: bool = False) -> bool:
     """Write ``session`` to ``path``, readable by its owner only.
 
-    Returns False, and writes nothing, if there is a file and ``overwrite`` does not say to replace it.
+    Returns False, and writes nothing, if there is a file and ``overwrite`` does not say to replace it. A
+    link stays a link.
 
     Raises:
-        ConfigError: the chat has no messages, its folder does not exist, or the file cannot be written.
+        ConfigError: the chat has no messages, its folder does not exist, there is something at ``path`` that
+            is not a file, such as a folder or a device, or the file cannot be written.
     """
     content = _content_of(session)
+    path = Path(os.path.realpath(path))
     if not _is(path.parent, stat.S_ISDIR):
         raise ConfigError(f"there is no folder {one_line(str(path.parent))}")
+    if _is(path) and not _is(path, stat.S_ISREG):
+        raise ConfigError(f"{one_line(str(path))} is not a file")
     if overwrite:
         write_atomic(path, content)
         return True
@@ -110,14 +116,20 @@ def show_folder(folder: Path) -> bool:
 
 
 def typed_path(text: str, folder: Path) -> Path:
-    """The path that a user typed or pasted. A name without a folder is one in ``folder``.
+    """The path that a user typed or pasted in the window. A name without a folder is one in ``folder``.
+
+    One that names another computer is not looked at. Somebody else can have written what the user pastes,
+    and Windows may send the user's credentials (NTLM) to the computer of a UNC path. Kit would also stand
+    still until that computer answers.
 
     Raises:
-        ConfigError: there is no path in it, or no home folder for its "~".
+        ConfigError: there is no path in it, it names another computer, or its "~" has no home folder.
     """
     cleaned = text.strip(_AROUND_A_PATH)
     if not cleaned:
         raise ConfigError("write the path of the file")
+    if names_host(cleaned):
+        raise ConfigError("write the path of a file on this computer")
     return folder / expand_user(cleaned, ConfigError)
 
 

@@ -197,6 +197,28 @@ def test_a_chat_that_was_edited_by_hand_gives_a_valid_request(seed: int) -> None
         assert all(m.content.strip() for m in messages if m.role is Role.USER)
 
 
+def test_the_work_for_the_calls_of_an_imported_chat_grows_with_their_number_only() -> None:
+    """One answer can have thousands of them there, and each request looks for their results."""
+    compared = 0
+
+    class Id(str):
+        __slots__ = ()
+        __hash__ = str.__hash__
+
+        def __eq__(self, other: object) -> bool:
+            nonlocal compared
+            compared += 1
+            return str.__eq__(self, other)
+
+    count = 300
+    calls = tuple(ToolCall(Id(f"c{i}"), "read", "{}") for i in range(count))
+    results = [Message.tool(ToolResult(Id(call.id), "read", call.id)) for call in reversed(calls)]
+    history = (Message.user("q"), Message.assistant("", calls), *results)
+    messages = conversation(history, NOW, Fit(), EFFECTS)
+    _assert_valid(messages)
+    assert compared < 20 * count
+
+
 @pytest.mark.parametrize("turns", [1, 200, 20_000])
 @pytest.mark.parametrize("length", [1, 100_000])
 def test_the_outline_of_any_history_is_bounded(turns: int, length: int) -> None:
