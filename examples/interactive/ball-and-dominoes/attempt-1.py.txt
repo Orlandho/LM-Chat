@@ -1,0 +1,110 @@
+# ===== Code 1 of 3 =====
+from px_python import *
+from omni.usd import usd_context
+from px_python.omni import px_utils
+import omni.usd
+
+stage = usd_context.get_stage()
+
+# Helper to create a prim and add physics
+def create_physics_obj(path, prim_type, translate, scale, rotation_xyz_deg=(0, 0, 0), is_static=False):
+    prim = stage.CreatePrim(path)
+    prim.GetInheritedType().Set(prim_type)
+    
+    # Set transform
+    prim.GetXform().SetTranslate(translate)
+    prim.GetXform().SetScale(scale)
+    prim.GetXform().SetRotation(rotation_xyz_deg)
+    
+    # Add Collision API
+    prim.GetCollisionAPI()
+    
+    # Add RigidBody API
+    rb_api = prim.CreateRigidBodyAPI()
+    if is_static:
+        # For static objects, we can set mass to 0 or use the 'kinematic' property
+        # In many USD physics setups, mass 0 is static.
+        rb_api.GetMassAttr().Set(0.0)
+    else:
+        # Set a reasonable mass for the ball
+        rb_api.GetMassAttr().Set(1.0)
+    
+    return prim
+
+# 1. Ground
+create_physics_obj("/World/Ground", "Cube", (0, 0, 0), (500, 10, 500), is_static=True)
+
+# 2. Ramp
+# Positioned so it goes from X=0 to X=100, Y=100 to Y=0
+# Center is at (50, 50, 0)
+create_physics_obj("/World/Ramp", "Cube", (50, 50, 0), (100, 10, 20), rotation_xyz_deg=(0, 0, -15), is_static=True)
+
+# 3. Ball
+# At the top of the ramp
+create_physics_obj("/World/Ball", "Sphere", (0, 110, 0), (5, 5, 5))
+
+# 4. Dominoes
+# Row starting at X=120
+for i in range(5):
+    create_physics_obj(f"/World/Domino_{i}", "Cube", (120 + i*10, 5, 0), (2, 10, 1))
+
+print("Scene built successfully.")
+
+# ===== Code 2 of 3 =====
+import omni.usd
+from px_python.omni import px_utils
+from omni.usd import usd_context
+
+stage = usd_context.get_stage()
+
+# Apply physics to the newly created prims
+physics_objects = [
+    ("/World/Ground", 0.0), # Mass 0 for static
+    ("/World/Ramp", 0.0),
+    ("/World/Ball", 1.0),
+    ("/World/Domino_0", 1.0),
+    ("/World/Domino_1", 1.0),
+    ("/World/Domino_2", 1.0),
+    ("/World/Domino_3", 1.0),
+    ("/World/Domino_4", 1.0),
+]
+
+for path, mass in physics_objects:
+    prim = stage.GetPrimAtPath(path)
+    if prim.IsValid():
+        # Add Collision API
+        prim.GetCollisionAPI()
+        # Add RigidBody API
+        rb_api = prim.CreateRigidBodyAPI()
+        rb_api.GetMassAttr().Set(mass)
+
+print("Physics properties applied successfully.")
+
+# ===== Code 3 of 3 =====
+import omni.usd
+from omni.usd import usd_context
+
+stage = usd_context.get_stage()
+
+physics_objects = [
+    ("/World/Ground", 0.0),
+    ("/World/Ramp", 0.0),
+    ("/World/Ball", 1.0),
+    ("/World/Domino_0", 1.0),
+    ("/World/Domino_1", 1.0),
+    ("/World/Domino_2", 1.0),
+    ("/World/Domino_3", 1.0),
+    ("/World/Domino_4", 1.0),
+]
+
+for path, mass in physics_objects:
+    prim = stage.GetPrimAtPath(path)
+    if prim.IsValid():
+        # Add Collision API
+        prim.GetCollisionAPI()
+        # Add RigidBody API
+        rb_api = prim.CreateRigidBodyAPI()
+        # Set mass
+        rb_api.GetMassAttr().Set(mass)
+
+print("Physics APIs and mass successfully applied.")

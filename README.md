@@ -335,6 +335,7 @@ in the LM Chat window, and you approve each change there:
 ## Documentation
 
 - [For reviewers](docs/REVIEWERS.md): the files that show the key decisions.
+- [Example scenes](examples/README.md): scenes to open in Omniverse, with their code.
 - [Linux server](docs/LINUX_SERVER.md): install, run as a service, use over SSH, and Docker.
 - [Security model](docs/SECURITY_MODEL.md): what is protected and what is not.
 - [QA matrix](docs/QA_MATRIX.md): what is tested, where, and what is manual.

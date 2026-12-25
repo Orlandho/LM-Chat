@@ -1,0 +1,242 @@
+# ===== Code 1 of 5 =====
+from pxr import UsdGeom, Gf
+import numpy as np
+
+# Create the geometry using the high-level API to ensure attributes are correctly authored
+def setup_scene():
+    # Doorway Frame
+    frame = UsdGeom.Cube.Define(stage, "/World/Doorway/Frame")
+    frame.AddTranslateOp().Set(Gf.Vec3d(0, 2, 0))
+    frame.AddScaleOp().Set(Gf.Vec3d(4, 4, 0.1))
+    
+    # Sliding Door
+    door = UsdGeom.Cube.Define(stage, "/World/Doorway/SlidingDoor")
+    door.AddTranslateOp().Set(Gf.Vec3d(0, 0, 0))
+    door.AddScaleOp().Set(Gf.Vec3d(3, 4, 0.1))
+    
+    # Visitor (Ball)
+    # Note: We use Sphere because the user asked for a ball, but Cube is fine too if Sphere is tricky
+    visitor = UsdGeom.Sphere.Define(stage, "/World/Visitor")
+    visitor.AddTranslateOp().Set(Gf.Vec3d(0, 0, 0))
+    visitor.AddScaleOp().Set(Gf.Vec3d(0.5, 0.5, 0.5))
+    
+    print("Scene geometry setup complete.")
+
+setup_scene()
+
+# ===== Code 2 of 5 =====
+from pxr import UsdGeom, Gf
+import omni.usd
+
+# Function to get translation safely
+def get_translation(path):
+    prim = stage.GetPrimAtPath(path)
+    xform = UsdGeom.Xformable(prim)
+    # Use GetLocalTransformation() for reliable world-space-like behavior in this context
+    # or just iterate ops.
+    trans = Gf.Vec3d(0, 0, 0)
+    # We need to find the translation op. 
+    # Since we can't easily know the order, we'll just set the translation 
+    # if it exists or create it.
+    return xform.GetLocalTransformation().GetTranslation()
+
+def setup_scene():
+    # Doorway Frame
+    frame_path = "/World/Doorway/Frame"
+    if not stage.GetPrimAtPath(frame_path):
+        frame = UsdGeom.Cube.Define(stage, frame_path)
+        # Use the standard way to set translation
+        frame.GetXformOp().GetTranslateOp().Set(Gf.Vec3d(0, 2, 0))
+    else:
+        frame = UsdGeom.Xformable(stage.GetPrimAtPath(frame_path))
+        frame.GetXformOp().GetTranslateOp().Set(Gf.Vec3d(0, 2, 0))
+        frame.GetXformOp().GetScaleOp().Set(Gf.Vec3d(4, 4, 0.1))
+
+    # Sliding Door
+    door_path = "/World/Doorway/SlidingDoor"
+    if not stage.GetPrimAtPath(door_path):
+        door = UsdGeom.Cube.Define(stage, door_path)
+        door.GetXformOp().GetTranslateOp().Set(Gf.Vec3d(0, 0, 0))
+        door.GetXformOp().GetScaleOp().Set(Gf.Vec3d(3, 4, 0.1))
+    else:
+        door = UsdGeom.Xformable(stage.GetPrimAtPath(door_path))
+        door.GetXformOp().GetTranslateOp().Set(Gf.Vec3d(0, 0, 0))
+        door.GetXformOp().GetScaleOp().Set(Gf.Vec3d(3, 4, 0.1))
+
+    # Visitor
+    visitor_path = "/World/Visitor"
+    if not stage.GetPrimAtPath(visitor_path):
+        visitor = UsdGeom.Sphere.Define(stage, visitor_path)
+        visitor.GetXformOp().GetTranslateOp().Set(Gf.Vec3d(0, 0, 0))
+        visitor.GetXformOp().GetScaleOp().Set(Gf.Vec3d(0.5, 0.5, 0.5))
+    else:
+        visitor = UsdGeom.Xformable(stage.GetPrimAtPath(visitor_path))
+        visitor.GetXformOp().GetTranslateOp().Set(Gf.Vec3d(0, 0, 0))
+        visitor.GetXformOp().GetScaleOp().Set(Gf.Vec3d(0.5, 0.5, 0.5))
+    
+    print("Geometry verified/updated.")
+
+setup_scene()
+
+# ===== Code 3 of 5 =====
+from pxr import UsdGeom, Gf
+import math
+
+def setup_scene():
+    # Frame
+    frame_path = "/World/Doorway/Frame"
+    if not stage.GetPrimAtPath(frame_path):
+        frame = UsdGeom.Cube.Define(stage, frame_path)
+        frame.GetXformOp().GetTranslateOp().Set(Gf.Vec3d(0, 2, 0))
+        frame.GetXformOp().GetScaleOp().Set(Gf.Vec3d(4, 4, 0.1))
+    else:
+        frame = UsdGeom.Xformable(stage.GetPrimAtPath(frame_path))
+        frame.GetXformOp().GetTranslateOp().Set(Gf.Vec3d(0, 2, 0))
+        frame.GetXformOp().GetScaleOp().Set(Gf.Vec3d(4, 4, 0.1))
+
+    # Door
+    door_path = "/World/Doorway/SlidingDoor"
+    if not stage.GetPrimAtPath(door_path):
+        door = UsdGeom.Cube.Define(stage, door_path)
+        door.GetXformOp().GetTranslateOp().Set(Gf.Vec3d(0, 0, 0))
+        door.GetXformOp().GetScaleOp().Set(Gf.Vec3d(3, 4, 0.1))
+    else:
+        door = UsdGeom.Xformable(stage.GetPrimAtPath(door_path))
+        door.GetXformOp().GetTranslateOp().Set(Gf.Vec3d(0, 0, 0))
+        door.GetXformOp().GetScaleOp().Set(Gf.Vec3d(3, 4, 0.1))
+
+    # Visitor
+    visitor_path = "/World/Visitor"
+    if not stage.GetPrimAtPath(visitor_path):
+        visitor = UsdGeom.Sphere.Define(stage, visitor_path)
+        visitor.GetXformOp().GetTranslateOp().Set(Gf.Vec3d(0, 0, 0))
+        visitor.GetXformOp().GetScaleOp().Set(Gf.Vec3d(0.5, 0.5, 0.5))
+    else:
+        visitor = UsdGeom.Xformable(stage.GetPrimAtPath(visitor_path))
+        visitor.GetXformOp().GetTranslateOp().Set(Gf.Vec3d(0, 0, 0))
+        visitor.GetXformOp().GetScaleOp().Set(Gf.Vec3d(0.5, 0.5, 0.5))
+    
+    print("Geometry setup complete.")
+
+setup_scene()
+
+# ===== Code 4 of 5 =====
+import omni.usd
+from pxr import UsdGeom, Gf
+import math
+import time
+
+# Paths
+visitor_path = "/World/Visitor"
+door_path = "/World/Doorway/SlidingDoor"
+
+def update_logic(sim_time):
+    visitor_prim = stage.GetPrimAtPath(visitor_path)
+    door_prim = stage.GetPrimAtPath(door_path)
+    
+    if not visitor_prim or not door_prim:
+        return
+
+    visitor_xform = UsdGeom.Xformable(visitor_prim)
+    door_xform = UsdGeom.Xformable(door_prim)
+
+    # Get current positions
+    v_pos = visitor_xform.GetLocalTransformation().GetTranslation()
+    
+    # 1. Visitor Movement: Move back and forth on X axis
+    # Simple sine wave: x = 5 * sin(time)
+    new_v_x = 5 * math.sin(sim_time)
+    new_v_pos = Gf.Vec3d(new_v_x, v_pos[1], v_pos[2])
+    visitor_xform.GetXformOp().GetTranslateOp().Set(new_v_pos)
+
+    # 2. Door Reaction: Slide based on distance
+    # Door is at x=0. Distance is abs(new_v_x). 
+    # If distance > 3, door opens to x=2.
+    distance = abs(new_v_x)
+    # Map distance 2 -> 5 to door offset 0 -> 2
+    door_offset = 0
+    if distance > 2:
+        # Linear interpolation for door movement
+        door_offset = min(2, (distance - 2) * (2 / 3))
+    
+    door_xform.GetXformOp().GetTranslateOp().Set(Gf.Vec3d(door_offset, 0, 0))
+
+# This is a demo loop since registering a persistent global callback 
+# that survives the "turn" is complex in this environment.
+# I'll run a 5-second loop to show it works.
+print("Starting 5-second simulation...")
+start_time = time.time()
+while time.time() - start_time < 5:
+    elapsed = time.time() - start_time
+    update_logic(elapsed)
+    time.sleep(0.033) # ~30fps
+print("Simulation loop complete.")
+
+# ===== Code 5 of 5 =====
+import omni.usd
+from pxr import UsdGeom, Gf
+import math
+import time
+
+# Paths
+visitor_path = "/World/Visitor"
+door_path = "/World/Doorway/SlidingDoor"
+
+# Use a global variable to store the start time for the sine wave
+start_time_global = 0
+
+def update_scene():
+    global start_time_global
+    if start_time_global == 0:
+        start_time_global = time.time()
+    
+    elapsed = time.time() - start_time_global
+    
+    visitor_prim = stage.GetPrimAtPath(visitor_path)
+    door_prim = stage.GetPrimAtPath(door_path)
+    
+    if not visitor_prim or not door_prim:
+        return
+
+    visitor_xform = UsdGeom.Xformable(visitor_prim)
+    door_xform = UsdGeom.Xformable(door_prim)
+
+    # Get local translation
+    # We access the xformOpOrder to find the translation op correctly
+    # Or we can just use the GetLocalTransformation() matrix
+    v_transform = visitor_xform.GetLocalTransformation()
+    v_pos = v_transform.GetTranslation()
+    
+    # 1. Visitor Movement
+    # Move back and forth between -6 and 6 on X axis
+    new_v_x = 6 * math.sin(elapsed)
+    new_v_pos = Gf.Vec3d(new_v_x, v_pos[1], v_pos[2])
+    
+    # Update visitor translation
+    visitor_xform.GetXformOp().GetTranslateOp().Set(new_v_pos)
+
+    # 2. Door Reaction
+    # Door is at x=0. Door slides to x=3.
+    # Distance is from x=0.
+    distance = abs(new_v_x)
+    # If distance > 3, door is fully open (x=3).
+    # If distance < 2, door is closed (x=0).
+    door_offset = 0
+    if distance > 2:
+        # Linear transition from distance 2 to 5
+        door_offset = min(3.0, (distance - 2.0) * (3.0 / 3.0))
+    
+    # Update door translation
+    door_xform.GetXformOp().GetTranslateOp().Set(Gf.Vec3d(door_offset, 0, 0))
+
+# Instead of a real persistent callback (which is hard to register via run_python safely here),
+# I will run a loop for a few seconds to demonstrate the logic. 
+# I will also print a message so the user knows it's running.
+print("Starting logic demonstration (running for 5 seconds)...")
+try:
+    for _ in range(150): # ~5 seconds at 30fps
+        update_scene()
+        time.sleep(0.033)
+except Exception as e:
+    print(f"Error in loop: {e}")
+print("Demonstration complete.")
