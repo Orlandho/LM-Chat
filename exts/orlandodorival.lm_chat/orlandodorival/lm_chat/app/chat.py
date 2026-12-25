@@ -62,7 +62,9 @@ Saved chats (``app.sessions.SessionManager``, when chat history is on):
       offers "Discard and continue", a separate button, for that one action. Clicking
       the original control again only tries to save again, and any other action
       withdraws the offer. Nothing unsaved is dropped without that button.
-    - Opening, deleting and starting a chat are refused while a turn is running.
+    - Opening, deleting, starting, exporting and importing a chat are refused while a turn is running.
+    - ``export_chat`` writes what is on the screen, whether it is saved or not, to a file for the user, and
+      ``import_chat`` saves the chat of such a file as a new one and opens it (``app.chat_files``).
     - The start shows the newest chat at once. When there are many that it has to read, the older ones come
       into the list a moment later (``_list_the_rest``).
     - Storage problems (a corrupt file moved to quarantine, a failed save) become
@@ -86,6 +88,7 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from functools import partial
+from pathlib import Path
 from typing import Protocol
 
 from ..agent.approval import STAGE_CHANGES_NOTES, SessionApproval, StageChanges
@@ -95,6 +98,7 @@ from ..agent.loop import AgentLoop
 from ..domain.errors import ConfigError
 from ..domain.events import StreamError
 from ..domain.messages import Message, Role
+from .chat_files import too_large_to_import
 from .history import SessionSummary
 from .problems import END_NOTICES, ModelServer, Problem, Retry, bug_problem, turn_problem
 from .sessions import SessionManager
@@ -104,6 +108,8 @@ __all__ = [
     "CONNECTING",
     "DISCARD_LABEL",
     "END_NOTICES",
+    "EXPORT_NOTE",
+    "IMPORT_NOTE",
     "THINKING",
     "ChatController",
     "ChatView",
@@ -123,6 +129,14 @@ CONNECTING = "Connecting..."
 
 THINKING = "Thinking..."
 """The status while a turn runs."""
+
+EXPORT_NOTE = "It has all that you and the scene said in this chat, and none of the keys of your settings."
+"""What an exported file has: the user may be about to send it to somebody."""
+
+IMPORT_NOTE = (
+    "This chat was imported. The model gets all of it with your next message. What it says that was done or "
+    "approved is only its history."
+)
 
 _CANNOT_SEND = "Cannot send yet."
 _NOT_SENT = "The message was not sent."
@@ -721,6 +735,43 @@ class ChatController:
         else:
             self._show_sessions()
         return True
+
+    def export_chat(self) -> bool:
+        """Write the chat on screen to a file for the user, and say where. False when refused or it failed."""
+        self.withdraw_discard()
+        if self._sessions is None or self._refused_while_busy("export this chat"):
+            return False
+        try:
+            path = self._sessions.export_current(self._history)
+        except ConfigError as exc:
+            self.notify(f"The chat was not exported: {exc}.")
+            return False
+        large = " It is too large to import it again." if too_large_to_import(path) else ""
+        self._show_notice(f"This chat is now also in {path}. {EXPORT_NOTE}{large}")
+        return True
+
+    def import_chat(self, typed: str) -> bool:
+        """Save the chat of the exported file at the path ``typed`` as a new one, and open it.
+
+        False when refused or it failed. If the chat on screen cannot be saved, the new one is just listed.
+        """
+        self.withdraw_discard()
+        if self._sessions is None or self._refused_while_busy("import a chat"):
+            return False
+        try:
+            session = self._sessions.import_file(typed)
+        except ConfigError as exc:
+            self.notify(f"No chat was imported. {exc}.")
+            return False
+        self._show_sessions()
+        if self.open_session(session.id):
+            self.notify(IMPORT_NOTE)
+        return True
+
+    @property
+    def exports_directory(self) -> Path | None:
+        """Where ``export_chat`` writes, and where ``import_chat`` looks for a name without a folder."""
+        return None if self._sessions is None else self._sessions.store.exports_directory
 
     def _refused_while_busy(self, action: str) -> bool:
         if not self.busy:

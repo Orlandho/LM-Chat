@@ -57,6 +57,7 @@ from pathlib import Path
 
 from ..domain.errors import ConfigError
 from ..domain.messages import Message, Role
+from .chat_files import export_to_folder, import_chat, typed_path
 from .history import (
     DEFAULT_TITLE,
     ChatSession,
@@ -396,6 +397,33 @@ class SessionManager:
         self._current = self._fresh()
         self._split = None
         return True
+
+    def export_current(self, messages: Sequence[Message]) -> Path:
+        """Write the current session, with ``messages``, to a new file for the user. Returns its path.
+
+        They can be more than what is saved: a turn that a provider error ended is on the screen too.
+
+        Raises:
+            ConfigError: there are no messages, or the file could not be written.
+        """
+        self.finish_save()
+        session = self._current
+        if tuple(messages) != session.messages:
+            session = self._with(messages)
+        return export_to_folder(session, self._store.exports_directory)
+
+    def import_file(self, typed: str) -> ChatSession:
+        """Save the chat of an exported file as a new one, which is then in the list. The current one stays.
+
+        ``typed``: what the user wrote as its path (``app.chat_files.typed_path``).
+
+        Raises:
+            ConfigError: nothing was imported; the message says why.
+        """
+        self.finish_save()
+        session = import_chat(self._store, typed_path(typed, self._store.exports_directory))
+        self._index[session.id] = _summary(session)
+        return session
 
     def record(self, messages: Sequence[Message]) -> None:
         """Set the messages of the current session and save it.

@@ -68,8 +68,12 @@ if its start looks like a chat.
 ``scan`` reads only the files that are new or changed since the last time: ``_chat_index`` has the
 rest. The first scan of a folder has to read them all, so a host that cannot wait gives it a limit, and
 a thread does the rest (``SessionManager.restore_latest``). Session files have no size limit: what was
-saved can be read again. ``MAX_IMPORT_BYTES`` limits ``import_json`` only, and ``export_json`` writes the
-v2 object, which 2.0.2 can import.
+saved can be read again.
+
+``export_json`` gives the v2 object, which 2.0.2 can import too. What ``import_json`` gets is input from
+outside: it has limits (``MAX_IMPORT_BYTES``, ``MAX_IMPORT_ENTRIES``), the chat always gets an id of ours,
+so no text can replace a chat or hide one, and its times are not in the future. ``app.chat_files`` has
+the files.
 
 Only messages are stored: the provider settings, and with them API keys and request
 headers, never reach a session file.
@@ -118,8 +122,10 @@ from ._files import (
 
 __all__ = [
     "DEFAULT_TITLE",
+    "EXPORTS_DIR",
     "LINES_SCHEMA_VERSION",
     "MAX_IMPORT_BYTES",
+    "MAX_IMPORT_ENTRIES",
     "MAX_TITLE_CHARS",
     "QUARANTINE_DIR",
     "SCHEMA_VERSION",
@@ -148,6 +154,8 @@ LINES_SCHEMA_VERSION = 3  # of the files with one JSON object per line
 DEFAULT_TITLE = "New chat"
 MAX_TITLE_CHARS = 120  # longer titles in a file are cut when it is read
 MAX_IMPORT_BYTES = 10_000_000  # as v1: a bound on memory for one imported text
+MAX_IMPORT_ENTRIES = 50_000  # and on what is made of it: messages, tool calls and parts of an answer
+EXPORTS_DIR = "exports"
 STORAGE_PATH_VARIABLE = "LM_CHAT_STORAGE_PATH"
 QUARANTINE_DIR = "quarantine"
 _UNSAFE_ID_CHARS = re.compile(r"[^A-Za-z0-9_-]")
@@ -289,20 +297,20 @@ class _NoTimeError(ConfigError):
     """The file has to be read, and there is no time left for it."""
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class _Seen:
-    """What a scan has found so far. ``stop_at``: when it stops reading, once it has read one session."""
+    """What a scan has found so far. ``stop_at``: when it stops reading, once it has ``read`` one session."""
 
     stop_at: float | None
     found: dict[str, IndexEntry] = field(default_factory=dict[str, IndexEntry])
     corrupt: list[str] = field(default_factory=list[str])
     unreadable: list[str] = field(default_factory=list[str])
     unread: list[str] = field(default_factory=list[str])
-    read_one: bool = False
+    read: list[str] = field(default_factory=list[str])
 
     @property
     def is_late(self) -> bool:
-        return self.stop_at is not None and self.read_one and time.monotonic() >= self.stop_at
+        return self.stop_at is not None and bool(self.read) and time.monotonic() >= self.stop_at
 
 
 class HistoryStore:
@@ -331,6 +339,11 @@ class HistoryStore:
     def quarantine_directory(self) -> Path:
         """Where ``quarantine`` moves corrupt session files."""
         return self._directory / QUARANTINE_DIR
+
+    @property
+    def exports_directory(self) -> Path:
+        """Where the window puts the chats that the user exports. Nothing here lists or deletes them."""
+        return self._directory / EXPORTS_DIR
 
     def list_sessions(self) -> tuple[SessionSummary, ...]:
         """Return stored sessions, newest first. Unreadable files are skipped with a warning."""
@@ -392,7 +405,8 @@ class HistoryStore:
         else:
             if entry is not None:
                 seen.found[path.name] = entry
-                seen.read_one = seen.read_one or entry is not noted
+                if entry is not noted:
+                    seen.read.append(path.name)
         return True
 
     def _entry(self, path: Path, known: IndexEntry | None, *, may_read: bool) -> IndexEntry | None:
@@ -650,33 +664,39 @@ class HistoryStore:
         return json.dumps(session_to_json(self.load(session_id)), ensure_ascii=False, indent=2)
 
     def import_json(self, text: str) -> ChatSession:
-        """Store a session from exported JSON (v1 or v2). A taken id gets a new one.
+        """Store a session from exported JSON (v1 or v2) under a new id.
 
         Raises:
-            ConfigError: the text is too large or is not a valid session.
+            ConfigError: the text is too large or is not a valid session, and nothing was written; or
+                the file could not be written.
         """
         # "surrogatepass": exported text can hold a lone surrogate, which plain UTF-8 refuses.
         if len(text.encode("utf-8", "surrogatepass")) > MAX_IMPORT_BYTES:
-            raise ConfigError(f"the session is larger than {MAX_IMPORT_BYTES} bytes")
+            raise ConfigError(f"it is larger than {MAX_IMPORT_BYTES // 1_000_000} MB")
         try:
             decoded: object = json.loads(text)
         except json.JSONDecodeError as exc:
             raise ConfigError(f"not valid JSON (line {exc.lineno}, column {exc.colno})") from None
         except (ValueError, RecursionError):  # e.g. an integer over the digit limit, deep nesting
             raise ConfigError("not JSON this app can read") from None
-        if not isinstance(decoded, dict):
-            raise ConfigError("a session must be a JSON object")
-        session = session_from_json(cast("JsonObject", decoded), new_session_id())
-        try:
-            session_id = safe_session_id(session.id)
-        except ValueError:
-            session_id = new_session_id()
-        taken = any(self._path(session_id, suffix).exists() for suffix in (_LINES, _OLD))
-        if taken or self._old_file(session_id) is not None:
-            session_id = new_session_id()
-        session = replace(session, id=session_id, legacy=False)
-        ensure_private_dir(self._directory)
-        return self.save(session)
+        if not isinstance(decoded, dict) or not _is_a_chat(data := cast("JsonObject", decoded)):
+            raise ConfigError("it is not a chat of LM Chat")
+        if _entry_count(data["messages"]) > MAX_IMPORT_ENTRIES:
+            raise ConfigError(f"it has more than {MAX_IMPORT_ENTRIES} messages and tool calls")
+        now = time.time()
+        session = session_from_json(data, "", now)
+        if not session.messages:
+            raise ConfigError("it has no messages")
+        updated = min(session.updated_at, now)  # one in the future would open first at every start
+        return self.save(
+            replace(
+                session,
+                id=new_session_id(),
+                created_at=min(session.created_at, updated),
+                updated_at=updated,
+                legacy=False,
+            )
+        )
 
     def _read(self, path: Path, session_id: str | None = None, *, wait_for_lock: bool = False) -> ChatSession:
         """Read one session file. The file name is the id, if ``session_id`` is not another one.
@@ -799,6 +819,14 @@ def _starts_as_a_chat(path: Path, *, wait_for_lock: bool) -> bool:
 def _is_a_chat(data: JsonObject) -> bool:
     """Whether ``data`` says that it is a chat of LM Chat, v2 or v1, of any version."""
     return "messages" in data and ("schema_version" in data or "session_id" in data)
+
+
+def _entry_count(messages: JsonValue) -> int:
+    """How many messages there are, with their tool calls, blocks and reasoning."""
+    if not isinstance(messages, list):
+        return 0
+    parts = [m.get(k) for m in messages if isinstance(m, dict) for k in ("tool_calls", "blocks", "reasoning")]
+    return len(messages) + sum(len(part) for part in parts if isinstance(part, list))
 
 
 def _disappeared(path: Path) -> ConfigError:
