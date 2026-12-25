@@ -119,7 +119,7 @@ renders the viewport asynchronously, so the two can differ. Target: 60 frames pe
 
 ## Not tested
 
-- Scenarios 9 and 10 with a second real model, and all the checks of scenario 1. Scenarios 2 to 8 ran with Gemini:
+- Scenarios 9 and 10, and scenario 1 in full, with a second real model. Scenarios 2 to 8 ran with Gemini:
   [gemini.md](gemini.md#in-kit).
 - A person at the keyboard and mouse: all input was scripted.
 - The server stopping in the middle of an answer.

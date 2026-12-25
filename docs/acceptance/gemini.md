@@ -12,8 +12,8 @@ The TypeScript agent has its own adapter: its run is in [ts/agent/README.md](../
 
 ## The adapter
 
-19:25 (Lima), outside Kit, Python 3.14. One run at this commit, exit code 0. An earlier run, on 2026-12-18 with a key
-that was not valid, was rejected with a 401 at the list of models, before any call to the model
+19:25 (Lima), outside Kit, Python 3.14. One run at this commit, exit code 0. An earlier run, with a key that was not
+valid, was rejected with a 401 at the list of models, before any call to the model
 ([PR #171](https://github.com/Orlandho/LM-Chat/pull/171) quotes the output).
 
 ```bash
