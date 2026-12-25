@@ -442,6 +442,19 @@ async def test_a_failed_message_can_be_sent_again_over_another_connection() -> N
     await host.close()
 
 
+async def test_after_a_failed_turn_the_server_of_new_settings_has_its_own_card() -> None:
+    """The user changed the address, and nobody answers there either. The first card names the old one."""
+    host, old, new = Host(), Model([LOST]), Model(error=OFF)
+    await _connect(host, Named(old.client))
+    await host.chat("Make a cube")
+    await _connect(host, Named(new.client, base_url="http://gpu.example:8000/v1"))
+    assert [(problem.text.split(":")[0], problem.retry) for problem in host.view.problems] == [
+        ("Nobody answered at localhost", Retry.MESSAGE),
+        ("Nobody answered at gpu.example", Retry.SERVER),
+    ]
+    await host.close()
+
+
 # MCP servers
 
 

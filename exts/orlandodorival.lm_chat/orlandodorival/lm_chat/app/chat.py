@@ -466,14 +466,15 @@ class ChatController:
     def problems(self) -> tuple[Problem, ...]:
         """What is wrong now, for the view.
 
-        After a turn that failed, it is not said twice that the server of the model cannot be reached.
+        After a turn that failed, it is not said twice that the server of the model cannot be reached. That
+        of other settings can be another server.
         """
         if self._in_turn:
             return ()
-        known = self._turn_problem is not None and self._loop is not None
-        return tuple(
-            filter(None, (self._turn_problem, None if known else self._server_problem, self._mcp_problem))
-        )
+        turn, server = self._turn_problem, self._server_problem
+        if turn is not None and server is not None and self._loop is not None and turn.text == server.text:
+            server = None
+        return tuple(filter(None, (turn, server, self._mcp_problem)))
 
     def show_mcp_problem(self, problem: Problem | None, *, is_news: bool = True) -> None:
         """Say which MCP servers did not start, until the next turn. None: all of them run now.
