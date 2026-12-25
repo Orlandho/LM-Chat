@@ -77,7 +77,7 @@ def test_every_button_can_be_read_also_with_the_mouse_on_it(label: str) -> None:
         (theme.TEXT, theme.WINDOW),  # what is typed in the prompt
         (theme.SECONDARY, theme.WINDOW),  # a folded line
         (theme.SECONDARY, theme.PILL),  # with the mouse on it
-        (theme.ASK_TEXT, theme.BAR),  # a long list of changes, in the box that scrolls
+        (theme.ASK_TEXT, theme.BAR),  # the changes, in their box
         (theme.SECONDARY, theme.ASK_CARD),  # the folded arguments in the card
         (theme.ASK_TEXT, _color("Button::deny:disabled", "background_color")),
         (theme.APPROVE_TEXT, _color("Button::approve:disabled", "background_color")),

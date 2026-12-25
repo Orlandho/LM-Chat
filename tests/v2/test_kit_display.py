@@ -62,6 +62,21 @@ def test_whatever_scrolls_in_a_question_says_that_there_is_more() -> None:
     assert scrolling == ["_box"]
 
 
+def test_what_a_call_says_is_always_in_the_box_of_the_card() -> None:
+    """There, no line of it can pass for one of LM Chat."""
+    source = Path(_display.__file__).with_name("approval.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    boxes = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.With) and ast.unparse(node.items[0].context_expr).startswith("_box(")
+    ]
+    inside = [ast.unparse(node) for box in boxes for node in ast.walk(box) if isinstance(node, ast.Call)]
+    everywhere = [ast.unparse(node) for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    for call in ("self._build_rows(changes)", "_text(text, 'ask_detail', identifier)"):
+        assert inside.count(call) == everywhere.count(call) == 1, call
+
+
 @pytest.mark.parametrize(
     ("text", "characters", "start", "middle"),
     [

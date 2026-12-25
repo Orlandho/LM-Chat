@@ -70,7 +70,8 @@ Who enforces it:
     the paths, the names and every digit of the values. It does not say the value of before, because the operation
     does not. Deletions among other changes are named at the top. For code and MCP calls, the whole preview, in a
     box that scrolls. Also the tool, its effect, why it always asks if it does, and the raw arguments on demand.
-    Nothing is cut: texts wrap, and a long one is in a box that scrolls and says that there is more.
+    Nothing is cut: texts wrap, and a long one is in a box that scrolls and says that there is more. The changes,
+    the code and the arguments are in a box of another color, so that no value can pass for a line of LM Chat.
   - **Which clicks count.** A question can come up under the mouse, or move there, just when the user clicks on
     something else. So Approve, Deny and the box for the session take a click only once the card has stood in the same
     place for about half a second, and only if it is still there. Until then they are off. A click for an earlier

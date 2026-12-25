@@ -14,6 +14,9 @@ An approval that is cut, or that hides a part, would be a security problem. So:
       long goes into a box that scrolls on its own, which says so. How long it is can only be estimated here
       (``wrapped_lines``), and wide letters take more lines than that. So no box has a height of its own
       without saying that it scrolls.
+    - What comes from the model or from the stage is always in a dark box, and what LM Chat says is never in
+      one. A value can fill a line up with spaces and go on in the next one with "LM Chat checked this".
+      Without the box, that line would look like one of the card.
     - Approve, Deny and the box for the session are off (``enabled``) while no click counts, so what the user
       sees is what happens. ``WindowApproval`` checks each click all the same.
 
@@ -156,13 +159,8 @@ class ApprovalCard:
         self._controls += (deny, self._approve)
 
     def _build_changes(self, changes: tuple[str, ...]) -> None:
-        """As high as they are, or in a box if they would push the buttons far down."""
-        room = self._width - _NUMBER_WIDTH - _GAP
-        lines = sum(wrapped_lines(change, room) for change in changes)
-        if lines <= _BOX_LINES:
-            self._build_rows(changes)
-            return
-        with _box(lines), ui.HStack(height=0):
+        room = self._width - _NUMBER_WIDTH - 3 * _GAP - _SCROLLBAR
+        with _box(sum(wrapped_lines(change, room) for change in changes)), ui.HStack(height=0):
             ui.Spacer(width=_GAP)
             self._build_rows(changes)
             ui.Spacer(width=_GAP)
@@ -171,10 +169,12 @@ class ApprovalCard:
     def _build_rows(changes: tuple[str, ...]) -> None:
         # The number has a column of its own, so a text with many spaces cannot pass for the next change.
         with ui.VStack(height=0, spacing=4):
+            ui.Spacer(height=2)
             for number, change in enumerate(changes, start=1):
                 with ui.HStack(height=0, spacing=_GAP):
                     ui.Label(f"{number}.", name="ask", width=_NUMBER_WIDTH, height=0)
                     _text(change, "ask", "lm_chat_approval_summary")
+            ui.Spacer(height=2)
 
     @property
     def ready(self) -> bool:
