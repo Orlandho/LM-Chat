@@ -21,6 +21,9 @@ Output: the conversation goes to stdout (text, or JSON lines with ``--json``); t
 banner, approval prompts and errors go to stderr. No API key is ever printed: the
 banner shows where a key comes from (``ProviderProfile.key_source``), never its value. The record of
 what the agent did (``app.activity``) goes to stderr too, and only when it is asked for.
+
+Settings that change while the session is open (LMCHAT-126): before each message the runner looks at the
+settings file, with ``app.settings_in_use``, which has the rules. The options of this run stay above the file.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ import signal
 import sys
 import threading
 from collections.abc import Generator, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from types import FrameType
 from typing import Any, TextIO
@@ -44,6 +48,7 @@ from ..app.activity import ACTIVITY_LOGGER
 from ..app.compose import ProviderFactory
 from ..app.environment import BASE_URL_VARIABLE, NoHomeError, variable
 from ..app.settings import ActivityLog, AppSettings
+from ..app.settings_in_use import SettingsInUse
 from ..domain.errors import ConfigError, LMChatError, SceneUnavailableError
 from ..providers.base import redact_url
 from ..providers.presets import create_provider
@@ -159,7 +164,7 @@ class _Runner:
     def __init__(
         self,
         options: CliOptions,
-        settings: AppSettings,
+        in_use: SettingsInUse,
         stage: EditableStage,
         streams: tuple[TextIO, TextIO, TextIO],
         *,
@@ -167,7 +172,8 @@ class _Runner:
         provider_factory: ProviderFactory,
     ) -> None:
         self._options = options
-        self._settings = settings
+        self._in_use = in_use
+        self._settings = in_use.settings  # those of the start
         self._stage = stage
         self._in, self._out, self._err = streams
         self._environ = environ
@@ -255,6 +261,7 @@ class _Runner:
             save_as=options.save_as,
             overwrite=options.overwrite,
             prompt=PROMPT + ends,
+            before_turn=partial(self._follow_settings, session, gate, sink),
         )
         self._console = console
         try:
@@ -272,6 +279,26 @@ class _Runner:
             self._console = None
             self._closing = True
             await session.aclose()
+
+    async def _follow_settings(
+        self, session: StageSession, gate: TerminalApprovalGate, sink: EventSink
+    ) -> None:
+        """Tell the user what changed in the settings, and use it for the next turn.
+
+        Raises:
+            LMChatError: there is no connection with the new settings.
+        """
+        change = self._in_use.look()
+        for text in () if change is None else change.notices:
+            sink.notice("settings", text)
+        reconnect = not session.connected or (change is not None and change.reconnect)
+        if not reconnect and (change is None or not change.changed):
+            return
+        if reconnect:
+            await session.disconnect()  # also if there are no settings to connect with
+        settings = self._in_use.settings
+        gate.follow(settings.stage_changes)
+        await session.change_settings(settings, enable_python=settings.allow_python, reconnect=reconnect)
 
     def _banner(self, session: StageSession, gate: TerminalApprovalGate, sink: EventSink) -> None:
         profile = self._settings.profile()
@@ -343,10 +370,11 @@ def _target_problem(target: Path, options: CliOptions) -> str | None:
 
 def _prepare(
     options: CliOptions, environ: Mapping[str, str], err: TextIO
-) -> tuple[AppSettings, EditableStage] | int:
+) -> tuple[SettingsInUse, EditableStage] | int:
     """Settings and the open stage, or the exit code of the problem (already reported)."""
+    in_use = SettingsInUse(options.settings, lambda: resolve_settings(options, environ), environ=environ)
     try:
-        settings = resolve_settings(options, environ)
+        _ = in_use.settings  # reads them
     except ConfigError as error:
         _error(err, str(error))
         return EXIT_USAGE
@@ -365,7 +393,7 @@ def _prepare(
     except SceneUnavailableError as error:
         _error(err, f"--stage: {error}")
         return EXIT_USAGE
-    return settings, stage
+    return in_use, stage
 
 
 def main(
@@ -397,10 +425,8 @@ def main(
     prepared = _prepare(options, env, err)
     if isinstance(prepared, int):
         return prepared
-    settings, stage = prepared
-    runner = _Runner(
-        options, settings, stage, (inp, out, err), environ=env, provider_factory=provider_factory
-    )
+    in_use, stage = prepared
+    runner = _Runner(options, in_use, stage, (inp, out, err), environ=env, provider_factory=provider_factory)
 
     handler = logging.StreamHandler(err)
     handler.setFormatter(_LogFormatter(_LOG_FORMAT))
@@ -409,7 +435,7 @@ def main(
     package_logger.addHandler(handler)
     try:
         with (
-            _activity_shown(err, settings),
+            _activity_shown(err, in_use.settings),
             handled_by(runner.on_sigint, [signal.SIGINT] if on_main_thread else []),
             handled_by(runner.on_stop_signal, stop_signals() if on_main_thread else []),
         ):

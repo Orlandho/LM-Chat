@@ -199,6 +199,28 @@ async def test_what_always_asks_with_the_file_has_no_answer_for_all(answer: str)
     assert "[a]ll" not in out.getvalue()
 
 
+async def test_the_terminal_asks_again_when_the_setting_goes_down() -> None:
+    """Also for a user who answered "a" before."""
+    gate, _out, seen = _gate("a\nn\n", stage_changes=StageChanges.ASK)
+    assert await gate.request(WRITE) is ApprovalDecision.APPROVED
+    gate.follow(StageChanges.ASK)  # another setting changed
+    assert await gate.request(WRITE) is ApprovalDecision.APPROVED
+    gate.follow(StageChanges.DENY_ALL)
+    assert await gate.request(WRITE) is not ApprovalDecision.APPROVED
+    gate.follow(StageChanges.ASK)
+    assert await gate.request(WRITE) is ApprovalDecision.DENIED
+    assert [decision for _call, decision, _source in seen][-1] is ApprovalDecision.DENIED
+
+
+@pytest.mark.parametrize("policy", [ApprovalPolicy.APPROVE_WRITES, ApprovalPolicy.DENY_ALL])
+async def test_a_setting_that_changes_says_nothing_against_an_option(policy: ApprovalPolicy) -> None:
+    gate, _out, _seen = _gate(policy=policy)
+    before = [await gate.request(request) for request in (WRITE, EXTERNAL)]
+    for setting in StageChanges:
+        gate.follow(setting)
+        assert [await gate.request(request) for request in (WRITE, EXTERNAL)] == before
+
+
 async def test_the_file_approves_plain_changes_with_nobody_to_ask_and_refuses_the_rest() -> None:
     gate, out, seen = _gate("y\ny\n", interactive=False, stage_changes=StageChanges.APPROVE_WRITES)
     answers = await _answers(gate, WRITE, SCRIPT, EXTERNAL)
