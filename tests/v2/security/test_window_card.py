@@ -124,7 +124,7 @@ async def test_who_refuses_changes_in_the_settings_is_not_asked_any_more(usd: Us
     chat.answers_with(tool_round(("c1", *DELETE), other), text_round("Done."))
     async with chat.turn() as turn:
         await chat.looks()
-        chat.session.allow_less(StageChanges.DENY_ALL, python_off=False)
+        chat.session.allow_less(StageChanges.DENY_ALL, chosen=True, python_off=False)
         await chat.looks()
         assert not chat.click()
         texts = [result.content for result in results(await asyncio.wait_for(turn, TURN_LIMIT_S))]

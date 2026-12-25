@@ -502,10 +502,10 @@ async def test_a_question_goes_away_when_the_settings_come_to_refuse_its_call(
         await desk.looks()
         if what == "changes refused":
             by = DecidedBy.SETTING_DENY_ALL
-            desk.session.allow_less(StageChanges.DENY_ALL, python_off=False)
+            desk.session.allow_less(StageChanges.DENY_ALL, chosen=True, python_off=False)
         else:
             by = DecidedBy.SETTING_PYTHON_OFF
-            desk.session.allow_less(None, python_off=True)
+            desk.session.allow_less(StageChanges.ASK, chosen=False, python_off=True)
         await desk.looks(1)
         assert task.done() is (what == "changes refused" or request_ is CODE)
         if task.done():
@@ -518,7 +518,7 @@ async def test_a_yes_does_not_count_after_the_settings_refused(desk: Desk) -> No
     """Also before the next look at the card, and with the box for the session."""
     async with desk.asking() as task:
         await desk.looks()
-        desk.session.allow_less(StageChanges.DENY_ALL, python_off=False)
+        desk.session.allow_less(StageChanges.DENY_ALL, chosen=True, python_off=False)
         assert desk.click(remember=True)
         assert await task is AUTO_DENIED
     assert desk.told == [DecidedBy.SETTING_DENY_ALL]

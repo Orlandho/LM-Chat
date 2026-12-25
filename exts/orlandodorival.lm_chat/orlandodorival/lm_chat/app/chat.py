@@ -542,9 +542,9 @@ class ChatController:
         """
         self._approval.choose_again()
 
-    def allow_less(self, rule: StageChanges | None, *, python_off: bool) -> None:
-        """The user took something away in the settings of this window. See ``SessionApproval.allow_less``."""
-        self._approval.allow_less(rule, python_off=python_off)
+    def allow_less(self, rule: StageChanges, *, chosen: bool, python_off: bool) -> None:
+        """The user clicked in the settings of this window. See ``SessionApproval.allow_less``."""
+        self._approval.allow_less(rule, chosen=chosen, python_off=python_off)
 
     def _show_approval(self) -> None:
         self._render(lambda view: view.show_session_approval(self._approval.active))

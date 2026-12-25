@@ -16,7 +16,8 @@ both without Kit, where pytest covers them. The colors are in ``_theme``. Here i
       running.
     - omni.ui cannot show some text: all of it goes through ``displayable``. Any other error is
       logged and reported in a notice by the controller (``ChatController._render``).
-    - While stage changes are approved for the session, a row says so and "Ask again" withdraws it.
+    - While stage changes are approved for the session or by the settings, a row says that they run without
+      asking, and "Ask again" withdraws it.
     - The approval of a change is asked in a card at the end of the chat (``approval.ApprovalCard``). When it
       comes up, the window comes to the front and turns to the chat, and what was typed stays, also in the
       settings. While it waits, the saved chats give their room to it, the header and the status say so, a
@@ -479,7 +480,7 @@ class ChatWindow(ChatView, QuestionView):
         )
         with self._approval_row:
             ui.Spacer(width=_MARGIN - 8)
-            ui.Label("Stage changes are approved for this session.", name="notice", word_wrap=True)
+            ui.Label("Stage changes run without asking.", name="notice", word_wrap=True)
             ui.Button(
                 "Ask again",
                 width=90,
@@ -588,7 +589,7 @@ class ChatWindow(ChatView, QuestionView):
         return text
 
     def session_approval_shown(self) -> bool:
-        """True while the window says that stage changes are approved for this session."""
+        """True while the window says that stage changes run without asking."""
         shown: bool = self._approval_row.visible
         return shown
 
@@ -870,9 +871,13 @@ class ChatWindow(ChatView, QuestionView):
             button.text = fitted(text, width - around)
 
     def _on_visibility_changed(self, visible: bool) -> None:
-        """The user closed the window: they left the settings, so no key and no token stays there."""
-        if not visible:
-            self.close_settings()
+        """The user closed the window: they left the settings, so no key and no token stays there.
+
+        Nor a key that was typed before a question of the chat took their place.
+        """
+        if not visible and self._settings is not None:
+            self._settings.leave()
+            self._turn_to_settings(False)
 
     def _on_prompt_changed(self, _model: object) -> None:
         self._hint.visible = not self.prompt_text()

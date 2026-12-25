@@ -141,9 +141,11 @@ def is_ticked(*names: str) -> bool:
 
 
 def seen_widgets(widget: Any) -> Iterator[Any]:  # noqa: ANN401 - omni has no stubs
-    """``widget`` and all that is in it, without what is hidden."""
+    """``widget`` and all that is in it, without what is hidden or folded: that has no size yet."""
     if widget is not None and widget.visible:
         yield widget
+        if isinstance(widget, ui.CollapsableFrame) and widget.collapsed:
+            return
         for child in cast("list[Any]", ui.Inspector.get_children(widget)):
             yield from seen_widgets(child)
 
@@ -387,13 +389,15 @@ class TestSettings(omni.kit.test.AsyncTestCase):
             self.assertLessEqual(widget.screen_position_x + widget.computed_width, right + 1, what)
 
     async def test_a_question_turns_the_window_to_the_chat_and_what_was_typed_stays(self) -> None:
-        """No click counts while the settings are in front, also if the user goes back there meanwhile."""
+        """No click counts while the settings are in front, also if the user goes back there meanwhile.
+
+        A key that was typed does not stay when the user closes the window in place of going back.
+        """
         call = ToolCall("c1", "apply_scene_ops", "{}")
         tool = RecordingTool(call.name, ToolEffect.WRITE)
         extension = self._extension
-        await extension.connect(
-            FakeServiceFactory(ScriptedProvider([_tool_round(call), _text_round("Done.")]), [tool])
-        )
+        rounds = [_tool_round(call), _text_round("Done.")]
+        await extension.connect(FakeServiceFactory(ScriptedProvider([*rounds, *rounds]), [tool]))
         await self._open(Tab.MODEL)
         _field("profile.default_model").model.set_value("another-model")
         _field("key").model.set_value(_SECRET)
@@ -421,6 +425,16 @@ class TestSettings(omni.kit.test.AsyncTestCase):
         self.assertEqual(field_text("profile.default_model"), "another-model")
         self.assertEqual(field_text("key"), "")  # this time it was the user who left
 
+        _field("key").model.set_value(_SECRET)
+        turn = _require(extension.controller.submit("Change it again"), "turn")
+        self.assertTrue(await _wait_until(lambda: extension.approval.pending is not None))
+        ui.Workspace.get_window(WINDOW_TITLE).visible = False  # that says no
+        await asyncio.wait_for(turn, timeout=10)
+        self.assertEqual(len(tool.runs), 1)
+        extension.window.show()
+        await self._open()
+        self.assertEqual(field_text("key"), "")
+
     async def test_who_refuses_changes_in_the_settings_is_not_asked_any_more(self) -> None:
         """The change that waits is refused at once, and its card is gone when the user comes back."""
         op = {"action": "create_prim", "path": "/RefusedBox", "prim_type": "Cube"}
@@ -443,6 +457,35 @@ class TestSettings(omni.kit.test.AsyncTestCase):
             self.assertIsNone(ui_test.find(_APPROVE))
         finally:  # the settings file of this one goes away with its folder
             await extension.connect(FakeServiceFactory(ScriptedProvider()))
+
+    async def test_the_settings_stay_behind_another_tab_and_go_when_the_window_closes(self) -> None:
+        """Going to another tab of the same dock is not leaving. It has its own window, which stays docked."""
+        title, other_title = "LM Chat, one in a dock", "LM Chat, another tab"
+        chat = ChatController()
+        settings = SettingsController(settings_path=self._file, environ={})
+        with patch.object(window_module, "WINDOW_TITLE", title):
+            window = ChatWindow(chat, settings=settings)
+        other = ui.Window(other_title, width=300, height=300)
+        try:
+            await ui_test.human_delay(10)
+            handle, front = ui.Workspace.get_window(title), ui.Workspace.get_window(other_title)
+            front.dock_in(handle, ui.DockPosition.SAME)
+            await ui_test.human_delay(10)
+            window.show()
+            window.open_settings(Tab.MODEL)
+            await ui_test.human_delay(10)
+            front.focus()
+            await ui_test.human_delay(10)
+            self.assertFalse(handle.is_selected_in_dock())
+            self.assertTrue(window.settings_shown())
+            handle.visible = False  # what the close button of the window does
+            await ui_test.human_delay(10)
+            self.assertFalse(window.settings_shown())
+        finally:
+            settings.close()
+            window.destroy()
+            other.destroy()
+            await ui_test.human_delay(10)
 
     async def test_a_window_with_its_settings_is_released(self) -> None:
         """Every tab was drawn. No callback of a widget or of a model keeps the window in memory."""

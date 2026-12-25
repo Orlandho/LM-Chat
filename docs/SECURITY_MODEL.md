@@ -99,7 +99,7 @@ Who enforces it:
   - It is the value when the question came up. If it changes while the question waits, nobody compares it: the
     approval is for the new value, as the line shows it.
 - **The approval for the session** (`agent/approval.py`, `SessionApproval`). While it is
-  active, the window shows "Stage changes are approved for this session." with an "Ask again"
+  active, the window shows "Stage changes run without asking." with an "Ask again"
   button that withdraws it.
   - It ends when another stage is open, compared at each call, and when the user opens another
     chat, starts a new one or deletes the open one. Ticking the box in a question that was
@@ -153,7 +153,7 @@ Who enforces it:
     window. It is saved for the provider and the server that the user saw, also if another program changes them in the
     file just before Apply. The window empties its field at once when the key is forgotten, as it does with the lines that can show the token of the open stage. One case is
     different: when a question about a change takes the place of the settings, a typed key stays in its field, as dots,
-    so that the user can go on after they answer.
+    so that the user can go on after they answer. Closing the window forgets that one too.
   - What the file allows and this window does not use yet has a line with a button, and the same second click with its risk.
     For an MCP server, that click comes after its whole command line.
   - "Test" and "Find models" contact only the server that the button names, only after a click, and only for its list of
@@ -229,9 +229,10 @@ word of the user when it takes protection away:
   the agent of that turn wrote it into the file again, or broke the file.
 - **A click that asks or refuses more counts in the turn that runs** (`SessionApproval.allow_less`; LMCHAT-132): with
   `stage_changes` to `ask` the next change asks, with `deny-all` nothing more is approved, and both end the approval for
-  the session. With Python off, `run_python` is refused. If the user changes their mind in the same turn, what allows
-  more waits for the next message. MCP servers are stopped before the next message: until then each call of
-  their tools asks, or is refused with `deny-all`.
+  the session. A stricter choice counts also if another program had written it into the file just before the click. With
+  Python off, `run_python` is refused. If the user changes their mind in the same turn, what allows more waits for the
+  next message. MCP servers are stopped before the next message: until then each call of their tools asks, or is refused
+  with `deny-all`.
 - **What allows more waits,** until the program starts again: `approve-writes`, Python, an MCP server that is new or has
   another command, argument or variable, and `allow_writes`. The user is told once that it waits.
 - **There is one way without a new start:** `Connection.apply_click` and `use_waiting` (`app/connection.py`), for the click

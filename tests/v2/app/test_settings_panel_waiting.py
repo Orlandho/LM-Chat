@@ -157,14 +157,35 @@ async def test_what_is_applied_during_an_answer_says_what_counts_in_it(tmp_path:
 
     assert await window.send(clicked, text_round("ok")) == [DENIED_TEXT]  # the user, who was asked
     assert (panel.message, panel.state.tone) == (
-        f"{SAVED} An answer is running. Stricter stage changes and Python off count in it from now on, and "
-        "the rest from your next message.",
+        f"{SAVED} An answer is running. Of the settings of the chat, stricter stage changes and Python off "
+        "count in it from now on, and the others from your next message.",
         Tone.GOOD,
     )
     panel.set("stage_changes", "deny-all")
     panel.press("apply")
     assert panel.message == SAVED
     assert await window.results(EDIT) == [SETTING_DENIED_TEXT]
+    await window.close()
+
+
+@pytest.mark.parametrize("rule", ["ask", "deny-all"])
+async def test_a_stricter_choice_counts_in_an_answer_also_if_another_program_made_it_just_before(
+    tmp_path: Path, rule: str
+) -> None:
+    """The user refuses changes in one Omniverse, and then in the other, whose settings were open already."""
+    window = await OpenWindow(tmp_path, {"stage_changes": "approve-writes"}).open()
+    panel = WindowPanel(window)
+    panel.controller.open()
+    panel.go(Tab.PERMISSIONS).set("stage_changes", rule)
+
+    async def clicked() -> AsyncIterator[StreamEvent]:
+        window.write(stage_changes=rule)
+        panel.press("apply")
+        for event in tool_round(("c2", "apply_scene_ops", json.dumps({"ops": [EDIT]}))):
+            yield event
+
+    refused = DENIED_TEXT if rule == "ask" else SETTING_DENIED_TEXT
+    assert await window.send(clicked, text_round("ok")) == [refused]
     await window.close()
 
 

@@ -86,9 +86,10 @@ RETRY_WAIT_MAX_S = 60.0
 """The longest wait: a server that is back is found within a minute, without a message."""
 _MAX_REASONS = 5  # an error text can hold a time or a request number: each one would be new
 _IN_A_TURN = (
-    "An answer is running. Stricter stage changes and Python off count in it from now on, and the rest from "
-    "your next message."
+    "An answer is running. Of the settings of the chat, stricter stage changes and Python off count in it "
+    "from now on, and the others from your next message."
 )
+"""Not of all settings: the server for other AIs is turned on or off at once (``SettingsController``)."""
 
 
 class ServiceFactory(Protocol):
@@ -483,9 +484,9 @@ class Connection:
 
         load = in_use.apply_click(noted)
         now = load.settings
-        chosen = now.stage_changes is not before[-1].stage_changes  # ``edit`` can run more than once
         self._controller.allow_less(
-            now.stage_changes if chosen else None,
+            now.stage_changes,
+            chosen=now.stage_changes is not before[-1].stage_changes,  # ``edit`` can run more than once
             python_off=not (now.allow_python or now.allow_python_in_kit),
         )
         self._clicked()
