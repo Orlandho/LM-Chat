@@ -631,6 +631,35 @@ async def test_a_stage_that_changes_while_the_gate_waits_stops_the_call() -> Non
     assert tool.calls == []
 
 
+@pytest.mark.parametrize(
+    ("tool", "on_stage"),
+    [
+        (FakeTool("t", WRITE), True),
+        (FakeTool("t", EXTERNAL, on_stage=True), True),
+        (FakeTool("t", EXTERNAL), False),
+    ],
+)
+async def test_the_gate_knows_which_calls_are_for_the_open_stage_and_can_take_its_question_back(
+    tool: FakeTool, on_stage: bool
+) -> None:
+    """The model is not told that a rule refused it, nor that the user said no: it hears of the stage."""
+
+    async def take_back() -> object:
+        host.stage = 2
+        return ApprovalDecision.AUTO_DENIED
+
+    host = Host(tool)
+    await host.ready("t")
+    assert host.gate.requests[0].on_stage is on_stage
+    host = Host(tool, gate=Gate(take_back))
+    outcome = await host.call("t")
+    if on_stage:
+        assert (outcome.kind, outcome.text) == (OutcomeKind.STAGE_CHANGED, STAGE_CHANGED_TEXT)
+    else:
+        assert (outcome.kind, outcome.text) == (OutcomeKind.AUTO_DENIED, AUTO_DENIED_TEXT)
+    assert tool.calls == []
+
+
 class _Opener(FakeTool):
     """Opens another stage as approved code can, and maybe suspends after it."""
 

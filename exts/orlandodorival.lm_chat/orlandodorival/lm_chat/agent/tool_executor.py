@@ -21,7 +21,8 @@ effect rules are the same in all of them. They are enforced here, not in the too
   ``on_stage``) runs only on the stage that was open when its scope was made
   (``SceneGateway.stage_key``). On another one it is refused with ``STAGE_CHANGED_TEXT``: before
   the user is asked, and again right before the tool runs, because the user can open a stage
-  while the prompt waits (LMCHAT-83).
+  while the prompt waits (LMCHAT-83). A gate that takes its question back for that reason gets
+  the same text (``ApprovalRequest.on_stage``).
 - A stage that such an EXTERNAL call (``run_python``) opens becomes the one of the scope, so
   that "make a new stage and build a table" works. Only if the call never suspended: then
   nothing else ran, so the approved code opened it (``kit/python_executor.py`` tells of the
@@ -379,9 +380,7 @@ class ToolExecutor:
 
     def _is_on_another_stage(self, prepared: _Prepared) -> bool:
         """Whether the call would change a stage other than the one it is for."""
-        spec = prepared.spec
-        on_stage = spec.effect is ToolEffect.WRITE or (spec.effect is ToolEffect.EXTERNAL and spec.on_stage)
-        return on_stage and self._stage_key() != prepared.stage
+        return _acts_on_stage(prepared.spec) and self._stage_key() != prepared.stage
 
     async def _approve(self, prepared: _Prepared) -> ToolOutcome | None:
         """Ask the gate, unless the user already denied this same call. Returns None if it may run."""
@@ -391,7 +390,14 @@ class ToolExecutor:
         key, summary, must_ask = shown
         call, effect, decided = prepared.call, prepared.spec.effect, prepared.decision
         request = ApprovalRequest(
-            call.id, call.name, effect, summary, call.arguments_json, must_ask, tell=decided.tell
+            call.id,
+            call.name,
+            effect,
+            summary,
+            call.arguments_json,
+            must_ask,
+            tell=decided.tell,
+            on_stage=_acts_on_stage(prepared.spec),
         )
         decided.by, decided.asking = None, True
         try:
@@ -410,7 +416,10 @@ class ToolExecutor:
         if decision is ApprovalDecision.APPROVED:
             return None
         if decision is ApprovalDecision.AUTO_DENIED:
-            return ToolOutcome(OutcomeKind.AUTO_DENIED, call, _refusal_text(decided.by), effect)
+            kind, text = OutcomeKind.AUTO_DENIED, _refusal_text(decided.by)
+            if self._is_on_another_stage(prepared):  # the gate took the question back
+                kind, text = OutcomeKind.STAGE_CHANGED, STAGE_CHANGED_TEXT
+            return ToolOutcome(kind, call, text, effect)
         prepared.scope.denied.add(key)
         return ToolOutcome(OutcomeKind.DENIED, call, DENIED_TEXT, effect)
 
@@ -543,6 +552,11 @@ class ToolExecutor:
             # Not its text, which can quote the call. The host may have nothing that hides a key.
             with contextlib.suppress(Exception):  # what fails can be the log itself
                 _log.warning("a tool call could not be recorded: %s", type(exc).__name__)
+
+
+def _acts_on_stage(spec: ToolSpec) -> bool:
+    """Whether a call of the tool changes the open stage, or can."""
+    return spec.effect is ToolEffect.WRITE or (spec.effect is ToolEffect.EXTERNAL and spec.on_stage)
 
 
 def _stops() -> int:
