@@ -235,15 +235,26 @@ not involved, so the trust model is different:
 - **The client is responsible for approval.** The server cannot ask the user. It
   annotates each tool (`readOnlyHint`, `destructiveHint`), and the client decides whether to
   ask. A client that approves automatically applies changes without a prompt.
-- **Writes are off by default.** Without `--allow-writes` the tools that change the stage
-  are neither listed nor run. The gate of the executor refuses them too, whatever the list says: it
-  approves WRITE calls with that option, and nothing else. `run_python` and other EXTERNAL tools are
-  never served.
+- **Writes are off by default.** Without the option `--allow-writes`, or `allow_writes` of `file_server` in the
+  settings file, the tools that change the stage are neither listed nor run. The gate of the executor refuses
+  them too, whatever the list says: it approves WRITE calls with that permission, and nothing else. `run_python`
+  and other EXTERNAL tools are never served.
+- **The setting is for every client.** With `allow_writes` on, any AI client that starts this server can change
+  the stage in memory without a click in LM Chat, whatever scene it opens. The file on the disk changes only with
+  `--save-to`. The option gives the same to one client only, and `--read-only` wins over the setting
+  ([how to choose](MCP_SERVER.md#for-a-usd-file)).
+- **Only you change the setting.** The server reads the settings file once, when it starts, and has no code that
+  changes it: no tool and no message of a client reaches it, and none shows it. A refused call names only the option.
+  A file that is not valid JSON, or a value that is not exactly `true` or `false`, gives no permission, with a
+  warning on stderr. What this cannot prevent: a program with your rights, such as an AI with a tool that writes
+  files, can change the settings file, as it can change the configuration of the client or the USD file itself.
+- **It does not know your keys.** Of the settings file, which can hold some, it uses only the group `file_server`
+  (`app/settings_file.py`). It never opens the other files next to it.
 - **The input file is never modified.** Changes stay in memory. `save_stage` exists only
   with `--save-to`, takes no path from the model, and writes only that file, replacing it
-  if it exists. With `--save-on-exit`, off by default, the server writes the unsaved changes to
-  that same file when it ends, after the same checks. A target that is the input or any file the stage names is refused at each
-  save (`scene/usd_layers.py`); the input and the layers already open are also refused at
+  if it exists. With `--save-on-exit`, or the setting `save_on_exit`, both off by default, the server
+  writes the unsaved changes to that same file when it ends, after the same checks. A target that is the input or
+  any file the stage names is refused at each save (`scene/usd_layers.py`); the input and the layers already open are also refused at
   start-up. That covers sublayers, references, payloads, value clips, inactive prims,
   unselected variants, links to those files, and files that are named but missing. A
   separate process lists them at start-up, from the root file as it is on disk, and ends

@@ -1,7 +1,8 @@
 # Configuration
 
 The Kit window and the CLI read the same settings file and the same
-[environment variables](#environment-variables). Paths in this page are relative to
+[environment variables](#environment-variables). The [MCP server for a USD file](MCP_SERVER.md#for-a-usd-file) reads
+the same settings file too, but only its group `file_server`. Paths in this page are relative to
 `exts/orlandodorival.lm_chat/orlandodorival/lm_chat/` unless they start with `scripts/` or
 `tests/`.
 
@@ -314,7 +315,7 @@ All of them are optional. Without them, a file means what it meant in 2.1. A com
 | `allow_python` | `false` | `true` offers [`run_python`](#python-code-in-kit) in Omniverse and in the CLI. `allow_python_in_kit` still offers it in Omniverse only |
 | `use_mcp_servers` | `true` | `false` starts none of `mcp_servers` |
 | `mcp_start_timeout_s` | `60` | Seconds that each of `mcp_servers` has to start and list its tools |
-| `file_server` | `{"allow_writes": false, "save_on_exit": false}` | For the [MCP server for a USD file](MCP_SERVER.md): whether an AI can change the scene, and whether it is saved at the end if the server has a file to save to |
+| `file_server` | `{"allow_writes": false, "save_on_exit": false}` | For the [MCP server for a USD file](MCP_SERVER.md): whether an AI can change the scene, and whether it is saved at the end if the server has a file to save to. With `allow_writes`, every AI client that starts that server can change the scene in memory without a click in LM Chat ([the options and the risk](MCP_SERVER.md#for-a-usd-file)) |
 | `save_history` | `true` | `false` saves no chats of the window |
 | `profile_changes` | none | What is different from the built-in profiles, by name, see below |
 | `temperature`, in a profile | not sent | A number from 0 to 2 for each request to the model. Claude does not get it, because its API takes none |
@@ -411,7 +412,8 @@ Then turn the LM Chat extension off and on in **Window > Extensions**, or restar
 - With the value `true` or `false`, a comma that is missing before or after this field, or one too many after
   it, does no harm: the file is read as if it were right, and the Kit log has a warning. LM Chat does not
   correct the file, unless you use the switch of the MCP server, which writes it. So correct it yourself, because
-  other programs may refuse it.
+  other programs may refuse it. The [MCP server for a USD file](MCP_SERVER.md#for-a-usd-file) does, and then only
+  reads.
 - With any other error that makes the file invalid JSON, LM Chat does not connect, and the window says so. For
   example, a comma is missing somewhere else, or the value is `True`, as in Python, in place of `true`.
 - Each run still asks you first and shows the code. The code has every right of the Kit process, and it

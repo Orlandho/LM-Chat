@@ -90,10 +90,11 @@ tried with the client of the MCP Python SDK, not yet with Claude Desktop or Clau
 
 **Whoever can start the server has the rights of its user:** it opens any scene that this user can read.
 Keep it behind SSH, and do not put a program in front of it that opens a port. For somebody who only needs
-one scene, use a key that can only start this command, in `~/.ssh/authorized_keys` on the server:
+one scene, use a key that can only start this command, in `~/.ssh/authorized_keys` on the server. With
+`--read-only` it stays so whatever the [settings file](MCP_SERVER.md#for-a-usd-file) of that user says:
 
 ```text
-restrict,command="/usr/local/bin/lmchat-mcp --stage /srv/scenes/scene.usda" ssh-ed25519 AAAA... name
+restrict,command="/usr/local/bin/lmchat-mcp --stage /srv/scenes/scene.usda --read-only" ssh-ed25519 AAAA... name
 ```
 
 ## Run the command line as a service
