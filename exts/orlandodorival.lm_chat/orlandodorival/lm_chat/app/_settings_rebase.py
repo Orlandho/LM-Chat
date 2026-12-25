@@ -52,7 +52,17 @@ def rebase(
         if theirs.active_profile not in names:
             merged = merged.with_profile(theirs.profile())
         conflicts.append(("active_profile",))
+    if _has_python(mine) not in (_has_python(before), _has_python(merged)):  # each side wrote another field
+        merged = replace(
+            merged, allow_python=theirs.allow_python, allow_python_in_kit=theirs.allow_python_in_kit
+        )
+        conflicts.append(("allow_python",))
     return merged, tuple(conflicts)
+
+
+def _has_python(settings: AppSettings) -> bool:
+    """One permission with two fields, and one switch in the panel."""
+    return settings.allow_python or settings.allow_python_in_kit
 
 
 def changed(before: object, after: object, path: Path = ()) -> Iterator[Path]:

@@ -206,7 +206,8 @@ change of the file shows in the panel. Everything that the CLI and the MCP serve
 - **Nothing is written until you press Apply.** Then only what you changed is written. **Discard** forgets it, and going
   back to the chat keeps it for later. A value that is not valid is not saved: a line below it says what is valid.
 - **If another program changed the same setting meanwhile,** nothing is written. The panel shows the new value, and
-  says what you had. If the file cannot be written, what you typed is still there.
+  says what you had. The same happens if you turn the MCP servers on and the list of them changed meanwhile. If the
+  file cannot be written, what you typed is still there.
 - **What takes protection away asks for a second click,** and says the risk first: changes without asking, Python, what
   is approved with no window, changes by the MCP server for a file, and each new or changed command of an MCP
   server. The other way takes one click.

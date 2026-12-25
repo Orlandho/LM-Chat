@@ -101,6 +101,12 @@ _RESTORE = (
     "Everything on this tab goes back to how LM Chat comes. Your keys, your chats, the providers that you "
     "added and your MCP servers stay."
 )
+_CHANGED = "Another program changed this meanwhile."
+_IN_USE = "Nothing was saved: another program is changing the settings. Try again."
+_OTHER_SERVERS = (
+    "Nothing was saved: another program changed the MCP servers meanwhile, and this turns all of them on. "
+    "Look at the list on the tab MCP, and press Apply again."
+)
 _SETTING = {setting.key: setting for setting in SETTINGS}
 _NAME_KEY = "profile.name"
 
@@ -114,7 +120,7 @@ class SettingsView(Protocol):
 
 
 class _ConflictError(Exception):
-    """Another program changed something that the user changed too."""
+    """Another program changed what the user changed too, or what that would do. The text is for the user."""
 
 
 class SettingsController:
@@ -293,7 +299,7 @@ class SettingsController:
                 self._problems.pop(setting.key, None)
                 value = setting.read(mine.profile(path[1]) if setting.of_profile else mine)
                 had = f" You had: {setting.words(value)}."
-            self._notes[path] = f"Another program changed this meanwhile.{had}"
+            self._notes[path] = f"{_CHANGED}{had}"
         if conflicts:
             labels = dict.fromkeys(f'"{_label(path)}"' for path in conflicts)
             self._complain(
@@ -456,7 +462,9 @@ class SettingsController:
         def edit(now: AppSettings) -> AppSettings:
             merged, conflicts = rebase(before, wanted, now)
             if conflicts:
-                raise _ConflictError
+                raise _ConflictError(_IN_USE)
+            if merged.use_mcp_servers and not now.use_mcp_servers and now.mcp_servers != before.mcp_servers:
+                raise _ConflictError(_OTHER_SERVERS)
             return merged
 
         clicked = set(changed(before, wanted))
@@ -464,9 +472,11 @@ class SettingsController:
         if clicked:
             try:
                 load = (self._change_settings or store.change)(edit)
-            except _ConflictError:
-                self._complain("Nothing was saved: another program is changing the settings. Try again.")
+            except _ConflictError as error:
+                self._complain(str(error))
                 self._read()
+                for path in changed(before.mcp_servers, self._base.mcp_servers, ("mcp_servers",)):
+                    self._notes[path] = _CHANGED
                 return
             except ConfigError as error:
                 self._complain(

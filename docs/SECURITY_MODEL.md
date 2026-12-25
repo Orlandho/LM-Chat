@@ -120,7 +120,8 @@ Who enforces it:
   - A new or changed MCP server is a program that will run, so its whole command line is shown before the second click,
     with hidden characters as escapes. Turning on a server that is in the file already does not ask again.
   - Apply writes what the user changed and nothing else. If another program changed the same setting meanwhile, nothing
-    is written, and the user sees both values.
+    is written, and the user sees both values. Nor is anything written if the user turns the MCP servers on and the file
+    has other servers than those on the screen: they see the new list first.
   - It never gives back a key, the value of an `env` or the password in an address. A typed key is forgotten when it is
     saved, when the user chooses another provider and when they leave.
   - "Test" and "Find models" contact only the server that the button names, only after a click, and only for its list of

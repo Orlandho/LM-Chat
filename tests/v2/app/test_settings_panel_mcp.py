@@ -272,6 +272,24 @@ def test_a_server_that_another_program_changed(tmp_path: Path) -> None:
     assert panel.row("server.enabled").value is True
 
 
+@pytest.mark.parametrize("theirs", [[FILES, {"name": "third", "command": "c"}], [{**FILES, "command": "c"}]])
+def test_the_switch_does_not_start_a_server_that_the_user_did_not_see(
+    tmp_path: Path, theirs: list[JsonObject]
+) -> None:
+    panel = Panel(tmp_path, {"use_mcp_servers": False, "mcp_servers": [FILES]}).go(Tab.MCP)
+    panel.set("use_mcp_servers", True)
+    now: JsonObject = {"use_mcp_servers": False, "mcp_servers": [*theirs]}
+    panel.write(now)
+    panel.go(Tab.GENERAL)
+    assert "another program changed the MCP servers meanwhile" in panel.apply()
+    assert (panel.saved, panel.clicked) == (now, [])
+    notes = {name: note for name, (_text, note) in _servers(panel.go(Tab.MCP)).items() if note}
+    assert notes == {str(theirs[-1]["name"]): "Another program changed this meanwhile."}
+    assert panel.row("use_mcp_servers").value is True
+    assert panel.apply() == SAVED  # with the list on the screen
+    assert panel.clicked == [{("use_mcp_servers",)}]
+
+
 # ------------------------------------------------------------------ the server for the open stage
 
 
