@@ -65,6 +65,7 @@ __all__ = ["FELT", "Comparison", "Felt", "SettingsChange", "SettingsInUse", "Wai
 _MAX_NAME_CHARS = 80
 _MAX_NAMED_SERVERS = 5
 _WHEN = "when you open LM Chat again"
+_HOW = "To use it in this window now, press the gear."
 
 
 class Felt(Enum):
@@ -385,7 +386,8 @@ class SettingsInUse:
 
     ``path`` is the settings file that the host was given, None for the usual one. ``load`` gives the settings
     of the host, with everything that goes over the file, and raises ConfigError; by default it is
-    ``app.environment.load_settings``. ``asks`` and ``environ``: see ``compare``.
+    ``app.environment.load_settings``. ``asks`` and ``environ``: see ``compare``. ``has_gear``: the program is
+    a window with the settings panel, so its user can be sent there to use what waits.
     """
 
     def __init__(
@@ -395,11 +397,13 @@ class SettingsInUse:
         *,
         asks: bool = True,
         environ: Mapping[str, str] | None = None,
+        has_gear: bool = False,
     ) -> None:
         self._path = path
         self._load = load or (lambda: load_settings(path, environ))
         self._asks = asks
         self._environ = environ
+        self._has_gear = has_gear
         try:
             self._store: SettingsStore | None = SettingsStore(path)
         except ConfigError:  # this user has no home folder, or ``load`` says what is wrong with the path
@@ -428,8 +432,11 @@ class SettingsInUse:
 
     @property
     def waiting(self) -> tuple[Waiting, ...]:
-        """What the settings said at the last look, and this program does not use."""
-        return self._waiting
+        """What the settings said at the last look, and this program does not use.
+
+        What the user clicked to use since then is not in it, although it only counts at the next look.
+        """
+        return tuple(item for item in self._waiting if item not in self._given)
 
     def look(self) -> SettingsChange | None:
         """What is new, for a host that is about to send a message. None if nothing is.
@@ -476,7 +483,10 @@ class SettingsInUse:
         notices = [*found.lost, *filter(None, [found.news])]
         if found.problem and found.problem not in told:
             notices.append(found.problem)
-        notices.extend(_texts([item for item in found.waiting if item.key not in told]))
+        new = [item for item in found.waiting if item.key not in told]
+        notices.extend(_texts(new))
+        if self._has_gear and any(item.with_click for item in new):
+            notices.append(_HOW)
         changed = found.settings != before
         if not notices and not again and not changed:
             return None

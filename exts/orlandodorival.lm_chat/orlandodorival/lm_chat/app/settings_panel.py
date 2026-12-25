@@ -23,6 +23,10 @@ the one on the screen, unless it is the one that the file has in use.
 Keys (``app.provider_keys``): "Save key" and "Remove key" act at once. Apply saves a typed key too, after the
 address that it is for. No state, message, log line or ``repr`` has a key. The controller forgets the typed
 one when it is saved, when another provider is chosen, and when the user leaves the panel.
+``PanelState.typed`` says which ones it still has.
+
+This window (``_panel_waiting``): what the file allows and the window does not use yet has a row of its own,
+with a button.
 
 The server of the model (``_panel_check``): only "Test" and "Find models" contact it.
 
@@ -59,6 +63,7 @@ from ._panel_profiles import (
 )
 from ._panel_servers import SERVER_RISK, ServerForm, add_server_list, command_line
 from ._panel_settings import OLD_PYTHON, PYTHON, SETTINGS, Setting
+from ._panel_waiting import add_waiting
 from ._settings_merge import PROFILE_CHANGES
 from ._settings_rebase import Path as FieldPath
 from ._settings_rebase import changed, rebase
@@ -84,6 +89,7 @@ from .settings import (
     default_settings,
 )
 from .settings_file import problems
+from .settings_in_use import Waiting
 
 __all__ = ["ONE_RUN", "SettingsController", "SettingsView"]
 
@@ -96,6 +102,7 @@ ONE_RUN = (
 )
 _APPLIES = "Applies to the window, the command line and MCP."
 _SAVED = "Saved for the window, the command line and MCP."
+_USED = "This window uses it from your next message on."
 _RESTORE = (
     "Everything on this tab goes back to how LM Chat comes. Your keys, your chats, the providers that you "
     "added and your MCP servers stay."
@@ -127,6 +134,8 @@ class SettingsController:
         mcp_servers: Callable[[], Iterable[McpServerState]] = tuple,
         change_settings: Callable[[SettingsEdit], SettingsLoad] | None = None,
         on_saved: Callable[[], None] | None = None,
+        waiting: Callable[[], tuple[Waiting, ...]] = tuple,
+        use_waiting: Callable[[Waiting], None] | None = None,
         environ: Mapping[str, str] | None = None,
         provider_factory: Callable[[ProviderConfig], ChatProvider] = create_provider,
     ) -> None:
@@ -140,12 +149,19 @@ class SettingsController:
         same argument, result and errors, for the same file. What the edit gives to the settings of the file
         is what the user clicked, and nothing else. ``on_saved`` is called after Apply and after a click that
         saves or removes a key, when the files are written.
+
+        ``waiting`` gives what the files say and this window does not use, as of now. It is called when the
+        panel opens and after each of those clicks. ``use_waiting`` uses one of them in this window, because
+        the user clicked on it.
         """
         self._settings_path = settings_path
         self._live = live
         self._running_servers = mcp_servers
         self._change_settings = change_settings
         self._on_saved = on_saved
+        self._find_waiting = waiting
+        self._use_waiting = use_waiting
+        self._waiting: tuple[Waiting, ...] = ()
         self._environ = os.environ if environ is None else environ
         self._check = CheckPanel(provider_factory, self._show)
         self._view: SettingsView | None = None
@@ -169,8 +185,9 @@ class SettingsController:
         self._message: tuple[str, Tone] | None = None
         self._page = Page(None, self._cancel)
         self._state = PanelState(self._tab, (), "", Tone.PLAIN, ())
+        self._live_is_on = live is not None and live.state.on
         if live is not None:
-            live.on_change = self._show
+            live.on_change = self._live_changed
 
     # ------------------------------------------------------------------ for the window
 
@@ -193,16 +210,22 @@ class SettingsController:
         """The user opens the panel: read the file again. What was changed and not applied is still there."""
         self._is_open = True
         self._message = None
+        self._look_for_waiting()
         self._read()
         self._show()
 
-    def leave(self) -> None:
-        """The user goes back to the chat. A key does not stay behind, neither a typed one nor the token."""
+    def leave(self, *, typed_stays: bool = False) -> None:
+        """The user goes back to the chat. A key does not stay behind, neither a typed one nor the token.
+
+        ``typed_stays``: it was not the user, but a question that takes the place of the panel for a moment.
+        Then a key that is typed stays until they are back. The token goes, because one click shows it again.
+        """
         self._is_open = False
         self._asked = None
-        self._key = ""
-        if self._form is not None:
-            self._form.forget_value()
+        if not typed_stays:
+            self._key = ""
+            if self._form is not None:
+                self._form.forget_value()
         self._check.stop()
         if self._live is not None and self._live.state.token_is_shown:
             self._live.show_token(shown=False)
@@ -241,6 +264,18 @@ class SettingsController:
 
     def _complain(self, text: str) -> None:
         self._message = text, Tone.BAD
+
+    def _live_changed(self) -> None:
+        """The server for the open stage tells something new.
+
+        A question of another AI has a button that turns the server off, and writes that into the file.
+        """
+        on = self._live is not None and self._live.state.on
+        if on != self._live_is_on:
+            self._live_is_on = on
+            if self._is_open and on != self._base.live_server.enabled:
+                self._read()
+        self._show()
 
     def _show(self) -> None:
         """Boundary of the UI: what the window cannot draw must not end a click."""
@@ -514,6 +549,22 @@ class SettingsController:
         except Exception:  # the files are written, whatever the window makes of them
             _LOG.exception("LM Chat could not use the new settings in this window")
             self._complain("Saved, but this window could not use it. Turn LM Chat off and on.")
+        self._look_for_waiting()
+
+    def _look_for_waiting(self) -> None:
+        """See again what the files say and this window does not use."""
+        try:
+            self._waiting = self._find_waiting()
+        except Exception:  # the settings can be seen and changed all the same
+            _LOG.exception("LM Chat could not tell which settings this window does not use")
+            self._waiting = ()
+
+    def _use(self, item: Waiting) -> None:
+        """The user clicked to use ``item`` in this window."""
+        if self._use_waiting is not None:
+            self._use_waiting(item)
+            self._message = _USED, Tone.GOOD
+        self._look_for_waiting()
 
     def _follow_live(self, clicked: set[str]) -> None:
         """Have the MCP server for the open stage do what the user clicked: turn it on or off, or its port."""
@@ -652,7 +703,12 @@ class SettingsController:
             page.button("discard", "Discard", self._discard, enabled=changes),
             page.button("apply", "Apply", self._apply, enabled=changes),
         )
-        return PanelState(self._tab, tuple(page.rows), text, tone, buttons)
+        return PanelState(self._tab, tuple(page.rows), text, tone, buttons, self._typed_secrets)
+
+    @property
+    def _typed_secrets(self) -> tuple[str, ...]:
+        value = () if self._form is None else self._form.typed_secrets
+        return ("key", *value) if self._key else value
 
     def _row(
         self,
@@ -691,6 +747,11 @@ class SettingsController:
             buttons=buttons,
         )
         page.add(row, partial(self._change, setting))
+        if not setting.of_profile:
+            self._waiting_rows(page, setting.path[0], setting.older)
+
+    def _waiting_rows(self, page: Page, *fields: str) -> None:
+        add_waiting(page, self._waiting, fields, self._use, self._ask)
 
     def _model_rows(self, page: Page) -> None:
         self._provider_rows(page)
@@ -797,10 +858,11 @@ class SettingsController:
         add_server_list(
             page, self._draft, self._base, running=running, notes=notes, open_form=self._open_form
         )
+        self._waiting_rows(page, "mcp_servers")
         page.heading("open_stage", "Other AIs on the open stage")
         self._row(page, _SETTING["live_server.enabled"])
         if self._live is not None:
-            add_live_status(page, self._live)
+            add_live_status(page, self._live, self._base.live_server)
         self._row(page, _SETTING["live_server.port"])
         if self._live is not None:
             add_live_setup(page, self._live, self._ask)

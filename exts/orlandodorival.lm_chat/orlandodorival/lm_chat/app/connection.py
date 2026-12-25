@@ -297,6 +297,11 @@ class Connection:
         """
         return () if (in_use := self._in_use) is None else in_use.waiting
 
+    def look_for_waiting(self) -> tuple[Waiting, ...]:
+        """``waiting`` as of now, or as of the last look while a turn runs."""
+        self.follow_settings()
+        return self.waiting
+
     def apply_click(self, edit: SettingsEdit) -> SettingsLoad:
         """Write what the user applied in the settings panel of this window, and use all of it here.
 

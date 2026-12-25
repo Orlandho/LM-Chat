@@ -575,6 +575,19 @@ def test_a_click_gives_what_it_changes_and_not_what_another_program_wrote(store:
     assert [server.name for server in in_use.settings.mcp_servers] == ["files"]
 
 
+def test_what_the_user_clicked_to_use_does_not_wait_any_more(store: SettingsStore) -> None:
+    """Although it only counts at the next look, which does not come while a turn runs."""
+    _write(store)
+    in_use = _program(store)
+    _write(store, stage_changes="approve-writes", allow_python=True)
+    in_use.look()
+    approval, python = in_use.waiting
+    in_use.use_waiting(approval)
+    assert in_use.waiting == (python,)
+    in_use.ask_again()  # the user takes it back before it counted
+    assert in_use.waiting == (approval, python)
+
+
 def test_a_click_gives_exactly_the_command_that_the_user_saw(store: SettingsStore) -> None:
     """Another program changes it between the click and the next message."""
     _write(store)

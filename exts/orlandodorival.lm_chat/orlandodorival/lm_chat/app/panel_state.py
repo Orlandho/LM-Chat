@@ -130,13 +130,18 @@ class Row:
 
 @dataclass(frozen=True, slots=True)
 class PanelState:
-    """All that the panel shows. ``message`` is the line next to ``buttons``, which are always in sight."""
+    """All that the panel shows. ``message`` is the line next to ``buttons``, which are always in sight.
+
+    ``typed`` has the ``key`` of each SECRET row, also of another tab, whose text is typed and not saved. The
+    text of any other has to be gone from the window.
+    """
 
     tab: Tab
     rows: tuple[Row, ...]
     message: str
     tone: Tone
     buttons: tuple[Button, ...]
+    typed: tuple[str, ...] = ()
 
     @property
     def layout(self) -> Hashable:

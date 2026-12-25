@@ -39,16 +39,16 @@ PYTHON = "allow_python"
 OLD_PYTHON = "allow_python_in_kit"
 FIRST_MODEL = "The first one that the server lists"
 APPROVE_RISK = (
-    "Changes happen before you see them, deletions included. You can undo them. A change that can run code "
-    "or contact another computer still asks, and so do Python and the tools of MCP servers."
+    "Without asking, changes happen before you see them, deletions included. You can undo them. A change "
+    "that can run code or contact another computer still asks, and so do Python and the tools of MCP servers."
 )
 PYTHON_RISK = (
     "Python can do anything that Omniverse can, also with your files, and in the command line anything that "
     "you can. LM Chat still asks before each run."
 )
 NO_WINDOW_RISK = (
-    "Where LM Chat runs without its window, plain changes happen and nobody sees them. Python and the tools "
-    "of MCP servers stay refused there."
+    "If you approve plain changes, they happen where LM Chat runs without its window, and nobody sees them. "
+    "Python and the tools of MCP servers stay refused there."
 )
 FILE_RISK = (
     "It holds for every AI client that starts this server, on any scene: each one can change it without a "
@@ -448,7 +448,7 @@ SETTINGS: tuple[Setting, ...] = (
         "Lines in the log: which tools ran, when, and who approved them. No keys, and nothing you wrote.",
         _style,
         options=(
-            Option("", "Usual: on in Omniverse, off in the command line"),
+            Option("", "Usual: on only in Omniverse"),
             Option(ActivityLog.TEXT, "On, as text"),
             Option(ActivityLog.JSON, "On, as JSON"),
             Option(ActivityLog.OFF, "Off"),

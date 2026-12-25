@@ -154,6 +154,11 @@ class ServerForm:
         self._env[name] = self._typed[_VALUE]
         self._typed[_VARIABLE] = self._typed[_VALUE] = ""
 
+    @property
+    def typed_secrets(self) -> tuple[str, ...]:
+        """The key of the row with the value of a variable, while one is typed. See ``PanelState.typed``."""
+        return (_VALUE,) if self._typed[_VALUE] else ()
+
     def forget_value(self) -> None:
         """Forget the value typed for a variable that is not added yet, and the name with it."""
         if self._typed[_VALUE]:
