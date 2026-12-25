@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from orlandodorival.lm_chat.agent import CutBy, HistoryShortened
-from orlandodorival.lm_chat.agent.events import CUT_TEXTS, UNSENT_TEXT, shortened_text
+from orlandodorival.lm_chat.agent.events import CUT_TEXTS, LONGEST_ANSWER, UNSENT_TEXT, shortened_text
 from orlandodorival.lm_chat.app.activity import ACTIVITY_LOGGER
 from orlandodorival.lm_chat.cli import main as cli_main
 from orlandodorival.lm_chat.cli.console import (
@@ -583,6 +583,14 @@ def test_a_cut_answer_in_json(tmp_path: Path) -> None:
 
     finished = next(line for line in run.json_lines() if line["type"] == "turn_finished")
     assert (finished["answer"], finished["cut_by"]) == ("The robot", "output_limit")
+
+
+def test_a_limit_that_leaves_no_room_for_an_answer_says_where_to_change_it(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider([StreamError(ProviderErrorKind.OUTPUT_LIMIT, "no text came")]))
+
+    assert run("--prompt", "hi") == EXIT_ERROR
+
+    assert f"[You can change that limit with {LONGEST_ANSWER}.]\n" in run.err.getvalue()
 
 
 def test_a_declined_turn_says_that_it_is_not_sent_again(tmp_path: Path) -> None:
