@@ -870,9 +870,13 @@ class ChatWindow(ChatView, QuestionView):
             button.text = fitted(text, width - around)
 
     def _on_visibility_changed(self, visible: bool) -> None:
-        """The user closed the window: they left the settings, so no key and no token stays there."""
-        if not visible:
-            self.close_settings()
+        """The user closed the window: they left the settings, so no key and no token stays there.
+
+        Nor a key that was typed before a question of the chat took their place.
+        """
+        if not visible and self._settings is not None:
+            self._settings.leave()
+            self._turn_to_settings(False)
 
     def _on_prompt_changed(self, _model: object) -> None:
         self._hint.visible = not self.prompt_text()

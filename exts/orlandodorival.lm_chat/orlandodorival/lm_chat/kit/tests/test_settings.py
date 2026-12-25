@@ -387,13 +387,15 @@ class TestSettings(omni.kit.test.AsyncTestCase):
             self.assertLessEqual(widget.screen_position_x + widget.computed_width, right + 1, what)
 
     async def test_a_question_turns_the_window_to_the_chat_and_what_was_typed_stays(self) -> None:
-        """No click counts while the settings are in front, also if the user goes back there meanwhile."""
+        """No click counts while the settings are in front, also if the user goes back there meanwhile.
+
+        A key that was typed does not stay when the user closes the window in place of going back.
+        """
         call = ToolCall("c1", "apply_scene_ops", "{}")
         tool = RecordingTool(call.name, ToolEffect.WRITE)
         extension = self._extension
-        await extension.connect(
-            FakeServiceFactory(ScriptedProvider([_tool_round(call), _text_round("Done.")]), [tool])
-        )
+        rounds = [_tool_round(call), _text_round("Done.")]
+        await extension.connect(FakeServiceFactory(ScriptedProvider([*rounds, *rounds]), [tool]))
         await self._open(Tab.MODEL)
         _field("profile.default_model").model.set_value("another-model")
         _field("key").model.set_value(_SECRET)
@@ -420,6 +422,16 @@ class TestSettings(omni.kit.test.AsyncTestCase):
         self.assertFalse(ui_test.find(in_settings("Label", "waiting")).widget.visible)
         self.assertEqual(field_text("profile.default_model"), "another-model")
         self.assertEqual(field_text("key"), "")  # this time it was the user who left
+
+        _field("key").model.set_value(_SECRET)
+        turn = _require(extension.controller.submit("Change it again"), "turn")
+        self.assertTrue(await _wait_until(lambda: extension.approval.pending is not None))
+        ui.Workspace.get_window(WINDOW_TITLE).visible = False  # that says no
+        await asyncio.wait_for(turn, timeout=10)
+        self.assertEqual(len(tool.runs), 1)
+        extension.window.show()
+        await self._open()
+        self.assertEqual(field_text("key"), "")
 
     async def test_who_refuses_changes_in_the_settings_is_not_asked_any_more(self) -> None:
         """The change that waits is refused at once, and its card is gone when the user comes back."""
