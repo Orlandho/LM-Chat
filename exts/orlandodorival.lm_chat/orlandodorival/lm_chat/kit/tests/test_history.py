@@ -6,7 +6,8 @@ They run in a real Kit process (``scripts/run_kit_tests.ps1``), not in pytest. T
 run starts the extension with chat history off (``config/extension.toml``); each test
 here turns it on with ``LM_CHAT_STORAGE_PATH`` pointing at a temporary folder, restarts
 the extension, and restores both afterwards, so the user's history is never read or
-written. The headless logic (``app.sessions``, ``app.history``) is covered by pytest.
+written. ``LM_CHAT_SETTINGS_PATH`` points at another one, because ``save_history`` of the user's
+settings file has a say too. The headless logic (``app.sessions``, ``app.history``) is covered by pytest.
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ from ...agent.tool_calling_loop import ToolCallingAgentLoop
 from ...app.chat import ChatController
 from ...app.history import QUARANTINE_DIR, STORAGE_PATH_VARIABLE, ChatSession, HistoryStore
 from ...app.sessions import SessionManager
-from ...app.settings import AppSettings, ProviderProfile
+from ...app.settings import SETTINGS_PATH_VARIABLE, AppSettings, ProviderProfile
 from ...domain.errors import ConfigError, ProviderErrorKind
 from ...domain.events import Done, FinishReason, StreamError, StreamEvent, TextDelta, ToolCallDelta
 from ...domain.messages import Message, Role, ToolCall
@@ -67,6 +68,7 @@ _STOP = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_stop'"
 _DISCARD = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_discard'"
 _KEEP = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_keep'"
 _FAKE_KEY = "sk-lmchat-kit-test-placeholder"
+_VARIABLES = (STORAGE_PATH_VARIABLE, SETTINGS_PATH_VARIABLE)
 
 
 def _button(kind: str, session_id: str) -> str:
@@ -122,8 +124,10 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
     async def setUp(self) -> None:
         """Turn chat history on, in a new temporary folder, and restart the extension."""
         self._folder = Path(tempfile.mkdtemp(prefix="lm_chat_history_"))
-        self._previous = os.environ.get(STORAGE_PATH_VARIABLE)
+        self._settings_folder = Path(tempfile.mkdtemp(prefix="lm_chat_settings_"))
+        self._previous = {name: os.environ.get(name) for name in _VARIABLES}
         os.environ[STORAGE_PATH_VARIABLE] = str(self._folder)
+        os.environ[SETTINGS_PATH_VARIABLE] = str(self._settings_folder / "settings.json")
         carb.settings.get_settings().set_bool(SAVE_HISTORY_SETTING, True)
         self._extension = _require(get_extension(), "running extension")
         await _restart(self._extension)
@@ -137,13 +141,15 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         if task is not None:
             await asyncio.gather(task, return_exceptions=True)
         carb.settings.get_settings().set_bool(SAVE_HISTORY_SETTING, False)
-        if self._previous is None:
-            os.environ.pop(STORAGE_PATH_VARIABLE, None)
-        else:
-            os.environ[STORAGE_PATH_VARIABLE] = self._previous
+        for name, value in self._previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
         await _restart(extension)
         self.assertIsNone(extension.controller.sessions)
         shutil.rmtree(self._folder, ignore_errors=True)
+        shutil.rmtree(self._settings_folder, ignore_errors=True)
 
     def _files(self) -> list[Path]:
         """The chat files, those of 2.0 (``.json``) included."""
@@ -183,6 +189,17 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         await self._chat("Are you there?")
         self.assertEqual([f.name for f in self._files()], [files[0].name])
         self.assertEqual(len(controller.history), 4)
+
+    async def test_the_settings_file_can_turn_the_saved_chats_off_too(self) -> None:
+        """``save_history`` ``false``: no list of chats, and a finished turn writes no file."""
+        settings = self._settings_folder / "settings.json"
+        settings.write_text('{"save_history": false}', encoding="utf-8")
+        await _restart(self._extension)
+        self.assertIsNone(self._extension.controller.sessions)
+        self.assertIsNone(ui_test.find(_FRAME))
+        await self._connect(ScriptedProvider([_answer("Hello back.")]))
+        await self._chat("Hello")
+        self.assertEqual(self._files(), [])
 
     async def test_list_open_new_filter_and_delete(self) -> None:
         """The saved-chats list opens, filters and deletes chats; New chat starts an empty one."""

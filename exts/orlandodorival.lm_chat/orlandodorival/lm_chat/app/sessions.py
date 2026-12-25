@@ -34,7 +34,8 @@ Rules:
     - The save after a turn never raises (``record_after_turn``): the turn ended well, whatever
       becomes of its file.
     - With no home folder and no ``LM_CHAT_STORAGE_PATH`` there is no place for the files, and the
-      host keeps its chats in memory only (``open_saved_chats``).
+      host keeps its chats in memory only (``open_saved_chats``). So it does if the user does not
+      want them saved: then the files that are there stay, and are not read.
     - Only messages are saved. Provider settings, and with them API keys and request
       headers, are never part of a session.
 """
@@ -62,6 +63,7 @@ from .history import (
     goes_on_in,
     new_session_id,
 )
+from .settings import SettingsStore
 
 __all__ = ["Clock", "SessionManager", "describe_session", "filter_sessions", "open_saved_chats"]
 
@@ -499,11 +501,30 @@ class SessionManager:
         return f"That chat could not be read and was moved to {moved}."
 
 
-def open_saved_chats() -> tuple[SessionManager | None, str | None]:
+def _settings_save_chats(path: Path | None) -> bool:
+    """``save_history`` of the settings file. True, its default, if the file cannot be read.
+
+    Then the connection says what is wrong with the file, and there is no agent to chat with.
+    """
+    try:
+        return SettingsStore(path).save_history()
+    except ConfigError:
+        return True
+
+
+def open_saved_chats(
+    *, wanted: bool = True, settings_path: Path | None = None
+) -> tuple[SessionManager | None, str | None]:
     """The saved chats of this user, for a host that starts.
+
+    Two switches have to be on: ``wanted``, which is the host's own, and ``save_history`` of the settings
+    file (``settings_path``: another file than the usual one). If one is off, None and nothing to say. The
+    file is not read if the host's own is off.
 
     When there is no place to save them (see the module docstring), None and a notice for the user.
     """
+    if not wanted or not _settings_save_chats(settings_path):
+        return None, None
     try:
         return SessionManager(HistoryStore()), None
     except ConfigError as exc:

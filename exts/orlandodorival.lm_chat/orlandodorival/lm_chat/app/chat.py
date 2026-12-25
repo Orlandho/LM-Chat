@@ -51,6 +51,9 @@ Saved chats (``app.sessions.SessionManager``, when chat history is on):
 
 Session approval (``agent.approval.SessionApproval``): the controller tells the view while stage changes
 are approved for the session, and ``ask_again`` withdraws it. Showing another chat withdraws it too.
+The setting ``stage_changes`` comes with the connection (``attach``) and holds for every chat. While it
+approves or refuses without asking, the status says so whenever the user can send. ``ask_again`` withdraws
+that approval too, until the host starts again.
 """
 
 from __future__ import annotations
@@ -61,7 +64,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from functools import partial
 from typing import Protocol
 
-from ..agent.approval import SessionApproval
+from ..agent.approval import STAGE_CHANGES_NOTES, SessionApproval, StageChanges
 from ..agent.events import AgentEvent, TurnEndReason, TurnFinished
 from ..agent.loop import AgentLoop
 from ..domain.errors import ConfigError
@@ -172,14 +175,15 @@ class ChatController:
         self._task: asyncio.Task[None] | None = None
         self._view: ChatView | None = None
         self._status = self._offline_status = "Not connected."
-        self._ready_status = "Ready."
+        self._description = ""  # of the connection
+        self._shown_ready = ""  # the last status that said that the user can send
         self._saving = False  # the last turn is over, and its task only waits for its save
         self._connect_now: Callable[[], Awaitable[None]] | None = None  # see ``not_connected``
         self._waiting = ""  # the message whose turn has not started: it can wait for the connection
         self._sessions = sessions
         self._refused: Callable[[], bool] | None = None  # what ``discard_and_continue`` would do
         self._approval = SessionApproval() if approval is None else approval
-        self._approval.on_change = self._show_approval
+        self._approval.on_change = self._approval_changed
         self._closed = False
 
     @property
@@ -229,13 +233,27 @@ class ChatController:
         _LOG.info("LM-Chat: %s", text)
         self._render(lambda view: view.show_notice(text))
 
-    def attach(self, loop: AgentLoop, description: str) -> None:
-        """Use ``loop`` for the next turns, and for the message that waits, if there is one."""
+    def attach(
+        self, loop: AgentLoop, description: str, stage_changes: StageChanges = StageChanges.ASK
+    ) -> None:
+        """Use ``loop`` for the next turns, and for the message that waits, if there is one.
+
+        ``stage_changes`` is what the settings say about them. It holds before the first call of ``loop``.
+        """
         self.withdraw_discard()
+        self._approval.follow(stage_changes)
         self._loop = loop
         self._connect_now = None
-        self._ready_status = f"Ready. {description}".strip()
-        self.set_status(self._ready_status)
+        self._description = description
+        self._show_ready()
+
+    def _show_ready(self) -> None:
+        """The status when the user can send: the connection, and whether the settings decide for the user."""
+        ready = f"Ready. {self._description}".strip()
+        if note := STAGE_CHANGES_NOTES.get(self._approval.rule):
+            ready = f"{ready.rstrip('.')}. {note}"
+        self._shown_ready = ready
+        self.set_status(ready)
 
     def detach(self, reason: str) -> None:
         """Stop the running turn and drop the loop; ``reason`` becomes the status."""
@@ -316,6 +334,11 @@ class ChatController:
 
     def _show_approval(self) -> None:
         self._render(lambda view: view.show_session_approval(self._approval.active))
+
+    def _approval_changed(self) -> None:
+        self._show_approval()
+        if self._loop is not None and self._status == self._shown_ready:
+            self._show_ready()  # what it says about the settings may no longer be so
 
     def close(self) -> asyncio.Task[None] | None:
         """Stop updating the view, cancel the running turn and save what is not saved yet.
@@ -424,7 +447,7 @@ class ChatController:
             self._sessions.start_new()
         self._replace_history(())
         if self._loop is not None:
-            self.set_status(self._ready_status)
+            self._show_ready()
         return True
 
     def discard_and_continue(self) -> bool:
@@ -469,7 +492,7 @@ class ChatController:
 
     def _replace_history(self, messages: Sequence[Message]) -> None:
         """Show ``messages``, those of the session that is now current."""
-        self._approval.forget()  # the user approved the changes of the chat they were in
+        self._approval.end_session()  # the user approved the changes of the chat they were in
         self._history = list(messages)
         self._show_current()
 
@@ -599,6 +622,6 @@ class ChatController:
             self._render(lambda view: view.turn_failed(text))
             self.set_status("Error.")
         else:
-            self.set_status(self._ready_status)
+            self._show_ready()
         if to_save:
             await self._save()

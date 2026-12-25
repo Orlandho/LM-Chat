@@ -188,7 +188,7 @@ class Connection:
         self._services = services
         if self._reasons:
             _LOG.info("LM-Chat is connected now: %s", flat_line(services.description))
-        self._controller.attach(services.loop, services.description)
+        self._controller.attach(services.loop, services.description, services.stage_changes)
 
     def _counts(self, number: int) -> bool:
         """Whether the result of a try for that ``connect`` is still wanted."""

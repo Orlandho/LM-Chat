@@ -29,8 +29,8 @@ import omni.usd
 from omni.kit import ui_test
 
 from ...agent.approval import ApprovalDecision
-from ...agent.tool_executor import DENIED_TEXT, STAGE_CHANGED_TEXT
-from ...app.settings import AppSettings, ProviderProfile
+from ...agent.tool_executor import DENIED_TEXT, SETTING_DENIED_TEXT, STAGE_CHANGED_TEXT
+from ...app.settings import AppSettings, ProviderProfile, StageChanges
 from ...domain.events import Done, FinishReason, StreamEvent, TextDelta, ToolCallDelta
 from ...domain.messages import Message, Role, ToolCall, ToolResult
 from ...domain.tools import ToolEffect
@@ -220,6 +220,25 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         self.assertEqual(len(results), 1)
         self.assertTrue(results[0].is_error)
         self.assertEqual(results[0].content, DENIED_TEXT)
+
+    async def test_the_setting_that_denies_refuses_a_change_without_a_prompt(self) -> None:
+        """``stage_changes`` ``deny-all``: nothing changes, and the model and the window say why."""
+        call = ToolCall("call-refused", "apply_scene_ops", _SCENE_OPS)
+        provider = ScriptedProvider([_tool_round(call), _text_round("Your settings refuse it.")])
+        settings = replace(_settings(), stage_changes=StageChanges.DENY_ALL)
+        factory = DefaultServiceFactory(settings=settings, provider_factory=lambda _config: provider)
+        await self._extension.connect(factory)
+        controller = self._extension.controller
+        self.assertIn("(stage_changes in the settings file)", controller.status)
+
+        turn = _require(controller.submit("Make a box"), "turn task")
+        await asyncio.wait_for(turn, timeout=30)  # it would time out with a prompt open
+
+        self.assertFalse(_prim_exists(_BOX))
+        self.assertEqual(_undo_steps(), 0)
+        results = _results_for(provider.requests[1], call)
+        self.assertEqual([result.content for result in results], [SETTING_DENIED_TEXT])
+        await self._connect(ScriptedProvider([]))  # the next test starts with the usual settings
 
     async def test_by_default_run_python_is_not_offered_and_cannot_run(self) -> None:
         """No tool, no mention in the system prompt; a call anyway runs nothing and asks nobody."""

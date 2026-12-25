@@ -512,6 +512,16 @@ class SettingsStore:
         """Only the field ``live_server`` of the file. Raises as ``load``."""
         return _live_server(read_json_object(self._path, repair=_fix_python_commas) or {})
 
+    def save_history(self) -> bool:
+        """Only the field ``save_history`` of the file. Raises as ``load``.
+
+        The window needs it before it connects. ``load`` puts in the log what is wrong with the file.
+        """
+        content = read_content(self._path, wait_for_lock=True)
+        with _problems():
+            data = {} if content is None else _decode(self._path, content)
+            return _is_on(data, "save_history", default=True)
+
     def switch_live_server(self, *, on: bool) -> LiveServerSettings:
         """Write ``live_server.enabled`` into the file and return the field. The rest of the file stays.
 

@@ -14,7 +14,9 @@ Startup:
        ``app.compose.build_services`` with Kit's scene gateway, Python executor and the
        approval gate from step 1: the window then runs the real
        ``ToolCallingAgentLoop``. The executor is used only when the user turned on
-       ``allow_python_in_kit`` in the settings. A failure is shown in the window status, not
+       ``allow_python`` or ``allow_python_in_kit`` in the settings. The setting ``stage_changes``
+       reaches that gate through the ``SessionApproval`` of step 4, when the graph is attached to
+       the controller. A failure is shown in the window status, not
        raised. If the server of the model is not there yet, ``Connection`` tries again by itself.
 
     The setting ``/exts/orlandodorival.lm_chat/connectOnStartup`` (default true) runs
@@ -24,7 +26,8 @@ Startup:
     provider.
 
     3. Chat history (setting ``/exts/orlandodorival.lm_chat/saveHistory``, default
-       true): a ``SessionManager`` over ``HistoryStore()`` (``$LM_CHAT_STORAGE_PATH``,
+       true, and ``save_history`` of the settings file, true too: one of them is enough to turn it
+       off): a ``SessionManager`` over ``HistoryStore()`` (``$LM_CHAT_STORAGE_PATH``,
        else ``~/.lm_chat/sessions``). A user with neither, as in a container, has no saved
        chats: the window says so and works as with the setting off. Right after step 1, the
        window shows the newest saved session; ``app.chat`` says when the controller saves
@@ -334,7 +337,7 @@ class LMChatExtension(omni.ext.IExt):
         self._session_approval = SessionApproval(KitSceneGateway().stage_key)
         self._approval: KitApprovalGate | None = None
         self._window: ChatWindow | None = None
-        sessions, notice = open_saved_chats() if _flag(SAVE_HISTORY_SETTING) else (None, None)
+        sessions, notice = open_saved_chats(wanted=_flag(SAVE_HISTORY_SETTING))
         self._controller = ChatController(sessions, self._session_approval)
         self._live = LiveController(KitSceneGateway(), lambda: self._controller.busy)
         self._live_panel: LivePanel | None = None
