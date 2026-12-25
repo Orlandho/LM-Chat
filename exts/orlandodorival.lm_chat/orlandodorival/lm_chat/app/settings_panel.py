@@ -15,7 +15,7 @@ The settings file:
       fields meanwhile, nothing is written: the panel shows the new value, and says what the user had.
     - If the write fails, everything that was typed is still there.
     - What takes protection away asks for a second click, with the risk (``Setting.risk``). So does a new or
-      changed command of an MCP server. The other way needs one click.
+      changed command of an MCP server, and one that is turned on. The other way needs one click.
 
 Providers (``_panel_profiles``): the one in the list is the one that Apply puts in use. So "Remove" takes out
 the one on the screen, unless it is the one that the file has in use.
@@ -62,7 +62,14 @@ from ._panel_profiles import (
     planned,
     server_of,
 )
-from ._panel_servers import SERVER_RISK, ServerForm, add_server_list, command_line
+from ._panel_servers import (
+    SERVER_RISK,
+    SERVERS_RISK,
+    ServerForm,
+    add_server_list,
+    command_line,
+    what_starts,
+)
 from ._panel_settings import OLD_PYTHON, PYTHON, SETTINGS, Setting
 from ._panel_waiting import add_waiting
 from ._settings_merge import PROFILE_CHANGES
@@ -113,8 +120,9 @@ _CHANGED = "Another program changed this meanwhile."
 _IN_USE = "Nothing was saved: another program is changing the settings. Try again."
 _OTHER_SERVERS = (
     "Nothing was saved: another program changed the MCP servers meanwhile, and this turns all of them on. "
-    "Look at the list on the tab MCP, and press Apply again."
+    "Look at the list on the tab MCP, and turn them on there again."
 )
+_OTHER_PROGRAMS = "Another program changed the servers meanwhile, so turn them on again if you want them."
 _SETTING = {setting.key: setting for setting in SETTINGS}
 _NAME_KEY = "profile.name"
 
@@ -327,6 +335,10 @@ class SettingsController:
             self._draft, conflicts = rebase(self._base, mine, load.settings)
             self._note_conflicts(conflicts, mine)
             self._forget_old_texts(mine)
+            others = load.settings.mcp_servers != self._base.mcp_servers
+            if others and what_starts(load.settings, self._draft):  # not what the user saw when they clicked
+                self._draft = replace(self._draft, use_mcp_servers=False)
+                self._notes["use_mcp_servers",] = _OTHER_PROGRAMS
         self._store, self._load = store, load
         self._file_problems = tuple(problem.removeprefix("settings: ") for problem in found)
         names = {profile.name for profile in self._draft.profiles}
@@ -384,9 +396,14 @@ class SettingsController:
         self._notes.pop(self._path(setting), None)
         if setting.kind in (Kind.SWITCH, Kind.CHOICE):
             value = raw if isinstance(raw, bool) else setting.parse(raw)
-            if setting.risk and value == setting.risky:
+            risk = setting.risk if value == setting.risky else ""
+            programs = (
+                "" if setting.of_profile else what_starts(self._draft, setting.write(self._draft, value))
+            )
+            if risk or programs:
                 label = "Turn it on" if value is True else setting.words(value)
-                self._ask(Asked(setting.key, setting.risk, label, partial(self._put, setting, value)))
+                put = partial(self._put, setting, value)
+                self._ask(Asked(setting.key, risk or SERVERS_RISK, label, put, programs))
             else:
                 self._put(setting, value)
             return
@@ -475,12 +492,23 @@ class SettingsController:
         self._draft = replace(self._draft, profiles=rest)
         self._choose_provider(back.name)
 
+    def _restored(self, tab: Tab) -> AppSettings:
+        """The draft with the settings of ``tab`` as LM Chat comes, without the providers."""
+        usual, restored = default_settings(), self._draft
+        for setting in SETTINGS:
+            if setting.tab is tab and not setting.of_profile:
+                restored = setting.write(restored, setting.read(usual))
+        return restored
+
+    def _ask_to_restore(self, tab: Tab) -> None:
+        programs = what_starts(self._draft, self._restored(tab))
+        text = f"{_RESTORE} {SERVERS_RISK}" if programs else _RESTORE
+        self._ask(Asked("restore", text, "Restore", partial(self._restore, tab), programs))
+
     def _restore(self, tab: Tab) -> None:
         """Everything of ``tab`` as LM Chat comes, except what the user made."""
         usual = default_settings()
-        for setting in SETTINGS:
-            if setting.tab is tab and not setting.of_profile:
-                self._draft = setting.write(self._draft, setting.read(usual))
+        self._draft = self._restored(tab)
         self._forget_typed(tab)
         if tab is Tab.MODEL:
             self._draft = replace(self._draft, profiles=tuple(map(as_it_comes, self._draft.profiles)))
@@ -746,8 +774,7 @@ class SettingsController:
         if self._tab is Tab.GENERAL:
             self._file_rows(page)
         if self._form is None or self._tab is not Tab.MCP:
-            restore = Asked("restore", _RESTORE, "Restore", partial(self._restore, self._tab))
-            button = page.button("restore", "Restore this tab", partial(self._ask, restore))
+            button = page.button("restore", "Restore this tab", partial(self._ask_to_restore, self._tab))
             help_text = "Keeps your chats and your keys."
             page.add(Row("restore", Kind.NOTE, "Factory settings", help_text, buttons=(button,)))
         changes = self._has_changes

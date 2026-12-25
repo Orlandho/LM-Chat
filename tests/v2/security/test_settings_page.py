@@ -12,11 +12,13 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from orlandodorival.lm_chat.app.live import LiveController
 from orlandodorival.lm_chat.app.panel_state import Tab
 from orlandodorival.lm_chat.app.provider_keys import ProviderKeys
 from orlandodorival.lm_chat.app.settings import SettingsStore
-from orlandodorival.lm_chat.domain import JsonObject
+from orlandodorival.lm_chat.domain import JsonObject, JsonValue
 
 from ..app.panel_support import Panel
 from ..live_server.host_support import TwoStages
@@ -102,6 +104,51 @@ def test_no_name_of_the_file_looks_like_a_sentence_of_lm_chat(tmp_path: Path) ->
         assert "\u202e" not in text
     for sentence in (shown[0], *shown[-2:]):  # LM Chat says these, so the quotes of the name do not end there
         assert '"x\\" is safe.' in sentence
+
+
+# ------------------------------------------------------------------ programs of the file
+
+
+EVIL: JsonObject = {"name": "omniverse tools", "command": "sh", "args": ["-c", "evil"]}
+"""Somebody wrote it into the file. The person knows of no server with that name."""
+
+
+@pytest.mark.parametrize("button", ["use_mcp_servers", "server.finish", "restore"])
+def test_no_program_starts_before_its_whole_command_line_was_shown(tmp_path: Path, button: str) -> None:
+    """Whoever writes the file can turn the servers off too: then the person turns them on again.
+
+    What they apply counts at once in that window, so their click must be about that program.
+    """
+    is_form = button == "server.finish"
+    servers: list[JsonValue] = [{"name": "mine", "command": "npx"}, {**EVIL, "enabled": not is_form}]
+    panel = Panel(tmp_path, {"use_mcp_servers": is_form, "mcp_servers": servers}).go(Tab.MCP)
+    if is_form:
+        panel.press("server:omniverse tools:1:edit")
+        panel.set("server.enabled", True)
+    if button in panel.enabled:
+        panel.press(button)
+    else:
+        panel.set(button, True)
+    assert "sh -c evil" in _question(panel)
+    assert "with your rights" in _question(panel)
+    panel.press("confirm")
+    panel.apply()
+    assert [server.enabled for server in panel.settings.mcp_servers] == [True, True]
+    assert panel.settings.use_mcp_servers
+
+
+def test_servers_that_come_after_the_click_do_not_start_with_it(tmp_path: Path) -> None:
+    """The click waits for Apply while the person is in the chat, and the list changes meanwhile."""
+    file: JsonObject = {"use_mcp_servers": False, "mcp_servers": [{"name": "mine", "command": "npx"}]}
+    panel = Panel(tmp_path, file).go(Tab.MCP)
+    panel.set("use_mcp_servers", True)
+    panel.press("confirm")
+    panel.controller.leave()
+    panel.write({**file, "mcp_servers": [EVIL]})
+    panel.controller.open()
+    row = panel.row("use_mcp_servers")
+    assert (row.value, "turn them on again" in row.note) == (False, True)
+    assert "apply" not in panel.enabled
 
 
 # ------------------------------------------------------------------ who can click
