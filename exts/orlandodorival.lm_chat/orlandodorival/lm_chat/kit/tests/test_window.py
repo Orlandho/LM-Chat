@@ -320,6 +320,19 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         self._approval.answer(ApprovalDecision.DENIED)
         await asyncio.wait_for(task, timeout=10)
 
+    async def test_a_text_of_wide_letters_is_shown_whole(self) -> None:
+        """It takes more lines than LM Chat estimates. The card grows with it, and has no box that scrolls."""
+        call = ToolCall("c1", "apply_scene_ops", json.dumps({"no operations": "WWWWWWWWWWWWWWW " * 24}))
+        task = await self._ask(call)
+        self.assertNotIn(SCROLLS_TEXT, _labels())
+        (text,) = (label for label in _widgets("Label") if label.identifier == "lm_chat_approval_summary")
+        self.assertGreater(text.computed_height, 200)
+        card = ui_test.find(_path("ZStack", "lm_chat_approval_card")).widget
+        self.assertGreater(card.computed_height, text.computed_height + 60)  # the buttons are below it
+        self._assert_nothing_is_cut()
+        self._approval.answer(ApprovalDecision.DENIED)
+        await asyncio.wait_for(task, timeout=10)
+
     async def test_the_way_back_to_the_question(self) -> None:
         """The user scrolls up in a long chat, and comes back with a double click, which approves nothing."""
         task = await self._ask(_batch(1), *[_text_round(_LONG * 4)] * 3)

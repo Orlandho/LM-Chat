@@ -95,6 +95,7 @@ STYLE: dict[str, dict[str, float]] = {
     "Rectangle::bar": {"background_color": BAR},
     "Rectangle::user": {"background_color": USER_CARD, "border_radius": 10},
     "Rectangle::ask": {"background_color": ASK_CARD, "border_radius": 10},
+    "Rectangle::ask_box": {"background_color": BAR, "border_radius": 7},
     "Rectangle::prompt": {
         "background_color": WINDOW,
         "border_color": BORDER,

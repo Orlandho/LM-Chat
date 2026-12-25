@@ -48,6 +48,20 @@ def test_no_label_with_text_from_outside_hides_what_comes_after_two_hashes(name:
         assert options.get("hide_text_after_hash") == "False", f"{name}.py, line {label.lineno}"
 
 
+def test_whatever_scrolls_in_a_question_says_that_there_is_more() -> None:
+    """``wrapped_lines`` is an estimate. A box with a height of its own could hide the end without a word."""
+    source = Path(_display.__file__).with_name("approval.py").read_text(encoding="utf-8")
+    scrolling: list[str] = []
+    for function in ast.walk(ast.parse(source)):
+        if not isinstance(function, ast.FunctionDef):
+            continue
+        calls = [ast.unparse(node) for node in ast.walk(function) if isinstance(node, ast.Call)]
+        if any(call.startswith("ui.ScrollingFrame(") for call in calls):
+            scrolling.append(function.name)
+            assert "_text(SCROLLS_TEXT, 'ask_warning')" in calls, function.name
+    assert scrolling == ["_box"]
+
+
 @pytest.mark.parametrize(
     ("text", "characters", "start", "middle"),
     [
