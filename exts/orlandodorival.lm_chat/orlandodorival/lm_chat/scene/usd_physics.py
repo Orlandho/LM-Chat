@@ -404,8 +404,7 @@ def physics_of(prim: Usd.Prim) -> str:  # noqa: PLR0911 - one return for each pa
         return _joint_text(prim)
     if prim.HasAPI(UsdPhysics.RigidBodyAPI):
         kind = PhysicsBody.KINEMATIC if is_kinematic(prim) else PhysicsBody.DYNAMIC
-        shapes = sum(1 for part in Usd.PrimRange(prim) if part.HasAPI(UsdPhysics.CollisionAPI))
-        text = f"physics: {kind} body, {shapes} shape(s) collide"
+        text = f"physics: {kind} body, {_count_colliding(prim)} shape(s) collide"
         mass = UsdPhysics.MassAPI(prim).GetMassAttr().Get() if prim.HasAPI(UsdPhysics.MassAPI) else 0
         return text + (f", mass {mass:g} kg" if mass else "") + _surface_text(prim)
     body = rigid_body(prim)
@@ -421,6 +420,16 @@ def physics_of(prim: Usd.Prim) -> str:  # noqa: PLR0911 - one return for each pa
             f"{gravity:g}" if gravity is not None and gravity >= 0 else "of the Earth"
         )
     return ""
+
+
+def static_group(prim: Usd.Prim) -> str:
+    """What the shapes inside ``prim`` do, if it is no body and no shape itself. Empty if none collides."""
+    shapes = _count_colliding(prim)
+    return f"physics: static, {shapes} shape(s) inside collide and do not move" if shapes else ""
+
+
+def _count_colliding(prim: Usd.Prim) -> int:
+    return sum(1 for part in Usd.PrimRange(prim) if part.HasAPI(UsdPhysics.CollisionAPI))
 
 
 def _surface_text(prim: Usd.Prim) -> str:

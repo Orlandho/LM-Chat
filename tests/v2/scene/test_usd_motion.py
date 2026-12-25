@@ -116,6 +116,12 @@ def test_keys_are_said_in_seconds_and_not_all_of_them(usd: UsdApi, stage: Stage)
     assert len(lines) == 5
 
 
+def test_a_file_without_time_codes_per_second_can_be_read(usd: UsdApi, stage: Stage) -> None:
+    author(usd, stage, Animate(BALL, "radius", (0, 1), (1, 2)))
+    stage.GetRootLayer().timeCodesPerSecond = 0
+    assert said(usd, stage, BALL) == ("animated: radius, 2 keys from 0 to 24 s",)
+
+
 # ------------------------------------------------------------------------------------ a batch
 
 
@@ -144,6 +150,14 @@ def test_the_report_has_one_line_for_each_prim_as_it_is_in_the_end(usd: UsdApi, 
         f"/World/J: joint: fixed between the world and {BALL}",
         "/World/P: program: 1 line(s) of Python that LM Chat runs while the scene plays",
     )
+
+
+def test_the_report_of_a_group_that_is_static_says_what_collides(usd: UsdApi, stage: Stage) -> None:
+    usd.UsdGeom.Xform.Define(stage, "/World/Room")
+    for name in ("Wall", "Shelf"):
+        usd.UsdGeom.Cube.Define(stage, f"/World/Room/{name}")
+    lines, _ = report(usd, stage, SetPhysics("/World/Room", STATIC))
+    assert lines == ("/World/Room: physics: static, 2 shape(s) inside collide and do not move",)
 
 
 def test_what_stopped_moving_says_so(usd: UsdApi, stage: Stage) -> None:

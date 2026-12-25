@@ -38,7 +38,7 @@ from .usd_logic import (
     reactions_in,
     too_near,
 )
-from .usd_physics import meet_at, nothing_holds, physics_of, plan_joint, plan_physics
+from .usd_physics import meet_at, nothing_holds, physics_of, plan_joint, plan_physics, static_group
 
 _MAX_KEYED = 4  # attributes of one prim that ``motion_of`` names
 
@@ -71,7 +71,7 @@ def motion_of(prim: Usd.Prim) -> tuple[str, ...]:
     lines.extend(f"reacts: see {child.GetPath()}" for child in prim.GetChildren() if logic_of(child))
     keyed = keyed_attributes(prim)
     stage = prim.GetStage()
-    start, rate = stage.GetStartTimeCode(), stage.GetTimeCodesPerSecond()
+    start, rate = stage.GetStartTimeCode(), stage.GetTimeCodesPerSecond() or 1.0  # a file can say 0
     for attribute, codes in keyed[:_MAX_KEYED]:
         first, last = ((code - start) / rate for code in (codes[0], codes[-1]))
         lines.append(f"animated: {attribute.GetName()}, {len(codes)} keys from {first:g} to {last:g} s")
@@ -110,7 +110,7 @@ def motion_report(stage: Usd.Stage, ops: Sequence[SceneOp]) -> tuple[tuple[str, 
             lines = tuple(line for line in lines if line.startswith("animated"))
         elif not isinstance(op, Animate):
             lines = tuple(line for line in lines if not line.startswith(("animated", "reacts")))
-        ready[path] = "; ".join(lines) if lines else "it does not move by itself now"
+        ready[path] = "; ".join(lines) or static_group(prim) or "it does not move by itself now"
         if isinstance(op, SetPhysics) and simulated_body(prim) == prim:  # a later operation can change it
             fall.append(prim)
         reaction = reaction_at(prim) if isinstance(op, React) else None
