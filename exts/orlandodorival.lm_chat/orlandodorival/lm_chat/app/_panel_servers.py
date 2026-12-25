@@ -185,9 +185,12 @@ class ServerForm:
         return McpServerConfig(name, command, args, tuple(self._env.items()), self._enabled)
 
     def runs_something_new(self, server: McpServerConfig) -> bool:
-        """Whether ``server`` starts a program that did not start before, or the same one in another way."""
+        """Whether ``server`` is another program than before, or one that Apply starts, also for its new name.
+
+        The window can have not started the old one: another program can have written it into the file.
+        """
         old = self.old
-        if old is None or (server.enabled and not old.enabled):
+        if old is None or (server.enabled and server != old):
             return True
         return (old.command, old.args, old.env) != (server.command, server.args, server.env)
 

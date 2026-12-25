@@ -136,9 +136,9 @@ Who enforces it:
     `approval_without_window`, `allow_python`, and `allow_writes` of the MCP server for a file, whose text says that it
     holds for every AI client on any scene. More protection needs one click.
   - A new or changed MCP server is a program that will run, so its whole command line is shown before the second click,
-    with hidden characters as escapes. So is the line of a server that is turned on, and those of all of them with the
-    switch **Use MCP servers** or **Restore this tab**: another program can have written them into the file, and turned them
-    off so that the user turns them on again.
+    with hidden characters as escapes. So is the line of a server that is turned on or gets another name, and those of all
+    of them with the switch **Use MCP servers** or **Restore this tab**: another program can have written them into the
+    file, and turned them off so that the user turns them on again.
   - Apply writes what the user changed and nothing else. If another program changed the same setting meanwhile, nothing
     is written, and the user sees both values. Nor is anything written if the user turned the MCP servers on and the file
     has other servers than those that they saw then: the switch goes back to off.

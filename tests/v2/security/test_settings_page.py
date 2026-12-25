@@ -152,6 +152,15 @@ def test_no_program_starts_before_its_whole_command_line_was_shown(tmp_path: Pat
     assert panel.settings.use_mcp_servers
 
 
+def test_a_new_name_starts_no_program_that_nobody_saw(tmp_path: Path) -> None:
+    """The window did not start what another program wrote. With a new name, it would come from the person."""
+    panel = Panel(tmp_path, {"mcp_servers": [EVIL]}).go(Tab.MCP)
+    panel.press("server:omniverse tools:0:edit")
+    panel.set("server.name", "tools")
+    panel.press("server.finish")
+    assert "sh -c evil" in _question(panel)
+
+
 def test_servers_that_come_after_the_click_do_not_start_with_it(tmp_path: Path) -> None:
     """The click waits for Apply while the person is in the chat, and the list changes meanwhile."""
     file: JsonObject = {"use_mcp_servers": False, "mcp_servers": [{"name": "mine", "command": "npx"}]}
