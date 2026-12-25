@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
@@ -53,24 +52,20 @@ from ..tools.mcp import McpHub
 from ..tools.run_python import CodeExecutor, RunPythonTool
 from ..tools.scene_tools import make_scene_tools
 from .activity import ActivityRecord, known_secrets
-from .settings import SETTINGS_PATH_VARIABLE, ActivityLog, AppSettings, ProviderProfile
+from .settings import ActivityLog, AppSettings, ProviderProfile
 from .status import StatusProbe
 
 _LOG = logging.getLogger(__name__)
 
 
-def kit_system_prompt(*, python: bool, window: bool = True, usual_file: bool = True) -> str:
+def kit_system_prompt(*, python: bool, window: bool = True) -> str:
     """The system prompt in Kit; ``python`` says whether ``run_python`` is offered.
 
     When it is not, the prompt does not name the tool, so that the model does not call it, and
-    says how the user can turn it on (``app.settings``, which also explains the file). What the
-    user has to type is in backticks, braces and comma included: a file that is not valid JSON
-    does not connect. A model may still drop the comma; ``SettingsStore.load`` allows for that.
-    The field is ``allow_python_in_kit``, which gives no more than what is asked for here:
-    ``allow_python`` would turn Python on in the command line too.
+    says how the user can turn it on: with the gear of the window, in the words that they see there
+    (``app._panel_settings``). It names no file and no field, because a model could offer to write them.
 
     Without a ``window``, turning it on does not help, because nobody can approve the code.
-    ``usual_file`` False: a variable names the settings file, so the prompt names that variable.
     """
     if python:
         python_line = "Use run_python only when no typed tool fits."
@@ -80,18 +75,11 @@ def kit_system_prompt(*, python: bool, window: bool = True, usual_file: bool = T
             "the user asks for something that no tool can do, say so."
         )
     else:
-        file = (
-            "file .omni_lm_chat/settings.json in their home folder"
-            if usual_file
-            else f"settings file, the one that the environment variable {SETTINGS_PATH_VARIABLE} names"
-        )
         python_line = (
             "Python code is turned off here. If the user asks for something that no tool can do, "
-            f"say so and tell them how to turn Python on in the {file}. "
-            'If they have no such file, they create it with `{"allow_python_in_kit": '
-            'true}`. If they have one, they keep the rest and add `"allow_python_in_kit": true,` after '
-            "the first `{`, or change that field to `true` if it is there. Then they turn the LM Chat "
-            "extension off and on."
+            "say so and tell them how to turn Python on: they press the gear at the top of the LM Chat "
+            'window, open the tab "Permissions", tick "Let the AI run Python", press "Turn it on" and then '
+            '"Apply". It counts from their next message.'
         )
     return (
         "You are LM-Chat, an assistant inside NVIDIA Omniverse. You help the user inspect and "
@@ -305,11 +293,7 @@ async def build_services(
     resources: list[AsyncClosable] = []
     python = executor if settings.allow_python or settings.allow_python_in_kit else None
     if system_prompt is None:
-        system_prompt = kit_system_prompt(
-            python=python is not None,
-            window=approval is not None,
-            usual_file=not os.environ.get(SETTINGS_PATH_VARIABLE, "").strip(),
-        )
+        system_prompt = kit_system_prompt(python=python is not None, window=approval is not None)
     try:
         provider = provider_factory(profile.resolved_config(environ))
         resources.append(provider)

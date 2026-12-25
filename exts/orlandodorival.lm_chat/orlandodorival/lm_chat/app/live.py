@@ -1,22 +1,24 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""The section "Other AIs (MCP)" of the window: the switch, the state and the token of the server. Kit-free.
+"""The MCP server for the open stage, as the user has it: on or off, its state and its token. Kit-free.
 
-``LiveController`` puts together the MCP server for the open stage (``live_server``), its settings
-(``app.settings``) and its token (``app.live_token``). What there is to show goes to a ``LiveView``. In Kit
-that is ``kit.live``, which only draws and passes the clicks on. With no view the server can run too: other
+``LiveController`` puts together that server (``live_server``), its settings (``app.settings``) and its token
+(``app.live_token``). The user sees it in two places. The settings panel has the switch, the port, the token
+and the lines to paste (``app.settings_panel``, tab MCP). A ``LiveView``, in Kit ``kit.live``, asks about each
+change, and says in the header of the chat that the server is on. With no view the server can run too: other
 AIs read the stage, and every change is refused, because there is nobody to ask.
 
-    - Off by default. The switch is saved in the settings file, so the server starts with Omniverse from
-      then on. If it cannot be saved, it holds for this time, and the window says so.
+    - Off by default. The choice is in the settings file, so the server starts with Omniverse from then on.
+      The button of a question that turns it off writes it there too. If it cannot be saved, it holds for
+      this time, and the panel says so.
     - The server follows the switch in one task, which looks again after each step. So clicks that come
       while it starts or closes are not lost, and there are never two servers.
-    - A server that cannot start, for example because its port is taken, is a message in the section.
+    - A server that cannot start, for example because its port is taken, is a message in the panel.
       Nothing of this module raises into the window, the chat or the start of the extension.
     - The token is shown only after the user asks for it. A new one closes the server and starts it again,
       which ends every connection.
     - The log has a line for each call of another AI, as for those of the chat (``app.activity``), because the
-      section shows only the last ones. The settings for it are read when the server starts.
+      panel shows only the last ones. The settings for it are read when the server starts.
 """
 
 from __future__ import annotations
@@ -51,9 +53,9 @@ __all__ = ["LiveController", "LiveState", "LiveView"]
 _LOG = logging.getLogger(__name__)
 
 _OFF = "Off. No other AI can reach the stage."
-_PORT_HINT = (
-    'The port is in the settings, under MCP. In the settings file it is "port" in "live_server"; then turn '
-    "this off and on."
+_PORT_IN_THE_WINDOW = "Choose another port: press the gear, and open the tab MCP."
+_PORT_IN_THE_FILE = (
+    'Choose another port in the settings file, "port" in "live_server", and start Omniverse again.'
 )
 _PAUSED = (
     f"The last {MAX_IN_A_ROW} questions brought no approval, so for {PAUSE_SECONDS / 60:g} minutes other AIs "
@@ -64,7 +66,7 @@ _REMEMBERED = "A change that you said no to is refused without asking you again.
 
 @dataclass(frozen=True, slots=True)
 class LiveState:
-    """What the section shows. ``clients`` and ``calls`` have one line for each.
+    """What the settings panel shows. ``clients`` and ``calls`` have one line for each.
 
     ``refusals`` says why other AIs are refused without a question, next to a button for
     ``LiveController.ask_again``; empty when they are not.
@@ -83,7 +85,7 @@ class LiveView(QuestionView, Protocol):
     """What the controller tells the window. All calls happen on the main thread."""
 
     def show_live(self, state: LiveState) -> None:
-        """Show ``state`` in the section."""
+        """Say whether other AIs can reach the stage. The settings panel shows the rest of ``state``."""
         ...
 
 
@@ -144,7 +146,7 @@ class LiveController:
 
     @property
     def state(self) -> LiveState:
-        """What the section shows now."""
+        """What there is to show now."""
         address = self.url or f"http://{LOOPBACK}:{self._port}{PATH}"
         return LiveState(
             self._on,
@@ -290,7 +292,8 @@ class LiveController:
             )
             await server.start()
         except LiveServerError as error:
-            self._error = f"{error} {_PORT_HINT}"
+            hint = _PORT_IN_THE_FILE if self._view is None else _PORT_IN_THE_WINDOW
+            self._error = f"{error} {hint}"
         except ConfigError as error:
             self._error = f"The token of the server: {error}"
         except Exception:

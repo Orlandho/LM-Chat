@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import shutil
 import sys
@@ -34,14 +33,8 @@ from orlandodorival.lm_chat.app.compose import (
     close_resources,
     kit_system_prompt,
 )
-from orlandodorival.lm_chat.app.settings import (
-    AppSettings,
-    ProviderProfile,
-    SettingsStore,
-    default_settings,
-    default_settings_path,
-    to_json,
-)
+from orlandodorival.lm_chat.app.panel_state import Tab
+from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
 from orlandodorival.lm_chat.domain import ConfigError, Message, StreamEvent, ToolCall, ToolResult
 from orlandodorival.lm_chat.providers import ChatProvider, ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig
@@ -49,6 +42,7 @@ from orlandodorival.lm_chat.tools.run_python import ExecutionOutcome
 
 from ..agent.fakes import FakeGate, FakeProvider, text_round, tool_round
 from ..tools.fake_scene import FakeScene
+from .panel_support import Panel
 
 MCP_SERVER = str(Path(__file__).resolve().parents[1] / "tools" / "mcp_fake_server.py")
 
@@ -185,18 +179,12 @@ def test_the_kit_prompt_without_python_says_that_it_is_off_and_has_the_model_tel
     prompt = kit_system_prompt(python=False)
     assert "Python code is turned off here." in prompt
     assert "asks for something that no tool can do, say so and tell them how to turn Python on" in prompt
-    path = default_settings_path()
-    assert f"{path.parent.name}/{path.name} in their home folder" in prompt
-    assert path.parent.parent == Path.home()
-    assert "turn the LM Chat extension off and on" in prompt
+    assert "the gear at the top of the LM Chat window" in prompt
 
 
 @pytest.mark.parametrize("window", [True, False])
-async def test_the_kit_prompt_sends_the_user_only_to_what_can_help(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, window: bool
-) -> None:
-    """Not to a file that LM Chat does not read, nor to a setting that does nothing without a window."""
-    monkeypatch.setenv("LM_CHAT_SETTINGS_PATH", str(tmp_path / "mine.json"))
+async def test_the_kit_prompt_sends_the_user_only_to_what_can_help(window: bool) -> None:
+    """Not to a setting that does nothing without a window. Nor to a file, which a tool could write."""
     provider = FakeProvider(text_round("No."))
     services = await build_services(
         _settings(),
@@ -207,38 +195,24 @@ async def test_the_kit_prompt_sends_the_user_only_to_what_can_help(
     )
     await _run(services, "Export the stage as glTF")
     prompt = provider.requests[0].messages[0].content
-    assert ".omni_lm_chat" not in prompt
-    assert ("LM_CHAT_SETTINGS_PATH" in prompt, "allow_python_in_kit" in prompt) == (window, window)
-    assert "mine.json" not in prompt  # a path can have the name of the user
+    assert not any(name in prompt for name in ("omni_lm_chat", "settings.json", "allow_python"))
+    assert ("gear" in prompt) is window
     assert ("Python code cannot run here" in prompt) is not window
 
 
-@pytest.mark.parametrize("before", ["no file", "no field", "false"])
-def test_what_the_kit_prompt_quotes_turns_python_on_when_it_is_typed_as_it_is(before: str) -> None:
-    """The braces and the comma come from the prompt: with a file that is not valid JSON, nothing connects."""
-    found = re.search(
-        r"no such file, they create it with `(.+?)`\. If they have one, .* add `(.+?)` after the first `{`, "
-        r"or change that field to `(.+?)` if it is there\.",
-        kit_system_prompt(python=False),
-    )
-    assert found is not None
-    whole_file, first_line, value = found.groups()
-
-    store = SettingsStore()
-    old = default_settings() if before == "no file" else _settings()
-    store.path.parent.mkdir()
-    if before == "no file":
-        text = whole_file
-    else:
-        text = json.dumps(to_json(old), indent=2)
-        assert text.count('"allow_python_in_kit": false') == 1
-        if before == "no field":  # as 2.0.0 wrote it
-            text = re.sub(r',\s+"allow_python_in_kit": false', "", text)
-            text = text.replace("{", "{" + first_line, 1)
-        else:
-            text = text.replace('"allow_python_in_kit": false', f'"allow_python_in_kit": {value}')
-    store.path.write_text(text, encoding="utf-8")
-    assert store.load() == replace(old, allow_python_in_kit=True)
+def test_what_the_kit_prompt_says_turns_python_on_in_the_settings_of_the_window(tmp_path: Path) -> None:
+    """The words in quotes are those of the panel, in their order."""
+    tab, switch, confirm, apply = re.findall(r'"(.+?)"', kit_system_prompt(python=False))
+    panel = Panel(tmp_path).go(Tab(tab))
+    (key,) = (row.key for row in panel.state.rows if row.label == switch)
+    panel.set(key, True)
+    row = panel.question
+    assert row is not None
+    assert row.question is not None
+    for label, buttons in ((confirm, (row.question.confirm,)), (apply, panel.state.buttons)):
+        (button,) = (button.id for button in buttons if button.label == label)
+        panel.press(button)
+    assert panel.settings.allow_python
 
 
 async def test_an_old_chat_with_python_calls_goes_on_when_python_is_off() -> None:
