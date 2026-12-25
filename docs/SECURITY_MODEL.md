@@ -67,10 +67,11 @@ Who enforces it:
 - **The gate of the window** (`app/window_approval.py`, `WindowApproval`; LMCHAT-132). It asks in an amber card at
   the end of the chat, one question at a time. The window comes to the front, also if it was closed.
   - **What the card shows.** For a batch, one line for each change, in words, with everything that the operation says:
-    the paths, the names and every digit of the values. It does not say the value of before, because the operation
-    does not. Deletions among other changes are named at the top. For code and MCP calls, the whole preview, in a
-    box that scrolls. Also the tool, its effect, why it always asks if it does, and the raw arguments on demand.
-    Nothing is cut: texts wrap, and a long one is in a box that scrolls and says that there is more.
+    the paths, the names and every digit of the values. Next to the new value it has the one of now, if that is
+    known (see "The value of now" below). Deletions among other changes are named at the top. For code and MCP
+    calls, the whole preview, in a box that scrolls. Also the tool, its effect, why it always asks if it does, and
+    the raw arguments on demand. Nothing of the change is cut: texts wrap, and a long one is in a box that scrolls
+    and says that there is more.
   - **Which clicks count.** A question can come up under the mouse, or move there, just when the user clicks on
     something else. So Approve, Deny and the box for the session take a click only once the card has stood in the same
     place for about half a second, and only if it is still there. Until then they are off. A click for an earlier
@@ -79,6 +80,20 @@ Who enforces it:
     the turn is stopped, the time to answer runs out, the extension closes, or another stage is opened (not for an
     MCP call, which does not act on the stage).
   - Only questions about the stage offer the approval for the session, and it is off by default.
+- **The value of now** (`scene/usd_before.py`; LMCHAT-132). The question in the window, the one about another AI and
+  the one of the CLI say what a change takes the place of: `Set /World/Table: translate (0, 75, 0) -> (0, 85, 0)`.
+  - It is read from the USD stage right before the question, once. Nothing is changed, opened or looked up on another
+    machine. The model does not get it, nor does the record of what the agent did.
+  - What is not certain is left out, and then the line has only the new value: an animated or connected attribute, a
+    transform that is a matrix, and what the time for reading (a quarter of a second) did not reach. "No value now"
+    and "there is no such prim now" are said only when that is so.
+  - In a batch, the value is the one that an earlier change of the same batch sets. A prim that an earlier change
+    creates, moves or deletes has none, and neither has one that gets its values from an edited prim, or one where a
+    stronger layer hides the edit.
+  - It is text of the stage. It is in the line of its change, with hidden characters as escapes, and a text is in
+    quotes. A long text or list is cut, and says how long it is. The new value never is.
+  - It is the value when the question came up. If it changes while the question waits, nobody compares it: the
+    approval is for the new value, as the line shows it.
 - **The approval for the session** (`agent/approval.py`, `SessionApproval`). While it is
   active, the window shows "Stage changes are approved for this session." with an "Ask again"
   button that withdraws it.
@@ -429,7 +444,8 @@ until the user turns it on.
 - The stage must be the one that was open when the change arrived. It is compared before the question and
   right before the change.
 - The question says that another AI asks, and quotes the name that the client gives itself, as not verified.
-  Hidden characters are shown as escapes. A change over 20,000 characters as shown is refused.
+  Hidden characters are shown as escapes, and the changes have the value of now, as in the chat. A change over 20,000
+  characters, without those values, is refused.
 - After a no, the same change is not asked again. After three questions in a row without an approval, nothing
   is asked for two minutes, so that nobody gets an Approve by asking until the user is tired.
 - `run_python` and MCP tools are not in the server at all.
@@ -611,8 +627,11 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
   and the code that runs is the code that was shown. The tests keep their own copy of
   the table (`tests/v2/security/invisible.py`).
 - In the window that asks, clicks while the card comes up or moves change nothing, a value with line breaks and hidden
-  characters stays in the line of its change, and a question for a stage that is not open any more goes away
-  (`test_window_card.py`).
+  characters stays in the line of its change, also when it is the one that the stage has now, and a question for a
+  stage that is not open any more goes away (`test_window_card.py`).
+- What the question says about the value of now is what is there when each change of a batch has its turn, or it is not
+  said: checked with 150 random batches on a stage with references, a class, animation and a stronger layer
+  (`tests/v2/scene/test_usd_before.py`).
 - With two real stages, approving `apply_scene_ops` or `run_python` after opening the second
   one changes neither. When approved code opens the second one, the next edit asks, also with
   an approval for the session, and changes only that one.

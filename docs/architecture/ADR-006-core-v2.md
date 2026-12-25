@@ -97,6 +97,8 @@ contract text is in each docstring.
 - **`SceneGateway`**
   - Reads: `snapshot(limits)`, `describe_prim(path)`, `find_prims(query)`, and (added
     by LMCHAT-17) `audit_missing_assets(limits)` and `layer_stack()`.
+  - `values_before(ops)` (added by LMCHAT-132) is what each op would take the place of, for the user who
+    approves the batch: only what is certain. No tool returns it. Empty when the gateway cannot tell.
   - Writes: `apply(ops: Sequence[SceneOp]) -> ApplyResult`, all or nothing.
   - `stage_key()` (added by LMCHAT-83) is the identity of the open stage: another value after
     another stage was opened, also when it is the same file. None when the host never changes stage.
@@ -106,8 +108,10 @@ contract text is in each docstring.
   - On failure, the ops already applied are reverted and `SceneApplyError` is raised.
 - **`Tool`**: `spec` (a `ToolSpec` with an `effect`, and `on_stage` for an `EXTERNAL` tool that
   also acts on the stage), `preview(arguments)`, `must_ask(arguments)` (why the user must be
-  asked even after approving changes in advance; "" by default) and `async run(arguments) -> str`.
-- **`ApprovalGate`**: `async request(ApprovalRequest) -> ApprovalDecision`. `SessionApproval`
+  asked even after approving changes in advance; "" by default), `changes(arguments)` (a line for each change
+  with the value of now, for the user only; none by default) and `async run(arguments) -> str`.
+- **`ApprovalGate`**: `async request(ApprovalRequest) -> ApprovalDecision`. `ApprovalRequest.changes` reads
+  the stage, so a gate calls it once, when it shows the request (LMCHAT-132). `SessionApproval`
   holds the opt-in to approve `WRITE` calls for the session, without Kit. `WindowApproval`
   (`app/window_approval.py`, LMCHAT-132) is the gate of the window: it says what to ask, which clicks count and
   when the question goes away, and `kit/approval.py` draws it. `RuleApproval` is the gate of

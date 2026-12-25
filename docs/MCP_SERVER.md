@@ -278,8 +278,8 @@ The tools are the same as [for a file](#for-a-usd-file), except `undo_last` and 
 ### When it asks for a change
 
 A window of its own opens, also when the LM Chat window is closed. It says that another AI asks, the name that it
-gives itself, which **LM Chat cannot check**, and what would change, as in the prompt of the chat. The client can ask
-you too, before it sends the change. That is its own question: only the one in LM Chat makes the change.
+gives itself, which **LM Chat cannot check**, and what would change, with the value of now, as in the chat. The client
+can ask you too, before it sends the change. That is its own question: only the one in LM Chat makes the change.
 
 - **You have 50 seconds.** Codex documents a limit of 60 seconds for a call, so LM Chat ends it before that, and the
   other AI is told that nobody approved it. The window says how long is left. If the time ends, the client
