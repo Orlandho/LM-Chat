@@ -244,6 +244,13 @@ class Connection:
             services.status.on_late_start(self._mcp_server_started)
         self._follow()  # also for a message that waits: its turn has not begun
         if services.unasked and self._counts(number):
+            await self._ask_before_ready(number)
+
+    async def _ask_before_ready(self, number: int) -> None:
+        """``_ask`` as a part of a try. A message that waits for the try does not wait for the answer too."""
+        if self._controller.busy:
+            self._try = self._start(self._ask(number))
+        else:
             await self._ask(number)
 
     def _use(self, services: Services) -> None:

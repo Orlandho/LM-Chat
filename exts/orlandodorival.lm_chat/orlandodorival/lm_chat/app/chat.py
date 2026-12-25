@@ -432,11 +432,12 @@ class ChatController:
 
     async def _send_when_connected(self, connect_now: Callable[[], Awaitable[None]], message: _Sent) -> None:
         """The turn for ``message``, once ``connect_now`` has connected."""
-        await connect_now()
+        if self._loop is None:  # else it connected before this task began
+            await connect_now()
         if self._loop is None:
             self._give_back()
-        else:
-            await self._run_turn(self._loop, message)
+        else:  # the turn begins at once, so the user has not seen yet which MCP servers did not start
+            await self._run_turn(self._loop, message, unseen=self._mcp_problem)
 
     def _ended(self, task: asyncio.Task[None]) -> None:
         """However ``task`` ended, also before it ran: the text of a message that was not sent is not lost."""
@@ -838,8 +839,10 @@ class ChatController:
         self._turn_problem = problem
         self._failed = message if problem is not None and problem.retry is Retry.MESSAGE else None
 
-    async def _run_turn(self, loop: AgentLoop, message: _Sent) -> None:
+    async def _run_turn(self, loop: AgentLoop, message: _Sent, unseen: Problem | None = None) -> None:
+        """The turn for ``message``. ``unseen`` is about the MCP servers, and is shown after it."""
         self._turn_begins()
+        self._mcp_problem = unseen
         all_shown = self._render(lambda view: view.turn_started(message.text))
         if not all_shown:
             self.notify(_NOT_ALL_SHOWN)

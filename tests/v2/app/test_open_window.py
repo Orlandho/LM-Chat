@@ -13,6 +13,7 @@ import ast
 import asyncio
 import json
 import logging
+import sys
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from pathlib import Path
@@ -28,12 +29,13 @@ from orlandodorival.lm_chat.app.settings_in_use import SettingsInUse
 from orlandodorival.lm_chat.domain import JsonObject, ProviderError, ProviderErrorKind, StreamEvent
 from orlandodorival.lm_chat.providers import ChatProvider, ChatRequest, ModelInfo, ProviderConfig
 from orlandodorival.lm_chat.providers.presets import create_provider
+from orlandodorival.lm_chat.tools.mcp import McpServerConfig
 
 from ..agent.fakes import FakeProvider, Script, text_round, tool_round
 from ..package_scan import PACKAGE, scan
 from ..providers.fake_server import FakeServer, sse
 from ..providers.fake_server import Script as ServerScript
-from ..tools.test_mcp import has_ended
+from ..tools.test_mcp import SERVER, has_ended
 from .test_shared_permissions import (
     CODE_EDIT,
     EDIT,
@@ -741,6 +743,38 @@ async def test_a_click_on_another_model_connects_at_once_and_a_message_waits_for
     async with asyncio.timeout(TIMEOUT_S):
         await window.view.ready.wait()  # without a message
     assert window.view.statuses[-1] == "Ready. P: m-3"
+    await window.close()
+
+
+@pytest.mark.parametrize("starts", [False, True], ids=["alone", "while an MCP server starts"])
+async def test_a_message_does_not_wait_for_the_list_of_a_slow_server(tmp_path: Path, starts: bool) -> None:
+    """The profile names its model, so the message can go as soon as the window is connected. Meanwhile, the
+    server is asked whether it is there, for the status."""
+    window = await OpenWindow(tmp_path).open()
+    window.model.answers.clear()
+    server = McpServerConfig("fake", sys.executable, ("-I", SERVER, "modern", str(tmp_path / "pid")))
+    servers = (server,) if starts else ()
+    window.connection.apply_click(
+        lambda s: replace(s.with_profile(replace(s.profile(), default_model="m-2")), mcp_servers=servers)
+    )
+    await window.send(text_round("Hello."))
+    assert (window.last.model, window.view.returned) == ("m-2", [])
+    assert any(name.startswith("mcp__") for name in window.offered) == starts
+    assert not [status for status in window.view.statuses if "no answer in" in status]  # which takes 5 s
+    assert window.view.statuses[-1] == "Ready. P: m-2"
+    await window.close()
+
+
+async def test_a_message_that_waited_does_not_hide_that_an_mcp_server_did_not_start(tmp_path: Path) -> None:
+    """Its turn begins as soon as the window is connected, so the user gets the card after it."""
+    window = await OpenWindow(tmp_path).open()
+    server = McpServerConfig("notes", str(tmp_path / "no such program"))
+    window.connection.apply_click(_edit(mcp_servers=(server,)))
+    await window.send(text_round("Hello."))
+    (card,) = window.view.problems
+    assert card.text == 'The MCP server "notes" did not start, so the AI goes on without its tools.'
+    await window.send(text_round("Hello."))
+    assert window.view.problems == ()
     await window.close()
 
 
