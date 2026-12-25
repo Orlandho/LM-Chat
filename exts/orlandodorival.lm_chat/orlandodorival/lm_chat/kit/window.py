@@ -41,9 +41,11 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from functools import partial
 from typing import Any, cast
 
+import omni.kit.app
 from omni import ui
 
 from ..agent.events import AgentEvent
@@ -59,6 +61,7 @@ from . import _clipboard
 from ._display import CHARACTER_PX, displayable, fitted
 from ._markdown import Look, Segment, kept
 from ._plan import Canvas, Item, Shape, TranscriptPlan
+from ._sight import IntoSight, TooHigh
 from ._theme import COPY_ICON, SETTINGS_ICON, STYLE, WINDOW_STYLE
 from .approval import ApprovalCard
 from .problems import ProblemCards
@@ -97,6 +100,7 @@ _AROUND_MODEL = _MARGIN + 58 + _CHATS_WIDTH + _NEW_WIDTH + _GEAR_WIDTH + 6 * _GA
 _AROUND_FOLD = 2 * _MARGIN + _SCROLLBAR + 28  # the arrow
 _AROUND_CHAT = 2 * _MARGIN + _SCROLLBAR + _BUTTON_PADDING
 _AROUND_CARD = 2 * _MARGIN + _SCROLLBAR
+_EDGE = 16  # nearer than this to its end, the chat shows it
 
 
 @contextmanager
@@ -321,9 +325,13 @@ class _TranscriptCanvas(Canvas):
             horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
             identifier="lm_chat_transcript_scroll",
         )
-        with self._scroll, _margins(), ui.VStack(height=0, spacing=10):
+        with self._scroll, _margins():
+            content = cast(Any, ui.VStack(height=0, spacing=10))
+        next_frame = cast(Any, omni.kit.app.get_app().next_update_async)
+        self._into_sight = IntoSight(cast(Any, self._scroll), content, next_frame)
+        with content:
             self._column = ui.VStack(height=0, spacing=10, identifier="lm_chat_transcript")
-            self.problems = ProblemCards(try_again, on_fix)
+            self.problems = ProblemCards(try_again, on_fix, self._into_sight.bring)
             self._card_room = ui.VStack(height=0, visible=False)
         self._width = width
         self._drawn: dict[Item, _Text | _Fold] = {}
@@ -347,7 +355,7 @@ class _TranscriptCanvas(Canvas):
         if self._card is None:
             (self.problems if self.problems.shown else drawn).scroll_here()
         elif self.card_in_sight:
-            self._card.scroll_here(end=False)
+            self._into_sight.bring(self._card.widget, TooHigh.START)
 
     def changed(self, item: Item) -> None:
         """See ``Canvas.changed``."""
@@ -363,16 +371,23 @@ class _TranscriptCanvas(Canvas):
 
     def destroy(self) -> None:
         """Take everything away, and let go of the callbacks, which refer to the window."""
+        self._into_sight.stop()
         self.hide_card()
         self.problems.destroy()
         self.clear()
         self._copy = _copies_nothing
 
     def set_width(self, width: float) -> None:
-        """Fit the folded lines in ``width``."""
+        """Fit the folded lines in ``width``. The other texts take more lines, or fewer, in the next frames.
+
+        So the cards about problems stay in sight, if they are there. That of a question does it by itself.
+        """
         self._width = width
         for drawn in self._drawn.values():
             drawn.set_width(width)
+        ends_in_sight = self._scroll.scroll_y_max - self._scroll.scroll_y <= _EDGE
+        if self._card is None and self.problems.shown and (ends_in_sight or self._into_sight.busy):
+            self.problems.scroll_here()
 
     def texts(self, item: Item) -> list[str]:
         """The text of each block of ``item``, as shown now."""
@@ -396,6 +411,7 @@ class _TranscriptCanvas(Canvas):
         """Take the card away."""
         card, self._card = self._card, None
         if card is not None:
+            self._into_sight.stop()
             card.destroy()
         self._card_room.visible = False
         self._card_room.clear()
@@ -895,9 +911,9 @@ class ChatWindow(ChatView, QuestionView):
         self._status_text = text
         self._show_status()
 
-    def turn_started(self, user_text: str) -> None:
+    def turn_started(self, user_text: str, *, again: bool = False) -> None:
         """See ``ChatView.turn_started``. The oldest turns make room for this one if there are too many."""
-        self._plan.turn_started(user_text)
+        self._plan.turn_started(user_text, again=again)
 
     def message_not_sent(self, user_text: str, reason: str) -> None:
         """See ``ChatView.message_not_sent``. The text goes before what was typed meanwhile."""
@@ -968,9 +984,10 @@ class ChatWindow(ChatView, QuestionView):
 
     def question_sight(self) -> Sight:
         """See ``QuestionView.question_sight``."""
-        if not self.shown():  # this is what its close button does
+        if self._window is None or not self.shown():  # this is what its close button does
             return Sight(None, closed=True)
-        return Sight(None) if self.settings_shown() else self._canvas.sight()
+        size = cast(float, self._window.width), cast(float, self._window.height)
+        return Sight(None) if self.settings_shown() else replace(self._canvas.sight(), window=size)
 
     def update_question(self, *, ready: bool, out_of_sight: bool) -> None:
         """See ``QuestionView.update_question``."""

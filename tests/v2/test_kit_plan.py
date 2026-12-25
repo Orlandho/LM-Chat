@@ -108,8 +108,8 @@ class PlanView(LogView):
     def __init__(self, plan: TranscriptPlan) -> None:
         self.plan = plan
 
-    def turn_started(self, user_text: str) -> None:
-        self.plan.turn_started(user_text)
+    def turn_started(self, user_text: str, *, again: bool = False) -> None:
+        self.plan.turn_started(user_text, again=again)
 
     def show_event(self, event: AgentEvent) -> None:
         self.plan.show_event(event)
@@ -475,6 +475,78 @@ def test_what_went_wrong_stays_in_the_chat_when_its_card_goes() -> None:
     ends = [item.blocks[-1] for item in paper.items if item.shape is Shape.TEXT]
     kinds = [("error", "error"), ("notice", "notice"), ("notice", "notice"), ("error", "error")]
     assert [(block.kind, block.style) for block in ends] == kinds
+
+
+DOWN = StreamError(ProviderErrorKind.NETWORK, "cannot reach localhost:1234")
+
+
+async def _again(controller: ChatController) -> None:
+    """Click on "Try again"."""
+    controller.try_again(controller.problems[0])
+    turn = controller.task
+    assert turn is not None
+    await asyncio.wait_for(turn, TIMEOUT_S)
+
+
+async def test_a_message_that_is_sent_again_is_there_once() -> None:
+    """The turns that failed had nothing else. The chat looks the same when it is opened again."""
+    paper, controller = await _chat([DOWN], [DOWN], [DOWN], text_round("Raised."))
+    for _ in range(3):
+        assert paper.lines() == ["card: Make the table higher"]
+        await _again(controller)
+    lines = ["card: Make the table higher", "text: Raised."]
+    assert paper.lines() == lines
+    assert (paper.added, paper.cleared) == (2, 0)  # the card was never drawn again
+    again = Paper()
+    TranscriptPlan(again).show_messages(controller.history)
+    assert again.lines() == lines
+    turn = controller.submit("Make the table higher")  # the same text, but another message
+    assert turn is not None
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    assert [item.shape for item in paper.items].count(Shape.CARD) == 2
+
+
+async def test_a_message_that_is_sent_again_stays_below_a_turn_that_had_more() -> None:
+    """Part of an answer, or a call. The user saw it, so the error stays with it, between the two."""
+    error = "text: Provider error (network): cannot reach localhost:1234"
+    paper, controller = await _chat([TextDelta("The ta"), DOWN], text_round("Raised."))
+    await _again(controller)
+    card = "card: Make the table higher"
+    assert paper.lines() == [card, "text: The ta", error, card, "text: Raised."]
+
+    look = FakeTool("scene_snapshot", ToolEffect.READ, output="prims")
+    round_ = tool_round(("c1", "scene_snapshot", "{}"))
+    paper, controller = await _chat(round_, [DOWN], text_round("Raised."), tools=[look])
+    await _again(controller)
+    assert paper.lines() == [card, "steps: Read the stage, 1 step", error, card, "text: Raised."]
+
+
+def test_a_new_message_leaves_the_error_of_the_last_one() -> None:
+    """It is another message, also with the same text. And a notice that comes after the error stays."""
+    paper = Paper()
+    plan = TranscriptPlan(paper)
+    plan.turn_started("One")
+    plan.turn_failed("A bug.")
+    plan.turn_started("One")
+    assert paper.lines() == ["card: One", "text: A bug.", "card: One"]
+    plan.turn_failed("A bug.")
+    plan.notice("The settings changed.")
+    plan.turn_started("One", again=True)
+    plan.show_event(TextDelta("Yes."))
+    assert paper.lines()[2:] == ["card: One", "text: Note: The settings changed.", "text: Yes."]
+
+
+def test_a_message_that_is_sent_again_in_a_long_chat_is_there_once() -> None:
+    """The oldest turns make room, and the one that failed stays, also when it fails again after that."""
+    paper = Paper()
+    plan = TranscriptPlan(paper)
+    plan.show_messages([Message.user("Look"), Message.assistant("Two.")] * (MAX_WIDGETS // 9 - 1))
+    plan.turn_started("Long " * 100_000)
+    plan.turn_failed("A bug.")
+    for _ in range(2):
+        plan.turn_started("Long " * 100_000, again=True)
+        plan.turn_failed("A bug.")
+        assert [line[:10] for line in paper.lines()] == ["text: Note", "card: Long"]
 
 
 def test_what_went_wrong_does_not_go_to_another_chat() -> None:

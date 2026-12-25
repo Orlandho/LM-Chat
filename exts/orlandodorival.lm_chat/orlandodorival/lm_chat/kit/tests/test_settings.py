@@ -265,6 +265,32 @@ class TestSettings(omni.kit.test.AsyncTestCase):
         self._assert_the_question_is_in_sight()
         await click_in_settings("Button", "cancel")
 
+    async def test_the_question_about_a_new_program_comes_into_sight(self) -> None:
+        """Below the form of an MCP server, which is as high as the window. Also with Apply on another tab."""
+        await self._resize(520)
+        await self._open(Tab.MCP)
+        await click_in_settings("Button", "server.new")
+        _field("server.name").model.set_value("slow")
+        _field("server.command").model.set_value("C:/tools/python.exe")
+        _field("server.args").model.set_value("C:/tools/servers/one_with_a_long_path.py\n--port\n8000")
+        await ui_test.human_delay(10)
+        scroll = ui_test.find(in_settings("ScrollingFrame", "scroll")).widget
+        scroll.scroll_y = scroll.scroll_y_max
+        await ui_test.human_delay(10)
+        await ui_test.find(in_settings("Button", "server.finish")).click()
+        await ui_test.human_delay(20)
+        self._assert_the_question_is_in_sight()
+        await click_in_settings("Button", "cancel")
+
+        await click_tab(Tab.LIMITS)
+        await press("apply")
+        await ui_test.human_delay(20)
+        self.assertIs(self._extension.settings.state.tab, Tab.MCP)
+        self._assert_the_question_is_in_sight()
+        await confirm()
+        self.assertIsNone(ui_test.find(in_settings("ZStack", "question")))
+        await press("discard")
+
     def _assert_the_question_is_in_sight(self) -> None:
         question = ui_test.find(in_settings("ZStack", "question")).widget
         scroll = ui_test.find(in_settings("ScrollingFrame", "scroll")).widget

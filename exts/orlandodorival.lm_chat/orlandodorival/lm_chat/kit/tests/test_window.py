@@ -454,6 +454,52 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         await ui_test.find(_APPROVE).click()
         await asyncio.wait_for(task, timeout=10)
 
+    def _top_and_bottom(self, widget: Any) -> tuple[float, float]:  # noqa: ANN401 - omni has no stubs
+        """How far ``widget`` is inside the part of the chat that can be seen, above and below."""
+        scroll = ui_test.find(_path("ScrollingFrame", "lm_chat_transcript_scroll")).widget
+        top = widget.screen_position_y - scroll.screen_position_y
+        return top, scroll.computed_height - top - widget.computed_height
+
+    async def _stand_still(self) -> None:
+        """Wait for a few looks at the card, with frames between them."""
+        for _ in range(10):
+            await asyncio.sleep(0.1)
+            await ui_test.human_delay()
+        await wait_until_ready(self._window)
+
+    async def test_the_buttons_of_a_question_stay_in_sight(self) -> None:
+        """When the window gets narrower and all the texts take more lines. There is room for all of it."""
+        change = {"action": "set_attribute", "path": "/World/Table", "name": "ui:name", "value": _LONG[:60]}
+        call = ToolCall("c1", "apply_scene_ops", json.dumps({"ops": [change]}))
+        task = await self._ask(call, *[_text_round(_LONG * 4)] * 3)
+        for width in (_NARROW, 600, _NARROW):
+            await self._resize(width)
+            await self._stand_still()
+            top, bottom = self._top_and_bottom(ui_test.find(_path("ZStack", "lm_chat_approval_card")).widget)
+            self.assertGreaterEqual(top, -20, f"{width}")
+            self.assertGreaterEqual(bottom, -16, f"{width}")
+            self.assertGreaterEqual(self._top_and_bottom(ui_test.find(_APPROVE).widget)[1], -1, f"{width}")
+            self.assertFalse(self._window.way_back_shown())
+        await ui_test.find(_APPROVE).click()
+        await asyncio.wait_for(task, timeout=10)
+
+    async def test_a_question_that_does_not_fit_shows_its_start(self) -> None:
+        """Also after the window got smaller. Then the user goes down to the buttons, and stays there."""
+        task = await self._ask(_batch(2), *[_text_round(_LONG * 4)] * 3)
+        handle = await self._resize(_NARROW)
+        handle.height = 460
+        await self._stand_still()
+        card = ui_test.find(_path("ZStack", "lm_chat_approval_card")).widget
+        top, bottom = self._top_and_bottom(card)
+        self.assertLess(bottom, -16)  # else this window has room for it
+        self.assertLessEqual(abs(top), 20)
+        self.assertTrue(self._window.way_back_shown())
+        await ui_test.find(_SHOW_IT).click()
+        await self._stand_still()
+        self.assertGreaterEqual(self._top_and_bottom(ui_test.find(_APPROVE).widget)[1], -1)
+        await ui_test.find(_APPROVE).click()
+        await asyncio.wait_for(task, timeout=10)
+
     async def test_a_long_list_of_changes_scrolls_in_its_own_box(self) -> None:
         """The buttons stay near, the box says that there is more, and every change is in it."""
         task = await self._ask(_batch(20))

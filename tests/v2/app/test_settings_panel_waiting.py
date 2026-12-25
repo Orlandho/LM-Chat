@@ -19,6 +19,7 @@ from orlandodorival.lm_chat.agent import StageChanges
 from orlandodorival.lm_chat.agent.tool_executor import DENIED_TEXT, SETTING_DENIED_TEXT
 from orlandodorival.lm_chat.app._panel_servers import SERVER_RISK
 from orlandodorival.lm_chat.app._panel_settings import APPROVE_RISK, PYTHON_RISK
+from orlandodorival.lm_chat.app._panel_waiting import NOT_HERE, STILL_HERE
 from orlandodorival.lm_chat.app.connection import Connection
 from orlandodorival.lm_chat.app.panel_state import Kind, Row, Tab, Tone
 from orlandodorival.lm_chat.app.settings_in_use import SettingsInUse, Waiting
@@ -84,6 +85,36 @@ async def test_a_permission_that_the_file_has_waits_for_two_clicks_in_this_windo
     assert (panel.waiting, panel.message, panel.state.tone) == ([], USED, Tone.GOOD)
     assert window.view.statuses[-1] == RUNS
     assert (await window.results(EDIT))[0].startswith("applied 1 op(s)")
+    await window.close()
+
+
+async def test_the_options_say_what_this_window_does_while_the_file_has_another_one(tmp_path: Path) -> None:
+    """The file decides which one is marked, and that one would look as if it counted here already."""
+    window = await OpenWindow(tmp_path).open()
+    panel = WindowPanel(window)
+    panel.controller.open()
+    panel.go(Tab.PERMISSIONS)
+
+    def helps() -> list[str]:
+        (row,) = (row for row in panel.state.rows if row.key == "stage_changes")
+        return [option.help for option in row.options]
+
+    usual = helps()
+    assert not any(NOT_HERE in text or STILL_HERE in text for text in usual)
+    window.write(stage_changes="approve-writes")
+    panel.controller.open()
+    assert panel.row("stage_changes").value == "approve-writes"
+    here, waits, never = usual
+    assert helps() == [f"{here} {STILL_HERE}", f"{waits} {NOT_HERE}", never]
+    assert await window.results(EDIT) == [DENIED_TEXT]  # it is true: the window asked
+
+    panel.press(panel.waiting[0].buttons[0].id)
+    panel.press("confirm")
+    assert helps() == usual
+    window.controller.ask_again()  # the user takes it back, and the file still has it
+    panel.controller.leave()
+    panel.controller.open()
+    assert helps() == [f"{here} {STILL_HERE}", f"{waits} {NOT_HERE}", never]
     await window.close()
 
 

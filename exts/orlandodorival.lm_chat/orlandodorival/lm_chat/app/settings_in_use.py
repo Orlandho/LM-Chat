@@ -36,6 +36,7 @@ this module.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -113,13 +114,14 @@ class Waiting:
 
     ``field`` is the name in ``AppSettings``, and ``value`` exactly what waits: for ``mcp_servers``, one
     server. ``text`` is one sentence for the user, with what to do. ``with_click`` False: a click does not
-    help either.
+    help either. ``in_use`` is what this program does meanwhile, if it is a choice between more than two.
     """
 
     field: str
     value: StageChanges | ApprovalRule | ActivityLog | McpServerConfig | bool | None
     text: str
     with_click: bool = True
+    in_use: StageChanges | ApprovalRule | None = dataclasses.field(default=None, compare=False)
 
     @property
     def key(self) -> tuple[str, object]:
@@ -219,7 +221,7 @@ def _stage_changes(
 ) -> AppSettings:
     rule = now.stage_changes
     if rule.allows_more_than(settings.stage_changes):
-        waiting.append(_more("stage_changes", rule))
+        waiting.append(_more("stage_changes", rule, settings.stage_changes))
         return settings
     if in_use.stage_changes.allows_more_than(rule):
         lost.append(
@@ -234,16 +236,16 @@ def _rule(
 ) -> AppSettings:
     rule, more = now.approval_without_window, ApprovalRule.APPROVE_WRITES
     if rule is more and settings.approval_without_window is not more:
-        waiting.append(_more("approval_without_window", rule))
+        waiting.append(_more("approval_without_window", rule, settings.approval_without_window))
         return settings
     if rule is not more and in_use.approval_without_window is more:
         lost.append("Every change is refused now (approval_without_window in the settings file).")
     return replace(settings, approval_without_window=rule)
 
 
-def _more(name: str, rule: StageChanges | ApprovalRule) -> Waiting:
+def _more(name: str, rule: StageChanges | ApprovalRule, in_use: StageChanges | ApprovalRule) -> Waiting:
     text = f'{name} is "{rule.value}" in the settings now, which allows more; it counts {_WHEN}.'
-    return Waiting(name, rule, text)
+    return Waiting(name, rule, text, in_use=in_use)
 
 
 def _has_python(settings: AppSettings) -> bool:

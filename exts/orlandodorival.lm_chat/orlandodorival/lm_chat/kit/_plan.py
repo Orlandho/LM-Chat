@@ -22,7 +22,9 @@ omni.ui adds some of its own to each ``ui.CollapsableFrame``, for its header. NV
 many, so they are not counted.
 
 What went wrong in the last turn, or which limit ended it, is in a card below the chat, with buttons
-(``problems``). The next turn takes the card away, and leaves its details here, as an error or a notice.
+(``problems``). The next turn takes the card away, and leaves its details here, as an error or a notice. But
+if it is the same message again, and the turn that failed has nothing else, it takes the place of that turn:
+the message is there once, as in the saved chat.
 
 Streamed text goes to the item that is there already, whatever the number of its pieces. The reasoning of a
 round stays one item too, also if the model goes back to it in the middle of its answer.
@@ -266,6 +268,8 @@ class TranscriptPlan:
         self._thinking_since: float | None = None
         self._calling: Item | None = None  # the steps with the last call that started
         self._in_the_card: list[Block] = []  # what comes here when the card goes
+        self._start = 0  # how many items there were when the turn started, with its message
+        self._has_only_the_message = False  # the last turn, which failed
 
     @property
     def items(self) -> tuple[Item, ...]:
@@ -276,6 +280,7 @@ class TranscriptPlan:
         """Forget everything, and leave the canvas as it is."""
         self._items.clear()
         self._in_the_card.clear()
+        self._start, self._has_only_the_message = 0, False
         self._answer = self._thought = self._calling = None
         self._thinking_since = None
 
@@ -286,16 +291,22 @@ class TranscriptPlan:
         blocks = saved_blocks(messages)
         self._draw(shortened(blocks) or blocks)
 
-    def turn_started(self, text: str) -> None:
-        """The user sent ``text``. The oldest turns make room for this one if there are too many."""
+    def turn_started(self, text: str, *, again: bool = False) -> None:
+        """The user sent ``text``. The oldest turns make room for this one if there are too many.
+
+        ``again``: see ``ChatView.turn_started``.
+        """
         self._turn_over()
         said, self._in_the_card = self._in_the_card, []
-        for block in said:
+        is_there = again and self._has_only_the_message
+        for block in () if is_there else said:
             self._add((block,))
         newest = shortened([block for item in self._items for block in item.blocks])
         if newest is not None:
             self._draw(newest)
-        self._add(user_blocks(text))
+        if not is_there:
+            self._add(user_blocks(text))
+        self._start, self._has_only_the_message = len(self._items), False
 
     def show_event(self, event: AgentEvent) -> None:
         """Draw what ``event`` of the running turn brings."""
@@ -334,6 +345,7 @@ class TranscriptPlan:
         """A bug ended the turn."""
         self._turn_over()
         self._in_the_card.append(Block("error", message, "error"))
+        self._has_only_the_message = len(self._items) == self._start
 
     def notice(self, text: str) -> None:
         """Say something about the app or the turn."""
@@ -419,3 +431,4 @@ class TranscriptPlan:
             self._in_the_card.append(Block("notice", limit, "notice"))
         if notice := answer_notice(event):
             self.notice(notice)
+        self._has_only_the_message = event.error is not None and len(self._items) == self._start

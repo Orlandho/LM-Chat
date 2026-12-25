@@ -36,7 +36,7 @@ from orlandodorival.lm_chat.kit._settings_plan import (
     place_buttons,
     place_tabs,
     placeholder_of,
-    question_height,
+    question_of,
     shape_of,
     texts_of,
 )
@@ -205,10 +205,18 @@ def test_a_text_to_copy_is_as_high_as_its_lines_up_to_a_limit() -> None:
     assert copy_height("one") < copy_height("one\ntwo") < copy_height("x\n" * 7) == copy_height("x\n" * 70)
 
 
-def test_the_height_of_a_question_grows_with_its_text_and_a_command_line() -> None:
-    longer = replace(QUESTION, text="It can do anything. " * 20)
-    assert question_height(QUESTION, NARROW) < question_height(longer, WIDE) < question_height(longer, NARROW)
-    assert question_height(replace(QUESTION, detail="npx"), WIDE) > question_height(QUESTION, WIDE) + 100
+def test_a_question_is_known_by_its_row_and_by_what_it_says() -> None:
+    """The page scrolls to one that is new, and only then."""
+
+    def state(*rows: Row) -> PanelState:
+        return PanelState(Tab.MCP, rows, "", Tone.PLAIN, ())
+
+    row, other = Row("a", Kind.NOTE), Row("b", Kind.NOTE)
+    asks = replace(row, question=QUESTION)
+    assert question_of(state()) is question_of(state(row, other)) is None
+    assert question_of(state(other, asks)) == question_of(state(asks)) == ("a", QUESTION)
+    assert question_of(state(replace(other, question=QUESTION))) != question_of(state(asks))
+    assert question_of(state(replace(row, question=replace(QUESTION, detail="npx")))) != ("a", QUESTION)
 
 
 def test_an_identifier_has_no_character_that_ends_a_search_for_it() -> None:

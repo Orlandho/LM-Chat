@@ -230,7 +230,8 @@ there, except [what belongs to one run](#not-in-the-panel). The logic is in `app
   this one.
 - **What the file allows and this window does not use yet** has a line, "Not in this window yet", below its setting, with
   the button **Use it here now**. It asks for the second click too when it takes protection away. **Keep my chats** has
-  the line without the button: it counts from the next start.
+  the line without the button: it counts from the next start. The setting shows what the file has, so for the changes of
+  the stage the options also say which one this window still uses.
 - In a narrow window the tabs take two lines. The panel reads the file when you open it, and again before it writes.
 
 | Tab | What it has |
@@ -434,7 +435,8 @@ a turn then stays in the chat as text.
 | The turn used all its steps, or too many calls of tools were not valid | Limits |
 | Too many requests, a payment that is due, an error of the server itself, an answer that the model declined, a proxy, a settings file that cannot be read, or a bug of LM Chat | no button, because no setting of the window helps |
 
-"Try again" sends the same message again, and what you wrote in the prompt meanwhile stays there. On a card about the
+"Try again" sends the same message again, and what you wrote in the prompt meanwhile stays there. If the failed turn had
+nothing but your message, the new one takes its place in the chat. On a card about the
 connection, it looks for the server at once, and then sends the message that could not be sent if that is still in the
 prompt. After Stop, or in another chat, it leaves that message for you to send. On the card of an MCP server, it connects again from the start, which starts
 all your MCP servers again.

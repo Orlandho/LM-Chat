@@ -75,7 +75,7 @@ from ._panel_servers import (
     what_starts,
 )
 from ._panel_settings import OLD_PYTHON, PYTHON, SETTINGS, Setting
-from ._panel_waiting import add_waiting
+from ._panel_waiting import add_waiting, options_in_use
 from ._settings_merge import PROFILE_CHANGES
 from ._settings_rebase import Path as FieldPath
 from ._settings_rebase import changed, rebase
@@ -837,7 +837,7 @@ class SettingsController:
             setting.help,
             self._typed.get(setting.key, setting.show(setting.read(now))),
             "" if saved is None else setting.show(setting.read(saved)),
-            options or setting.options,
+            options or options_in_use(setting.options, self._waiting, setting.path[0]),
             setting.placeholder,
             setting.valid,
             self._problems.get(setting.key, ""),

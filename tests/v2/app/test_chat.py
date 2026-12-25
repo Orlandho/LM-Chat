@@ -71,6 +71,7 @@ class RecordingView(ChatView):
         self.statuses: list[str] = []
         self.ready = asyncio.Event()  # the status says that the user can send
         self.transcript: list[tuple[str, object]] = []
+        self.again: list[bool] = []  # for each turn, whether it is that of the last message once more
         self.returned: list[tuple[str, str]] = []  # the messages that were not sent, and why
         self.listed: tuple[str, ...] = ()
         self.current = ""
@@ -98,9 +99,10 @@ class RecordingView(ChatView):
         else:
             self.ready.clear()
 
-    def turn_started(self, user_text: str) -> None:
+    def turn_started(self, user_text: str, *, again: bool = False) -> None:
         self._check("turn_started")
         self.transcript.append(("user", user_text))
+        self.again.append(again)
 
     def message_not_sent(self, user_text: str, reason: str) -> None:
         self._check("message_not_sent")
