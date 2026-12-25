@@ -66,16 +66,16 @@ this repository, failures included. In the 1 of 5, two attempts failed before th
 
 ### Test counts
 
-Measured in [CI](https://github.com/Orlandho/LM-Chat/actions/runs/51607757856) on Linux at commit
-`43b7a49` (2026-12-24), the code of 2.1.0:
+Measured in [CI](https://github.com/Orlandho/LM-Chat/actions/runs/51628917117) on Linux at commit
+`5036c76` (2026-12-24), the code of 2.1.0:
 
 | Suite | Result | Reproduce |
 |---|---|---|
-| Python | 4,966 passed, 3 skipped; 97.2% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
+| Python | 4,986 passed, 3 skipped; 97.2% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
 | TypeScript | 287 passed, 1 skipped; 96.7% of lines | `npm run check` in `ts/agent` |
 | TypeScript agent with the MCP server | 26 passed | `npm run test:e2e` in `ts/agent` |
 
-On Windows, in the same run, 4,910 Python tests passed and 59 were skipped, nearly all because they check
+On Windows, in the same run, 4,930 Python tests passed and 59 were skipped, nearly all because they check
 signals, processes, links or file permissions of Linux, or the Linux script of the Kit tests.
 
 The Kit tests need a Kit SDK, so CI does not run them;
@@ -241,19 +241,17 @@ This page is about version 2. The releases up to v1.2.0 are the old v1 code.
 
 Not done yet:
 
-- The release ZIP was installed and used in a clean Kit SDK 107.3.7, and it opens in clean SDKs
-  110.4.1 and 110.4.2, always without a visible window. That was with 2.0.1 and 2.0.2, not yet with 2.1.0
+- A ZIP built from the code of 2.1.0 opens in clean Kit SDKs 107.3.7 and 110.4.2, without a visible window
   ([QA matrix](docs/QA_MATRIX.md)). It has not been tried in a full Kit app such as USD Composer.
 - The [live runs](#live-runs) are few: they show that a path works, not how often. The
   [evaluation](#evaluation-results) has three runs per scenario and model.
-- What is new in 2.1.0 was tried in Omniverse on Windows with clicks and keys sent by a script, not by a person
-  ([what was tried](docs/QA_MATRIX.md)). Some of it has only automated tests there: long chats, a model or an MCP
-  server that starts late, and two Omniverse apps with the same chat. Codex has used the server for the open stage
-  only outside Omniverse.
+- Most of what is new in 2.1.0 was tried in Omniverse on Windows, with clicks and keys sent by a script, not by a
+  person ([what was tried](docs/QA_MATRIX.md)). The rest was not, for example an MCP server that goes down and
+  comes back. Codex has used the server for the open stage only outside Omniverse.
 - LM Chat has not run in Omniverse on Linux. The command line and the MCP server for a USD file run on Linux, but they
   do not use Omniverse.
-- Claude Code has connected to the MCP server for a USD file and listed its tools, but has not made an edit with
-  it. Claude Desktop has not been tried.
+- The MCP server for a USD file was tried with Claude Code on Windows: a read, an edit and its undo. Codex and Claude
+  Desktop have not been tried with it.
 - The MCP client has been used inside Kit with LM Chat's own server and with a small test server; not with
   other people's.
 - Kit versions other than 107.3.7, 110.4.1 and 110.4.2 are not tested. LM Chat does not refuse

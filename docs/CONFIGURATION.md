@@ -305,6 +305,9 @@ too, and lower case wins.
   after 2 s and then less and less often, up to once a minute. It does so when the server does not answer, is
   busy or lists no model, and the status says it. To go on at once, send your message: LM Chat tries right
   then, and sends the message if it can. If it cannot, the text goes back to the prompt.
+- The two points above are for settings that name no model. With one in `default_model` or `LM_CHAT_MODEL`, LM Chat
+  does not ask the server at startup. The window says "Ready" also when the server is off, and a message then ends
+  with an error that says why.
 - What waiting cannot change is not tried again: a key that the server rejects, an address where another web
   server answers, or an error in the settings. The settings file is not read at each try. After you correct
   it, send your message: LM Chat reads the file and connects again before it sends anything.

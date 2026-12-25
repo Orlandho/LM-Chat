@@ -32,8 +32,8 @@ python -m orlandodorival.lm_chat.mcp_server --stage scene.usda \
 
 The client normally starts this command itself. Use absolute paths in its configuration.
 The server has been used live from the [TypeScript agent](../ts/agent/README.md#live-edit-runs).
-Claude Code has connected to it on Windows and listed its tools; an edit asked from there has not been tried yet. The
-configuration for Claude Desktop follows its documentation and has not been tried.
+Claude Code 2.1.354 has used it on Windows: it read a prim, moved it and undid that. The configuration for Claude
+Desktop follows its documentation and has not been tried.
 
 **Claude Desktop.** Add the server to `claude_desktop_config.json`
 ([where it is](https://modelcontextprotocol.io/docs/develop/connect-local-servers)), then
