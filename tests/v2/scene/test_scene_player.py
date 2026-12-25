@@ -15,8 +15,9 @@ from typing import Any
 
 import pytest
 
-from orlandodorival.lm_chat.domain import PrimNotFoundError
+from orlandodorival.lm_chat.domain import PrimNotFoundError, SceneError
 from orlandodorival.lm_chat.domain.scene import (
+    MAX_SCRIPT_CHARS,
     Animate,
     AttrValue,
     MotionOp,
@@ -625,6 +626,53 @@ def test_a_program_that_fails_when_it_stops_says_so_too(usd: UsdApi, stage: Stag
     assert layer_texts(stage) == play.before
 
 
+def test_a_program_that_fails_can_still_take_away_what_its_start_left(usd: UsdApi, stage: Stage) -> None:
+    left: list[str] = []
+    code = "def start(): left.append('it')\ndef update(time, dt): 1 / 0\ndef stop(): left.clear(); 'a' + 1"
+    play = Play(usd, stage, code, names={"left": left})
+    play.steps(2)
+    assert left == ["it"]
+    play.player.stop()
+    assert left == []
+    assert play.player.problems == [f"{PROGRAM} stopped, line 2: ZeroDivisionError: division by zero"]
+
+
+def test_a_program_that_does_not_load_is_not_told_to_stop(usd: UsdApi, stage: Stage) -> None:
+    left: list[str] = []
+    play = Play(usd, stage, "def stop(): left.append('it')", names={"left": left})
+    play.player.stop()
+    assert left == []
+
+
+def test_what_an_event_changes_with_scene_goes_away_too_and_nothing_does_after_stop(
+    usd: UsdApi, stage: Stage
+) -> None:
+    """A program can listen to events of Omniverse, which call it while no step runs."""
+    events: list[Callable[[], None]] = []
+    code = f"""def start():
+    mine = scene
+    events.append(lambda: mine.set('{DOOR}', 'size', 7))
+def update(time, dt): pass"""
+    play = Play(usd, stage, code, names={"events": events})
+    play.steps()
+    events[0]()
+    assert value(stage, f"{DOOR}.size") == 7
+    play.player.stop()
+    assert layer_texts(stage) == play.before
+    with pytest.raises(SceneError, match="does not play"):
+        events[0]()
+    assert layer_texts(stage) == play.before
+
+
+def test_a_program_that_nobody_could_read_does_not_run(usd: UsdApi, stage: Stage) -> None:
+    """A file can hold one that ``add_scene_script`` would refuse."""
+    prim = author(usd, stage, SetScript(PROGRAM, "def update(time, dt): pass"))
+    stage.GetAttributeAtPath(f"{prim.created}.lmchat:code").Set("#" * (MAX_SCRIPT_CHARS + 1))
+    player = usd.player.ScenePlayer(stage, may_run=anybody)
+    assert (player.has_work, player.not_approved) == (False, [])
+    assert player.problems == [f"{PROGRAM}: its code is longer than {MAX_SCRIPT_CHARS} characters"]
+
+
 def test_a_program_can_define_a_dataclass(usd: UsdApi, stage: Stage) -> None:
     """The code does not get the "from __future__" of the module that runs it."""
     code = """from dataclasses import dataclass
@@ -714,7 +762,8 @@ def test_the_time_of_the_host_counts_when_it_says_it(usd: UsdApi, stage: Stage) 
 # ------------------------------------------------------------------------------------ Stop
 
 EDITS_THE_FILE = {
-    "at the root layer": "stage.SetEditTarget(stage.GetRootLayer()); scene.set(DOOR, 'size', 9)",
+    "at the root layer": "stage.SetEditTarget(stage.GetRootLayer()); "
+    "stage.GetPrimAtPath(DOOR).GetAttribute('size').Set(9.0)",
     "through its specs": "stage.GetRootLayer().GetPrimAtPath(DOOR).typeName = 'Sphere'",
     "by emptying a layer": "stage.GetRootLayer().Clear()",
     "in the session layer": "stage.GetSessionLayer().Clear()",
@@ -727,7 +776,7 @@ MISCHIEF = {
     "turns a prim off": "stage.GetPrimAtPath(DOOR).SetActive(False)",
     "writes keys": "stage.GetPrimAtPath(DOOR).GetAttribute('size').Set(4.0, 10)",
     "references a file": "stage.DefinePrim('/World/R').GetReferences().AddReference('no_such_file.usda')",
-    "chooses another edit target": "stage.SetEditTarget(stage.GetRootLayer())",
+    "chooses another edit target": "stage.SetEditTarget(stage.GetRootLayer()); scene.set(DOOR, 'size', 9)",
 }
 FAILS = {
     "edits half and fails": "scene.set(DOOR, 'size', 9); 1 / 0",

@@ -39,13 +39,14 @@ import sys
 import time
 import traceback
 from collections.abc import Callable, Generator, Iterator, Mapping, Set
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, NoReturn, TypeAlias, cast
 
 from pxr import Gf, Sdf, Usd, UsdGeom, Vt
 
 from ..domain.errors import PrimNotFoundError, SceneError
-from ..domain.scene import REACTION_KEYS, TRANSFORM_FIELDS, AttrValue, ProgramTrial
+from ..domain.scene import MAX_SCRIPT_CHARS, REACTION_KEYS, TRANSFORM_FIELDS, AttrValue, ProgramTrial
 from ..domain.values import Vec3
 from .play_inputs import NOTHING, Awaited, PlayInputs, Rehearsal
 from .programs import Program
@@ -215,10 +216,17 @@ class SceneForPrograms:
     a dict that all the programs of the scene share while it plays, for what one tells another.
     """
 
-    def __init__(self, stage: Usd.Stage, places: _Places, inputs: Callable[[], PlayInputs]) -> None:
+    def __init__(
+        self,
+        stage: Usd.Stage,
+        places: _Places,
+        inputs: Callable[[], PlayInputs],
+        editing: Callable[[], AbstractContextManager[None]],
+    ) -> None:
         self._stage = stage
         self._places = places
         self._inputs = inputs
+        self._editing = editing
         self._awaited: dict[Awaited, None] = {}
         self.state: dict[str, Any] = {}
 
@@ -261,7 +269,15 @@ class SceneForPrograms:
         return tuple(value) if isinstance(value, _VECTORS) else value
 
     def set(self, path: str, name: str, value: Any) -> None:  # noqa: ANN401
-        """Change a value until the scene stops. It takes what ``get`` returns, and lists of vectors."""
+        """Change a value until the scene stops. It takes what ``get`` returns, and lists of vectors.
+
+        Also when something else than LM Chat calls the program, such as an event of Omniverse that it listens
+        to: else that would change the file. After Stop it raises.
+        """
+        with self._editing():
+            self._set(path, name, value)
+
+    def _set(self, path: str, name: str, value: Any) -> None:  # noqa: ANN401
         prim = self._prim(path)
         if name in TRANSFORM_FIELDS:
             _set_transform_part(prim, name, as_vec3(name, _plain(value)))
@@ -455,15 +471,17 @@ class _Running:
         # Not with the "from __future__" of this module, which would break a dataclass in the program.
         code = compile(self.program.code, _file_name(self.program), "exec", dont_inherit=True)
         exec(code, self._names)  # noqa: S102 - the user approved this very code, as for run_python
+        calls: dict[str, tuple[Callable[..., object], tuple[int, ...]]] = {}
         for name in ("start", "update", "stop"):
             found = self._names.get(name)
             if not callable(found):
                 continue
             if inspect.iscoroutinefunction(found):
                 raise ValueError(f"{name} is async, and nothing waits for it here: write it with a plain def")
-            self._calls[name] = found, _what_it_takes(found)
-        if "update" not in self._calls:
+            calls[name] = found, _what_it_takes(found)
+        if "update" not in calls:
             raise ValueError("a program must define update(time, dt), which LM Chat calls for each step")
+        self._calls = calls
 
     def forget(self) -> None:
         """Let go of the stage: what the program defined holds it, in a circle, until Python looks for one."""
@@ -471,8 +489,11 @@ class _Running:
         self._names.clear()
 
     def call(self, name: str, *arguments: float) -> None:
-        """Call one of its functions, if it has it, with the ones of ``arguments`` that it takes."""
-        if self.fault or name not in self._calls:
+        """Call one of its functions, if it has it, with the ones of ``arguments`` that it takes.
+
+        After a fault only ``stop`` is called: ``start`` can have left something that only it takes away.
+        """
+        if name not in self._calls or (self.fault and name != "stop"):
             return
         function, wanted = self._calls[name]
         given = [arguments[index] for index in wanted if index < len(arguments)]
@@ -485,7 +506,7 @@ class _Running:
             with contextlib.redirect_stdout(self.printed):
                 run()
         except (Exception, SystemExit) as error:
-            self.fault = _fault_text(self.program, error)
+            self.fault = self.fault or _fault_text(self.program, error)
         finally:
             sys.exit = system_exit
         if self.printed.tell() > _MAX_PRINTED:  # it can print in every step
@@ -578,10 +599,12 @@ class ScenePlayer:
         for reaction in reactions:
             self._reacting.append(self._prepare(reaction))
         self.not_approved: list[Program] = []
-        self._scene = SceneForPrograms(stage, self._places, lambda: self._inputs)
+        self._scene = SceneForPrograms(stage, self._places, lambda: self._inputs, self._editing)
         known = {"scene": self._scene, "stage": stage, **(names or {})}
         for program in programs_in(stage):
-            if may_run(program):
+            if len(program.code) > MAX_SCRIPT_CHARS:  # LM Chat keeps none like it, and nobody can read it
+                self.problems.append(f"{program.path}: its code is longer than {MAX_SCRIPT_CHARS} characters")
+            elif may_run(program):
                 self._running.append(_Running(program, known))
             else:
                 self.not_approved.append(program)
@@ -652,7 +675,7 @@ class ScenePlayer:
         if layer is None:
             return
         try:
-            for running in self._running:
+            for running in self._begun:
                 with self._for_a_program():
                     running.call("stop")
             self._collect_faults()
