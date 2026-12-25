@@ -6,13 +6,27 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from orlandodorival.lm_chat.agent import AgentBudgets, ApprovalRule
-from orlandodorival.lm_chat.app.settings import ActivityLog, default_settings_path
-from orlandodorival.lm_chat.cli.options import CliOptions, parse_args, profile_key, resolve_settings
+from orlandodorival.lm_chat.app.settings import (
+    ActivityLog,
+    AppSettings,
+    SettingsStore,
+    StageChanges,
+    default_settings_path,
+    to_json,
+)
+from orlandodorival.lm_chat.cli.options import (
+    CliOptions,
+    build_parser,
+    parse_args,
+    profile_key,
+    resolve_settings,
+)
 from orlandodorival.lm_chat.cli.terminal import ApprovalPolicy
 from orlandodorival.lm_chat.domain import ConfigError
 from orlandodorival.lm_chat.providers.presets import PRESETS
@@ -166,6 +180,111 @@ def test_the_command_line_takes_neither_the_rule_nor_the_limit_of_the_window(tmp
     )
     assert settings.approval_without_window is ApprovalRule.DENY_ALL
     assert settings.budgets == AgentBudgets(max_tool_rounds=5)
+
+
+# What takes protection away, from the file and from an option (LMCHAT-124)
+
+
+def _resolved(tmp_path: Path, *options: str, **file: object) -> tuple[CliOptions, AppSettings]:
+    path = write_settings(tmp_path / "s.json", "m-1", **file)
+    parsed = _parse("--settings", str(path), *options)
+    return parsed, resolve_settings(parsed, {})
+
+
+@pytest.mark.parametrize("in_file", [None, "ask", "approve-writes", "deny-all"])
+@pytest.mark.parametrize(
+    ("option", "policy"),
+    [
+        ("", ApprovalPolicy.ASK),
+        ("--ask", ApprovalPolicy.ASK),
+        ("--approve-writes", ApprovalPolicy.APPROVE_WRITES),
+        ("--deny-all", ApprovalPolicy.DENY_ALL),
+    ],
+)
+def test_an_option_for_approvals_wins_over_the_file(
+    tmp_path: Path, in_file: str | None, option: str, policy: ApprovalPolicy
+) -> None:
+    file = {} if in_file is None else {"stage_changes": in_file}
+    options, settings = _resolved(tmp_path, *filter(None, [option]), **file)
+    assert (options.approval, options.says_approval) == (policy, bool(option))
+    assert settings.stage_changes is (StageChanges.ASK if option else StageChanges(in_file or "ask"))
+
+
+@pytest.mark.parametrize(
+    ("in_file", "option", "offered"),
+    [
+        ({}, "", False),
+        ({"allow_python": False}, "--enable-run-python", True),
+        ({"allow_python": True}, "", True),
+        ({"allow_python": True}, "--no-run-python", False),
+        ({"allow_python_in_kit": True}, "", False),
+    ],
+)
+def test_an_option_for_python_wins_over_the_file(
+    tmp_path: Path, in_file: dict[str, object], option: str, offered: bool
+) -> None:
+    _options, settings = _resolved(tmp_path, *filter(None, [option]), **in_file)
+    assert settings.allow_python is offered
+
+
+@pytest.mark.parametrize(
+    ("in_file", "option", "used"),
+    [
+        ({}, "", True),
+        ({"use_mcp_servers": True}, "--no-mcp", False),
+        ({"use_mcp_servers": False}, "", False),
+        ({"use_mcp_servers": False}, "--with-mcp", True),
+    ],
+)
+def test_an_option_for_mcp_wins_over_the_file(
+    tmp_path: Path, in_file: dict[str, object], option: str, used: bool
+) -> None:
+    server = {"name": "fs", "command": "npx"}
+    _options, settings = _resolved(tmp_path, *filter(None, [option]), mcp_servers=[server], **in_file)
+    assert settings.use_mcp_servers is used
+    assert [s.name for s in settings.mcp_servers] == (["fs"] if used else [])
+
+
+def test_the_time_to_start_an_mcp_server_comes_from_the_file(tmp_path: Path) -> None:
+    assert _resolved(tmp_path)[1].mcp_start_timeout_s == 60
+    assert _resolved(tmp_path, mcp_start_timeout_s=90)[1].mcp_start_timeout_s == 90
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ("--ask", "--approve-writes"),
+        ("--ask", "--deny-all"),
+        ("--approve-writes", "--deny-all"),
+        ("--enable-run-python", "--no-run-python"),
+        ("--no-mcp", "--with-mcp"),
+    ],
+)
+def test_options_that_contradict_each_other_are_a_usage_error(options: tuple[str, str]) -> None:
+    with pytest.raises(SystemExit) as stop:
+        _parse(*options)
+    assert stop.value.code == 2
+
+
+ONE_RUN = {"--stage", "--prompt", "--settings", "--save", "--save-as", "--overwrite", "--json", "--help"}
+
+
+def test_the_help_says_for_each_option_which_setting_keeps_it() -> None:
+    known = to_json(SettingsStore(Path("none.json")).load())
+    budgets = known["budgets"]
+    assert isinstance(budgets, dict)
+    fields = {*known, *budgets, "default_model"}
+    help_text = build_parser(io.StringIO(), io.StringIO()).format_help()
+    options = " ".join(help_text.partition("\noptions:\n")[2].partition("\napprovals:\n")[0].split())
+    parts = re.split(r" (?=--[a-z][a-z-]+ )", f" {options}")
+    said = {part.split()[0]: re.search(r"\(setting: (\w+)", part) for part in parts if part.startswith("--")}
+    assert {name for name, setting in said.items() if setting is None} == ONE_RUN
+    named = {setting.group(1) for setting in said.values() if setting is not None}
+    assert named == {
+        *("active_profile", "default_model", "use_mcp_servers", "max_tool_rounds"),
+        *("stage_changes", "allow_python", "activity_log"),
+    }
+    assert named <= fields
 
 
 def test_unreadable_settings_file_is_a_config_error(tmp_path: Path) -> None:

@@ -155,7 +155,9 @@ journalctl -u lm-chat.service
 ```
 
 - The scene must be readable by every user, or by a group that you add with `SupplementaryGroups=`.
-- Nobody is there to approve changes, so they are denied. To let the model change a copy, add
+- Nobody is there to approve changes, so they are denied, unless the settings file has
+  [`stage_changes`](CONFIGURATION.md#stage-changes-without-asking) `approve-writes`: `--ask` in the command keeps them
+  denied then too. To let the model change a copy, add
   `StateDirectory=lm-chat` to the unit and
   `--approve-writes --save-as /var/lib/lm-chat/out.usda --overwrite` to the command.
 - A turn that fails makes the unit fail: see the [exit codes](CLI.md).

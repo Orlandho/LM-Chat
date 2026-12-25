@@ -12,9 +12,10 @@ model choice, ``ToolCallingAgentLoop``) is built here, in this order:
        MCP servers, so that a model that is not there yet costs one request and starts no process:
        ``app.connection`` tries again and again;
     3. tools: typed scene tools, ``run_python`` when an executor is given and the setting
-       ``allow_python_in_kit`` is on, the host's ``extra_tools``, then the tools of every
-       enabled MCP server (``McpHub.start``, awaited here, so a host that runs
-       ``build_services`` in a task never blocks on server start-up);
+       ``allow_python`` or ``allow_python_in_kit`` is on, the host's ``extra_tools``, then the
+       tools of every enabled MCP server (``McpHub.start``, awaited here, so a host that runs
+       ``build_services`` in a task never blocks on server start-up). With ``use_mcp_servers`` off
+       no server starts, and each one has ``mcp_start_timeout_s`` to start;
     4. the loop. With MCP servers it is a ``_LoopWithMcp``, because one that starts late brings
        its tools then. The record of what the agent does (``app.activity``), if there is one, goes
        around it.
@@ -35,7 +36,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mappin
 from dataclasses import dataclass
 from typing import Protocol
 
-from ..agent.approval import ApprovalGate, RuleApproval
+from ..agent.approval import ApprovalGate, RuleApproval, StageChanges
 from ..agent.events import AgentEvent
 from ..agent.loop import AgentLoop, AgentSettings
 from ..agent.tool_calling_loop import ToolCallingAgentLoop
@@ -62,6 +63,8 @@ def kit_system_prompt(*, python: bool, window: bool = True, usual_file: bool = T
     says how the user can turn it on (``app.settings``, which also explains the file). What the
     user has to type is in backticks, braces and comma included: a file that is not valid JSON
     does not connect. A model may still drop the comma; ``SettingsStore.load`` allows for that.
+    The field is ``allow_python_in_kit``, which gives no more than what is asked for here:
+    ``allow_python`` would turn Python on in the command line too.
 
     Without a ``window``, turning it on does not help, because nobody can approve the code.
     ``usual_file`` False: a variable names the settings file, so the prompt names that variable.
@@ -117,8 +120,10 @@ class Services:
     ``resources`` are closed in order when the graph is replaced or the host shuts
     down (MCP hub first, provider last). ``list_tool_names`` gives ``tool_names``, and
     ``model`` is the model id the loop uses. ``status`` finds out how the model and the MCP
-    servers are doing, when it is asked. ``notice`` is what the user has to know about this connection, if
-    anything.
+    servers are doing, when it is asked. ``stage_changes`` is that setting, for the host whose gate
+    asks the user: ``ChatController.attach`` gives it to the gate's ``SessionApproval``. It is ASK
+    where there is no gate, because another setting decides there. ``notice`` is what the user has to
+    know about this connection, if anything.
     """
 
     loop: AgentLoop
@@ -127,6 +132,7 @@ class Services:
     list_tool_names: Callable[[], tuple[str, ...]] = lambda: ()
     model: str = ""
     status: StatusProbe | None = None
+    stage_changes: StageChanges = StageChanges.ASK
     notice: str = ""
 
     @property
@@ -213,9 +219,12 @@ async def build_tools(
     if executor is not None:
         tools.append(RunPythonTool(executor))
     tools.extend(extra_tools)
-    if not any(server.enabled for server in settings.mcp_servers):
+    if not settings.use_mcp_servers or not any(server.enabled for server in settings.mcp_servers):
         return tuple(tools), None
     hub = McpHub(settings.mcp_servers)
+    hub.start_timeout_s = settings.mcp_start_timeout_s
+    # Listing the tools is part of the start. A longer limit is of no use if one page may not take longer.
+    hub.request_timeout_s = max(hub.request_timeout_s, settings.mcp_start_timeout_s / 2)
     try:
         await hub.start()
     except BaseException:
@@ -262,9 +271,11 @@ async def build_services(
     """Build the agent graph from ``settings`` (see the module docstring for the order).
 
     ``approval`` None says that there is nobody to ask: ``settings.approval_without_window`` decides,
-    and it is read here, once. With a gate, that setting does nothing.
-    ``executor`` is Kit's. It is used only when ``settings.allow_python_in_kit`` is on:
-    the check is here, and not in the host, so that tests without Kit cover it.
+    and it is read here, once. With a gate, that setting does nothing: the gate decides, with
+    ``Services.stage_changes``.
+    ``executor`` is Kit's. It is used only when ``settings.allow_python`` or
+    ``settings.allow_python_in_kit`` is on: the check is here, and not in the host, so that tests
+    without Kit cover it.
     ``system_prompt`` None is ``kit_system_prompt`` for the tools offered. ``extra_tools``
     are host-specific tools offered after the scene tools and ``run_python`` (the CLI passes
     its own ``run_python`` this way). ``sleep`` waits before the agent retries a request.
@@ -278,13 +289,14 @@ async def build_services(
     profile = settings.profile()
     key_problem = profile.key_status(environ).problem
     resources: list[AsyncClosable] = []
-    python = executor if settings.allow_python_in_kit else None
+    python = executor if settings.allow_python or settings.allow_python_in_kit else None
     if system_prompt is None:
         system_prompt = kit_system_prompt(
             python=python is not None,
             window=approval is not None,
             usual_file=not os.environ.get(SETTINGS_PATH_VARIABLE, "").strip(),
         )
+    stage_changes = StageChanges.ASK if approval is None else settings.stage_changes
     if approval is None:
         approval = RuleApproval(settings.approval_without_window)
     try:
@@ -325,5 +337,13 @@ async def build_services(
         await close_resources(reversed(resources))
         raise
     status = StatusProbe(provider, model, hub)
-    name = f"{profile.name}: {model}"
-    return Services(loop, name, tuple(reversed(resources)), list_names, model, status, key_problem)
+    return Services(
+        loop,
+        description=f"{profile.name}: {model}",
+        resources=tuple(reversed(resources)),
+        list_tool_names=list_names,
+        model=model,
+        status=status,
+        stage_changes=stage_changes,
+        notice=key_problem,
+    )

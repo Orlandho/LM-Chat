@@ -39,6 +39,7 @@ from types import FrameType
 from typing import Any, TextIO
 from urllib.parse import urljoin
 
+from ..agent.approval import STAGE_CHANGES_NOTES, StageChanges
 from ..app.activity import ACTIVITY_LOGGER
 from ..app.compose import ProviderFactory
 from ..app.environment import BASE_URL_VARIABLE, NoHomeError, variable
@@ -98,7 +99,21 @@ def _approvals_text(gate: TerminalApprovalGate) -> str:
         return "approved (--approve-writes)"
     if gate.policy is ApprovalPolicy.DENY_ALL:
         return "denied (--deny-all)"
+    if gate.stage_changes is StageChanges.APPROVE_WRITES:
+        return "approved (stage_changes in the settings file)"
+    if gate.stage_changes is StageChanges.DENY_ALL:
+        return "denied (stage_changes in the settings file)"
     return "ask y/N" if gate.interactive else "denied (stdin is not a terminal)"
+
+
+def _allowed_by_the_file(options: CliOptions, settings: AppSettings) -> list[str]:
+    """One line for each protection that the settings file takes away, and no option of this run."""
+    lines: list[str] = []
+    if settings.stage_changes is StageChanges.APPROVE_WRITES:
+        lines.append(STAGE_CHANGES_NOTES[settings.stage_changes])
+    if settings.allow_python and options.enable_python is None:
+        lines.append("run_python is offered (allow_python in the settings file).")
+    return lines
 
 
 class _LogFormatter(logging.Formatter):
@@ -214,6 +229,7 @@ class _Runner:
             self._err,
             interactive=_is_terminal(self._in),
             policy=options.approval,
+            stage_changes=self._settings.stage_changes,
             on_decision=sink.approval,
         )
         try:
@@ -221,7 +237,7 @@ class _Runner:
                 self._stage,
                 self._settings,
                 approval=gate,
-                enable_python=options.enable_python,
+                enable_python=self._settings.allow_python,
                 provider_factory=self._provider_factory,
                 environ=self._environ,
             )
@@ -259,12 +275,13 @@ class _Runner:
 
     def _banner(self, session: StageSession, gate: TerminalApprovalGate, sink: EventSink) -> None:
         profile = self._settings.profile()
-        python = "on (asks every call)" if self._options.enable_python else "off (--enable-run-python)"
+        python = "on (asks every call)" if self._settings.allow_python else "off (--enable-run-python)"
         lines = [
             f"LM-Chat CLI | {session.description} | key: {profile.key_source(self._environ)}",
             f"stage: {self._stage.path} (in memory; written only when you save)",
             f"settings: {_settings_text(self._options)}",
             f"stage changes: {_approvals_text(gate)} | run_python: {python}",
+            *_allowed_by_the_file(self._options, self._settings),
             f"tools: {', '.join(session.tool_names)}",
         ]
         if variable(BASE_URL_VARIABLE, self._environ) == profile.config.base_url:
@@ -283,7 +300,8 @@ class _Runner:
                     "agent": session.description,
                     "model": session.model,
                     "tools": list(session.tool_names),
-                    "approvals": gate.policy.value,
+                    "approvals": (gate.policy if self._options.says_approval else gate.stage_changes).value,
+                    "approvals_from": "option" if self._options.says_approval else "settings",
                     "interactive": gate.interactive,
                 }
             )

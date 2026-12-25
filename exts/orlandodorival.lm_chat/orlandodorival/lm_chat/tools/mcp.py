@@ -76,7 +76,7 @@ from ._mcp_rpc import (
     wait_to_the_end,
 )
 from ._mcp_rpc import kill_all_now as kill_all_connections_now
-from ._mcp_session import McpSession, McpStartTimeout, RemoteTool
+from ._mcp_session import MORE_TIME, McpSession, McpStartTimeout, RemoteTool
 from ._text import one_line, quote_line, replace_lone_surrogates, reveal_hidden
 from .base import Tool
 
@@ -483,7 +483,7 @@ class McpHub:
             return remote_tools
         except (McpStartTimeout, TimeoutError) as exc:
             server.silent_starts = silent_before + 1
-            reason = str(exc) or "it started, but did not list its tools in time"
+            reason = str(exc) or f"it started, but did not list its tools in time. {MORE_TIME}"
             if server.given_up:
                 server.note_down(
                     f"skipped: {reason}. It was started {server.silent_starts} times and never answered in "

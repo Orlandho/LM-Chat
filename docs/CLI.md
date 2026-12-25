@@ -24,19 +24,23 @@ python -m orlandodorival.lm_chat.cli --stage scene.usda --provider gemini --mode
     --prompt "Add a 1 m cube named Crate at (0, 0, 0.5)" --approve-writes --save-as out.usda
 ```
 
-`--help` lists every option. The main ones:
+`--help` lists every option. An option holds for one run and wins over the settings file. The last column says
+which [field of that file](CONFIGURATION.md#settings-file-and-keys) keeps the choice for every run, and for the
+window in Omniverse too. The main options:
 
-| Option | Effect |
-|---|---|
-| `--provider NAME`, `--model ID` | Profile (`lm_studio`, `ollama`, `openai`, `anthropic`, `gemini`, `gemini_openai`, `nvidia`, or one from the settings file) and model. [Where the key comes from](CONFIGURATION.md#api-keys): a variable, the keys saved in the window or the settings file. |
-| `--settings FILE`, `--no-mcp` | Settings file (default: `$LM_CHAT_SETTINGS_PATH`, else the one Kit uses); do not start its MCP servers. |
-| `--prompt TEXT` | Run this turn and exit instead of the REPL. Repeat it for more turns. |
-| `--approve-writes`, `--deny-all` | Approve stage changes without asking, or deny every change. The field `approval_without_window` of the settings file, and its variable, are only for Kit without a window: they do nothing here. |
-| `--save`, `--save-as FILE` | At the end, write the changes back to the stage file, or to another `.usda`, `.usdc` or `.usd` file. |
-| `--overwrite` | Let `--save-as` and `/save FILE` replace an existing file. |
-| `--enable-run-python` | Offer `run_python`, run in the CLI process. Off by default. The field `allow_python_in_kit` of the settings file is only for Kit: it does not turn it on here. |
-| `--json` | One JSON object per event on stdout (format in `cli/output.py`). |
-| `--activity-log text`, `json` or `off` | [One line on stderr for each turn and each tool call](CONFIGURATION.md#what-the-agent-did): the time, the tokens, who approved and how it ended, without keys or texts of the chat. By default there is none, unless the settings file or `LM_CHAT_ACTIVITY_LOG` asks for it. What goes to stdout does not change. |
+| Option | Effect | Setting |
+|---|---|---|
+| `--provider NAME`, `--model ID` | Profile (`lm_studio`, `ollama`, `openai`, `anthropic`, `gemini`, `gemini_openai`, `nvidia`, or one from the settings file) and model. [Where the key comes from](CONFIGURATION.md#api-keys): a variable, the keys saved in the window or the settings file. | `active_profile`, and `default_model` of the profile |
+| `--settings FILE` | Settings file (default: `$LM_CHAT_SETTINGS_PATH`, else the one Kit uses). | none |
+| `--no-mcp`, `--with-mcp` | Do not start the MCP servers of the settings file, or start them although `use_mcp_servers` is `false`. One with `"enabled": false` stays off. | `use_mcp_servers` |
+| `--max-rounds N` | Answers of the model in one turn that ask for tools. 8 by default. | `max_tool_rounds` in `budgets` |
+| `--prompt TEXT` | Run this turn and exit instead of the REPL. Repeat it for more turns. | none |
+| `--ask`, `--approve-writes`, `--deny-all` | Ask about each change, which is the default; approve stage changes without asking; or deny every change: see "Approvals" below. The field `approval_without_window` of the settings file, and its variable, are only for Kit without a window: they do nothing here. | `stage_changes`: `ask`, `approve-writes`, which approves less than the option, or `deny-all` |
+| `--save`, `--save-as FILE` | At the end, write the changes back to the stage file, or to another `.usda`, `.usdc` or `.usd` file. | none |
+| `--overwrite` | Let `--save-as` and `/save FILE` replace an existing file. | none |
+| `--enable-run-python`, `--no-run-python` | Offer `run_python`, run in the CLI process, or do not. Off by default. The field `allow_python_in_kit` of the settings file is only for Kit: it does not turn it on here. | `allow_python` |
+| `--json` | One JSON object per event on stdout (format in `cli/output.py`). | none |
+| `--activity-log text`, `json` or `off` | [One line on stderr for each turn and each tool call](CONFIGURATION.md#what-the-agent-did): the time, the tokens, who approved and how it ended, without keys or texts of the chat. By default there is none, unless the settings file or `LM_CHAT_ACTIVITY_LOG` asks for it. What goes to stdout does not change. | `activity_log` |
 
 **Servers and containers.** `LM_CHAT_PROVIDER`, `LM_CHAT_BASE_URL`, `LM_CHAT_MODEL` and
 `LM_CHAT_SETTINGS_PATH` replace the settings file, and `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` name
@@ -52,6 +56,15 @@ EXTERNAL call (`run_python`, MCP) shows the tool, its effect and a preview, then
 terminal there is nobody to ask, so those calls are denied. `--approve-writes` covers WRITE
 calls only: EXTERNAL calls are never approved without a `y` typed in a terminal. Control,
 bidirectional and invisible characters in a preview are shown as escapes (`\u202E`).
+
+`stage_changes` of the settings file says the same for every run, unless `--ask`, `--approve-writes` or
+`--deny-all` is given. Its `approve-writes` approves less than the option: only what "Approve stage changes for
+this session" covers in the window. A change that can run code or make USD contact another machine
+([the list](SECURITY_MODEL.md#tool-effects)) still asks `y/N`, without the answer `a`, and is denied when there is no
+terminal. When the settings file, and not an option, takes protection away, the first lines say so, on stderr
+also with `--json`: "Stage changes run without asking (stage_changes in the settings file)." and "run_python is
+offered (allow_python in the settings file)." The first object of `--json` has the choice in `approvals`, and in
+`approvals_from` whether an `option` or the `settings` made it.
 
 **Saving and undo.** The stage is opened in memory, and the file is written only when you
 ask: `--save`, `--save-as`, or `/save [FILE]` in the REPL. The REPL also has `/undo`, which

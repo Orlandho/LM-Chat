@@ -19,7 +19,14 @@ from collections.abc import Callable
 from enum import StrEnum
 from typing import TextIO
 
-from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest, DecidedBy
+from ..agent.approval import (
+    ApprovalDecision,
+    ApprovalGate,
+    ApprovalRequest,
+    DecidedBy,
+    SessionApproval,
+    StageChanges,
+)
 from ..domain.tools import ToolEffect
 from ..tools._text import reveal_hidden
 
@@ -96,7 +103,7 @@ class LineReader:
 
 
 class ApprovalPolicy(StrEnum):
-    """How the CLI answers WRITE and EXTERNAL calls."""
+    """How the CLI answers WRITE and EXTERNAL calls, as an option of the command line says it."""
 
     ASK = "ask"
     """Ask y/N on the terminal; deny every call when stdin is not a terminal."""
@@ -107,8 +114,8 @@ class ApprovalPolicy(StrEnum):
 
 
 DecisionListener = Callable[[ApprovalRequest, ApprovalDecision, str], None]
-"""Called with each request, its decision and who decided: ``user``, ``policy``,
-``session`` (an earlier "a" answer) or ``no_terminal``."""
+"""Called with each request, its decision and who decided: ``user``, ``policy`` (an option, or
+``stage_changes`` of the settings), ``session`` (an earlier "a" answer) or ``no_terminal``."""
 
 
 class TerminalApprovalGate(ApprovalGate):
@@ -121,8 +128,12 @@ class TerminalApprovalGate(ApprovalGate):
           nobody to ask. EXTERNAL calls are never approved without asking.
         - When stdin is not a terminal there is nobody to ask: those calls are AUTO_DENIED.
         - ``ApprovalPolicy.DENY_ALL`` answers AUTO_DENIED to every call, without asking.
-        - Any answer other than y/yes (or a/all for WRITE), and the end of the input,
-          count as DENIED.
+        - ``stage_changes`` is that setting, and counts with ``ApprovalPolicy.ASK``. It gives less than
+          the option: its APPROVE_WRITES covers what the approval for the session covers in the
+          window (``SessionApproval``). A WRITE call with a ``must_ask`` reason is asked about, with no
+          answer "a", and refused where there is no terminal. Its DENY_ALL is that of the option.
+        - Any answer other than y/yes (or a/all where it is offered), and the end of the
+          input, count as DENIED.
     """
 
     def __init__(
@@ -132,6 +143,7 @@ class TerminalApprovalGate(ApprovalGate):
         *,
         interactive: bool,
         policy: ApprovalPolicy = ApprovalPolicy.ASK,
+        stage_changes: StageChanges = StageChanges.ASK,
         on_decision: DecisionListener | None = None,
     ) -> None:
         self._reader = reader
@@ -139,6 +151,8 @@ class TerminalApprovalGate(ApprovalGate):
         self._interactive = interactive
         self._policy = policy
         self._approve_writes = policy is ApprovalPolicy.APPROVE_WRITES
+        self._setting = SessionApproval()  # one stage and one chat, so only the setting can say something
+        self._setting.follow(stage_changes if policy is ApprovalPolicy.ASK else StageChanges.ASK)
         self._on_decision = on_decision
         self._lock = asyncio.Lock()
 
@@ -146,6 +160,11 @@ class TerminalApprovalGate(ApprovalGate):
     def policy(self) -> ApprovalPolicy:
         """The policy given at start-up."""
         return self._policy
+
+    @property
+    def stage_changes(self) -> StageChanges:
+        """The setting given at start-up. ASK with another policy than ``ApprovalPolicy.ASK``."""
+        return self._setting.rule
 
     @property
     def interactive(self) -> bool:
@@ -161,18 +180,33 @@ class TerminalApprovalGate(ApprovalGate):
         return decision
 
     async def _decide(self, request: ApprovalRequest) -> tuple[ApprovalDecision, str]:
-        write = request.effect is ToolEffect.WRITE
         self._show(request)
+        return self._decide_in_advance(request) or await self._ask(request)
+
+    def _decide_in_advance(self, request: ApprovalRequest) -> tuple[ApprovalDecision, str] | None:
+        """What an option, an earlier "a" or the setting says about ``request``. None: ask the user."""
         if self._policy is ApprovalPolicy.DENY_ALL:
             request.tell(DecidedBy.OPTION_DENY_ALL)
             self._say("  [denied: --deny-all]\n")
             return ApprovalDecision.AUTO_DENIED, "policy"
-        if write and self._approve_writes:
+        if request.effect is ToolEffect.WRITE and self._approve_writes:
             by_option = self._policy is ApprovalPolicy.APPROVE_WRITES
             request.tell(DecidedBy.OPTION_APPROVE_WRITES if by_option else DecidedBy.SESSION)
             source = "policy" if by_option else "session"
             self._say("  [approved: stage changes are approved for this session]\n")
             return ApprovalDecision.APPROVED, source
+        decision = self._setting.decide(request)
+        if decision is None:
+            return None
+        verb = "approved" if decision is ApprovalDecision.APPROVED else "denied"
+        self._say(f"  [{verb}: stage_changes in the settings file]\n")
+        return decision, "policy"
+
+    async def _ask(self, request: ApprovalRequest) -> tuple[ApprovalDecision, str]:
+        write = request.effect is ToolEffect.WRITE
+        why = self._setting.why_ask(request)
+        if why:
+            self._say(f"  Stage changes run without asking, but this one always asks: {short(why)}.\n")
         if not self._interactive:
             request.tell(DecidedBy.NO_TERMINAL)
             hint = (
@@ -180,14 +214,15 @@ class TerminalApprovalGate(ApprovalGate):
             )
             self._say(f"  [denied: stdin is not a terminal; {hint}]\n")
             return ApprovalDecision.AUTO_DENIED, "no_terminal"
-        choices = "[y]es / [N]o / [a]ll stage changes this session" if write else "[y]es / [N]o"
+        offers_all = write and not why
+        choices = "[y]es / [N]o / [a]ll stage changes this session" if offers_all else "[y]es / [N]o"
         self._say(f"Approve? {choices}: ")
         line = await self._reader.readline()
         request.tell(DecidedBy.NOBODY if line is None else DecidedBy.USER)
         answer = (line or "").strip().lower()
         if answer in ("y", "yes"):
             return ApprovalDecision.APPROVED, "user"
-        if write and answer in ("a", "all"):
+        if offers_all and answer in ("a", "all"):
             self._approve_writes = True
             return ApprovalDecision.APPROVED, "user"
         self._say("  [denied]\n")

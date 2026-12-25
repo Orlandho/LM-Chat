@@ -10,7 +10,9 @@ JSON output (``JsonOutput``) writes only JSON lines to ``out``, one per event, s
 script can follow a turn. Every object has a ``type``:
 
 - ``session``: ``stage``, ``agent`` (``"<profile>: <model>"``), ``model``, ``tools``,
-  ``approvals`` (the policy), ``interactive``;
+  ``approvals`` (``ask``, ``approve-writes`` or ``deny-all``), ``approvals_from`` (``option``, or
+  ``settings`` for ``stage_changes`` of the settings file, whose ``approve-writes`` approves less),
+  ``interactive``;
 - ``round_started``: ``index``, ``final_synthesis``;
 - ``retry_scheduled``: ``retry``, ``max_retries``, ``delay_s`` and ``error`` (as in
   ``turn_finished``): the request failed before any output and is sent again after the wait;
@@ -22,7 +24,8 @@ script can follow a turn. Every object has a ``type``:
   tool results go without their text, and that many of the oldest turns as an outline;
 - ``text_delta`` and ``reasoning_delta``: ``text``;
 - ``approval``: ``call_id``, ``tool``, ``effect``, ``decision`` (``approved`` or
-  ``denied``) and ``source`` (``user``, ``policy``, ``session`` or ``no_terminal``). One
+  ``denied``) and ``source`` (``user``, ``policy``, which is what ``approvals`` says, ``session``
+  or ``no_terminal``). One
   object is one decision: a repeat of a call the user denied in the same turn is refused
   without a new one, so it has no ``approval``, only its ``tool_call_finished``;
 - ``tool_call_started``: ``call_id``, ``tool``, ``effect``, ``arguments`` (the raw JSON
