@@ -414,6 +414,8 @@ def test_the_end_of_a_turn_says_what_went_wrong() -> None:
     assert kinds == [("error", "error"), ("notice", "notice"), ("notice", "notice")]
     assert paper.lines()[0] == "text: Provider error (server): Down."
     assert "tool round limit" in paper.lines()[2]
+    plan.turn_failed("A bug.")
+    assert (paper.items[-1].blocks[-1].style, paper.lines()[-1]) == ("error", "text: A bug.")
 
 
 # How much there is to draw
@@ -483,6 +485,18 @@ def test_a_chat_that_got_too_long_is_drawn_again_from_its_newest_turns() -> None
     assert lines[-3:] == [f"card: Turn {turns}", "thought: Thought for 2 s", "text: Yes."]
     assert lines[2] == "thought: Thought for 2 s"  # an old one keeps its time
     assert list(plan.items) == paper.items
+
+
+def test_a_long_saved_chat_opens_with_its_newest_turns_only() -> None:
+    """``shortened`` says which ones. Without it, the window would make 12,000 widgets at once."""
+    paper = Paper()
+    turn = [Message.user("Look"), Message.assistant(tool_calls=(_call("find_prims"),))]
+    turn += [Message.tool(_result("find_prims")), Message.assistant("Two.")]
+    TranscriptPlan(paper).show_messages(turn * 2_000)
+    assert paper.lines()[0] == f"text: Note: {OLDER_TEXT}"
+    assert paper.lines()[-3:] == ["card: Look", "steps: Read the stage, 1 step", "text: Two."]
+    assert len(paper.items) > 30
+    assert sum(item.widgets for item in paper.items) <= MAX_WIDGETS / 2
 
 
 def test_the_window_makes_as_many_widgets_as_the_plan_counts() -> None:

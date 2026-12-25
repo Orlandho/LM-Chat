@@ -15,7 +15,9 @@ into items, which a ``Canvas`` draws, in Kit ``window._TranscriptCanvas``. An ``
   saved chat does not show it again.
 
 What is in a folded line is drawn only when the user unfolds it. Before, each tool call and each result was a
-label of its own, however long, so a chat has fewer widgets now (``Item.widgets``).
+label of its own, however long, so the window makes fewer widgets for a chat with tools (``Item.widgets``).
+omni.ui adds some of its own to each ``ui.CollapsableFrame``, for its header. NVIDIA does not document how
+many, so they are not counted.
 
 Streamed text goes to the item that is there already, whatever the number of its pieces. The reasoning of a
 round stays one item too, also if the model goes back to it in the middle of its answer.
