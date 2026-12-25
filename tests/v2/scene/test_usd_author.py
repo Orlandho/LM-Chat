@@ -460,6 +460,24 @@ SHORT, LONG = Animate("/C", "size", (0, 1), (1, 2)), Animate("/C", "size", (0, 1
 PROGRAM = SetScript("/P", "def update(time, dt): pass")
 
 
+def test_an_undo_leaves_alone_what_else_changed_in_the_root_layer_since(usd: UsdApi) -> None:
+    """Python code can add a sublayer, and Kit writes to the metadata of the layer, without a step to undo."""
+    stage = in_the_root(usd)
+    root, other = stage.GetRootLayer(), usd.Sdf.Layer.CreateAnonymous("other")
+    long, longer = (Animate(CUBE, "size", (0, end), (1, 2)) for end in (1000, 2000))
+    first = author(usd, stage, long)
+    of_kit = {"cameraSettings": {"boundCamera": "/Camera"}}
+    root.subLayerPaths.append(other.identifier)
+    root.customLayerData = of_kit
+    author(usd, stage, longer).undo()
+    assert root.endTimeCode == attribute(stage, f"{CUBE}.size").GetTimeSamples()[-1]
+    root.endTimeCode = 7  # as the user does in the timeline
+    first.undo()
+    assert (list(root.subLayerPaths), root.customLayerData) == ([other.identifier], of_kit)
+    assert root.endTimeCode == 7
+    assert not attribute(stage, f"{CUBE}.size").GetNumTimeSamples()
+
+
 @pytest.mark.parametrize(
     ("ends", "rate", "op", "expected"),
     [

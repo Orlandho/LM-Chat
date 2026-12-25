@@ -511,15 +511,14 @@ def _editable(copy: Sdf.Layer) -> Generator[None]:
 class Parts:
     """What a layer has in the places of ``edits`` now, to put it back after a change there.
 
-    For the undo of Kit, which has its own list of steps and needs no versions. ``metadata``: the fields of
-    the layer itself too, such as the last time code of the stage. Without it they are left alone, and so are
-    those of the parents of each place, because another change that Kit cannot undo may have set them since.
+    For the undo of Kit, which has its own list of steps and needs no versions. The fields of the layer itself
+    are left alone, and so are those of the parents of each place, because another change that Kit cannot undo
+    may have set them since.
     """
 
-    def __init__(self, layer: Sdf.Layer, edits: Edits, *, metadata: bool = False) -> None:
+    def __init__(self, layer: Sdf.Layer, edits: Edits) -> None:
         self._layer = layer
         self._edits = edits
-        self._metadata = metadata
         self._before = _capture(layer, _regions(edits, (layer,)))
 
     def put_back(self) -> None:
@@ -532,7 +531,7 @@ class Parts:
         now = _regions(self._edits, (before.layer, self._layer))
         # What is there now and was not before has no place, so it goes away.
         places = {path: before.places.get(path) for path in now.subtrees}
-        own = [path for path in now.own if path in self._edits.prims or (self._metadata and path == _ROOT)]
+        own = [path for path in now.own if path in self._edits.prims]
         _put(before.layer, self._layer, own, places)
 
 

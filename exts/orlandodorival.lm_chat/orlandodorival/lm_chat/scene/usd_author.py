@@ -34,8 +34,8 @@ class Plan:
     """An operation that was checked and not written yet.
 
     ``edits`` names the places in the edit target, by their paths on the stage. ``write`` makes the change
-    and returns the path of the prim that it created, if any. ``stage_metadata``: it may also change the
-    metadata of the root layer.
+    and returns the path of the prim that it created, if any. ``stage_metadata``: it may also change how long
+    the scene is (``make_room``).
     """
 
     edits: Edits
@@ -54,19 +54,60 @@ class Authored:
         target = stage.GetEditTarget()
         self.created: str | None = None
         self.fault = ""
-        self._kept = [Parts(target.GetLayer(), _in_layer(plan.edits, target))]
-        if plan.stage_metadata:
-            self._kept.append(Parts(stage.GetRootLayer(), Edits(), metadata=True))
+        self._parts = Parts(target.GetLayer(), _in_layer(plan.edits, target))
+        self._length = _Length(stage.GetRootLayer()) if plan.stage_metadata else None
         try:
             self.created = plan.write()
+            if self._length is not None:
+                self._length.note_written()
         except Exception as error:
             self.undo()  # first: nothing about the reason may stand in its way
             self.fault = reason_of(error)
 
     def undo(self) -> None:
         """Put back what was there before."""
-        for parts in reversed(self._kept):
-            parts.put_back()
+        if self._length is not None:
+            self._length.put_back()
+        self._parts.put_back()
+
+
+class _Length:
+    """The first and the last time code of a root layer before a change of them (``make_room``).
+
+    ``put_back`` leaves alone the rest of what the layer says of itself, such as its sublayers, and a time
+    code that is another one since: Kit's undo does not know who changed these.
+    """
+
+    def __init__(self, root: Sdf.Layer) -> None:
+        self._root = root
+        self._before = self._now()
+        self._written: tuple[float | None, float | None] | None = None
+
+    def _now(self) -> tuple[float | None, float | None]:
+        root = self._root
+        return (
+            root.startTimeCode if root.HasStartTimeCode() else None,
+            root.endTimeCode if root.HasEndTimeCode() else None,
+        )
+
+    def note_written(self) -> None:
+        """The change is made."""
+        self._written = self._now()
+
+    def put_back(self) -> None:
+        root, now = self._root, self._now()
+        start, end = self._before
+        written = self._written or now
+        if start != now[0] == written[0]:
+            if start is None:
+                root.ClearStartTimeCode()
+            else:
+                root.startTimeCode = start
+        if end != now[1] == written[1]:
+            if end is None:
+                root.ClearEndTimeCode()
+            else:
+                root.endTimeCode = end
 
 
 # How USD writes an error: with the function and the line of its own source before the message.
