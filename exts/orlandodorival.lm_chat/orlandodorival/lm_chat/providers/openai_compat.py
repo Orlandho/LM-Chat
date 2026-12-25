@@ -121,6 +121,7 @@ from ..domain.events import (
 from ..domain.messages import Message, ReasoningBlock, Role, ToolCall
 from ..domain.tools import ToolChoice, ToolChoiceMode, ToolSpec
 from ..domain.values import JsonObject
+from . import lm_studio
 from ._http import (
     HttpClient,
     HttpFailure,
@@ -152,9 +153,7 @@ _FINISH_REASONS = {
 # Optional catalog fields some servers add; none is part of the OpenAI schema.
 _CONTEXT_KEYS = ("context_length", "max_context_length", "context_window", "max_model_len")
 
-# Next to the "/v1" of the base URL. https://lmstudio.ai/docs/developer/rest/list (LM Studio 0.4.0)
-_LM_STUDIO_MODELS = "../api/v1/models"
-_OLLAMA_LOADED = "../api/ps"
+_OLLAMA_LOADED = "../api/ps"  # next to the "/v1" of the base URL
 _WINDOW_WAIT_S = 3.0  # the user waits for this after an answer that was cut
 
 _NO_ANSWER = "(This turn ended without an answer.)"
@@ -545,7 +544,9 @@ class OpenAICompatProvider(ChatProvider):
             if isinstance(model_id, str) and prefix and model_id.startswith(prefix):
                 model_id = model_id[len(prefix) :]
             if isinstance(model_id, str) and model_id:
-                models.append(ModelInfo(model_id, _display_name(entry), _context_length(entry)))
+                in_lm_studio = entry.get("owned_by") == lm_studio.OWNER
+                name, length = _display_name(entry), _context_length(entry)
+                models.append(ModelInfo(model_id, name, length, in_lm_studio))
         return tuple(models)
 
     async def context_window(self, model: str) -> int | None:
@@ -573,7 +574,7 @@ class OpenAICompatProvider(ChatProvider):
 
     async def _loaded_window(self, model: str) -> int | None:
         try:
-            payload = await self._http.get_json(_LM_STUDIO_MODELS)
+            payload = await self._http.get_json(lm_studio.MODELS)
         except HttpFailure:
             return None
         return _window_of(as_list(payload.get("models")), model)

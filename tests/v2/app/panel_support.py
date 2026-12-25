@@ -75,6 +75,7 @@ class Panel:
         on_saved: Callable[[], None] | None = None,
         is_open: bool = True,
         clock: Clock | None = None,
+        refuses_temperature: Callable[[str, float], bool] | None = None,
     ) -> None:
         self.file = folder / "settings.json"
         self.keys_file = folder / KEYS_FILE
@@ -89,6 +90,7 @@ class Panel:
             mcp_servers=lambda: running,
             change_settings=self._change,
             on_saved=on_saved or self._count,
+            refuses_temperature=refuses_temperature,
             environ=environ or {},
             clock=clock or NextClock(),
         )

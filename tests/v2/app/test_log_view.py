@@ -20,7 +20,13 @@ from typing import Any
 import pytest
 
 from orlandodorival.lm_chat.agent.approval import ApprovalGate
-from orlandodorival.lm_chat.agent.events import CUT_TEXTS, CutBy, TurnEndReason, TurnFinished
+from orlandodorival.lm_chat.agent.events import (
+    CUT_TEXTS,
+    CutBy,
+    TemperatureLeftOut,
+    TurnEndReason,
+    TurnFinished,
+)
 from orlandodorival.lm_chat.agent.tool_executor import AUTO_DENIED_TEXT
 from orlandodorival.lm_chat.app import _files
 from orlandodorival.lm_chat.app.chat import END_NOTICES, ChatController
@@ -119,6 +125,14 @@ async def test_what_goes_wrong_is_one_warning_each(log: pytest.LogCaptureFixture
     provider_error = "LM-Chat: Provider error (auth): wrong key. [Error] a line of the server"
     assert lines(log, logging.WARNING) == [provider_error, f"LM-Chat: {CUT_TEXTS[CutBy.OUTPUT_LIMIT]}"]
     assert not [r for r in log.records if r.levelno > logging.WARNING]
+
+
+async def test_a_temperature_that_is_not_used_is_a_warning(log: pytest.LogCaptureFixture) -> None:
+    LogView().show_event(TemperatureLeftOut("m\n1", 0.3))
+    (line,) = lines(log, logging.WARNING)
+    assert line == (
+        'LM-Chat: The model "m\\n1" does not take the temperature of the settings, 0.3, so it is not used.'
+    )
 
 
 async def test_a_server_cannot_put_codes_for_a_terminal_in_the_log(log: pytest.LogCaptureFixture) -> None:

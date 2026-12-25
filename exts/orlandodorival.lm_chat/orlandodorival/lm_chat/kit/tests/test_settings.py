@@ -22,7 +22,7 @@ import weakref
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any, TypeVar, cast
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import omni.kit.test
 from omni import ui
@@ -30,8 +30,10 @@ from omni.kit import ui_test
 
 from ...agent.approval import ApprovalDecision, StageChanges
 from ...agent.tool_executor import SETTING_DENIED_TEXT
+from ...app import _panel_check
 from ...app.chat import ChatController
 from ...app.environment import load_settings
+from ...app.model_memory import Memory
 from ...app.panel_state import Tab
 from ...app.settings import SETTINGS_PATH_VARIABLE
 from ...app.settings_panel import DOUBLE_CLICK_S, SettingsController
@@ -39,6 +41,7 @@ from ...domain.events import Done, FinishReason, StreamEvent, TextDelta
 from ...domain.messages import Message, ToolCall
 from ...domain.tools import ToolEffect
 from ...providers.base import ChatRequest
+from ...providers.lm_studio import LoadedModel
 from .. import window as window_module
 from .._settings_plan import identifier
 from ..extension import DefaultServiceFactory, LMChatExtension, get_extension
@@ -350,6 +353,38 @@ class TestSettings(omni.kit.test.AsyncTestCase):
         page = ui_test.find(in_settings("VStack", "page")).widget
         texts = [str(w.text) for w in seen_widgets(page) if isinstance(w, ui.Label | ui.Button)]
         self.assertNotIn(_SECRET, " ".join(texts))
+
+    async def test_free_the_memory_of_lm_studio(self) -> None:
+        """Nothing is asked before the first click, and nothing is freed before the second one."""
+        model = LoadedModel("qwen/qwen3-8b", 8192)
+        loaded = AsyncMock(return_value=Memory((model,), "1 model is in the memory of localhost:1234."))
+        freed = AsyncMock(return_value=Memory((), "It is out of the memory.", freed=True))
+        with (
+            patch.object(_panel_check, "look_at_memory", loaded),
+            patch.object(_panel_check, "free_memory", freed),
+        ):
+            await self._resize(_NARROW)
+            await self._open(Tab.MODEL)
+            self.assertEqual(text_in_settings("memory", "help"), "Not asked yet.")
+            loaded.assert_not_awaited()
+            await click_in_settings("Button", "memory.look")
+            self.assertEqual(
+                text_in_settings("memory", "help"), "1 model is in the memory of localhost:1234."
+            )
+            row = f"memory:{model.id}"
+            self.assertIn("8192 tokens", text_in_settings(row, "help"))
+            self._assert_nothing_is_cut("the loaded models")
+
+            await click_in_settings("Button", f"memory.free:{model.id}")
+            self._assert_the_question_is_in_sight()
+            freed.assert_not_awaited()
+            await confirm()
+            freed.assert_awaited_once()
+            self.assertEqual(text_in_settings("memory", "help"), "It is out of the memory.")
+            self.assertIsNone(ui_test.find(in_settings("Label", row, "help")))
+            self._extension.window.close_settings()
+            await self._open(Tab.MODEL)
+            self.assertEqual(text_in_settings("memory", "help"), "Not asked yet.")  # it can have changed
 
     async def test_nothing_is_cut_on_any_tab_in_a_narrow_window(self) -> None:
         """The tabs take two lines then. In a usual window they take one."""

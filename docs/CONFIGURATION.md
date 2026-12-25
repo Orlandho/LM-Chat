@@ -64,8 +64,9 @@ no live OpenAI call has succeeded yet.
   (`providers/_replay.py`). With Claude, a refusal or a full context window in the middle of a tool call
   ends the turn with an error instead.
 - If the output limit, a content filter or the end of the model's context window cuts the final answer,
-  a notice below it says which one. The notice is not saved: when you open the chat again, the answer is
-  there without it.
+  a notice below it says which one. For the output limit it also says where to change it: **Longest answer**, on
+  the tab Model of the settings, or `max_output_tokens` in the file. The saved chat keeps the reason (`cut_by`), so
+  the notice is there again when you open it. Version 2.1 opens such a chat too, without the notice.
 - An OpenAI-compatible server says the same for its output limit and for a full context window. When an
   answer ends that way, LM Chat asks the server for the context that the model has, and names the window
   if the tokens of the request and the answer reach it. LM Studio 0.4 or later tells it (`/api/v1/models`),
@@ -234,7 +235,7 @@ there, except [what belongs to one run](#not-in-the-panel). The logic is in `app
 
 | Tab | What it has |
 |---|---|
-| Model | The provider in use, with **Add** and **Remove**, its address, its model and its key. **Test** and **Find models**. Temperature, the longest answer and the context window. The name of the provider, the protocol, the variable with the key and two time limits |
+| Model | The provider in use, with **Add** and **Remove**, its address, its model and its key. **Test** and **Find models**. [What LM Studio has in its memory](#the-memory-of-lm-studio), and **Free memory**. Temperature, the longest answer and the context window. The name of the provider, the protocol, the variable with the key and two time limits |
 | Permissions | What happens [when the AI wants to change the stage](#stage-changes-without-asking), [Python](#python-code-in-kit), and what is approved [with no window open](#approvals-without-a-window) |
 | MCP | The MCP servers that LM Chat uses: which of them run, on or off, add, change and remove, and one switch for all of them. [Other AIs on the open stage](MCP_SERVER.md#for-the-stage-open-in-omniverse): the switch, the port, how it is doing, the token and the lines to paste. [Other AIs on a saved file](MCP_SERVER.md#for-a-usd-file): whether they can change it, whether it is saved at the end, and the lines to paste |
 | Limits | The limits of a turn (`budgets`), and how long an MCP server can take to start |
@@ -249,7 +250,8 @@ there, except [what belongs to one run](#not-in-the-panel). The logic is in `app
   go with it. The address of LM Studio and of Ollama changes in place.
 - **Save key** and **Remove key** act at once. The panel never shows a key again, and forgets one that you typed and did
   not save when you choose another provider, go back to the chat or close the window. [Where a key is](#api-keys).
-- **Test** and **Find models** ask the server for its list of models, and nothing else, so they cost nothing. They use
+- **Test** and **Find models** ask the server for its list of models, so they cost nothing. If the list says that the
+  server is LM Studio, they also ask it what it has in its memory. They ask for nothing else. They use
   the address and the key on the screen, also before you save them. The button names the server. The answer says which
   of these it is: nobody answers, the key is refused, the model is not in the list, the server gives no list (it may
   still work), or everything is right.
@@ -260,6 +262,20 @@ there, except [what belongs to one run](#not-in-the-panel). The logic is in `app
   its line again, and those of all of them when you turn on **Use MCP servers**: another program can have changed them.
 - The values of variables are not shown, not even the old ones: type a new value to replace one. Arguments are shown, so
   put a key into a variable and not into an argument.
+
+### The memory of LM Studio
+
+A model takes much of the memory of the graphics card, which the scene needs too. On the tab Model:
+
+- **See what is loaded** asks LM Studio which models it has in its memory. The button is there when the provider is at
+  the usual address of LM Studio, `localhost:1234`. At another address the row comes after **Test** or **Find
+  models**, if the server says that it is LM Studio. Other servers have no such row and are not asked.
+- **Free memory**, next to each model, takes it out of the memory after a second click. Another program could be using
+  it. LM Studio loads it again when a message needs it, which can take a while, unless you turned off there that
+  models load by themselves.
+- It needs LM Studio 0.4.0 or later (`GET /api/v1/models` and `POST /api/v1/models/unload` of
+  [its own API](https://lmstudio.ai/docs/developer/rest)). The panel says so if yours is older.
+- What was loaded is as of the last click. The panel forgets it when you go back to the chat.
 
 ### Not in the panel
 
@@ -483,7 +499,7 @@ All of them are optional. Without them, a file means what it meant in 2.1. A com
 | `file_server` | `{"allow_writes": false, "save_on_exit": false}` | For the [MCP server for a USD file](MCP_SERVER.md): whether an AI can change the scene, and whether it is saved at the end if the server has a file to save to. With `allow_writes`, every AI client that starts that server can change the scene in memory without a click in LM Chat ([the options and the risk](MCP_SERVER.md#for-a-usd-file)) |
 | `save_history` | `true` | `false` saves no chats of the window. So does `false` in Kit's own setting `/exts/orlandodorival.lm_chat/saveHistory`: one of the two is enough |
 | `profile_changes` | none | What is different from the built-in profiles, by name, see below |
-| `temperature`, in a profile | not sent | A number from 0 to 2 for each request to the model. Claude does not get it, because its API takes none. If another model refuses it, LM Chat asks again without it, and the log says so |
+| `temperature`, in a profile | not sent | A number from 0 to 2 for each request to the model. Claude does not get it, because its API takes none. If another model refuses it, LM Chat asks again without it, and does not send that value again while it is connected. A note in the chat, or a line of the CLI, says so once, and so does the setting on the tab Model |
 | `max_output_tokens`, in a profile | not sent | The most tokens of an answer, a whole number above 0 |
 
 - `stage_changes`, `allow_python` and `allow_writes` can take protection away. A value that is not exactly one of
@@ -845,6 +861,10 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
   from outside, which is marked as such. While a call runs, the line says so.
 - The reasoning of a model that shows it is a folded line too: "Thinking...", then "Thought for 12 s". It is
   there while the chat is open. A chat that you open again does not show it.
+- The small button next to what you sent, and below each answer, copies the whole text of that message, with its line
+  breaks. It is the text as the model or you wrote it: a character that the window can only show as a code, or not at
+  all, is copied as itself. The button of what you copied last has another color. Nothing else goes into the
+  clipboard. While an answer is being written, you get what is there so far.
 - The window can be 320 points wide. Text wraps, and what is on a button or in a folded line is shortened with
   "...". Of a folded line, the number of steps always stays.
 - What each line says, and what is drawn, is in `kit/_plan.py`, and the colors are in `kit/_theme.py`. There is

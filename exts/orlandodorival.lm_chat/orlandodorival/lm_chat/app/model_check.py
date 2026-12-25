@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Whether the server of a model answers, for the settings panel (LMCHAT-130). Kit-free.
 
+``app.model_memory`` has what LM Studio can be asked besides.
+
 ``check_server`` asks for the list of models and for nothing else, so no message is sent and nothing is
 charged. Its answer is one sentence, which tells apart what the user has to do: start the server, correct the
 address, the key or the name of the model, or nothing, because some servers work and give no list.
@@ -47,11 +49,15 @@ class Found(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class ServerCheck:
-    """``text`` is one sentence for the user, and ``models`` the list, if there is one."""
+    """``text`` is one sentence for the user, and ``models`` the list, if there is one.
+
+    ``in_lm_studio``: the list says that the server is LM Studio.
+    """
 
     found: Found
     text: str
     models: tuple[str, ...] = ()
+    in_lm_studio: bool = False
 
 
 def host_of(url: str) -> str:
@@ -78,10 +84,11 @@ async def check_server(
     except TimeoutError:
         return ServerCheck(Found.NO_ANSWER, f"{host} did not answer in {timeout_s:g} seconds.")
     except ProviderError as error:
-        return _failed(error, host, has_key=bool(config.api_key))
+        return failed_check(error, host, has_key=bool(config.api_key))
     finally:
         await provider.aclose()
     models = tuple(entry.id for entry in listed)
+    in_lm_studio = any(entry.in_lm_studio for entry in listed)
     if not models:
         return ServerCheck(
             Found.NO_SUCH_MODEL, f"{host} answers, but it lists no models. Load one there first."
@@ -89,14 +96,16 @@ async def check_server(
     if not model:
         first = one_line(models[0])[:_MAX_NAME]
         text = f"Connected to {host}. Without a name, LM Chat uses the first model, {first}."
-        return ServerCheck(Found.MODEL, text, models)
+        return ServerCheck(Found.MODEL, text, models, in_lm_studio)
     if model in models or f"{model}:latest" in models:  # Ollama adds that tag to a name without one
-        return ServerCheck(Found.MODEL, f"Connected to {host}, which has the model.", models)
+        text = f"Connected to {host}, which has the model."
+        return ServerCheck(Found.MODEL, text, models, in_lm_studio)
     text = f"{host} answers, but the model is not in its list. Look at the name, or find the models."
-    return ServerCheck(Found.NO_SUCH_MODEL, text, models)
+    return ServerCheck(Found.NO_SUCH_MODEL, text, models, in_lm_studio)
 
 
-def _failed(error: ProviderError, host: str, *, has_key: bool) -> ServerCheck:
+def failed_check(error: ProviderError, host: str, *, has_key: bool) -> ServerCheck:
+    """What ``error``, from the server at ``host``, means for the user."""
     status = "" if error.status is None else f" (HTTP {error.status})"
     if error.kind is ProviderErrorKind.AUTH:
         text = f"{host} refused the key{status}." if has_key else f"{host} wants a key{status}."

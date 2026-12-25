@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from orlandodorival.lm_chat.agent import CutBy, HistoryShortened
-from orlandodorival.lm_chat.agent.events import CUT_TEXTS, UNSENT_TEXT, shortened_text
+from orlandodorival.lm_chat.agent.events import CUT_TEXTS, LONGEST_ANSWER, UNSENT_TEXT, shortened_text
 from orlandodorival.lm_chat.app.activity import ACTIVITY_LOGGER
 from orlandodorival.lm_chat.cli import main as cli_main
 from orlandodorival.lm_chat.cli.console import (
@@ -507,6 +507,41 @@ def test_a_retry_in_json(tmp_path: Path) -> None:
     ]
 
 
+NO_TEMPERATURE = StreamError(ProviderErrorKind.BAD_REQUEST, "Unsupported value: 'temperature'", 400)
+
+
+def _cool(run: Run) -> FakeProvider:
+    """Give the profile of ``run`` a temperature, which the model does not take."""
+    settings = json.loads(run.settings.read_text(encoding="utf-8"))
+    settings["profiles"][0]["temperature"] = 0.3
+    run.settings.write_text(json.dumps(settings), encoding="utf-8")
+    return run.provider
+
+
+def test_a_temperature_that_the_model_refuses_is_said_once(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider([NO_TEMPERATURE], text_round("One."), text_round("Two.")))
+    provider = _cool(run)
+
+    assert run("--prompt", "hi", "--prompt", "again") == EXIT_OK
+
+    assert [request.temperature for request in provider.requests] == [0.3, None, None]
+    said = "does not take the temperature of the settings"
+    assert run.err.getvalue().count(said) == 1
+    assert f'[The model "m-1" {said}, 0.3, so it is not used.]\n' in run.err.getvalue()
+    assert said not in run.out.getvalue()
+
+
+def test_a_refused_temperature_in_json(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider([NO_TEMPERATURE], text_round("Done.")))
+    model = _cool(run)
+
+    assert run("--prompt", "hi", "--json") == EXIT_OK
+
+    assert [line for line in run.json_lines() if line["type"] == "temperature_left_out"] == [
+        {"type": "temperature_left_out", "model": model.requests[0].model, "temperature": 0.3}
+    ]
+
+
 FULL = StreamError(ProviderErrorKind.CONTEXT_LENGTH, "prompt is too long", 400)
 LONG_TURN = text_round("x" * 50_000)
 
@@ -551,6 +586,14 @@ def test_a_cut_answer_in_json(tmp_path: Path) -> None:
 
     finished = next(line for line in run.json_lines() if line["type"] == "turn_finished")
     assert (finished["answer"], finished["cut_by"]) == ("The robot", "output_limit")
+
+
+def test_a_limit_that_leaves_no_room_for_an_answer_says_where_to_change_it(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider([StreamError(ProviderErrorKind.OUTPUT_LIMIT, "no text came")]))
+
+    assert run("--prompt", "hi") == EXIT_ERROR
+
+    assert f"[You can change that limit with {LONGEST_ANSWER}.]\n" in run.err.getvalue()
 
 
 def test_a_declined_turn_says_that_it_is_not_sent_again(tmp_path: Path) -> None:

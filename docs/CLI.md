@@ -122,7 +122,9 @@ the object `not_saved`.
 
 **Notices.** A line in brackets says when an answer is incomplete and why (output limit, content
 filter, context window), when the conversation did not fit the model and was sent again shortened, when
-it got long and older content is left out, and when the model declined a turn, which is then not sent again. The details are in
+it got long and older content is left out, and when the model declined a turn, which is then not sent again. Another
+one says, once, that the model does not take the `temperature` of the settings, which is then not used; with `--json` it
+is the object `temperature_left_out`, with `model` and `temperature`. The details are in
 [CONFIGURATION.md](CONFIGURATION.md). With `--json`, the first is `cut_by` in `turn_finished`, the
 second is the object `history_shortened`, and the third is the error kind `refusal`. The `error` of
 `history_shortened` is null when no request failed: an earlier answer had filled the window, or the

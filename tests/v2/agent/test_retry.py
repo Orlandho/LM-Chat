@@ -17,7 +17,7 @@ from orlandodorival.lm_chat.agent import (
     TurnEndReason,
     TurnFinished,
 )
-from orlandodorival.lm_chat.agent.events import retry_text
+from orlandodorival.lm_chat.agent.events import TemperatureLeftOut, left_out_text, retry_text
 from orlandodorival.lm_chat.domain import (
     Message,
     ProviderErrorKind,
@@ -154,13 +154,17 @@ NO_TEMPERATURE = StreamError(
 )
 
 
-async def test_a_temperature_that_the_model_refuses_is_left_out(caplog: pytest.LogCaptureFixture) -> None:
+async def test_a_temperature_that_the_model_refuses_is_left_out() -> None:
     call = tool_round(("c1", "read", "{}"))
     events, provider, waits = await _run([NO_TEMPERATURE], [BUSY], call, text_round("ok"), temperature=0.3)
     assert _end(events).reason is TurnEndReason.COMPLETED
     assert [request.temperature for request in provider.requests] == [0.3, None, None, None]
     assert waits == [2.0]  # that of the server that was busy
-    assert "'m' does not take the temperature of the settings; it is left out" in caplog.text
+    (told,) = [event for event in events if isinstance(event, TemperatureLeftOut)]
+    assert told == TemperatureLeftOut("m", 0.3)
+    assert left_out_text(told) == (
+        'The model "m" does not take the temperature of the settings, 0.3, so it is not used.'
+    )
 
 
 @pytest.mark.parametrize(

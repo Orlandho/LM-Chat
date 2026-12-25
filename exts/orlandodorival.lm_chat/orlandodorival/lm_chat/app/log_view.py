@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 
-from ..agent.events import AgentEvent, TurnFinished, answer_notice
+from ..agent.events import AgentEvent, TemperatureLeftOut, TurnFinished, answer_notice, left_out_text
 from ..domain.messages import Message
 from .activity import flat_line
 from .chat import END_NOTICES, ChatView
@@ -45,7 +45,9 @@ class LogView(ChatView):
         _log(logging.WARNING, f"A message was not sent. {reason}")
 
     def show_event(self, event: AgentEvent) -> None:
-        """See ``ChatView.show_event``: only what went wrong, at the end of the turn."""
+        """See ``ChatView.show_event``: a setting that is not used, and what went wrong with the turn."""
+        if isinstance(event, TemperatureLeftOut):
+            _log(logging.WARNING, left_out_text(event))
         if not isinstance(event, TurnFinished):
             return
         if event.error is not None:

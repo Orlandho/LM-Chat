@@ -534,14 +534,30 @@ class HttpClient:
         Raises:
             HttpFailure: transport failure, non-2xx status, or a body that is not a JSON object.
         """
+        return await self._json("GET", path, params=params)
+
+    async def post_json(self, path: str, body: JsonObject) -> JsonObject:
+        """POST ``body`` as JSON and return the JSON object that comes back whole. Raises as ``get_json``."""
+        return await self._json("POST", path, data=json.dumps(body))
+
+    async def _json(
+        self, method: str, path: str, params: Mapping[str, str] | None = None, data: str | None = None
+    ) -> JsonObject:
         timeout = aiohttp.ClientTimeout(
             total=self._config.request_timeout_s, connect=self._config.connect_timeout_s
         )
-        headers = {"Accept": "application/json", **self._headers}
+        content_type = {} if data is None else {"Content-Type": "application/json"}
+        headers = {**content_type, "Accept": "application/json", **self._headers}
         routed = self._routed(headers)
         try:
-            async with self._get_session().get(
-                self.url(path), params=params, timeout=timeout, allow_redirects=False, **routed
+            async with self._get_session().request(
+                method,
+                self.url(path),
+                params=params,
+                data=data,
+                timeout=timeout,
+                allow_redirects=False,
+                **routed,
             ) as response:
                 if response.status >= HTTPStatus.MULTIPLE_CHOICES:
                     raise await self._status_failure(response)

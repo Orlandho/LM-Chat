@@ -16,11 +16,12 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
+from orlandodorival.lm_chat.agent.events import CUT_TEXTS
 from orlandodorival.lm_chat.app.environment import BASE_URL_VARIABLE, PROVIDER_VARIABLE, load_settings
 from orlandodorival.lm_chat.app.panel_state import Kind, Tab, Tone
 from orlandodorival.lm_chat.app.provider_keys import ProviderKeys
 from orlandodorival.lm_chat.app.settings import KeySource, SettingsStore, default_settings
-from orlandodorival.lm_chat.domain import JsonObject
+from orlandodorival.lm_chat.domain import CutBy, JsonObject
 
 from ..live_server.support import until
 from ..providers.fake_server import FakeServer, Script
@@ -57,6 +58,43 @@ async def _checked(panel: Panel) -> str:
     await asyncio.wait_for(task, 30)
     assert panel.controller.check_task is None
     return panel.row("check").help
+
+
+# ------------------------------------------------------------------ the limits of an answer
+
+
+def test_the_text_about_a_cut_answer_names_the_row_that_changes_it(tmp_path: Path) -> None:
+    label = Panel(tmp_path).row("profile.max_output_tokens").label.partition(",")[0]
+    assert f'"{label}" on the tab Model' in CUT_TEXTS[CutBy.OUTPUT_LIMIT]
+
+
+def test_the_row_says_when_the_model_did_not_take_the_temperature(tmp_path: Path) -> None:
+    refused = {("A", 0.3)}
+    profile: JsonObject = {**A, "temperature": 0.3, "default_model": "m"}
+    fields: JsonObject = {"active_profile": "A", "profiles": [profile, {**B, "temperature": 0.3}]}
+    panel = Panel(tmp_path, fields, refuses_temperature=lambda name, value: (name, value) in refused)
+
+    def note() -> str:
+        return panel.row("profile.temperature").note
+
+    said = "The model did not take it, so it is not used."
+    assert note() == said
+    for key, value in (("temperature", "0.5"), ("default_model", "other"), ("base_url", "http://c:1/v1")):
+        panel.set(f"profile.{key}", value)
+        assert note() == ""  # nobody knows it yet
+        panel.press("discard")
+        assert note() == said
+    panel.set("profile.temperature", "")
+    assert note() == ""  # none is sent
+    panel.press("discard")
+    panel.set("profile.name", "Another name")
+    assert note() == said
+    panel.press("discard")
+    panel.set("provider", "B")
+    assert note() == ""
+    refused.clear()
+    panel.set("provider", "A")
+    assert note() == ""
 
 
 # ------------------------------------------------------------------ the list of providers
@@ -653,6 +691,146 @@ async def test_a_result_is_forgotten_when_it_is_about_something_else(
     await asyncio.wait([task])
     assert task.cancelled()
     assert panel.row("check").help == "Not tested yet."
+
+
+# ------------------------------------------------------------------ the memory of LM Studio
+
+
+IN_LM_STUDIO = json.dumps({"data": [{"id": "qwen", "object": "model", "owned_by": "organization_owner"}]})
+LOADED = json.dumps({"models": [{"key": "qwen", "loaded_instances": [{"id": "qwen", "config": {}}]}]})
+NOT_ASKED = "Not asked yet."
+
+
+@pytest_asyncio.fixture
+async def studio(server: FakeServer) -> FakeServer:
+    """LM Studio on another port than the usual one, with a model in its memory."""
+    server.script("GET", "/v1/models", Script(body=IN_LM_STUDIO))
+    server.script("GET", "/api/v1/models", Script(body=LOADED))
+    server.script("POST", "/api/v1/models/unload", Script(body='{"instance_id": "qwen"}'))
+    return server
+
+
+def _paths(server: FakeServer) -> list[str]:
+    return [request.path for request in server.requests]
+
+
+async def _asked(panel: Panel) -> str:
+    """What the panel says about the memory when the question that runs has its answer."""
+    await _checked(panel)
+    return panel.row("memory").help
+
+
+def test_the_memory_is_only_offered_where_lm_studio_usually_is(tmp_path: Path) -> None:
+    """The window asks nobody to find out."""
+    panel = Panel(tmp_path)
+    row = panel.row("memory")
+    assert (panel.row("provider").value, row.help) == ("LM Studio", NOT_ASKED)
+    assert [button.label for button in row.buttons] == ["See what is loaded on localhost:1234"]
+    for name in ("Ollama", "OpenAI", "Anthropic"):
+        panel.set("provider", name)
+        assert "memory" not in panel.rows
+    panel.set("provider", "LM Studio")
+    for key, value in (("base_url", "http://gpu:1234/v1"), ("kind", "anthropic")):
+        panel.set(f"profile.{key}", value)
+        assert "memory" not in panel.rows
+        panel.press("discard")
+        assert "memory" in panel.rows
+
+
+async def test_another_server_is_never_asked_for_its_memory(tmp_path: Path, server: FakeServer) -> None:
+    panel = Panel(tmp_path, _at(server))
+    for button in ("check.test", "check.find"):
+        panel.press(button)
+        await _checked(panel)
+        assert "memory" not in panel.rows
+    assert _paths(server) == ["/v1/models"] * 2
+
+
+async def test_test_also_says_what_lm_studio_has_loaded(tmp_path: Path, studio: FakeServer) -> None:
+    panel = Panel(tmp_path, _at(studio))
+    assert "memory" not in panel.rows
+    host = studio.base_url.split("/")[2]
+    panel.press("check.test")
+    assert panel.row("check").help == f"Asking {host}..."
+    assert await _asked(panel) == f"1 model is in the memory of {host}."
+    assert _paths(studio) == ["/v1/models", "/api/v1/models"]
+    row = panel.row("memory:qwen")
+    assert (row.kind, row.label, row.help) == (Kind.ITEM, "qwen", "Loaded.")
+    assert [button.label for button in row.buttons] == ["Free memory"]
+
+
+async def test_free_the_memory_after_a_second_click(tmp_path: Path, studio: FakeServer) -> None:
+    panel = Panel(tmp_path, _at(studio))
+    panel.press("check.test")
+    await _checked(panel)
+    host = studio.base_url.split("/")[2]
+    panel.press("memory.free:qwen")
+    asked = panel.question
+    assert asked is not None
+    assert asked.key == "memory:qwen"
+    assert asked.question is not None
+    assert f'Another program could be using "qwen" on {host}' in asked.question.text
+    panel.press("cancel")
+    panel.press("memory.free:qwen")
+    await asyncio.sleep(0)
+    assert len(studio.requests) == 2  # those of the test
+
+    studio.script("GET", "/api/v1/models", Script(body='{"models": []}'))
+    panel.press("confirm")
+    assert panel.row("memory").help == f"Asking {host}..."
+    assert "memory:qwen" not in panel.rows
+    said = '"qwen" is out of the memory. LM Studio loads it again when a message needs it.'
+    assert await _asked(panel) == said
+    assert panel.row("memory").tone is Tone.GOOD
+    assert _paths(studio)[2:] == ["/api/v1/models/unload", "/api/v1/models"]
+    assert studio.requests[2].body == {"instance_id": "qwen"}
+    assert panel.row("check").help.startswith("Connected")  # that is as it was
+    assert not {"apply", "discard"} & panel.enabled  # nothing of the settings changed
+
+
+async def test_what_was_loaded_is_forgotten_when_the_user_leaves(tmp_path: Path, studio: FakeServer) -> None:
+    """The next message can load a model. That the server is LM Studio stays true."""
+    panel = Panel(tmp_path, _at(studio))
+    panel.press("check.test")
+    await _checked(panel)
+    panel.controller.leave()
+    panel.controller.open()
+    assert panel.row("memory").help == NOT_ASKED
+    assert "memory:qwen" not in panel.rows
+    assert panel.row("profile.default_model").options  # the models found are the same
+    panel.press("memory.look")
+    assert "check.test" not in panel.enabled  # one question at a time
+    assert (await _asked(panel)).startswith("1 model is")
+    panel.set("provider", "B")  # another provider, at the same address
+    assert "memory" not in panel.rows
+
+
+async def test_a_question_about_the_memory_can_be_stopped(tmp_path: Path, studio: FakeServer) -> None:
+    panel = Panel(tmp_path, _at(studio))
+    panel.press("check.test")
+    await _checked(panel)
+    studio.script("GET", "/api/v1/models", Script(delay_s=3600))
+    panel.press("memory.look")
+    task = panel.controller.check_task
+    assert task is not None
+    panel.press("memory.stop")
+    assert panel.controller.check_task is None
+    await asyncio.wait([task])
+    assert task.cancelled()
+    assert panel.row("memory").help == NOT_ASKED
+    assert panel.row("check").help.startswith("Connected")
+
+
+async def test_the_memory_is_asked_with_the_key_that_is_typed(tmp_path: Path, studio: FakeServer) -> None:
+    panel = Panel(tmp_path, _at(studio))
+    panel.set("key", KEY)
+    panel.press("check.test")
+    await _checked(panel)
+    panel.press("memory.free:qwen")
+    panel.press("confirm")
+    await _checked(panel)
+    assert [request.headers["Authorization"] for request in studio.requests] == [f"Bearer {KEY}"] * 4
+    assert KEY not in panel.everything_shown()
 
 
 async def test_closing_the_window_ends_the_check(tmp_path: Path, server: FakeServer) -> None:

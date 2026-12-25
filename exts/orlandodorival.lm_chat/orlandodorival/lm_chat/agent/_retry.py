@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from ..domain.errors import ProviderErrorKind
 from ..domain.events import StreamError
-from ..providers.base import ChatRequest
 
 # Used when the server names no wait; one entry per retry.
 RETRY_DELAYS_S = (2.0, 8.0)
@@ -34,10 +33,9 @@ def retry_delay(error: StreamError, retry: int) -> float | None:
     return error.retry_after_s if error.retry_after_s <= MAX_RETRY_WAIT_S else None
 
 
-def refuses_temperature(error: StreamError, request: ChatRequest) -> bool:
-    """Whether ``request`` may be accepted without its temperature: many models that think take none.
+def refuses_temperature(error: StreamError) -> bool:
+    """Whether a request with a temperature may be accepted without it: many models that think take none.
 
     No API has a code for that. OpenAI's text is "Unsupported value: 'temperature' does not support ...".
     """
-    is_refused = error.kind is ProviderErrorKind.BAD_REQUEST and "temperature" in error.message.lower()
-    return is_refused and request.temperature is not None
+    return error.kind is ProviderErrorKind.BAD_REQUEST and "temperature" in error.message.lower()

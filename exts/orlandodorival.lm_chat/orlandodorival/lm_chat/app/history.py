@@ -15,12 +15,13 @@ one line for each save, with the messages that it added::
                             "tool_result": {"call_id", "tool_name", "content", "is_error", "trusted"},
                             "reasoning": [{"text", "signature"}],
                             "blocks": [{"kind", "index", "text"}],
-                            "unsent": true}], "updated_at"}
+                            "unsent": true, "cut_by": "output_limit"}], "updated_at"}
 
 ``title`` is in a save only if it changed. Empty message fields are left out. Reasoning
 signatures, the ``trusted`` flag of tool results and the block order are kept, so a restored
 conversation can be sent back to the provider unchanged. ``unsent`` marks the messages of a
-turn that was refused and that no request carries.
+turn that was refused and that no request carries. ``cut_by`` says why an answer is incomplete; versions
+before 2.2 do not read it, and a value that this one does not know counts as none.
 
 - **A save appends one line**, so its cost does not depend on the length of the chat. The first
   save of a file writes the header and one line atomically. So does a save that is not an
@@ -97,7 +98,16 @@ from pathlib import Path
 from typing import cast
 
 from ..domain.errors import ConfigError
-from ..domain.messages import BlockKind, ContentBlock, Message, ReasoningBlock, Role, ToolCall, ToolResult
+from ..domain.messages import (
+    BlockKind,
+    ContentBlock,
+    CutBy,
+    Message,
+    ReasoningBlock,
+    Role,
+    ToolCall,
+    ToolResult,
+)
 from ..domain.values import JsonObject, JsonValue
 from ..scene.file_lock import retry_while_locked
 from ._chat_index import IndexEntry, read_index, write_index
@@ -152,6 +162,7 @@ _LOG = logging.getLogger(__name__)
 SCHEMA_VERSION = 2  # of one JSON object: the files up to 2.0.2, and exported chats
 LINES_SCHEMA_VERSION = 3  # of the files with one JSON object per line
 DEFAULT_TITLE = "New chat"
+_CUT_BY = {cut_by.value: cut_by for cut_by in CutBy}
 MAX_TITLE_CHARS = 120  # longer titles in a file are cut when it is read
 MAX_IMPORT_BYTES = 10_000_000  # as v1: a bound on memory for one imported text
 MAX_IMPORT_ENTRIES = 50_000  # and on what is made of it: messages, tool calls and parts of an answer
@@ -888,6 +899,8 @@ def _message_to_json(message: Message) -> JsonObject:
         data["blocks"] = [{"kind": b.kind.value, "index": b.index, "text": b.text} for b in message.blocks]
     if message.unsent:
         data["unsent"] = True
+    if message.cut_by is not None:
+        data["cut_by"] = message.cut_by.value
     return data
 
 
@@ -1084,7 +1097,8 @@ def _message_from_json(raw: JsonObject) -> Message:
     )
     content = _string(raw, "content")
     unsent = raw.get("unsent") is True
-    return Message(role, _joined(content, blocks), calls, result, reasoning, blocks, unsent)
+    cut_by = _CUT_BY.get(_text(raw.get("cut_by"))) if role is Role.ASSISTANT else None
+    return Message(role, _joined(content, blocks), calls, result, reasoning, blocks, unsent, cut_by)
 
 
 def _messages(value: JsonValue, first: int = 1) -> list[Message]:

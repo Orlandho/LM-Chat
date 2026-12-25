@@ -39,6 +39,12 @@ def is_cloud(profile: ProviderProfile) -> bool:
     return _service_at(profile) is not None
 
 
+def is_usual_lm_studio(profile: ProviderProfile) -> bool:
+    """Whether ``profile`` is at the address that LM Studio has when nobody changed it."""
+    usual = BUILT_IN["LM Studio"]
+    return (server_of(profile), profile.config.kind) == (server_of(usual), usual.config.kind)
+
+
 def free_name(name: str, profiles: Iterable[ProviderProfile]) -> str:
     """``name``, or with a number if one of ``profiles`` has it already."""
     taken = {profile_key(profile.name) for profile in profiles}

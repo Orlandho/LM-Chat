@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""The look of the window: its colors, its style sheet and its icon. No Kit import, so pytest covers it.
+"""The look of the window: its colors, its style sheet and its icons. No Kit import, so pytest covers it.
 
 Colors are written as on a web page, ``#RRGGBB``, and ``rgb`` turns them around: omni.ui wants 0xAABBGGRR.
 Every text has a contrast of at least 4.5 to 1 with what is behind it, as WCAG 2.2 asks at level AA.
@@ -67,6 +67,7 @@ TRANSPARENT = 0
 
 SETTINGS_ICON = (Path(__file__).resolve().parents[3] / "data" / "settings.svg").as_posix()
 """White, so that the style sheet gives it its color."""
+COPY_ICON = (Path(__file__).resolve().parents[3] / "data" / "copy.svg").as_posix()
 
 WINDOW_STYLE = {"Window": {"background_color": WINDOW}}
 """For the frame of a ``ui.Window``. omni.ui does not pass it on to what is inside."""
@@ -132,6 +133,11 @@ STYLE: dict[str, dict[str, float]] = {
     "Button:disabled": {"background_color": WINDOW},
     **_button("::bar", BAR, PILL, SECONDARY, margin_height=4),
     "Button.Image::bar": {"color": TEXT},
+    # "Copy", next to each message, as quiet as it can be. It is ``checked`` on the one that was copied last.
+    **_button("::copy", WINDOW, PILL, SECONDARY, padding=4),
+    "Button::copy:checked": {"background_color": WINDOW},
+    "Button.Image::copy": {"color": SECONDARY},
+    "Button.Image::copy:checked": {"color": GOOD},
     **_button("::tab", BAR, PILL, SECONDARY),
     **_button("::tab_open", PILL, HOVER, TEXT),
     **_button("::pill", PILL, HOVER, TEXT, margin_height=4),

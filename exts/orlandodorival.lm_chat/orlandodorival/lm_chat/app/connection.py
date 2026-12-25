@@ -394,6 +394,10 @@ class Connection:
             self._controller.set_status(CONNECTING)
             self._next_try(self._factory)
 
+    def refuses_temperature(self, profile: str, temperature: float) -> bool:
+        """Whether the model in use refused that ``temperature`` of the profile with that name."""
+        return self._services is not None and self._services.refuses_temperature(profile, temperature)
+
     # Settings that change
 
     @property
