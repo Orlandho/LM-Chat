@@ -102,6 +102,8 @@ def test_bold_and_italic_lose_their_asterisks(text: str, shown: str) -> None:
         "a \\ b, C:\\Users\\me and ..",
         "~~old~~ and $x^2$ and <b>",
         ">= 3",
+        "Scale must be\n> 0 and < 1",
+        "+ intensity 500\n- intensity 1000\n+ 5 degrees",
     ],
 )
 def test_what_is_no_mark_stays(text: str) -> None:
@@ -143,6 +145,8 @@ def test_the_address_of_a_link_can_be_seen(text: str, shown: str) -> None:
         ("\\*no\\*, snake\\_case, \\`x\\`, \\# and \\[a\\](b)", "*no*, snake_case, `x`, # and [a](b)"),
         ("1\\. one", "1. one"),
         ("C:\\temp\\_cache\\*.usd and \\\\server\\_x\\.y", "C:\\temp\\_cache\\*.usd and \\\\server\\_x\\.y"),
+        ("C:\\Program Files (x86)\\_cache\\*.usd", "C:\\Program Files (x86)\\_cache\\*.usd"),
+        ("%TEMP%\\*.log and **C:\\a b\\_c**", "%TEMP%\\*.log and C:\\a b\\_c"),
     ],
 )
 def test_a_backslash_goes_only_where_it_is_an_escape(text: str, shown: str) -> None:
@@ -185,6 +189,7 @@ def test_a_bold_line_is_a_heading_once_it_is_over() -> None:
         ("```python\nstill **com", "still **com"),
         ("```", ""),
         ("```src/a.py\nx\n```", "src/a.py\nx"),  # not the name of a language
+        ("```setup.py\nx\n```", "setup.py\nx"),
         ("> ```\n> > x\n>\n> y\n> ```", "> x\n\ny"),
         ("    x = 2 ** 3 ** 4\n\n      y", "x = 2 ** 3 ** 4\n\n  y"),
         ("\tx = 2 ** 3 ** 4", "x = 2 ** 3 ** 4"),
@@ -209,7 +214,7 @@ def test_code_in_a_list_and_text_after_a_quote_with_code() -> None:
 
 def test_lists_keep_their_numbers_and_their_indentation() -> None:
     text = "* a\n+ b\n- c\n    * *d*\n\n      e\n1) f\n10. g\n- [x] done\n*\n*h*"
-    assert _line(text) == "- a\n- b\n- c\n    - d\n\n      e\n1) f\n10. g\n- [x] done\n*\nh"
+    assert _line(text) == "- a\n+ b\n- c\n    - d\n\n      e\n1) f\n10. g\n- [x] done\n*\nh"
 
 
 def test_a_table_loses_only_the_line_below_its_head() -> None:
@@ -218,7 +223,7 @@ def test_a_table_loses_only_the_line_below_its_head() -> None:
 
 
 def test_quotes_and_rules() -> None:
-    assert _line("> **a** a\n> > b\n> * c\n\n---\n\nd\n* * *\ne") == "a a\nb\n- c\n\nd\n\ne"
+    assert _line("> **a** a\n> > b\n> * c\n\n---\n\nd\n* * *\ne") == "> a a\n> > b\n> - c\n\nd\n\ne"
     for text in ("---", "***\n\n---\n", "", "\n"):  # there is always something to draw
         assert _drawn(text) == [("text", text)]
 
@@ -302,6 +307,8 @@ HOSTILE = {
     "spaces": " ",
     "empty lines": "\n",
     "fences": "```\n",
+    "paths": "C:\\a ",
+    "variables in paths": "%a",
 }
 
 

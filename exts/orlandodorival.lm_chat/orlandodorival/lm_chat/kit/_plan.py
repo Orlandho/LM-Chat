@@ -26,12 +26,16 @@ What went wrong in the last turn, or which limit ended it, is in a card below th
 if it is the same message again, and the turn that failed has nothing else, it takes the place of that turn:
 the message is there once, as in the saved chat.
 
-Streamed text goes to the item that is there already, whatever the number of its pieces. The reasoning of a
+Streamed text goes to the item that is there already, whatever the number of its pieces. To draw a long answer
+takes longer than a piece needs to come, and Omniverse waits meanwhile. So the plan rests between two drawings
+for ``_REST`` times as long as the last one took, and what came then is drawn with the next piece, or with
+whatever comes after the text. The reasoning of a
 round stays one item too, also if the model goes back to it in the middle of its answer.
 """
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -76,6 +80,7 @@ from ._transcript import (
 
 _NOT_IN_A_NAME = re.compile(r"[^\w.-]+")
 _MINUTE = 60
+_REST = 9
 
 
 class Shape(StrEnum):
@@ -268,6 +273,8 @@ class TranscriptPlan:
         self._thinking_since: float | None = None
         self._calling: Item | None = None  # the steps with the last call that started
         self._in_the_card: list[Block] = []  # what comes here when the card goes
+        self._late: Item | None = None  # it has text that is not drawn yet
+        self._rests_until = -math.inf
         self._start = 0  # how many items there were when the turn started, with its message
         self._has_only_the_message = False  # the last turn, which failed
 
@@ -280,6 +287,7 @@ class TranscriptPlan:
         """Forget everything, and leave the canvas as it is."""
         self._items.clear()
         self._in_the_card.clear()
+        self._late = None
         self._start, self._has_only_the_message = 0, False
         self._answer = self._thought = self._calling = None
         self._thinking_since = None
@@ -362,6 +370,7 @@ class TranscriptPlan:
 
     def _add(self, blocks: Sequence[Block], *, active: bool = False) -> Item:
         """Draw ``blocks``, which are one item. Steps go to the line above, if it has steps."""
+        self._draw_late()
         (item,) = items_of(blocks)
         last = self._items[-1] if self._items else None
         if last is not None and last.shape is item.shape is Shape.STEPS:
@@ -378,7 +387,21 @@ class TranscriptPlan:
         # As received: a surrogate pair can be split between two deltas.
         block = item.blocks[-1]
         item.blocks[-1] = replace(block, text=block.text + text)
+        if self._late is not item:
+            self._draw_late()
+        self._late = item
+        if self._clock() >= self._rests_until:
+            self._draw_late()
+
+    def _draw_late(self) -> None:
+        """Draw the text that came and is not drawn yet, if there is some."""
+        item, self._late = self._late, None
+        if item is None:
+            return
+        start = self._clock()
         self._canvas.changed(item)
+        end = self._clock()
+        self._rests_until = end + _REST * (end - start)
 
     def _finish_call(self, blocks: Sequence[Block]) -> None:
         """Add the result of a call to where the call is, also if a notice came between them."""
@@ -412,6 +435,7 @@ class TranscriptPlan:
         self._canvas.changed(item)
 
     def _round_over(self) -> None:
+        self._draw_late()
         self._stop_thinking()
         self._answer = self._thought = None
 

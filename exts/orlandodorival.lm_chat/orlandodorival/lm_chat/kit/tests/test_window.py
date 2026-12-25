@@ -39,7 +39,7 @@ from ...domain.messages import Message, ToolCall
 from ...domain.tools import ToolEffect
 from ...providers.base import ChatRequest
 from ...tools.base import Tool
-from .. import _clipboard
+from .. import _clipboard, _plan
 from .. import window as window_module
 from ..approval import SCROLLS_TEXT
 from ..window import NO_MODEL, NOT_COPIED, ChatWindow
@@ -360,7 +360,8 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
             made.append((name, text))
             return draw(drawn, text, name)
 
-        with patch.object(window_module._Text, "_draw_label", counted):  # pyright: ignore[reportPrivateUsage]
+        text = window_module._Text  # pyright: ignore[reportPrivateUsage]
+        with patch.object(_plan, "_REST", 0), patch.object(text, "_draw_label", counted):
             await self._connect(
                 ScriptedProvider([[*map(TextDelta, pieces), Done(Message.assistant("x"), FinishReason.STOP)]])
             )

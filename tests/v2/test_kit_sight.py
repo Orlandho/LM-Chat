@@ -54,6 +54,7 @@ class Page:
 
     def __init__(self, top: float, *heights: float) -> None:
         self.scroll_y = 0.0
+        self.scroll_y_max = 2000 - ROOM
         self.drawn = 0.0
         self.screen_position_y = 50.0
         self.computed_height = ROOM
@@ -66,7 +67,7 @@ class Page:
         await asyncio.sleep(0)
         self.content.draw()
         self.card.draw()
-        self.drawn = self.scroll_y
+        self.drawn = self.scroll_y = min(self.scroll_y, self.scroll_y_max)
         self.scrolls.append(self.scroll_y)
 
     async def settle(self) -> None:
@@ -105,6 +106,29 @@ async def test_the_next_card_takes_over_and_stop_leaves_the_scroll_as_it_is() ->
     assert not page.into_sight.busy
     await asyncio.sleep(0)
     assert page.scroll_y == 0
+
+
+async def test_a_user_who_scrolls_meanwhile_is_left_alone() -> None:
+    page = Page(500, 60, 60, 60, 220)
+    page.into_sight.bring(page.card, END)
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert page.scroll_y == 160
+    page.scroll_y = 40
+    await page.settle()
+    assert page.scroll_y == 40
+
+
+async def test_what_omniverse_does_not_scroll_to_yet_is_no_scroll_of_the_user() -> None:
+    page = Page(500, 220)
+    page.scroll_y_max = 100
+    page.into_sight.bring(page.card, END)
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert page.drawn == 100
+    page.scroll_y_max = 2000 - ROOM
+    await page.settle()
+    assert page.scroll_y == 500 + 220 - ROOM
 
 
 async def test_a_card_that_is_never_drawn_scrolls_nowhere() -> None:

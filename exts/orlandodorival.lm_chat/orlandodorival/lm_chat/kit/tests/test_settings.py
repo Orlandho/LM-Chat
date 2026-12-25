@@ -575,6 +575,10 @@ class TestSettings(omni.kit.test.AsyncTestCase):
             window.destroy()
             await ui_test.human_delay(10)
             self.assertNotIn(True, _window_visibility(title))  # also while something refers to the object
+            new = ui.Window(title, width=200, height=100)
+            await ui_test.human_delay(10)
+            self.assertEqual(_window_visibility(title), [True])
+            new.destroy()
             released = weakref.ref(window)
             del window
             await ui_test.human_delay(10)

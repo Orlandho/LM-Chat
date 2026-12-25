@@ -117,7 +117,8 @@ def test_errors_notices_and_answers_do_not_look_alike() -> None:
 @pytest.mark.parametrize(
     ("name", "some"),
     [
-        ("window", {"Label::hint", "Rectangle::user", "Rectangle::code", "Button::send", "Label::waiting"}),
+        ("window", {"Label::hint", "Rectangle::user", "Button::send", "Field::prompt", "Label::waiting"}),
+        ("window", {"Rectangle::code"}),
         ("approval", {"Label::ask_title", "Label::ask_warning", "CheckBox::ask", "Button::approve"}),
         ("live", {"Label::ask_title", "Label::ask_warning", "Button::approve", "Button::deny"}),
         ("settings", {"Label::row", "Field::over", "CheckBox::option", "Button::tab", "Button::tab_open"}),

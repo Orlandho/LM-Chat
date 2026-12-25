@@ -374,7 +374,7 @@ def test_every_block_has_a_look() -> None:
 
 def test_an_answer_is_one_item_however_many_pieces_it_comes_in() -> None:
     paper = Paper()
-    plan = TranscriptPlan(paper)
+    plan = TranscriptPlan(paper, Clock())
     plan.turn_started("Go")
     plan.show_event(RoundStarted(0))
     for piece in ("half \ud83d", *["\ude00 more"] * 500):
@@ -384,6 +384,63 @@ def test_an_answer_is_one_item_however_many_pieces_it_comes_in() -> None:
     plan.show_event(RoundStarted(1))
     plan.show_event(TextDelta("Next round."))
     assert paper.added == 3
+
+
+class SlowPaper(Paper):
+    """Drawing takes a second, and it knows what it drew last."""
+
+    def __init__(self, clock: Clock) -> None:
+        super().__init__()
+        self.clock = clock
+        self.drawn = ""
+
+    def changed(self, item: Item) -> None:
+        super().changed(item)
+        self.clock.now += 1
+        self.drawn = item.text
+
+
+def test_a_long_answer_leaves_omniverse_most_of_the_time() -> None:
+    clock = Clock()
+    paper = SlowPaper(clock)
+    plan = TranscriptPlan(paper, clock)
+    plan.turn_started("Go")
+    plan.show_event(RoundStarted(0))
+    for number in range(100):
+        clock.now += 1
+        plan.show_event(TextDelta(f"{number} "))
+    assert 8 <= paper.updates <= 12  # a second of each ten
+    assert not paper.drawn.endswith("99 ")
+    plan.show_event(RoundStarted(1))
+    assert paper.drawn.endswith("98 99 ")
+    updates = paper.updates
+    plan.show_event(RoundStarted(2))
+    assert paper.updates == updates  # there is nothing left to draw
+
+
+@pytest.mark.parametrize(
+    "then",
+    [
+        ReasoningDelta("Hm."),
+        ToolCallStarted(_call("find_prims"), ToolEffect.READ),
+        TurnFinished(TurnEndReason.COMPLETED, (Message.assistant("One, two"),)),
+        None,
+    ],
+)
+def test_nothing_comes_after_a_text_that_is_not_all_drawn(then: AgentEvent | None) -> None:
+    clock = Clock()
+    paper = SlowPaper(clock)
+    plan = TranscriptPlan(paper, clock)
+    plan.turn_started("Go")
+    plan.show_event(RoundStarted(0))
+    for piece in ("One", ",", " two"):
+        plan.show_event(TextDelta(piece))
+    assert paper.drawn == "One,"
+    if then is None:
+        plan.turn_stopped()
+    else:
+        plan.show_event(then)
+    assert paper.drawn == "One, two"
 
 
 # Reasoning

@@ -9,7 +9,7 @@ window needs it: "Copy", the export, the saved chat and the model have the answe
 It reads the Markdown that chat models write, and not all that there is:
     - No word is lost, and none is added. A link keeps its address, a table its cells and a list its numbers.
       What is dropped are the marks, the name of the language of a block of code, the line below the head of
-      a table, and ``---``.
+      a table, and ``---``. ``+`` and ``>`` stay, because they can also be a sign: ``> 0``.
     - Code is as it came, without the indentation of its fence.
     - Underscores are never marks: they are in the names of prims and of files.
     - An asterisk is a mark only with a partner, and only at the edge of words, as CommonMark says. Here it is
@@ -73,12 +73,11 @@ def kept(before: Sequence[Segment], now: Sequence[Segment]) -> int:
 # --- lines ------------------------------------------------------------------------------
 
 _FENCE = re.compile(r"([ \t]*)(`{3,}(?=[^`]*$)|~{3,})(.*)")
-_LANGUAGE = re.compile(r"(?:[A-Za-z][\w+#.-]*)?")
+_LANGUAGE = re.compile(r"(?:[A-Za-z][\w+#-]*)?")
 _QUOTE = re.compile(r"(?:[ \t]*>(?!=) ?)+")
 _ONE_QUOTE = re.compile(r"[ \t]*> ?")
 _ITEM = re.compile(r"([ \t]*)([*+-]|\d{1,9}[.)])([ \t]+)(.*)")
 _BOLD_LINE = re.compile(r"(\*{2,3})([^*\s](?:[^*]*[^*\s\\])?)\1(:?)")
-_BULLETS = "*+-"
 _INDENTED = ("    ", "\t")
 _MAX_LEVEL = 6
 _SHORTEST_RULE = 3
@@ -143,9 +142,9 @@ class _Reader:
     def _read_line(self, line: str, *, is_last: bool) -> None:
         if self._fence is not None and self._is_code(line, self._fence):
             return
-        depth = 0
+        depth, signs = 0, ""
         if quote := _QUOTE.match(line):
-            depth = quote[0].count(">")
+            depth, signs = quote[0].count(">"), quote[0].lstrip()
             line = line[: _indent_of(line)] + line[quote.end() :]
         if not line.strip():
             self._read_blank()
@@ -153,9 +152,10 @@ class _Reader:
             self._code.append(line[1:] if line[0] == "\t" else line[4:])
         else:
             self._end_code()
-            self._read_text(line, depth, is_last=is_last)
+            self._read_text(line, depth, signs, is_last=is_last)
 
-    def _read_text(self, line: str, depth: int, *, is_last: bool) -> None:
+    def _read_text(self, line: str, depth: int, signs: str, *, is_last: bool) -> None:
+        """Read a line that is not code. ``signs`` are those of the ``depth`` quotes that it is in."""
         if fence := _FENCE.fullmatch(line):
             self._end_text()
             self._open_fence(fence, 0, depth)
@@ -168,13 +168,14 @@ class _Reader:
             self._end_unit()
             self._in_table = True
         elif item := _ITEM.fullmatch(line):
-            self._read_item(item, depth)
+            self._read_item(item, depth, signs)
         else:
             if self._in_table and "|" in line:
                 self._end_unit()  # no mark goes from one row to the next
             elif not self._unit and not line[0].isspace():
                 self._in_list = False
-            self._unit.append(line)
+            start = _indent_of(line)
+            self._unit.append(line[:start] + signs + line[start:])
 
     def _read_blank(self) -> None:
         if self._is_indented:
@@ -193,11 +194,11 @@ class _Reader:
         bold = None if is_last or line[0].isspace() else _BOLD_LINE.fullmatch(line.rstrip())
         return "" if bold is None else bold[2] + bold[3]
 
-    def _read_item(self, item: re.Match[str], depth: int) -> None:
+    def _read_item(self, item: re.Match[str], depth: int, signs: str) -> None:
         self._end_unit()
         self._in_list, self._in_table = True, False
         indent, mark, space, rest = item.groups()
-        lead = f"{indent}- " if mark in _BULLETS else f"{indent}{mark}{space}"
+        lead = f"{indent}{signs}- " if mark == "*" else f"{indent}{signs}{mark}{space}"
         if fence := _FENCE.fullmatch(rest):
             self._lines.append(lead.rstrip())
             self._end_text()
@@ -272,7 +273,8 @@ class _Reader:
 
 _MARK = re.compile(
     # A path of Windows: its backslashes are no escapes.
-    r"(?P<path>(?<![\w/\\])(?:[A-Za-z]:\\|\\\\(?=[^\W_]))[^\s*`\[\]]*)"
+    r"(?P<path>(?<![\w/\\])(?:[A-Za-z]:\\|%\w+%\\|\\\\(?=[^\W_]))"
+    r"(?:[^\s*`\[\]]| (?=[^\n*`\[\]\\/]{1,40}\\))*)"
     r"|(?P<escape>\\[\\`*_{}\[\]()#+\-!|<>~$&]|(?<=\d)\\\.)"
     r"|(?P<code>`+)|(?P<stars>\*+)|(?P<open>!?\[)|(?P<close>\])"
 )

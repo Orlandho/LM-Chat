@@ -872,8 +872,9 @@ class ChatWindow(ChatView, QuestionView):
     def destroy(self) -> None:
         """Detach from the controller and release the window.
 
-        Omniverse goes on listing a window as open while something refers to it, also after its ``destroy``.
-        So this lets go of it at once, whoever still refers to this object. What is in the window lets go of
+        Omniverse goes on listing a window while something refers to it, also after its ``destroy``, and as
+        open once another one has its title, as when LM Chat is turned off and on. So this lets go of it at
+        once, whoever still refers to this object. What is in the window lets go of
         this object too: in a circle, both would stay until Python looks for circles, which can take long.
         """
         self._controller.bind_view(None)
