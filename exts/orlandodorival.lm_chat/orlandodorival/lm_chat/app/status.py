@@ -19,7 +19,7 @@ from http import HTTPStatus
 from ..domain.errors import ProviderError, ProviderErrorKind
 from ..domain.values import JsonObject
 from ..providers.base import ChatProvider
-from ..tools.mcp import McpHub
+from ..tools.mcp import McpHub, McpServerState
 from .activity import short_line
 
 STATUS_TIMEOUT_S = 5.0
@@ -81,6 +81,11 @@ class StatusProbe:
         self._model = model
         self._hub = hub
         self._timeout_s = timeout_s
+
+    @property
+    def mcp_servers(self) -> tuple[McpServerState, ...]:
+        """The MCP servers that are turned on, in the order of the settings. It asks nobody."""
+        return () if self._hub is None else self._hub.states
 
     async def ask(self, *, turn_running: bool, unsaved_changes: bool | None) -> AgentStatus:
         """The state now, with what the host knows. It raises nothing for a server that is down."""

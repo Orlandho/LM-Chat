@@ -44,14 +44,17 @@ from .compose import activity_record
 from .environment import load_settings
 from .live_setup import SetupLines, setup_lines
 from .live_token import TOKEN_FILE, TokenStore
-from .settings import LIVE_SERVER_PORT, ActivityLog, SettingsStore, default_settings
+from .settings import LIVE_SERVER_PORT, ActivityLog, LiveServerSettings, SettingsStore, default_settings
 
 __all__ = ["LiveController", "LiveState", "LiveView"]
 
 _LOG = logging.getLogger(__name__)
 
 _OFF = "Off. No other AI can reach the stage."
-_PORT_HINT = 'The port is "port" in "live_server", in the settings file. Then turn this off and on.'
+_PORT_HINT = (
+    'The port is in the settings, under MCP. In the settings file it is "port" in "live_server"; then turn '
+    "this off and on."
+)
 _PAUSED = (
     f"The last {MAX_IN_A_ROW} questions brought no approval, so for {PAUSE_SECONDS / 60:g} minutes other AIs "
     "are refused without asking you."
@@ -119,6 +122,8 @@ class LiveController:
         self._note = ""  # what else went wrong
         self._token: str | None = None  # only while the user looks at it
         self._closed = False
+        self.on_change: Callable[[], None] | None = None
+        """Called when ``state`` may be another one, for the settings panel, which shows it too."""
 
     # ------------------------------------------------------------------ for the window
 
@@ -183,6 +188,19 @@ class LiveController:
             self._note = f"This could not be saved, so the next Omniverse starts with the old choice: {error}"
         self._turn(on=on)
 
+    def follow(self, wanted: LiveServerSettings) -> None:
+        """The user turned the server on or off, or gave it another port, and the settings file has it.
+
+        Only for a click of the user, as ``switch``. With another port, a server that runs starts again there,
+        and every AI needs the new address.
+        """
+        if self._closed:
+            return
+        self._note = ""
+        self._restart = self._restart or wanted.port != self._port
+        self._port = wanted.port
+        self._turn(on=wanted.enabled)
+
     def ask_again(self) -> None:
         """The user wants to be asked again about what they said no to."""
         self._host.ask_again()
@@ -225,6 +243,7 @@ class LiveController:
         self._closed = True
         self._host.questions.close()
         self._view = None
+        self.on_change = None
         self._token = None
         self._on = False
         return self._follow()
@@ -317,9 +336,10 @@ class LiveController:
 
     def _show(self) -> None:
         """Boundary of the window: what it cannot show must not end a call, or the start of LM Chat."""
-        if self._view is None:
-            return
         try:
-            self._view.show_live(self.state)
+            if self._view is not None:
+                self._view.show_live(self.state)
+            if self.on_change is not None:
+                self.on_change()
         except Exception:
             _LOG.exception("LM Chat could not update the section for other AIs")
