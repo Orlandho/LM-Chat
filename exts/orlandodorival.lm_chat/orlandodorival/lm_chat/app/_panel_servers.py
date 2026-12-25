@@ -3,7 +3,8 @@
 """The MCP servers that LM Chat uses, in the settings panel: their list, and the form of one (LMCHAT-128).
 
 A server is a program that runs with the rights of the user, so a new command line is shown whole before it
-goes into the settings (``command_line``, asked by ``app.settings_panel``). The values of its variables are
+goes into the settings, and so is that of one that is turned on, because any program can have written it into
+the file (``command_line``, asked by ``app.settings_panel``). The values of its variables are
 often keys: the form shows their names, takes new values, and gives none back.
 """
 
@@ -16,13 +17,17 @@ from functools import partial
 
 from ..tools._text import one_line
 from ..tools.mcp import McpServerConfig, McpServerState
-from ._panel_page import Page
+from ._panel_page import Page, quoted
 from .panel_state import Kind, Row
 from .settings import AppSettings
 
 SERVER_RISK = (
     "This program will run on this computer with your rights, each time LM Chat connects. Go on only if you "
     "know it and trust it."
+)
+SERVERS_RISK = (
+    "Each of these programs will run on this computer with your rights, each time LM Chat connects. Go on "
+    "only if you know them and trust them."
 )
 _NAME, _COMMAND, _ARGS, _VARIABLE, _VALUE = (
     f"server.{field}" for field in ("name", "command", "args", "variable", "value")
@@ -56,7 +61,7 @@ def add_server_list(
         else:
             text = _how_it_is(states.get(server.name))
         page.add(Row(key, Kind.ITEM, one_line(server.name), text, note=note, buttons=(edit,)))
-    texts = [f"{name}: {note}" for name, note in notes.items() if name not in names]
+    texts = [f"{quoted(name)}: {note}" for name, note in notes.items() if name not in names]
     if saved.skipped_mcp_servers:
         texts.append("The file has servers that LM Chat cannot use. The tab General says why.")
     add = page.button("server.new", "Add server", partial(open_form, None))
@@ -94,7 +99,7 @@ class ServerForm:
 
     def add_rows(self, page: Page) -> None:
         """Put the fields into ``page``."""
-        page.heading("server", f"MCP server {self.old.name}" if self.old else "New MCP server")
+        page.heading("server", f"MCP server {quoted(self.old.name)}" if self.old else "New MCP server")
         self._field(page, Row(_NAME, Kind.TEXT, "Name"))
         page.add(Row("server.enabled", Kind.SWITCH, "Turned on", value=self._enabled), self._switch)
         self._field(
@@ -119,7 +124,7 @@ class ServerForm:
                 Row(
                     f"server.env:{name}",
                     Kind.ITEM,
-                    name,
+                    one_line(name),
                     "It has a value, not shown here.",
                     buttons=(remove,),
                 )
@@ -180,9 +185,14 @@ class ServerForm:
         return McpServerConfig(name, command, args, tuple(self._env.items()), self._enabled)
 
     def runs_something_new(self, server: McpServerConfig) -> bool:
-        """Whether ``server`` starts another program than before, or the same one in another way."""
+        """Whether ``server`` is another program than before, or one that Apply starts, also for its new name.
+
+        The window can have not started the old one: another program can have written it into the file.
+        """
         old = self.old
-        return old is None or (old.command, old.args, old.env) != (server.command, server.args, server.env)
+        if old is None or (server.enabled and server != old):
+            return True
+        return (old.command, old.args, old.env) != (server.command, server.args, server.env)
 
 
 def command_line(server: McpServerConfig) -> str:
@@ -190,3 +200,11 @@ def command_line(server: McpServerConfig) -> str:
     line = one_line(shlex.join((server.command, *server.args)))
     names = ", ".join(one_line(name) for name, _value in server.env)
     return f"{line}\nWith a value for: {names}" if names else line
+
+
+def what_starts(before: AppSettings, after: AppSettings) -> str:
+    """The command lines of all the servers, if ``after`` turns them on and they were off. Else nothing."""
+    if before.use_mcp_servers or not after.use_mcp_servers:
+        return ""
+    servers = (server for server in after.mcp_servers if server.enabled)
+    return "\n\n".join(f"{quoted(server.name)}\n{command_line(server)}" for server in servers)

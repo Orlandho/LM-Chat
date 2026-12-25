@@ -138,14 +138,20 @@ Who enforces it:
     `approval_without_window`, `allow_python`, and `allow_writes` of the MCP server for a file, whose text says that it
     holds for every AI client on any scene. More protection needs one click.
   - A new or changed MCP server is a program that will run, so its whole command line is shown before the second click,
-    with hidden characters as escapes. Turning on a server that is in the file already does not ask again.
+    with hidden characters as escapes. So is the line of a server that is turned on or gets another name, and those of all
+    of them with the switch **Use MCP servers** or **Restore this tab**: another program can have written them into the
+    file, and turned them off so that the user turns them on again.
   - Apply writes what the user changed and nothing else. If another program changed the same setting meanwhile, nothing
-    is written, and the user sees both values. Nor is anything written if the user turns the MCP servers on and the file
-    has other servers than those on the screen: they see the new list first.
+    is written, and the user sees both values. Nor is anything written if the user turned the MCP servers on and the file
+    has other servers than those that they saw then: the switch goes back to off.
+  - The second click is only about what the first one was. If the panel reads the file again between the two, the question
+    goes away. It takes no yes in its first half second, because its button can come up under a double click.
+  - The names in the file stay on one line, in quotes where LM Chat says something about them, with hidden characters as
+    escapes: a name cannot look like a sentence of LM Chat.
   - It never gives back a key, the value of an `env` or the password in an address. A typed key is forgotten when it is
-    saved, when the user chooses another provider and when they leave. It is saved for the provider and the server that
-    the user saw, also if another program changes them in the file just before Apply. The window empties its field at
-    once when the key is forgotten, as it does with the lines that can show the token of the open stage. One case is
+    saved, when the user chooses another provider and when they leave: with Back, with the gear or by closing the
+    window. It is saved for the provider and the server that the user saw, also if another program changes them in the
+    file just before Apply. The window empties its field at once when the key is forgotten, as it does with the lines that can show the token of the open stage. One case is
     different: when a question about a change takes the place of the settings, a typed key stays in its field, as dots,
     so that the user can go on after they answer.
   - What the file allows and this window does not use yet has a line with a button, and the same second click with its risk.

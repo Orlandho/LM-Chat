@@ -291,6 +291,7 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         prompt = provider.requests[0].messages[0].content
         self.assertNotIn("run_python", prompt)
         self.assertIn("how to turn Python on", prompt)
+        self.assertIn("Let the AI run Python", prompt)  # and how: with the gear of the window
         results = _results_for(provider.requests[1], call)
         self.assertEqual(len(results), 1)
         self.assertTrue(results[0].is_error)

@@ -18,6 +18,7 @@ from orlandodorival.lm_chat.app.provider_keys import KEYS_FILE
 from orlandodorival.lm_chat.app.settings import AppSettings, SettingsEdit, SettingsLoad, SettingsStore
 from orlandodorival.lm_chat.app.settings_panel import SettingsController, SettingsView
 from orlandodorival.lm_chat.domain import JsonObject
+from orlandodorival.lm_chat.live_server.port import Clock
 from orlandodorival.lm_chat.tools.mcp import McpServerState
 
 
@@ -46,6 +47,20 @@ class Widgets(SettingsView):
                 self.controller.edit(key, value)
 
 
+class NextClock(Clock):
+    """A second goes by from one look at it to the next, so no click is a part of a double click."""
+
+    def __init__(self) -> None:
+        self._now = 0.0
+
+    def time(self) -> float:
+        self._now += 1
+        return self._now
+
+    async def sleep(self, seconds: float) -> None:
+        raise NotImplementedError
+
+
 class Panel:
     """The settings panel of a window whose settings file is in ``folder``, and its user."""
 
@@ -59,6 +74,7 @@ class Panel:
         running: tuple[McpServerState, ...] = (),
         on_saved: Callable[[], None] | None = None,
         is_open: bool = True,
+        clock: Clock | None = None,
     ) -> None:
         self.file = folder / "settings.json"
         self.keys_file = folder / KEYS_FILE
@@ -74,6 +90,7 @@ class Panel:
             change_settings=self._change,
             on_saved=on_saved or self._count,
             environ=environ or {},
+            clock=clock or NextClock(),
         )
         self.view.controller = self.controller
         self.controller.bind_view(self.view)

@@ -269,6 +269,7 @@ def test_a_server_that_another_program_changed(tmp_path: Path) -> None:
     panel.press("server:docs:1:edit")
     panel.set("server.enabled", True)
     panel.press("server.finish")
+    panel.press("confirm")
     theirs = {**DOCS, "command": "another-program"}
     panel.write({"mcp_servers": [theirs]})
     assert panel.apply().startswith('Nothing was saved: another program changed "docs" meanwhile.')
@@ -291,6 +292,7 @@ def test_the_switch_does_not_start_a_server_that_the_user_did_not_see(
 ) -> None:
     panel = Panel(tmp_path, {"use_mcp_servers": False, "mcp_servers": [FILES]}).go(Tab.MCP)
     panel.set("use_mcp_servers", True)
+    panel.press("confirm")
     now: JsonObject = {"use_mcp_servers": False, "mcp_servers": [*theirs]}
     panel.write(now)
     panel.go(Tab.GENERAL)
@@ -298,8 +300,11 @@ def test_the_switch_does_not_start_a_server_that_the_user_did_not_see(
     assert (panel.saved, panel.clicked) == (now, [])
     notes = {name: note for name, (_text, note) in _servers(panel.go(Tab.MCP)).items() if note}
     assert notes == {str(theirs[-1]["name"]): "Another program changed this meanwhile."}
-    assert panel.row("use_mcp_servers").value is True
-    assert panel.apply() == SAVED  # with the list on the screen
+    row = panel.row("use_mcp_servers")
+    assert (row.value, "turn them on again" in row.note) == (False, True)
+    panel.set("use_mcp_servers", True)
+    panel.press("confirm")
+    assert panel.apply() == SAVED
     assert panel.clicked == [{("use_mcp_servers",)}]
 
 

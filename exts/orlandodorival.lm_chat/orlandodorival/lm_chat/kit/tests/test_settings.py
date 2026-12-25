@@ -34,7 +34,7 @@ from ...app.chat import ChatController
 from ...app.environment import load_settings
 from ...app.panel_state import Tab
 from ...app.settings import SETTINGS_PATH_VARIABLE
-from ...app.settings_panel import SettingsController
+from ...app.settings_panel import DOUBLE_CLICK_S, SettingsController
 from ...domain.events import Done, FinishReason, StreamEvent, TextDelta
 from ...domain.messages import Message, ToolCall
 from ...domain.tools import ToolEffect
@@ -91,6 +91,12 @@ async def click_in_settings(kind: str, *names: str) -> None:
     """Click a widget of the rows, and wait until the page is drawn again."""
     await (await in_sight(in_settings(kind, *names))).click()
     await ui_test.human_delay(10)
+
+
+async def confirm() -> None:
+    """Say yes to the question. It takes no click in the first half second."""
+    await asyncio.sleep(DOUBLE_CLICK_S)
+    await click_in_settings("Button", "confirm")
 
 
 async def press(name: str) -> None:
@@ -202,11 +208,8 @@ class TestSettings(omni.kit.test.AsyncTestCase):
 
         await click_in_settings("CheckBox", "allow_python")
         self.assertFalse(is_ticked("allow_python"))  # not yet
-        question = ui_test.find(in_settings("ZStack", "question")).widget
-        scroll = ui_test.find(in_settings("ScrollingFrame", "scroll")).widget
-        bottom = question.screen_position_y + question.computed_height
-        self.assertLessEqual(bottom, scroll.screen_position_y + scroll.computed_height + 1)
-        await click_in_settings("Button", "confirm")
+        self._assert_the_question_is_in_sight()
+        await confirm()
         self.assertTrue(is_ticked("allow_python"))
         self.assertIsNone(ui_test.find(in_settings("ZStack", "question")))
         self.assertFalse(self._file.exists())
@@ -247,6 +250,20 @@ class TestSettings(omni.kit.test.AsyncTestCase):
         await ui_test.human_delay(10)
         problem = ui_test.find(in_settings("Label", "budgets.max_repairs", "problem")).widget
         self.assertFalse(problem.visible)
+
+    async def test_a_question_at_the_end_of_the_page_comes_into_sight(self) -> None:
+        """All of it, although it is drawn below what can be seen."""
+        await self._open(Tab.MODEL)
+        await click_in_settings("Button", "restore")
+        self._assert_the_question_is_in_sight()
+        await click_in_settings("Button", "cancel")
+
+    def _assert_the_question_is_in_sight(self) -> None:
+        question = ui_test.find(in_settings("ZStack", "question")).widget
+        scroll = ui_test.find(in_settings("ScrollingFrame", "scroll")).widget
+        self.assertGreaterEqual(question.screen_position_y, scroll.screen_position_y - 1)
+        bottom = question.screen_position_y + question.computed_height
+        self.assertLessEqual(bottom, scroll.screen_position_y + scroll.computed_height + 1)
 
     async def test_a_new_row_does_not_move_the_page(self) -> None:
         """The button "Add" of the providers brings one, above what the user looks at."""
@@ -320,6 +337,14 @@ class TestSettings(omni.kit.test.AsyncTestCase):
         _field("key").model.set_value(_SECRET)
         await press("back")
         self.assertEqual(model.get_value_as_string(), "")
+        await self._open()
+        _field("key").model.set_value(_SECRET)
+        ui.Workspace.get_window(WINDOW_TITLE).visible = False  # what the close button of the window does
+        await ui_test.human_delay(10)
+        self.assertEqual(model.get_value_as_string(), "")
+        self._extension.window.show()
+        await ui_test.human_delay(10)
+        self.assertFalse(self._extension.window.settings_shown())
         page = ui_test.find(in_settings("VStack", "page")).widget
         texts = [str(w.text) for w in seen_widgets(page) if isinstance(w, ui.Label | ui.Button)]
         self.assertNotIn(_SECRET, " ".join(texts))

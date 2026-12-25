@@ -211,11 +211,11 @@ there, except [what belongs to one run](#not-in-the-panel). The logic is in `app
 - **If the model asks for an approval meanwhile,** the window goes to the chat, because the question is there. What you
   typed is still in the settings when you come back, also a key. The token of the open stage is hidden again.
 - **If another program changed the same setting meanwhile,** nothing is written. The panel shows the new value, and
-  says what you had. The same happens if you turn the MCP servers on and the list of them changed meanwhile. If the
+  says what you had. If the list of the MCP servers changed after you turned them on, they are off again until you look. If the
   file cannot be written, what you typed is still there.
 - **What takes protection away asks for a second click,** and says the risk first: changes without asking, Python, what
-  is approved with no window, changes by the MCP server for a file, and each new or changed command of an MCP
-  server. The other way takes one click.
+  is approved with no window, changes by the MCP server for a file, and each MCP server that is new, has another
+  command or is turned on. The other way takes one click.
 - **A [variable](#environment-variables) that wins over a setting** is told next to it. The panel shows what the file
   has, and never writes the value of a variable.
 - **Restore this tab** brings back how LM Chat comes, after a second click. Your keys, your chats, the providers that
@@ -248,7 +248,7 @@ there, except [what belongs to one run](#not-in-the-panel). The logic is in `app
   new provider, such as `OpenAI (gw.example)`, and puts it in use. The key and the variable of the usual one do not
   go with it. The address of LM Studio and of Ollama changes in place.
 - **Save key** and **Remove key** act at once. The panel never shows a key again, and forgets one that you typed and did
-  not save when you choose another provider or go back to the chat. [Where a key is](#api-keys).
+  not save when you choose another provider, go back to the chat or close the window. [Where a key is](#api-keys).
 - **Test** and **Find models** ask the server for its list of models, and nothing else, so they cost nothing. They use
   the address and the key on the screen, also before you save them. The button names the server. The answer says which
   of these it is: nobody answers, the key is refused, the model is not in the list, the server gives no list (it may
@@ -256,7 +256,8 @@ there, except [what belongs to one run](#not-in-the-panel). The logic is in `app
 
 **MCP servers**
 
-- Before a new command, or a changed one, is taken, you see the whole line that will run.
+- Before a new command, or a changed one, is taken, you see the whole line that will run. When you turn a server on you see
+  its line again, and those of all of them when you turn on **Use MCP servers**: another program can have changed them.
 - The values of variables are not shown, not even the old ones: type a new value to replace one. Arguments are shown, so
   put a key into a variable and not into an argument.
 

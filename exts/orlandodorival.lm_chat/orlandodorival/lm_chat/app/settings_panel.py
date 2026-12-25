@@ -15,7 +15,8 @@ The settings file:
       fields meanwhile, nothing is written: the panel shows the new value, and says what the user had.
     - If the write fails, everything that was typed is still there.
     - What takes protection away asks for a second click, with the risk (``Setting.risk``). So does a new or
-      changed command of an MCP server. The other way needs one click.
+      changed command of an MCP server, and one that is turned on. The other way needs one click. The second
+      click of a double click is none of them (``DOUBLE_CLICK_S``).
 
 Providers (``_panel_profiles``): the one in the list is the one that Apply puts in use. So "Remove" takes out
 the one on the screen, unless it is the one that the file has in use.
@@ -45,12 +46,14 @@ from pathlib import Path
 from typing import Protocol
 
 from ..domain.errors import ConfigError
+from ..live_server.port import Clock, SystemClock
 from ..providers.base import ChatProvider, ProviderConfig
 from ..providers.presets import create_provider
+from ..tools._text import one_line
 from ..tools.mcp import McpServerConfig, McpServerState
 from ._panel_check import CheckPanel
 from ._panel_live import add_live_setup, add_live_status
-from ._panel_page import Asked, Page
+from ._panel_page import CONFIRM, Asked, Page, quoted
 from ._panel_profiles import (
     PRESETS,
     as_it_comes,
@@ -61,7 +64,14 @@ from ._panel_profiles import (
     planned,
     server_of,
 )
-from ._panel_servers import SERVER_RISK, ServerForm, add_server_list, command_line
+from ._panel_servers import (
+    SERVER_RISK,
+    SERVERS_RISK,
+    ServerForm,
+    add_server_list,
+    command_line,
+    what_starts,
+)
 from ._panel_settings import OLD_PYTHON, PYTHON, SETTINGS, Setting
 from ._panel_waiting import add_waiting
 from ._settings_merge import PROFILE_CHANGES
@@ -92,7 +102,7 @@ from .settings import (
 from .settings_file import problems
 from .settings_in_use import Waiting
 
-__all__ = ["ONE_RUN", "SettingsController", "SettingsView"]
+__all__ = ["DOUBLE_CLICK_S", "ONE_RUN", "SettingsController", "SettingsView"]
 
 _LOG = logging.getLogger(__name__)
 
@@ -101,6 +111,8 @@ ONE_RUN = (
     "output of the command line and of lmchat-mcp, and whether Omniverse opens the window and connects at "
     "the start."
 )
+DOUBLE_CLICK_S = 0.5
+"""How long a question takes no yes: its button can come up right under a double click."""
 _APPLIES = "Applies to the window, the command line and MCP."
 _SAVED = "Saved for the window, the command line and MCP."
 _USED = "This window uses it from your next message on."
@@ -112,8 +124,9 @@ _CHANGED = "Another program changed this meanwhile."
 _IN_USE = "Nothing was saved: another program is changing the settings. Try again."
 _OTHER_SERVERS = (
     "Nothing was saved: another program changed the MCP servers meanwhile, and this turns all of them on. "
-    "Look at the list on the tab MCP, and press Apply again."
+    "Look at the list on the tab MCP, and turn them on there again."
 )
+_OTHER_PROGRAMS = "Another program changed the servers meanwhile, so turn them on again if you want them."
 _SETTING = {setting.key: setting for setting in SETTINGS}
 _NAME_KEY = "profile.name"
 
@@ -145,6 +158,7 @@ class SettingsController:
         use_waiting: Callable[[Waiting], None] | None = None,
         environ: Mapping[str, str] | None = None,
         provider_factory: Callable[[ProviderConfig], ChatProvider] = create_provider,
+        clock: Clock | None = None,
     ) -> None:
         """Take the parts. Nothing is read until ``open``.
 
@@ -188,7 +202,9 @@ class SettingsController:
         self._tab = Tab.MODEL
         self._adding = False
         self._form: ServerForm | None = None
+        self._clock = clock or SystemClock()
         self._asked: Asked | None = None
+        self._asked_at = 0.0
         self._message: tuple[str, Tone] | None = None
         self._page = Page(None, self._cancel)
         self._state = PanelState(self._tab, (), "", Tone.PLAIN, ())
@@ -252,6 +268,8 @@ class SettingsController:
 
     def press(self, button: str) -> None:
         """The user pressed the button with this id. One that is not on the screen any more does nothing."""
+        if button == CONFIRM and self._clock.time() - self._asked_at < DOUBLE_CLICK_S:
+            return
         self._do(self._page.press_of(button))
 
     def close(self) -> asyncio.Task[None] | None:
@@ -306,7 +324,11 @@ class SettingsController:
         return self._load.settings
 
     def _read(self) -> None:
-        """Read both files, and bring what the user changed onto what the settings file has now."""
+        """Read both files, and bring what the user changed onto what the settings file has now.
+
+        A click that waits for a second one is forgotten: it was about what the panel showed until now.
+        """
+        self._asked = None
         seen = self._where_a_key_goes()
         try:
             store = SettingsStore(self._settings_path)
@@ -322,6 +344,10 @@ class SettingsController:
             self._draft, conflicts = rebase(self._base, mine, load.settings)
             self._note_conflicts(conflicts, mine)
             self._forget_old_texts(mine)
+            others = load.settings.mcp_servers != self._base.mcp_servers
+            if others and what_starts(load.settings, self._draft):  # not what the user saw when they clicked
+                self._draft = replace(self._draft, use_mcp_servers=False)
+                self._notes["use_mcp_servers",] = _OTHER_PROGRAMS
         self._store, self._load = store, load
         self._file_problems = tuple(problem.removeprefix("settings: ") for problem in found)
         names = {profile.name for profile in self._draft.profiles}
@@ -343,7 +369,7 @@ class SettingsController:
                 had = f" You had: {setting.words(value)}."
             self._notes[path] = f"{_CHANGED}{had}"
         if conflicts:
-            labels = dict.fromkeys(f'"{_label(path)}"' for path in conflicts)
+            labels = dict.fromkeys(map(_label, conflicts))
             self._complain(
                 f"Nothing was saved: another program changed {', '.join(labels)} meanwhile. You see what the "
                 "file has now. Change it again if you want, and press Apply."
@@ -379,9 +405,14 @@ class SettingsController:
         self._notes.pop(self._path(setting), None)
         if setting.kind in (Kind.SWITCH, Kind.CHOICE):
             value = raw if isinstance(raw, bool) else setting.parse(raw)
-            if setting.risk and value == setting.risky:
+            risk = setting.risk if value == setting.risky else ""
+            programs = (
+                "" if setting.of_profile else what_starts(self._draft, setting.write(self._draft, value))
+            )
+            if risk or programs:
                 label = "Turn it on" if value is True else setting.words(value)
-                self._ask(Asked(setting.key, setting.risk, label, partial(self._put, setting, value)))
+                put = partial(self._put, setting, value)
+                self._ask(Asked(setting.key, risk or SERVERS_RISK, label, put, programs))
             else:
                 self._put(setting, value)
             return
@@ -411,7 +442,7 @@ class SettingsController:
         )
 
     def _ask(self, asked: Asked) -> None:
-        self._asked = asked
+        self._asked, self._asked_at = asked, self._clock.time()
 
     def _cancel(self) -> None:
         """Everything is as before the click that asked."""
@@ -470,12 +501,23 @@ class SettingsController:
         self._draft = replace(self._draft, profiles=rest)
         self._choose_provider(back.name)
 
+    def _restored(self, tab: Tab) -> AppSettings:
+        """The draft with the settings of ``tab`` as LM Chat comes, without the providers."""
+        usual, restored = default_settings(), self._draft
+        for setting in SETTINGS:
+            if setting.tab is tab and not setting.of_profile:
+                restored = setting.write(restored, setting.read(usual))
+        return restored
+
+    def _ask_to_restore(self, tab: Tab) -> None:
+        programs = what_starts(self._draft, self._restored(tab))
+        text = f"{_RESTORE} {SERVERS_RISK}" if programs else _RESTORE
+        self._ask(Asked("restore", text, "Restore", partial(self._restore, tab), programs))
+
     def _restore(self, tab: Tab) -> None:
         """Everything of ``tab`` as LM Chat comes, except what the user made."""
         usual = default_settings()
-        for setting in SETTINGS:
-            if setting.tab is tab and not setting.of_profile:
-                self._draft = setting.write(self._draft, setting.read(usual))
+        self._draft = self._restored(tab)
         self._forget_typed(tab)
         if tab is Tab.MODEL:
             self._draft = replace(self._draft, profiles=tuple(map(as_it_comes, self._draft.profiles)))
@@ -743,8 +785,7 @@ class SettingsController:
         if self._tab is Tab.GENERAL:
             self._file_rows(page)
         if self._form is None or self._tab is not Tab.MCP:
-            restore = Asked("restore", _RESTORE, "Restore", partial(self._restore, self._tab))
-            button = page.button("restore", "Restore this tab", partial(self._ask, restore))
+            button = page.button("restore", "Restore this tab", partial(self._ask_to_restore, self._tab))
             help_text = "Keeps your chats and your keys."
             page.add(Row("restore", Kind.NOTE, "Factory settings", help_text, buttons=(button,)))
         changes = self._has_changes
@@ -808,7 +849,9 @@ class SettingsController:
         name = self._draft.active_profile
         note = ""
         if self._in_file(name) is not None and self._in_file(profile.name) is None:
-            note = f"Apply saves this as a new provider, {profile.name}. The usual one stays as it is."
+            note = (
+                f"Apply saves this as a new provider, {quoted(profile.name)}. The usual one stays as it is."
+            )
         host = host_of(profile.config.base_url)
         # Without a server that can be named, nothing is sent: the button could not say where to.
         valid = "profile.base_url" not in self._problems and bool(server_of(profile))
@@ -834,7 +877,7 @@ class SettingsController:
     def _provider_rows(self, page: Page) -> None:
         name = self._draft.active_profile
         by_variable = self._origins.get(name, name) == self._in_use.active_profile
-        gone = f"{name} goes out of the list when you press Apply, and its saved key too."
+        gone = f"{quoted(name)} goes out of the list when you press Apply, and its saved key too."
         remove = page.button(
             "provider.remove",
             "Remove",
@@ -857,7 +900,7 @@ class SettingsController:
             "" if self._is_in_use(name) else "Apply puts it in use.",
             name,
             self._base.active_profile,
-            tuple(Option(profile.name, profile.name) for profile in self._draft.profiles),
+            tuple(Option(profile.name, one_line(profile.name)) for profile in self._draft.profiles),
             note=" ".join(filter(None, notes)),
             buttons=(add, remove),
         )
@@ -936,7 +979,7 @@ class SettingsController:
         ]
         if form.old is not None:
             name = form.old.name
-            gone = f"{name} goes out of the settings when you press Apply."
+            gone = f"{quoted(name)} goes out of the settings when you press Apply."
             asked = Asked("server.done", gone, "Remove it", partial(self._remove_server, name))
             buttons.insert(0, page.button("server.remove", "Remove server", partial(self._ask, asked)))
         page.add(Row("server.done", Kind.NOTE, buttons=tuple(buttons)))
@@ -971,8 +1014,8 @@ def _setting_at(path: FieldPath) -> Setting | None:
 
 
 def _label(path: FieldPath) -> str:
-    """What the user calls what is at ``path``."""
+    """What the user calls what is at ``path``, in quotes."""
     setting = _setting_at(path)
     if setting is not None:
-        return setting.label
-    return "Provider" if path == ("active_profile",) else path[1]
+        return f'"{setting.label}"'
+    return '"Provider"' if path == ("active_profile",) else quoted(path[1])
