@@ -289,7 +289,7 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         self.assertNotIn("run_python", {spec.name for spec in provider.requests[0].tools})
         prompt = provider.requests[0].messages[0].content
         self.assertNotIn("run_python", prompt)
-        self.assertIn("allow_python_in_kit", prompt)
+        self.assertIn("how to turn Python on", prompt)
         results = _results_for(provider.requests[1], call)
         self.assertEqual(len(results), 1)
         self.assertTrue(results[0].is_error)
