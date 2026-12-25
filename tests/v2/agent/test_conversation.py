@@ -175,6 +175,28 @@ def test_every_form_of_a_conversation_is_valid_and_tells_every_change(seed: int)
         assert sizes[0] > sizes[1] >= sizes[2]
 
 
+def _edited(rng: random.Random, history: Messages) -> Messages:
+    """``history`` as somebody can leave the file: calls and results gone or twice, texts empty."""
+    messages: list[Message] = []
+    for message in history:
+        kind = rng.randrange(4)
+        if message.role is Role.USER:
+            messages.append(replace(message, content=" \n") if kind == 0 else message)
+        elif kind:
+            messages += (message, message) if kind == 1 and message.tool_result else (message,)
+    return tuple(messages)
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_a_chat_that_was_edited_by_hand_gives_a_valid_request(seed: int) -> None:
+    rng = random.Random(seed)  # noqa: S311 - not for security
+    history = _edited(rng, tuple(m for _ in range(8) for m in _random_turn(rng, [])))
+    for fit in STEPS:
+        messages = conversation(history, NOW, fit, EFFECTS)
+        _assert_valid(messages)
+        assert all(m.content.strip() for m in messages if m.role is Role.USER)
+
+
 @pytest.mark.parametrize("turns", [1, 200, 20_000])
 @pytest.mark.parametrize("length", [1, 100_000])
 def test_the_outline_of_any_history_is_bounded(turns: int, length: int) -> None:

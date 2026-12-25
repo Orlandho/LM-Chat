@@ -542,7 +542,7 @@ async def test_thinking_that_goes_back_counts() -> None:
     chat = Chat(model, ROW * 50)
     chat.history = [
         Message.user("q"),
-        Message.assistant(tool_calls=(ToolCall("c0", "read", "{}"),)),
+        Message.assistant(tool_calls=(ToolCall("c1", "read", "{}"),)),
         _result("read", ROW * 700),  # 4,900 tokens
         Message.assistant("ok"),
         Message.user("q"),
