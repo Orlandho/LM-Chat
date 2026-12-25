@@ -5,7 +5,8 @@
 
 LM Chat lets a language model read an OpenUSD scene and change it through typed tool calls
 that the user approves. It is for people who work with USD scenes in NVIDIA Omniverse Kit or
-as plain files.
+as plain files. The model can also animate a scene, or program how it reacts, with Python code: LM Chat
+shows you the code and asks before each run.
 
 The same Python core runs as a chat window inside Kit, as a command-line tool on a USD file,
 and as an MCP server for other AI clients. A separate TypeScript agent calls the OpenAI,
@@ -108,8 +109,8 @@ flowchart LR
 - In the Python package, only `kit/` imports Omniverse modules and only `scene/` imports
   `pxr`, so everything outside `kit/` runs and is tested without Omniverse.
   [Tests check these import rules](tests/v2/test_import_boundaries.py) on every module.
-- Not drawn: `run_python`, an external tool that runs code the user has approved. It is off by
-  default in Kit and in the CLI, and never offered by the MCP server.
+- Not drawn: `run_python`, an external tool that runs code the user has approved. From 2.2.0 on it is on by
+  default in the Kit window and in the CLI on a terminal, and it asks before each run. The MCP servers never offer it.
 
 More detail: [architecture overview](docs/architecture/overview.md) and the decision record,
 [ADR-006](docs/architecture/ADR-006-core-v2.md).
@@ -265,9 +266,11 @@ Limits of the design:
 
 - Prompt injection can still steer the model. The control is the approval of each call, not
   the untrusted-data wrapper.
-- `run_python` is off by default ([turn it on in Kit](docs/CONFIGURATION.md#python-code-in-kit)). It is
-  not a sandbox and has no timeout. Approved code runs with the full rights of its process, and in Kit
-  Ctrl+Z does not undo everything that it can change.
+- `run_python` is on by default from 2.2.0 on, and asks before each run
+  ([how to turn it off](docs/CONFIGURATION.md#turn-python-off-or-on)). It is not a sandbox and has no timeout.
+  Approved code runs with the full rights of its process, and in Kit Ctrl+Z does not undo everything that it can
+  change. Turn it off if you will not read the code
+  ([why it is on, and what that costs](docs/SECURITY_MODEL.md#why-python-is-on-by-default-and-what-that-costs)).
 - The Kit window has its settings behind a gear, new in 2.2.0, with the choice of the provider and the model. What was
   tried of it is in the [QA matrix](docs/QA_MATRIX.md). Before, the only way was the
   [settings file](docs/CONFIGURATION.md#settings-file-and-keys).

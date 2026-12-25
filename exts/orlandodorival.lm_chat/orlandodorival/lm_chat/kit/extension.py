@@ -14,8 +14,8 @@ Startup:
        ``DefaultServiceFactory`` loads the settings (``app.environment``) and calls
        ``app.compose.build_services`` with Kit's scene gateway, Python executor and the
        approval gate from step 1: the window then runs the real
-       ``ToolCallingAgentLoop``. The executor is used only when the user turned on
-       ``allow_python`` or ``allow_python_in_kit`` in the settings. The setting ``stage_changes``
+       ``ToolCallingAgentLoop``. The executor is used unless the user turned Python off in the
+       settings (``allow_python``), and only with a gate. The setting ``stage_changes``
        reaches that gate through the ``SessionApproval`` of step 4, when the graph is attached to
        the controller. A failure is shown in the window status, not
        raised. If the server of the model is not there yet, ``Connection`` tries again by itself.
@@ -186,7 +186,7 @@ _KILL_TIMEOUT_S = 2.0
 class DefaultServiceFactory(ServiceFactory):
     """Kit's scene gateway and Python executor plus ``app.compose.build_services``.
 
-    ``build_services`` offers ``run_python`` only when the settings allow it.
+    ``build_services`` offers ``run_python`` only with a gate, and unless the settings turn it off.
     ``settings`` None reads the settings file (``settings_path``, default
     ``app.settings.default_settings_path``) and the environment variables that go over it
     (``app.environment``), when it builds for the first time. The next tries of a connection use the
