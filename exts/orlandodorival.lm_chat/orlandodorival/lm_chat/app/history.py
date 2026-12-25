@@ -72,9 +72,9 @@ a thread does the rest (``SessionManager.restore_latest``). Session files have n
 saved can be read again.
 
 ``export_json`` gives the v2 object, which 2.0.2 can import too. What ``import_json`` gets is input from
-outside: it has limits (``MAX_IMPORT_BYTES``, ``MAX_IMPORT_ENTRIES``), the chat always gets an id of ours,
-so no text can replace a chat or hide one, and its times are not in the future. ``app.chat_files`` has
-the files.
+outside: it has limits (``MAX_IMPORT_BYTES``, ``MAX_IMPORT_ENTRIES``, ``MAX_IMPORT_TURN``), the chat always
+gets an id of ours, so no text can replace a chat or hide one, and its times are not in the future.
+``app.chat_files`` has the files.
 
 Only messages are stored: the provider settings, and with them API keys and request
 headers, never reach a session file.
@@ -90,12 +90,13 @@ import re
 import stat
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import cast
+from typing import TypeVar, cast
 
 from ..domain.errors import ConfigError
 from ..domain.messages import (
@@ -136,6 +137,7 @@ __all__ = [
     "LINES_SCHEMA_VERSION",
     "MAX_IMPORT_BYTES",
     "MAX_IMPORT_ENTRIES",
+    "MAX_IMPORT_TURN",
     "MAX_TITLE_CHARS",
     "QUARANTINE_DIR",
     "SCHEMA_VERSION",
@@ -158,6 +160,7 @@ __all__ = [
 ]
 
 _LOG = logging.getLogger(__name__)
+_Names = TypeVar("_Names", bound=StrEnum)
 
 SCHEMA_VERSION = 2  # of one JSON object: the files up to 2.0.2, and exported chats
 LINES_SCHEMA_VERSION = 3  # of the files with one JSON object per line
@@ -166,6 +169,7 @@ _CUT_BY = {cut_by.value: cut_by for cut_by in CutBy}
 MAX_TITLE_CHARS = 120  # longer titles in a file are cut when it is read
 MAX_IMPORT_BYTES = 10_000_000  # as v1: a bound on memory for one imported text
 MAX_IMPORT_ENTRIES = 50_000  # and on what is made of it: messages, tool calls and parts of an answer
+MAX_IMPORT_TURN = 5_000  # messages and tool calls: the window always draws all of the last turn
 EXPORTS_DIR = "exports"
 STORAGE_PATH_VARIABLE = "LM_CHAT_STORAGE_PATH"
 QUARANTINE_DIR = "quarantine"
@@ -698,6 +702,8 @@ class HistoryStore:
         session = session_from_json(data, "", now)
         if not session.messages:
             raise ConfigError("it has no messages")
+        if _longest_turn(session.messages) > MAX_IMPORT_TURN:
+            raise ConfigError(f"one of its turns has more than {MAX_IMPORT_TURN} messages and tool calls")
         updated = min(session.updated_at, now)  # one in the future would open first at every start
         return self.save(
             replace(
@@ -838,6 +844,15 @@ def _entry_count(messages: JsonValue) -> int:
         return 0
     parts = [m.get(k) for m in messages if isinstance(m, dict) for k in ("tool_calls", "blocks", "reasoning")]
     return len(messages) + sum(len(part) for part in parts if isinstance(part, list))
+
+
+def _longest_turn(messages: Iterable[Message]) -> int:
+    """How many messages and tool calls the longest turn has."""
+    longest = count = 0
+    for message in messages:
+        count = 1 if message.role == Role.USER else count + 1 + len(message.tool_calls)
+        longest = max(longest, count)
+    return longest
 
 
 def _disappeared(path: Path) -> ConfigError:
@@ -990,6 +1005,18 @@ def _string(data: JsonObject, key: str) -> str:
     return value
 
 
+def _one_of(names: type[_Names], data: JsonObject, key: str) -> _Names:
+    """The field of a message that has one of ``names``.
+
+    Raises:
+        ValueError: it has another one. The error does not quote it, because it can be long or private.
+    """
+    try:
+        return names(_text(data.get(key)))
+    except ValueError:
+        raise ValueError(f"{key} is not one that LM Chat knows") from None
+
+
 def _joined(content: str, blocks: Sequence[ContentBlock]) -> str:
     """``content``, or the text of ``blocks`` if both are the same text in another form.
 
@@ -1061,7 +1088,7 @@ def _check_schema(data: JsonObject, newest: int = SCHEMA_VERSION) -> None:
 
 
 def _message_from_json(raw: JsonObject) -> Message:
-    role = Role(_text(raw.get("role")))
+    role = _one_of(Role, raw, "role")
     calls = tuple(
         ToolCall(
             _string(c, "id"),
@@ -1089,7 +1116,7 @@ def _message_from_json(raw: JsonObject) -> Message:
     )
     blocks = tuple(
         ContentBlock(
-            BlockKind(_text(b.get("kind"))),
+            _one_of(BlockKind, b, "kind"),
             idx if isinstance(idx := b.get("index"), int) and not isinstance(idx, bool) else 0,
             _string(b, "text"),
         )

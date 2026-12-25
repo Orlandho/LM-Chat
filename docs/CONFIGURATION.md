@@ -932,14 +932,16 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
 - The file has all that you, the model, the scene and the tools said in the chat, and none of the keys of your settings.
   Look at it before you send it to somebody.
 - **Import a chat** asks for the path of such a file. You can paste it with the quotes that Windows puts around it. A
-  name without a folder is a file in `exports`. The chat is added as a new one and opens. None is replaced, also if you
-  import the same file twice.
+  name without a folder is a file in `exports`. A path on another computer (`\\server\share`) is not taken: copy the
+  file to this one first. The chat is added as a new one and opens. None is replaced, also if you import the same
+  file twice.
 - The model gets all of an imported chat with your next message, so
   [import only those of people that you trust](SECURITY_MODEL.md#imported-chats). What the chat says was approved gives
   no permission.
 - An exported file can be imported, and so can a `.json` chat file of 1.x or 2.0, up to 10 MB and 50,000 messages and
-  tool calls. Of any other file, a notice says in one sentence why not, and nothing changes. An export of more than
-  10 MB says so. A `.jsonl` file of the saved chats needs no import: copy it to their folder and click **Refresh**.
+  tool calls, 5,000 in one turn. Of any other file, a notice says in one sentence why not, and nothing changes. An
+  export of more than 10 MB says so. A `.jsonl` file of the saved chats needs no import: copy it to their folder and
+  click **Refresh**.
 - Neither is done while a turn runs. The [command line](CLI.md) has `--list-chats`, `--export-chat` and `--import-chat`
   for the same chats.
 - There is no file dialog: those of Kit are extensions of their own, and an app may not have them.

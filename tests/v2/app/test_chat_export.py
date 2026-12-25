@@ -110,6 +110,28 @@ def test_no_file_is_replaced_unless_the_caller_says_so(tmp_path: Path) -> None:
     assert json.loads(path.read_text(encoding="utf-8"))["title"] == CHAT.title
 
 
+def test_an_export_replaces_only_a_file_and_a_link_stays(tmp_path: Path) -> None:
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    for path in (folder, Path(tmp_path.anchor), Path()):
+        for overwrite in (False, True):
+            with pytest.raises(ConfigError, match="is not a file"):
+                export_chat(CHAT, path, overwrite=overwrite)
+    if sys.platform != "win32":  # there, a link needs a permission of its own
+        os.mkfifo(folder / "pipe")
+        with pytest.raises(ConfigError, match="is not a file"):
+            export_chat(CHAT, folder / "pipe", overwrite=True)
+        (folder / "pipe").unlink()
+        target = tmp_path / "chat.json"
+        target.write_text("mine", encoding="utf-8")
+        (tmp_path / "link.json").symlink_to(target)
+        assert not export_chat(CHAT, tmp_path / "link.json")
+        assert export_chat(CHAT, tmp_path / "link.json", overwrite=True)
+        assert (tmp_path / "link.json").is_symlink()
+        assert json.loads(target.read_text(encoding="utf-8"))["title"] == CHAT.title
+    assert list(folder.iterdir()) == []
+
+
 def test_an_export_that_cannot_be(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="the chat has no messages"):
         export_chat(replace(CHAT, messages=()), tmp_path / "chat.json")
@@ -144,6 +166,22 @@ def test_a_name_alone_is_a_file_of_the_exports(tmp_path: Path) -> None:
             typed_path(nothing, tmp_path)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        r"\\host.invalid\share\chat.json",
+        "//host.invalid/share/chat.json",
+        r"\\?\UNC\host.invalid\share\chat.json",
+        '"\\\\host.invalid\\share\\chat.json"',
+        "https://host.invalid/chat.json",
+    ],
+)
+def test_a_pasted_path_does_not_reach_another_computer(tmp_path: Path, text: str) -> None:
+    """Windows would send the user's credentials to it, and Kit would wait for its answer."""
+    with pytest.raises(ConfigError, match="write the path of a file on this computer"):
+        typed_path(text, tmp_path)
+
+
 def _with(**changed: object) -> bytes:
     return json.dumps({**GOOD, **changed}).encode()
 
@@ -157,7 +195,11 @@ REFUSED: list[tuple[bytes, str]] = [
     (b'{"model": "m", "messages": [{"role": "user", "content": "hi"}]}', "it is not a chat of LM Chat"),
     (_with(messages=[]), "it has no messages"),
     (_with(messages="hi"), "messages is not a list"),
-    (_with(messages=[{"role": "nobody"}]), "message #1 is not valid"),
+    (_with(messages=[{"role": "nobody" * 1000}]), "message #1 is not valid: role is not one that"),
+    (
+        _with(messages=[{"role": "assistant", "blocks": [{"kind": "x" * 1000}]}]),
+        "message #1 is not valid: kind is not one that",
+    ),
     (_with(messages=[{"role": "user", "content": ["hi"]}]), "message #1 is not valid: content is not text"),
     (_with(messages=[{"role": "tool", "content": "no result"}]), "message #1 is not valid"),
     (_with(updated_at="yesterday"), "a session time is not a valid date"),
@@ -167,6 +209,10 @@ REFUSED: list[tuple[bytes, str]] = [
     (
         _with(messages=[{"role": "assistant", "blocks": [NOTHING] * 50_000}]),
         "it has more than 50000",
+    ),
+    (
+        _with(messages=[{"role": "user", "content": "hi"}, *[{"role": "assistant", "content": "a"}] * 5000]),
+        "one of its turns has more than 5000",
     ),
     (_with(title="x" * 10_000_000), "it is larger than 10 MB"),
 ]
