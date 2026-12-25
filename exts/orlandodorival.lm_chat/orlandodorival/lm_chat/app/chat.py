@@ -146,6 +146,14 @@ class ChatView(Protocol):
         """Say whether stage changes are approved for this session, and offer ``ask_again``."""
         ...
 
+    def show_model(self, description: str) -> None:
+        """Name the model in use, as ``ChatController.attach`` got it; "" while there is none."""
+        ...
+
+    def show_busy(self, busy: bool) -> None:
+        """Offer ``ChatController.stop`` while ``ChatController.busy``."""
+        ...
+
 
 def _name_turns(messages: Sequence[Message]) -> str:
     """The turns in ``messages`` by their prompts: '2 turns ("Make a cube", "Now a sphere")'."""
@@ -175,7 +183,7 @@ class ChatController:
         self._task: asyncio.Task[None] | None = None
         self._view: ChatView | None = None
         self._status = self._offline_status = "Not connected."
-        self._description = ""  # of the connection
+        self._description = ""  # of the model in use
         self._shown_ready = ""  # the last status that said that the user can send
         self._saving = False  # the last turn is over, and its task only waits for its save
         self._connect_now: Callable[[], Awaitable[None]] | None = None  # see ``not_connected``
@@ -222,6 +230,8 @@ class ChatController:
         if view is not None:
             view.set_status(self._status)
             self._show_approval()
+            self._show_model()
+            self._show_busy()
 
     def set_status(self, text: str) -> None:
         """Update the status line."""
@@ -246,6 +256,7 @@ class ChatController:
         self._connect_now = None
         self._description = description
         self._show_ready()
+        self._show_model()
 
     def _show_ready(self) -> None:
         """The status when the user can send: the connection, and whether the settings decide for the user."""
@@ -271,8 +282,10 @@ class ChatController:
         self._loop = None
         self._connect_now = connect_now
         self._offline_status = reason
+        self._description = ""
         if show:
             self.set_status(reason)
+        self._show_model()
 
     def submit(self, text: str) -> asyncio.Task[None] | None:
         """Start a turn for ``text``. Returns None when it cannot start now.
@@ -297,6 +310,7 @@ class ChatController:
         self._waiting = text
         self._task = asyncio.ensure_future(work)
         self._task.add_done_callback(self._ended)
+        self._show_busy()
         return self._task
 
     async def _send_when_connected(self, connect_now: Callable[[], Awaitable[None]], text: str) -> None:
@@ -311,6 +325,7 @@ class ChatController:
         """However ``task`` ended, also before it ran: the text of a message that was not sent is not lost."""
         if task is self._task:  # else a new message took its place, just after it ended
             self._give_back()
+            self._show_busy()
 
     def _give_back(self) -> None:
         """If the turn of the last message has not started, it will not: the view gets its text."""
@@ -339,6 +354,12 @@ class ChatController:
         self._show_approval()
         if self._loop is not None and self._status == self._shown_ready:
             self._show_ready()  # what it says about the settings may no longer be so
+
+    def _show_model(self) -> None:
+        self._render(lambda view: view.show_model(self._description))
+
+    def _show_busy(self) -> None:
+        self._render(lambda view: view.show_busy(self.busy))
 
     def close(self) -> asyncio.Task[None] | None:
         """Stop updating the view, cancel the running turn and save what is not saved yet.
@@ -542,6 +563,7 @@ class ChatController:
         if self._sessions is None:
             return
         self._saving = True
+        self._show_busy()
         error = await self._sessions.record_after_turn_async(self._history)
         self._show_sessions()
         if error and self._unsaved():
