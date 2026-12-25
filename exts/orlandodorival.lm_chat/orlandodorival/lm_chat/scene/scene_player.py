@@ -5,9 +5,10 @@
 The host says when the scene starts, each step, and when it stops (``ScenePlayer``). Nothing here needs Kit:
 the same player runs in Omniverse, where the timeline and the simulation move the objects, and in the tests.
 
-What it changes goes to a layer of its own, on top of the others, that is never saved. So Stop puts everything
-back as it was, whatever a program did to the stage, the file does not change, and there is nothing to undo.
-USD composes nothing again when an empty layer is added there or taken away.
+What it changes goes to a layer of its own that is never saved, below the session layer and above all the
+others. So Stop puts everything back as it was, whatever a program did to the stage, the file does not change,
+and there is nothing to undo. USD composes nothing again when an empty layer is added there or taken away. A
+value that the session layer itself holds stays as it is, and a reaction that it stops says so.
 
 A program is Python that defines ``update(time, dt)``: it is called for each step, with the seconds since the
 start and since the step before. ``start()`` and ``stop()`` are optional. It has these names:
@@ -18,7 +19,8 @@ start and since the step before. ``start()`` and ``stop()`` are optional. It has
 - what the host adds, such as ``omni`` in Kit.
 
 It has every right of the process, as ``run_python`` has. The host decides which programs may run
-(``may_run``). One that fails is stopped, and the others go on.
+(``may_run``). One that fails is stopped, and the others go on. ``sys.exit()``, ``exit()`` and ``quit()`` are
+such a fault and do not close Omniverse (see ``kit/python_executor.py``).
 
 Pure pxr: no omni imports.
 """
@@ -28,20 +30,25 @@ from __future__ import annotations
 import contextlib
 import inspect
 import io
+import itertools
 import logging
 import math
+import numbers
+import sys
 import time
 import traceback
 from collections.abc import Callable, Generator, Mapping
 from dataclasses import dataclass
-from typing import Any, TypeAlias, cast
+from typing import Any, NoReturn, TypeAlias, cast
 
-from pxr import Gf, Sdf, Usd, UsdGeom
+from pxr import Gf, Sdf, Usd, UsdGeom, Vt
 
 from ..domain.errors import PrimNotFoundError, SceneError
 from ..domain.scene import TRANSFORM_FIELDS, AttrValue, ProgramTrial
 from ..domain.values import Vec3
 from .programs import Program
+from .session_argument import error_text
+from .usd_animation import TRANSFORM_PREFIX, moves_by_keys
 from .usd_author import as_vec3, center_of, simulated_body, size_of
 from .usd_logic import Reaction, programs_in, reactions_in
 from .usd_motion import moving_prims
@@ -84,35 +91,120 @@ def _nobody(_program: Program) -> bool:
     return False
 
 
+@dataclass(frozen=True, slots=True)
+class _Carried:
+    """Where the middle of an object is: what carries it, with a point in the frame of each one.
+
+    The middle is the mean of these points, moved by ``offset``. ``by_simulation``: these are dynamic bodies,
+    and only of them does the simulation know more than USD.
+    """
+
+    carriers: tuple[tuple[Usd.Prim, Gf.Vec3d], ...]
+    by_simulation: bool
+    offset: Gf.Vec3d
+
+    @property
+    def is_there(self) -> bool:
+        """Whether nothing of it is gone. A program can take a prim away and bring it back."""
+        return all(bool(carrier) for carrier, _ in self.carriers)
+
+
 class _Places:
     """Where the objects are at one moment. ``time`` is the time code of the stage."""
 
     def __init__(self, stage: Usd.Stage, pose_of: PoseOf) -> None:
         self._stage = stage
         self._pose_of = pose_of
-        self._centers: dict[Sdf.Path, tuple[Usd.Prim, Gf.Vec3d]] = {}
+        self._carried: dict[Sdf.Path, _Carried] = {}
         self.time = Usd.TimeCode(stage.GetStartTimeCode())
 
     def center(self, prim: Usd.Prim) -> Vec3:
-        """The middle of ``prim`` in the world. Its shape is measured once: it moves with its body."""
+        """The middle of ``prim`` in the world. Its shape is measured once: it moves with its body.
+
+        A group that only holds what moves, such as an Xform with a body inside it, is where these are.
+        """
         path = prim.GetPath()
-        if path not in self._centers:
-            carrier = simulated_body(prim) or prim
-            middle = center_of(prim, self.time) or (0.0, 0.0, 0.0)
-            pose = self._usd_pose(carrier)  # both as USD has them, so that they are of the same moment
-            local = pose.GetInverse().Transform(Gf.Vec3d(*middle))
-            self._centers[path] = carrier, local
-        carrier, local = self._centers[path]
-        x, y, z = (self._pose_of(carrier) or self._usd_pose(carrier)).Transform(local)
+        carried = self._carried.get(path)
+        if carried is None or not carried.is_there:
+            carried = self._carried[path] = self._measure(prim)
+        carriers, pose = carried.carriers, self._pose if carried.by_simulation else self._usd_pose
+        place = pose(carriers[0][0]).Transform(carriers[0][1])
+        if len(carriers) > 1:
+            for carrier, point in carriers[1:]:
+                place += pose(carrier).Transform(point)
+            place = place / len(carriers) + carried.offset
+        return (float(place[0]), float(place[1]), float(place[2]))
+
+    def first_center(self, prim: Usd.Prim, pose: Gf.Matrix4d) -> Vec3:
+        """The middle that ``prim`` had when it was at ``pose``, a transform to the world."""
+        point = self._usd_pose(prim).GetInverse().Transform(Gf.Vec3d(*self.center(prim)))
+        x, y, z = _rigid(pose).Transform(point)
         return (float(x), float(y), float(z))
 
     def turn(self, prim: Usd.Prim) -> Gf.Rotation:
         """How ``prim``, or the body that it belongs to, is turned now."""
-        carrier = simulated_body(prim) or prim
-        return (self._pose_of(carrier) or self._usd_pose(carrier)).ExtractRotation()
+        body = simulated_body(prim)
+        return (self._usd_pose(prim) if body is None else self._pose(body)).ExtractRotation()
+
+    def scale(self, prim: Usd.Prim) -> Vec3:
+        """How large the units of ``prim`` are in the world now."""
+        return scale_of(self._to_world(prim))
+
+    def _measure(self, prim: Usd.Prim) -> _Carried:
+        body = simulated_body(prim)
+        parts = [body] if body is not None else _moving_parts(prim) or [prim]
+        falls = any(simulated_body(part) is not None for part in parts)
+        if len(parts) == 1:
+            return _Carried(((parts[0], self._point_in(parts[0], prim)),), falls, Gf.Vec3d(0))
+        middles = [Gf.Vec3d(*self._middle(part)) for part in parts]
+        mean = sum(middles, Gf.Vec3d(0)) / len(middles)
+        carriers = tuple((part, self._point_in(part, part)) for part in parts)
+        return _Carried(carriers, falls, Gf.Vec3d(*self._middle(prim)) - mean)
+
+    def _middle(self, prim: Usd.Prim) -> Vec3:
+        return center_of(prim, self.time) or (0.0, 0.0, 0.0)
+
+    def _point_in(self, carrier: Usd.Prim, prim: Usd.Prim) -> Gf.Vec3d:
+        """The middle of ``prim`` as ``carrier`` sees it: both as USD has them, so of the same moment."""
+        return self._usd_pose(carrier).GetInverse().Transform(Gf.Vec3d(*self._middle(prim)))
+
+    def _pose(self, carrier: Usd.Prim) -> Gf.Matrix4d:
+        return self._pose_of(carrier) or self._usd_pose(carrier)
 
     def _usd_pose(self, prim: Usd.Prim) -> Gf.Matrix4d:
-        return UsdGeom.XformCache(self.time).GetLocalToWorldTransform(prim).RemoveScaleShear()
+        return _rigid(self._to_world(prim))
+
+    def _to_world(self, prim: Usd.Prim) -> Gf.Matrix4d:
+        return UsdGeom.XformCache(self.time).GetLocalToWorldTransform(prim)
+
+
+def _rigid(pose: Gf.Matrix4d) -> Gf.Matrix4d:
+    """``pose`` without its scale. With a scale of 0, as an object that is to appear has, only its place."""
+    rigid = pose.RemoveScaleShear()
+    if rigid.GetDeterminant3() > 0.5:  # noqa: PLR2004 - 1 for a rotation, and 0 without one
+        return rigid
+    return Gf.Matrix4d(1).SetTranslate(pose.ExtractTranslation())
+
+
+def scale_of(pose: Gf.Matrix4d) -> Vec3:
+    """The scale of a transform."""
+    x, y, z = (pose.GetRow3(axis).GetLength() for axis in range(3))
+    return (float(x), float(y), float(z))
+
+
+def _moving_parts(prim: Usd.Prim) -> list[Usd.Prim]:
+    """The parts of ``prim`` that move by themselves, if nothing else that shows is in it."""
+    if moves_by_keys(prim):
+        return []
+    parts: list[Usd.Prim] = []
+    walk = iter(Usd.PrimRange(prim))
+    for part in walk:
+        if part != prim and (simulated_body(part) == part or moves_by_keys(part)):
+            parts.append(part)
+            walk.PruneChildren()
+        elif part.IsA(UsdGeom.Gprim):
+            return []
+    return parts
 
 
 class SceneForPrograms:
@@ -145,12 +237,15 @@ class SceneForPrograms:
         return tuple(value) if isinstance(value, _VECTORS) else value
 
     def set(self, path: str, name: str, value: Any) -> None:  # noqa: ANN401
-        """Change a value until the scene stops."""
+        """Change a value until the scene stops. It takes what ``get`` returns, and lists of vectors."""
         prim = self._prim(path)
-        plain = tuple(value) if not isinstance(value, bool | int | float | str) else value
         if name in TRANSFORM_FIELDS:
-            _set_transform_part(prim, name, as_vec3(name, cast("AttrValue", plain)))
-        elif not prim.GetAttribute(name).Set(coerce_attribute_value(self._stage, path, name, plain)):
+            _set_transform_part(prim, name, as_vec3(name, _plain(value)))
+            return
+        attribute = prim.GetAttribute(name)
+        if not attribute or type(value) is not attribute.GetTypeName().type.pythonClass:
+            value = coerce_attribute_value(self._stage, path, name, _plain(value))
+        if not attribute.Set(value):
             raise ValueError(f"could not set {path}.{name}")
 
     def _prim(self, path: str) -> Usd.Prim:
@@ -160,6 +255,31 @@ class SceneForPrograms:
         return prim
 
 
+def _plain(value: Any) -> AttrValue:  # noqa: ANN401 - whatever a program gives
+    """``value`` as an operation has it: a number, a text, or one row of numbers."""
+    if isinstance(value, bool | str):
+        return value
+    if isinstance(value, numbers.Integral):  # those of numpy too
+        return int(value)
+    if isinstance(value, numbers.Real):
+        return float(value)
+    if isinstance(value, Sdf.AssetPath):
+        return str(value.path)
+    if isinstance(value, _QUATERNIONS):
+        return (float(value.GetReal()), *map(float, value.GetImaginary()))
+    if value is None:
+        raise ValueError("the value is None")
+    row: list[Any] = []
+    for item in value:
+        plain = _plain(item)
+        row.extend(plain if isinstance(plain, tuple) else (plain,))
+    return tuple(row)
+
+
+_SMOOTH_ARRAYS = tuple(
+    getattr(Vt, f"{kind}Array")
+    for kind in ("Half", "Float", "Double", *(f"Vec{size}{kind}" for size in (2, 3, 4) for kind in "hfd"))
+)
 _VECTORS = tuple(getattr(Gf, f"Vec{size}{kind}") for size in (2, 3, 4) for kind in "dfhi")
 
 
@@ -168,33 +288,71 @@ _VECTORS = tuple(getattr(Gf, f"Vec{size}{kind}") for size in (2, 3, 4) for kind 
 
 @dataclass(slots=True)
 class _Reacting:
-    """A reaction while the scene plays. ``done`` goes from 0, at rest, to 1, all of the change."""
+    """A reaction while the scene plays. ``done`` goes from 0, at rest, to 1, all of the change.
+
+    ``near`` is a place, or the object whose place counts. ``rest`` is read each time that the change starts,
+    because keys can have moved the value since. One that has keys gets them back in the end.
+    """
 
     reaction: Reaction
-    near: Vec3
-    rest: object
+    path: str  # of the reaction, also when its prim is gone
+    near: Vec3 | Usd.Prim
+    rest: object = None
+    has_keys: bool = False
+    seen: bool = False  # what it changes shows on the stage
     done: float = 0.0
     written: float = 0.0
 
     def step(self, places: _Places, dt: float) -> None:
         reaction = self.reaction
-        is_near = math.dist(places.center(reaction.watch), self.near) <= reaction.distance
+        near = self.near if isinstance(self.near, tuple) else places.center(self.near)
+        is_near = math.dist(places.center(reaction.watch), near) <= reaction.distance
         change = dt / reaction.seconds if reaction.seconds else 1.0
         self.done = min(1.0, self.done + change) if is_near else max(0.0, self.done - change)
-        if self.done != self.written:
-            self._write()
-            self.written = self.done
+        if self.done == self.written:
+            return
+        if not self.written:
+            self._read_rest(places.time)
+        self._write()
+        self.written = self.done
+
+    def _read_rest(self, moment: Usd.TimeCode) -> None:
+        target, name = self.reaction.target, self.reaction.name
+        attribute = _attribute_of(target, name)
+        self.has_keys = attribute is not None and attribute.ValueMightBeTimeVarying()
+        if name in TRANSFORM_FIELDS:
+            self.rest = Gf.Vec3d(*_transform_part(target, name, moment))
+        else:
+            self.rest = attribute.Get(moment) if attribute is not None else None
 
     def _write(self) -> None:
         target, name = self.reaction.target, self.reaction.name
+        attribute = _attribute_of(target, name)
+        if not self.done and attribute is not None and (self.has_keys or self.rest is None):
+            attribute.Clear()
+            return
         # Slow at both ends, as a door that somebody opens.
         value = _between(self.rest, self.reaction.value, self.done * self.done * (3 - 2 * self.done))
         if name in TRANSFORM_FIELDS:
             _set_transform_part(target, name, from_vec3(value) or _AT_REST[name])
-        elif self.done or self.rest is not None:
-            target.GetAttribute(name).Set(value)
-        else:
-            target.GetAttribute(name).Clear()
+        elif attribute is not None:
+            attribute.Set(value)
+        if not self.seen:
+            self._check_seen()
+            self.seen = True
+
+    def _check_seen(self) -> None:
+        attribute = _attribute_of(self.reaction.target, self.reaction.name)
+        held = attribute.GetPropertyStack(Usd.TimeCode.Default()) if attribute is not None else []
+        if held and held[0].layer != self.reaction.target.GetStage().GetEditTarget().GetLayer():
+            raise ValueError(f"the session layer hides the change of {held[0].path}")
+
+
+def _attribute_of(prim: Usd.Prim, name: str) -> Usd.Attribute | None:
+    """The attribute that ``name`` of a reaction stands for. None if that part of the transform is missing."""
+    if name in TRANSFORM_FIELDS:
+        return transform_attribute(prim, name)
+    return prim.GetAttribute(name)
 
 
 def _between(rest: object, value: object, part: float) -> object:  # noqa: PLR0911 - one for each kind
@@ -214,6 +372,8 @@ def _between(rest: object, value: object, part: float) -> object:  # noqa: PLR09
     if type(rest).__module__ == "pxr.Vt":
         if len(first) != len(second):
             return value
+        if type(rest) in _SMOOTH_ARRAYS:  # by USD, because there can be many thousands
+            return first * (1 - part) + second * part
         kind = cast("Callable[[list[object]], object]", type(rest))
         return kind([_between(a, b, part) for a, b in zip(first, second, strict=True)])
     if type(rest).__name__.endswith("i"):  # a vector of integers
@@ -245,69 +405,100 @@ class _Running:
         self.program = program
         self.fault = ""
         self.printed = io.StringIO()
-        self._names: dict[str, object] = {"__name__": "lmchat_program", **names}
-        self._calls: dict[str, tuple[Callable[..., object], int]] = {}
+        self._names: dict[str, object] = {
+            "__name__": "lmchat_program",
+            "exit": _contained_exit,
+            "quit": _contained_exit,
+            **names,
+        }
+        self._calls: dict[str, tuple[Callable[..., object], tuple[int, ...]]] = {}
 
     def begin(self) -> None:
         self._guarded(self._load)
         self.call("start")
 
     def _load(self) -> None:
-        # The user approved this very code, as for run_python.
-        exec(compile(self.program.code, _file_name(self.program), "exec"), self._names)  # noqa: S102
+        # Not with the "from __future__" of this module, which would break a dataclass in the program.
+        code = compile(self.program.code, _file_name(self.program), "exec", dont_inherit=True)
+        exec(code, self._names)  # noqa: S102 - the user approved this very code, as for run_python
         for name in ("start", "update", "stop"):
             found = self._names.get(name)
-            if callable(found):
-                self._calls[name] = found, _positional(found)
+            if not callable(found):
+                continue
+            if inspect.iscoroutinefunction(found):
+                raise ValueError(f"{name} is async, and nothing waits for it here: write it with a plain def")
+            self._calls[name] = found, _what_it_takes(found)
         if "update" not in self._calls:
             raise ValueError("a program must define update(time, dt), which LM Chat calls for each step")
 
     def call(self, name: str, *arguments: float) -> None:
-        """Call one of its functions, if it has it, with the last ones of ``arguments`` that it takes."""
+        """Call one of its functions, if it has it, with the ones of ``arguments`` that it takes."""
         if self.fault or name not in self._calls:
             return
-        function, count = self._calls[name]
-        self._guarded(lambda: function(*arguments[max(0, len(arguments) - count) :]))
+        function, wanted = self._calls[name]
+        given = [arguments[index] for index in wanted if index < len(arguments)]
+        self._guarded(lambda: function(*given))
 
     def _guarded(self, run: Callable[[], object]) -> None:
+        system_exit = sys.exit
+        sys.exit = _contained_exit
         try:
             with contextlib.redirect_stdout(self.printed):
                 run()
-        except Exception as error:
+        except (Exception, SystemExit) as error:
             self.fault = _fault_text(self.program, error)
+        finally:
+            sys.exit = system_exit
         if self.printed.tell() > _MAX_PRINTED:  # it can print in every step
             kept = self.printed.getvalue()[:_MAX_PRINTED]
             self.printed = io.StringIO()
             self.printed.write(kept)
 
 
+def _contained_exit(status: object = None, /) -> NoReturn:
+    """``sys.exit`` without what Kit adds to it, which closes Omniverse: it only raises ``SystemExit``."""
+    raise SystemExit(status)
+
+
 def _file_name(program: Program) -> str:
     return f"<{program.path}>"
 
 
-def _positional(function: Callable[..., object]) -> int:
-    """How many of (time, dt) the function takes."""
+def _what_it_takes(function: Callable[..., object]) -> tuple[int, ...]:
+    """Which of (time, dt) to give to the function, as their places. With one parameter, its name says it."""
+    both = (0, 1)
     try:
         parameters = inspect.signature(function).parameters.values()
     except (TypeError, ValueError):
-        return 2
+        return both
     if any(parameter.kind is parameter.VAR_POSITIONAL for parameter in parameters):
-        return 2
-    return sum(
-        parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+        return both
+    names = [
+        parameter.name.lower()
         for parameter in parameters
-    )
+        if parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    if len(names) != 1:
+        return both if names else ()
+    is_a_step = any(part in names[0] for part in ("delta", "step", "frame"))
+    is_time = names[0] in _TIME_NAMES or ("time" in names[0] and not is_a_step)
+    return (0,) if is_time else (1,)
 
 
-def _fault_text(program: Program, error: Exception) -> str:
+_TIME_NAMES = frozenset({"t", "now", "seconds", "elapsed"})
+
+
+def _fault_text(program: Program, error: Exception | SystemExit) -> str:
     """What went wrong and in which line of the program, without the frames of LM Chat."""
     name = _file_name(program)
     lines = [frame.lineno for frame in traceback.extract_tb(error.__traceback__) if frame.filename == name]
-    if isinstance(error, SyntaxError) and error.lineno:
+    # One from ``eval`` in the program names a line of another text.
+    if isinstance(error, SyntaxError) and error.lineno and error.filename == name:
         lines = [error.lineno]
     where = f"line {lines[-1]}: " if lines else ""
-    message = error.msg if isinstance(error, SyntaxError) else str(error)
-    return f"{where}{type(error).__name__}: {message}"
+    text = str(error) if isinstance(error, SystemExit) else error_text(error)
+    message = error.msg if isinstance(error, SyntaxError) else text
+    return f"{where}{type(error).__name__}: {message}".removesuffix(": ")
 
 
 # --------------------------------------------------------------------------- the player
@@ -336,6 +527,7 @@ class ScenePlayer:
         self._places = _Places(stage, pose_of)
         self._reacting: list[_Reacting] = []
         self._running: list[_Running] = []
+        self._begun: list[_Running] = []  # with those that failed since
         self._layer: Sdf.Layer | None = None
         self._time = 0.0
         self.problems: list[str] = []
@@ -357,20 +549,21 @@ class ScenePlayer:
         return bool(self._reacting or self._running)
 
     def _prepare(self, reaction: Reaction) -> _Reacting:
-        moment, name = self._places.time, reaction.name
-        if name in TRANSFORM_FIELDS:
-            rest: object = Gf.Vec3d(*_transform_part(reaction.target, name, moment))
-        else:
-            rest = reaction.target.GetAttribute(name).Get(moment)
-        return _Reacting(reaction, self._places.center(reaction.near), rest)
+        near, watch = reaction.near, reaction.watch
+        # The place that the target has now, or that of an object that can move too. A group that holds what
+        # comes near, such as a room, would move with it.
+        stays = near == reaction.target or watch.GetPath().HasPrefix(near.GetPath())
+        place = self._places.center(near) if stays else near
+        return _Reacting(reaction, str(reaction.prim.GetPath()), place)
 
     def start(self) -> None:
         """The scene starts to play."""
         layer = Sdf.Layer.CreateAnonymous(_LAYER_NAME)
-        self._stage.GetSessionLayer().subLayerPaths.insert(0, layer.identifier)
+        self._attach(layer)
         self._layer = layer
-        with self._editing():
-            for running in self._running:
+        self._begun = list(self._running)
+        for running in self._running:
+            with self._editing():  # for each one: a program can choose another edit target
                 running.begin()
         self._collect_faults()
 
@@ -384,10 +577,11 @@ class ScenePlayer:
             for reacting in list(self._reacting):
                 try:
                     reacting.step(self._places, dt)
-                except Exception as error:  # an object of it can be gone
+                except Exception as error:
                     self._reacting.remove(reacting)
-                    self.problems.append(f"{reacting.reaction.name}: {type(error).__name__}: {error}")
-            for running in self._running:
+                    self.problems.append(f"{reacting.path} stopped, {_why_it_stopped(reacting, error)}")
+        for running in self._running:
+            with self._editing():
                 running.call("update", self._time, dt)
         self._collect_faults()
 
@@ -397,8 +591,8 @@ class ScenePlayer:
         if layer is None:
             return
         try:
-            with self._editing():
-                for running in self._running:
+            for running in self._running:
+                with self._editing():
                     running.call("stop")
             self._collect_faults()
         finally:
@@ -421,8 +615,8 @@ class ScenePlayer:
         return tuple(found)
 
     def printed(self) -> str:
-        """What the programs printed, as far as it is kept."""
-        return "".join(running.printed.getvalue() for running in self._running)
+        """What the programs printed, as far as it is kept, also before one of them failed."""
+        return "".join(running.printed.getvalue() for running in self._begun)
 
     def _collect_faults(self) -> None:
         for running in [running for running in self._running if running.fault]:
@@ -432,10 +626,27 @@ class ScenePlayer:
     @contextlib.contextmanager
     def _editing(self) -> Generator[None]:
         """Whatever is set on the stage goes to the player's own layer."""
-        if self._layer is None:
+        layer = self._layer
+        if layer is None:
             raise SceneError("the scene does not play")
-        with Usd.EditContext(self._stage, Usd.EditTarget(self._layer)):
+        self._attach(layer)
+        with Usd.EditContext(self._stage, self._stage.GetEditTargetForLocalLayer(layer)):
             yield
+        self._attach(layer)
+
+    def _attach(self, layer: Sdf.Layer) -> None:
+        """Put the layer on the stage, also when a program or another extension emptied the session layer."""
+        paths = self._stage.GetSessionLayer().subLayerPaths
+        if layer.identifier not in paths:
+            paths.insert(0, layer.identifier)
+
+
+def _why_it_stopped(reacting: _Reacting, error: Exception) -> str:
+    reaction = reacting.reaction
+    if not (reaction.target and reaction.watch and reaction.near):
+        return "an object that it needs is gone"
+    kind = "" if isinstance(error, ValueError) else f"{type(error).__name__}: "
+    return kind + error_text(error)
 
 
 # --------------------------------------------------------------------------- a try
@@ -451,89 +662,124 @@ def try_program(
     if not any(program.path == path for program in programs_in(stage)):
         raise PrimNotFoundError(path)
     player = ScenePlayer(stage, may_run=lambda program: program.path == path, names=names, reacts=False)
-    deadline = clock() + TRY_BUDGET_S
+    steps = 0
     try:
         player.start()
-        for _ in range(TRY_STEPS):
-            if player.problems or clock() > deadline:
-                break
+        begun = clock()
+        while steps < TRY_STEPS and not player.problems and clock() - begun <= TRY_BUDGET_S:
             player.step(TRY_DT)
+            steps += 1
+        faults = list(player.problems)
+        if not faults and steps < TRY_STEPS / 2:
+            faults.append(
+                f"update is too slow: it ran {steps} time(s) in {TRY_BUDGET_S:g} s. It is called for each "
+                "step, and Omniverse stands still meanwhile, so it must not wait or compute for long"
+            )
         changed, printed = player.changed(), player.printed()
     finally:
         player.stop()
-    return ProgramTrial("; ".join(player.problems), changed, printed)
+    faults.extend(fault for fault in player.problems if fault not in faults)  # those of its stop()
+    return ProgramTrial("; ".join(faults), changed, printed)
 
 
 # --------------------------------------------------------------------------- what moved
 
 MAX_WATCHED = 60
 """The most objects that a ``Watcher`` looks at in each step."""
+_MAX_PLACES = 20_000  # objects whose first place a ``Watcher`` keeps for a program
 _MOVED = 1e-3  # of the size of the object, or of what it measures without one
+_NOISE = 1e-6  # of its place: the simulation counts with 32 bits
 _TURNED_DEG = 0.5
+_SCALED = 1e-3
+_ALL_ROUND_DEG = 350.0
 
 
 @dataclass(slots=True)
 class _Seen:
     prim: Usd.Prim
     first: Vec3
-    turn: Gf.Rotation
+    first_turn: Gf.Rotation
+    first_scale: Vec3
     still: float  # nearer to its first place than this, it did not move
     last: Vec3
+    last_turn: Gf.Rotation
+    last_scale: Vec3
     farthest: float = 0.0
-    last_turn: float = 0.0
     most_turned: float = 0.0
+    turned_in_all: float = 0.0
+    most_scaled: float = 0.0
 
 
 class Watcher:
     """Looks at the objects that can move, from the start of the scene, and says which ones did.
 
-    They are the bodies, what has keys for its transform, and what reacts. ``also`` are more of them: what a
-    program changes is only known once it did.
+    They are the bodies, what has keys for its transform, and what reacts. What a program moves is only known
+    once it did (``_moved_by_logic``), so for a scene with one the first place of every object is kept.
     """
 
     def __init__(self, stage: Usd.Stage, pose_of: PoseOf = _nowhere) -> None:
         self._stage = stage
         self._places = _Places(stage, pose_of)
         self._seen: dict[Sdf.Path, _Seen] = {}
-        self.left_out = 0
+        self._left_out: set[Sdf.Path] = set()
+        self._first_poses: dict[Sdf.Path, Gf.Matrix4d] = {}
         reactions, _ = reactions_in(stage)
         for prim in (*moving_prims(stage), *(reaction.target for reaction in reactions)):
             self._note(prim)
+        self._has_programs = bool(programs_in(stage))
+        if self._has_programs:
+            cache = UsdGeom.XformCache(self._places.time)
+            for prim in itertools.islice(filter(UsdGeom.Xformable, stage.Traverse()), _MAX_PLACES):
+                self._first_poses[prim.GetPath()] = cache.GetLocalToWorldTransform(prim)
+
+    @property
+    def left_out(self) -> int:
+        """How many objects can move or did, and were too many to look at."""
+        return len(self._left_out)
 
     def _note(self, prim: Usd.Prim) -> None:
-        path = prim.GetPath()
+        path, places = prim.GetPath(), self._places
         if path in self._seen or not UsdGeom.Xformable(prim):
             return
         if len(self._seen) >= MAX_WATCHED:
-            self.left_out += 1
+            self._left_out.add(path)
             return
-        place, turn = self._places.center(prim), self._places.turn(prim)
-        self._seen[path] = _Seen(prim, place, turn, _MOVED * size_of(prim, self._places.time), place)
+        first, turn, scale = places.center(prim), places.turn(prim), places.scale(prim)
+        still = max(_MOVED * (size_of(prim, places.time) or 1.0), _NOISE * max(map(abs, first)))
+        seen = _Seen(prim, first, turn, scale, still, first, turn, scale)
+        pose = self._first_poses.get(path)
+        if pose is not None:
+            seen.first, seen.first_turn = places.first_center(prim, pose), _rigid(pose).ExtractRotation()
+            seen.first_scale = scale_of(pose)
+        self._seen[path] = seen
 
     def look(self, time_code: float) -> None:
         """Take the places of now."""
-        self._places.time = Usd.TimeCode(time_code)
-        for seen in self._seen.values():
-            seen.last = self._places.center(seen.prim)
+        places = self._places
+        places.time = Usd.TimeCode(time_code)
+        if self._has_programs:
+            for path in _moved_by_logic(self._stage):
+                if path not in self._seen and (prim := self._stage.GetPrimAtPath(path)):
+                    self._note(prim)
+        for path, seen in self._seen.items():
+            if not seen.prim:  # a program can take a prim away and bring it back
+                seen.prim = self._stage.GetPrimAtPath(path)
+                if not seen.prim:
+                    continue
+            turn = places.turn(seen.prim)
+            seen.turned_in_all += _angle(seen.last_turn, turn)
+            seen.last, seen.last_turn = places.center(seen.prim), turn
+            seen.last_scale = places.scale(seen.prim)
             seen.farthest = max(seen.farthest, math.dist(seen.first, seen.last))
-            seen.last_turn = abs((seen.turn.GetInverse() * self._places.turn(seen.prim)).GetAngle())
-            seen.last_turn = min(seen.last_turn, 360 - seen.last_turn)
-            seen.most_turned = max(seen.most_turned, seen.last_turn)
+            seen.most_turned = max(seen.most_turned, _angle(seen.first_turn, turn))
+            seen.most_scaled = max(seen.most_scaled, math.dist(seen.first_scale, seen.last_scale))
 
     def report(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """The lines of what moved, and the paths of what did not."""
         moved: list[str] = []
         still: list[str] = []
         for path, seen in self._seen.items():
-            parts: list[str] = []
-            if seen.farthest > seen.still:
-                parts.append(f"moved from {_numbers(seen.first)} to {_numbers(seen.last)}")
-                if math.dist(seen.first, seen.last) < seen.farthest / 2:
-                    parts[-1] = f"moved {seen.farthest:.3g} away from {_numbers(seen.first)} and came back"
-            if seen.most_turned > _TURNED_DEG:
-                parts.append(f"turned {seen.last_turn:.3g} degrees")
-                if seen.last_turn < seen.most_turned / 2:
-                    parts[-1] = f"turned {seen.most_turned:.3g} degrees and back"
+            parts = [part for part in (_move_text(seen), _turn_text(seen), _scale_text(seen)) if part]
             if parts:
                 moved.append(f"{path} {', '.join(parts)}")
             else:
@@ -541,5 +787,60 @@ class Watcher:
         return tuple(moved), tuple(still)
 
 
+_BACK = 0.1  # of the farthest that it was: nearer to the start than this, it came back
+
+
+def _move_text(seen: _Seen) -> str:
+    if seen.farthest <= seen.still:
+        return ""
+    if math.dist(seen.first, seen.last) < _BACK * seen.farthest:
+        return f"moved {seen.farthest:.3g} away from {_numbers(seen.first)} and came back"
+    return f"moved from {_numbers(seen.first)} to {_numbers(seen.last)}"
+
+
+def _turn_text(seen: _Seen) -> str:
+    if seen.most_turned <= _TURNED_DEG:
+        return ""
+    now = _angle(seen.first_turn, seen.last_turn)
+    # What goes all the way round passes the half turn. What swings can turn as much in all, but does not.
+    if seen.most_turned > _HALF_TURN_DEG and seen.turned_in_all > _ALL_ROUND_DEG:
+        return f"turned {seen.turned_in_all:.3g} degrees in all"
+    if now < _BACK * seen.most_turned:
+        return f"turned {seen.most_turned:.3g} degrees and back"
+    return f"turned {now:.3g} degrees"
+
+
+_HALF_TURN_DEG = 170.0
+
+
+def _scale_text(seen: _Seen) -> str:
+    if seen.most_scaled <= _SCALED * max(seen.first_scale):
+        return ""
+    if math.dist(seen.first_scale, seen.last_scale) < _BACK * seen.most_scaled:
+        return "changed its scale and back"
+    return f"changed its scale from {_numbers(seen.first_scale)} to {_numbers(seen.last_scale)}"
+
+
+def _angle(first: Gf.Rotation, second: Gf.Rotation) -> float:
+    """How many degrees apart two rotations are, from 0 to 180."""
+    angle = abs(float((first.GetInverse() * second).GetAngle())) % 360
+    return min(angle, 360 - angle)
+
+
+def _moved_by_logic(stage: Usd.Stage) -> list[Sdf.Path]:
+    """The prims whose transform the logic of the scene has changed, in the layer of its ``ScenePlayer``."""
+    found: dict[Sdf.Path, None] = {}
+
+    def note(path: Sdf.Path) -> None:
+        if path.IsPropertyPath() and path.name.startswith(TRANSFORM_PREFIX):
+            found[path.GetPrimPath()] = None
+
+    for identifier in stage.GetSessionLayer().subLayerPaths:
+        layer = Sdf.Layer.Find(identifier)
+        if layer and layer.anonymous and layer.GetDisplayName() == _LAYER_NAME:
+            layer.Traverse(Sdf.Path.absoluteRootPath, note)
+    return list(found)
+
+
 def _numbers(place: Vec3) -> str:
-    return "(" + ", ".join(f"{number:.4g}" for number in place) + ")"
+    return "(" + ", ".join(f"{round(number, 9) + 0.0:.4g}" for number in place) + ")"

@@ -61,6 +61,8 @@ class StagePlay:
         ]
         if needs_physics(stage):
             problems.append(NO_PHYSICS)
+        if watcher.left_out:
+            problems.append(f"{watcher.left_out} more object(s) can move, and nothing looked at them")
         moved, still = watcher.report()
         others = tuple(path for path in changed if ".xformOp" not in path)
         return PlayReport(steps / STEPS_PER_SECOND, moved, still, others, tuple(problems))
