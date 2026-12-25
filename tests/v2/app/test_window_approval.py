@@ -29,6 +29,7 @@ from orlandodorival.lm_chat.agent import (
     ToolOutcome,
 )
 from orlandodorival.lm_chat.agent.tool_executor import STAGE_CHANGED_TEXT
+from orlandodorival.lm_chat.app import window_approval
 from orlandodorival.lm_chat.app.chat import THINKING
 from orlandodorival.lm_chat.app.window_approval import (
     GUARD_TICKS,
@@ -41,10 +42,10 @@ from orlandodorival.lm_chat.app.window_approval import (
     question_about,
     status_while_asking,
 )
-from orlandodorival.lm_chat.domain import JsonObject, ToolCall, ToolEffect
+from orlandodorival.lm_chat.domain import JsonObject, SceneOp, ToolCall, ToolEffect
 from orlandodorival.lm_chat.tools.base import Tool
 from orlandodorival.lm_chat.tools.run_python import ExecutionOutcome, RunPythonTool
-from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools
+from orlandodorival.lm_chat.tools.scene_tools import MAX_OPS_PER_BATCH, make_scene_tools
 
 from ..agent.fakes import FakeTool, LoopClock
 from ..live_server.host_support import between_frames, turns
@@ -193,6 +194,13 @@ def test_a_batch_has_a_line_for_each_change_and_says_which_ones_delete() -> None
     assert question.offers_session
 
 
+def test_every_change_of_the_longest_batch_is_there() -> None:
+    ops: list[JsonObject] = [{**MOVE, "path": f"/World/Table_{n}"} for n in range(MAX_OPS_PER_BATCH)]
+    question = question_about(1, edit(*ops), approved_in_advance=False)
+    assert question.title == f"Approve {MAX_OPS_PER_BATCH} changes?"
+    assert [change.split(":")[0] for change in question.changes] == [f"Set {op['path']}" for op in ops]
+
+
 @pytest.mark.parametrize("ops", [(MOVE,), (DELETE,), (DELETE, DELETE)])
 def test_deletions_are_named_at_the_top_only_among_other_changes(ops: Sequence[JsonObject]) -> None:
     question = question_about(1, edit(*ops), approved_in_advance=False)
@@ -231,13 +239,13 @@ def test_the_reason_says_so_when_changes_are_approved_in_advance() -> None:
 
 def test_hidden_characters_are_escapes_in_the_changes_and_in_the_arguments() -> None:
     hidden = "\N{RIGHT-TO-LEFT OVERRIDE}"
-    op: JsonObject = {**CODE_EDIT, "value": f"a{hidden}b\nc"}
-    question = question_about(1, edit(op), approved_in_advance=False)
-    [change] = question.changes
-    for text in (change, question.arguments):
+    value: JsonObject = {**CODE_EDIT, "value": f"a{hidden}b\nc"}
+    path: JsonObject = {**MOVE, "path": f"/World/a{hidden}b"}  # which is not in quotes
+    question = question_about(1, edit(value, path), approved_in_advance=False)
+    for text in (*question.changes, question.arguments):
         assert "\\u202e" in text
         assert hidden not in text
-    assert "\n" not in change  # so it cannot pass for the next one
+    assert not any("\n" in change for change in question.changes)  # so it cannot pass for the next one
 
 
 def test_the_status_says_that_it_waits_and_what_else_there_is_to_say() -> None:
@@ -300,6 +308,33 @@ async def test_a_click_from_the_time_that_omniverse_stood_still_does_not_count(d
         assert desk.click()
 
 
+async def test_nor_does_it_when_omniverse_stood_still_after_the_first_look(desk: Desk) -> None:
+    """The second look comes together with the clicks of that time."""
+    async with desk.asking():
+        await desk.looks(1)
+        desk.clock.advance(6)
+        await turns()
+        assert not desk.glass.ready
+        assert not desk.click()
+        await desk.looks(1)
+        assert desk.click()
+
+
+async def test_the_user_can_answer_where_every_look_comes_late(desk: Desk) -> None:
+    """Omniverse draws one frame in a second. One more look is enough, also after the card moved."""
+    async with desk.asking():
+        await turns()
+        for y in (500.0, 530.0):
+            desk.glass.sight = replace(desk.glass.sight, at=(300.0, y))
+            for counts in (False, False, True):
+                desk.clock.advance(1)
+                await turns()
+                assert desk.gate.takes_clicks(desk.number) is counts, y
+        desk.clock.advance(6)  # who read it meanwhile can click at once
+        await turns()
+        assert desk.click()
+
+
 async def test_a_card_that_cannot_be_seen_takes_no_click(desk: Desk) -> None:
     """The window shows something else in its place, such as the settings."""
     async with desk.asking():
@@ -347,6 +382,15 @@ async def test_only_an_approved_change_is_remembered(
         assert desk.click(approve=approve, remember=True)
         await task
     assert desk.gate.remembers_writes is (approve and request_.effect is WRITE)
+
+
+async def test_the_approval_for_the_session_is_not_for_a_stage_that_opens_after_the_click(desk: Desk) -> None:
+    async with desk.asking() as task:
+        await desk.looks()
+        assert desk.click(remember=True)
+        desk.stage = 2  # before the loop runs again
+        assert await task is APPROVED  # the executor looks at the stage once more
+    assert not desk.gate.remembers_writes
 
 
 async def test_a_remembered_change_asks_no_more_but_one_with_a_reason_does(desk: Desk) -> None:
@@ -486,6 +530,23 @@ async def test_a_card_that_cannot_be_drawn_approves_nothing_and_does_not_stay(de
         await task
     assert desk.glass.question is None
     assert desk.gate.pending is None
+
+
+async def test_a_question_that_cannot_be_put_into_words_does_not_stay_open(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fails(op: SceneOp) -> str:
+        raise TypeError(type(op).__name__)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(window_approval, "describe_change", fails)
+        with pytest.raises(TypeError, match="SetTransform"):
+            await desk.ask()
+    assert desk.gate.pending is None
+    async with desk.asking() as task:  # and the next one can be asked
+        await desk.looks()
+        assert desk.click()
+        assert await task is APPROVED
 
 
 async def test_a_card_that_cannot_be_taken_away_takes_no_more_clicks(
