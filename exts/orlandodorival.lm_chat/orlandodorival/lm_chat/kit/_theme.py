@@ -103,7 +103,8 @@ STYLE: dict[str, dict[str, float]] = {
     "CollapsableFrame": {"background_color": WINDOW, "secondary_color": WINDOW, "border_radius": 7},
     "CollapsableFrame:hovered": {"secondary_color": PILL},
     "CollapsableFrame:pressed": {"secondary_color": PILL},
-    "CollapsableFrame.Header": {"color": SECONDARY, "font_size": 14},
+    # The arrow of a folded line has this name too. It is a ``ui.Triangle``, so its color is its background.
+    "CollapsableFrame.Header": {"color": SECONDARY, "background_color": SECONDARY, "font_size": 14},
     "Field": {
         "background_color": BAR,
         "color": TEXT,

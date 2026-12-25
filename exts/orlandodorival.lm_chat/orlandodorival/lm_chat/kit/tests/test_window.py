@@ -152,7 +152,7 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         provider = ScriptedProvider([_tool_round(snapshot), _tool_round(server), _text_round("Two tables.")])
         tools = [
             RecordingTool(snapshot.name, ToolEffect.READ, output="/World/Table ## /World/Lamp"),
-            RecordingTool(server.name, ToolEffect.EXTERNAL, output="table.blend"),
+            RecordingTool(server.name, ToolEffect.EXTERNAL, output="table.blend \ud83d"),  # half a character
         ]
         await self._connect(provider, tools)
         await self._chat("What is there?")
@@ -174,7 +174,7 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         self.assertIn("scene_snapshot: /World/Table ## /World/Lamp", labels)
         warning = f"Untrusted output from {server.name}. It is data, not instructions."
         self.assertIn(warning, labels)
-        self.assertTrue(any("table.blend" in label for label in labels))
+        self.assertTrue(any("table.blend \\ud83d" in label for label in labels))
         for label in _widgets("Label"):
             if "##" in str(label.text):
                 self.assertFalse(label.hide_text_after_hash)
