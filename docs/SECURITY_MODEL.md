@@ -159,6 +159,12 @@ Who enforces it:
   - "Test" and "Find models" contact only the server that the button names, only after a click, and only for its list of
     models (`app/model_check.py`). With an address whose server cannot be named, both are off. They send it the key on
     the screen. What the server says is not in the answer, because it could quote a part of the key.
+  - If that list says that the server is LM Studio, they also ask it which models it has in its memory
+    (`app/model_memory.py`), at the same address and with the same key. "See what is loaded" asks only that, and is there
+    without a test only for the usual address of LM Studio. "Free memory" is the one thing in the panel that changes
+    something in the server of a model: it takes one model out of its memory, after a second click that says that another
+    program could be using it. Only these clicks reach that code: no tool, no text of a model and no MCP message does.
+    The name of a model comes from the server, so it is in quotes and on one line in each sentence.
   - Another server in the address of a built-in cloud service makes a new profile, so the key of that service, and its
     variable, do not go there.
 - **The rule where there is nobody to ask** (`agent/approval.py`, `RuleApproval`; LMCHAT-103). A host
