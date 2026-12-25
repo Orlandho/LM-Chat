@@ -87,6 +87,10 @@ SETTING_DENIED_TEXT = (
     "is deny-all), and the user was not asked. The tool call was not executed. Do not retry it. Tell the "
     "user that this setting refused it."
 )
+PYTHON_OFF_TEXT = (
+    "Denied automatically: the user turned Python off in the settings during this turn, and was not asked. "
+    "The code was not executed. Do not retry it. Tell the user that this setting refused it."
+)
 # The TypeScript agent (ts/agent/src/loop.ts) uses the same text.
 REPEATED_DENIAL_TEXT = (
     "Denied automatically: the user already denied this same call in this turn, and was not asked "
@@ -589,7 +593,11 @@ def _is_over(limit: asyncio.Timeout) -> bool:
 
 def _refusal_text(by: DecidedBy) -> str:
     """What the model is told about a call that the host refused without asking."""
-    return SETTING_DENIED_TEXT if by is DecidedBy.SETTING_DENY_ALL else AUTO_DENIED_TEXT
+    texts = {
+        DecidedBy.SETTING_DENY_ALL: SETTING_DENIED_TEXT,
+        DecidedBy.SETTING_PYTHON_OFF: PYTHON_OFF_TEXT,
+    }
+    return texts.get(by, AUTO_DENIED_TEXT)
 
 
 def _call_key(name: str, arguments: JsonObject) -> tuple[str, str]:

@@ -44,6 +44,9 @@ Settings that change while the window is open (LMCHAT-126)
     for the next start, or for ``apply_click`` and ``use_waiting``. Those two are what the settings panel of
     this window calls, and the only way to more permission while the window is open.
 
+    A turn ends with the settings that it began with, but for one thing: a click that makes ``stage_changes``
+    stricter, or turns Python off, counts in it at once (``SessionApproval.allow_less``).
+
 Closing
     ``close`` and a new ``connect`` cancel the try that runs and the next ones. A graph that is half
     built then closes what it has (``build_services``), and the next graph is built only when that one and
@@ -68,8 +71,8 @@ from .activity import flat_line
 from .chat import CONNECTING, ChatController
 from .compose import NoModelsError, Services, Sleep, close_resources
 from .problems import ModelServer, Retry, connection_problem, mcp_problem
-from .settings import SettingsEdit, SettingsLoad, SettingsStore
-from .settings_in_use import SettingsInUse, Waiting
+from .settings import AppSettings, SettingsEdit, SettingsLoad, SettingsStore
+from .settings_in_use import SettingsChange, SettingsInUse, Waiting
 from .status import is_unreachable
 
 __all__ = ["RETRY_WAIT_MAX_S", "RETRY_WAIT_S", "Connection", "ServiceFactory"]
@@ -81,6 +84,10 @@ RETRY_WAIT_S = 2.0
 RETRY_WAIT_MAX_S = 60.0
 """The longest wait: a server that is back is found within a minute, without a message."""
 _MAX_REASONS = 5  # an error text can hold a time or a request number: each one would be new
+_IN_A_TURN = (
+    "An answer is running. Stricter stage changes and Python off count in it from now on, and the rest from "
+    "your next message."
+)
 
 
 class ServiceFactory(Protocol):
@@ -146,6 +153,7 @@ class Connection:
         self._reason = ""  # that of the last try
         self._answers = False  # the server of the model did, the last time that anybody heard of it
         self._heard = 0  # how many times a turn got an answer
+        self._clicked_in_turn = False  # so the approvals may not be those of ``in_use``
         self._closing: asyncio.Task[None] | None = None
         controller.before_message = self.follow_settings
         controller.on_ask_again = self._ask_again
@@ -377,27 +385,31 @@ class Connection:
     def _in_use(self) -> SettingsInUse | None:
         return None if self._factory is None or self._closing is not None else self._factory.in_use
 
-    def follow_settings(self) -> None:
+    def follow_settings(self) -> str:
         """Look whether the settings changed, tell the user, and use it as ``app.settings_in_use`` says.
 
         This happens before each message. The settings panel can also call it, when it opens or saved a key,
         so that ``waiting`` and the connection are those of now. It gives no permission. Nothing happens while
-        a turn runs: a turn ends with the settings that it began with.
+        a turn runs, and then this returns what to say to a user who has just saved something.
         """
         if not self._controller.busy:
             self._follow()
+            return ""
+        return "" if self._services is None else _IN_A_TURN
 
     def _follow(self) -> None:
         """As ``follow_settings``, for who knows that no turn runs."""
         in_use = self._in_use
-        if in_use is None or (change := in_use.look()) is None:
+        clicked, self._clicked_in_turn = self._clicked_in_turn, False
+        if in_use is None:
             return
+        change = in_use.look() or SettingsChange()
         for text in change.notices:
             self._controller.notify(text)
         services = self._services
         if change.reconnect:
             self._connect_again()
-        elif change.changed and services is not None and services.with_settings is not None:
+        elif (change.changed or clicked) and services is not None and services.with_settings is not None:
             self._use(services.with_settings(in_use.settings))
         # Without services, the next try to connect builds with them.
 
@@ -438,8 +450,9 @@ class Connection:
         program wrote into the file is not given by it, and still waits (``waiting``). Nor does an ``edit``
         that changes nothing in the file give anything: ``use_waiting`` is for what is there already.
 
-        It counts at once, or from the next message if a turn runs. ``save_history`` counts from the next
-        start, and a notice says so. Other programs that are open follow the rule for a change of the file.
+        It counts at once, or from the next message if a turn runs: only a stricter ``stage_changes`` and
+        Python off count in that turn. ``save_history`` counts from the next start, and a notice says so.
+        Other programs that are open follow the rule for a change of the file.
 
         **Who may call it:** the settings panel, from the click of the user on Apply, after the second click
         for what takes protection away. Nothing else: no tool, no MCP message, no text of a model, no timer
@@ -452,7 +465,19 @@ class Connection:
         in_use = self._in_use
         if in_use is None:  # nothing here uses the file, so there is nothing to allow
             return SettingsStore().change(edit)
-        load = in_use.apply_click(edit)
+        before: list[AppSettings] = []
+
+        def noted(settings: AppSettings) -> AppSettings:
+            before.append(settings)
+            return edit(settings)
+
+        load = in_use.apply_click(noted)
+        now = load.settings
+        chosen = now.stage_changes is not before[-1].stage_changes  # ``edit`` can run more than once
+        self._controller.allow_less(
+            now.stage_changes if chosen else None,
+            python_off=not (now.allow_python or now.allow_python_in_kit),
+        )
         self._clicked()
         return load
 
@@ -468,6 +493,8 @@ class Connection:
             self._clicked()
 
     def _clicked(self) -> None:
+        if self._controller.busy:
+            self._clicked_in_turn = True
         self._controller.approve_again()
         self.follow_settings()  # or before the next message, if a turn runs
 

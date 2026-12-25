@@ -492,6 +492,40 @@ async def test_a_question_about_the_stage_goes_away_when_another_one_is_open(
             assert desk.glass.question is None
 
 
+@pytest.mark.parametrize("request_", [edit(), CODE, MCP_CALL], ids=["edit", "code", "MCP"])
+@pytest.mark.parametrize("what", ["changes refused", "Python off"])
+async def test_a_question_goes_away_when_the_settings_come_to_refuse_its_call(
+    desk: Desk, request_: ApprovalRequest, what: str
+) -> None:
+    """The user went to the settings of the window while it waited."""
+    async with desk.asking(request_) as task:
+        await desk.looks()
+        if what == "changes refused":
+            by = DecidedBy.SETTING_DENY_ALL
+            desk.session.allow_less(StageChanges.DENY_ALL, python_off=False)
+        else:
+            by = DecidedBy.SETTING_PYTHON_OFF
+            desk.session.allow_less(None, python_off=True)
+        await desk.looks(1)
+        assert task.done() is (what == "changes refused" or request_ is CODE)
+        if task.done():
+            assert await task is AUTO_DENIED
+            assert desk.told == [by]
+            assert desk.glass.question is None
+
+
+async def test_a_yes_does_not_count_after_the_settings_refused(desk: Desk) -> None:
+    """Also before the next look at the card, and with the box for the session."""
+    async with desk.asking() as task:
+        await desk.looks()
+        desk.session.allow_less(StageChanges.DENY_ALL, python_off=False)
+        assert desk.click(remember=True)
+        assert await task is AUTO_DENIED
+    assert desk.told == [DecidedBy.SETTING_DENY_ALL]
+    desk.session.follow(StageChanges.ASK)
+    assert not desk.session.active
+
+
 async def test_a_question_that_is_cancelled_goes_away_and_the_next_one_comes(desk: Desk) -> None:
     async with desk.asking() as task:
         second = asyncio.create_task(desk.ask(CODE))

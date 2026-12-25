@@ -32,7 +32,8 @@ Which clicks count
 
 When a question goes away without an answer
     The turn was stopped, the time to answer ran out (``ToolExecutor``), the extension is closing, or, for a
-    call that acts on the stage, another stage is open. Then the call does not run.
+    call that acts on the stage, another stage is open. Or the user went to the settings of this window, and
+    one of them refuses the call now (``SessionApproval.refused_by``). Then the call does not run.
 
 One question at a time, in the order in which they came. A look costs a few numbers, and there are none while
 no question is open.
@@ -325,8 +326,9 @@ class WindowApproval(ApprovalGate):
                 decision = await self._answer_to(shown)
             finally:
                 self._put_away()
-            if decision is None:
-                request.tell(DecidedBy.NOBODY)
+            refused_by = self._session.refused_by(request)
+            if decision is None or refused_by is not None:
+                request.tell(refused_by or DecidedBy.NOBODY)
                 return ApprovalDecision.AUTO_DENIED
             # ``close`` denies what is open: the user did not.
             request.tell(DecidedBy.NOBODY if self._closed else DecidedBy.USER)
@@ -376,8 +378,9 @@ class WindowApproval(ApprovalGate):
         return shown.answer.result()
 
     def _look(self, shown: _Open) -> None:
-        view = self._view
-        if view is None or (shown.request.on_stage and shown.stage != self._session.stage_key()):
+        view, request = self._view, shown.request
+        is_elsewhere = request.on_stage and shown.stage != self._session.stage_key()
+        if view is None or is_elsewhere or self._session.refused_by(request) is not None:
             shown.set(None)
             return
         sight = view.question_sight()

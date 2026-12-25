@@ -140,7 +140,7 @@ class SettingsController:
         live: LiveController | None = None,
         mcp_servers: Callable[[], Iterable[McpServerState]] = tuple,
         change_settings: Callable[[SettingsEdit], SettingsLoad] | None = None,
-        on_saved: Callable[[], None] | None = None,
+        on_saved: Callable[[], str | None] | None = None,
         waiting: Callable[[], tuple[Waiting, ...]] = tuple,
         use_waiting: Callable[[Waiting], None] | None = None,
         environ: Mapping[str, str] | None = None,
@@ -155,7 +155,7 @@ class SettingsController:
         next time it reads the files. ``change_settings`` takes the place of ``SettingsStore.change``: the
         same argument, result and errors, for the same file. What the edit gives to the settings of the file
         is what the user clicked, and nothing else. ``on_saved`` is called after Apply and after a click that
-        saves or removes a key, when the files are written.
+        saves or removes a key, when the files are written. It can return what else to tell the user.
 
         ``waiting`` gives what the files say and this window does not use, as of now. It is called when the
         panel opens and after each of those clicks. ``use_waiting`` uses one of them in this window, because
@@ -583,7 +583,9 @@ class SettingsController:
         if not text or self._on_saved is None:
             return
         try:
-            self._on_saved()
+            note = self._on_saved()
+            if note and self._message == (text, Tone.GOOD):
+                self._message = f"{text} {note}", Tone.GOOD
         except Exception:  # the files are written, whatever the window makes of them
             _LOG.exception("LM Chat could not use the new settings in this window")
             self._complain("Saved, but this window could not use it. Turn LM Chat off and on.")

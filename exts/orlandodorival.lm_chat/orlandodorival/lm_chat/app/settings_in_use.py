@@ -21,7 +21,8 @@ So what a program does with a change depends on the field (``FELT``):
 
 ``compare`` decides that, and is pure. ``SettingsInUse`` keeps the settings of one program: its host calls
 ``look`` before each message, and never while a turn runs, so a turn ends with the settings that it began
-with. ``look`` costs one read of two small files, and nothing happens between two messages. The host loads
+with. In a window, a click that asks or refuses more counts in it all the same (``app.connection``).
+``look`` costs one read of two small files, and nothing happens between two messages. The host loads
 its settings with a function that puts the environment and the command line over the file, so what they say
 stays above the file all the time.
 

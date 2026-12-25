@@ -45,6 +45,8 @@ class DecidedBy(StrEnum):
     SETTING_DENY_ALL = "setting:deny-all"
     """``stage_changes`` of the settings file, where there is somebody to ask."""
     SETTING_APPROVE_WRITES = "setting:approve-writes"
+    SETTING_PYTHON_OFF = "setting:python-off"
+    """The user turned Python off in the settings of the window while the turn ran."""
     RULE_DENY_ALL = "rule:deny-all"
     RULE_APPROVE_WRITES = "rule:approve-writes"
     OPTION_DENY_ALL = "option:--deny-all"
@@ -154,6 +156,7 @@ class StageChanges(StrEnum):
 
 
 _STRICTEST_FIRST = (StageChanges.DENY_ALL, StageChanges.ASK, StageChanges.APPROVE_WRITES)
+_PYTHON = "run_python"
 
 STAGE_CHANGES_NOTES: dict[StageChanges, str] = {
     StageChanges.APPROVE_WRITES: "Stage changes run without asking (stage_changes in the settings file).",
@@ -221,9 +224,10 @@ class SessionApproval:
       the opt-in covers, and nothing else. DENY_ALL refuses every WRITE and EXTERNAL call.
 
     ``forget`` is the user who wants to be asked again: it withdraws both, but it does not lift DENY_ALL.
-    ``choose_again`` is the user who chose APPROVE_WRITES after that, with a click. A gate calls ``decide``
-    first, and asks the user if that is None. The host sets ``on_change`` to hear when one of the two is given
-    or ends.
+    ``choose_again`` is the user who chose APPROVE_WRITES after that, with a click. ``allow_less`` is the one
+    who chose less in the settings of the window: it counts at once, also in the turn that runs. A gate calls
+    ``decide`` first, and asks the user if that is None. While it asks, ``refused_by`` can come to say that
+    nobody has to answer any more. The host sets ``on_change`` to hear when one of the two is given or ends.
     """
 
     def __init__(self, stage_key: Callable[[], object] = _one_stage) -> None:
@@ -233,6 +237,7 @@ class SessionApproval:
         self._stage: object = None
         self._rule = StageChanges.ASK
         self._withdrawn = False
+        self._python_off = False  # the turn that runs has the tool still
 
     @property
     def rule(self) -> StageChanges:
@@ -255,10 +260,16 @@ class SessionApproval:
         """Whether ``request`` may run without asking the user."""
         return request.effect is ToolEffect.WRITE and not request.must_ask and self.active
 
+    def refused_by(self, request: ApprovalRequest) -> DecidedBy | None:
+        """The setting that refuses ``request`` now, whatever the user would answer, or None."""
+        if self._rule is StageChanges.DENY_ALL:
+            return DecidedBy.SETTING_DENY_ALL
+        return DecidedBy.SETTING_PYTHON_OFF if self._python_off and request.tool_name == _PYTHON else None
+
     def decide(self, request: ApprovalRequest) -> ApprovalDecision | None:
         """The answer to ``request`` that needs no question, or None: the gate has to ask the user."""
-        if self._rule is StageChanges.DENY_ALL:
-            request.tell(DecidedBy.SETTING_DENY_ALL)
+        if (refused_by := self.refused_by(request)) is not None:
+            request.tell(refused_by)
             return ApprovalDecision.AUTO_DENIED
         if not self.covers(request):
             return None
@@ -283,7 +294,21 @@ class SessionApproval:
         if rule is StageChanges.DENY_ALL or self._rule.allows_more_than(rule):
             self._given = False  # who allows less wants to be asked, and it does not come back by itself
         changed, self._rule = self._rule is not rule, rule
+        self._python_off = False  # the tools are those of the settings now
         self._tell_host(changed)
+
+    def allow_less(self, rule: StageChanges | None, *, python_off: bool) -> None:
+        """The user clicked in the settings of the window: what allows less than now counts at once.
+
+        ``rule`` is what they chose, if they did. ``python_off``: the settings do not have Python any more. A
+        turn can be running, with the tools that it began with. What allows more waits for ``follow``, also if
+        the user has changed their mind.
+        """
+        python_off = python_off or self._python_off
+        if rule is not None and not rule.allows_more_than(self._rule):
+            self.end_session()  # also if the rule was the same here: they want to be asked
+            self.follow(rule)
+        self._python_off = python_off
 
     def remember(self, stage: object) -> None:
         """Opt in for ``stage``, the key read when the request that the user answered arrived.
