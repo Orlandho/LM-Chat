@@ -16,11 +16,25 @@ A model that is not there yet (LMCHAT-105)
     rejects, an address where another web server answers. Nor is an unexpected error.
 
     Only connecting is tried again. A turn that a provider error ends is over: it may have changed the
-    stage, so nothing here sends it again. The graph stays, and the next message makes a new request to
-    a server that may be back.
+    stage, so nothing here sends it again, only the user (``ChatController.try_again``). The graph stays, and
+    the next message makes a new request to a server that may be back.
 
     Each reason why there is no connection is a warning once, not at every try, and the status changes
     only when the reason does. Then one line says that it is connected.
+
+"Ready" is true (LMCHAT-133)
+    A profile that names its model gives a graph without a word from the server (``Services.unasked``). So
+    this module asks it, once the graph is there: for its list of models, which costs nothing, for
+    ``app.status.STATUS_TIMEOUT_S`` at most. Until then the status is "Connecting...", and a message is sent
+    all the same. Any answer will do, also a refusal: some servers have no list, or keep it to themselves.
+    If nobody answers, the status says so, and it is asked again and again as above, with the graph in place.
+    It is the same after a turn that failed because nobody answered.
+
+    A turn is the better witness: one that got an answer ends all of that at once. The command line does not
+    ask first: its first message goes out at once, and tells.
+
+What is wrong is told in a card too (``app.problems``): why there is no connection, and which MCP servers did
+not start. "Try again" on it comes back to ``_try_again``.
 
 Settings that change while the window is open (LMCHAT-126)
     ``ServiceFactory.in_use`` has the settings that a graph is built with, if they are those of the user.
@@ -44,15 +58,19 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Coroutine, Sequence
+from dataclasses import replace
 from typing import Any, Protocol
 
 from ..agent.approval import ApprovalGate
 from ..domain.errors import LMChatError, ProviderError
+from ..domain.events import StreamError
 from .activity import flat_line
 from .chat import CONNECTING, ChatController
 from .compose import NoModelsError, Services, Sleep, close_resources
+from .problems import ModelServer, Retry, connection_problem, mcp_problem
 from .settings import SettingsEdit, SettingsLoad, SettingsStore
 from .settings_in_use import SettingsInUse, Waiting
+from .status import is_unreachable
 
 __all__ = ["RETRY_WAIT_MAX_S", "RETRY_WAIT_S", "Connection", "ServiceFactory"]
 
@@ -71,6 +89,11 @@ class ServiceFactory(Protocol):
     @property
     def in_use(self) -> SettingsInUse | None:
         """The settings of the user that ``build`` takes, which can change later. None: they are fixed."""
+        return None
+
+    @property
+    def server(self) -> ModelServer | None:
+        """The server of the model that ``build`` connects to, for the texts about it. None: not known."""
         return None
 
     async def build(self, approval: ApprovalGate | None) -> Services:
@@ -121,9 +144,13 @@ class Connection:
         self._running: set[asyncio.Task[None]] = set()  # every task of this object that is not done
         self._reasons: set[str] = set()  # why there is no connection, as logged since the last one
         self._reason = ""  # that of the last try
+        self._answers = False  # the server of the model did, the last time that anybody heard of it
+        self._heard = 0  # how many times a turn got an answer
         self._closing: asyncio.Task[None] | None = None
         controller.before_message = self.follow_settings
         controller.on_ask_again = self._ask_again
+        controller.after_turn = self._after_turn
+        controller.on_try_again = self._try_again
 
     @property
     def services(self) -> Services | None:
@@ -147,6 +174,7 @@ class Connection:
         self._factory = factory
         self._reasons.clear()
         self._reason = ""
+        self._answers = False
         # Its own task, so the old graph closes even if the try is cancelled before it first runs (a
         # newer ``connect``, or ``close``).
         old, self._services = self._services, None
@@ -190,47 +218,118 @@ class Connection:
             services = await factory.build(self._approval)
         except LMChatError as exc:
             if self._counts(number):
-                self._failed(str(exc), try_again=_waiting_can_help(exc))
+                self._failed(exc, try_again=_waiting_can_help(exc))
             return
-        except Exception:
+        except Exception as exc:
             _LOG.exception("LM-Chat could not build its services")
             if self._counts(number):
                 self._end_retries()
-                self._controller.not_connected("Not connected: startup failed. See the log for details.")
+                text = "Not connected: startup failed. See the log for details."
+                self._controller.not_connected(text, problem=connection_problem(exc, text, self._server))
             return
         if not self._counts(number):  # the app quit, or connected again, while the graph was being built
             await close_resources(services.resources)
             return
         self._end_retries()
-        if self._reasons:
-            _LOG.info("LM-Chat is connected now: %s", flat_line(services.description))
+        if not services.unasked:  # it gave its list of models
+            self._note_answer(services)
         self._use(services)
         if services.notice:
             self._controller.notify(services.notice)
+        if services.status is not None:
+            self._controller.show_mcp_problem(mcp_problem(services.status.mcp_servers))
+            services.status.on_late_start(self._mcp_server_started)
+        if services.unasked:
+            await self._ask(number)
 
     def _use(self, services: Services) -> None:
         self._services = services
-        self._controller.attach(services.loop, services.description, services.stage_changes)
+        self._controller.attach(
+            services.loop,
+            services.description,
+            services.stage_changes,
+            server=replace(self._server, model=services.model),
+            answers=self._answers,
+        )
+
+    @property
+    def _server(self) -> ModelServer:
+        return (None if self._factory is None else self._factory.server) or ModelServer()
+
+    def _mcp_server_started(self) -> None:
+        """One that did not start runs at last."""
+        status = None if self._services is None else self._services.status
+        if status is not None:
+            self._controller.show_mcp_problem(mcp_problem(status.mcp_servers), is_news=False)
+
+    async def _ask(self, number: int) -> None:
+        """Ask the server of the model in use whether it is there, for the ``connect`` of this ``number``."""
+        status = None if self._services is None else self._services.status
+        heard = self._heard
+        error: ProviderError | None = None
+        try:
+            if status is not None:
+                error = await status.unreachable()
+        except Exception:  # the message of the user finds out
+            _LOG.exception("LM-Chat could not ask whether the server of the model is there")
+        if not self._counts(number) or heard != self._heard:  # a turn got an answer meanwhile
+            return
+        if error is None:
+            self._reachable()
+        else:
+            self._failed(error, try_again=error.retryable)
+
+    def _reachable(self) -> None:
+        """The server of the model in use answers."""
+        self._end_retries()
+        if self._services is not None:
+            self._note_answer(self._services)
+            self._controller.reachable()
+
+    def _note_answer(self, services: Services) -> None:
+        if self._reasons:
+            _LOG.info("LM-Chat is connected now: %s", flat_line(services.description))
+        self._reasons.clear()
+        self._reason = ""
+        self._answers = True
+
+    def _after_turn(self, error: StreamError | None) -> None:
+        """A turn ended, with the ``error`` of the server if it failed."""
+        if error is not None and is_unreachable(error):
+            lost = ProviderError(error.kind, error.message, status=error.status, retryable=error.retryable)
+            self._failed(lost, try_again=error.retryable)
+        else:
+            self._heard += 1
+            self._reachable()
 
     def _counts(self, number: int) -> bool:
         """Whether the result of a try for that ``connect`` is still wanted."""
         return number == self._number and self._closing is None
 
-    def _failed(self, reason: str, *, try_again: bool) -> None:
+    def _failed(self, error: LMChatError, *, try_again: bool) -> None:
+        """There is no connection, or, with a graph, nobody can reach the server of its model."""
+        reason, server = str(error), self._server
+        if self._services is not None and server.host not in reason:
+            reason = f"{server.host}: {reason}"
         is_new = reason not in self._reasons and len(self._reasons) < _MAX_REASONS
         text = f"{reason.rstrip('.')}. LM Chat keeps trying." if try_again else reason
         if is_new or not try_again:
             self._reasons.add(reason)
             _LOG.warning("LM-Chat is not connected: %s", flat_line(text))
+        # One of them can come back: a server that was busy goes away again.
+        show = not try_again or (reason != self._reason and reason in self._reasons)
+        self._reason = reason
+        self._answers = False
         if not try_again:
             self._end_retries()
-            self._controller.not_connected(f"Not connected: {text}")
-            return
-        # One of them can come back: a server that was busy goes away again.
-        show = reason != self._reason and reason in self._reasons
-        self._reason = reason
-        self._controller.not_connected(f"Not connected: {text}", self._try_now, show=show)
-        if self._retries is None:
+        status = f"Not connected: {text}"
+        problem = connection_problem(error, reason, server, keeps_trying=try_again)
+        if self._services is None:
+            connect_now = self._try_now if try_again else None
+            self._controller.not_connected(status, connect_now, show=show, problem=problem)
+        else:
+            self._controller.unreachable(status, problem, show=show)
+        if try_again and self._retries is None:
             self._retries = self._start(self._keep_trying())
 
     async def _keep_trying(self) -> None:
@@ -245,9 +344,28 @@ class Connection:
         """Wait for the try that runs, or for a new one. It goes on if the caller is cancelled."""
         if self._retries is None or self._factory is None:
             return  # the last try ended them just before a message that waited for the next one got here
+        await asyncio.shield(self._next_try(self._factory))
+
+    def _next_try(self, factory: ServiceFactory) -> asyncio.Task[None]:
+        """The try that runs, or a new one: to connect, or to reach the server if there is a graph."""
         if self._try is None or self._try.done():
-            self._try = self._start(self._build(self._factory, self._number))
-        await asyncio.shield(self._try)
+            number = self._number
+            work = self._build(factory, number) if self._services is None else self._ask(number)
+            self._try = self._start(work)
+        return self._try
+
+    def _try_again(self, what: Retry) -> None:
+        """The user clicked "Try again" on the card of a problem with the connection."""
+        number = self._number
+        self.follow_settings()
+        if self._factory is None or self._number != number:
+            return  # the settings changed, and it connects already
+        if what is Retry.CONNECTION or self._retries is None:
+            self._connect_again()
+        else:
+            self._reason = ""  # so that the status says it again if it is the same one
+            self._controller.set_status(CONNECTING)
+            self._next_try(self._factory)
 
     # Settings that change
 

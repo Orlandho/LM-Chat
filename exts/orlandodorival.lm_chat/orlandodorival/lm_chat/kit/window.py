@@ -20,6 +20,8 @@ both without Kit, where pytest covers them. The colors are in ``_theme``. Here i
       chat gives its room to it, the header and the status say so, a new line of the chat does not push it
       away, and "Show it" leads back to it. ``app.window_approval`` decides all of it: here is only how it is
       drawn, and where it is now (``question_sight``).
+    - What went wrong is told in a card at the end of the chat, above that question (``problems``). "Open
+      settings" on it is there only if somebody gave it something to do (``on_fix``).
     - In a narrow window, a ``ui.Label`` wraps. A button and a folded line cannot, so their text is cut to the
       width of the window (``_display.fitted``), again each time it changes.
 """
@@ -36,6 +38,8 @@ from omni import ui
 from ..agent.events import AgentEvent
 from ..app.chat import DISCARD_LABEL, ChatController, ChatView
 from ..app.history import SessionSummary
+from ..app.panel_state import Tab
+from ..app.problems import Problem
 from ..app.sessions import describe_session, filter_sessions
 from ..app.window_approval import Question, QuestionView, Sight, WindowApproval, status_while_asking
 from ..domain.messages import Message
@@ -43,6 +47,7 @@ from ._display import CHARACTER_PX, displayable, fitted
 from ._plan import Canvas, Item, Shape, TranscriptPlan
 from ._theme import SETTINGS_ICON, STYLE, WINDOW_STYLE
 from .approval import ApprovalCard
+from .problems import ProblemCards
 
 WINDOW_TITLE = "LM Chat"
 PROMPT_HINT = "Ask about the stage"
@@ -195,17 +200,23 @@ class _Fold:
 class _TranscriptCanvas(Canvas):
     """Draws the items of the chat, in the current omni.ui container. ``width`` is for the folded lines.
 
-    Below them there is room for the card of a question, so that it is always the last thing, also when a
-    notice comes while it waits.
+    Below them there is room for the cards about problems, and for the card of a question, so that it is
+    always the last thing, also when a notice comes while it waits.
     """
 
-    def __init__(self, width: float) -> None:
+    def __init__(
+        self,
+        width: float,
+        try_again: Callable[[Problem], None],
+        on_fix: Callable[[Tab], None] | None,
+    ) -> None:
         self._scroll = ui.ScrollingFrame(
             horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
             identifier="lm_chat_transcript_scroll",
         )
         with self._scroll, _margins(), ui.VStack(height=0, spacing=10):
             self._column = ui.VStack(height=0, spacing=10, identifier="lm_chat_transcript")
+            self.problems = ProblemCards(try_again, on_fix)
             self._card_room = ui.VStack(height=0, visible=False)
         self._width = width
         self._drawn: dict[Item, _Text | _Fold] = {}
@@ -226,7 +237,7 @@ class _TranscriptCanvas(Canvas):
             drawn = _Fold(item, self._width) if item.folds else _Text(item)
         self._drawn[item] = drawn
         if self._card is None:
-            drawn.scroll_here()
+            (self.problems if self.problems.shown else drawn).scroll_here()
         elif self.card_in_sight:
             self._card.scroll_here(end=False)
 
@@ -280,7 +291,8 @@ class ChatWindow(ChatView, QuestionView):
 
     ``build_section`` draws one more section, below the saved chats (``kit.live``). ``approval`` asks the
     user in this window. ``on_settings`` is what the gear does, and ``on_model`` a click on the name of the
-    model. Without them, neither is drawn.
+    model. ``on_fix`` is what "Open settings" does on the card of a problem: it gets the tab with what can
+    help. Without them, none of the three is drawn.
 
     Whatever takes the place of the chat in this window has to make room for it in ``show_question``, and
     while it is there, ``question_sight`` has to say that the card cannot be seen.
@@ -294,6 +306,7 @@ class ChatWindow(ChatView, QuestionView):
         approval: WindowApproval | None = None,
         on_settings: Callable[[], None] | None = None,
         on_model: Callable[[], None] | None = None,
+        on_fix: Callable[[Tab], None] | None = None,
     ) -> None:
         self._controller = controller
         self._prompt = ui.SimpleStringModel("")
@@ -323,7 +336,7 @@ class ChatWindow(ChatView, QuestionView):
                 self._section = section = ui.VStack(height=0)
                 with section, _margins():
                     build_section()
-            self._canvas = _TranscriptCanvas(self._width - _AROUND_FOLD)
+            self._canvas = _TranscriptCanvas(self._width - _AROUND_FOLD, self._on_try_again, on_fix)
             self._build_discard_offer()
             self._build_approval_row()
             self._build_status()
@@ -588,6 +601,7 @@ class ChatWindow(ChatView, QuestionView):
             self._prompt_sub = None
         self._plan.clear()
         self._canvas.hide_card()
+        self._canvas.problems.destroy()
         self._canvas.clear()
         self._rows.clear()
         self._chats = None
@@ -658,6 +672,10 @@ class ChatWindow(ChatView, QuestionView):
     def show_busy(self, busy: bool) -> None:
         """See ``ChatView.show_busy``."""
         self._stop.visible = busy
+
+    def show_problems(self, problems: Sequence[Problem]) -> None:
+        """See ``ChatView.show_problems``."""
+        self._canvas.problems.show(problems)
 
     # QuestionView
 
@@ -788,6 +806,12 @@ class ChatWindow(ChatView, QuestionView):
 
     def _on_stop(self) -> None:
         self._controller.stop()
+
+    def _on_try_again(self, problem: Problem) -> None:
+        typed = self.prompt_text()
+        left = self._controller.try_again(problem, typed)
+        if left != typed:
+            self.set_prompt_text(left)
 
     def _on_show_question(self) -> None:
         if self._approval is not None:

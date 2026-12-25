@@ -20,6 +20,7 @@ from ..domain.messages import Message
 from .activity import flat_line
 from .chat import END_NOTICES, ChatView
 from .history import SessionSummary
+from .problems import Problem, error_text
 
 _LOG = logging.getLogger(__name__)
 
@@ -48,7 +49,7 @@ class LogView(ChatView):
         if not isinstance(event, TurnFinished):
             return
         if event.error is not None:
-            _log(logging.WARNING, f"Provider error ({event.error.kind.value}): {event.error.message}")
+            _log(logging.WARNING, error_text(event.error))
         for notice in (answer_notice(event), END_NOTICES.get(event.reason)):
             if notice:
                 _log(logging.WARNING, notice)
@@ -81,3 +82,6 @@ class LogView(ChatView):
 
     def show_busy(self, busy: bool) -> None:
         """See ``ChatView.show_busy``: the status says it."""
+
+    def show_problems(self, problems: Sequence[Problem]) -> None:
+        """See ``ChatView.show_problems``: the status, the turn and the MCP hub said it in the log."""

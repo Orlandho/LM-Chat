@@ -404,18 +404,40 @@ def test_what_a_request_that_did_not_fit_showed_stays_above_the_notice() -> None
 # The end of a turn
 
 
-def test_the_end_of_a_turn_says_what_went_wrong() -> None:
+def test_what_went_wrong_stays_in_the_chat_when_its_card_goes() -> None:
+    """A card below the chat says it, until the next turn takes the card away (LMCHAT-133)."""
     paper = Paper()
     plan = TranscriptPlan(paper)
     error = StreamError(ProviderErrorKind.SERVER, "Down.")
-    plan.show_event(TurnFinished(TurnEndReason.PROVIDER_ERROR, (Message.user("Go"),), error))
-    plan.show_event(TurnFinished(TurnEndReason.TOOL_BUDGET_EXHAUSTED, (Message.user("Go"),), no_answer=True))
-    kinds = [(item.blocks[-1].kind, item.blocks[-1].style) for item in paper.items]
-    assert kinds == [("error", "error"), ("notice", "notice"), ("notice", "notice")]
-    assert paper.lines()[0] == "text: Provider error (server): Down."
-    assert "tool round limit" in paper.lines()[2]
+    limit = TurnFinished(TurnEndReason.TOOL_BUDGET_EXHAUSTED, (Message.user("Go"),), no_answer=True)
+    plan.turn_started("One")
+    plan.show_event(TurnFinished(TurnEndReason.PROVIDER_ERROR, (Message.user("One"),), error))
+    assert paper.lines() == ["card: One"]
+    plan.turn_started("Two")
+    plan.show_event(limit)
+    assert paper.lines()[1:3] == ["text: Provider error (server): Down.", "card: Two"]
+    assert paper.lines()[3].startswith("text: Note: The model gave no answer")  # no card says that
+    plan.turn_started("Three")
     plan.turn_failed("A bug.")
-    assert (paper.items[-1].blocks[-1].style, paper.lines()[-1]) == ("error", "text: A bug.")
+    plan.turn_started("Four")
+    assert paper.lines()[4:] == [
+        "text: Note: Stopped calling tools: the tool round limit was reached.",
+        "card: Three",
+        "text: A bug.",
+        "card: Four",
+    ]
+    ends = [item.blocks[-1] for item in paper.items if item.shape is Shape.TEXT]
+    kinds = [("error", "error"), ("notice", "notice"), ("notice", "notice"), ("error", "error")]
+    assert [(block.kind, block.style) for block in ends] == kinds
+
+
+def test_what_went_wrong_does_not_go_to_another_chat() -> None:
+    paper = Paper()
+    plan = TranscriptPlan(paper)
+    plan.turn_failed("A bug.")
+    plan.show_messages(())
+    plan.turn_started("One")
+    assert paper.lines() == ["card: One"]
 
 
 # How much there is to draw
