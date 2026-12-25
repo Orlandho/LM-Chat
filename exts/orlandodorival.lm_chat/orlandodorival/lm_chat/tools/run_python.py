@@ -174,6 +174,8 @@ def _risk_warnings(code: str, process: str, *, keeps_state: bool) -> list[str]:
         tree = ast.parse(code, "<run_python>", "exec")
     except SyntaxError as exc:
         return [f"line {exc.lineno or 0}: syntax error: {exc.msg}"]
+    except (RecursionError, MemoryError, ValueError) as exc:  # code that a scene brings can be made for this
+        return [f"the code cannot be checked, because Python cannot read it ({type(exc).__name__})"]
     for node in ast.walk(tree):
         line = getattr(node, "lineno", 0)
         message: str | None = None

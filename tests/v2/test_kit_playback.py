@@ -555,6 +555,16 @@ async def test_a_yes_covers_only_the_code_that_was_shown() -> None:
     await until(lambda: len(kit.gate.requests) == 2)
 
 
+async def test_code_that_python_cannot_read_stops_no_question() -> None:
+    kit = Omniverse(SetScript("/World/A", "x = " + "1 + " * 20_000 + "1"), LIFT)
+    kit.press_play()
+    await until(lambda: bool(kit.gate.open))
+    assert "the code cannot be checked" in kit.gate.requests[0].summary
+    await kit.gate.answer(ApprovalDecision.DENIED)
+    await until(lambda: len(kit.gate.requests) == 2)
+    assert LIFT.code in kit.gate.requests[1].summary
+
+
 async def test_a_yes_after_stop_waits_for_the_next_play() -> None:
     kit = Omniverse(LIFT)
     kit.press_play()
