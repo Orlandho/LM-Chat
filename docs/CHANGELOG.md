@@ -14,10 +14,16 @@ chat, and what the window of 1.2 had: copy, export and import, temperature and t
 ### Before you update
 
 - **One settings file now decides for the window, the command line and the MCP server for a file.** A file of 2.0 or 2.1
-  means the same as before. A permission that you turn on in the window also holds for `lmchat` and `lmchat-mcp` the
-  next time they start; their options still win for one run. (LMCHAT-124, LMCHAT-125)
-- **"Ready" now means that the server of the model answered.** LM Chat asks it for its list of models when it connects,
-  also if the settings name a model. It sends your key, and nothing of the chat or the stage. (LMCHAT-133)
+  means the same as before. What you allow or refuse in the window also holds for `lmchat` the next time it starts.
+  `lmchat-mcp` only takes the settings below "Other AIs on a saved file". Their options still win for one run, so give a
+  script the ones that it needs, such as `--ask` or `--read-only`. (LMCHAT-124, LMCHAT-125)
+- **In the window, "Ready" now means that the server of the model answered.** LM Chat asks it for its list of models
+  when it connects, also if the settings name a model. It sends your key, and nothing of the chat or the stage.
+  (LMCHAT-133)
+- **Keep a copy of your settings file in case you go back to 2.1.** That version does not know the new settings: it asks
+  about each change, saves the chats and starts your MCP servers, whatever they say. If the file has no `profiles` of
+  its own, 2.1 uses the built-in providers without what you changed in the window. It has no key that you saved in the
+  window, and to save one takes the old one out of the settings file. (LMCHAT-122, LMCHAT-123)
 - "Other AIs (MCP)" is no longer a section of the window. It is in the settings, on the tab MCP, and the header says
   "Other AIs: on" while it is on. (LMCHAT-131)
 
@@ -26,14 +32,15 @@ chat, and what the window of 1.2 had: copy, export and import, temperature and t
 - The window has a gear with all the settings, in five tabs: Model, Permissions, MCP, Limits and General. What takes a
   protection away has its risk next to it and needs a second click. A change writes only what you changed in the
   file, also if another program changes it at the same time. (LMCHAT-122, LMCHAT-128, LMCHAT-129)
-- You can type an API key in the window. It is saved in a file of its own, `provider_keys.json`, that only your user can
-  read, for one provider and one server, and the command line uses it too. The window never shows it again. Environment
-  variables still come first. (LMCHAT-123)
+- You can type an API key in the window. It is saved as plain text in a file of its own, `provider_keys.json`, for one
+  provider and one server, and the command line uses it too. The file is next to the settings, in your user folder,
+  where other users of the computer cannot read it. The window never shows the key again. Environment variables still
+  come first. (LMCHAT-123)
 - "Find models" and "Test" ask the server that the button names, and only after a click. (LMCHAT-130)
 - Settings that were options of one run: what to do with changes of the stage (`stage_changes`), Python (`allow_python`),
-  whether to use MCP servers (`use_mcp_servers`), what the MCP server for a file may do (`file_server`), and whether to
-  save the chats (`save_history`). New options undo each one for a single run, such as `--ask`, `--no-run-python` and
-  `--read-only`. (LMCHAT-124, LMCHAT-125)
+  whether to use MCP servers (`use_mcp_servers`) and what the MCP server for a file may do (`file_server`). New options
+  undo them for a single run: `--ask`, `--no-run-python`, `--with-mcp`, `--read-only` and `--no-save-on-exit`.
+  `save_history` says whether the window saves the chats. (LMCHAT-124, LMCHAT-125)
 - Temperature and the longest answer, for each provider. Without them nothing is sent, as before. If a model does not
   take the temperature, LM Chat sends the message without it and says so once. (LMCHAT-134)
 - `mcp_start_timeout_s` sets how long an MCP server may take to start. (LMCHAT-65)
@@ -41,8 +48,9 @@ chat, and what the window of 1.2 had: copy, export and import, temperature and t
 - The tab Model says which model LM Studio has in its memory, and "Free memory" takes it out. It needs LM Studio 0.4 or
   later. (LMCHAT-135)
 - Chats can be exported to a file and imported, in the window under "Chats" and with `lmchat --list-chats`,
-  `--export-chat` and `--import-chat`. The file has no key. An imported chat never replaces another one. (LMCHAT-57)
-- **Window > LM Chat** opens the window again after you close it. (LMCHAT-137)
+  `--export-chat` and `--import-chat`. The file has all that was said in the chat, and none of the keys of your
+  settings. An imported chat never replaces another one. (LMCHAT-57)
+- **Window > LM Chat** opens the window again after you close it, in an app that has that menu. (LMCHAT-137)
 
 ### Changed
 
@@ -53,9 +61,10 @@ chat, and what the window of 1.2 had: copy, export and import, temperature and t
   (LMCHAT-112, LMCHAT-132)
 - An error is a card with one sentence, the details folded, "Try again", and "Open settings" when a setting can help.
   After an error, "Try again" tells the model what the failed turn had already changed. (LMCHAT-133)
-- Programs that are open use a change of the settings from their next message, and say so. What allows less counts at
-  once. What allows more waits for a click in that window or for the next start, so nothing that a running agent does
-  widens its own permissions. (LMCHAT-126)
+- Programs that are open use a change of the settings from their next message, and say so. In the window where you
+  click, what allows less counts at once. What allows more waits for a click in that window or for the next start, so
+  nothing that a running agent does widens its own permissions. Whether to save the chats waits for the next start.
+  (LMCHAT-126)
 - A slow MCP server no longer holds back the chat. After 8 seconds you can start with the tools that are ready, and the
   others come with a later message. `--prompt` and scripts still wait for all of them. (LMCHAT-65)
 - LM Chat opens at once also with hundreds of long chats that it has not listed before. (LMCHAT-48)
@@ -67,7 +76,7 @@ chat, and what the window of 1.2 had: copy, export and import, temperature and t
   could lose text or stop a turn. (LMCHAT-48)
 - An answer cut by its maximum length says where to change it, and still says so when you open the chat again.
   (LMCHAT-134)
-- The card about an MCP server that did not start could go away too early when another one started. (LMCHAT-133)
+- `/status` could say that an MCP server runs while it still failed to start. (LMCHAT-133)
 
 ### Known gaps
 

@@ -18,7 +18,10 @@ A window with its own settings, and approvals and errors inside the chat.
 
 Before you update
 
-- A permission that you turn on in the window also holds for the command line and the MCP server for a file.
+- What you allow or refuse in the window also holds for the command line. The MCP server for a file has settings of its
+  own, on the tab MCP.
+- If you go back to 2.1, it does not know the new settings, nor a key that you saved in the window. Keep a copy of your
+  settings file.
 - "Other AIs (MCP)" is now in the settings, on the tab MCP.
 
 ## 2.1.0

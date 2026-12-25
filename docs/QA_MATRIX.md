@@ -58,10 +58,12 @@ Where it runs:
 
 The Kit suite has 176 tests (saved chats 39, smoke 28, scene gateway 24, look of the window 20, acceptance 13, settings
 page 13, MCP server for the open stage 10, Python executor 7, menu entry 7, scene editing 5, no window 5, error cards
-5). It has not run with the window of 2.2.0: its new look (LMCHAT-82), its settings (LMCHAT-129), and the approvals
-(LMCHAT-132) and errors (LMCHAT-133) in the chat. On the maintainer's machine, with Windows, at commit 5036c76
-(2026-12-24), its 118 tests of then all passed on Kit 110.4.1 and 110.4.2. On 107.3.7, 117 passed and one was skipped:
-it needs the limit of undo steps that newer Kit versions have. LM Chat left no error in the log.
+5). It has not run with the window of 2.2.0: its new look (LMCHAT-82), its settings (LMCHAT-129), the approvals
+(LMCHAT-132) and errors (LMCHAT-133) in the chat, to export and import a chat (LMCHAT-57), and the entry in the menu
+Window (LMCHAT-137). One test of that entry is skipped where Kit has no copy of `omni.kit.menu.utils`. On the
+maintainer's machine, with Windows, at commit 5036c76 (2026-12-24), its 118 tests of then all passed on Kit 110.4.1 and
+110.4.2. On 107.3.7, 117 passed and one was skipped: it needs the limit of undo steps that newer Kit versions have. LM
+Chat left no error in the log.
 
 Also for 2.1.0, on the same machine, a script drove Kit from the inside, mostly with its window hidden. The clicks and
 the keys were those of Kit's own UI test tools, not of a person. The chat used LM Studio with a local model
