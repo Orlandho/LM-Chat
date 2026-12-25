@@ -34,8 +34,8 @@ release. What has not been done yet is in [Status and limits](#status-and-limits
 | Capability | Code | Proof |
 |---|---|---|
 | **Agent with tools.** A streaming loop with budgets for tool rounds, repairs of invalid calls and calls per round. The loop, not the prompt, asks the user before each call that changes the scene or acts outside it; only scene changes can be accepted in advance. | [`tool_calling_loop.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/agent/tool_calling_loop.py), [`tool_executor.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/agent/tool_executor.py) | [`tests/v2/agent/`](tests/v2/agent), [live CLI runs](docs/acceptance/cli-lm-studio.md) |
-| **OpenAI, Anthropic and Gemini APIs.** Streaming and parallel tool calls. Signed or encrypted reasoning is sent back where the API needs it. Official SDKs in TypeScript; plain HTTP in Python, because Kit bundles its own packages. The TypeScript agent uses OpenAI's Responses API. The OpenAI adapter in Python uses Chat Completions, so it also serves LM Studio and Ollama; with current OpenAI models it uses tools [without reasoning](docs/CONFIGURATION.md#providers), and models that take tools only in the Responses API do not work with it. | Python: [`providers/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/providers); TypeScript: [`src/providers/`](ts/agent/src/providers) | Python: [`tests/v2/providers/`](tests/v2/providers); TypeScript: [`tests/providers/`](ts/agent/tests/providers). Live with Claude and a local model only: [live runs](#live-runs) |
-| **MCP server.** The scene tools on the official Python SDK. Read-only unless started with `--allow-writes`; never writes the input file. | [`mcp_server/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/mcp_server) | [`tests/v2/mcp_server/`](tests/v2/mcp_server), [end-to-end tests](ts/agent/tests/lm-chat-server.e2e.ts) with the TypeScript agent, [live with Claude](ts/agent/README.md#claude) |
+| **OpenAI, Anthropic and Gemini APIs.** Streaming and parallel tool calls. Signed or encrypted reasoning is sent back where the API needs it. Official SDKs in TypeScript; plain HTTP in Python, because Kit bundles its own packages. The TypeScript agent uses OpenAI's Responses API. The OpenAI adapter in Python uses Chat Completions, so it also serves LM Studio and Ollama; with current OpenAI models it uses tools [without reasoning](docs/CONFIGURATION.md#providers), and models that take tools only in the Responses API do not work with it. | Python: [`providers/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/providers); TypeScript: [`src/providers/`](ts/agent/src/providers) | Python: [`tests/v2/providers/`](tests/v2/providers); TypeScript: [`tests/providers/`](ts/agent/tests/providers). Live with Claude, Gemini and a local model, not with OpenAI: [live runs](#live-runs) |
+| **MCP server.** The scene tools on the official Python SDK. Read-only unless started with `--allow-writes`; never writes the input file. | [`mcp_server/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/mcp_server) | [`tests/v2/mcp_server/`](tests/v2/mcp_server), [end-to-end tests](ts/agent/tests/lm-chat-server.e2e.ts) with the TypeScript agent, [live with Claude and Gemini](ts/agent/README.md#live-edit-runs) |
 | **MCP server for the open stage.** Claude Code, Codex or another AI on the same computer works on the stage that is open in Omniverse. Off by default; the user approves each change in Omniverse, and each one is one undo step. | [`live_server/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/live_server) | [`tests/v2/live_server/`](tests/v2/live_server), [`test_live_server.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/tests/test_live_server.py) in Kit, [tried with Claude Code](docs/QA_MATRIX.md) |
 | **MCP client for Kit.** Own stdio client, because the official SDK conflicts with packages Kit bundles. | [`tools/mcp.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/mcp.py) | [`test_mcp.py`](tests/v2/tools/test_mcp.py) |
 | **TypeScript agent.** The same loop design in strict TypeScript, with approval and an MCP client. | [`ts/agent/`](ts/agent/README.md) | [`ts/agent/tests/`](ts/agent/tests), run in [CI](https://github.com/Orlandho/LM-Chat/actions/workflows/test.yml) with a coverage gate |
@@ -59,20 +59,23 @@ this repository, failures included. In the 1 of 5, two attempts failed before th
 | | | Two read-only questions | 1 of 3, and 1 of 1 |
 | `gemma-4-12b-qat`, local | Kit 107.3.7, scripted input, no visible window ([record](docs/acceptance/kit-lm-studio.md)) | Ten scenarios: loading, chat, read, edit and undo, deny, stop, `run_python`, MCP server, server off, change of provider | 10 of 10, one run each |
 | Claude Haiku 5.5 | Kit 107.3.7, scripted input, visible window ([record](docs/acceptance/kit-claude.md)) | Frame-time runs: twelve approved moves of one prim, and twelve text answers | 12 of 12 moves; the answers were checked only for length |
-| OpenAI and Gemini models | None | | No live call has succeeded yet |
+| `gemini-3.5-flash-lite` | Python adapter, outside Kit ([record](docs/acceptance/gemini.md#the-adapter)) | Three calls: one that uses a tool, the answer to its result, and a follow-up | 3 of 3, one run |
+| `gemini-3.5-flash-lite` | TypeScript agent and LM Chat's MCP server ([record](ts/agent/README.md#gemini)) | A full edit, saved | 1 of 1 |
+| `gemini-3.5-flash-lite` | Kit 107.3.7, scripted input, no visible window ([record](docs/acceptance/gemini.md#in-kit)) | The seven scenarios that depend on the model: chat, read, edit and undo, deny, stop, `run_python`, MCP server | 7 of 7, one run each |
+| OpenAI models | None | | No live call has succeeded yet |
 
 ### Test counts
 
-Measured in [CI](https://github.com/Orlandho/LM-Chat/actions/runs/51607757856) on Linux at commit
-`43b7a49` (2026-12-24), the code of 2.1.0:
+Measured in [CI](https://github.com/Orlandho/LM-Chat/actions/runs/51628917117) on Linux at commit
+`5036c76` (2026-12-24), the code of 2.1.0:
 
 | Suite | Result | Reproduce |
 |---|---|---|
-| Python | 4,966 passed, 3 skipped; 97.2% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
+| Python | 4,986 passed, 3 skipped; 97.2% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
 | TypeScript | 287 passed, 1 skipped; 96.7% of lines | `npm run check` in `ts/agent` |
 | TypeScript agent with the MCP server | 26 passed | `npm run test:e2e` in `ts/agent` |
 
-On Windows, in the same run, 4,910 Python tests passed and 59 were skipped, nearly all because they check
+On Windows, in the same run, 4,930 Python tests passed and 59 were skipped, nearly all because they check
 signals, processes, links or file permissions of Linux, or the Linux script of the Kit tests.
 
 The Kit tests need a Kit SDK, so CI does not run them;
@@ -238,19 +241,17 @@ This page is about version 2. The releases up to v1.2.0 are the old v1 code.
 
 Not done yet:
 
-- The release ZIP was installed and used in a clean Kit SDK 107.3.7, and it opens in clean SDKs
-  110.4.1 and 110.4.2, always without a visible window. That was with 2.0.1 and 2.0.2, not yet with 2.1.0
+- A ZIP built from the code of 2.1.0 opens in clean Kit SDKs 107.3.7 and 110.4.2, without a visible window
   ([QA matrix](docs/QA_MATRIX.md)). It has not been tried in a full Kit app such as USD Composer.
 - The [live runs](#live-runs) are few: they show that a path works, not how often. The
   [evaluation](#evaluation-results) has three runs per scenario and model.
-- What is new in 2.1.0 was tried in Omniverse on Windows with clicks and keys sent by a script, not by a person
-  ([what was tried](docs/QA_MATRIX.md)). Some of it has only automated tests there: long chats, a model or an MCP
-  server that starts late, and two Omniverse apps with the same chat. Codex has used the server for the open stage
-  only outside Omniverse.
+- Most of what is new in 2.1.0 was tried in Omniverse on Windows, with clicks and keys sent by a script, not by a
+  person ([what was tried](docs/QA_MATRIX.md)). The rest was not, for example an MCP server that goes down and
+  comes back. Codex has used the server for the open stage only outside Omniverse.
 - LM Chat has not run in Omniverse on Linux. The command line and the MCP server for a USD file run on Linux, but they
   do not use Omniverse.
-- Claude Code has connected to the MCP server for a USD file and listed its tools, but has not made an edit with
-  it. Claude Desktop has not been tried.
+- The MCP server for a USD file was tried with Claude Code on Windows: a read, an edit and its undo. Codex and Claude
+  Desktop have not been tried with it.
 - The MCP client has been used inside Kit with LM Chat's own server and with a small test server; not with
   other people's.
 - Kit versions other than 107.3.7, 110.4.1 and 110.4.2 are not tested. LM Chat does not refuse

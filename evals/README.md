@@ -136,7 +136,7 @@ temporary server error (twice at most); each attempt is checked and charged, and
 may have been processed is charged at its worst case. The prices were copied by hand from the
 official pages named there; check them again when `checked_on` is old.
 
-**To check in the first live run with Gemini:** whether the `completion_tokens` of its
+**To check in the first live evaluation with Gemini:** whether the `completion_tokens` of its
 OpenAI-compatible API include the thinking tokens. If not, a run through that API would
 underestimate the cost. The `gemini` preset uses the native API, where the adapter adds
 `thoughtsTokenCount` itself; compare its count with the provider's usage page too.

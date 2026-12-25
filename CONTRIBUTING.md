@@ -9,7 +9,7 @@ También puedes escribir en español, en issues, discussions y pull requests.
 
 - **Try it and tell us how it went.** There is no record yet of a run in a full Kit app such as USD
   Composer, of the Kit tests on Linux or on a Kit version that the README does not name, of a model in Ollama, or of
-  an MCP client such as Claude Desktop, and no call to an OpenAI or Gemini model has succeeded. Send a
+  an MCP client such as Claude Desktop, and no call to an OpenAI model has succeeded. Send a
   [compatibility report](https://github.com/Orlandho/LM-Chat/issues/new?template=compatibility_report.yml),
   even if everything worked.
 - **Report a bug** with the [bug form](https://github.com/Orlandho/LM-Chat/issues/new?template=bug_report.yml).
