@@ -74,7 +74,8 @@ def _nothing() -> None:
     """There is nothing to put back."""
 
 
-def _simulation() -> PhysxSimulation:
+def physx_simulation() -> PhysxSimulation:
+    """The physics engine of the app, on, off or missing."""
     return PhysxSimulation(
         cast("ExtensionManager", omni.kit.app.get_app().get_extension_manager()),
         lambda: cast("PhysxInterface", importlib.import_module(ENGINE_NAME).get_physx_interface()),
@@ -94,7 +95,7 @@ class PlaybackController:
         self._timeline = KitTimeline()
         self.playback = Playback(
             self._timeline,
-            _simulation(),
+            physx_simulation(),
             stage=lambda: cast("object", omni.usd.get_context().get_stage()),
             stage_key=KitSceneGateway().stage_key,
             gate=gate,
