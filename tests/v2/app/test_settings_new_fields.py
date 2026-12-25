@@ -454,9 +454,16 @@ def test_profile_changes_do_not_count_next_to_profiles(
         ('"allow_python_in_Kit ": "no"', OFF),
         ('"allowPython": 0, "allow_python_in_kit": true', OFF),
         ('"enable_run_python": null', OFF),
+        ('"alow_python": false', OFF),
+        ('"allow_phyton": false', OFF),
+        ('"python_enabled": false', OFF),
+        ('"disable_python": true', OFF),
+        ('"no_python": 1', OFF),
+        ('"disable_python": false', ON),
+        ('"enable_python": true', ON),
         ('"Allow_Python": true', ON),
         ('"Allow_Python": false, "allow_python": true', ON),
-        ('"python_notes": false', ON),
+        ('"allow_writes": false, "my_notes": "no"', ON),
     ],
 )
 def test_a_no_to_python_with_a_mistake_in_its_name_is_a_no(
@@ -464,4 +471,4 @@ def test_a_no_to_python_with_a_mistake_in_its_name_is_a_no(
 ) -> None:
     """Without the field Python is on, so the mistake would turn on what somebody wanted off."""
     assert _load(store, f'{{"schema_version": 2, {fields}}}').allow_python is offered
-    assert ("it is read as 'allow_python', so Python is off" in caplog.text) is not offered
+    assert ("it is read as a no to 'allow_python', so Python is off" in caplog.text) is not offered

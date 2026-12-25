@@ -329,7 +329,8 @@ async def test_the_permissions_of_the_file_hold_in_a_real_process(
     assert offered_kinds(crate_server.bodies[0]) == {"scene"}
     assert not (tmp_path / "pid.starts").exists()  # the MCP server was not started
     assert "Stage changes run without asking (stage_changes in the settings file)." in err.splitlines()
-    assert "| run_python: off (--enable-run-python, or allow_python in the settings file)\n" in err
+    off = "| run_python: off (--enable-run-python, or allow_python in the settings file)"
+    assert any(line.endswith(off) for line in err.splitlines())
 
 
 async def test_the_options_win_over_the_permissions_of_the_file_in_a_real_process(

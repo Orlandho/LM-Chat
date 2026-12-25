@@ -218,7 +218,7 @@ def _hidden_char_warnings(code: str) -> list[str]:
             names += f" and {len(found) - _MAX_HIDDEN_NAMES} more"
         warnings.append(
             f"line {number}: hidden characters {names}: the code may not run as it looks; "
-            "they are shown as escapes above"
+            "they are shown as escapes below"
         )
     if more:
         warnings.append(f"and {more} more line(s) with hidden characters")
@@ -363,7 +363,7 @@ class RunPythonTool(Tool):
         """
         code = _code_argument(arguments)
         warnings = lint(code, self._host.process)
-        lines = len(code.splitlines())
+        lines = len(_PYTHON_LINE.findall(code))
         parts = [f"{lines} line{'' if lines == 1 else 's'} of code."]
         if warnings:
             parts.append("Lint warnings (a usability check, not a safety guarantee):")

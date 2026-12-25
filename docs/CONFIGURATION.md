@@ -711,8 +711,8 @@ always on in Omniverse. From 2.2 on:
 | `"allow_python_in_kit": true` | Python stays on, and is on in the CLI too |
 | `"allow_python_in_kit": false` | Python stays off, and is off in the CLI too, until you turn it on. You put that line there, or it came with the example that this page had before 2.2 |
 
-- Any other value of `allow_python_in_kit`, or the field twice, counts as `false`, with a warning in the log. So does a
-  name that is almost one of the two, such as `Allow-Python`, unless its value is `true`.
+- Any other value of `allow_python_in_kit`, or the field twice, counts as `false`, with a warning in the log. So does
+  another name with `python` in it that says no, such as `"Allow-Python": false` or `"disable_python": true`.
 - If the file has `allow_python` too, that one decides, and `allow_python_in_kit` says nothing.
 - In versions before 2.2 the model told people to add `allow_python_in_kit` by hand, and a comma was often left out. So
   if the value is `true` or `false`, a comma that is missing before or after this field, or one too many after it, does

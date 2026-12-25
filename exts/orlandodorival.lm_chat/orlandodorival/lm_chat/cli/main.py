@@ -99,6 +99,23 @@ def _is_terminal(stream: TextIO) -> bool:
         return False
 
 
+def _is_screen(stream: TextIO) -> bool:
+    """Whether somebody sees what is written. Windows calls ``NUL`` a terminal too, but it has no size."""
+    if sys.platform == "win32" and _is_file(stream):
+        try:
+            os.get_terminal_size(stream.fileno())
+        except (OSError, ValueError):
+            return False
+    return _is_terminal(stream)
+
+
+def _is_file(stream: TextIO) -> bool:
+    try:
+        return stream.fileno() >= 0
+    except (OSError, ValueError):
+        return False
+
+
 def _exit_status(stop: SystemExit) -> int:
     code = stop.code
     if code is None:
@@ -263,7 +280,7 @@ class _Runner:
         gate = TerminalApprovalGate(
             reader,
             self._err,
-            interactive=_is_terminal(self._in) and _is_terminal(self._err),  # where the question is written
+            interactive=_is_terminal(self._in) and _is_screen(self._err),  # where the question is written
             policy=options.approval,
             stage_changes=self._settings.stage_changes,
             on_decision=sink.approval,

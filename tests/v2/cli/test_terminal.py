@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import os
 import sys
@@ -390,6 +391,34 @@ async def test_what_was_typed_before_the_question_does_not_answer_it() -> None:
         assert not asking.done()
         os.write(keyboard, b"n\ny\n")
         assert await asking is ApprovalDecision.DENIED
+    os.close(keyboard)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no pty; ``msvcrt`` drops the keys there")
+async def test_a_paste_that_the_terminal_does_not_hold_at_once_answers_nothing() -> None:
+    """The kernel holds some kilobytes. The rest of a long paste comes in as the lines before it are read."""
+    keyboard, terminal = os.openpty()
+    screen = Screen()
+    paste = b"make a crate\n" + b"y\n" * 60_000
+
+    def pastes() -> None:
+        with contextlib.suppress(OSError):  # closed at the end
+            for start in range(0, len(paste), 1024):
+                os.write(keyboard, paste[start : start + 1024])
+
+    writer = threading.Thread(target=pastes, daemon=True)
+    with os.fdopen(terminal, encoding="utf-8") as typed:
+        reader = LineReader(typed)
+        gate = TerminalApprovalGate(reader, screen, interactive=True)
+        writer.start()
+        assert await reader.readline() == "make a crate"
+        asking = asyncio.create_task(gate.request(EXTERNAL))
+        await asyncio.wait_for(screen.asks.wait(), 10)
+        await asyncio.sleep(0.3)
+        assert not writer.is_alive()
+        assert not asking.done()
+        os.write(keyboard, b"yes\n")
+        assert await asking is ApprovalDecision.APPROVED
     os.close(keyboard)
 
 

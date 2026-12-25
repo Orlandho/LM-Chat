@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+import select
 import sys
 import threading
 from collections.abc import Callable
@@ -34,6 +35,8 @@ from ..tools._text import reveal_hidden
 
 _EMOJI_JOINERS = re.compile("([\u200d\ufe0e\ufe0f])")
 _SHORT_LIMIT = 160
+_QUIET_S = 0.1
+"""How long nothing must come in before a question. A long paste reaches the terminal in parts."""
 
 _EFFECT_NOTES: dict[ToolEffect, str] = {
     ToolEffect.WRITE: "changes the stage in memory; the file is written only when you save",
@@ -67,18 +70,23 @@ def _resolve(future: asyncio.Future[str | None], value: str | None) -> None:
         future.set_result(value)
 
 
-def _flush(terminal: int) -> None:
-    """Drop what waits in the ``terminal``, the file descriptor of the input."""
+def _drop_typed(terminal: int) -> bool:
+    """Drop what waits in the ``terminal``, the file descriptor of the input. True if there was any."""
     if sys.platform == "win32":
         import msvcrt  # noqa: PLC0415 - each system has only one of the two
 
+        any_key = msvcrt.kbhit()
         while msvcrt.kbhit():
             msvcrt.getwch()
-    else:
-        import termios  # noqa: PLC0415
+        return any_key
+    import termios  # noqa: PLC0415
 
-        with contextlib.suppress(termios.error):
-            termios.tcflush(terminal, termios.TCIFLUSH)
+    any_line = bool(select.select([terminal], [], [], 0)[0])
+    try:
+        termios.tcflush(terminal, termios.TCIFLUSH)
+    except termios.error:  # the terminal is gone, and would look as if something waited for ever
+        return False
+    return any_line
 
 
 class LineReader:
@@ -93,16 +101,22 @@ class LineReader:
         self._stream = stream
         self._pending: asyncio.Future[str | None] | None = None
 
-    def forget_typed(self) -> None:
+    async def forget_typed(self) -> None:
         """Drop the lines that the user typed or pasted before now and nobody read yet.
 
-        They are no answer to a question that was not there. A stream that is not a terminal keeps its lines.
+        They are no answer to a question that was not there. It waits for the end of a paste. A stream that is
+        not a terminal keeps its lines, except one that was read for a question that is gone.
         """
-        if self._pending is not None and self._pending.done():
-            self._pending = None
         with contextlib.suppress(OSError, ValueError):
             if self._stream.isatty():
-                _flush(self._stream.fileno())
+                terminal = self._stream.fileno()
+                more = True
+                while more:
+                    _drop_typed(terminal)
+                    await asyncio.sleep(_QUIET_S)
+                    more = _drop_typed(terminal)
+        if self._pending is not None and self._pending.done():
+            self._pending = None
 
     async def readline(self) -> str | None:
         """The next line without its line ending; None at the end of the input."""
@@ -256,7 +270,7 @@ class TerminalApprovalGate(ApprovalGate):
             return ApprovalDecision.AUTO_DENIED, "no_terminal"
         offers_all = write and not why
         choices = "[y]es / [N]o / [a]ll stage changes this session" if offers_all else "[y]es / [N]o"
-        self._reader.forget_typed()
+        await self._reader.forget_typed()
         self._say(f"Approve {short(request.tool_name)}? {choices}: ")
         line = await self._reader.readline()
         request.tell(DecidedBy.NOBODY if line is None else DecidedBy.USER)

@@ -117,6 +117,7 @@ import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields, replace
+from difflib import get_close_matches
 from enum import StrEnum
 from pathlib import Path
 from typing import TypeVar, cast
@@ -214,18 +215,6 @@ _PERMISSIONS = frozenset(
     }
 )
 _OLD_PYTHON = "allow_python_in_kit"
-_LIKE_PYTHON = frozenset(
-    {
-        "allowpython",
-        "allowpythoninkit",
-        "allowrunpython",
-        "enablepython",
-        "enablerunpython",
-        "python",
-        "runpython",
-    }
-)
-"""What a name with a mistake in it is without its signs and capitals."""
 _PYTHON_FIELD = rf'"{_OLD_PYTHON}"\s*:\s*(?:true|false)'
 _PYTHON_THEN_FIELD = re.compile(rf'({_PYTHON_FIELD})(?=\s*")')
 _VALUE_THEN_PYTHON = re.compile(rf'(?<=[\w"\]}}])(?=\s*{_PYTHON_FIELD})')
@@ -1221,6 +1210,15 @@ def _fix_python_commas(text: str) -> str:
     return fixed
 
 
+def _is_no_to_python(name: str, value: JsonValue) -> bool:
+    """Whether a field that LM Chat does not have can be a no to Python: ``Allow-Python: false``."""
+    letters = re.sub(r"[\W_]+", "", name).lower()
+    if "python" not in letters and not get_close_matches(letters, ("allowpython",), cutoff=0.8):
+        return False
+    yes = not letters.startswith(("block", "deny", "disable", "forbid", "no", "without"))
+    return value is not yes
+
+
 def _python(data: JsonObject) -> bool:
     """``allow_python``, or the field of 2.1 for the same in a file without it. On without both.
 
@@ -1229,8 +1227,10 @@ def _python(data: JsonObject) -> bool:
     if "allow_python" in data:
         return _is_on(data, "allow_python", not_valid=False)
     for name, value in data.items():
-        if name != _OLD_PYTHON and value is not True and re.sub(r"[\W_]+", "", name).lower() in _LIKE_PYTHON:
-            _warn("settings: there is no field %r; it is read as 'allow_python', so Python is off", name)
+        if name != _OLD_PYTHON and _is_no_to_python(name, value):
+            _warn(
+                "settings: there is no field %r; it is read as a no to 'allow_python', so Python is off", name
+            )
             return False
     return _is_on(data, _OLD_PYTHON, default=True, not_valid=False)
 

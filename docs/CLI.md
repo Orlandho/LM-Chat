@@ -77,7 +77,7 @@ waits at most 8 s for MCP servers that are slow to start. The next line then say
 EXTERNAL call (`run_python`, MCP) shows the tool, its effect and what it would do, then asks
 `y/N` (`a` approves stage changes for the rest of the session). A change of the stage is shown with the value of
 now where that is certain: `Set /World/Lamp: inputs:intensity 6500 -> 3000`. The line that asks names the
-tool, and only what you type after it counts: a line that you typed or pasted before is dropped. When stdin or
+tool, and only what you type after it counts: what you typed or pasted before is dropped, so it comes after the end of a paste. When stdin or
 stderr, where the question is written, is not a terminal, nobody can answer, so those calls are denied.
 `--approve-writes` covers WRITE calls only: EXTERNAL calls are never approved without a `y` typed in a terminal. Control,
 bidirectional and invisible characters in what is shown are escapes (`\u202E`).
