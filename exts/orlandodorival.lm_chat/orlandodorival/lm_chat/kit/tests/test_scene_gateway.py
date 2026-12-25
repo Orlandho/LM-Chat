@@ -10,6 +10,7 @@ commands and methods of the stage object that ``omni.usd`` returns.
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 from collections.abc import Sequence
 from dataclasses import replace
@@ -18,6 +19,7 @@ from typing import Any, cast
 from unittest import mock
 
 import carb.settings
+import omni.kit.app
 import omni.kit.commands
 import omni.kit.test
 import omni.kit.undo
@@ -25,6 +27,8 @@ import omni.usd
 
 from orlandodorival.lm_chat.domain.errors import SceneApplyError, SceneUnsupportedError
 from orlandodorival.lm_chat.domain.scene import (
+    AddJoint,
+    Animate,
     ApplyResult,
     AssetAuditLimits,
     AssetRefKind,
@@ -33,13 +37,19 @@ from orlandodorival.lm_chat.domain.scene import (
     CreatePrim,
     DeletePrims,
     GroupPrims,
+    JointKind,
     MissingAsset,
     MovePrim,
     OldValue,
+    PhysicsBody,
     PrimDetail,
     PrimQuery,
+    ProgramTrial,
+    React,
     SceneOp,
     SetAttribute,
+    SetPhysics,
+    SetScript,
     SetTransform,
     SnapshotLimits,
 )
@@ -73,6 +83,16 @@ _OPS_AND_COMMANDS: tuple[tuple[SceneOp, str], ...] = (
     (MovePrim(_SPHERE, f"{_ROOT}/Ball"), "MovePrim"),
 )
 
+_LOGIC = f"{_ROOT}/Logic"
+
+# What makes a scene move (LMCHAT-140). Each one can come after those before it.
+_MOTION: tuple[SceneOp, ...] = (
+    Animate(_SPHERE, "translate", (0.0, 20.0), ((0.0, 0.0, 0.0), (0.0, 50.0, 0.0))),
+    SetPhysics(_CUBE, PhysicsBody.DYNAMIC, mass=2.0, friction=0.4, bounce=0.6),
+    AddJoint(f"{_ROOT}/Hinge", JointKind.HINGE, _CUBE, axis="y", lower=0.0, upper=90.0, motor_speed=30.0),
+    React(_CUBE, _SPHERE, 2.0, "visibility", "invisible"),
+    SetScript(_LOGIC, "def update(time, dt):\n    pass\n"),
+)
 
 _UNDO_LIMIT_SETTING = "/exts/omni.kit.commands/maxUndoStackSize"
 
@@ -100,6 +120,12 @@ def _entries_at_level(level: int) -> list[str]:
     return [
         str(getattr(entry, "name", "")) for entry in _undo_stack() if getattr(entry, "level", None) == level
     ]
+
+
+def _layers() -> tuple[str, str]:
+    """All that the user has: the file as it would be saved, and what is only of this session."""
+    stage = cast("Any", omni.usd.get_context().get_stage())
+    return str(stage.GetRootLayer().ExportToString()), str(stage.GetSessionLayer().ExportToString())
 
 
 def _add_yxz_camera(path: str, angles: tuple[float, float, float]) -> Any:  # noqa: ANN401 - a pxr Usd.Prim
@@ -256,6 +282,62 @@ class TestKitSceneGateway(omni.kit.test.AsyncTestCase):
         self.assertTrue(omni.kit.undo.undo())
         self.assertEqual(self._scene(), before)
         self.assertEqual(len(_undo_stack()), 0)
+
+    async def test_each_motion_op_is_one_undo_step_and_undo_and_redo_are_exact(self) -> None:
+        """Keys, physics, a joint, a reaction and a program, each on what the ones before it wrote.
+
+        The keys also make the scene longer. Undo puts back the length and the frames per second.
+        """
+        first = _layers()
+        for op in _MOTION:
+            entries, before = len(_undo_stack()), _layers()
+            self._gateway.apply([op])
+            after = _layers()
+            self.assertNotEqual(after, before, msg=repr(op))
+            names = [str(getattr(entry, "name", "")) for entry in _undo_stack()[entries:]]
+            self.assertEqual(names, ["Group", scene_gateway.AUTHOR], msg=repr(op))
+            for _ in range(2):
+                self.assertTrue(omni.kit.undo.undo())
+                self.assertEqual(_layers(), before, msg=f"undo of {op!r}")
+                self.assertTrue(omni.kit.undo.redo())
+                self.assertEqual(_layers(), after, msg=f"redo of {op!r}")
+        for _ in _MOTION:
+            self.assertTrue(omni.kit.undo.undo())
+        self.assertEqual(_layers(), first)
+        self.assertEqual(len(_undo_stack()), 0)
+
+    async def test_a_batch_that_moves_and_fails_leaves_the_layers_as_they_were(self) -> None:
+        """The last one is refused: the simulation decides where a dynamic body is, and not keys."""
+        before = _layers()
+        keys = Animate(_CUBE, "translate", (0.0, 1.0), ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0)))
+        with self.assertRaises(SceneApplyError) as raised:
+            self._gateway.apply([*_MOTION, keys])
+        self.assertEqual(raised.exception.failed_index, len(_MOTION))
+        self.assertIn("dynamic body", raised.exception.reason)
+        self.assertTrue(raised.exception.rolled_back)
+        self.assertEqual(_layers(), before)
+        self.assertEqual((len(_undo_stack()), len(_redo_stack())), (0, 0))
+
+    async def test_a_program_is_tried_and_everything_is_put_back(self) -> None:
+        """What it changed is said and not kept, and Undo has nothing of it."""
+        code = f"import sys\ndef update(time, dt):\n    scene.set('{_CUBE}', 'size', 5.0)\n"
+        self._gateway.apply([SetScript(_LOGIC, code)])
+        entries, before = len(_undo_stack()), _layers()
+        self.assertEqual(self._gateway.try_program(_LOGIC), ProgramTrial("", (f"{_CUBE}.size",)))
+        self.assertEqual((_layers(), len(_undo_stack())), (before, entries))
+
+    async def test_a_program_that_exits_in_its_trial_does_not_close_omniverse(self) -> None:
+        """Kit replaces ``sys.exit`` with one that closes the app, and then no other test would run."""
+        kits = sys.exit
+        for way in ("sys.exit()", "exit()", "quit()"):
+            self._gateway.apply([SetScript(_LOGIC, f"import sys\ndef update(time, dt):\n    {way}\n")])
+            before = _layers()
+            trial = self._gateway.try_program(_LOGIC)
+            self.assertIn("SystemExit", trial.fault if trial else "", msg=way)
+            self.assertEqual(_layers(), before, msg=way)
+        self.assertIs(sys.exit, kits)
+        for _ in range(3):
+            await omni.kit.app.get_app().next_update_async()  # Kit closes in a later frame
 
     async def test_set_transform_undo_is_exact_and_redo_reapplies_it(self) -> None:
         """Undo removes the xformOps a transform added; redo applies the transform again.
