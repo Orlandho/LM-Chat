@@ -78,7 +78,9 @@ class ApprovalRequest:
     empty, the user is asked even after opting in to approve WRITE calls. The gate calls ``tell``
     before it answers, with who or what decided. ``on_stage`` says that the call acts on the stage
     that was open when it was asked for, and on no other. ``changes`` is ``Tool.changes``: it reads the
-    stage, so the gate calls it, or ``text``, once, right before it shows the call.
+    stage, so the gate calls it, or ``text``, once, right before it shows the call. ``last_answer`` is what
+    the user said to the question before this one, if there was one in the same turn: this one can take its
+    place on the screen.
     """
 
     call_id: str
@@ -90,6 +92,7 @@ class ApprovalRequest:
     tell: Callable[[DecidedBy], None] = field(default=_tell_nobody, repr=False, compare=False)
     on_stage: bool = field(default=False, compare=False)
     changes: Callable[[], tuple[str, ...]] = field(default=_no_changes, repr=False, compare=False)
+    last_answer: ApprovalDecision | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if self.effect == ToolEffect.READ:

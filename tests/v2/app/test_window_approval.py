@@ -248,6 +248,23 @@ def test_hidden_characters_are_escapes_in_the_changes_and_in_the_arguments() -> 
     assert not any("\n" in change for change in question.changes)  # so it cannot pass for the next one
 
 
+@pytest.mark.parametrize(
+    ("answer", "text"),
+    [
+        (None, ""),
+        (APPROVED, "Another question. You approved the one before."),
+        (DENIED, "Another question. You denied the one before."),
+    ],
+)
+def test_the_card_says_that_it_is_not_the_one_that_was_just_answered(
+    answer: ApprovalDecision | None, text: str
+) -> None:
+    for request in (edit(), CODE):
+        assert (
+            question_about(2, replace(request, last_answer=answer), approved_in_advance=False).before == text
+        )
+
+
 def test_the_status_says_that_it_waits_and_what_else_there_is_to_say() -> None:
     assert status_while_asking(THINKING) == status_while_asking("") == WAITING
     refused = "Stop the running turn to start a new chat."

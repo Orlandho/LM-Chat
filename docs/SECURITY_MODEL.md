@@ -77,7 +77,8 @@ Who enforces it:
   - **Which clicks count.** A question can come up under the mouse, or move there, just when the user clicks on
     something else. So Approve, Deny and the box for the session take a click only once the card has stood in the same
     place for about half a second, and only if it is still there. Until then they are off. A click for an earlier
-    question does nothing. No key answers a question, and nothing is chosen in advance.
+    question does nothing. No key answers a question, and nothing is chosen in advance. A question that follows
+    another one in the same turn comes up in its place, so its first line says so, and what the answer to that one was.
   - **What says no.** Deny, and closing the window while it asks. The question also goes away, and nothing runs, when
     the turn is stopped, the time to answer runs out, the extension closes, or another stage is opened (not for an
     MCP call, which does not act on the stage).

@@ -137,7 +137,10 @@ class ApprovalCard:
 
     def _build(self) -> None:
         question = self._question
-        self._title = _text(question.title, "ask_title", "lm_chat_approval_title")
+        text = question.before
+        before = _text(text, "ask_warning", "lm_chat_approval_before") if text else None
+        title = _text(question.title, "ask_title", "lm_chat_approval_title")
+        self._start = title if before is None else before
         _text(question.about, "ask", "lm_chat_approval_about")
         if question.changes:
             changes_box(question.changes, self._width, "lm_chat_approval_summary")
@@ -207,7 +210,7 @@ class ApprovalCard:
         if end:
             self._approve.scroll_here_y(1.0)
         else:
-            self._title.scroll_here_y(0.0)
+            self._start.scroll_here_y(0.0)
 
     def destroy(self) -> None:
         """Let go of the callbacks, which refer back to this object and would keep the widgets alive."""

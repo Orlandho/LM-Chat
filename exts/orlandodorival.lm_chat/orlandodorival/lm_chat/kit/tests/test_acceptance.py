@@ -49,6 +49,7 @@ _T = TypeVar("_T")
 _APPROVE = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_approval_approve'"
 _REMEMBER = f"{WINDOW_TITLE}//Frame/**/CheckBox[*].identifier=='lm_chat_approval_remember'"
 _SUMMARY = f"{WINDOW_TITLE}//Frame/**/Label[*].identifier=='lm_chat_approval_summary'"
+_BEFORE = f"{WINDOW_TITLE}//Frame/**/Label[*].identifier=='lm_chat_approval_before'"
 _BOX = "/AcceptanceBox"
 _BALL = "/AcceptanceBall"
 _SCENE_OPS = (
@@ -358,21 +359,41 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         self.assertTrue(_prim_exists(_BALL))
 
     async def test_the_card_says_what_the_value_was_before(self) -> None:
-        """The value of now is in the line of the change, and reading it changes nothing."""
+        """The value of now is in the line of the change, and reading it changes nothing.
+
+        The second question of the turn comes up in the place of the first, and says so.
+        """
         place = (0.0, 75.0, 0.0)
         KitSceneGateway().apply([CreatePrim(_BOX, "Cube"), SetTransform(_BOX, translate=place)])
         steps = _undo_steps()
-        op = {"action": "set_transform", "path": _BOX, "translate": [0, 85, 0]}
-        call = ToolCall("call-before", "apply_scene_ops", json.dumps({"ops": [op]}))
-        await self._connect(ScriptedProvider([_tool_round(call), _text_round("Moved.")]))
-        turn = _require(self._extension.controller.submit("Raise the box"), "turn task")
-        await wait_until_ready(self._extension.window)
-        changes = [cast(str, change.widget.text) for change in ui_test.find_all(_SUMMARY)]
-        self.assertEqual(changes, [f"Set {_BOX}: translate (0, 75, 0) -> (0, 85, 0)"])
-        self.assertEqual(_undo_steps(), steps)
-        await ui_test.find(_APPROVE).click()
+        up, down = (
+            ToolCall(
+                f"call-to-{height}",
+                "apply_scene_ops",
+                json.dumps({"ops": [{"action": "set_transform", "path": _BOX, "translate": [0, height, 0]}]}),
+            )
+            for height in (85, 75)
+        )
+        rounds = [_tool_round(up), _tool_round(down), _text_round("Moved.")]
+        await self._connect(ScriptedProvider(rounds))
+        approval = self._extension.approval
+        turn = _require(self._extension.controller.submit("Raise the box, and lower it"), "turn task")
+        for call, change in ((up, "(0, 75, 0) -> (0, 85, 0)"), (down, "(0, 85, 0) -> (0, 75, 0)")):
+            asked = await _wait_until(
+                lambda call=call: approval.pending is not None and approval.pending.call_id == call.id
+            )
+            self.assertTrue(asked, f"no question about {call.id}")
+            await wait_until_ready(self._extension.window)
+            changes = [cast(str, change.widget.text) for change in ui_test.find_all(_SUMMARY)]
+            self.assertEqual(changes, [f"Set {_BOX}: translate {change}"])
+            before = [cast(str, label.widget.text) for label in ui_test.find_all(_BEFORE)]
+            another = "Another question. You approved the one before."
+            self.assertEqual(before, [another] if call is down else [])
+            self.assertEqual(_undo_steps(), steps)
+            steps += 1
+            await ui_test.find(_APPROVE).click()
         await asyncio.wait_for(turn, timeout=30)
-        self.assertEqual(_undo_steps(), steps + 1)
+        self.assertEqual(_undo_steps(), steps)
 
     async def test_a_turn_goes_on_in_the_stage_that_its_python_opened(self) -> None:
         """The code makes a stage and the next edit lands in it, but asks in spite of the opt-in."""

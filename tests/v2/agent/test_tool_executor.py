@@ -731,6 +731,50 @@ async def test_an_approval_does_not_move_to_a_stage_that_another_call_of_the_sco
     assert write.calls == []
 
 
+# What the user said to the question before (LMCHAT-132) --------------------------------------
+
+
+async def test_a_question_knows_the_answer_to_the_one_before_it_in_its_turn_only() -> None:
+    asked: list[ApprovalDecision | None] = []
+
+    class Next(ApprovalGate):
+        """The user, or what decides instead of them, says ``answer``. None: the question is taken back."""
+
+        by, answer = DecidedBy.USER, ApprovalDecision.APPROVED
+
+        async def request(self, request: ApprovalRequest) -> ApprovalDecision:
+            asked.append(request.last_answer)
+            request.tell(self.by)
+            return self.answer
+
+    gate, (approved, denied, refused) = Next(), ApprovalDecision
+    host = Host(FakeTool("t", WRITE), FakeTool("look", READ), gate=gate)
+
+    async def call(by: DecidedBy, answer: ApprovalDecision, arguments: str) -> ApprovalDecision | None:
+        gate.by, gate.answer = by, answer
+        await host.call("t", arguments)
+        return asked[-1]
+
+    assert await call(DecidedBy.USER, approved, '{"x": 1}') is None
+    await host.call("look")
+    assert await call(DecidedBy.USER, denied, '{"x": 2}') is approved
+    await host.call("t", '{"x": 2}')  # the same one: nobody is asked
+    assert await call(DecidedBy.SESSION, approved, '{"x": 3}') is denied
+    assert await call(DecidedBy.USER, approved, '{"x": 4}') is denied  # there was no question between
+    assert await call(DecidedBy.NOBODY, refused, '{"x": 5}') is approved
+    assert await call(DecidedBy.USER, approved, '{"x": 6}') is None  # that one went away without an answer
+    host.scope = host.executor.new_scope()
+    assert await call(DecidedBy.USER, approved, '{"x": 7}') is None
+
+
+async def test_a_gate_that_failed_leaves_no_answer_for_the_next_question() -> None:
+    host = Host(FakeTool("t", WRITE), gate=(gate := FakeGate()))
+    host.scope.last_answer = ApprovalDecision.APPROVED
+    gate.raise_error = True
+    await host.call("t")
+    assert host.scope.last_answer is None
+
+
 # What an observer hears (LMCHAT-106) ---------------------------------------------------------
 
 
