@@ -222,13 +222,14 @@ model for this.
 
 ### Turn it on
 
-It is off until you turn it on. In the LM Chat window, open **Other AIs (MCP)** and tick **Let other AIs work on
-the open stage**. The section then says `On, at http://127.0.0.1:28411/mcp`. From then on it starts with
-Omniverse, until you untick it. From 2.2 on, the switch, the port and the token are also in the tab **MCP** of
-[the settings](CONFIGURATION.md#the-settings-panel).
+It is off until you turn it on. In the LM Chat window, press the gear, open the tab **MCP**, tick **Let another AI
+connect**, under **Other AIs on the open stage**, and press **Apply**. The line below then says
+`On, at http://127.0.0.1:28411/mcp`. From then on it starts with Omniverse, until you untick it. While it is on, the
+top of the chat says **Other AIs: on**, and a click there opens that tab. In 2.1, all this is in the section **Other
+AIs (MCP)** of the window instead.
 
-Under **Connect Claude Code or Codex** are the lines to paste. Press **Show the token** first, and then click in a
-line and press Ctrl+A and Ctrl+C. These are the lines, with `TOKEN` in place of yours:
+The lines to paste are there too. Press **Show the token** first, and then click in a line and press Ctrl+A and Ctrl+C.
+These are the lines, with `TOKEN` in place of yours:
 
 **Claude Code** ([docs](https://code.claude.com/docs/en/mcp)), in a terminal, in the folder where you use it:
 
@@ -288,7 +289,7 @@ you too, before it sends the change. That is its own question: only the one in L
   second, so that one meant for something else does not approve a question that has just come up.
 - **After you say no,** the same change is refused without asking you, whoever sends it. After three
   questions in a row without an approval, nothing is asked for two minutes, and other AIs are told to stop.
-  **Ask me again**, in the section, ends both.
+  **Ask me again**, in the tab **MCP** of the settings, ends both.
 - **While the chat works,** changes of other AIs are refused, and they can still read. If you send a message in the
   chat while a question is open, the question goes away.
 - **If you open another stage,** a change that waits is refused, also if you approve it. The server goes on, with the
@@ -300,17 +301,16 @@ you too, before it sends the change. That is its own question: only the one in L
 
 - Whoever has the token can read the stage and ask for changes. It is in `live_server_token.json`, next to the
   settings file, which only your user can read. It is never in the settings file or in the log, and the window
-  shows it only after you press **Show the token**.
+  shows it only after you press **Show the token**, until you leave the settings.
 - **New token** disconnects every AI. Then give it to them again: for Claude Code,
   `claude mcp remove lm-chat-live` and the new line; for Codex, the line of the variable.
-- The section shows the last five calls. The log of Omniverse has a line for each one, with the tool, how it ended and
-  whether you approved it, and without what it changed ([fields](CONFIGURATION.md#what-the-agent-did)), unless
+- The tab shows who is connected and the last five calls. The log of Omniverse has a line for each one, with the tool,
+  how it ended and whether you approved it, and without what it changed ([fields](CONFIGURATION.md#what-the-agent-did)), unless
   `activity_log` is `off`.
 - To take a client away, turn the switch off, or run `claude mcp remove lm-chat-live` or
   `codex mcp remove lm-chat-live`.
-- The port is 28411. If another program uses it, the section says so, and the rest of LM Chat works. A second
-  Omniverse with LM Chat is such a program: only the first one has the server. To use
-  another port, change it [in the settings file](CONFIGURATION.md#settings-file-and-keys), turn the switch off and
-  on, and add the server to the clients again, because its address is another one.
+- The port is 28411. If another program uses it, the tab says so, and the rest of LM Chat works. A second
+  Omniverse with LM Chat is such a program: only the first one has the server. To use another port, type it in the same
+  tab and press **Apply**, and add the server to the clients again, because its address is another one.
 
 What protects the server and what does not: [security model](SECURITY_MODEL.md#lm-chat-as-an-mcp-server-for-the-open-stage).

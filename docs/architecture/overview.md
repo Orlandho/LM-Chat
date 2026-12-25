@@ -20,7 +20,7 @@ listed for it.
 | `cli/` | The command-line host: the headless `StageSession` API (`open_stage`, `open_session`), the terminal approval gate, the REPL and `--json` output, and `run_python` in the CLI process (off by default). | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
 | `mcp_server/` | The MCP server on a USD file: the scene tools with annotations and structured results, `undo_last`, `save_stage`, and the stdio command. | `domain`, `scene`, `tools`, `agent`, and of `app` only `settings_file.py` |
 | `live_server/` | An MCP server over HTTP for the stage that is open in Omniverse: the protocol, the token and the limits; the `LiveStage` port for its host; `SceneHost`, the scene tools with a `ToolExecutor` of their own; and `Questions`, the gate that asks the user about each change. | `domain`, `scene`, `tools`, `agent` |
-| `kit/` | The single `IExt`, the omni.ui window, `ApprovalCard` (the question about a change), `KitSceneGateway`, `KitPythonExecutor`, `atomic_undo_group`, `LivePanel` (what the user sees of the server for the open stage), and the Kit side of start-up and shutdown. | everything except `cli` and `mcp_server` |
+| `kit/` | The single `IExt`, the omni.ui window, `ApprovalCard` (the question about a change), `KitSceneGateway`, `KitPythonExecutor`, `atomic_undo_group`, `LivePanel` (the questions of the server for the open stage), `SettingsPage` (the settings, in the same window as the chat), and the Kit side of start-up and shutdown. | everything except `cli` and `mcp_server` |
 
 Three more rules: only `kit/` imports `omni` or `carb`, only `scene/` imports `pxr`, and
 only `mcp_server/` imports `mcp`, the MCP Python SDK (an optional extra; `tools/mcp.py` is
@@ -229,10 +229,10 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    window, so the window shows even if the agent cannot start. In an app without an interface
    it creates only the controller, with `LogView`: `kit/_window_setting.py` decides, from the
    setting `/exts/orlandodorival.lm_chat/window` and what the app has. The modules that import
-   `omni.ui` (`kit/window.py`, `kit/approval.py`, `kit/live.py`) are then not imported, and `build_services`
+   `omni.ui` (`kit/window.py`, `kit/settings.py`, `kit/approval.py`, `kit/live.py`) are then not imported, and `build_services`
    gets no gate, so the rule of the settings answers in its place.
    It also creates `LiveController`, and turns the MCP server for the open stage on if the settings say so.
-   If that fails, only its section of the window (`LivePanel`) says why. With no window, other AIs can only read.
+   If that fails, only its tab in the settings of the window says why. With no window, other AIs can only read.
 2. `Connection` then runs `DefaultServiceFactory.build` in a task on Kit's loop. It loads the
    settings (`app/environment.py`: the file, then the `LM_CHAT_` variables over it and the saved keys, as in
    the CLI) and calls `build_services` with Kit's scene gateway,
@@ -282,7 +282,7 @@ MCP server, at startup. The Kit tests turn it off and call `LMChatExtension.conn
 | Prompt injection and approval bypass, with a scripted model that obeys every injected instruction | `tests/v2/security/` | pytest, CI |
 | Evaluation harness, with scripted models | `tests/v2/evals/` | pytest, CI |
 | When there is a window | `tests/v2/test_kit_window_setting.py` | pytest, CI |
-| What the window draws of a chat, its folded lines and how many widgets they take; its colors | `tests/v2/test_kit_transcript.py`, `test_kit_plan.py`, `test_kit_display.py`, `test_kit_theme.py` | pytest, CI |
+| What the window draws of a chat, its folded lines and how many widgets they take; where the tabs and the buttons of the settings go; its colors | `tests/v2/test_kit_transcript.py`, `test_kit_plan.py`, `test_kit_settings_plan.py`, `test_kit_display.py`, `test_kit_theme.py` | pytest, CI |
 | Extension, window and approval card (real loop; scripted provider and recording tools) | `kit/tests/test_smoke.py` | Kit, local |
 | The extension without its window | `kit/tests/test_no_window.py` | Kit, local |
 | End to end: scripted provider, real loop, `KitSceneGateway`, approval | `kit/tests/test_acceptance.py` | Kit, local |
@@ -290,5 +290,6 @@ MCP server, at startup. The Kit tests turn it off and call `LMChatExtension.conn
 | Scene editing through `apply_scene_ops`, with undo | `kit/tests/test_editing.py` | Kit, local |
 | Saved chats in the window | `kit/tests/test_history.py` | Kit, local |
 | How the window looks: header, folded lines, the user's card, the card of a question, the prompt, and 320 points of width | `kit/tests/test_window.py` | Kit, local |
+| The settings page: tabs, fields, the second click, keys that do not stay behind, and a question of the chat | `kit/tests/test_settings.py` | Kit, local |
 | The MCP server for the open stage: questions, switch and closing | `kit/tests/test_live_server.py` | Kit, local |
 | `KitPythonExecutor` (stdout, one undo step, `sys.exit`) | `kit/tests/test_python_executor.py` | Kit, local |

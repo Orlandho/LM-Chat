@@ -105,13 +105,14 @@ Who enforces it:
   - `deny-all` refuses every WRITE and EXTERNAL call without a question, also after an approval for the session.
     The model is told which setting it was.
   - The status of the window, and the first lines of the CLI, say when changes run without asking. "Ask again" in the
-    window withdraws it until the extension starts again: neither connecting again nor a change of the file brings it back.
+    window withdraws it until the extension starts again or the user allows it again in the settings of that window:
+    neither connecting again nor a change of the file brings it back.
   - An option of the CLI wins over it in both directions. No call that runs without your yes reaches it: those that
     could write the settings file are EXTERNAL, and each of them asks. What they write there that allows more counts
     from the next start ([below](#settings-that-change-while-lm-chat-is-open)). What such a yes can do is in
     [Who can take a protection away](#who-can-take-a-protection-away).
   - The questions about other AIs on the open stage do not look at it (see below).
-- **The settings panel** (`app/settings_panel.py`; LMCHAT-128;
+- **The settings panel** (`app/settings_panel.py`, drawn by `kit/settings.py`; LMCHAT-128, LMCHAT-129;
   [what it has](CONFIGURATION.md#the-settings-panel)). Only the clicks of the user reach it: no tool, no message of the
   model and no MCP message does.
   - What takes protection away needs a second click, next to its risk: `approve-writes` in `stage_changes` and in
@@ -122,7 +123,11 @@ Who enforces it:
   - Apply writes what the user changed and nothing else. If another program changed the same setting meanwhile, nothing
     is written, and the user sees both values.
   - It never gives back a key, the value of an `env` or the password in an address. A typed key is forgotten when it is
-    saved, when the user chooses another provider and when they leave.
+    saved, when the user chooses another provider and when they leave. The window then empties its field at once, as it does
+    with the lines that can show the token of the open stage. One case is different: when a question about a change takes
+    the place of the settings, a typed key stays in its field, as dots, so that the user can go on after they answer.
+  - What the file allows and this window does not use yet has a line with a button, and the same second click with its risk.
+    For an MCP server, that click comes after its whole command line.
   - "Test" and "Find models" contact only the server that the button names, only after a click, and only for its list of
     models (`app/model_check.py`). They send it the key on the screen. What the server says is not in the answer,
     because it could quote a part of the key.
@@ -196,8 +201,9 @@ word of the user when it takes protection away:
 - **What allows more waits,** until the program starts again: `approve-writes`, Python, an MCP server that is new or has
   another command, argument or variable, and `allow_writes`. The user is told once that it waits.
 - **There is one way without a new start:** `Connection.apply_click` and `use_waiting` (`app/connection.py`), for the click
-  of the user in the settings of that same window. It gives only what the user changed with that click, not what another
-  program wrote into the file before. No tool has the object that they belong to, and no message of an MCP client or text
+  of the user in the settings of that same window. The first gives only what the user changed with Apply, not what another
+  program wrote into the file before. The second gives that, one thing for each click, on the line of the settings that
+  says what it is, after its risk. No tool has the object that they belong to, and no message of an MCP client or text
   of a model leads to them. A test reads the source and fails if another module names them. Only `run_python` code that the
   user approved could call them, because it runs in the same process and can do anything there.
 - **Another model, address or key counts from the next message,** and a notice names the profile, the model, the server
@@ -220,8 +226,9 @@ word of the user when it takes protection away:
   unknown tool without asking (`build_services` in `app/compose.py`). The CLI ignores `allow_python_in_kit`: there
   `allow_python` turns it on, and `--enable-run-python` or `--no-run-python` for one run. If the file turned it on, the
   first lines of the CLI say so. The rest of this section is about Kit with it on.
-- Turning it off again counts from the next message: the model is not offered it any more. Turning it on counts when the
-  extension or the CLI starts again ([above](#settings-that-change-while-lm-chat-is-open)).
+- Turning it off again counts from the next message: the model is not offered it any more. Turning it on in the file counts
+  when the extension or the CLI starts again, and in the settings of the window, from the next message there
+  ([above](#settings-that-change-while-lm-chat-is-open)).
 - The code runs in the Kit process, on the main thread, with every right that process
   has: files, network, subprocesses, Kit settings and extensions.
 - Its effect is EXTERNAL, so every call is confirmed. The question shows the full
@@ -454,7 +461,7 @@ until the user turns it on.
 - **The token is in the configuration of the clients:** Claude Code keeps it in `~/.claude.json`, and for
   Codex it is in an environment variable, which every program of the user can see.
 - **What the other AI reads goes where that AI goes.** A cloud model gets the parts of the stage that it
-  reads. Reading brings no question; the section of the window shows the last calls, and the log has a line for each,
+  reads. Reading brings no question; the settings of the window show the last calls, and the log has a line for each,
   unless `activity_log` is `off`.
 - **The other AI can be steered** by the text of the scene, or be another program than it says. What comes
   from the stage goes to it inside the untrusted-data envelope, which helps and is not a boundary. The control
