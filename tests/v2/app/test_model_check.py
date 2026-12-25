@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import socket
 from collections.abc import AsyncGenerator
 
 import pytest
@@ -17,7 +16,7 @@ from orlandodorival.lm_chat.domain import ProviderError, ProviderErrorKind
 from orlandodorival.lm_chat.providers import ModelInfo, ProviderConfig, ProviderKind
 
 from ..agent.fakes import FakeProvider
-from ..providers.fake_server import FakeServer, Script
+from ..providers.fake_server import FakeServer, Script, nobody
 
 KEY = "placeholder-key-0123456789"
 OPENAI_LIST = json.dumps({"data": [{"id": "qwen"}, {"id": "llama3:latest"}]})
@@ -118,11 +117,9 @@ async def test_a_server_that_wants_a_key(server: FakeServer) -> None:
 
 
 async def test_nobody_answers() -> None:
-    with socket.socket() as taken:  # bound and not listening: the port is free of others, and refuses
-        taken.bind(("127.0.0.1", 0))
-        address = f"127.0.0.1:{taken.getsockname()[1]}"
-        config = ProviderConfig(ProviderKind.OPENAI_COMPAT, f"http://{address}/v1", KEY)
-        result = await asyncio.wait_for(check_server(config, "m"), 30)
+    address = nobody()
+    config = ProviderConfig(ProviderKind.OPENAI_COMPAT, f"http://{address}/v1", KEY)
+    result = await asyncio.wait_for(check_server(config, "m"), 30)
     assert result.found is Found.NO_ANSWER
     assert result.text.startswith(f"Nobody answers at {address}.")
 

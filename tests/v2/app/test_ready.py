@@ -13,7 +13,6 @@ import asyncio
 import json
 import logging
 import shutil
-import socket
 import sys
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -37,7 +36,7 @@ from orlandodorival.lm_chat.providers.presets import create_provider
 from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig
 
 from ..agent.fakes import FakeGate, text_round
-from ..providers.fake_server import FakeServer, Script
+from ..providers.fake_server import FakeServer, Script, nobody
 from ..tools.test_mcp import SERVER
 from .test_chat import Hang, RecordingView
 from .test_connection import (
@@ -481,19 +480,17 @@ def _answer(text: str) -> Script:
 
 async def test_a_real_server_that_is_off_and_one_without_a_list(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO)
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as port:  # ours, and nobody listens on it
-        port.bind(("127.0.0.1", 0))
-        address = f"127.0.0.1:{port.getsockname()[1]}"
-        host = Host()
-        await _connect(host, Named(base_url=f"http://{address}/v1"))
-        assert host.controller.status.startswith("Not connected: cannot reach ")
-        assert address in host.controller.status
-        assert address in _card(host.view).text
-        assert await _state(host) is ModelState.NOT_CONNECTED
-        await host.chat("Hi")
-        assert host.controller.status.startswith("Not connected: cannot reach ")
-        assert _card(host.view).retry is Retry.MESSAGE
-        await host.close()
+    address = nobody()
+    host = Host()
+    await _connect(host, Named(base_url=f"http://{address}/v1"))
+    assert host.controller.status.startswith("Not connected: cannot reach ")
+    assert address in host.controller.status
+    assert address in _card(host.view).text
+    assert await _state(host) is ModelState.NOT_CONNECTED
+    await host.chat("Hi")
+    assert host.controller.status.startswith("Not connected: cannot reach ")
+    assert _card(host.view).retry is Retry.MESSAGE
+    await host.close()
 
     refuses = Script(status=403, body="this key may not list models")
     async with _server(
