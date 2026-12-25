@@ -12,9 +12,11 @@ says what is known today, and how to report a barrier.
 - **MCP server.** It gives the scene tools to another AI client, so the chat has the accessibility of that
   client. See [docs/MCP_SERVER.md](docs/MCP_SERVER.md).
 - **Window in Omniverse.** It is drawn with Omniverse's own toolkit, `omni.ui`. LM Chat sets some of its
-  colors and text sizes, with no setting to change them. Two things are shown by color alone: the model's
-  reasoning, and which saved chat is open. Send, Stop, Approve and Deny are buttons without a keyboard
-  shortcut. If the window is a barrier for you, try the command line.
+  colors and text sizes, with no setting to change them. In the chat window, text has a contrast of at least
+  4.5 to 1. What you wrote is in a card at the right, and the answers are at the left, with no words that say who
+  speaks. What LM Chat itself says starts with "Note:". One thing is shown by color alone: which saved chat is
+  open. Send, Stop, Approve and Deny are buttons without a keyboard shortcut. If the window is a barrier for you,
+  try the command line.
 
 ## Report a barrier
 

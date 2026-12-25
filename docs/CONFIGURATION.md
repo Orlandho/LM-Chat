@@ -574,6 +574,21 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
 
 `to_json()` of the result gives the same as a JSON object.
 
+## The chat window
+
+- At the top, **Chats** shows and hides the [saved chats](#saved-chats-in-the-kit-window), and **New** starts
+  an empty one. **Stop** is next to **Send**, only while something runs.
+- What the model did with its tools is one folded line, such as "Read the stage, 2 steps", "Changed the stage, 3
+  steps" or "Used blender-files, 1 step", with the name of the MCP server. ", 1 failed" counts the calls that
+  did not work, those that you denied included. Click the line to see each call and its result, and what came
+  from outside, which is marked as such. While a call runs, the line says so.
+- The reasoning of a model that shows it is a folded line too: "Thinking...", then "Thought for 12 s". It is
+  there while the chat is open. A chat that you open again does not show it.
+- The window can be 320 points wide. Text wraps, and what is on a button or in a folded line is shortened with
+  "...". Of a folded line, the number of steps always stays.
+- What each line says, and what is drawn, is in `kit/_plan.py`, and the colors are in `kit/_theme.py`. There is
+  no setting for them.
+
 ## Saved chats in the Kit window
 
 - Saved chats can be filtered by title only; there is no search in message text.
@@ -612,9 +627,10 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
     deleted chat stays deleted. The exception is a damaged chat that was moved to quarantine: closing
     saves it too.
 - Of a long chat, the window shows only the newest turns, and its first line says so. When there are more than
-  400 blocks of text (headings, messages, tool calls and results) or 400,000 characters, the oldest turns go
-  until half of that is left: about 20 turns with three tool calls each. The chat itself stays complete: its
-  file and what the model gets do not change. The limits are in `kit/_transcript.py`; there is no setting.
+  320 blocks of text (headings, messages, reasoning, tool calls and results), 400 widgets of `omni.ui` or
+  400,000 characters, the oldest turns go until half of that is left: about 16 turns with three tool calls each,
+  or 40 short questions and answers. The chat itself stays complete: its file and what the model gets do not
+  change. The limits are in `kit/_transcript.py`; there is no setting.
 - `scripts/measure_turns.py` runs a chat of 500 turns without Omniverse, with a simulated model and the real
   chat logic, tools, stage and files. On a Linux container with 4 cores, the chat was on the disk 1 ms after
   the end of a turn, at turn 50 and at turn 500. 2.0.2 took 8 ms and 52 ms, and the window waited for it. The

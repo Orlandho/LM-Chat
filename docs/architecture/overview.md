@@ -40,7 +40,7 @@ flowchart TD
     User(["User"])
 
     subgraph KIT["kit/ (only layer that imports omni and carb)"]
-        Window["ChatWindow<br/>kit/window.py"]
+        Window["ChatWindow<br/>kit/window.py, _plan.py"]
         Gate["KitApprovalGate<br/>kit/approval.py"]
         KitScene["KitSceneGateway<br/>kit/scene_gateway.py"]
         Executor["KitPythonExecutor<br/>kit/python_executor.py"]
@@ -273,11 +273,13 @@ MCP server, at startup. The Kit tests turn it off and call `LMChatExtension.conn
 | Prompt injection and approval bypass, with a scripted model that obeys every injected instruction | `tests/v2/security/` | pytest, CI |
 | Evaluation harness, with scripted models | `tests/v2/evals/` | pytest, CI |
 | When there is a window | `tests/v2/test_kit_window_setting.py` | pytest, CI |
+| What the window draws of a chat, its folded lines and how many widgets they take; its colors | `tests/v2/test_kit_transcript.py`, `test_kit_plan.py`, `test_kit_display.py`, `test_kit_theme.py` | pytest, CI |
 | Extension, window and approval prompt (real loop; scripted provider and recording tools) | `kit/tests/test_smoke.py` | Kit, local |
 | The extension without its window | `kit/tests/test_no_window.py` | Kit, local |
 | End to end: scripted provider, real loop, `KitSceneGateway`, approval | `kit/tests/test_acceptance.py` | Kit, local |
 | `KitSceneGateway` commands, undo and rollback | `kit/tests/test_scene_gateway.py` | Kit, local |
 | Scene editing through `apply_scene_ops`, with undo | `kit/tests/test_editing.py` | Kit, local |
 | Saved chats in the window | `kit/tests/test_history.py` | Kit, local |
+| How the window looks: header, folded lines, the user's card, the prompt, and 320 points of width | `kit/tests/test_window.py` | Kit, local |
 | The MCP server for the open stage: questions, switch and closing | `kit/tests/test_live_server.py` | Kit, local |
 | `KitPythonExecutor` (stdout, one undo step, `sys.exit`) | `kit/tests/test_python_executor.py` | Kit, local |
