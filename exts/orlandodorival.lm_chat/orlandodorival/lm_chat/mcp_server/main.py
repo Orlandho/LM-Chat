@@ -6,12 +6,16 @@ Stdout carries the protocol and nothing else: before USD loads, file descriptor 
 pointed at stderr for the rest of the process, and only the transport keeps the real one.
 Logs, usage errors and USD's own messages go to stderr.
 
+What no option says about changes and about saving at the end comes from the group ``file_server`` of the
+settings file (``app.settings_file``), read once, before the stage is opened. A file that is not there or
+cannot be used allows nothing, and the server starts.
+
 However the server ends (``_Ending``), the call that is running finishes first, and then the
-log says how many changes no file has, or, with ``--save-on-exit``, they are saved to
+log says how many changes no file has, or, if it saves on exit, they are saved to
 ``--save-to``. Clients give a server about two seconds, so nothing here takes long.
 
 Exit codes: 0 the client disconnected (it closed stdin, or stdout before a reply), 1 the
-stage could not be opened, a package is missing or ``--save-on-exit`` could not save, 2 usage
+stage could not be opened, a package is missing or it could not save on exit, 2 usage
 error, 130 interrupted, 143 stopped by SIGTERM, 129 by SIGHUP. While the stage is still being
 opened, the signal itself ends the process, which shells show with the same codes.
 """
@@ -30,6 +34,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
+from ..app.settings_file import read_file_server
 from ..domain.errors import ConfigError, SceneError, SceneUnavailableError
 from ..scene.stopping import (
     changes_were,
@@ -63,22 +68,50 @@ def build_parser(program: str = PROGRAM) -> argparse.ArgumentParser:
         description="Serve LM-Chat's USD scene tools for one stage file over MCP (stdio).",
     )
     parser.add_argument("--stage", type=Path, required=True, metavar="FILE", help="USD file to open")
-    parser.add_argument(
+    changes = parser.add_mutually_exclusive_group()
+    changes.add_argument(
         "--allow-writes",
         action="store_true",
-        help="also serve the tools that change the stage (in memory); off by default",
+        default=None,
+        help="also serve the tools that change the stage (in memory); without this option and the next, "
+        "allow_writes of file_server in the settings decides, off by default",
+    )
+    changes.add_argument(
+        "--read-only",
+        action="store_false",
+        dest="allow_writes",
+        default=None,
+        help="serve only the tools that read, whatever the settings say",
     )
     parser.add_argument(
         "--save-to",
         type=Path,
         metavar="FILE",
-        help="serve save_stage, which writes FILE (never a file the stage uses); needs --allow-writes",
+        help="serve save_stage, which writes FILE (never a file the stage uses); needs --allow-writes, or "
+        "the setting",
     )
-    parser.add_argument(
+    at_exit = parser.add_mutually_exclusive_group()
+    at_exit.add_argument(
         "--save-on-exit",
         action="store_true",
+        default=None,
         help="when the server ends with changes that are not saved, write them to the --save-to FILE, "
-        "replacing it; needs --save-to",
+        "replacing it; needs --save-to. Without this option and the next, save_on_exit of file_server in the "
+        "settings decides, off by default",
+    )
+    at_exit.add_argument(
+        "--no-save-on-exit",
+        action="store_false",
+        dest="save_on_exit",
+        default=None,
+        help="do not save at the end, whatever the settings say",
+    )
+    parser.add_argument(
+        "--settings",
+        type=Path,
+        metavar="FILE",
+        help="LM-Chat settings file, of which only file_server is used (default: $LM_CHAT_SETTINGS_PATH, "
+        "else ~/.omni_lm_chat/settings.json)",
     )
     return parser
 
@@ -134,11 +167,16 @@ def _run(args: argparse.Namespace, client: int) -> int:
 
     if args.save_on_exit and args.save_to is None:
         raise ConfigError("--save-on-exit needs --save-to: it is the file to save to")
+    settings, file = read_file_server(args.settings)
+    allow_writes = settings.allow_writes if args.allow_writes is None else args.allow_writes
+    save_on_exit = settings.save_on_exit if args.save_on_exit is None else args.save_on_exit
+    if allow_writes and args.allow_writes is None:
+        _LOG.info("AI clients can change the stage, because %s says so (allow_writes of file_server)", file)
     stage = UsdFileStage.open(args.stage)
-    ending = _Ending(save=args.save_on_exit)
+    ending = _Ending(save=save_on_exit and args.save_to is not None)
     # Before the server exists, because it starts a process that has to end with it.
     with handled_by(ending.on_signal, (*_INTERRUPTS, *stop_signals())):
-        ending.server = StageServer(stage, allow_writes=args.allow_writes, save_to=args.save_to)
+        ending.server = StageServer(stage, allow_writes=allow_writes, save_to=args.save_to)
         _LOG.info("serving %s with tools: %s", args.stage, ", ".join(ending.server.tool_names))
         try:
             asyncio.run(_serve(ending.server, client, ending))
