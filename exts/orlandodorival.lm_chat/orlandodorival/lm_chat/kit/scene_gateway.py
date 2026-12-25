@@ -83,10 +83,12 @@ from ..domain.scene import (
     SetAttribute,
     SetTransform,
     SnapshotLimits,
+    ValuesBefore,
 )
 from ..domain.values import Vec3
 from ..scene import usd_read
 from ..scene.gateway import SceneGateway
+from ..scene.usd_before import values_before
 from ..scene.usd_values import coerce_attribute_value, kit_rotation, to_vec3d
 from .undo import AtomicUndoGroup, last_undo_entry
 
@@ -211,6 +213,10 @@ class KitSceneGateway(SceneGateway):
     def layer_stack(self) -> LayerStackReport:
         """See ``SceneGateway.layer_stack``."""
         return usd_read.layer_stack(self._stage(), search_paths=_search_paths())
+
+    def values_before(self, ops: Sequence[SceneOp]) -> tuple[ValuesBefore, ...]:
+        """See ``SceneGateway.values_before``. The values are those of the USD stage."""
+        return values_before(self._stage(), ops)
 
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
         """See ``SceneGateway.apply``.
