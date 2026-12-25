@@ -1,7 +1,7 @@
 # Example scenes
 
-Scenes to open in NVIDIA Omniverse, each with the code that it needs. They come from trying LM Chat. Test
-files are not here.
+Scenes to open in NVIDIA Omniverse, with the code that builds them or makes them work. They come from trying
+LM Chat. Test files are not here.
 
 ## Scenes
 
@@ -39,11 +39,12 @@ If it prints nothing, run `build_autonomous_cell()` in the same window.
 ## What to expect of the industrial cell
 
 - **It does not work as a cell yet.** Nothing moves until you press **Play**. Then the floor and the robot
-  should fall, because nothing holds them in place.
+  should fall, because nothing holds them in place. The arm should also jump, because the two ends of its
+  elbow and gripper joints are 0.5 m and 0.4 m apart.
 - **The conveyor is out of place.** Its belt is at floor level, mostly inside the metal block, so the boxes
   should land on the block.
-- **The code adds two things that the file does not have:** a speed of 0.6 m/s for the belt, and a sensor
-  that detects boxes without stopping them. In the file, the sensor is an invisible solid block.
+- **The code adds two things that have no effect yet.** The belt gets a speed of 0.6 m/s, but the boxes do not
+  touch it. The sensor lets boxes pass, but none reaches it. In the file, it is an invisible solid block.
 
 This comes from reading the file and the code. The cell was opened and edited in Omniverse Kit 107.3.7
 ([record](../docs/acceptance/kit-lm-studio.md)), but there is no record of pressing **Play**, or of running

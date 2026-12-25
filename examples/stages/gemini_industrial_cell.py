@@ -4,9 +4,9 @@
 Célula Robótica Autónoma de Manufactura y Clasificación con Gemelo Digital
 Generado mediante Google Gemini 3.6 Flash (Free Tier) vía OmniAgent Inference Router.
 
-Crea la escena gemini_industrial_cell.usda en el stage abierto de Omniverse, y además le da movimiento a
-la cinta y hace del sensor un trigger. Ese archivo no tiene ninguna de las dos cosas: usan PhysxSchema, que
-viene con Omniverse y no con usd-core. Cómo ejecutarlo y qué falta por probar: examples/README.md.
+Crea la escena gemini_industrial_cell.usda en el stage abierto de Omniverse, y además le da
+velocidad de superficie a la cinta y hace del sensor un trigger. Ese archivo no tiene ninguna de las dos
+cosas: usan PhysxSchema, que viene con Omniverse y no con usd-core. Cómo ejecutarlo y qué falta por probar: examples/README.md.
 """
 
 import omni.usd
