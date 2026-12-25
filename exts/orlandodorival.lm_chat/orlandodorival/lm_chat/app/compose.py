@@ -316,7 +316,9 @@ async def build_services(
             model=model,
             system_prompt=system_prompt,
             budgets=settings.budgets,
+            temperature=profile.temperature,
             context_window=profile.context_window,
+            max_output_tokens=profile.max_output_tokens,
         )
         record = activity_record(settings, model, activity_log, environ)
         watched = record.watch_provider(provider)

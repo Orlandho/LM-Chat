@@ -135,6 +135,23 @@ async def test_the_context_window_of_the_profile_reaches_the_loop() -> None:
         assert ("[LM-Chat]" in provider.requests[0].messages[1].content) is outlined
 
 
+async def test_the_limits_of_the_profile_reach_the_request() -> None:
+    settings = _settings()
+    limited = replace(settings.profile(), temperature=0.0, max_output_tokens=77)
+    for profile, expected in ((settings.profile(), (None, None)), (limited, (0.0, 77))):
+        provider = FakeProvider(text_round("ok"))
+        services = await build_services(
+            replace(settings, profiles=(profile,)),
+            approval=FakeGate(),
+            scene=None,
+            provider_factory=Recorder(provider),
+            environ={},
+        )
+        await _run(services, "hello")
+        (request,) = provider.requests
+        assert (request.temperature, request.max_output_tokens) == expected
+
+
 def test_the_kit_prompt_with_python_is_the_one_of_2_0_0() -> None:
     assert kit_system_prompt(python=True) == SYSTEM_PROMPT
     assert SYSTEM_PROMPT == (
