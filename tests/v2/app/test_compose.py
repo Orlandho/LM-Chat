@@ -92,7 +92,7 @@ async def test_builds_the_real_loop_with_scene_python_and_env_key() -> None:
     gate = FakeGate(ApprovalDecision.APPROVED)
     executor = Executor()
     services = await build_services(
-        replace(_settings(), allow_python=False, allow_python_in_kit=True),
+        replace(_settings(), allow_python=True),
         approval=gate,
         scene=FakeScene(),
         executor=executor,
@@ -194,17 +194,14 @@ async def test_with_python_off_kit_does_not_offer_it_and_its_request_does_not_na
 
 
 @pytest.mark.parametrize("allow_python", [True, False])
-@pytest.mark.parametrize("allow_python_in_kit", [True, False])
-async def test_with_nobody_to_ask_kit_offers_no_python_whatever_the_settings_say(
-    allow_python: bool, allow_python_in_kit: bool
-) -> None:
+async def test_with_nobody_to_ask_kit_offers_no_python_whatever_the_settings_say(allow_python: bool) -> None:
     """Without a window. The prompt is that of 2.1 there, and a call anyway runs nothing."""
     provider = FakeProvider(
         tool_round(("c1", "run_python", '{"code": "print(1)"}')), text_round("It cannot run here.")
     )
     executor = Executor()
     services = await build_services(
-        replace(_settings(), allow_python=allow_python, allow_python_in_kit=allow_python_in_kit),
+        replace(_settings(), allow_python=allow_python),
         approval=None,
         scene=FakeScene(),
         executor=executor,

@@ -203,6 +203,8 @@ class TestSettings(omni.kit.test.AsyncTestCase):
 
     async def test_what_is_applied_is_in_the_file_that_the_command_line_reads(self) -> None:
         """A number, a value of a list, one of the options, and a switch that asks for a second click."""
+        python_off = '{"allow_python": false}'  # it is on without the field, and only turning it on asks
+        self._file.write_text(python_off, encoding="utf-8")
         await self._open(Tab.LIMITS)
         _field("budgets.max_tool_rounds").model.set_value("12")
         await click_tab(Tab.GENERAL)
@@ -219,7 +221,7 @@ class TestSettings(omni.kit.test.AsyncTestCase):
         await confirm()
         self.assertTrue(is_ticked("allow_python"))
         self.assertIsNone(ui_test.find(in_settings("ZStack", "question")))
-        self.assertFalse(self._file.exists())
+        self.assertEqual(self._file.read_text(encoding="utf-8"), python_off)
 
         await press("apply")
         self.assertEqual(text_in_settings("message"), "Saved for the window, the command line and MCP.")
@@ -420,7 +422,8 @@ class TestSettings(omni.kit.test.AsyncTestCase):
         profile = {"name": name, "base_url": f"http://{'long-' * 9}host.example:1/v1"}
         server = {"name": "a_server_with_a_long_name_" * 3, "command": "x", "enabled": False}
         fields = {"active_profile": name, "profiles": [profile], "mcp_servers": [server]}
-        self._file.write_text(json.dumps(fields), encoding="utf-8")
+        python_off = {"allow_python": False}  # only turning it on asks for a second click
+        self._file.write_text(json.dumps({**fields, **python_off}), encoding="utf-8")
         for width in (_NARROW, _WIDE):
             await self._resize(width)
             await self._open()

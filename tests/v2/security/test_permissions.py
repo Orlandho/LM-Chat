@@ -173,12 +173,21 @@ async def test_a_yes_to_a_call_that_writes_the_settings_gives_the_running_agent_
     assert now == (dict.fromkeys(NAMES, True) if more else {**dict.fromkeys(NAMES, False), "python": True})
 
 
-@pytest.mark.parametrize("field", ["allow_python_in_kit", "allow_python"])
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"allow_python_in_kit": False},
+        {"allow_python": False},
+        {"allow_python": False, "allow_python_in_kit": True},
+    ],
+    ids=str,
+)
 def test_a_no_to_python_holds_in_every_host_and_after_another_setting_is_written(
-    tmp_path: Path, field: str
+    tmp_path: Path, fields: JsonObject
 ) -> None:
-    """The first one is the field of 2.1, which was only for Omniverse. A no there is a no (LMCHAT-138)."""
-    settings = write_settings(tmp_path / "settings.json", "m-1", **{field: False})
+    """The first one is the field of 2.1, which was only for Omniverse. A no there is a no (LMCHAT-138), and
+    a yes there is none against the no of the other field."""
+    settings = write_settings(tmp_path / "settings.json", "m-1", **fields)
     code = ("code", "run_python", arguments(code="print(1)"))
 
     async def in_the_window(folder: Path) -> str:
@@ -197,7 +206,7 @@ def test_a_no_to_python_holds_in_every_host_and_after_another_setting_is_written
             panel = Panel(tmp_path).go(Tab.GENERAL)
             panel.set("save_history", False)
             panel.apply()
-            assert (panel.saved[field], panel.saved["save_history"]) == (False, False)
+            assert panel.saved == {**panel.saved, **fields, "save_history": False}
         folder = tmp_path / name
         folder.mkdir()
         assert asyncio.run(in_the_window(folder)).startswith("Error: unknown tool 'run_python'")
@@ -262,7 +271,7 @@ def test_no_program_saves_a_stage_over_the_settings_through_a_link(tmp_path: Pat
 
 # A file that says two things, or something odd --------------------------------------------------------
 
-NAMES = ("stage", "no window", "python", "python in Kit", "file server")
+NAMES = ("stage", "no window", "python", "file server")
 
 
 def _permissions(settings: AppSettings) -> dict[str, bool]:
@@ -270,7 +279,6 @@ def _permissions(settings: AppSettings) -> dict[str, bool]:
         settings.stage_changes is StageChanges.APPROVE_WRITES,
         settings.approval_without_window is ApprovalRule.APPROVE_WRITES,
         settings.allow_python,
-        settings.allow_python_in_kit,
         settings.file_server.allow_writes,
     )
     return dict(zip(NAMES, given, strict=True))
@@ -289,25 +297,24 @@ def _allowed(text: str) -> dict[str, bool]:
     file = cast("_Object", json.loads(text, object_pairs_hook=_Object))
     names = [name for name, _ in file]
     servers = [value for name, value in file if name == "file_server"]
-    in_kit = file.all_are(NAME_IN_KIT, True) and names.count(NAME_IN_KIT) == 1
+    # Python: the field of 2.1 counts only without the other one. It is on without both.
+    older = OLDER not in names or (file.all_are(OLDER, True) and names.count(OLDER) == 1)
     given = (
         file.all_are("stage_changes", "approve-writes"),
         file.all_are("approval_without_window", "approve-writes"),
-        # Without a field it is on. The one of 2.1 decides if it is the only one.
-        file.all_are("allow_python", True) if "allow_python" in names else in_kit or NAME_IN_KIT not in names,
-        in_kit,
+        file.all_are("allow_python", True) if "allow_python" in names else older,
         bool(servers) and all(isinstance(s, _Object) and s.all_are("allow_writes", True) for s in servers),
     )
     return dict(zip(NAMES, given, strict=True))
 
 
-NAME_IN_KIT = "allow_python_in_kit"
+OLDER = "allow_python_in_kit"
 RULES = ('"approve-writes"', '"approve\\u002dwrites"', '"ask"', '"deny-all"')
 USUAL = {
     "stage_changes": RULES,
     "approval_without_window": RULES,
     "allow_python": ("true", "true", "false"),
-    NAME_IN_KIT: ("true", "true", "false"),
+    OLDER: ("true", "true", "false"),
     "allow_writes": ("true",),  # not where it counts
     "file_server": (
         '{"allow_writes": true}',

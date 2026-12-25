@@ -122,7 +122,7 @@ async def test_each_thing_that_waits_is_below_its_setting_with_its_own_risk(tmp_
     window = await OpenWindow(tmp_path, {"stage_changes": "deny-all", "allow_python": False}).open()
     window.write(
         stage_changes="ask",
-        allow_python_in_kit=True,
+        allow_python=True,
         save_history=False,
         activity_log="json",
         mcp_servers=[mcp_server(tmp_path)],
@@ -146,7 +146,6 @@ async def test_each_thing_that_waits_is_below_its_setting_with_its_own_risk(tmp_
     panel.go(Tab.PERMISSIONS)
     panel.press(asks.buttons[0].id)
     assert window.in_use.settings.stage_changes is StageChanges.ASK
-    assert not window.in_use.settings.allow_python_in_kit
     assert not window.in_use.settings.allow_python
     await window.close()
 

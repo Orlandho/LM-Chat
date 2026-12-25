@@ -204,7 +204,6 @@ def test_the_field_of_2_1_for_python_decides_if_it_is_the_only_one(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, file: dict[str, object]
 ) -> None:
     """No version wrote it by itself. So a ``false`` in it is what the user wants, in every host."""
-    assert default_settings().allow_python_in_kit is False  # a new installation
     path = tmp_path / "settings.json"
     with caplog.at_level(logging.WARNING):
         _write(path, file)
@@ -213,23 +212,22 @@ def test_the_field_of_2_1_for_python_decides_if_it_is_the_only_one(
         off = SettingsStore(path).load()
         _write(path, {**file, "allow_python_in_kit": True})
         on = SettingsStore(path).load()
-    assert (usual.allow_python, usual.allow_python_in_kit) == (True, False)
+    assert usual.allow_python
     assert off == replace(usual, allow_python=False)
-    assert on == replace(usual, allow_python_in_kit=True)
+    assert on == usual
     assert "allow_python_in_kit" not in caplog.text
 
 
 @pytest.mark.parametrize("file", [{"schema_version": SCHEMA_VERSION}, V1_FILE], ids=["v2", "v1"])
 @pytest.mark.parametrize("value", ["true", 1, 1.0, None, ["true"], {"on": True}, PLACEHOLDER], ids=repr)
-def test_python_in_kit_stays_off_with_a_value_that_is_not_true_or_false(
+def test_the_field_of_2_1_for_python_stays_off_with_a_value_that_is_not_true_or_false(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, file: dict[str, object], value: object
 ) -> None:
     path = tmp_path / "settings.json"
     _write(path, {**file, "allow_python_in_kit": value})
     with caplog.at_level(logging.WARNING):
-        settings = SettingsStore(path).load()
-    assert (settings.allow_python, settings.allow_python_in_kit) == (False, False)
-    (warning,) = [r.getMessage() for r in caplog.records if "allow_python_in_kit" in r.getMessage()]
+        assert not SettingsStore(path).load().allow_python
+    (warning,) = [r.getMessage() for r in caplog.records if "allow_python" in r.getMessage()]
     assert warning == (
         "settings: 'allow_python_in_kit' must be true or false, without quotes; it stays off"
     )  # it names the field, not the value
@@ -237,7 +235,7 @@ def test_python_in_kit_stays_off_with_a_value_that_is_not_true_or_false(
 
 @pytest.mark.parametrize("rest", ['"schema_version": 2', '"providers": {}'], ids=["v2", "v1"])
 @pytest.mark.parametrize(("first", "last"), [("false", "true"), ("true", "false"), ("true", "true")])
-def test_python_in_kit_stays_off_when_the_file_has_the_field_twice(
+def test_the_field_of_2_1_for_python_stays_off_when_the_file_has_it_twice(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, first: str, last: str, rest: str
 ) -> None:
     """JSON takes the last one: a user who adds ``false`` at the top would not see the ``true`` at the end."""
@@ -245,40 +243,41 @@ def test_python_in_kit_stays_off_when_the_file_has_the_field_twice(
     field = '"allow_python_in_kit": '
     path.write_text(f"{{{field}{first}, {rest}, {field}{last}}}", encoding="utf-8")
     with caplog.at_level(logging.WARNING):
-        settings = SettingsStore(path).load()
-    assert (settings.allow_python, settings.allow_python_in_kit) == (False, False)
-    (warning,) = [r.getMessage() for r in caplog.records if "allow_python_in_kit" in r.getMessage()]
+        assert not SettingsStore(path).load().allow_python
+    (warning,) = [r.getMessage() for r in caplog.records if "allow_python" in r.getMessage()]
     assert warning == "settings: 'allow_python_in_kit' is in the file more than once; it stays off"
 
 
 PYTHON_ON = '"allow_python_in_kit": true'
+PYTHON_OFF = '"allow_python_in_kit": false'
 
 
+@pytest.mark.parametrize("field", [PYTHON_ON, PYTHON_OFF], ids=["true", "false"])
 @pytest.mark.parametrize("file", ["v2", "v1", "one line"])
 @pytest.mark.parametrize("place", ["first", "last", "middle"])
-def test_python_in_kit_goes_on_without_its_comma(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, file: str, place: str
+def test_the_field_of_2_1_for_python_counts_without_its_comma(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, file: str, place: str, field: str
 ) -> None:
     """In Kit, a local model did not mention the comma in two of four answers."""
     path = tmp_path / "settings.json"
     old: dict[str, object] = {**(V1_FILE if file == "v1" else to_json(_sample()))}
-    old.pop("allow_python_in_kit", None)
+    old.pop("allow_python", None)  # the older field counts only without it
     text = json.dumps(old, indent=None if file == "one line" else 2)
     path.write_text(text, encoding="utf-8")
     before = SettingsStore(path).load()
 
     if place == "first":
-        text = text.replace("{", "{" + PYTHON_ON, 1)
+        text = text.replace("{", "{" + field, 1)
     elif place == "last":
-        text = text.removesuffix("}").rstrip() + "\n  " + PYTHON_ON + "\n}"
+        text = text.removesuffix("}").rstrip() + "\n  " + field + "\n}"
     else:  # neither the line above nor this one has its comma
         end = text.index(",")
-        text = text[:end] + "\n  " + PYTHON_ON + "\n" + text[end + 1 :]
+        text = text[:end] + "\n  " + field + "\n" + text[end + 1 :]
     with pytest.raises(json.JSONDecodeError):
         json.loads(text)
     path.write_text(text, encoding="utf-8")
     with caplog.at_level(logging.WARNING):
-        assert SettingsStore(path).load() == replace(before, allow_python_in_kit=True)
+        assert SettingsStore(path).load() == replace(before, allow_python=field == PYTHON_ON)
     warnings = [r.getMessage() for r in caplog.records if "allow_python_in_kit" in r.getMessage()]
     assert warnings == [
         "settings: the comma next to 'allow_python_in_kit' is missing or not needed; correct it"
@@ -296,19 +295,20 @@ def test_python_in_kit_goes_on_without_its_comma(
     ],
     ids=["new file", "last", "two commas", "other spaces"],
 )
-def test_python_in_kit_goes_on_with_a_comma_too_many(tmp_path: Path, text: str) -> None:
-    """A user types the line that the prompt gives, comma included, where no comma is needed."""
+def test_the_field_of_2_1_for_python_counts_with_a_comma_too_many(tmp_path: Path, text: str) -> None:
+    """A user typed the line that the prompt of 2.1 gave, comma included, where no comma is needed."""
     path = tmp_path / "settings.json"
     path.write_text(text, encoding="utf-8")
-    assert SettingsStore(path).load().allow_python_in_kit is True
+    assert SettingsStore(path).load() == default_settings()
+    path.write_text(text.replace("true", "false"), encoding="utf-8")
+    assert SettingsStore(path).load() == replace(default_settings(), allow_python=False)
 
 
 @pytest.mark.parametrize("value", ["false", "true, " + PYTHON_ON])
 def test_a_missing_comma_does_not_turn_python_on_by_itself(tmp_path: Path, value: str) -> None:
     path = tmp_path / "settings.json"
     path.write_text(f'{{"allow_python_in_kit": {value} "schema_version": 2}}', encoding="utf-8")
-    settings = SettingsStore(path).load()
-    assert (settings.allow_python, settings.allow_python_in_kit) == (False, False)
+    assert not SettingsStore(path).load().allow_python
 
 
 @pytest.mark.parametrize(
@@ -346,17 +346,17 @@ def test_a_comma_is_not_put_inside_a_text_that_quotes_the_field(tmp_path: Path) 
     name = f'x {PYTHON_ON} "y" {{{PYTHON_ON},}}'
     settings = AppSettings((replace(_sample().profile("Cloud"), name=name),), name)
     path = tmp_path / "settings.json"
-    text = json.dumps(to_json(settings)).replace('"allow_python_in_kit": false', PYTHON_ON + ",")
+    text = json.dumps(to_json(settings)).replace('"allow_python": true', PYTHON_OFF + ",")
     path.write_text(text, encoding="utf-8")
-    assert SettingsStore(path).load() == replace(settings, allow_python_in_kit=True)
+    assert SettingsStore(path).load() == replace(settings, allow_python=False)
 
 
 @pytest.mark.parametrize("allowed", [True, False])
-def test_python_in_kit_round_trip(tmp_path: Path, allowed: bool) -> None:
+def test_python_round_trip(tmp_path: Path, allowed: bool) -> None:
     store = SettingsStore(tmp_path / "settings.json")
-    settings = replace(_sample(), allow_python_in_kit=allowed)
+    settings = replace(_sample(), allow_python=allowed)
     _write(store.path, to_json(settings))
-    assert json.loads(store.path.read_text(encoding="utf-8"))["allow_python_in_kit"] is allowed
+    assert json.loads(store.path.read_text(encoding="utf-8"))["allow_python"] is allowed
     assert store.load() == settings
 
 
@@ -733,11 +733,14 @@ def test_only_what_is_not_about_profiles_can_go_without_that_warning(
     assert not caplog.records
 
 
-@pytest.mark.parametrize("file", [{}, {"allow_python_in_kit": True}, {"budgets": {"max_tool_rounds": 3}}])
+@pytest.mark.parametrize(
+    "file",
+    [{}, {"allow_python": False}, {"allow_python_in_kit": True}, {"budgets": {"max_tool_rounds": 3}}],
+)
 def test_a_file_with_only_what_the_user_changed_has_no_warning(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, file: dict[str, object]
 ) -> None:
-    """The prompt of Kit tells the user to make such a file."""
+    """The documents, and the prompt of Kit up to 2.1, tell the user to make such a file."""
     path = tmp_path / "settings.json"
     _write(path, file)
     assert SettingsStore(path).load().profiles == default_settings().profiles

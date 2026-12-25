@@ -226,6 +226,7 @@ def test_an_option_for_approvals_wins_over_the_file(
         ({"allow_python_in_kit": False}, "", False),
         ({"allow_python_in_kit": False}, "--enable-run-python", True),
         ({"allow_python": False, "allow_python_in_kit": True}, "", False),
+        ({"allow_python": True, "allow_python_in_kit": False}, "", True),
     ],
 )
 def test_an_option_for_python_wins_over_the_file(
@@ -233,7 +234,6 @@ def test_an_option_for_python_wins_over_the_file(
 ) -> None:
     _options, settings = _resolved(tmp_path, *filter(None, [option]), **in_file)
     assert settings.allow_python is offered
-    assert not settings.allow_python_in_kit  # it says nothing more here
 
 
 @pytest.mark.parametrize(

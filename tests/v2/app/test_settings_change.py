@@ -173,8 +173,7 @@ NEW_PROFILE_JSON: JsonObject = {
             ("approval_without_window",),
             "approve-writes",
         ),
-        (_field(allow_python=True), ("allow_python",), True),
-        (_field(allow_python_in_kit=False), ("allow_python_in_kit",), False),
+        (_field(allow_python=True), ("allow_python",), True),  # the older field says so already
         (_field(use_mcp_servers=True), ("use_mcp_servers",), True),
         (_field(mcp_start_timeout_s=5.0), ("mcp_start_timeout_s",), 5.0),
         (_field(save_history=False), ("save_history",), False),
@@ -223,29 +222,46 @@ def test_a_no_to_python_of_2_1_stays_when_another_field_is_written(
     assert not store.load().allow_python
     load = store.change(_field(save_history=False))
     assert _written(store) == {**before, "save_history": False}
-    assert (load.settings.allow_python, load.settings.allow_python_in_kit) == (False, False)
+    assert not load.settings.allow_python
     store.switch_live_server(on=True)
     assert store.load().allow_python is False
 
-    load = store.change(_field(allow_python=True))  # the user turns it on, and it is on in every host
-    assert _written(store)["allow_python"] is True
-    assert _written(store)["allow_python_in_kit"] is False
-    assert load.settings.allow_python
+
+@pytest.mark.parametrize("rest", [{"schema_version": 2}, V1], ids=["v2", "v1"])
+@pytest.mark.parametrize(
+    ("file", "on"),
+    [
+        ({"allow_python_in_kit": True}, False),
+        *[({"allow_python_in_kit": old}, True) for old in (False, "yes", None)],
+        *[({"allow_python": True, "allow_python_in_kit": old}, False) for old in (True, False, "yes")],
+        *[({"allow_python": False, "allow_python_in_kit": old}, True) for old in (True, False, "yes")],
+    ],
+    ids=str,
+)
+def test_turning_python_on_or_off_writes_the_older_field_too_if_the_file_has_it(
+    store: SettingsStore, file: JsonObject, on: bool, rest: JsonObject
+) -> None:
+    """LM Chat 2.1 reads only the older one, so it does the same if the user goes back."""
+    before = {**rest, **file}
+    _write(store, before)
+    assert store.load().allow_python is not on
+    assert store.change(_field(save_history=False)).settings.allow_python is not on
+    assert _written(store) == {**before, "save_history": False}  # another change writes neither
+    load = store.change(_field(allow_python=on))
+    both: JsonObject = {"allow_python": on, "allow_python_in_kit": on}
+    assert _written(store) == {**before, "save_history": False, **both}
+    assert load.settings.allow_python is on
     assert store.load() == load.settings
 
 
-def test_the_older_field_of_python_does_not_change_without_the_new_one(store: SettingsStore) -> None:
-    """Where only the older one is in the file it decides for both. So the new one is written with it."""
-    _write(store, {"allow_python_in_kit": True})
-    load = store.change(_field(allow_python_in_kit=False))
-    assert _written(store) == {"allow_python_in_kit": False, "allow_python": True}
-    assert load.settings.allow_python
-    assert store.load() == load.settings
-    _write(store, {"allow_python_in_kit": False})
-    load = store.change(_field(allow_python_in_kit=True))  # only in Kit
-    assert _written(store) == {"allow_python_in_kit": True, "allow_python": False}
-    assert not load.settings.allow_python
-    assert store.load() == load.settings
+@pytest.mark.parametrize("file", [{}, {"allow_python": True}], ids=str)
+def test_the_older_field_of_python_does_not_come_to_a_file_without_it(
+    store: SettingsStore, file: JsonObject
+) -> None:
+    _write(store, file)
+    for on in (False, True):
+        store.change(_field(allow_python=on))
+        assert _written(store) == {"allow_python": on}
 
 
 def test_python_that_nobody_turned_on_or_off_is_not_written(store: SettingsStore) -> None:

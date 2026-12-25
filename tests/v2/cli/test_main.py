@@ -259,7 +259,7 @@ NOBODY = "run_python: off (stdin is not a terminal, so nobody could approve the 
         ({"allow_python": "true"}, "", (OFF, OFF)),
         ({"allow_python_in_kit": True}, "", (ON, NOBODY)),  # the field of 2.1, alone
         ({"allow_python_in_kit": False}, "", (OFF, OFF)),
-        ({"allow_python": False, "allow_python_in_kit": True}, "", (OFF, OFF)),  # only in Omniverse
+        ({"allow_python": False, "allow_python_in_kit": True}, "", (OFF, OFF)),  # not alone
         ({}, "--no-run-python", (OFF, OFF)),
         ({"allow_python": True}, "--no-run-python", (OFF, OFF)),
         ({}, "--enable-run-python", (ON, ON)),

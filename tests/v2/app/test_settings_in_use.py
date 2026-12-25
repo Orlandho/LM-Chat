@@ -82,7 +82,6 @@ WAITS: dict[str, tuple[object, object]] = {
     "stage_changes": (StageChanges.DENY_ALL, StageChanges.APPROVE_WRITES),
     "approval_without_window": (ApprovalRule.DENY_ALL, ApprovalRule.APPROVE_WRITES),
     "allow_python": (False, True),
-    "allow_python_in_kit": (False, True),
 }
 """What allows less, and what allows more."""
 FROM_THE_START: dict[str, object] = {
@@ -157,7 +156,7 @@ def _allowed(settings: AppSettings) -> tuple[object, ...]:
     return (
         settings.stage_changes,
         settings.approval_without_window,
-        settings.allow_python or settings.allow_python_in_kit,
+        settings.allow_python,
         frozenset(server for server in servers if server.enabled),
     )
 
@@ -274,11 +273,17 @@ def test_the_notice_names_the_model_the_profile_and_the_server(
     assert not {"pw", "key=k", KEY, "\n"} & set(found.news.split())
 
 
-def test_python_is_one_permission_with_two_fields() -> None:
-    kit = replace(USUAL, allow_python_in_kit=True)
-    everywhere = replace(USUAL, allow_python=True)
-    for before, now in ((kit, everywhere), (everywhere, kit)):
-        assert _compare(before, now) == Comparison(now)
+@pytest.mark.parametrize("on", [True, False])
+def test_nothing_is_said_of_python_where_nobody_can_be_asked(on: bool) -> None:
+    """There is none there, whatever the settings say, so no other connection is needed for it either."""
+    before, now = replace(USUAL, allow_python=not on), replace(USUAL, allow_python=on)
+    assert _compare(before, now, asks=False) == Comparison(before)
+    assert _compare(before, now) != Comparison(before)  # with somebody to ask, it is a permission
+    more = replace(now, budgets=AgentBudgets(max_tool_rounds=3), mcp_servers=(FILES,))
+    found = _compare(replace(before, mcp_servers=(FILES, DOCS)), more, asks=False)
+    assert found.lost == ('MCP server "docs" is stopped: it is off, gone or changed in the settings.',)
+    assert (found.waiting, found.reconnect) == ((), True)
+    assert found.news == "The settings changed. The new limits count from now on."
 
 
 @pytest.mark.parametrize("asks", [True, False])
@@ -301,8 +306,7 @@ def _some_settings(random_: random.Random) -> AppSettings:
         use_mcp_servers=random_.random() < 0.8,
         stage_changes=random_.choice(list(StageChanges)),
         approval_without_window=random_.choice(list(ApprovalRule)),
-        allow_python=random_.random() < 0.6,
-        allow_python_in_kit=random_.random() < 0.3,
+        allow_python=random_.random() < 0.7,
     )
 
 
@@ -325,7 +329,7 @@ def test_without_a_click_no_sequence_of_files_gives_back_what_one_of_them_took(s
             assert got[0] is expected_rule
         else:
             assert (got[1] is ApprovalRule.APPROVE_WRITES) is everywhere
-        assert got[2] is all(python)
+        assert got[2] is (all(python) if asks else python[0])  # with nobody to ask, no Python to give back
         assert got[3] == frozenset.intersection(*servers)  # type: ignore[arg-type]
 
 
@@ -473,10 +477,10 @@ def test_a_file_that_loses_the_field_of_python_gives_no_python(store: SettingsSt
     file = {"schema_version": 2, "save_history": False}
     store.path.write_text(json.dumps({**file, name: False}), encoding="utf-8")
     in_use = _program(store)
-    assert not _allowed(in_use.settings)[2]
+    assert not in_use.settings.allow_python
     store.path.write_text(json.dumps(file), encoding="utf-8")
     assert _notices(in_use) == (f"Python code is on in the settings now; the model can use it {LATER}",)
-    assert not _allowed(in_use.settings)[2]
+    assert not in_use.settings.allow_python
     assert _program(store).settings.allow_python  # the next start
     in_use.use_waiting(in_use.waiting[0])  # or a click
     in_use.look()

@@ -104,19 +104,6 @@ def test_where_both_changed_the_same_the_file_wins(
     assert set(merged.profiles) == set(now.profiles)
 
 
-def test_python_is_one_permission_with_two_fields() -> None:
-    """The user turns it off, and meanwhile another program turns on the field that was off."""
-    off = replace(START, allow_python=False)
-    before = replace(off, allow_python_in_kit=True)
-    theirs = replace(before, allow_python=True)
-    assert rebase(before, off, theirs) == (theirs, (("allow_python",),))
-    assert rebase(before, replace(off, allow_python=True), theirs) == (replace(off, allow_python=True), ())
-    merged, conflicts = rebase(off, replace(off, allow_python=True), replace(off, allow_python_in_kit=True))
-    assert (merged.allow_python, conflicts) == (True, ())
-    assert START.allow_python  # as LM Chat comes
-    assert rebase(START, off, theirs) == (theirs, (("allow_python",),))
-
-
 def test_the_same_change_on_both_sides_is_no_conflict() -> None:
     edit = _model("OpenAI", "a")
     assert rebase(START, edit(START), edit(START)) == (edit(START), ())

@@ -248,7 +248,7 @@ async def test_the_log_says_that_the_setting_decided(
     await window.close()
 
 
-# ``allow_python`` and ``allow_python_in_kit``
+# ``allow_python``, and ``allow_python_in_kit`` in a file without it
 
 
 @pytest.mark.parametrize("rule", ["ask", "approve-writes"])
@@ -297,11 +297,12 @@ async def test_without_a_window_no_setting_offers_python(
         ({"allow_python": True}, True),
         ({"allow_python_in_kit": True}, True),
         ({"allow_python": True, "allow_python_in_kit": False}, True),
-        ({"allow_python": False, "allow_python_in_kit": True}, True),
+        ({"allow_python": False, "allow_python_in_kit": True}, False),
         ({"allow_python": "true"}, False),
+        ({"allow_python": "true", "allow_python_in_kit": True}, False),
     ],
 )
-async def test_the_window_offers_python_if_one_of_the_two_fields_does(
+async def test_the_window_offers_python_unless_the_file_says_no(
     tmp_path: Path, fields: Fields, offered: bool
 ) -> None:
     window = Window(tmp_path, fields)

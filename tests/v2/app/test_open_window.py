@@ -528,7 +528,7 @@ async def test_a_click_that_takes_away_counts_for_a_message_that_waits_for_the_c
         ({}, "allow_python_in_kit"),  # the field of 2.1, which somebody adds to a file without the other one
         ({"allow_python": True}, "allow_python"),
         ({"allow_python_in_kit": True}, "allow_python_in_kit"),
-        ({"allow_python": False, "allow_python_in_kit": True}, "allow_python_in_kit"),
+        ({"allow_python": True, "allow_python_in_kit": True}, "allow_python"),  # both
     ],
 )
 async def test_python_goes_with_the_next_message(tmp_path: Path, start: Fields, field: str) -> None:
@@ -583,6 +583,16 @@ async def test_without_a_window_the_rule_for_that_goes_with_the_next_message(tmp
         'approval_without_window is "approve-writes" in the settings now, which allows more; it counts '
         f"{LATER}",
     ]
+    await window.close()
+
+
+async def test_without_a_window_a_change_of_python_is_not_told_and_restarts_nothing(tmp_path: Path) -> None:
+    window = await OpenWindow(tmp_path, has_window=False).open()
+    for on in (False, True):
+        window.write(allow_python=on)
+        await window.send(text_round("ok"))
+        assert "run_python" not in window.offered
+        assert (window.new_notices(), window.model.connected) == ([], [URL])
     await window.close()
 
 
@@ -793,11 +803,11 @@ async def test_python_that_a_click_turned_off_is_refused_in_the_turn_that_runs(
     window = await OpenWindow(tmp_path, {"allow_python": True, "allow_python_in_kit": True}).open()
     window.gate.answer = ApprovalDecision.APPROVED
     apply_click = window.connection.apply_click
-    actions = [partial(apply_click, _edit(allow_python=False, allow_python_in_kit=False))]
+    actions = [partial(apply_click, _edit(allow_python=False))]
     if again:
         actions.append(partial(apply_click, _edit(allow_python=True)))
-    one_field = _then(CODE, partial(apply_click, _edit(allow_python=False)))  # Kit has it by the other one
-    first, second = await window.send(one_field, _then(CODE, *actions), text_round("ok"))
+    about_something_else = _then(CODE, partial(apply_click, _edit(mcp_start_timeout_s=9.0)))
+    first, second = await window.send(about_something_else, _then(CODE, *actions), text_round("ok"))
     assert "ran print(1)" in first
     assert (second, window.gate.asked) == (PYTHON_OFF_TEXT, ["run_python"])
     (third,) = await window.send(CODE, text_round("ok"))

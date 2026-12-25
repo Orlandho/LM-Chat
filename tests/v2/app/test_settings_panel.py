@@ -138,7 +138,6 @@ ELSEWHERE_IN_THE_PANEL = {
     "profile.name": "profile.name",
     "profile.config.api_key": "key",
     "profile.saved_key": "key",
-    "allow_python_in_kit": "allow_python",  # one switch for both
 }
 NO_SETTING = {
     "skipped_mcp_servers": "what is wrong in the file; the tab General says it",
@@ -483,7 +482,7 @@ def test_python_is_on_and_one_click_turns_it_off(tmp_path: Path, file: JsonObjec
     panel.set("allow_python", False)
     assert panel.question is None
     assert panel.apply() == SAVED
-    assert (panel.settings.allow_python, panel.settings.allow_python_in_kit) == (False, False)
+    assert not panel.settings.allow_python
     assert panel.saved["allow_python"] is False
 
     panel.set("allow_python", True)
@@ -506,37 +505,21 @@ def test_python_turned_on_in_a_file_that_said_no_in_2_1_is_on(tmp_path: Path, fi
     assert panel.question is not None
     panel.press("confirm")
     assert panel.apply() == SAVED
-    assert panel.saved == {**file, "save_history": False, "allow_python": True}
+    assert panel.saved == {"save_history": False, "allow_python": True, "allow_python_in_kit": True}
     assert panel.settings.allow_python
 
 
-def test_one_switch_for_both_fields_of_python(tmp_path: Path) -> None:
+def test_the_switch_of_python_shows_the_field_that_decides_and_writes_both(tmp_path: Path) -> None:
     panel = Panel(tmp_path, {"allow_python": False, "allow_python_in_kit": True}).go(Tab.PERMISSIONS)
     row = panel.row("allow_python")
-    assert (row.value, row.saved) == (True, True)
-    assert "in Omniverse only" in row.note
-    panel.set("allow_python", False)
-    assert panel.apply() == SAVED
-    assert not panel.settings.allow_python_in_kit
-    assert not panel.settings.allow_python
-    panel.set("allow_python", True)
-    panel.press("confirm")
-    panel.apply()
-    assert panel.saved["allow_python"] is True
-    assert panel.saved["allow_python_in_kit"] is False
-    assert panel.row("allow_python").note == ""
-
-
-@pytest.mark.parametrize("more", [{}, {"allow_python": False}])
-def test_off_and_on_again_makes_the_older_python_field_the_new_one(tmp_path: Path, more: JsonObject) -> None:
-    """The older one alone decides for both, so without the new one in the file Python would be off."""
-    panel = Panel(tmp_path, {"allow_python_in_kit": True, **more}).go(Tab.PERMISSIONS)
-    panel.set("allow_python", False)
-    panel.set("allow_python", True)
-    panel.press("confirm")
-    assert panel.apply() == SAVED
-    assert panel.saved == {"allow_python": True, "allow_python_in_kit": False}
-    assert panel.settings.allow_python
+    assert (row.value, row.saved, row.note) == (False, False, "")
+    for on in (True, False):
+        panel.set("allow_python", on)
+        assert (panel.question is not None) is on
+        if on:
+            panel.press("confirm")
+        assert panel.apply() == SAVED
+        assert panel.saved == {"allow_python": on, "allow_python_in_kit": on}
 
 
 # ------------------------------------------------------------------ other programs
@@ -605,20 +588,28 @@ def test_a_text_that_was_typed_back_does_not_hide_the_new_value_of_another_progr
     assert (row.value, row.saved) == ("20", "20")
 
 
-@pytest.mark.parametrize("file", [{}, {"allow_python": False, "allow_python_in_kit": True}])
-def test_python_does_not_stay_on_behind_a_click_that_turned_it_off(tmp_path: Path, file: JsonObject) -> None:
-    """Another program turns on the field that was off when the user turned Python off."""
-    panel = Panel(tmp_path, file).go(Tab.PERMISSIONS)
+@pytest.mark.parametrize("start", [{}, {"allow_python": True, "allow_python_in_kit": False}], ids=str)
+@pytest.mark.parametrize(
+    "theirs",
+    [
+        {"allow_python": True},
+        {"allow_python_in_kit": True},
+        {"allow_python_in_kit": True, "allow_python": True},
+        {"later": 1},
+    ],
+    ids=str,
+)
+def test_python_does_not_stay_on_behind_a_click_that_turned_it_off(
+    tmp_path: Path, start: JsonObject, theirs: JsonObject
+) -> None:
+    """Whatever another program writes in one of the two fields after the user turned Python off."""
+    panel = Panel(tmp_path, start).go(Tab.PERMISSIONS)
     panel.set("allow_python", False)
-    theirs: JsonObject = {"allow_python_in_kit": True, "allow_python": True}
     panel.write(theirs)
-    assert panel.apply().startswith('Nothing was saved: another program changed "Let the AI run Python"')
-    assert panel.saved == theirs
-    row = panel.row("allow_python")
-    assert (row.value, row.note) == (True, "Another program changed this meanwhile. You had: off.")
-    panel.set("allow_python", False)
     assert panel.apply() == SAVED
-    assert panel.saved == {"allow_python_in_kit": False, "allow_python": False}
+    older: JsonObject = {"allow_python_in_kit": False} if "allow_python_in_kit" in theirs else {}
+    assert panel.saved == {**theirs, "allow_python": False, **older}
+    assert panel.row("allow_python").value is False
 
 
 @pytest.mark.parametrize("broken", ['{"budgets": {"max_repairs": 1},\n oops}', "[]"])

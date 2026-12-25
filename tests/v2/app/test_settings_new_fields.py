@@ -247,7 +247,7 @@ def test_a_permission_that_the_file_has_twice_counts_only_if_all_allow_the_same(
 
 
 NEW, OLD = "allow_python", "allow_python_in_kit"
-ON, OFF, ONLY_IN_KIT = (True, True), (False, False), (False, True)
+ON, OFF = True, False
 
 
 @pytest.mark.parametrize("rest", [{}, V2, V1], ids=["nothing else", "v2", "v1"])
@@ -274,16 +274,18 @@ ON, OFF, ONLY_IN_KIT = (True, True), (False, False), (False, True)
         ([(OLD, "true"), (OLD, "true")], OFF, 1),
         ([(OLD, "false"), (OLD, "true")], OFF, 1),
         ([(OLD, "true"), (OLD, "false")], OFF, 1),
-        # Both: that of 2.2 decides, and the other one can still offer Python in Omniverse.
+        # Both: that of 2.2 decides, and the other one says nothing.
         ([(NEW, "true"), (OLD, "true")], ON, 0),
         ([(NEW, "true"), (OLD, "false")], ON, 0),
-        ([(NEW, "true"), (OLD, '"no"')], ON, 1),
+        ([(NEW, "true"), (OLD, '"no"')], ON, 0),
         ([(NEW, "true"), (OLD, "false"), (OLD, "true")], ON, 1),
-        ([(NEW, "false"), (OLD, "true")], ONLY_IN_KIT, 0),
+        ([(NEW, "false"), (OLD, "true")], OFF, 0),
         ([(NEW, "false"), (OLD, "false")], OFF, 0),
         ([(NEW, "false"), (OLD, "true"), (OLD, "true")], OFF, 1),
-        ([(NEW, '"true"'), (OLD, "true")], ONLY_IN_KIT, 1),
-        ([(NEW, "true"), (NEW, "false"), (OLD, "true")], ONLY_IN_KIT, 1),
+        ([(NEW, '"true"'), (OLD, "true")], OFF, 1),
+        ([(NEW, "null"), (OLD, "true")], OFF, 1),
+        ([(NEW, "true"), (NEW, "true"), (OLD, "false")], ON, 0),
+        ([(NEW, "true"), (NEW, "false"), (OLD, "true")], OFF, 1),
     ],
     ids=str,
 )
@@ -292,17 +294,17 @@ def test_which_files_offer_python(
     caplog: pytest.LogCaptureFixture,
     *,
     fields: list[tuple[str, str]],
-    offered: tuple[bool, bool],
+    offered: bool,
     warnings: int,
     rest: Mapping[str, object],
 ) -> None:
-    """In the command line and in Kit. The order of the two fields in the file does not matter."""
+    """In every host. The order of the two fields in the file does not matter."""
     others = [f"{json.dumps(name)}: {json.dumps(value)}" for name, value in rest.items()]
     for order in (fields, [*(f for f in fields if f[0] == OLD), *(f for f in fields if f[0] == NEW)]):
         caplog.clear()
         said = [f'"{name}": {value}' for name, value in order]
         settings = _load(store, f"{{{', '.join([*said, *others])}}}")
-        assert (settings.allow_python, settings.allow_python or settings.allow_python_in_kit) == offered
+        assert settings.allow_python is offered
         assert len(caplog.records) == warnings, caplog.messages
         assert all("it stays off" in message for message in caplog.messages)
     store.path.unlink()
