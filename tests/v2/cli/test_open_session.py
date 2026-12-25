@@ -259,6 +259,19 @@ async def test_a_file_in_the_middle_of_an_edit_does_not_end_the_session(tmp_path
         assert (await session.edit())[0] == SETTING_DENIED_TEXT
 
 
+async def test_an_address_that_is_not_valid_does_not_end_the_session(tmp_path: Path) -> None:
+    """The changes of the stage are in memory: they would be lost."""
+    async with _open(tmp_path, stage_changes="approve-writes") as session:
+        assert "applied 1 op(s)" in (await session.edit())[0]
+        (good,) = json.loads(session.settings.read_text(encoding="utf-8"))["profiles"]
+        session.write(profiles=[{**good, "base_url": "http://[::1/v1", "default_model": ""}])
+        notice, given_back = await session.say(text_stream("ok"))
+        assert "at an address that is not valid." in str(notice["message"])
+        assert (given_back["type"], given_back["text"]) == ("not_sent", "Go")
+        session.write(profiles=[good])
+        assert (await session.say(text_stream("ok")))[-1]["type"] == "turn_finished"
+
+
 async def test_a_message_that_cannot_be_sent_is_given_back_and_a_later_one_goes(tmp_path: Path) -> None:
     async with _open(tmp_path) as session:
         await session.notices()

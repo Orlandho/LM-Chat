@@ -31,7 +31,7 @@ from orlandodorival.lm_chat.providers.presets import create_provider
 
 from ..agent.fakes import FakeProvider, Script, text_round, tool_round
 from ..package_scan import PACKAGE, scan
-from ..providers.fake_server import FakeServer
+from ..providers.fake_server import FakeServer, sse
 from ..providers.fake_server import Script as ServerScript
 from ..tools.test_mcp import has_ended
 from .test_shared_permissions import (
@@ -61,6 +61,9 @@ class Model:
         self.scripts: list[Script] = []
         self.requests: list[tuple[str, ChatRequest]] = []
         self.down: set[str] = set()  # the addresses that nobody can reach
+        self.asked = asyncio.Event()  # for the list of the models
+        self.answers = asyncio.Event()  # that question
+        self.answers.set()
         self.connected: list[str] = []
 
     def client(self, config: ProviderConfig) -> ChatProvider:
@@ -74,6 +77,8 @@ class Client(FakeProvider):
         self._model, self._url = model, url
 
     async def list_models(self) -> tuple[ModelInfo, ...]:
+        self._model.asked.set()
+        await self._model.answers.wait()
         if self._url in self._model.down:
             raise ProviderError(ProviderErrorKind.NETWORK, f"cannot reach {self._url}", retryable=True)
         return (ModelInfo("first"),)
@@ -242,6 +247,25 @@ async def test_a_message_goes_out_once_the_file_that_was_wrong_at_the_start_is_r
     await window.close()
 
 
+@pytest.mark.parametrize("url", ["http://[::1/v1", "http://", "http://user:pw@host:no/v1"])
+async def test_an_address_that_is_not_valid_is_told_and_the_message_comes_back(
+    tmp_path: Path, url: str
+) -> None:
+    window = await OpenWindow(tmp_path).open()
+    window.provider_factory = create_provider
+    window.write(profiles=_profile(base_url=url, default_model=""))
+    await window.turn()
+    assert window.new_notices() == [
+        'The settings changed. LM Chat now uses the first model of the profile "P", at an address that is '
+        "not valid. No key is sent."
+    ]
+    why = "Not connected: the base URL is not a valid URL; check it"
+    assert window.view.returned == [("Go", why)]
+    window.write()
+    await window.send(text_round("Hello."))
+    await window.close()
+
+
 @pytest.fixture
 async def servers() -> AsyncIterator[tuple[FakeServer, FakeServer]]:
     two = (FakeServer(), FakeServer())
@@ -284,6 +308,45 @@ async def test_a_key_that_was_saved_meanwhile_is_used_and_another_address_does_n
     await window.close()
 
 
+REFUSED = ServerScript(status=400, body='{"error": {"message": "Unsupported value: \'temperature\'"}}')
+STREAMS: dict[str, tuple[str, list[JsonObject]]] = {
+    "openai_compat": (
+        "/v1/chat/completions",
+        [{"choices": [{"index": 0, "delta": {"content": "Hello."}, "finish_reason": "stop"}]}],
+    ),
+    "gemini": (
+        "/v1/models/m-1:streamGenerateContent",
+        [{"candidates": [{"content": {"parts": [{"text": "Hello."}]}, "finishReason": "STOP"}]}],
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", STREAMS)
+async def test_a_model_that_takes_no_temperature_answers_all_the_same(
+    tmp_path: Path, servers: tuple[FakeServer, FakeServer], kind: str
+) -> None:
+    """With the real HTTP adapters. The one of Anthropic never sends it."""
+    server, _other = servers
+    path, answer = STREAMS[kind]
+    taken = ServerScript(chunks=[sse(chunk) for chunk in answer])
+    server.script(
+        "POST", path, ServerScript(choose=lambda body: REFUSED if "temperature" in str(body) else taken)
+    )
+    window = OpenWindow(tmp_path)
+    window.start["profiles"] = _profile(kind=kind, base_url=server.base_url)
+    window.write()
+    window.provider_factory = create_provider
+    await window.open()
+    window.write(profiles=_profile(kind=kind, base_url=server.base_url, temperature=0.3))
+    await window.turn()
+    assert window.controller.history[-1].content == "Hello."
+    sent = len(server.requests)
+    await window.turn()
+    assert window.controller.history[-1].content == "Hello."
+    assert len(server.requests) == sent + 1  # it does not try again
+    await window.close()
+
+
 # What allows less ------------------------------------------------------------------------------
 
 
@@ -316,6 +379,85 @@ async def test_refusing_also_ends_the_approval_for_the_session(tmp_path: Path) -
     assert await window.results(EDIT) == [SETTING_DENIED_TEXT]
     window.write(stage_changes="ask")
     assert await window.results(EDIT) == [SETTING_DENIED_TEXT]  # that allows more, so it waits
+    await window.close()
+
+
+@pytest.mark.parametrize("retry", [False, True])
+async def test_what_comes_while_the_window_connects_counts_for_the_first_message(
+    tmp_path: Path, retry: bool
+) -> None:
+    """The try that runs has begun with the settings of before, and the user was told the new ones."""
+    model = _profile(default_model="")
+    window = OpenWindow(tmp_path, {"stage_changes": "approve-writes", "profiles": model})
+    window.model.answers.clear()
+    if retry:  # the server was down at the start, and does not answer the message either
+        window.model.answers.set()
+        window.model.down.add(URL)
+        await asyncio.wait_for(window.connection.connect(window), TIMEOUT_S)
+        window.model.down.clear()
+        window.model.answers.clear()
+        window.model.asked.clear()
+        first = window.controller.submit("Go")
+        await asyncio.wait_for(window.model.asked.wait(), TIMEOUT_S)
+        window.controller.stop()
+        assert first is not None
+        await asyncio.wait([first])
+    connecting = window.connection.connect(window) if not retry else None
+    await asyncio.wait_for(window.model.asked.wait(), TIMEOUT_S)
+    window.write(stage_changes="deny-all", profiles=model)
+    window.connection.follow_settings()
+    assert window.new_notices() == [
+        "Stage changes, Python code and MCP tools are refused (stage_changes in the settings file)."
+    ]
+    window.model.answers.set()
+    if connecting is not None:
+        await asyncio.wait_for(connecting, TIMEOUT_S)
+    assert await window.results(EDIT) == [SETTING_DENIED_TEXT]
+    await window.close()
+
+
+async def test_ask_again_while_the_window_connects_counts_for_the_message_that_waits(tmp_path: Path) -> None:
+    window = await OpenWindow(tmp_path, {"stage_changes": "approve-writes"}).open()
+    window.model.answers.clear()
+    window.write(stage_changes="approve-writes", profiles=_profile(default_model=""))
+    window.model.scripts = [calls(EDIT), text_round("ok")]
+    turn = window.controller.submit("Go")
+    assert turn is not None
+    await asyncio.wait_for(window.model.asked.wait(), TIMEOUT_S)
+    window.controller.ask_again()
+    window.connection.apply_click(_edit(mcp_start_timeout_s=9.0))  # a click about something else
+    window.model.answers.set()
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    assert [m.tool_result.content for m in window.controller.history if m.tool_result] == [DENIED_TEXT]
+    assert not window.view.approved
+    await window.close()
+
+
+@pytest.mark.parametrize("what", ["stage changes", "python"])
+async def test_a_click_that_takes_away_counts_for_a_message_that_waits_for_the_connection(
+    tmp_path: Path, what: str
+) -> None:
+    more: dict[str, object] = {"stage_changes": "approve-writes", "allow_python": True}
+    window = await OpenWindow(tmp_path, more).open()
+    window.model.answers.clear()
+    window.write(**more, profiles=_profile(default_model=""))
+    window.model.scripts = [calls(EDIT), text_round("ok")]
+    turn = window.controller.submit("Go")
+    assert turn is not None
+    await asyncio.wait_for(window.model.asked.wait(), TIMEOUT_S)
+    if what == "stage changes":
+        window.connection.apply_click(_edit(stage_changes=StageChanges.DENY_ALL))
+    else:
+        window.connection.apply_click(_edit(allow_python=False))
+    window.model.answers.set()
+    await asyncio.wait([turn], timeout=TIMEOUT_S)
+    results = [m.tool_result.content for m in window.controller.history if m.tool_result]
+    if what == "stage changes":
+        assert (results, window.view.returned) == ([SETTING_DENIED_TEXT], [])
+    else:  # that needs another connection, so the user gets the message back
+        assert (results, [text for text, _why in window.view.returned]) == ([], ["Go"])
+        await window.send(text_round("ok"))
+        assert "run_python" not in {spec.name for spec in window.last.tools}
     await window.close()
 
 
@@ -484,6 +626,69 @@ async def test_a_click_during_a_turn_counts_from_the_next_message(tmp_path: Path
     assert await window.send(clicked, text_round("ok")) == [DENIED_TEXT]
     assert (await window.results(EDIT))[0].startswith("applied 1 op(s)")
     assert len(window.gate.asked) == 1
+    await window.close()
+
+
+@pytest.mark.parametrize("how", ["written again", "as it was", "broken"])
+async def test_what_a_click_took_away_in_a_turn_stays_away_whatever_the_agent_writes_then(
+    tmp_path: Path, how: str
+) -> None:
+    more: dict[str, object] = {
+        "stage_changes": "approve-writes",
+        "allow_python": True,
+        "mcp_servers": [mcp_server(tmp_path)],
+    }
+    window = await OpenWindow(tmp_path, more).open()
+    window.gate.answer = ApprovalDecision.DENIED
+    before = window.settings.read_bytes()
+
+    async def clicked() -> AsyncIterator[StreamEvent]:
+        less = _edit(stage_changes=StageChanges.ASK, allow_python=False, mcp_servers=())
+        window.connection.apply_click(less)
+        if how == "written again":
+            window.write(**more, budgets={"max_repairs": 1})
+        else:
+            window.settings.write_bytes(before if how == "as it was" else b"{")
+        for event in text_round("ok"):
+            yield event
+
+    try:
+        await window.send(clicked)
+        assert await window.results(EDIT) == [DENIED_TEXT]
+        assert window.offered == {spec.name for spec in window.last.tools}
+        assert not {name for name in window.offered if name == "run_python" or name.startswith("mcp__")}
+        assert len(window.connection.waiting) == (0 if how == "broken" else 3)
+    finally:
+        await window.close()
+
+
+async def test_of_the_clicks_in_a_turn_the_last_one_about_each_thing_counts(tmp_path: Path) -> None:
+    window = await OpenWindow(tmp_path).open()
+
+    async def clicked() -> AsyncIterator[StreamEvent]:
+        more, less = StageChanges.APPROVE_WRITES, StageChanges.ASK
+        window.connection.apply_click(_edit(stage_changes=more, allow_python=True))
+        window.connection.apply_click(_edit(stage_changes=less, allow_python=False))
+        window.write(stage_changes="approve-writes", allow_python=True)  # the agent
+        window.connection.apply_click(_edit(mcp_start_timeout_s=9.0))
+        for event in text_round("ok"):
+            yield event
+
+    await window.send(clicked)
+    assert await window.results(EDIT) == [DENIED_TEXT]
+    assert "run_python" not in window.offered
+    assert [item.field for item in window.connection.waiting] == ["stage_changes", "allow_python"]
+    await window.close()
+
+
+async def test_a_click_on_ask_counts_in_a_window_that_refuses_and_a_file_that_approves(
+    tmp_path: Path,
+) -> None:
+    window = await OpenWindow(tmp_path, {"stage_changes": "deny-all"}).open()
+    window.write(stage_changes="approve-writes")  # another program: that waits here
+    assert await window.results(EDIT) == [SETTING_DENIED_TEXT]
+    window.connection.apply_click(_edit(stage_changes=StageChanges.ASK))
+    assert (await window.results(EDIT), window.connection.waiting) == ([DENIED_TEXT], ())
     await window.close()
 
 

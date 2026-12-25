@@ -314,6 +314,20 @@ def test_the_file_is_next_to_the_settings_and_only_for_its_user(tmp_path: Path) 
         assert stat.S_IMODE(file.parent.stat().st_mode) == 0o700
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such permissions")
+def test_a_file_that_others_can_read_is_closed_to_them_when_it_is_read(
+    store: SettingsStore, keys: ProviderKeys, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Such as one that was copied back from somewhere."""
+    _write(store.path, _v2())
+    _write(keys.path, {"keys": {"Mine": _entry()}})
+    keys.path.chmod(0o644)
+    assert _key_of(store) == _key_of(store) == SAVED
+    assert stat.S_IMODE(keys.path.stat().st_mode) == 0o600
+    assert caplog.text.count("other users of this computer could read") == 1
+    assert SAVED not in caplog.text
+
+
 def test_the_usual_file_and_the_one_of_the_variable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert ProviderKeys().path == Path.home() / ".omni_lm_chat" / KEYS_FILE
     monkeypatch.setenv("LM_CHAT_SETTINGS_PATH", str(tmp_path / "other" / "s.json"))
@@ -496,6 +510,45 @@ def test_the_old_key_leaves_the_settings_file(
     mine = before.profile("Mine")
     blanked = before.with_profile(replace(mine, config=replace(mine.config, api_key="")))
     assert store.load() == blanked
+
+
+@pytest.mark.parametrize(
+    ("act", "used"),
+    [("save", STORED), ("save", ""), ("remove", STORED), ("remove", ""), ("change", STORED)],
+    ids=["save", "save, none in use", "remove", "remove, none in use", "change of the profile"],
+)
+def test_a_key_is_not_left_in_what_lm_chat_does_not_use(
+    store: SettingsStore, keys: ProviderKeys, act: str, used: str
+) -> None:
+    def file(key: str, unused: str) -> JsonObject:
+        """``unused`` is the key where ``load`` does not look for it."""
+        entry: JsonObject = {"base_url": f"{SERVER}/v1", "api_key": unused, "later": 3}
+        data = _v2(api_key=key)
+        assert isinstance(data["profiles"], list)
+        data["profiles"] += [{**entry, "name": " Mine"}, {**entry, "name": "Mine", "base_url": "ftp://x"}, 7]
+        others: JsonObject = {"Other": {"api_key": "placeholder-of-other"}, "Gone": None}
+        changes: JsonObject = {"Mine ": {**entry}, "Mine": {"api_key": unused}, **others}
+        if not unused:  # there, a field that is as usual goes, and a profile without a change too
+            changes = {"Mine ": {name: entry[name] for name in entry if name != "api_key"}, **others}
+        return {**data, "profile_changes": changes, "providers": {"Mine": entry, **others}}
+
+    _write(store.path, file(used, "placeholder-old-0005"))
+    if act == "save":
+        keys.save(_mine(store), SAVED)
+    elif act == "remove":
+        keys.remove("Mine")
+    else:
+        mine = store.load().profile("Mine")
+        store.change(lambda s: s.with_profile(replace(mine, config=replace(mine.config, api_key=""))))
+    assert _written(store.path) == file("", "")
+
+
+def test_a_built_in_profile_is_as_usual_again_without_its_key(
+    store: SettingsStore, keys: ProviderKeys
+) -> None:
+    _write(store.path, {"later": 1, "profile_changes": {"OpenAI": {"api_key": STORED}}})
+    keys.remove("OpenAI")
+    assert _written(store.path) == {"later": 1}
 
 
 @pytest.mark.parametrize("name", [KEYS_FILE, "settings.json"])

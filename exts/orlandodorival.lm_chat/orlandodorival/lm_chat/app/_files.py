@@ -353,6 +353,27 @@ def _take_back(path: Path, line: bytes, end: FileEnd) -> None:
             handle.truncate(end.size)
 
 
+def was_open_to_others(path: Path) -> bool:
+    """Whether the permissions let other users read or write the file, where they mean something.
+
+    If the file is of this user, it is closed to the others again. In Windows the folder of the user's
+    profile says who can. Some file systems keep no permissions, such as one of Windows in WSL: there every
+    file looks open, and a new one would too.
+    """
+    if sys.platform == "win32":
+        return False
+    try:
+        found = path.stat()
+        if not found.st_mode & 0o077:
+            return False
+        if found.st_uid != os.geteuid():
+            return True
+        path.chmod(FILE_MODE)
+        return not path.stat().st_mode & 0o077
+    except OSError:
+        return False
+
+
 def remove_stale_temp_files(directory: Path) -> int:
     """Delete temporary files that interrupted writes left in ``directory``; return how many.
 

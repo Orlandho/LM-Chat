@@ -337,7 +337,8 @@ The CLI says at the start which one it is, and never shows it: `env:` and the na
 - A variable and `api_key` go to the address of the profile, whatever it is, as before. So look at the address and at
   `api_key_env` of the settings that you paste.
 - When you save or remove a key, `api_key` of that profile goes empty in the settings file, so that a key that you
-  removed is gone. That is also so in the fields of version 1. So an LM Chat before 2.2 that uses the same settings
+  removed is gone. That is also so where LM Chat does not look: in the fields of version 1, in a second profile of that
+  name, and in `profile_changes` when the file has its own `profiles`. So an LM Chat before 2.2 that uses the same settings
   file does not have that key any more: it does not know `provider_keys.json`.
 - If only one of the two files could be written, the message says what is left and where. A new key is saved before the
   old one goes, so none is lost.
@@ -346,7 +347,8 @@ The CLI says at the start which one it is, and never shows it: `env:` and the na
   that has a field twice with different values, such as a second `keys` that somebody pasted, is not changed either.
 - The file is written like the settings file: for its owner only (mode `0o600`), never half, with its own lock file,
   `.provider_keys.json.lock`, and a link stays a link. [What protects a key, and what does
-  not](SECURITY_MODEL.md#secrets).
+  not](SECURITY_MODEL.md#secrets). If others can read it, such as a copy that you put back, LM Chat closes it to them
+  when it reads it, with a warning in the log.
 - Two settings files in one folder share it, by the names of their profiles.
 
 ### Fields from 2.2 on
@@ -363,7 +365,7 @@ All of them are optional. Without them, a file means what it meant in 2.1. A com
 | `file_server` | `{"allow_writes": false, "save_on_exit": false}` | For the [MCP server for a USD file](MCP_SERVER.md): whether an AI can change the scene, and whether it is saved at the end if the server has a file to save to. With `allow_writes`, every AI client that starts that server can change the scene in memory without a click in LM Chat ([the options and the risk](MCP_SERVER.md#for-a-usd-file)) |
 | `save_history` | `true` | `false` saves no chats of the window. So does `false` in Kit's own setting `/exts/orlandodorival.lm_chat/saveHistory`: one of the two is enough |
 | `profile_changes` | none | What is different from the built-in profiles, by name, see below |
-| `temperature`, in a profile | not sent | A number from 0 to 2 for each request to the model. Claude does not get it, because its API takes none |
+| `temperature`, in a profile | not sent | A number from 0 to 2 for each request to the model. Claude does not get it, because its API takes none. If another model refuses it, LM Chat asks again without it, and the log says so |
 | `max_output_tokens`, in a profile | not sent | The most tokens of an answer, a whole number above 0 |
 
 - `stage_changes`, `allow_python` and `allow_writes` can take protection away. A value that is not exactly one of
@@ -442,7 +444,8 @@ It is the same whether you changed it in an editor or a program did (`app/settin
   file is gone, the built-in settings count, and they allow nothing that was not allowed before.
 - Another model or address, or a change of the MCP servers, needs a new connection. LM Chat makes it before it sends your
   message, and the chat goes on where it was. If it cannot connect, the message is not lost: the text goes back to the
-  prompt, or the CLI says that it was not sent. The next message tries again.
+  prompt, or the CLI says that it was not sent. The next message tries again. The window does so while the server of the
+  model may come back; after another error, such as a wrong key, correct the settings first.
 
 ## Approvals without a window
 
