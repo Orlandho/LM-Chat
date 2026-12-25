@@ -65,7 +65,8 @@ Who enforces it:
     The executor checks this itself too.
 - **The approval contract.** `ApprovalRequest` refuses a READ effect (`agent/approval.py`).
 - **The gate of the window** (`app/window_approval.py`, `WindowApproval`; LMCHAT-132). It asks in an amber card at
-  the end of the chat, one question at a time. The window comes to the front, also if it was closed.
+  the end of the chat, one question at a time. The window comes to the front, also if it was closed, and
+  it cannot be folded into its title bar, where a question would wait unseen.
   - **What the card shows.** For a batch, one line for each change, in words, with everything that the operation says:
     the paths, the names and every digit of the values. It does not say the value of before, because the operation
     does not. Deletions among other changes are named at the top. For code and MCP calls, the whole preview, in a

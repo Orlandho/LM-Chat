@@ -312,7 +312,15 @@ class ChatWindow(ChatView, QuestionView):
         self._status_text = ""
         self._section: ui.VStack | None = None
         self._chats_were_open = False  # when the question came up
-        self._window = ui.Window(WINDOW_TITLE, width=_WIDTH, height=640, padding_x=0, padding_y=0)
+        self._window = ui.Window(
+            WINDOW_TITLE,
+            width=_WIDTH,
+            height=640,
+            padding_x=0,
+            padding_y=0,
+            # Folded into its title bar, it would count as visible, and a question would wait unseen.
+            flags=ui.WINDOW_FLAGS_NO_COLLAPSE,
+        )
         self._width = cast(float, self._window.width)
         self._window.frame.set_style(WINDOW_STYLE)
         with self._window.frame, ui.VStack(spacing=6, style=STYLE):
