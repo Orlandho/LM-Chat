@@ -13,6 +13,8 @@ hidden characters in them are escapes. Errors and files that cannot be read go t
 
 from __future__ import annotations
 
+import contextlib
+import os
 from pathlib import Path
 from typing import TextIO
 
@@ -51,9 +53,13 @@ def run_chats(options: ChatsOptions, out: TextIO, err: TextIO) -> int:
                 out.write(f"{_name(chat)} was imported as {chat.id}\n")
         else:
             _list(store, out, err, as_json=options.json)
+        out.flush()
     except ConfigError as error:
         err.write(f"{PROG}: error: {error}\n")
         return EXIT_ERROR
+    except BrokenPipeError:  # who reads the list has seen enough, as ``head`` does
+        with contextlib.suppress(OSError):  # what is left has to go somewhere when Python ends
+            os.dup2(os.open(os.devnull, os.O_WRONLY), out.fileno())
     return EXIT_OK
 
 
