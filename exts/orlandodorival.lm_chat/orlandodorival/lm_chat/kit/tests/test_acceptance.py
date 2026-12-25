@@ -36,6 +36,7 @@ from ...agent.tool_executor import DENIED_TEXT, SETTING_DENIED_TEXT, STAGE_CHANG
 from ...app.settings import AppSettings, ProviderProfile, StageChanges
 from ...domain.events import Done, FinishReason, StreamEvent, TextDelta, ToolCallDelta
 from ...domain.messages import Message, Role, ToolCall, ToolResult
+from ...domain.scene import CreatePrim, SetTransform
 from ...domain.tools import ToolEffect
 from ...providers.base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig, ProviderKind
 from ..extension import DefaultServiceFactory, LMChatExtension, get_extension
@@ -355,6 +356,23 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         turn = _require(self._extension.controller.submit("And a ball"), "turn task")
         await asyncio.wait_for(turn, timeout=30)  # it would time out with a question open
         self.assertTrue(_prim_exists(_BALL))
+
+    async def test_the_card_says_what_the_value_was_before(self) -> None:
+        """The value of now is in the line of the change, and reading it changes nothing."""
+        place = (0.0, 75.0, 0.0)
+        KitSceneGateway().apply([CreatePrim(_BOX, "Cube"), SetTransform(_BOX, translate=place)])
+        steps = _undo_steps()
+        op = {"action": "set_transform", "path": _BOX, "translate": [0, 85, 0]}
+        call = ToolCall("call-before", "apply_scene_ops", json.dumps({"ops": [op]}))
+        await self._connect(ScriptedProvider([_tool_round(call), _text_round("Moved.")]))
+        turn = _require(self._extension.controller.submit("Raise the box"), "turn task")
+        await wait_until_ready(self._extension.window)
+        changes = [cast(str, change.widget.text) for change in ui_test.find_all(_SUMMARY)]
+        self.assertEqual(changes, [f"Set {_BOX}: translate (0, 75, 0) -> (0, 85, 0)"])
+        self.assertEqual(_undo_steps(), steps)
+        await ui_test.find(_APPROVE).click()
+        await asyncio.wait_for(turn, timeout=30)
+        self.assertEqual(_undo_steps(), steps + 1)
 
     async def test_a_turn_goes_on_in_the_stage_that_its_python_opened(self) -> None:
         """The code makes a stage and the next edit lands in it, but asks in spite of the opt-in."""
