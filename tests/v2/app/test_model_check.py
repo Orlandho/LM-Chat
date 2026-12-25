@@ -13,8 +13,10 @@ import pytest
 import pytest_asyncio
 
 from orlandodorival.lm_chat.app.model_check import Found, ServerCheck, check_server, host_of
-from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
+from orlandodorival.lm_chat.domain import ProviderError, ProviderErrorKind
+from orlandodorival.lm_chat.providers import ModelInfo, ProviderConfig, ProviderKind
 
+from ..agent.fakes import FakeProvider
 from ..providers.fake_server import FakeServer, Script
 
 KEY = "placeholder-key-0123456789"
@@ -134,6 +136,34 @@ async def test_the_time_is_limited(server: FakeServer) -> None:
     )
 
 
+@pytest.mark.parametrize("how", ["list", "error", "time", "cancel"])
+async def test_the_connection_is_closed_however_it_ends(how: str) -> None:
+    class Client(FakeProvider):
+        closed = 0
+
+        async def list_models(self) -> tuple[ModelInfo, ...]:
+            if how == "error":
+                raise ProviderError(ProviderErrorKind.NETWORK, "off")
+            if how != "list":
+                await asyncio.Event().wait()
+            return (ModelInfo("m"),)
+
+        async def aclose(self) -> None:
+            self.closed += 1
+
+    client = Client()
+    config = ProviderConfig(ProviderKind.OPENAI_COMPAT, "http://h/v1")
+    limit = 0.01 if how == "time" else 30
+    task = asyncio.ensure_future(
+        check_server(config, "m", provider_factory=lambda _config: client, timeout_s=limit)
+    )
+    await asyncio.sleep(0)
+    if how == "cancel":
+        task.cancel()
+    await asyncio.wait([task])
+    assert (task.cancelled(), client.closed) == (how == "cancel", 1)
+
+
 async def test_https_to_a_server_without_it() -> None:
     async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         # All that the client says first is read: Windows cuts a connection that closes with unread bytes.
@@ -177,6 +207,8 @@ async def test_a_proxy_that_cannot_be_used(monkeypatch: pytest.MonkeyPatch) -> N
         ("https://api.openai.com@evil.example/v1", "evil.example"),
         ("http://[::1]:8000/v1", "[::1]:8000"),
         ("http://", "this address"),
+        ("http://127\u30020\u30020\u30021/v1", "this address"),  # a dot for some programs, and not for others
+        ("https://\u0430pi.openai.com/v1", "xn--pi-6kc.openai.com"),  # the first letter is not an "a"
     ],
 )
 def test_the_host_that_a_button_names(url: str, host: str) -> None:

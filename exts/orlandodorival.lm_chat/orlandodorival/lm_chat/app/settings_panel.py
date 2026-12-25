@@ -82,6 +82,7 @@ from .settings import (
     SettingsLoad,
     SettingsStore,
     default_settings,
+    shown_server,
 )
 from .settings_file import problems
 
@@ -699,7 +700,9 @@ class SettingsController:
         note = ""
         if self._in_file(name) is not None and self._in_file(profile.name) is None:
             note = f"Apply saves this as a new provider, {profile.name}. The usual one stays as it is."
-        host, valid = host_of(profile.config.base_url), "profile.base_url" not in self._problems
+        host = host_of(profile.config.base_url)
+        # Without a server that can be named, nothing is sent: the button could not say where to.
+        valid = "profile.base_url" not in self._problems and bool(server_of(profile))
         self._row(page, _SETTING["profile.base_url"], note=note)
         find = self._check.find_button(page, host, self._to_check, enabled=valid)
         self._row(page, _SETTING["profile.default_model"], options=self._check.options, buttons=(find,))
@@ -754,7 +757,8 @@ class SettingsController:
             page.add(Row("provider.new", Kind.CHOICE, "New provider", options=options), self._add_provider)
 
     def _key_row(self, page: Page, profile: ProviderProfile, *, settled: bool) -> None:
-        status, server = profile.key_status(self._environ), server_of(profile) or "this address"
+        status = profile.key_status(self._environ)
+        server = shown_server(server_of(profile)) or "this address"
         if status.source is not KeySource.NONE:
             text = f"{status.text}. It goes to {server}."
         elif is_cloud(profile):
