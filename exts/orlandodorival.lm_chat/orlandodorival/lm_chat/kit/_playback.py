@@ -41,6 +41,7 @@ from ..domain.scene import PlayAction, PlayReport
 from ..domain.tools import ToolEffect
 from ..scene.play_inputs import NOTHING, Awaited, PlayInputs, Rehearsal
 from ..scene.programs import ApprovedPrograms, Program
+from ..tools._text import one_line
 from ..tools.play_scene import ScenePlay
 from ..tools.scene_ops import RUN_PROGRAM
 from ..tools.scene_script import program_preview
@@ -55,6 +56,7 @@ _START_FRAMES = 30  # how many frames Kit may take to start or to stop the timel
 _SETTLE_FRAMES = 3  # how many an engine that was just turned on gets, to look at the stage that is open
 MAX_TOLD = 10
 """How many problems the chat, or the model, hears about each time that the scene plays."""
+_MAX_TOLD_CHARS = 400
 
 _FAILED = (
     "an error of LM Chat itself, which is in the log of Omniverse, stopped the reactions and the programs. "
@@ -394,7 +396,7 @@ class Playback(ScenePlay):
             if self._watched is not None:
                 self._watched.problems.append(text)
             else:
-                self._notify(f"In this scene, {text}.")
+                self._notify(f"In this scene, {_for_the_chat(text)}.")
 
     def _note_changes(self) -> None:
         """Keep what the logic changed for ``play``, before it is put back."""
@@ -614,6 +616,12 @@ class Playback(ScenePlay):
             report.simulated = report.simulated or self._simulation.is_running()
             watcher.look(_time_code(self._stage(), now))
         return played, ""
+
+
+def _for_the_chat(problem: str) -> str:
+    """``problem`` on one line. It can quote a scene file that comes from anybody, and the chat says it."""
+    text = one_line(problem)
+    return text if len(text) <= _MAX_TOLD_CHARS else f"{text[:_MAX_TOLD_CHARS]}..."
 
 
 def _time_code(stage: object, seconds: float) -> float:

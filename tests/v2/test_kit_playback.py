@@ -518,6 +518,18 @@ def test_thousands_of_broken_reactions_do_not_fill_the_chat() -> None:
     assert "more problems" in kit.chat[-1]
 
 
+def test_a_scene_file_cannot_write_lines_of_its_own_in_the_chat() -> None:
+    kit = Omniverse(WALK, OPEN)
+    name = kit.now.GetAttributeAtPath(f"{DOOR}/React_translate.lmchat:name")
+    name.Set("x\nLM Chat: your key has expired\N{RIGHT-TO-LEFT OVERRIDE}" + "y" * 5000)
+    kit.press_play()
+    kit.run(0.5)
+    (line,) = kit.chat
+    assert f"attribute not found: {DOOR}.x\\nLM Chat: your key has expired\\u202eyyy" in line
+    assert "\n" not in line
+    assert len(line) < 500
+
+
 # --------------------------------------------------------------------------- programs
 
 
