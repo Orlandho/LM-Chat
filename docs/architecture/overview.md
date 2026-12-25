@@ -238,9 +238,12 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    Python executor and approval gate. `build_services` creates the provider (API key:
    environment variable first, then the file), the gate if it gets none (`RuleApproval`, with the
    rule of the setting `approval_without_window`), picks the model, and creates the tools (scene
-   tools, `run_python` if the setting `allow_python_in_kit` is on, and the tools of every enabled
-   MCP server, which start here), the system prompt that goes with them and the real
+   tools, `run_python` if the setting `allow_python` or `allow_python_in_kit` is on, and the tools of every
+   enabled MCP server, which start here unless `use_mcp_servers` is off), the system prompt that goes with
+   them and the real
    `ToolCallingAgentLoop`, with the `ActivityRecord` around it unless the settings turn it off.
+   The setting `stage_changes` goes with the graph to `ChatController.attach`, which gives it to the
+   `SessionApproval` of the gate: it decides before the prompt does.
    `McpHub` goes on trying to start a server that fails: when it runs, the next turn gets a new
    loop with its tools too. A failure to build
    closes what was built and shows "Not connected: …" in the window status; it is not raised.

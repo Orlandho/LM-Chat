@@ -139,7 +139,7 @@ The window and the CLI read the same variables, so a server or a container needs
 | `LM_CHAT_PROVIDER` | The profile to use: one of the settings file, or a name of the table above. The aliases of `--provider` work too, such as `claude` | `--provider` |
 | `LM_CHAT_BASE_URL` | The address of that profile's server, `http://` or `https://`, with its version path, such as `/v1` | none |
 | `LM_CHAT_MODEL` | The model of that profile | `--model` |
-| `LM_CHAT_APPROVAL_WITHOUT_WINDOW` | What is approved where there is [no window to ask in](#approvals-without-a-window): `deny-all` or `approve-writes` | The CLI ignores it, and has `--approve-writes` and `--deny-all` |
+| `LM_CHAT_APPROVAL_WITHOUT_WINDOW` | What is approved where there is [no window to ask in](#approvals-without-a-window): `deny-all` or `approve-writes` | The CLI ignores it, and has `--ask`, `--approve-writes` and `--deny-all` |
 | `LM_CHAT_ACTIVITY_LOG` | [The record of what the agent did](#what-the-agent-did): `text`, `json` or `off` | `--activity-log` |
 | `LM_CHAT_ACTIVITY_DETAIL` | `true` adds the texts of errors to that record | none |
 | `LM_CHAT_STORAGE_PATH` | The folder of the saved chats, instead of `~/.lm_chat/sessions`. The CLI saves no chats | none |
@@ -227,14 +227,16 @@ too, and lower case wins.
   off and on. With `0`, the system gives a free port, another one at each start, so clients lose the address. The
   CLI ignores it. Its token is in a file of its own, `live_server_token.json`, in the same folder,
   written like the settings file. To replace it, press **New token** in the window.
-- Each MCP server has 60 s in total to start and list its tools (`tools/mcp.py`). One that does
+- Each MCP server has 60 s in total to start and list its tools (`tools/mcp.py`), or the seconds of
+  [`mcp_start_timeout_s`](#fields-from-22-on). One that does
   not is stopped and skipped, with a message, and the others still work. LM Chat goes on trying to
   start it in the background, first after 5 s and then less and less often, up to once every 5 minutes.
   When it runs, the model has its tools from the next message on.
-- Each try runs the server's `command` again. A server that runs but does not answer in those 60 s is
+- Each try runs the server's `command` again. A server that runs but does not answer in that time is
   started 3 times in a row at most, because it may open a page to sign in each time (`npx mcp-remote`
-  does). A warning then says so. Finish the sign-in, or run the command once in a terminal if it has
-  something to download, and turn the LM Chat extension off and on, or restart the command line.
+  does). A warning then says so. Finish the sign-in, run the command once in a terminal if it has
+  something to download, or raise `mcp_start_timeout_s` if it is only slow. Then turn the LM Chat extension off
+  and on, or restart the command line.
 - An MCP server that goes down later is started again when one of its tools is called next, up to 3
   times in 10 minutes. The call that was running when it went down fails and is not sent again,
   because it may have done its work.
@@ -270,7 +272,8 @@ too, and lower case wins.
   turn stays as it ended and a notice says why. A session file that is not valid JSON
   (v1 files too), or a file of 2.0 or later that is not a valid session, is moved unchanged to
   `quarantine/` in that folder, and the window names it. Set
-  `/exts/orlandodorival.lm_chat/saveHistory` to false to keep chats in memory only.
+  `/exts/orlandodorival.lm_chat/saveHistory` to false, or [`save_history`](#fields-from-22-on) in the settings
+  file, to keep chats in memory only. Chats are saved only if both say so. The files that are there stay.
 - `repr` hides secrets: `ProviderConfig` leaves out `api_key` and `extra_headers`, and
   `McpServerConfig` shows only how many `args` and `env` entries it has. Provider error
   text is redacted (`providers/_http.py`).
@@ -310,12 +313,12 @@ All of them are optional. Without them, a file means what it meant in 2.1. A com
 
 | Field | Default | What it sets |
 |---|---|---|
-| `stage_changes` | `"ask"` | What happens with a change of the stage in the window and in the CLI: `"ask"` asks you each time, `"approve-writes"` makes what "Approve stage changes for this session" covers and still asks for the rest, and `"deny-all"` refuses every change. Other AIs on the stage open in Omniverse always ask |
+| `stage_changes` | `"ask"` | [What happens with a change of the stage](#stage-changes-without-asking) in the window and in the CLI: `"ask"` asks you each time, `"approve-writes"` makes what "Approve stage changes for this session" covers and still asks for the rest, and `"deny-all"` refuses every change, Python code and MCP tool. Other AIs on the stage open in Omniverse always ask |
 | `allow_python` | `false` | `true` offers [`run_python`](#python-code-in-kit) in Omniverse and in the CLI. `allow_python_in_kit` still offers it in Omniverse only |
-| `use_mcp_servers` | `true` | `false` starts none of `mcp_servers` |
-| `mcp_start_timeout_s` | `60` | Seconds that each of `mcp_servers` has to start and list its tools |
+| `use_mcp_servers` | `true` | `false` starts none of `mcp_servers`, in the window and in the CLI |
+| `mcp_start_timeout_s` | `60` | Seconds that each of `mcp_servers` has to start and list its tools. One page of that list can take half of it, or 30 s if that is more |
 | `file_server` | `{"allow_writes": false, "save_on_exit": false}` | For the [MCP server for a USD file](MCP_SERVER.md): whether an AI can change the scene, and whether it is saved at the end if the server has a file to save to |
-| `save_history` | `true` | `false` saves no chats of the window |
+| `save_history` | `true` | `false` saves no chats of the window. So does `false` in Kit's own setting `/exts/orlandodorival.lm_chat/saveHistory`: one of the two is enough |
 | `profile_changes` | none | What is different from the built-in profiles, by name, see below |
 | `temperature`, in a profile | not sent | A number from 0 to 2 for each request to the model. Claude does not get it, because its API takes none |
 | `max_output_tokens`, in a profile | not sent | The most tokens of an answer, a whole number above 0 |
@@ -344,6 +347,22 @@ All of them are optional. Without them, a file means what it meant in 2.1. A com
   itself writes a change of a profile to the one that counts.
 - A version before 2.2 does not know the field, and uses the built-in profiles without the changes.
 
+### Stage changes without asking
+
+`stage_changes` is for where there is somebody to ask: the window, and the CLI. It is read when LM Chat connects, so
+turn the extension off and on, or start the CLI again, after you change it. For one run of the CLI, its
+[options](CLI.md) win.
+
+- **`approve-writes`** is as if you had already ticked "Approve stage changes for this session", in every chat and on
+  every stage. Changes run without a question, deletions included, and you can undo them. A change that can run code or
+  make USD contact another machine still asks, and so does every call of `run_python` and of an MCP server.
+- **`deny-all`** refuses at once, without a prompt, every change, `run_python` and every tool of an MCP server. The model
+  is told which setting refused the call, so that it can tell you.
+- While one of the two is on, the status of the window says so after "Ready". With `approve-writes` the window also has
+  the button "Ask again": from then on it asks, until you turn the extension off and on or restart Omniverse.
+- It says nothing for the changes that [other AIs](MCP_SERVER.md#for-the-stage-open-in-omniverse) ask for: each of
+  them needs your click, always. Nor for Omniverse without a window, where `approval_without_window` decides.
+
 ## Approvals without a window
 
 A change to the stage, code and the tools of MCP servers need an approval. On a server without a screen there
@@ -364,8 +383,8 @@ wins over the file:
   once in the file, unless all of them say `approve-writes`. Write the values exactly as they are here.
 - The rule is read when LM Chat connects. To change it, change the file and turn the extension off and on, or
   set the variable and restart Omniverse.
-- With a window, the prompt asks as always, and this setting does nothing. The CLI ignores it too: its options
-  [`--approve-writes` and `--deny-all`](CLI.md) decide.
+- With a window, this setting does nothing: the prompt asks, or [`stage_changes`](#stage-changes-without-asking)
+  decides. The CLI ignores it too: there, `stage_changes` and its [options](CLI.md) decide.
 - It is for the chat only. [Other AIs](MCP_SERVER.md#for-the-stage-open-in-omniverse) can change nothing without a
   window, also with `approve-writes`: they only read.
 
@@ -418,8 +437,10 @@ Then turn the LM Chat extension off and on in **Window > Extensions**, or restar
   is not a sandbox. Ctrl+Z does not undo changes that it makes with the USD API directly, nor changes to
   files, settings or the network. See the
   [security model](SECURITY_MODEL.md#run_python-is-trusted-code-not-a-sandbox).
-- The CLI reads the same file but ignores this field. It has its own switch,
-  [`--enable-run-python`](CLI.md).
+- The CLI reads the same file but ignores this field. To offer Python there too, set
+  [`allow_python`](#fields-from-22-on) to `true` in place of it, or use the option
+  [`--enable-run-python`](CLI.md) for one run. In Omniverse, Python is on if one of the two fields is `true`.
+  What the points above say of a comma that is missing is only for `allow_python_in_kit`.
 
 ## Without a window
 
@@ -534,6 +555,7 @@ your log system keep them.
 | `not_needed` | The tool only reads |
 | `user` | The user answered the prompt |
 | `session` | The user had approved the changes of the stage for the session |
+| `setting:approve-writes`, `setting:deny-all` | [`stage_changes`](#stage-changes-without-asking) of the settings file, in the window or in the CLI |
 | `rule:deny-all`, `rule:approve-writes` | [The rule for no window](#approvals-without-a-window) |
 | `option:--deny-all`, `option:--approve-writes` | The option of the CLI |
 | `no_terminal` | The CLI had no terminal to ask in |

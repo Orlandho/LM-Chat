@@ -242,7 +242,8 @@ Since LMCHAT-104 the extension also runs in a Kit app without an interface.
      what Ctrl+Z does not undo.
    - It is off unless the user turns it on: in Kit with `allow_python_in_kit` in the
      settings file (since 2.0.1; it was always on in 2.0.0), in the CLI with
-     `--enable-run-python`. While it is off, the system prompt does not name it.
+     `--enable-run-python`, and in both with `allow_python` in the settings file (since
+     2.2). While it is off, the system prompt does not name it.
    - The lint is a usability aid, not a security control. There is no import
      allowlist.
    - Real isolation would need a separate process that we can kill and that has no

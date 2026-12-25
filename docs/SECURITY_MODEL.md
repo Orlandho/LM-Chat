@@ -23,7 +23,7 @@ Every tool declares one effect in its `ToolSpec` (`domain/tools.py`, `ToolEffect
 |---|---|---|---|
 | `READ` | Reads the stage or app state. | `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack` | Never asked. |
 | `WRITE` | Changes the open stage through `SceneGateway.apply`, as one undo step. | `apply_scene_ops` | Asked before each call. The prompt offers "Approve stage changes for this session (this stage and chat only)", off by default. Some changes ask even then (see the gate, below). |
-| `EXTERNAL` | May act beyond the stage: files, network, processes, Kit settings. | `run_python` (off by default), every MCP tool (`mcp__<server>__<tool>`) | Asked before every call. Never remembered. |
+| `EXTERNAL` | May act beyond the stage: files, network, processes, Kit settings. | `run_python` (off by default), every MCP tool (`mcp__<server>__<tool>`) | Asked before every call. Never remembered. No setting approves one. |
 
 Who enforces it:
 
@@ -84,6 +84,20 @@ Who enforces it:
       (the word "description" does not count).
   - An attribute name with a control character is refused, because USD ignores what follows a
     NUL: `inputs:usePath`, a NUL and `:x` would set `inputs:usePath` under another name.
+- **The setting `stage_changes`** (`agent/approval.py`, `SessionApproval.follow`; LMCHAT-124) decides where there is
+  somebody to ask, the window and the CLI, before the question
+  ([how to choose it](CONFIGURATION.md#stage-changes-without-asking)).
+  - `approve-writes` approves exactly what the approval for the session covers, but for every stage and chat. The
+    list above of what always asks holds, and every EXTERNAL call asks. In the CLI with no terminal, those are
+    refused. The option `--approve-writes` of the CLI approves more: see "What is not protected".
+  - `deny-all` refuses every WRITE and EXTERNAL call without a question, also after an approval for the session.
+    The model is told which setting it was.
+  - The status of the window, and the first lines of the CLI, say when changes run without asking. "Ask again" in the
+    window withdraws it until the extension starts again: connecting again does not bring it back.
+  - It is read when the agent connects, and an option of the CLI wins over it in both directions. Nothing that the
+    model does reaches it: the calls that could write the settings file are EXTERNAL, each of them asks, and what they
+    write there counts from the next start.
+  - The questions about other AIs on the open stage do not look at it (see below).
 - **The rule where there is nobody to ask** (`agent/approval.py`, `RuleApproval`; LMCHAT-103). A host
   with no window gives `build_services` no gate, and the setting `approval_without_window` decides
   ([how to choose it](CONFIGURATION.md#approvals-without-a-window)).
@@ -103,11 +117,13 @@ Who enforces it:
 
 `tools/run_python.py` and `kit/python_executor.py`:
 
-- It is off by default. In Kit, only `"allow_python_in_kit": true` in the settings file turns it on
-  ([how](CONFIGURATION.md#python-code-in-kit)); any other value, or the field twice, leaves it off. While it
+- It is off by default. In Kit, only `true` for `allow_python_in_kit` or `allow_python` in the settings file turns
+  it on ([how](CONFIGURATION.md#python-code-in-kit)); any other value, or a field that is there twice and does not say
+  `true` both times, leaves it off. `allow_python_in_kit` twice is always off. While it
   is off, the model is not offered it, and a call to it anyway, as an old chat can suggest, is refused as an
-  unknown tool without asking (`build_services` in `app/compose.py`). The CLI ignores that field and has its
-  own switch, `--enable-run-python`. The rest of this section is about Kit with it on.
+  unknown tool without asking (`build_services` in `app/compose.py`). The CLI ignores `allow_python_in_kit`: there
+  `allow_python` turns it on, and `--enable-run-python` or `--no-run-python` for one run. If the file turned it on, the
+  first lines of the CLI say so. The rest of this section is about Kit with it on.
 - Turning it off again takes effect only when the extension is turned off and on, or Kit restarts, because
   the file is read only then. Until then the model can still ask to run code, whatever the file says.
 - The code runs in the Kit process, on the main thread, with every right that process
@@ -355,13 +371,14 @@ Other limits:
 - `apply_scene_ops` takes at most 64 ops per batch (`MAX_OPS_PER_BATCH`), and a prim path has at most 128
   levels (`MAX_PATH_LEVELS` in `domain/scene.py`): USD makes every prim on the way to a new one, and a path of
   tens of thousands of levels would end Omniverse.
-- MCP (`McpHub`): 60 s in total to start a server. That covers launching it (again, if it
-  exits while the version is agreed), agreeing on a version and listing all its tools
-  (30 s per request); stopping a server that failed comes after it. `initialize` is tried
+- MCP (`McpHub`): 60 s in total to start a server, or `mcp_start_timeout_s` of the settings. That covers launching
+  it (again, if it exits while the version is agreed), agreeing on a version and listing all its tools
+  (30 s per request, or half of the setting if that is more); stopping a server that failed comes after it.
+  `initialize` is tried
   too when the version probe has no answer in 5 s. 600 s upper bound per call. If the start is
   cancelled, every server is stopped. A server that failed to start is tried again after 5 s, then
   after twice as long each time, up to every 300 s: about 16 times in the first hour, and then 12
-  an hour. After 3 starts in a row that ended because the 60 s ran out, it is not tried again. A server
+  an hour. After 3 starts in a row that ended because that time ran out, it is not tried again. A server
   that went down is restarted by the next call of one of its tools, at most 3
   times in any 600 s. Each reason why a server does not run is logged as a warning once, up to 5
   reasons, until it runs again; the other tries go to the debug log.
@@ -495,7 +512,8 @@ that come too early or for another question, and a stage or a chat turn that cha
   the settings file reaches that server, and the allowlisted variables (such as `PATH`
   and the user profile paths) reach every server.
 - **Remembered WRITE approvals.** After the user opts in, `apply_scene_ops` runs without
-  asking, deletions included, until the opt-in ends. The changes stay undoable. What always asks
+  asking, deletions included, until the opt-in ends. With `stage_changes` `approve-writes` in the settings file, that is
+  so in every chat and on every stage that the user opens. The changes stay undoable. What always asks
   is told by the attribute's name and value alone. So it misses:
   - code that a node reads from an attribute with another name (for example, one connected to
     `inputs:script`);
@@ -513,6 +531,7 @@ that come too early or for another question, and a stage or a chat turn that cha
 - **The command line's approvals in advance.** `--approve-writes`, and the answer `a`, approve every
   WRITE call of the run, also those that always ask in the window. The flag is for runs where
   there may be nobody to ask. The CLI has one stage and one chat, so neither can change under it.
+  `stage_changes` `approve-writes` does not reach those that always ask, here either.
 - **Prompt injection.** Scene text (prim names, attribute values, asset paths, layer
   identifiers) and tool output can steer the model. READ results, including scene text,
   are not wrapped in the envelope. `audit_missing_assets` and `get_layer_stack` write
