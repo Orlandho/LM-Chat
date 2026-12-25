@@ -1,6 +1,6 @@
 # Gemini: live runs
 
-Record of the runs of LM Chat's native Gemini adapter against Google's API. Every attempt with the model is here.
+Record of the runs of LM Chat's native Gemini adapter against Google's API, failed ones included.
 
 - **Date:** 2026-12-24
 - **Model:** `gemini-3.5-flash-lite`
@@ -12,7 +12,9 @@ The TypeScript agent has its own adapter: its run is in [ts/agent/README.md](../
 
 ## The adapter
 
-19:25 (Lima), outside Kit, Python 3.14. One run, exit code 0.
+19:25 (Lima), outside Kit, Python 3.14. One run at this commit, exit code 0. An earlier run, on 2026-12-18 with a key
+that was not valid, was rejected with a 401 at the list of models, before any call to the model
+([PR #171](https://github.com/Orlandho/LM-Chat/pull/171) quotes the output).
 
 ```bash
 # With GEMINI_API_KEY set.
@@ -53,7 +55,8 @@ Stop, Approve and Deny, and a simulated Ctrl+Z. The prompts are the same.
   not how often.
 - Kit's log has no errors, and Kit closed with exit code 0. The file of the stage did not change, and no process of the
   MCP server was left.
-- An earlier start of Kit did not have the extension turned on, a mistake in its command. It sent nothing to the model.
+- An earlier start of Kit did not turn the extension on, because of a mistake in its command. It sent nothing to the
+  model.
 
 | # | Scenario | Result |
 |---|---|---|
@@ -65,8 +68,9 @@ Stop, Approve and Deny, and a simulated Ctrl+Z. The prompts are the same.
 | 7 | `run_python` confirmed | Passed: correct answer |
 | 8 | Tool of an external MCP server | Passed: correct answer |
 
-One chat, in this order. The script's output is in [`scenarios-2-8.log`](gemini/scenarios-2-8.log): its labels are in
-Spanish, it cuts long answers, local paths were replaced with `<work>`, and the times were taken out.
+One chat, in this order. [`scenarios-2-8.log`](gemini/scenarios-2-8.log) joins the output of the commands that opened
+Kit, ran the scenarios and closed it. Its labels are in Spanish and it cuts long answers. Local paths were replaced with
+`<work>`, and the times and a few lines about other runs were taken out.
 
 2. **Streaming.** 109 words in 10 updates, without tools.
 3. **Read.** One `describe_prim` call, no approval question, and the answer 0.5.
@@ -80,9 +84,10 @@ Spanish, it cuts long answers, local paths were replaced with `<work>`, and the 
 6. **Stop.** After Stop no more text arrived, the chat showed `Stopped by the user.`, and the next turn worked.
 7. **`run_python`.** The prompt showed the code that was asked for. After Approve the output was 47, the number of prims
    that the script had counted in the open stage, marked as untrusted. The file itself has 35: the rest are not in it.
-8. **External MCP server.** LM Chat's own MCP server, over stdio, on another copy of the stage. It asked for approval,
-   the output was marked as untrusted, and the answer, 2 layers, is correct.
+   The log also shows 45, the count just after the stage was opened.
+8. **External MCP server.** LM Chat's own MCP server, over stdio, on another copy of the stage. LM Chat asked for
+   approval, the output was marked as untrusted, and the answer, 2 layers, is correct.
 
 **Not repeated with Gemini:** the server off (9) and the change of provider (10). The extension did load (1), with the
 status `Ready. Gemini: gemini-3.5-flash-lite`. The frame time (11) was measured with Claude:
-[kit-claude.md](kit-claude.md), which also says why no times of Kit are published here.
+[kit-claude.md](kit-claude.md), which also says why Kit's performance figures are not published.

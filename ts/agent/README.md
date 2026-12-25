@@ -303,8 +303,9 @@ node dist/bin.js --provider gemini --approve-all \
 | `gemini-3.5-flash-lite` | 15 s | 3 | 5,604 / 190 | 0 | **Saved correctly** |
 
 - Both tool calls were valid. The model did not read the stage first: it sent the cube, its
-  position and its material in one `apply_scene_ops` batch, and saved. The output, with the
-  start of the arguments as the agent prints them:
+  position and its material in one `apply_scene_ops` batch, and saved. The output, without the
+  server's first line and with the local path replaced with `<work>`; the agent itself cuts the
+  arguments:
 
 ```text
 [tool] mcp__lm-chat__apply_scene_ops {"ops":[{"path":"/World/Crate","action":"create_prim","prim_type":"Cube"},{"action":"set_transform","path":"/World/Crate","translate":[2,1,0.5]},{"material_path":"/World/Materials/AlertOrange","action…
