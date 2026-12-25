@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """``CodeExecutor`` for the CLI: approved code runs in this process, against the open stage.
 
-Off by default: the CLI offers ``run_python`` only with ``--enable-run-python``. Like
-Kit's executor, it is not a sandbox. The code runs with every right of the user who
+Like Kit's executor, it is not a sandbox. The code runs with every right of the user who
 started the CLI (files, network, subprocesses); every call is EXTERNAL, so the user
-approves the exact code first, and without a terminal the call is denied.
+approves the exact code first. Without a terminal the call is denied, and the CLI offers
+``run_python`` there only with ``--enable-run-python``.
 
 Behavior:
 - Globals: ``stage``, the open ``pxr.Usd.Stage``. The code imports pxr modules itself.
@@ -37,7 +37,7 @@ from typing import NoReturn, Protocol
 from ..domain.errors import SceneError
 from ..scene.session_argument import without_session_argument
 from ..scene.stopping import stop_signals
-from ..tools.run_python import CodeExecutor, ExecutionOutcome, PythonHost
+from ..tools.run_python import USD_EXAMPLES, CodeExecutor, ExecutionOutcome, PythonHost
 from .terminal import clean
 
 _FILENAME = "<run_python>"
@@ -48,7 +48,8 @@ CLI_PYTHON_HOST = PythonHost(
     "code before every run. Global: stage, the open pxr Usd.Stage (usd-core); import pxr modules "
     "yourself. Output is what the code prints. If the code raises, its stage changes are rolled "
     "back. Only edits to the root layer can be saved. Prefer apply_scene_ops for scene edits; use "
-    "this only for what the typed tools cannot do.",
+    "this only for what the typed tools cannot do. Examples that work here, with your own paths. Both play "
+    f"in Omniverse and not here.{USD_EXAMPLES}",
     code_help="Python source. Global: stage (the open pxr Usd.Stage). print() output is returned.",
     preview_title="Python code to run in the LM-Chat CLI process (your user's full rights, not sandboxed):",
     process="LM-Chat",

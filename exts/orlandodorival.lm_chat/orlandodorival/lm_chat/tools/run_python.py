@@ -233,6 +233,48 @@ def _has_break(loop: ast.While) -> bool:
     return any(isinstance(node, ast.Break | ast.Return | ast.Raise) for node in ast.walk(loop))
 
 
+PHYSICS_CODE = """\
+from pxr import UsdPhysics
+UsdPhysics.Scene.Define(stage, "/World/PhysicsScene")
+for path in ("/World/Floor", "/World/Ball"):  # all that is hit
+    UsdPhysics.CollisionAPI.Apply(stage.GetPrimAtPath(path))
+UsdPhysics.RigidBodyAPI.Apply(stage.GetPrimAtPath("/World/Ball"))  # what falls
+"""
+PHYSX_CODE = """\
+import omni.kit.app
+manager = omni.kit.app.get_app().get_extension_manager()
+for e in manager.get_extensions():
+    if e["name"] == "omni.physx.stageupdate":
+        manager.set_extension_enabled_immediate(e["id"], True)
+print(manager.is_extension_enabled("omni.physx.stageupdate"))
+"""
+ANIMATION_CODE = """\
+stage.SetTimeCodesPerSecond(24)
+stage.SetEndTimeCode(48)
+turn = stage.GetPrimAtPath("/World/Door").GetAttribute("xformOp:rotateXYZ")
+turn.Set((0, 0, 0), 0)
+turn.Set((0, 90, 0), 48)
+"""
+FRAME_CODE = """\
+import omni.kit.app, omni.timeline
+from carb.eventdispatcher import get_eventdispatcher
+move = stage.GetPrimAtPath("/World/Ball").GetAttribute("xformOp:translate")
+def step(event):
+    if omni.timeline.get_timeline_interface().is_playing():
+        x, y, z = move.Get()
+        move.Set((x + event["dt"], y, z))
+omni.lm_chat_step = get_eventdispatcher().observe_event(
+    event_name=omni.kit.app.GLOBAL_EVENT_UPDATE, on_event=step)
+"""
+"""Examples for the model, which invents calls of Omniverse without them (LMCHAT-138). They are short because
+each request has them, and complete because the tests run them: in Kit all, with usd-core those of USD alone.
+"""
+USD_EXAMPLES = (
+    "\nAnimation, which runs on Play. A prim that has a transform has xformOp:translate, xformOp:rotateXYZ "
+    f"and xformOp:scale:\n{ANIMATION_CODE}Physics:\n{PHYSICS_CODE}"
+)
+
+
 @dataclass(frozen=True, slots=True)
 class PythonHost:
     """How ``run_python`` describes the process its code runs in.
@@ -256,7 +298,10 @@ KIT_HOST = PythonHost(
     description="Run Python inside the NVIDIA Omniverse Kit process, with the full rights of that process "
     "(it is not sandboxed). The user reviews and approves the exact code before every run. "
     "Globals: omni, stage. Output is what the code prints. Prefer apply_scene_ops for scene "
-    "edits; use this only for what the typed tools cannot do.",
+    "edits; use this only for what the typed tools cannot do. Examples that work here, with your own paths."
+    f"{USD_EXAMPLES}Physics moves things on Play only if this prints True; else say that it is missing:\n"
+    f"{PHYSX_CODE}Code on each frame, to react to something. It ends if omni.lm_chat_step is set to None:\n"
+    f"{FRAME_CODE}",
     code_help="Python source. Globals: omni, stage (the open Usd.Stage or None). print() output is returned.",
     preview_title="Ctrl+Z does not undo changes that this code makes with the USD API (pxr) directly, "
     "nor changes to files, settings or the network.\n"

@@ -148,8 +148,8 @@ def headless_system_prompt(*, python: bool) -> str:
     """The system prompt of a session without Kit; ``python`` says whether ``run_python`` is offered."""
     if python:
         python_line = (
-            "run_python runs Python in this process against the stage (global: stage); use it only "
-            "when no typed tool fits."
+            "run_python runs Python in this process against the stage (global: stage); use it for what they "
+            "cannot do, such as animation or physics."
         )
     else:
         python_line = "Running Python code is not available here."
@@ -449,7 +449,7 @@ async def open_session(
 ) -> StageSession:
     """Build the agent for ``stage`` from ``settings`` and return a session.
 
-    ``run_python`` is offered only with ``enable_python``; it runs in this process
+    ``run_python`` is offered only with ``enable_python``, whatever ``settings`` say; it runs in this process
     (``StagePythonExecutor``). ``provider_factory``, ``environ`` and ``sleep`` are the same
     seams as in ``build_services``: a test passes a scripted provider and no real keys. ``mcp_grace_s``,
     from there too, is for a person who waits: without it, every MCP server is ready or has failed.
