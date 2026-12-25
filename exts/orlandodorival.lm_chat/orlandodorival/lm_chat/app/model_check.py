@@ -115,8 +115,12 @@ def _failed(error: ProviderError, host: str, *, has_key: bool) -> ServerCheck:
 
 
 def is_about_the_proxy(error: ProviderError | StreamError) -> bool:
-    """Whether a NETWORK ``error`` comes from the proxy that the environment names, or from its address."""
-    return error.status is not None or "PROXY" in error.message.upper()
+    """Whether a NETWORK ``error`` comes from the proxy that the environment names, or from its address.
+
+    Its text then has the variable, such as HTTPS_PROXY (``providers._proxy``). A host is in small letters
+    there, and many a server of models has "proxy" in its name.
+    """
+    return error.status is not None or "_PROXY" in error.message
 
 
 def no_way_text(error: ProviderError | StreamError, host: str) -> str:

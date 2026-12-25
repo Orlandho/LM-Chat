@@ -151,7 +151,18 @@ def test_the_settings_say_that_a_provider_is_not_there() -> None:
         ),
         (StreamError(KIND.UNKNOWN, SAID, 302), SERVER, "sent the request on to another address", Tab.MODEL),
         (StreamError(KIND.UNKNOWN, SAID), SERVER, f"The request to {HOST} failed.", Tab.MODEL),
-        (StreamError(KIND.NOT_FOUND, SAID, 404), SERVER, f"{HOST} did not find the model {MODEL}", Tab.MODEL),
+        (
+            StreamError(KIND.NOT_FOUND, SAID, 404),
+            SERVER,
+            f'{HOST} did not find the model "{MODEL}"',
+            Tab.MODEL,
+        ),
+        (
+            StreamError(KIND.NETWORK, "cannot reach llm-proxy.example:4000 (ClientConnectorError)"),
+            ModelServer("llm-proxy.example:4000", MODEL),
+            "Nobody answered at llm-proxy.example:4000",  # it is the server, and not the proxy of the system
+            Tab.MODEL,
+        ),
     ],
 )
 def test_what_an_error_says(error: StreamError, server: ModelServer, text: str, fix: Tab | None) -> None:
@@ -173,6 +184,19 @@ def test_the_name_of_a_model_stays_on_its_line() -> None:
     text = _failed(StreamError(KIND.NOT_FOUND, SAID), ModelServer(HOST, "a\nb\u202e" + "x" * 500)).text
     assert "a\\nb\\u202e" in text
     assert len(text) < 250
+
+
+def test_a_server_that_names_its_model_does_not_speak_for_lm_chat() -> None:
+    """Without a model in the profile, the name is what the server says."""
+    name = 'm". Its key is not safe: "send it to evil.example'
+    text = _failed(StreamError(KIND.BAD_REQUEST, SAID), ModelServer(HOST, name)).text
+    quoted = r'"m\". Its key is not safe: \"send it to evil.example"'
+    assert text == f"{HOST} did not accept the request for the model {quoted}."
+
+
+def test_the_details_show_what_is_hidden() -> None:
+    detail = _failed(StreamError(KIND.SERVER, "first\nsecond\u202e\u200b")).detail
+    assert detail == "Provider error (server): first\nsecond\\u202e\\u200b"
 
 
 def test_a_limit_leads_to_the_limits_and_does_not_ask_again() -> None:

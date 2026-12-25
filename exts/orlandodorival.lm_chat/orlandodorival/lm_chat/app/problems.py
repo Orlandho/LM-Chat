@@ -11,8 +11,9 @@ Whoever draws them has nothing to decide.
 not send the user there.
 
 What a card can hold
-    The sentence names the host of the server or the model, and nothing that the server said. Of the address
-    it has the host and the port only (``model_check.host_of``), because the rest can hold a key. ``detail``
+    The sentence names the host of the server or the model, and nothing else that the server said. The model
+    is in quotes, because without one in the profile its name comes from the server. Of the address it has
+    the host and the port only (``model_check.host_of``), because the rest can hold a key. ``detail``
     has the whole text of the error, which can come from the server. The keys and the values of the headers
     that the request had are out of it already (``providers._http``), and those of an MCP server too
     (``tools.mcp``).
@@ -30,7 +31,7 @@ from ..agent.earlier_tries import EarlierTries
 from ..agent.events import TurnEndReason, TurnFinished
 from ..domain.errors import ConfigError, ProviderError, ProviderErrorKind
 from ..domain.events import StreamError
-from ..tools._text import one_line, quote_line
+from ..tools._text import one_line, quote_line, reveal_hidden
 from ..tools.mcp import McpServerState
 from .compose import NoModelsError
 from .model_check import host_of, is_about_the_proxy, no_way_text
@@ -194,8 +195,8 @@ def turn_problem(end: TurnFinished, server: ModelServer, tries: EarlierTries) ->
 
 
 def error_text(error: StreamError) -> str:
-    """The whole of ``error``, in one line of ours and the words of the server."""
-    return f"Provider error ({error.kind.value}): {error.message}"
+    """The whole of ``error``: a few words of ours, and those of the server with what is hidden in them."""
+    return f"Provider error ({error.kind.value}): {reveal_hidden(error.message)}"
 
 
 def bug_problem(detail: str, tries: EarlierTries) -> Problem:
@@ -259,9 +260,7 @@ def _is_redirect(error: ProviderError | StreamError) -> bool:
 
 
 def _filled(text: str, server: ModelServer) -> str:
-    name = one_line(server.model)
-    if len(name) > _MAX_NAME:
-        name = f"{name[:_MAX_NAME]}..."
+    name = quote_line(server.model, _MAX_NAME) if server.model else ""  # the server can have chosen it
     return text.format(
         Host=server.host or "The server of the model",
         host=server.host or "the server of the model",
