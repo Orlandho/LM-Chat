@@ -41,7 +41,7 @@ message, because a model could then imitate them instead of calling a tool.
 from __future__ import annotations
 
 import re
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import pairwise
@@ -258,14 +258,15 @@ def _complete(history: Iterable[Message]) -> Iterable[Message]:
     yield from _one_for_each(calls, results)
 
 
-def _one_for_each(calls: Iterable[ToolCall], results: list[Message]) -> Iterable[Message]:
+def _one_for_each(calls: Iterable[ToolCall], results: Iterable[Message]) -> Iterable[Message]:
     """The result of each of ``calls``. Two of them can have the same id."""
+    by_id: dict[str, deque[Message]] = {}
+    for message in results:
+        if message.tool_result is not None:
+            by_id.setdefault(message.tool_result.call_id, deque()).append(message)
     for call in calls:
-        for message in results:
-            if message.tool_result is not None and message.tool_result.call_id == call.id:
-                results.remove(message)
-                yield message
-                break
+        if found := by_id.get(call.id):
+            yield found.popleft()
         else:
             yield Message.tool(ToolResult(call.id, call.name, MISSING_RESULT_TEXT, is_error=True))
 
