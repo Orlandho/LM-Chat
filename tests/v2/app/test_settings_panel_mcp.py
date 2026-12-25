@@ -399,6 +399,8 @@ async def test_the_token_is_shown_only_when_asked_and_goes_with_the_panel(
     assert token in str(panel.row("live.codex_token").value)
     assert token not in repr(panel.state)
     panel.controller.leave()
+    assert token not in json.dumps([str(row.value) for row in panel.state.rows])
+    assert token not in str(panel.view.values.values())  # the window let go of it too
     panel.controller.open()
     assert token not in json.dumps([str(row.value) for row in panel.state.rows])
 

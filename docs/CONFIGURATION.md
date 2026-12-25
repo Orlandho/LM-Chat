@@ -231,7 +231,7 @@ change of the file shows in the panel. Everything that the CLI and the MCP serve
 **Providers**
 
 - The provider that you choose in the list is the one in use after Apply. The one in use cannot be removed: choose
-  another one first.
+  another one first. Nor can the one that `LM_CHAT_PROVIDER` names.
 - A cloud service of the built-in list keeps its address. If you type the address of another server there, Apply saves a
   new provider, such as `OpenAI (gw.example)`, and puts it in use. The key and the variable of the usual one do not
   go with it. The address of LM Studio and of Ollama changes in place.

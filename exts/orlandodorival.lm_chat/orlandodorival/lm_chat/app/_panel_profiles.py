@@ -61,8 +61,10 @@ def checked_name(text: str, others: Iterable[str]) -> str:
 def new_at_address(before: ProviderProfile, after: ProviderProfile) -> ProviderProfile:
     """``after``, a new profile with another address. It has the variable of a service only while there."""
     left, reached = _service_at(before), _service_at(after)
+    if left is reached:  # what the user says about the variable there stays
+        return after
     names = after.api_key_env
-    if left is not None and left is not reached and names == left.api_key_env:
+    if left is not None and names == left.api_key_env:
         names = ()
     if reached is not None and not names:
         names = reached.api_key_env

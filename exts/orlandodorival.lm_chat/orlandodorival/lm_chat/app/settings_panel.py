@@ -204,8 +204,10 @@ class SettingsController:
         self._show()
 
     def leave(self) -> None:
-        """The user goes back to the chat. A key does not stay behind, neither a typed one nor the token."""
-        self._is_open = False
+        """The user goes back to the chat. A key does not stay behind, neither a typed one nor the token.
+
+        The window gets one more state, without them, and until ``open`` no click does anything.
+        """
         self._asked = None
         self._key = ""
         if self._form is not None:
@@ -213,6 +215,8 @@ class SettingsController:
         self._check.stop()
         if self._live is not None and self._live.state.token_is_shown:
             self._live.show_token(shown=False)
+        self._show()
+        self._is_open = False
 
     def choose_tab(self, tab: Tab) -> None:
         """The user goes to ``tab``."""
@@ -237,7 +241,7 @@ class SettingsController:
         return self._check.stop()
 
     def _do(self, action: Callable[[], None] | None) -> None:
-        if action is None:
+        if action is None or not self._is_open:
             return
         self._message = self._asked = None
         try:
@@ -269,6 +273,7 @@ class SettingsController:
 
     def _read(self) -> None:
         """Read both files, and bring what the user changed onto what the settings file has now."""
+        seen = self._where_a_key_goes()
         try:
             store = SettingsStore(self._settings_path)
             with problems() as found:
@@ -282,12 +287,17 @@ class SettingsController:
             mine = self._draft
             self._draft, conflicts = rebase(self._base, mine, load.settings)
             self._note_conflicts(conflicts, mine)
+            self._forget_old_texts(mine)
         self._store, self._load = store, load
         self._file_problems = tuple(problem.removeprefix("settings: ") for problem in found)
         names = {profile.name for profile in self._draft.profiles}
-        self._origins = {name: old for name, old in self._origins.items() if name in names}
+        # Without the old name: if another program changed that profile, it stays, and the other one is new.
+        self._origins = {
+            name: old for name, old in self._origins.items() if name in names and old not in names
+        }
         self._saved_keys = ProviderKeys(store).add_to(load.settings)
         self._in_use = self._with_variables(load.settings)
+        self._keep_key_only_for(seen)
 
     def _note_conflicts(self, conflicts: Iterable[FieldPath], mine: AppSettings) -> None:
         """Where both sides changed something, the file wins, and the user reads what they had."""
@@ -295,8 +305,6 @@ class SettingsController:
             setting = _setting_at(path)
             had = ""
             if setting is not None:
-                self._typed.pop(setting.key, None)
-                self._problems.pop(setting.key, None)
                 value = setting.read(mine.profile(path[1]) if setting.of_profile else mine)
                 had = f" You had: {setting.words(value)}."
             self._notes[path] = f"{_CHANGED}{had}"
@@ -306,6 +314,19 @@ class SettingsController:
                 f"Nothing was saved: another program changed {', '.join(labels)} meanwhile. You see what the "
                 "file has now. Change it again if you want, and press Apply."
             )
+
+    def _forget_old_texts(self, mine: AppSettings) -> None:
+        """Forget the texts of ``mine`` whose value another program changed: the row shows the new one."""
+        now = self._draft
+        if now.active_profile != mine.active_profile:
+            self._forget_typed(Tab.MODEL)
+        elif now.profile().config != mine.profile().config:
+            self._check.forget()  # it was about another server
+        for key in [key for key in self._typed if key in _SETTING]:
+            setting = _SETTING[key]
+            pair = (mine.profile(), now.profile()) if setting.of_profile else (mine, now)
+            if setting.read(pair[0]) != setting.read(pair[1]):
+                self._forget_text(key)
 
     def _with_variables(self, settings: AppSettings) -> AppSettings:
         """The provider that this program uses, and its address: the variables can say another one."""
@@ -347,7 +368,9 @@ class SettingsController:
         before = self._draft.profile()
         after: ProviderProfile = setting.write(before, value)
         if self._in_file(before.name) is None:
-            after = new_at_address(before, after)
+            names, after = after.api_key_env, new_at_address(before, after)
+            if after.api_key_env != names:  # the row shows them, and not what was typed for the other server
+                self._forget_text("profile.api_key_env")
         self._draft = self._draft.with_profile(after)
         self._check.forget(
             only_text=before.config == after.config and before.api_key_env == after.api_key_env
@@ -372,10 +395,14 @@ class SettingsController:
         self._notes.pop(("active_profile",), None)
         self._forget_typed(Tab.MODEL)
 
+    def _forget_text(self, key: str) -> None:
+        """The row ``key`` shows its value again, and not what was typed."""
+        self._typed.pop(key, None)
+        self._problems.pop(key, None)
+
     def _forget_typed(self, tab: Tab) -> None:
-        for typed in (self._typed, self._problems):
-            for key in [key for key in typed if _tab_of(key) is tab]:
-                del typed[key]
+        for key in [key for key in self._typed if _tab_of(key) is tab]:
+            self._forget_text(key)
         if tab is Tab.MODEL:
             self._key = ""
             self._check.forget()
@@ -458,6 +485,7 @@ class SettingsController:
         store, before, wanted = self._store, self._base, self._planned()
         if store is None:
             return
+        seen = self._where_a_key_goes()
 
         def edit(now: AppSettings) -> AppSettings:
             merged, conflicts = rebase(before, wanted, now)
@@ -488,8 +516,9 @@ class SettingsController:
             self._start_again()
             self._key = key
             troubles += self._move_keys(store, before, renamed)
-        if self._key:
-            troubles += self._save_key(store)
+        if self._key:  # for the provider and the server that the user saw, whatever the file has now
+            troubles += self._save_key(store, seen)
+            self._keep_key_only_for(seen)
         self._finish(_SAVED if clicked or not troubles else "", troubles, clicked)
 
     def _move_keys(self, store: SettingsStore, before: AppSettings, renamed: Mapping[str, str]) -> list[str]:
@@ -497,9 +526,8 @@ class SettingsController:
         keys = ProviderKeys(store)
         names = {profile.name for profile in self._base.profiles}
         new_names = {old: new for new, old in renamed.items() if new in names}
-        saved = {profile.name for profile in self._saved_keys.profiles if profile.saved_key is not None}
         troubles: list[str] = []
-        for old in saved & ({profile.name for profile in before.profiles} - names):
+        for old in {profile.name for profile in before.profiles} - names:
             try:
                 if old in new_names:
                     keys.rename(old, new_names[old])
@@ -557,14 +585,23 @@ class SettingsController:
             return replace(profile, config=replace(profile.config, base_url=address))
         return profile
 
+    def _where_a_key_goes(self) -> ProviderProfile:
+        """The provider on the screen, at the server that a key typed now is for."""
+        return self._where_it_is_used(self._shown_profile()[0])
+
+    def _keep_key_only_for(self, seen: ProviderProfile) -> None:
+        """Forget the typed key if the screen has another provider or server now than ``seen``."""
+        now = self._where_a_key_goes()
+        if (now.name, server_of(now)) != (seen.name, server_of(seen)):
+            self._key = ""
+
     def _type_key(self, value: str | bool) -> None:
         if str(value) != self._key:
             self._key = str(value)
             self._check.forget()
 
-    def _save_key(self, store: SettingsStore) -> list[str]:
-        """Save the typed key for the provider on the screen. Returns what failed."""
-        profile = self._where_it_is_used(self._shown_profile()[0])
+    def _save_key(self, store: SettingsStore, profile: ProviderProfile) -> list[str]:
+        """Save the typed key for ``profile``. Returns what failed."""
         try:
             ProviderKeys(store).save(profile, self._key)
         except ConfigError as error:
@@ -574,7 +611,7 @@ class SettingsController:
 
     def _press_save_key(self) -> None:
         if self._store is not None:
-            troubles = self._save_key(self._store)
+            troubles = self._save_key(self._store, self._where_a_key_goes())
             self._finish("" if troubles else "The key is saved.", troubles)
 
     def _press_remove_key(self) -> None:
@@ -734,12 +771,13 @@ class SettingsController:
 
     def _provider_rows(self, page: Page) -> None:
         name = self._draft.active_profile
+        by_variable = self._origins.get(name, name) == self._in_use.active_profile
         gone = f"{name} goes out of the list when you press Apply, and its saved key too."
         remove = page.button(
             "provider.remove",
             "Remove",
             partial(self._ask, Asked("provider", gone, "Remove it", self._remove_provider)),
-            enabled=not self._is_in_use(name) and len(self._draft.profiles) > 1,
+            enabled=not (self._is_in_use(name) or by_variable) and len(self._draft.profiles) > 1,
         )
         add = page.button("provider.add", "Add", self._start_adding)
         unused = [text for text in self._file_problems if text.startswith(f"'{PROFILE_CHANGES}' is not used")]

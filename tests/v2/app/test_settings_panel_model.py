@@ -16,9 +16,10 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
-from orlandodorival.lm_chat.app.environment import BASE_URL_VARIABLE, load_settings
+from orlandodorival.lm_chat.app.environment import BASE_URL_VARIABLE, PROVIDER_VARIABLE, load_settings
 from orlandodorival.lm_chat.app.panel_state import Kind, Tab, Tone
-from orlandodorival.lm_chat.app.settings import KeySource, default_settings
+from orlandodorival.lm_chat.app.provider_keys import ProviderKeys
+from orlandodorival.lm_chat.app.settings import KeySource, SettingsStore, default_settings
 from orlandodorival.lm_chat.domain import JsonObject
 
 from ..live_server.support import until
@@ -29,6 +30,9 @@ SAVED = "Saved for the window, the command line and MCP."
 KEY, OTHER_KEY, VARIABLE_KEY, FILE_KEY = (f"placeholder-{name}-0001" for name in ("a", "b", "env", "file"))
 MODELS = json.dumps({"data": [{"id": "qwen"}, {"id": "gemma:latest"}]})
 OPENAI = "https://api.openai.com"
+A: JsonObject = {"name": "A", "base_url": "http://a:1/v1"}
+B: JsonObject = {"name": "B", "base_url": "http://b:1/v1"}
+TWO: JsonObject = {"active_profile": "A", "profiles": [A, B]}
 
 
 @pytest_asyncio.fixture
@@ -118,6 +122,20 @@ def test_a_new_provider_takes_the_variable_of_a_service_only_there(tmp_path: Pat
     assert "It goes to https://gw.example." in panel.row("key").help
     panel.apply()
     assert panel.settings.profile().api_key_env == ("OPENAI_API_KEY",)
+
+
+def test_a_new_provider_can_do_without_the_variable_of_its_service(tmp_path: Path) -> None:
+    panel = Panel(tmp_path, environ={"OPENAI_API_KEY": VARIABLE_KEY})
+    panel.press("provider.add")
+    panel.set("provider.new", "OpenAI")
+    panel.set("profile.api_key_env", "")
+    assert panel.row("key").help.startswith("No key yet.")
+    panel.set("profile.default_model", "m")
+    panel.set("profile.api_key_env", "OPENAI_API_KEY")
+    panel.set("profile.base_url", "https://gw.example/v1")  # what was typed for OpenAI goes with it
+    assert panel.row("profile.api_key_env").value == ""
+    assert panel.apply() == SAVED
+    assert panel.settings.profile().api_key_env == ()
 
 
 @pytest.mark.parametrize("own_list", [False, True])
@@ -229,6 +247,22 @@ def test_remove_a_provider_and_its_key_but_not_the_one_in_use(tmp_path: Path) ->
     assert "profile_changes" not in panel.saved
 
 
+def test_the_provider_that_a_variable_names_cannot_be_removed(tmp_path: Path) -> None:
+    panel = Panel(tmp_path, TWO, environ={PROVIDER_VARIABLE: "b"})
+    panel.set("provider", "B")
+    assert "provider.remove" not in panel.enabled
+
+
+def test_a_key_that_another_window_saved_goes_with_its_provider(tmp_path: Path) -> None:
+    panel = Panel(tmp_path, TWO)
+    panel.set("provider", "B")
+    ProviderKeys(SettingsStore(panel.file)).save(panel.settings.profile("B"), KEY)
+    panel.press("provider.remove")
+    panel.press("confirm")
+    assert panel.apply() == SAVED
+    assert not panel.keys
+
+
 def test_a_file_with_its_own_profiles_next_to_the_changes_of_the_built_in_ones(tmp_path: Path) -> None:
     changes: JsonObject = {"Ollama": {"default_model": "o"}}
     profiles: list[JsonObject] = [{"name": "Mine", "base_url": "http://h/v1", "later": 1}]
@@ -250,6 +284,35 @@ def test_another_program_took_out_the_provider_on_the_screen(tmp_path: Path) -> 
     assert "Nothing was saved: another program changed" in panel.apply()
     assert panel.row("provider").value == "A"
     assert [option.value for option in panel.row("provider").options] == ["A"]
+
+
+def test_what_was_typed_for_a_provider_is_not_shown_for_another_one(tmp_path: Path) -> None:
+    panel = Panel(tmp_path, TWO)
+    panel.set("profile.default_model", "m")
+    panel.set("profile.connect_timeout_s", "x")
+    for name in ("AA", "A"):
+        panel.set("profile.name", name)
+    panel.controller.leave()
+    panel.write({**TWO, "active_profile": "B"})
+    panel.controller.open()
+    values = [panel.row(f"profile.{name}").value for name in ("name", "default_model", "connect_timeout_s")]
+    assert (panel.row("provider").value, values) == ("B", ["B", "", "10"])
+    assert panel.apply() == SAVED  # what was typed for A, and was valid
+    assert [profile.default_model for profile in panel.settings.profiles] == ["m", ""]
+
+
+def test_a_new_name_for_a_provider_that_another_program_changed(tmp_path: Path) -> None:
+    panel = Panel(tmp_path, TWO)
+    panel.set("key", KEY)
+    panel.press("key.save")
+    panel.set("profile.name", "Work")
+    panel.write({"active_profile": "A", "profiles": [{**A, "default_model": "theirs"}, B]})
+    assert 'another program changed "A" meanwhile' in panel.apply()
+    assert (panel.row("provider").value, panel.row("profile.name").saved) == ("Work", "")
+    assert panel.row("key").help.startswith("No key.")  # it stays with A
+    assert panel.apply() == SAVED
+    assert {profile.name for profile in panel.settings.profiles} == {"A", "B", "Work"}
+    assert panel.keys.keys() == {"A"}
 
 
 # ------------------------------------------------------------------ keys
@@ -320,6 +383,36 @@ def test_a_typed_key_is_forgotten_with_its_provider_and_with_the_panel(tmp_path:
     assert "apply" not in panel.enabled
 
 
+OTHER_SERVER: JsonObject = {**A, "base_url": "http://other:1/v1"}
+
+
+@pytest.mark.parametrize("theirs", [{**TWO, "active_profile": "B"}, {**TWO, "profiles": [OTHER_SERVER, B]}])
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_typed_key_is_only_for_the_provider_and_the_server_that_the_user_saw(
+    tmp_path: Path, theirs: JsonObject, fails: bool
+) -> None:
+    """Another program puts another one in use, or changes the address, just before Apply."""
+    panel = Panel(tmp_path, TWO)
+    panel.set("profile.default_model", "m")
+    panel.set("key", KEY)
+    panel.write(theirs)
+    if fails:
+        panel.keys_file.write_text("{", encoding="utf-8")
+    assert panel.apply().startswith(SAVED)
+    assert not panel.row("key").typed  # nor does it wait for the other one
+    if not fails:
+        assert panel.keys == {"A": {"key": KEY, "server": "http://a:1"}}
+        profile = load_settings(panel.file, {}).profile()
+        assert profile.resolved_config({}).api_key == ""
+
+    panel = Panel(tmp_path, TWO).go(Tab.LIMITS)
+    panel.set("budgets.max_repairs", "5")
+    panel.go(Tab.MODEL).set("key", KEY)
+    panel.write({**theirs, "budgets": {"max_repairs": 6}})
+    assert panel.apply().startswith("Nothing was saved")
+    assert not panel.row("key").typed
+
+
 @pytest.mark.parametrize("key", ["two\nlines", "\x07"])
 def test_a_key_that_cannot_be_one_stays_typed(tmp_path: Path, key: str) -> None:
     panel = Panel(tmp_path)
@@ -357,6 +450,9 @@ def test_a_saved_key_stays_behind_when_the_address_changes(tmp_path: Path) -> No
     panel.press("key.save")
     panel.set("profile.base_url", "http://192.0.2.9:1234/v1")
     assert "is for http://localhost:1234, so it is not sent to http://192.0.2.9:1234" in panel.row("key").note
+    panel.set("key", OTHER_KEY)
+    assert "key.save" not in panel.enabled  # the settings file still has the other server
+    panel.set("key", "")
     assert panel.apply() == SAVED
     assert panel.keys == {"LM Studio": {"key": KEY, "server": "http://localhost:1234"}}
 
@@ -451,6 +547,31 @@ async def test_nothing_is_sent_to_a_typed_address_until_a_button_names_it(
     assert "Authorization" not in server.requests[-1].headers  # that of OpenAI stays at home
     panel.set("profile.base_url", "http://")
     assert not {"check.test", "check.find"} & panel.enabled
+
+
+async def test_a_button_that_cannot_name_its_server_sends_nothing(tmp_path: Path, server: FakeServer) -> None:
+    """For aiohttp, the sign U+3002 in a host is a dot. Another letter can look like one of the real host."""
+    port = server.base_url.split(":")[2]
+    profile: JsonObject = {**A, "base_url": f"http://127\u30020\u30020\u30021:{port}", "api_key": FILE_KEY}
+    panel = Panel(tmp_path, {"profiles": [profile]})
+    assert not {"check.test", "check.find"} & panel.enabled
+    panel.set("profile.base_url", "https://\u0430pi.openai.com/v1")
+    assert panel.row("check").buttons[0].label == "Test xn--pi-6kc.openai.com"
+    assert "It goes to https://xn--pi-6kc.openai.com." in panel.row("key").help
+    assert not server.requests
+
+
+async def test_a_result_is_forgotten_when_another_program_changes_the_address(
+    tmp_path: Path, server: FakeServer
+) -> None:
+    panel = Panel(tmp_path, _at(server))
+    panel.press("check.find")
+    await _checked(panel)
+    panel.controller.leave()
+    panel.write({"active_profile": "Local", "profiles": [{**A, "name": "Local"}]})
+    panel.controller.open()
+    assert panel.row("check").help == "Not tested yet."
+    assert not panel.row("profile.default_model").options
 
 
 async def test_one_check_at_a_time_and_it_can_be_stopped(tmp_path: Path, server: FakeServer) -> None:

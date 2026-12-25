@@ -123,10 +123,11 @@ Who enforces it:
     is written, and the user sees both values. Nor is anything written if the user turns the MCP servers on and the file
     has other servers than those on the screen: they see the new list first.
   - It never gives back a key, the value of an `env` or the password in an address. A typed key is forgotten when it is
-    saved, when the user chooses another provider and when they leave.
+    saved, when the user chooses another provider and when they leave. It is saved for the provider and the server that
+    the user saw, also if another program changes them in the file just before Apply.
   - "Test" and "Find models" contact only the server that the button names, only after a click, and only for its list of
-    models (`app/model_check.py`). They send it the key on the screen. What the server says is not in the answer,
-    because it could quote a part of the key.
+    models (`app/model_check.py`). With an address whose server cannot be named, both are off. They send it the key on
+    the screen. What the server says is not in the answer, because it could quote a part of the key.
   - Another server in the address of a built-in cloud service makes a new profile, so the key of that service, and its
     variable, do not go there.
 - **The rule where there is nobody to ask** (`agent/approval.py`, `RuleApproval`; LMCHAT-103). A host
