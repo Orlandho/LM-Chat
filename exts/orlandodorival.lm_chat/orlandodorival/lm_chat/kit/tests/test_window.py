@@ -3,8 +3,8 @@
 """Kit tests of how the chat window looks: header, folded lines, a question, the prompt, and a narrow window.
 
 They run in a real Kit process (``scripts/run_kit_tests.ps1``), not in pytest. Each test draws a window of its
-own, with another title, next to the one of the extension: that one has no gear and no saved chats here. What
-goes into a folded line, and in which words, is ``_plan``, which pytest covers.
+own, with another title, next to the one of the extension: that one has no saved chats here. What goes into a
+folded line, and in which words, is ``_plan``, which pytest covers. The settings have ``test_settings.py``.
 """
 
 from __future__ import annotations
@@ -28,7 +28,9 @@ from omni.kit import ui_test
 from ...agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest, SessionApproval
 from ...app.chat import ChatController
 from ...app.history import HistoryStore
+from ...app.panel_state import Tab
 from ...app.sessions import SessionManager
+from ...app.settings_panel import SettingsController
 from ...app.window_approval import WAITING, WindowApproval
 from ...domain.events import Done, FinishReason, ReasoningDelta, StreamEvent, TextDelta
 from ...domain.messages import Message, ToolCall
@@ -38,6 +40,7 @@ from ...tools.base import Tool
 from .. import window as window_module
 from ..approval import SCROLLS_TEXT
 from ..window import NO_MODEL, ChatWindow
+from .test_settings import seen_widgets
 from .test_smoke import (
     FakeServiceFactory,
     RecordingTool,
@@ -103,17 +106,12 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
     async def setUp(self) -> None:
         """Draw the window, with every part that it can have."""
         self._folder = Path(tempfile.mkdtemp(prefix="lm_chat_look_"))
-        self._clicks: list[str] = []
         session = SessionApproval()
         self._approval = WindowApproval(session)
         self._controller = ChatController(SessionManager(HistoryStore(self._folder)), session)
+        self._settings = SettingsController(settings_path=self._folder / "settings.json", environ={})
         with patch.object(window_module, "WINDOW_TITLE", _TITLE):
-            self._window = ChatWindow(
-                self._controller,
-                approval=self._approval,
-                on_settings=lambda: self._clicks.append("settings"),
-                on_model=lambda: self._clicks.append("model"),
-            )
+            self._window = ChatWindow(self._controller, approval=self._approval, settings=self._settings)
         self._controller.restore_latest()
         self._window.show()
         await ui_test.human_delay(10)
@@ -125,6 +123,7 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         if task is not None:
             await asyncio.gather(task, return_exceptions=True)
         self._controller.close()
+        self._settings.close()
         self._approval.close()
         self._window.destroy()
         await ui_test.human_delay()
@@ -158,11 +157,10 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         """Every widget that can be seen is inside the window, from left to right."""
         handle = ui.Workspace.get_window(_TITLE)
         left, right = handle.position_x, handle.position_x + handle.width
-        for kind in ("Button", "Label", "StringField", "CollapsableFrame", "CheckBox", "Rectangle"):
-            for widget in _widgets(kind):
-                if not widget.visible:
-                    continue
-                what = f"{kind} {widget.identifier or widget.name}"
+        kinds = ui.Button | ui.Label | ui.StringField | ui.CollapsableFrame | ui.CheckBox | ui.Rectangle
+        for widget in seen_widgets(ui_test.find(_path("VStack", "lm_chat_page")).widget):
+            if isinstance(widget, kinds):
+                what = f"{type(widget).__name__} {widget.identifier or widget.name}"
                 self.assertGreater(widget.computed_width, 0, what)
                 self.assertGreaterEqual(widget.screen_position_x, left - 1, what)
                 self.assertLessEqual(widget.screen_position_x + widget.computed_width, right + 1, what)
@@ -176,7 +174,7 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         return handle
 
     async def test_the_header_names_the_model_and_has_the_gear(self) -> None:
-        """Both do what the window was told. The window of the extension was told nothing, and has neither."""
+        """Both open the settings in the place of the chat: the model at its tab, the gear where they were."""
         model, gear = _path("Button", "lm_chat_model"), _path("Button", "lm_chat_settings")
         self.assertEqual(ui_test.find(model).widget.text, NO_MODEL)
         await self._connect(ScriptedProvider())
@@ -186,12 +184,14 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         short = cast(str, ui_test.find(model).widget.text)
         self.assertIn("...", short)
         self.assertLess(len(short), len(_MODEL))
-        await ui_test.find(model).click()
-        await ui_test.find(gear).click()
-        self.assertEqual(self._clicks, ["model", "settings"])
-
-        for path in (model, gear):
-            self.assertIsNone(ui_test.find(path.replace(_TITLE, window_module.WINDOW_TITLE)))
+        self._settings.choose_tab(Tab.LIMITS)
+        for path, tab in ((gear, Tab.LIMITS), (model, Tab.MODEL)):
+            await ui_test.find(path).click()
+            await ui_test.human_delay(10)
+            self.assertTrue(self._window.settings_shown())
+            self.assertIs(self._settings.state.tab, tab)
+            self._window.close_settings()
+            await ui_test.human_delay(10)
 
     async def test_a_result_is_drawn_only_when_its_line_is_unfolded(self) -> None:
         """Then there is all that the window always showed, also the warning of what came from outside."""
@@ -305,6 +305,8 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         column = ui_test.find(_path("VStack", "lm_chat_transcript")).widget
         self.assertAlmostEqual(card.computed_width, column.computed_width, delta=2)
         self._window.scroll_to_question(end=True)
+        await ui_test.human_delay(10)
+        await asyncio.sleep(1)  # time for a few looks at its new place
         await wait_until_ready(self._window)
         await ui_test.find(_APPROVE).click()
         await asyncio.wait_for(task, timeout=10)

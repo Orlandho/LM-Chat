@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""The look of the chat window: its colors, its style sheet and its icon. No Kit import, so pytest covers it.
+"""The look of the window: its colors, its style sheet and its icon. No Kit import, so pytest covers it.
 
 Colors are written as on a web page, ``#RRGGBB``, and ``rgb`` turns them around: omni.ui wants 0xAABBGGRR.
 Every text has a contrast of at least 4.5 to 1 with what is behind it, as WCAG 2.2 asks at level AA.
@@ -48,6 +48,10 @@ APPROVE_OFF = rgb("#a5854a")
 SEND = rgb("#58b3c0")
 SEND_HOVER = rgb("#6fc3cf")
 SEND_TEXT = rgb("#0c2529")
+SEND_OFF = rgb("#6a8f95")
+"""Apply while there is nothing to apply."""
+
+GOOD = rgb("#8fd8a8")
 
 NOTICE = rgb("#ffc040")
 ERROR = rgb("#ff7a7a")
@@ -87,6 +91,12 @@ STYLE: dict[str, dict[str, float]] = {
     "Label::error": {"color": ERROR},
     "Label::untrusted": {"color": UNTRUSTED},
     "Label::notice": {"color": NOTICE},
+    "Label::row": {"color": TEXT},
+    "Label::help": {"color": SECONDARY},
+    "Label::good": {"color": GOOD},
+    "Label::risk": {"color": NOTICE},
+    "Label::note": {"color": TOOL},
+    "Label::placeholder": {"color": SECONDARY, "margin_width": 8},
     "Label::ask": {"color": ASK_TEXT},
     "Label::ask_title": {"color": ASK_TEXT, "font_size": 16},
     "Label::ask_warning": {"color": NOTICE},
@@ -101,16 +111,38 @@ STYLE: dict[str, dict[str, float]] = {
         "border_width": 1,
         "border_radius": 8,
     },
+    "Rectangle::field": {
+        "background_color": BAR,
+        "border_color": BORDER,
+        "border_width": 1,
+        "border_radius": 7,
+    },
+    "Rectangle::item": {"background_color": BAR, "border_radius": 8},
+    "Rectangle::line": {"background_color": BORDER},
     **_button("", PILL, HOVER, TEXT),
+    "Button:disabled": {"background_color": WINDOW},
     **_button("::bar", BAR, PILL, SECONDARY, margin_height=4),
     "Button.Image::bar": {"color": TEXT},
+    **_button("::tab", BAR, PILL, SECONDARY),
+    **_button("::tab_open", PILL, HOVER, TEXT),
     **_button("::pill", PILL, HOVER, TEXT, margin_height=4),
     **_button("::send", SEND, SEND_HOVER, SEND_TEXT),
+    "Button::send:disabled": {"background_color": SEND_OFF},
     **_button("::deny", DENY, DENY_HOVER, ASK_TEXT),
     "Button::deny:disabled": {"background_color": ASK_CARD},
     **_button("::approve", APPROVE, APPROVE_HOVER, APPROVE_TEXT),
     "Button::approve:disabled": {"background_color": APPROVE_OFF},
+    "CheckBox": {"background_color": TEXT, "color": BAR, "border_radius": 3},
+    "CheckBox::option": {"background_color": TEXT, "color": BAR, "border_radius": 10},
     "CheckBox::ask": {"background_color": ASK_TEXT, "color": APPROVE_TEXT, "border_radius": 3},
+    "ComboBox": {
+        "background_color": BAR,
+        "color": TEXT,
+        "secondary_color": PILL,
+        "selected_color": HOVER,
+        "secondary_selected_color": TEXT,
+        "border_radius": 7,
+    },
     "CollapsableFrame::ask": {"background_color": ASK_CARD, "secondary_color": ASK_CARD, "border_radius": 7},
     "CollapsableFrame::ask:hovered": {"secondary_color": BAR},
     "CollapsableFrame::ask:pressed": {"secondary_color": BAR},
@@ -132,6 +164,10 @@ STYLE: dict[str, dict[str, float]] = {
     "Field::prompt": {"background_color": TRANSPARENT, "color": TEXT, "border_width": 0, "padding": 8},
     "Field::prompt:hovered": {"background_color": TRANSPARENT},
     "Field::prompt:pressed": {"background_color": TRANSPARENT},
+    # A field of the settings, with its hint behind it in the same way, on ``Rectangle::field``.
+    "Field::over": {"background_color": TRANSPARENT, "color": TEXT, "border_width": 0},
+    "Field::over:hovered": {"background_color": TRANSPARENT},
+    "Field::over:pressed": {"background_color": TRANSPARENT},
     "ScrollingFrame": {"background_color": WINDOW, "secondary_color": BORDER},
     "Tooltip": {"background_color": BAR, "color": TEXT},
 }

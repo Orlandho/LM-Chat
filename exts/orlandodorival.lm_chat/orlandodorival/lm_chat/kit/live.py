@@ -1,15 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""What the user sees of the MCP server for the open stage (omni.ui). The rest is in ``app.live``, Kit-free.
+"""The questions of the MCP server for the open stage (omni.ui). The rest is in ``app.live``, Kit-free.
 
-``LivePanel`` draws two things, and passes the clicks on:
+``LivePanel`` draws a window for each question about a change, on top of the others, so that it is seen when
+the chat window is closed or behind another tab. The chat asks about its own changes with a card inside it
+(``kit.approval``), and this is a window of its own on purpose: who asks cannot be mixed up. It says that
+another AI asks, and has the button that turns the server off, and no box to approve anything in advance. A
+second window says why a question went away.
 
-- the section "Other AIs (MCP)" of the chat window: the switch, the state, and the lines to paste;
-- a window for each question about a change, on top of the others, so that it is seen when the chat window is
-  closed or behind another tab. The chat asks about its own changes with a card inside it (``kit.approval``),
-  and this is a window of its own on purpose: who asks cannot be mixed up. It says that another AI asks, and
-  has the button that turns the server off, and no box to approve anything in advance. A second window says
-  why a question went away.
+The switch, the state, the token and the lines to paste are on the settings page, in the tab MCP
+(``app._panel_live``). While the server is on, the header of the chat says so (``ChatWindow.show_other_ais``).
 
 No window is destroyed at the moment when it goes away, because that can be inside the click on one of its own
 buttons. It is only hidden, and destroyed before the next one is made, or with the panel.
@@ -21,7 +21,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import partial
-from typing import Any
 
 from omni import ui
 
@@ -31,7 +30,6 @@ from ._display import displayable
 from ._theme import ASK_WINDOW_STYLE, STYLE
 from .approval import arguments_fold, detail_box
 
-SECTION_TITLE = "Other AIs (MCP)"
 QUESTION_TITLE = "LM Chat: another AI asks"
 NOTICE_TITLE = "LM Chat: about another AI"
 
@@ -87,164 +85,19 @@ class _Popup:
 
 
 class LivePanel(LiveView):
-    """The section and the windows for ``controller``. Call ``build`` in the container for the section."""
+    """The windows for ``controller``. ``show_on`` tells the chat window whether other AIs can come in."""
 
-    def __init__(self, controller: LiveController) -> None:
+    def __init__(self, controller: LiveController, show_on: Callable[[bool], None]) -> None:
         self._controller = controller
+        self._show_on: Callable[[bool], None] | None = show_on
         self._popup: _Popup | None = None
         self._question: Question | None = None
         self._progress: ui.Label | None = None
-        self._switch = ui.SimpleBoolModel(False)
-        self._built = False
-        self._switch_sub: int | None = self._switch.add_value_changed_fn(self._on_switch)
-
-    # ------------------------------------------------------------------ the section
-
-    def build(self) -> None:
-        """Draw the section in the current omni.ui container."""
-        controller = self._controller
-        frame = ui.CollapsableFrame(SECTION_TITLE, collapsed=True, height=0, identifier="lm_chat_live")
-        with frame, ui.VStack(height=0, spacing=4):
-            ui.Label(
-                "Claude Code, Codex or another AI on this computer can work on the open stage. It reads "
-                "without asking, and you approve each change. It cannot run Python.",
-                word_wrap=True,
-                height=0,
-            )
-            with ui.HStack(height=0, spacing=6):
-                ui.CheckBox(self._switch, width=20, identifier="lm_chat_live_switch")
-                ui.Label("Let other AIs work on the open stage")
-            self._status = ui.Label(
-                "",
-                name="status",
-                word_wrap=True,
-                hide_text_after_hash=False,
-                height=0,
-                identifier="lm_chat_live_status",
-            )
-            # The text is cut by the controller to a few lines: the section must not push the chat away.
-            self._activity = ui.Label(
-                "", word_wrap=True, hide_text_after_hash=False, height=0, identifier="lm_chat_live_activity"
-            )
-            self._refusals_row = ui.HStack(height=0, spacing=8, visible=False)
-            with self._refusals_row:
-                self._refusals = ui.Label("", name="notice", word_wrap=True, hide_text_after_hash=False)
-                ui.Button(
-                    "Ask me again",
-                    width=110,
-                    identifier="lm_chat_live_ask_again",
-                    clicked_fn=controller.ask_again,
-                )
-            with (
-                ui.CollapsableFrame(
-                    "Connect Claude Code or Codex",
-                    collapsed=True,
-                    height=0,
-                    identifier="lm_chat_live_setup",
-                ),
-                # As high as in a small window there is room for, so that the prompt stays in sight.
-                ui.ScrollingFrame(
-                    height=ui.Pixel(200),
-                    horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
-                ),
-                ui.VStack(height=0, spacing=4),
-            ):
-                self._build_setup()
-        self._built = True
-
-    def _build_setup(self) -> None:
-        show_token = self._controller.show_token
-        ui.Label(
-            "The lines below need the token. It opens the stage to every program that has it, so do not show "
-            "it to anybody.",
-            word_wrap=True,
-            height=0,
-        )
-        with ui.HStack(height=0, spacing=8):
-            self._show_token = ui.Button(
-                "Show the token",
-                identifier="lm_chat_live_show_token",
-                clicked_fn=partial(show_token, shown=True),
-            )
-            self._hide_token = ui.Button(
-                "Hide the token",
-                visible=False,
-                identifier="lm_chat_live_hide_token",
-                clicked_fn=partial(show_token, shown=False),
-            )
-            ui.Button(
-                "New token",
-                identifier="lm_chat_live_new_token",
-                clicked_fn=partial(self._offer_new_token, True),
-            )
-        self._new_token_row = ui.VStack(height=0, spacing=4, visible=False)
-        with self._new_token_row:
-            ui.Label(
-                "Every AI loses its connection, and you have to give it the new token.",
-                name="notice",
-                word_wrap=True,
-                height=0,
-            )
-            with ui.HStack(height=0, spacing=8):
-                ui.Button("Keep the old one", clicked_fn=partial(self._offer_new_token, False))
-                ui.Button(
-                    "Make a new token",
-                    identifier="lm_chat_live_confirm_new_token",
-                    clicked_fn=self._on_new_token,
-                )
-        ui.Label("To copy a line, click in it and press Ctrl+A and Ctrl+C.", word_wrap=True, height=0)
-        ui.Label("Claude Code: in a terminal, in the folder where you use it.", word_wrap=True, height=0)
-        self._claude_code = self._line("lm_chat_live_claude_code")
-        ui.Label("Codex: in a terminal.", word_wrap=True, height=0)
-        self._codex = self._line("lm_chat_live_codex")
-        self._token_note = ui.Label("", word_wrap=True, hide_text_after_hash=False, height=0)
-        self._codex_token = self._line("lm_chat_live_codex_token")
-
-    @staticmethod
-    def _line(identifier: str) -> Any:  # noqa: ANN401 - omni has no stubs
-        """A line that can be selected and copied, but not changed. Gives its model."""
-        model = ui.SimpleStringModel("")
-        ui.StringField(model, multiline=True, read_only=True, height=ui.Pixel(40), identifier=identifier)
-        return model
 
     def show_live(self, state: LiveState) -> None:
         """See ``LiveView.show_live``."""
-        if not self._built:
-            return
-        if self._is_switched_on() != state.on:
-            self._switch.set_value(state.on)
-        self._status.text = displayable(state.status)
-        lines = ["Who is there:", *state.clients] if state.clients else []
-        lines += ["Last calls:", *state.calls] if state.calls else []
-        self._activity.text = displayable("\n".join(lines))
-        self._refusals.text = state.refusals
-        self._refusals_row.visible = bool(state.refusals)
-        self._claude_code.set_value(state.setup.claude_code)
-        self._codex.set_value(state.setup.codex)
-        self._codex_token.set_value(state.setup.codex_token)
-        self._token_note.text = state.setup.token_note
-        self._show_token.visible = not state.token_is_shown
-        self._hide_token.visible = state.token_is_shown
-
-    def lines(self) -> tuple[str, str, str]:
-        """The lines to paste, as shown now: for Claude Code, for Codex, and for the token of Codex."""
-        models = (self._claude_code, self._codex, self._codex_token)
-        claude_code, codex, codex_token = (str(model.get_value_as_string()) for model in models)
-        return claude_code, codex, codex_token
-
-    def _is_switched_on(self) -> bool:
-        on: bool = self._switch.get_value_as_bool()
-        return on
-
-    def _on_switch(self, _model: object) -> None:
-        self._controller.switch(on=self._is_switched_on())
-
-    def _offer_new_token(self, offered: bool) -> None:
-        self._new_token_row.visible = offered
-
-    def _on_new_token(self) -> None:
-        self._offer_new_token(False)
-        self._controller.new_token()
+        if self._show_on is not None:
+            self._show_on(state.on)
 
     # ------------------------------------------------------------------ the questions
 
@@ -380,9 +233,6 @@ class LivePanel(LiveView):
             popup.destroy()
 
     def destroy(self) -> None:
-        """Release the windows, and the callback that keeps this object alive."""
+        """Release the windows, and let go of the one of the chat."""
         self._clear()
-        self._built = False
-        if self._switch_sub is not None:
-            self._switch.remove_value_changed_fn(self._switch_sub)
-            self._switch_sub = None
+        self._show_on = None

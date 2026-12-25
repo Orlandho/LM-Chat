@@ -10,7 +10,13 @@ from pathlib import Path
 import pytest
 
 from orlandodorival.lm_chat.kit import _display
-from orlandodorival.lm_chat.kit._display import CHARACTER_PX, displayable, fitted, wrapped_lines
+from orlandodorival.lm_chat.kit._display import (
+    CHARACTER_PX,
+    displayable,
+    fitted,
+    text_width,
+    wrapped_lines,
+)
 
 
 @pytest.mark.parametrize(
@@ -36,7 +42,7 @@ def _shows_outside_text(label: ast.Call) -> bool:
     return any(isinstance(node, ast.Name) and node.id == displayable.__name__ for node in ast.walk(text))
 
 
-@pytest.mark.parametrize("name", ["approval", "live", "window"])
+@pytest.mark.parametrize("name", ["approval", "live", "settings", "window"])
 def test_no_label_with_text_from_outside_hides_what_comes_after_two_hashes(name: str) -> None:
     """omni.ui can: "##" in the first operation of a batch would hide the others from who approves them."""
     source = Path(_display.__file__).with_name(f"{name}.py").read_text(encoding="utf-8")
@@ -67,6 +73,10 @@ def test_what_does_not_fit_on_one_line_is_shortened(
     width = characters * CHARACTER_PX
     assert fitted(text, width) == start
     assert fitted(text, width, keep_end=True) == middle
+
+
+def test_the_width_of_a_text_counts_the_wide_characters_twice() -> None:
+    assert [text_width(text) for text in ("", "lamp", "机器")] == [0, 4 * CHARACTER_PX, 4 * CHARACTER_PX]
 
 
 @pytest.mark.parametrize("keep_end", [False, True])
