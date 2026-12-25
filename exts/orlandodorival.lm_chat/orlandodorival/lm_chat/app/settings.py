@@ -115,7 +115,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import cast
+from typing import TypeVar, cast
 from urllib.parse import urlsplit
 
 from ..agent.approval import ApprovalRule
@@ -140,6 +140,7 @@ from ._lock import lock_file
 from ._settings_merge import OPTIONAL_PROFILE_FIELDS, PROFILE_CHANGES, merge
 
 _LOG = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 SCHEMA_VERSION = 2
 SETTINGS_PATH_VARIABLE = "LM_CHAT_SETTINGS_PATH"
@@ -500,23 +501,7 @@ class SettingsStore:
         return self._change(edit, _ATTEMPTS)
 
     def _change(self, edit: SettingsEdit, attempts: int) -> SettingsLoad:
-        path = _without_link(self._path)
-        ensure_private_dir(path.parent)
-        had_file = False
-        with lock_file(path):
-            for _attempt in range(attempts):
-                before = read_content(path, wait_for_lock=True)
-                if before is None and had_file:
-                    break  # moved away, maybe to write a new one: ours would have only this change
-                had_file = before is not None
-                load, content = _edited(path, before, edit)
-                if content is None:
-                    return load
-                # All of the file, not only its end: another program can change any part, and keep the size.
-                end = None if before is None else FileEnd(len(before), before)
-                if not isinstance(replace_if_unchanged(path, content, end), NotReplaced):
-                    return load
-        raise ConfigError(f"{path.name} is in use or was changed by another program; try again")
+        return change_file(self._path, lambda path, before: _edited(path, before, edit), attempts)
 
     def live_server(self) -> LiveServerSettings:
         """Only the field ``live_server`` of the file. Raises as ``load``."""
@@ -536,6 +521,36 @@ class SettingsStore:
             return replace(settings, live_server=replace(settings.live_server, enabled=on))
 
         return self._change(switched, 1).settings.live_server
+
+
+def change_file(
+    path: Path, edited: Callable[[Path, bytes | None], tuple[_T, bytes | None]], attempts: int = _ATTEMPTS
+) -> _T:
+    """Change the file at ``path`` as ``SettingsStore.change`` says, and return the first value of ``edited``.
+
+    ``edited`` gets the file that is written, which is another one if ``path`` is a link, and its content now,
+    None if there is no file. The second value that it gives is the new content, or None to write nothing.
+
+    Raises:
+        ConfigError: the file could not be written, and is as it was. Or what ``edited`` raises.
+    """
+    path = _without_link(path)
+    ensure_private_dir(path.parent)
+    had_file = False
+    with lock_file(path):
+        for _attempt in range(attempts):
+            before = read_content(path, wait_for_lock=True)
+            if before is None and had_file:
+                break  # moved away, maybe to write a new one: ours would have only this change
+            had_file = before is not None
+            result, content = edited(path, before)
+            if content is None:
+                return result
+            # All of the file, not only its end: another program can change any part, and keep the size.
+            end = None if before is None else FileEnd(len(before), before)
+            if not isinstance(replace_if_unchanged(path, content, end), NotReplaced):
+                return result
+    raise ConfigError(f"{path.name} is in use or was changed by another program; try again")
 
 
 def to_json(settings: AppSettings) -> JsonObject:
