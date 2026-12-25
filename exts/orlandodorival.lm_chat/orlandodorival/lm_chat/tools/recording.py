@@ -25,6 +25,7 @@ from ..domain.scene import (
     MissingAssetsReport,
     PrimDetail,
     PrimQuery,
+    ProgramTrial,
     SceneOp,
     SceneSnapshot,
     SnapshotLimits,
@@ -84,12 +85,16 @@ class RecordingGateway(SceneGateway):
         """See ``SceneGateway.values_before``. It is for the user, and no tool returns it: not remembered."""
         return self._inner.values_before(ops)
 
+    def try_program(self, path: str) -> ProgramTrial | None:
+        """See ``SceneGateway.try_program``. No MCP server offers the tool that calls it: not remembered."""
+        return self._inner.try_program(path)
+
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
         """See ``SceneGateway.apply``."""
         result = self._inner.apply(ops)
         self._last = _to_object(asdict(result))
-        # Rare, and not in the output schema, which allows it.
-        rare = (
+        # Most are rare, and not in the output schema, which allows them.
+        only_with_a_value = (
             "stale_layers",
             "stale_layer_count",
             "followers",
@@ -98,7 +103,7 @@ class RecordingGateway(SceneGateway):
             "motion",
             "motion_warnings",
         )
-        for name in rare:
+        for name in only_with_a_value:
             if not self._last[name]:
                 del self._last[name]
         return result
@@ -134,8 +139,12 @@ _VEC3: _Schema = {"type": "array", "items": {"type": ["number", "null"]}, "minIt
 _OPTIONAL_VEC3: _Schema = {"anyOf": [_VEC3, {"type": "null"}]}
 
 
-def _object(properties: dict[str, JsonValue]) -> _Schema:
-    return {"type": "object", "properties": properties, "required": list(properties)}
+def _object(properties: dict[str, JsonValue], optional: dict[str, JsonValue] | None = None) -> _Schema:
+    return {
+        "type": "object",
+        "properties": {**properties, **(optional or {})},
+        "required": list(properties),
+    }
 
 
 _ASSET: dict[str, JsonValue] = {
@@ -184,6 +193,7 @@ _DATA_SCHEMAS: dict[str, _Schema] = {
                     {"type": "null"},
                 ]
             },
+            "motion": {**_STRINGS, "description": "What makes the prim move: keys, physics, joint, logic."},
         }
     ),
     "find_prims": _object({"paths": _STRINGS, "limit_reached": _BOOLEAN}),
@@ -230,7 +240,13 @@ _DATA_SCHEMAS: dict[str, _Schema] = {
         }
     ),
     "apply_scene_ops": _object({"applied": _INTEGER, "created_paths": _STRINGS}),
-    "apply_motion_ops": _object({"applied": _INTEGER, "created_paths": _STRINGS}),
+    "apply_motion_ops": _object(
+        {"applied": _INTEGER, "created_paths": _STRINGS},
+        {
+            "motion": {**_STRINGS, "description": "What moves now, one line for each prim."},
+            "motion_warnings": {**_STRINGS, "description": "Why something may not move as asked."},
+        },
+    ),
     "undo_last": _object({"undone": _BOOLEAN, "remaining_steps": _INTEGER}),
     "save_stage": _object({"path": _STRING}),
 }
