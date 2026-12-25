@@ -23,7 +23,7 @@ from orlandodorival.lm_chat.domain.scene import (
 )
 
 from .conftest import UsdApi
-from .motion_helpers import Prim, Stage, author, value
+from .motion_helpers import Prim, Stage, author, layer_texts, value
 
 DOOR, BALL = "/World/Door", "/World/Ball"
 PROGRAM = "def update(time, dt):\n    pass\n"
@@ -412,6 +412,34 @@ def test_a_program_takes_the_place_of_another_only(usd: UsdApi, stage: Stage) ->
     for path in (DOOR, f"{DOOR}/React_size"):
         with pytest.raises(ValueError, match=f"already exists at {path}, and it is not a program"):
             plan(usd, stage, SetScript(path, PROGRAM))
+
+
+def test_new_logic_at_a_path_keeps_the_prims_that_are_inside(usd: UsdApi, stage: Stage) -> None:
+    """The user approves another program, and not that the ones inside it are deleted."""
+    author(usd, stage, SetScript("/World/P", "old"), SetScript("/World/P/Inside", PROGRAM))
+    author(usd, stage, React(DOOR, BALL, 1, "size", 4))
+    stage.DefinePrim(f"{DOOR}/React_size/Note", "Xform")
+    before = layer_texts(stage)
+    written = author(usd, stage, SetScript("/World/P", "new"))
+    assert [(one.path, one.code) for one in usd.logic.programs_in(stage)] == [
+        ("/World/P", "new"),
+        ("/World/P/Inside", PROGRAM),
+    ]
+    written.undo()
+    assert layer_texts(stage) == before
+    author(usd, stage, React(DOOR, None, None, "size", 8, key="E"))
+    assert stage.GetPrimAtPath(f"{DOOR}/React_size/Note")
+
+
+def test_only_a_scope_is_logic_and_a_file_cannot_have_another_prim_replaced(
+    usd: UsdApi, stage: Stage
+) -> None:
+    prim = stage.DefinePrim("/World/House", "Xform")
+    prim.CreateAttribute("lmchat:logic", usd.Sdf.ValueTypeNames.Token).Set("program")
+    prim.CreateAttribute("lmchat:code", usd.Sdf.ValueTypeNames.String).Set(PROGRAM)
+    assert usd.logic.logic_of(prim) == ""
+    with pytest.raises(ValueError, match="already exists at /World/House, and it is not a program"):
+        plan(usd, stage, SetScript("/World/House", PROGRAM))
 
 
 def test_what_is_not_a_program_is_not_taken_for_one(usd: UsdApi, stage: Stage) -> None:

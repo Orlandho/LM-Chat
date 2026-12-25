@@ -299,6 +299,10 @@ def plan_joint(stage: Usd.Stage, op: AddJoint) -> Plan:
     there = stage.GetPrimAtPath(op.path)
     if there and not there.IsA(UsdPhysics.Joint):
         raise ValueError(f"a prim already exists at {op.path}, and it is not a joint")
+    if there and there.GetAllChildren():
+        raise ValueError(
+            f"the joint at {op.path} has other prims inside, which would be deleted with it: use another path"
+        )
     # Their places when the scene starts. The numbers of the motor and the limits count from there.
     cache = UsdGeom.XformCache(Usd.TimeCode(stage.GetStartTimeCode()))
     anchor = Gf.Vec3d(*op.anchor) if op.anchor else _origin_of(cache, body1)

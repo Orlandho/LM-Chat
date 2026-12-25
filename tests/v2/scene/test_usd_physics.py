@@ -489,3 +489,14 @@ def test_bodies_that_cannot_be_joined_say_why(usd: UsdApi, stage: Stage) -> None
             plan(usd, stage, op)
     assert before != layer_texts(stage)
     assert not stage.GetPrimAtPath("/World/J")
+
+
+def test_a_joint_with_other_prims_inside_is_not_replaced(usd: UsdApi, stage: Stage) -> None:
+    """The user approves another joint, and not that they are deleted."""
+    two_bodies(usd, stage)
+    author(usd, stage, AddJoint("/World/J", HINGE, "/World/Door"))
+    author(usd, stage, AddJoint("/World/J", JointKind.BALL, "/World/Door"))
+    assert stage.GetPrimAtPath("/World/J").GetTypeName() == "PhysicsSphericalJoint"
+    shape(usd, stage, "/World/J/Handle")
+    with pytest.raises(ValueError, match="has other prims inside, which would be deleted with it"):
+        plan(usd, stage, AddJoint("/World/J", HINGE, "/World/Door"))

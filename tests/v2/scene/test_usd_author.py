@@ -394,7 +394,8 @@ def test_what_a_stronger_layer_hides_fails_and_leaves_nothing_behind(
         body = usd.UsdPhysics.RigidBodyAPI.Apply(stage.GetPrimAtPath(BALL))
         body.CreateKinematicEnabledAttr().Set(False)
         for path in ("/World/Joint", "/World/Cube/React_size", "/World/Logic/Program"):
-            stage.OverridePrim(path).SetMetadata("comment", "of the root layer")
+            text = stage.OverridePrim(path).CreateAttribute("lmchat:code", usd.Sdf.ValueTypeNames.String)
+            text.Set("of the root layer")
             root.GetPrimAtPath(path).specifier = usd.Sdf.SpecifierDef
     if isinstance(op, SetPhysics) and op.body is PhysicsBody.NONE:
         usd.UsdPhysics.CollisionAPI.Apply(stage.GetPrimAtPath(BALL))

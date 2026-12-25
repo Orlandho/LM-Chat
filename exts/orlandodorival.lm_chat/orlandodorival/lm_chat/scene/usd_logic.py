@@ -349,9 +349,12 @@ def _check_place(stage: Usd.Stage, path: str, kind: str) -> None:
 
 
 def _new_logic_prim(stage: Usd.Stage, path: str, kind: str) -> Usd.Prim:
-    if stage.GetPrimAtPath(path):
-        stage.RemovePrim(path)
-        if stage.GetPrimAtPath(path):
+    """The prim for a piece of logic. One that is there forgets its own, and keeps the prims inside it."""
+    prim = stage.GetPrimAtPath(path)
+    if prim:
+        for name in _own_properties(prim):
+            prim.RemoveProperty(name)
+        if _own_properties(prim):
             raise ValueError(f"the {kind} at {path} comes from another layer, so it cannot be replaced")
     prim = stage.DefinePrim(path, "Scope")
     prim.CreateAttribute(
@@ -360,14 +363,19 @@ def _new_logic_prim(stage: Usd.Stage, path: str, kind: str) -> Usd.Prim:
     return prim
 
 
+def _own_properties(prim: Usd.Prim) -> list[str]:
+    return [name for name in prim.GetPropertyNames() if name.startswith(_PREFIX)]
+
+
 def _kind_of(prim: Usd.Prim) -> str:
-    attribute = prim.GetAttribute(LOGIC)
+    """Which piece of logic ``prim`` is, or empty. Another type of prim is none, whatever a file says."""
+    attribute = prim.GetAttribute(LOGIC) if prim.GetTypeName() == "Scope" else None
     return str(attribute.Get() or "") if attribute else ""
 
 
 def _logic_prims(stage: Usd.Stage, kind: str) -> Iterator[Usd.Prim]:
     for prim in stage.Traverse():
-        if prim.GetTypeName() == "Scope" and _kind_of(prim) == kind:
+        if _kind_of(prim) == kind:
             yield prim
 
 
