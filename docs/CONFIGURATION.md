@@ -546,7 +546,7 @@ there in full.
 - **Approve** and **Deny** are off for about half a second when the card comes up, and again each time it moves, so
   that a click for something else does not answer. No key answers.
 - If another question comes right after your answer, the first line of its card says so, and what you answered before.
-- Closing the window says no. **Stop** ends the turn, and its question with it.
+- Closing the window says no, also with **Window > LM Chat**. **Stop** ends the turn, and its question with it.
 
 ### Stage changes without asking
 
@@ -853,8 +853,10 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
 - At the top, the name of the model and the gear open [the settings](#the-settings-panel), **Chats** shows and hides
   the [saved chats](#saved-chats-in-the-kit-window), and **New** starts an empty one. **Stop** is next to **Send**, only
   while something runs.
-- If you close the window, an answer that runs goes on, and a question about a change opens the window again. To open it
-  yourself, turn the LM Chat extension off and on in **Window > Extensions**.
+- If you close the window, an answer that runs goes on, and a question about a change opens the window again. From 2.2 on,
+  you open it yourself with **LM Chat** in Omniverse's menu **Window**. The entry has a mark while the window is open, and
+  another click closes it, which is the same as its close button. An app can lack that menu: there, the window comes back
+  when the LM Chat extension or the app starts again.
 - What the model did with its tools is one folded line, such as "Read the stage, 2 steps", "Changed the stage, 3
   steps" or "Used blender-files, 1 step", with the name of the MCP server. ", 1 failed" counts the calls that
   did not work, those that you denied included. Click the line to see each call and its result, and what came

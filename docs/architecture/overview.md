@@ -229,9 +229,10 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    window, so the window shows even if the agent cannot start. In an app without an interface
    it creates only the controller, with `LogView`: `kit/_window_setting.py` decides, from the
    setting `/exts/orlandodorival.lm_chat/window` and what the app has. The modules that import
-   `omni.ui` (`kit/window.py`, `kit/settings.py`, `kit/approval.py`, `kit/problems.py`, `kit/live.py`) are then not
-   imported, and `build_services`
+   `omni.ui` (`kit/window.py`, `kit/settings.py`, `kit/approval.py`, `kit/problems.py`, `kit/menu.py`, `kit/live.py`)
+   are then not imported, and `build_services`
    gets no gate, so the rule of the settings answers in its place.
+   With a window, `kit/menu.py` adds its entry to Omniverse's menu Window, if the app has that menu.
    It also creates `LiveController`, and turns the MCP server for the open stage on if the settings say so.
    If that fails, only its tab in the settings of the window says why. With no window, other AIs can only read.
 2. `Connection` then runs `DefaultServiceFactory.build` in a task on Kit's loop. It loads the

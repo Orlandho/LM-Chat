@@ -17,7 +17,7 @@ and open the tab "MCP". You approve each of their changes in the window.
    one, click the name of the model at the top of the window.
 2. Turn the extension on. The LM Chat window opens. If it says "Not connected" and that it keeps trying, start
    the server of the model: LM Chat then connects by itself. For any other cause, fix it, then turn the
-   extension off and on.
+   extension off and on. If you close the window, **Window > LM Chat** opens it again.
 
 To use another model or service, press the gear at the top of the window. Choose it in the tab "Model", type its key if it
 needs one, and press "Apply". The command line and the MCP servers of LM Chat use the same settings. They are in the file
