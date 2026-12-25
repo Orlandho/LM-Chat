@@ -843,7 +843,7 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
   messages that it added. So a save takes as long in a long chat as in a short one. If Kit or the
   computer stops in the middle of a save, that turn is lost and the rest of the chat is whole.
 - The save after a turn runs next to Omniverse, not in its way: you can send the next message at once. What
-  needs the saved chats (open, new, delete, Refresh) and closing Kit wait for it first, which takes
+  needs the saved chats (open, new, delete, Refresh, export, import) and closing Kit wait for it first, which takes
   milliseconds. If the disk does not answer, closing gives up on that save after two seconds, and the last
   turn may be lost.
 - `index.cache`, in the same folder, has the title, the date and the number of messages of each chat, so
@@ -903,9 +903,9 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
 - The model gets all of an imported chat with your next message, so
   [import only those of people that you trust](SECURITY_MODEL.md#imported-chats). What the chat says was approved gives
   no permission.
-- A file of LM Chat 2.x or 1.x can be imported, up to 10 MB and 50,000 messages and tool calls, and 2.0.2 can import
-  those that you export here. Of any other file, a notice says in one sentence why not, and nothing changes. An export
-  that is larger than that says so.
+- An exported file can be imported, and so can a `.json` chat file of 1.x or 2.0, up to 10 MB and 50,000 messages and
+  tool calls. Of any other file, a notice says in one sentence why not, and nothing changes. An export of more than
+  10 MB says so. A `.jsonl` file of the saved chats needs no import: copy it to their folder and click **Refresh**.
 - Neither is done while a turn runs. The [command line](CLI.md) has `--list-chats`, `--export-chat` and `--import-chat`
   for the same chats.
 - There is no file dialog: those of Kit are extensions of their own, and an app may not have them.
