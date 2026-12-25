@@ -91,6 +91,8 @@ chat, and what the window of 1.2 had: copy, export and import, temperature and t
 - An answer cut by its maximum length says where to change it, and still says so when you open the chat again.
   (LMCHAT-134)
 - `/status` could say that an MCP server runs while it still failed to start. (LMCHAT-133)
+- When the server of the model says with a date when to try again (`Retry-After`), LM Chat waits until then. Before, it
+  only understood seconds. By Paradoxicaly. (#230, #237)
 
 ### Known gaps
 

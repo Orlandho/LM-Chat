@@ -36,7 +36,10 @@ from ..tools._text import reveal_hidden
 _EMOJI_JOINERS = re.compile("([\u200d\ufe0e\ufe0f])")
 _SHORT_LIMIT = 160
 _QUIET_S = 0.1
-"""How long nothing must come in before a question. A long paste reaches the terminal in parts."""
+_LOOKS = 20
+"""How long nothing must come in before a question, and how many times to look in that time.
+
+A long paste reaches the terminal in parts, on macOS of about a kilobyte."""
 
 _EFFECT_NOTES: dict[ToolEffect, str] = {
     ToolEffect.WRITE: "changes the stage in memory; the file is written only when you save",
@@ -110,11 +113,11 @@ class LineReader:
         with contextlib.suppress(OSError, ValueError):
             if self._stream.isatty():
                 terminal = self._stream.fileno()
-                more = True
-                while more:
-                    _drop_typed(terminal)
-                    await asyncio.sleep(_QUIET_S)
-                    more = _drop_typed(terminal)
+                quiet = 0
+                while quiet < _LOOKS:
+                    quiet = 0 if _drop_typed(terminal) else quiet + 1
+                    await asyncio.sleep(_QUIET_S / _LOOKS)
+                _drop_typed(terminal)
         if self._pending is not None and self._pending.done():
             self._pending = None
 
