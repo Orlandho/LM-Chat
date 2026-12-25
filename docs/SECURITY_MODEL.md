@@ -94,6 +94,9 @@ Who enforces it:
   - Anything that is not exactly one of the two values is `deny-all`. The rule is read once, when the agent
     is built. Nothing that the model does reaches it: the calls that could write the settings file are
     EXTERNAL.
+  - The settings `stage_changes`, `allow_python` and `file_server.allow_writes` are read in the same way
+    (`app/settings.py`): what is not exactly a valid value gives no permission, and neither does a field that the
+    file has more than once, unless all of them say the same.
   - A refusal is `AUTO_DENIED`, so the model is not told that the user said no.
 
 ## `run_python` is trusted code, not a sandbox
@@ -427,8 +430,8 @@ Other limits:
   user still see the errors of its tools as they are.
 - API keys (`app/settings.py`, `ProviderProfile.resolved_config`): the first non-empty
   environment variable named in the profile's `api_key_env` wins, then the key stored in
-  the settings file. Saving writes only the stored key, never one read from the
-  environment. Keys are never logged.
+  the settings file. A change of the settings writes only the fields that change, never a key read from the
+  environment (`SettingsStore.change`). Keys are never logged.
 - **Where a key goes:** to the base URL of its profile. `LM_CHAT_BASE_URL` changes that address, for a
   gateway or for your own server, so whoever sets the environment of the process decides who gets the
   key (`app/environment.py`). It changes only the profile that the variables or the settings file choose:

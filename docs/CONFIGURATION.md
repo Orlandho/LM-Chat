@@ -215,7 +215,8 @@ too, and lower case wins.
 
   A v1 file is read too. A missing file gives built-in defaults with LM Studio active.
   Fields that you leave out keep their defaults, so the file can hold only what you change. `profiles` is one of
-  them: if you write it, it replaces the whole built-in list.
+  them: if you write it, it replaces the whole built-in list. To keep that list and change something in it, use
+  `profile_changes` ([below](#fields-from-22-on)).
   Invalid entries are skipped with a warning that names the entry, never a value.
   `mcp_servers` is a list. In each server, `args` holds only strings, `env` has only string
   values (`"8080"`, not `8080`), and `enabled` is `true` or `false` without quotes. A server
@@ -277,8 +278,18 @@ too, and lower case wins.
   the agent at startup, and starts the MCP server for the open stage if its switch is on. With `false`, neither
   starts by itself. The Kit tests turn it off.
 - There is no settings screen, except the switch of the MCP server. Edit the file, then re-enable the extension or
-  restart the CLI. That switch writes its own field and keeps the content of the others. If the settings file is a
-  link, the file that it leads to is written, and the link stays.
+  restart the CLI. That switch writes its own field and keeps the content of the others.
+- When LM Chat changes the settings file, it writes only the fields that change. Everything else stays: fields that
+  it does not know, entries that it could not read and the order. A file that is not valid JSON is left as it is, and
+  the error names the line and the column. If the settings file is a link, the file that it leads to is written, and
+  the link stays.
+- Two programs of LM Chat that change the settings file at the same time wait for each other, with a lock file next
+  to it, `.settings.json.lock`. It is there only for that moment; on Windows it stays, empty. After half a second,
+  the change is not made, and you can try again. On a disk without locks, such as some network drives, there is no
+  wait, and the log says so.
+- A v1 file stays as it is until a profile or the active profile changes. Then it gets `active_profile` and
+  `profiles` too, which count from then on, and its old fields stay for a program that still uses version 1. If a
+  key is taken out of a profile, it goes from the old fields too.
 - If the provider cannot be reached at startup (for example, LM Studio is not running), the
   Kit window opens and its status reads "Not connected: …" with the reason, or with a pointer
   to the Kit log for an unexpected error. The CLI prints the reason and exits with 1.
@@ -291,6 +302,47 @@ too, and lower case wins.
   it, turn the LM Chat extension off and on.
 - If the model goes away in the middle of a chat, that turn ends with the error. Nothing is sent again by
   itself, because a tool may already have changed something. Start the model and send the next message.
+
+### Fields from 2.2 on
+
+All of them are optional. Without them, a file means what it meant in 2.1. A command-line option wins over them, as
+[always](#environment-variables).
+
+| Field | Default | What it sets |
+|---|---|---|
+| `stage_changes` | `"ask"` | What happens with a change of the stage in the window and in the CLI: `"ask"` asks you each time, `"approve-writes"` makes what "Approve stage changes for this session" covers and still asks for the rest, and `"deny-all"` refuses every change. Other AIs on the stage open in Omniverse always ask |
+| `allow_python` | `false` | `true` offers [`run_python`](#python-code-in-kit) in Omniverse and in the CLI. `allow_python_in_kit` still offers it in Omniverse only |
+| `use_mcp_servers` | `true` | `false` starts none of `mcp_servers` |
+| `mcp_start_timeout_s` | `60` | Seconds that each of `mcp_servers` has to start and list its tools |
+| `file_server` | `{"allow_writes": false, "save_on_exit": false}` | For the [MCP server for a USD file](MCP_SERVER.md): whether an AI can change the scene, and whether it is saved at the end if the server has a file to save to |
+| `save_history` | `true` | `false` saves no chats of the window |
+| `profile_changes` | none | What is different from the built-in profiles, by name, see below |
+| `temperature`, in a profile | not sent | A number from 0 to 2 for each request to the model. Claude does not get it, because its API takes none |
+| `max_output_tokens`, in a profile | not sent | The most tokens of an answer, a whole number above 0 |
+
+- `stage_changes`, `allow_python` and `allow_writes` can take protection away. A value that is not exactly one of
+  the valid ones, such as `"true"` in quotes, counts as `"ask"` or `false`, with a warning in the log. So does a field
+  that is in the file more than once, unless all of them say the same. With `"deny-all"` among them,
+  `stage_changes` is `"deny-all"`.
+- With any other value that is not valid, the field counts as its default, with a warning in the log.
+
+`profile_changes` keeps the built-in profiles and changes what you write. For example:
+
+```json
+{"schema_version": 2,
+ "active_profile": "My server",
+ "profile_changes": {
+   "OpenAI": {"default_model": "<model id>", "temperature": 0.2},
+   "My server": {"kind": "openai_compat", "base_url": "http://gpu:8000/v1"},
+   "Ollama": null}}
+```
+
+- A built-in profile keeps every field that is not there, also when a later version of LM Chat has another address
+  for it. Another name is one more profile, with the same fields as in `profiles`. `null` takes a profile out of the
+  list.
+- It counts only while the file has no `profiles` that can be used: those are all the profiles that there are. LM Chat
+  itself writes a change of a profile to the one that counts.
+- A version before 2.2 does not know the field, and uses the built-in profiles without the changes.
 
 ## Approvals without a window
 
