@@ -128,11 +128,15 @@ class McpServerConfig:
 
 @dataclass(frozen=True, slots=True)
 class McpServerState:
-    """Whether a server runs now, and how many of its tools are offered, also while it is down."""
+    """Whether a server runs now, and how many of its tools are offered, also while it is down.
+
+    ``problem`` is why it does not run, on one line and without the keys that it was given, if it failed.
+    """
 
     name: str
     runs: bool
     tools: int
+    problem: str = ""
 
 
 def mcp_tool_name(server: str, tool: str, taken: set[str]) -> str:
@@ -184,8 +188,9 @@ class _Server:
         self.starting: StdioConnection | None = None  # before there is a session, for ``kill_now``
         self.tools: tuple[Tool, ...] = ()
         self.silent_starts = 0  # the latest starts, in a row, that ended because the time ran out
+        self.problem = ""  # why it does not run, as far as is known
         self._restarted_at: list[float] = []
-        self._reasons: set[str] = set()  # why it does not run, as logged since it last ran
+        self._reasons: set[str] = set()  # the same, as logged since it last ran
         self._lock = asyncio.Lock()
 
     async def open(self) -> McpSession:
@@ -213,6 +218,7 @@ class _Server:
     def note_up(self, session: McpSession) -> None:
         """Log that the server works, if it was logged that it did not."""
         session.connection.quiet = False
+        self.problem = ""
         if self._reasons:
             self._reasons.clear()
             _log.info("MCP server %r is available now", self.config.name)
@@ -231,7 +237,7 @@ class _Server:
         """
         if self.hub.closed:
             return
-        reason = one_line(redact(reason, self.config.secrets))
+        self.problem = reason = one_line(redact(reason, self.config.secrets))
         if not last and (reason in self._reasons or len(self._reasons) >= _MAX_REASONS):
             _log.debug("MCP server %r %s", self.config.name, reason)
             return
@@ -390,6 +396,7 @@ class McpHub:
     that ends in another way is not one of those.
 
     ``sleep`` waits between the tries, and ``clock`` gives the time in seconds for the restarts.
+    ``on_late_start`` is called when a server that failed at start runs at last, until the hub is closed.
     """
 
     def __init__(
@@ -411,6 +418,7 @@ class McpHub:
         self.max_silent_starts = 3
         self.clock = clock
         self.closed = False
+        self.on_late_start: Callable[[], None] | None = None
         self._sleep = sleep
         self._servers = tuple(_Server(self, config) for config in servers if config.enabled)
         self._names: set[str] = set()
@@ -439,6 +447,7 @@ class McpHub:
                 server.config.name,
                 server.session is not None and server.session.connection.is_running,
                 len(server.tools),
+                server.problem,
             )
             for server in self._servers
         )
@@ -534,6 +543,8 @@ class McpHub:
             wait_s = min(wait_s * 2, self.retry_wait_max_s)
             await self._sleep(wait_s)
         server.tools = self._tools_of(server, remote_tools)
+        if self.on_late_start is not None:
+            self.on_late_start()
 
     async def aclose(self) -> None:
         """Stop every server process, and the tries to start one. Idempotent.
@@ -548,6 +559,7 @@ class McpHub:
     def close_now(self) -> None:
         """Start no server from now on. What runs is left to ``aclose`` or ``kill_now``."""
         self.closed = True
+        self.on_late_start = None  # who set it may hold this hub
         for retry in self._retries:
             with contextlib.suppress(RuntimeError):  # the event loop is closed: it runs no more
                 retry.cancel()

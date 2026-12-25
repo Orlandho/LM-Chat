@@ -17,10 +17,11 @@ says what is known today, and how to report a barrier.
   speaks. What LM Chat itself says starts with "Note:". One thing is shown by color alone: which saved chat is
   open. Send, Stop, Approve and Deny are buttons without a keyboard shortcut. A question about a change comes
   up as a card at the end of the chat, and the window comes to the front. The header and the line above the prompt say
-  in words that it waits. Approve and Deny can be pressed about half a second after the card stands still, with no
-  hurry after that unless you set a time limit. The settings are a page of the same window, behind the button with
-  a gear, whose tooltip is "Settings". The title of the page names the open tab. A risk or a mistake is written next
-  to its setting, not only colored. No button there has a keyboard shortcut. All settings can also be changed in a
+  in words that it waits. An error is a card at the end of the chat too, and says in words what happened. Approve
+  and Deny can be pressed about half a second after the card stands still, with no hurry after that unless you set
+  a time limit. The settings are a page of the same window, behind the button with a gear, whose tooltip is
+  "Settings". The title of the page names the open tab. A risk or a mistake is written next to its setting, not only
+  colored. No button there has a keyboard shortcut. All settings can also be changed in a
   [text file](docs/CONFIGURATION.md#settings-file-and-keys). If the window is a barrier for you, try the command
   line.
 

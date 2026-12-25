@@ -19,6 +19,9 @@ label of its own, however long, so the window makes fewer widgets for a chat wit
 omni.ui adds some of its own to each ``ui.CollapsableFrame``, for its header. NVIDIA does not document how
 many, so they are not counted.
 
+What went wrong in the last turn, or which limit ended it, is in a card below the chat, with buttons
+(``problems``). The next turn takes the card away, and leaves its details here, as an error or a notice.
+
 Streamed text goes to the item that is there already, whatever the number of its pieces. The reasoning of a
 round stays one item too, also if the model goes back to it in the middle of its answer.
 """
@@ -44,7 +47,7 @@ from ..agent.events import (
     retry_text,
     shortened_text,
 )
-from ..app.chat import END_NOTICES
+from ..app.problems import END_NOTICES, error_text
 from ..domain.events import ReasoningDelta, TextDelta
 from ..domain.messages import Message
 from ..domain.tools import ToolEffect
@@ -242,6 +245,7 @@ class TranscriptPlan:
         self._thought: Item | None = None
         self._thinking_since: float | None = None
         self._calling: Item | None = None  # the steps with the last call that started
+        self._in_the_card: list[Block] = []  # what comes here when the card goes
 
     @property
     def items(self) -> tuple[Item, ...]:
@@ -251,6 +255,7 @@ class TranscriptPlan:
     def clear(self) -> None:
         """Forget everything, and leave the canvas as it is."""
         self._items.clear()
+        self._in_the_card.clear()
         self._answer = self._thought = self._calling = None
         self._thinking_since = None
 
@@ -264,6 +269,9 @@ class TranscriptPlan:
     def turn_started(self, text: str) -> None:
         """The user sent ``text``. The oldest turns make room for this one if there are too many."""
         self._turn_over()
+        said, self._in_the_card = self._in_the_card, []
+        for block in said:
+            self._add((block,))
         newest = shortened([block for item in self._items for block in item.blocks])
         if newest is not None:
             self._draw(newest)
@@ -303,7 +311,7 @@ class TranscriptPlan:
     def turn_failed(self, message: str) -> None:
         """A bug ended the turn."""
         self._turn_over()
-        self._add((Block("error", message, "error"),))
+        self._in_the_card.append(Block("error", message, "error"))
 
     def notice(self, text: str) -> None:
         """Say something about the app or the turn."""
@@ -384,8 +392,8 @@ class TranscriptPlan:
     def _end_turn(self, event: TurnFinished) -> None:
         self._turn_over()
         if event.error is not None:
-            text = f"Provider error ({event.error.kind.value}): {event.error.message}"
-            self._add((Block("error", text, "error"),))
-        for notice in (answer_notice(event), END_NOTICES.get(event.reason)):
-            if notice:
-                self.notice(notice)
+            self._in_the_card.append(Block("error", error_text(event.error), "error"))
+        if limit := END_NOTICES.get(event.reason):
+            self._in_the_card.append(Block("notice", limit, "notice"))
+        if notice := answer_notice(event):
+            self.notice(notice)

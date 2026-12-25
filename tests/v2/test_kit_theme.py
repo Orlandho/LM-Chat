@@ -47,6 +47,8 @@ BEHIND = {
     "Label::ask_warning": theme.ASK_CARD,
     "Label::ask_detail": _color("Rectangle::ask_box", "background_color"),
     "Label::waiting": theme.BAR,
+    "Label::problem": theme.PROBLEM_CARD,
+    "Label::problem_detail": theme.PROBLEM_CARD,
     "Label::hint": _color("Rectangle::prompt", "background_color"),
     "Label::placeholder": _color("Rectangle::field", "background_color"),
 }
@@ -81,6 +83,8 @@ def test_every_button_can_be_read_also_with_the_mouse_on_it(label: str) -> None:
         (theme.SECONDARY, theme.PILL),  # with the mouse on it
         (theme.ASK_TEXT, theme.BAR),  # the changes, in their box
         (theme.SECONDARY, theme.ASK_CARD),  # the folded arguments in the card
+        (theme.SECONDARY, theme.PROBLEM_CARD),  # the folded details in the card
+        (theme.SECONDARY, theme.BAR),  # with the mouse on them
         (theme.ASK_TEXT, _color("Button::deny:disabled", "background_color")),
         (theme.APPROVE_TEXT, _color("Button::approve:disabled", "background_color")),
         (theme.SEND_TEXT, _color("Button::send:disabled", "background_color")),
@@ -115,6 +119,7 @@ def test_errors_notices_and_answers_do_not_look_alike() -> None:
         ("approval", {"Label::ask_title", "Label::ask_warning", "CheckBox::ask", "Button::approve"}),
         ("live", {"Label::ask_title", "Label::ask_warning", "Button::approve", "Button::deny"}),
         ("settings", {"Label::row", "Field::over", "CheckBox::option", "Button::tab", "Button::tab_open"}),
+        ("problems", {"Label::problem", "Label::problem_detail", "Button::problem"}),
     ],
 )
 def test_every_name_that_is_drawn_has_a_style(name: str, some: set[str]) -> None:

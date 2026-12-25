@@ -532,8 +532,13 @@ Other limits:
   model, it is asked again after 2 s, then after twice as long each time, up to every 60 s, until the
   extension stops. Each try is one request for the list of models, to the same address with the same key,
   and starts no MCP server. A rejected key is not sent again. Up to 5 reasons are logged, once each.
+  With a `default_model`, the window makes that same request once when it connects, and again in the same way
+  while nobody answers, also after a turn that failed for that reason (LMCHAT-133). It has nothing of the chat or
+  the stage, and waits 5 s at most.
 - A chat turn that an error ended is never started again by itself, because a tool may already have changed
-  something. The next message makes a new request.
+  something. Only the user starts it again, with the next message or with "Try again" on the card of the error. The
+  model is then told which tools had already run and could change something, with the start of what each one
+  answered. That is only advice to the model: approval, limits and undo work as in any other turn.
 
 ## Atomic apply and undo
 
@@ -572,6 +577,10 @@ Other limits:
 - Provider error text is redacted before it reaches events or exceptions
   (`redact` in `domain/redaction.py`), and redacted before it is cut to 300 characters,
   so a key that straddles the cut is not partly shown.
+- **The cards about errors** (`app/problems.py`, LMCHAT-133). Their sentence has the host and the port of the server and the
+  name of the model, and nothing that the server said: not the rest of the address, which can hold a password. The
+  details have the text of the error, redacted as above, and what an MCP server said, without its keys.
+  `tests/v2/security/test_no_key_on_a_card.py` checks it with servers that repeat what they are sent.
 - **What counts as a key** in a text from outside (`domain/redaction.py`): the API key; the password of an
   address, also in the base URL, or its user if it has no password and at least 8 characters; a part of its path
   that looks like a key; and a value of 8 characters or more in the query of an address, a header or the `env` of

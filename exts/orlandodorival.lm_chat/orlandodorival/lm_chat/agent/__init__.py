@@ -13,6 +13,7 @@ from .approval import (
     SessionApproval,
     StageChanges,
 )
+from .earlier_tries import EarlierTries
 from .events import (
     AgentEvent,
     CutBy,
@@ -51,6 +52,7 @@ __all__ = [
     "CallScope",
     "CutBy",
     "DecidedBy",
+    "EarlierTries",
     "HistoryShortened",
     "OutcomeKind",
     "ReadyCall",

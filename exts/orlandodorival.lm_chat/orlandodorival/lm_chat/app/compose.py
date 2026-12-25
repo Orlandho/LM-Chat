@@ -10,7 +10,8 @@ model choice, ``ToolCallingAgentLoop``) is built here, in this order:
     1. provider from the active profile (API key: ``ProviderProfile.resolved_config``);
     2. model: the profile's ``default_model``, else the first model the provider lists. Before the
        MCP servers, so that a model that is not there yet costs one request and starts no process:
-       ``app.connection`` tries again and again;
+       ``app.connection`` tries again and again. A profile that names its model costs no request here, so
+       that a command line starts as fast as it can (``Services.unasked``);
     3. tools: typed scene tools, ``run_python`` when an executor is given and the setting
        ``allow_python`` or ``allow_python_in_kit`` is on, the host's ``extra_tools``, then the
        tools of every enabled MCP server (``McpHub.start``, awaited here, so a host that runs
@@ -114,7 +115,9 @@ class Services:
     servers are doing, when it is asked. ``stage_changes`` is that setting, for the host whose gate
     asks the user: ``ChatController.attach`` gives it to the gate's ``SessionApproval``. It is ASK
     where there is no gate, because another setting decides there. ``notice`` is what the user has to
-    know about this connection, if anything.
+    know about this connection, if anything. ``unasked``: the profile names its model, so nobody asked its
+    server for anything yet, and it can be off. A host that tells the user that it is ready has to ask first
+    (``StatusProbe.unreachable``), as ``app.connection`` does.
 
     ``with_settings`` gives the services with the limits and the approvals of other settings, between two
     turns. They have the same ``resources``, so what was there before is not closed. What needs another
@@ -130,6 +133,7 @@ class Services:
     status: StatusProbe | None = None
     stage_changes: StageChanges = StageChanges.ASK
     notice: str = ""
+    unasked: bool = False
     with_settings: Callable[[AppSettings], Services] | None = None
 
     @property
@@ -319,6 +323,7 @@ async def build_services(
             activity_log=activity_log,
             environ=environ,
             notice=key_problem,
+            unasked=bool(profile.default_model),
         )
         return connected.services(settings)
     except BaseException:
@@ -345,6 +350,7 @@ class _Connected:
     activity_log: ActivityLog
     environ: Mapping[str, str] | None
     notice: str
+    unasked: bool
 
     def services(self, settings: AppSettings) -> Services:
         """See ``Services.with_settings``."""
@@ -382,5 +388,6 @@ class _Connected:
             status=StatusProbe(self.provider, self.model, hub),
             stage_changes=StageChanges.ASK if self.approval is None else settings.stage_changes,
             notice=self.notice,
+            unasked=self.unasked,
             with_settings=self.services,
         )

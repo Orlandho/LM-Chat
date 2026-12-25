@@ -45,6 +45,11 @@ APPROVE_TEXT = rgb("#241c08")
 APPROVE_OFF = rgb("#a5854a")
 """Approve while no click counts yet: right after the question came up, or moved."""
 
+PROBLEM_CARD = rgb("#40292c")
+"""What went wrong, with what can be done about it."""
+PROBLEM_BUTTON = rgb("#614348")
+PROBLEM_BUTTON_HOVER = rgb("#6d4d52")
+
 SEND = rgb("#58b3c0")
 SEND_HOVER = rgb("#6fc3cf")
 SEND_TEXT = rgb("#0c2529")
@@ -102,10 +107,13 @@ STYLE: dict[str, dict[str, float]] = {
     "Label::ask_warning": {"color": NOTICE},
     "Label::ask_detail": {"color": TEXT, "margin_width": 8, "margin_height": 6},
     "Label::waiting": {"color": NOTICE, "font_size": 16},
+    "Label::problem": {"color": TEXT},
+    "Label::problem_detail": {"color": SECONDARY, "margin_width": 8, "margin_height": 6},
     "Rectangle::bar": {"background_color": BAR},
     "Rectangle::user": {"background_color": USER_CARD, "border_radius": 10},
     "Rectangle::ask": {"background_color": ASK_CARD, "border_radius": 10},
     "Rectangle::ask_box": {"background_color": BAR, "border_radius": 7},
+    "Rectangle::problem": {"background_color": PROBLEM_CARD, "border_radius": 10},
     "Rectangle::prompt": {
         "background_color": WINDOW,
         "border_color": BORDER,
@@ -135,6 +143,7 @@ STYLE: dict[str, dict[str, float]] = {
     "Button::approve:disabled": {"background_color": APPROVE_OFF},
     "CheckBox": {"background_color": TEXT, "color": BAR, "border_radius": 3},
     "CheckBox::option": {"background_color": TEXT, "color": BAR, "border_radius": 10},
+    **_button("::problem", PROBLEM_BUTTON, PROBLEM_BUTTON_HOVER, TEXT),
     "CheckBox::ask": {"background_color": ASK_TEXT, "color": APPROVE_TEXT, "border_radius": 3},
     "ComboBox": {
         "background_color": BAR,
@@ -147,6 +156,13 @@ STYLE: dict[str, dict[str, float]] = {
     "CollapsableFrame::ask": {"background_color": ASK_CARD, "secondary_color": ASK_CARD, "border_radius": 7},
     "CollapsableFrame::ask:hovered": {"secondary_color": BAR},
     "CollapsableFrame::ask:pressed": {"secondary_color": BAR},
+    "CollapsableFrame::problem": {
+        "background_color": PROBLEM_CARD,
+        "secondary_color": PROBLEM_CARD,
+        "border_radius": 7,
+    },
+    "CollapsableFrame::problem:hovered": {"secondary_color": BAR},
+    "CollapsableFrame::problem:pressed": {"secondary_color": BAR},
     "ScrollingFrame::ask": {"background_color": BAR, "secondary_color": SECONDARY, "border_radius": 7},
     **_button("::current_session", USER_CARD, USER_CARD, USER_TEXT),
     "CollapsableFrame": {"background_color": WINDOW, "secondary_color": WINDOW, "border_radius": 7},

@@ -53,9 +53,9 @@ Without a window (LMCHAT-104): the setting ``/exts/orlandodorival.lm_chat/window
 ``off`` (``kit._window_setting``), and is read when the extension starts. By default there is a window if the
 app has an interface. Without one, the agent works the same, and:
 
-- ``kit.window``, ``kit.settings``, ``kit.approval`` and ``kit.live``, the modules that draw, are not
-  imported. They are imported in ``_create_window`` and nowhere else, so this module never needs ``omni.ui``
-  (``tests/v2/test_import_boundaries.py`` checks it);
+- ``kit.window``, ``kit.settings``, ``kit.approval``, ``kit.problems`` and ``kit.live``, the modules that
+  draw, are not imported. They are imported in ``_create_window`` and nowhere else, so this module never
+  needs ``omni.ui`` (``tests/v2/test_import_boundaries.py`` checks it);
 - there is nobody to ask, so the factory gets None as the approval gate, and the settings decide
   (``app.compose.build_services``): by default every change is refused;
 - the controller tells ``app.log_view.LogView``, which logs the status and what goes wrong;
@@ -133,6 +133,7 @@ from ..app.compose import (
 from ..app.connection import Connection, ServiceFactory
 from ..app.live import LiveController
 from ..app.log_view import LogView
+from ..app.problems import ModelServer
 from ..app.sessions import open_saved_chats
 from ..app.settings import ActivityLog, AppSettings
 from ..app.settings_in_use import SettingsInUse
@@ -203,11 +204,17 @@ class DefaultServiceFactory(ServiceFactory):
         self._given = settings
         self._in_use = SettingsInUse(settings_path, asks=asks, has_gear=asks)
         self._provider_factory = provider_factory
+        self._server: ModelServer | None = None
 
     @property
     def in_use(self) -> SettingsInUse | None:
         """See ``ServiceFactory.in_use``. None if the settings were given to the constructor."""
         return self._in_use if self._given is None else None
+
+    @property
+    def server(self) -> ModelServer | None:
+        """See ``ServiceFactory.server``. That of the last ``build`` which could read its settings."""
+        return self._server
 
     def load_settings(self) -> AppSettings:
         """The settings given to the constructor, else those in use of the user's file and environment."""
@@ -215,8 +222,10 @@ class DefaultServiceFactory(ServiceFactory):
 
     async def build(self, approval: ApprovalGate | None) -> Services:
         """See ``ServiceFactory.build``."""
+        settings = self.load_settings()
+        self._server = ModelServer.of(settings.profile())
         return await build_services(
-            self.load_settings(),
+            settings,
             approval=approval,
             scene=KitSceneGateway(),
             executor=KitPythonExecutor(),

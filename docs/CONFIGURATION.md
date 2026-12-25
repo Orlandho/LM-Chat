@@ -368,19 +368,53 @@ Omniverse. `LM_CHAT_SETTINGS_PATH` and `LM_CHAT_STORAGE_PATH` say where the file
   key is taken out of a profile, it goes from the old fields too.
 - If the provider cannot be reached at startup (for example, LM Studio is not running), the
   Kit window opens and its status reads "Not connected: …" with the reason, or with a pointer
-  to the Kit log for an unexpected error. The CLI prints the reason and exits with 1.
+  to the Kit log for an unexpected error. [A card](#when-something-goes-wrong) in the chat says what to do. The CLI
+  prints the reason and exits with 1. If the profile has a `default_model`, the CLI does not ask the server
+  first, so the first message shows the error.
+- From 2.2 on, "Ready" in Kit means that the server answered, also with a `default_model`. LM Chat asks it for its
+  list of models, with your key and nothing of the chat, and waits 5 s at most. Until then the status is
+  "Connecting...", and you can send a message already. A server that has no such list, or refuses it, did answer,
+  so it counts as ready. The next message then shows whether your key and model are right.
 - In Kit you do not have to connect again when you start the model later. LM Chat keeps trying by itself,
-  after 2 s and then less and less often, up to once a minute. It does so when the server does not answer, is
-  busy or lists no model, and the status says it. To go on at once, send your message: LM Chat tries right
-  then, and sends the message if it can. If it cannot, the text goes back to the prompt.
-- The two points above are for settings that name no model. With one in `default_model` or `LM_CHAT_MODEL`, LM Chat
-  does not ask the server at startup. The window says "Ready" also when the server is off, and a message then ends
-  with an error that says why.
+  after 2 s and then less and less often, up to once a minute. It does so when the server does not answer or,
+  with no `default_model`, is busy or lists no model, and the status says it. To go on at once, send your message:
+  LM Chat tries right then. If it cannot reach the server, the text goes back to the prompt. With a
+  `default_model`, the message stays in the chat, and "Try again" sends it again.
 - What waiting cannot change is not tried again: a key that the server rejects, an address where another web
   server answers, or an error in the settings. The settings file is not read at each try. After you correct
-  it, send your message: LM Chat reads the file and connects again before it sends anything.
-- If the model goes away in the middle of a chat, that turn ends with the error. Nothing is sent again by
-  itself, because a tool may already have changed something. Start the model and send the next message.
+  it, send your message or press "Try again": LM Chat reads the file and connects again before it sends anything.
+- If the model goes away in the middle of a chat, that turn ends with the error, and the status says "Not
+  connected" until the server answers again. Nothing is sent again by itself, because a tool may already have
+  changed something. Start the model, and press "Try again" or send another message.
+
+### When something goes wrong
+
+From 2.2 on, the window in Omniverse shows a card at the end of the chat when a turn fails, when there is no
+connection and when an MCP server does not start. It has one sentence, with the host of the server or the name
+of the model, and what the error said under "Details". A card about the connection goes when the server answers.
+The others go with your next message, and that of an MCP server also when the server starts after all. The error of
+a turn then stays in the chat as text.
+
+| What happened | "Open settings" goes to |
+|---|---|
+| Nobody answers, too late an answer, or an answer that is not that of a model | Model |
+| The key is refused, or there is none | Model |
+| The model is not there, the server has none, or it does not accept the request | Model |
+| The conversation or the answer is too long for the model | Model |
+| The active profile is not in the settings | Model |
+| An MCP server did not start | MCP |
+| The turn used all its steps, or too many calls of tools were not valid | Limits |
+| Too many requests, a payment that is due, an error of the server itself, an answer that the model declined, a proxy, a settings file that cannot be read, or a bug of LM Chat | no button, because no setting of the window helps |
+
+"Try again" sends the same message again, and what you wrote in the prompt meanwhile stays there. On a card about the
+connection, it looks for the server at once. On the card of an MCP server, it connects again from the start, which starts
+all your MCP servers again.
+
+If the turn changed the stage before it failed, the card says so. Those changes stay. When you try again, the
+model gets a list of them and is told not to make them again. It is still the model that decides, so look at what it
+asks for. If you do not want them, undo them first with Ctrl+Z.
+
+At a limit there is no "Try again": the turn has an answer, and a new message goes on from there.
 
 ### API keys
 

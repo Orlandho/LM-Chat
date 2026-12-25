@@ -22,13 +22,15 @@ both without Kit, where pytest covers them. The colors are in ``_theme``. Here i
       settings. While it waits, the saved chats give their room to it, the header and the status say so, a
       new line of the chat does not push it away, and "Show it" leads back to it. ``app.window_approval``
       decides all of it: here is only how it is drawn, and where it is now (``question_sight``).
+    - What went wrong is told in a card at the end of the chat, above that question (``problems``). "Open
+      settings" on it goes to the tab with what can help. It is not there in a window without settings.
     - In a narrow window, a ``ui.Label`` wraps. A button and a folded line cannot, so their text is cut to the
       width of the window (``_display.fitted``), again each time it changes.
 """
 
 from __future__ import annotations
 
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from functools import partial
 from typing import cast
@@ -39,6 +41,7 @@ from ..agent.events import AgentEvent
 from ..app.chat import DISCARD_LABEL, ChatController, ChatView
 from ..app.history import SessionSummary
 from ..app.panel_state import Tab
+from ..app.problems import Problem
 from ..app.sessions import describe_session, filter_sessions
 from ..app.settings_panel import SettingsController
 from ..app.window_approval import Question, QuestionView, Sight, WindowApproval, status_while_asking
@@ -47,6 +50,7 @@ from ._display import CHARACTER_PX, displayable, fitted
 from ._plan import Canvas, Item, Shape, TranscriptPlan
 from ._theme import SETTINGS_ICON, STYLE, WINDOW_STYLE
 from .approval import ApprovalCard
+from .problems import ProblemCards
 from .settings import WAITING_TITLE, SettingsPage
 
 WINDOW_TITLE = "LM Chat"
@@ -200,17 +204,23 @@ class _Fold:
 class _TranscriptCanvas(Canvas):
     """Draws the items of the chat, in the current omni.ui container. ``width`` is for the folded lines.
 
-    Below them there is room for the card of a question, so that it is always the last thing, also when a
-    notice comes while it waits.
+    Below them there is room for the cards about problems, and for the card of a question, so that it is
+    always the last thing, also when a notice comes while it waits.
     """
 
-    def __init__(self, width: float) -> None:
+    def __init__(
+        self,
+        width: float,
+        try_again: Callable[[Problem], None],
+        on_fix: Callable[[Tab], None] | None,
+    ) -> None:
         self._scroll = ui.ScrollingFrame(
             horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
             identifier="lm_chat_transcript_scroll",
         )
         with self._scroll, _margins(), ui.VStack(height=0, spacing=10):
             self._column = ui.VStack(height=0, spacing=10, identifier="lm_chat_transcript")
+            self.problems = ProblemCards(try_again, on_fix)
             self._card_room = ui.VStack(height=0, visible=False)
         self._width = width
         self._drawn: dict[Item, _Text | _Fold] = {}
@@ -231,7 +241,7 @@ class _TranscriptCanvas(Canvas):
             drawn = _Fold(item, self._width) if item.folds else _Text(item)
         self._drawn[item] = drawn
         if self._card is None:
-            drawn.scroll_here()
+            (self.problems if self.problems.shown else drawn).scroll_here()
         elif self.card_in_sight:
             self._card.scroll_here(end=False)
 
@@ -284,8 +294,8 @@ class ChatWindow(ChatView, QuestionView):
     """The ``LM Chat`` window: the chat, and the settings in its place while the user is there.
 
     The chat has the header, the saved chats, the transcript, the status, the prompt, Send and Stop.
-    ``approval`` asks the user in this window. Without ``settings`` there is no gear, and the header does not
-    name the model.
+    ``approval`` asks the user in this window. Without ``settings`` there is no gear, the header does not name
+    the model, and the card of a problem has no "Open settings".
     """
 
     def __init__(
@@ -326,13 +336,14 @@ class ChatWindow(ChatView, QuestionView):
         self._settings_frame: ui.Frame | None = None
         if settings is not None:
             self._settings = SettingsPage(settings, self._width, self.close_settings)
+        on_fix = None if settings is None else self.open_settings
         with self._window.frame, ui.ZStack(style=STYLE):
             self._chat_page = ui.VStack(spacing=6, identifier="lm_chat_page")
             with self._chat_page:
                 self._build_header()
                 if controller.sessions is not None:
                     self._build_saved_chats()
-                self._canvas = _TranscriptCanvas(self._width - _AROUND_FOLD)
+                self._canvas = _TranscriptCanvas(self._width - _AROUND_FOLD, self._on_try_again, on_fix)
                 self._build_discard_offer()
                 self._build_approval_row()
                 self._build_status()
@@ -643,6 +654,7 @@ class ChatWindow(ChatView, QuestionView):
             self._prompt_sub = None
         self._plan.clear()
         self._canvas.hide_card()
+        self._canvas.problems.destroy()
         self._canvas.clear()
         self._rows.clear()
         if self._settings is not None:
@@ -718,6 +730,10 @@ class ChatWindow(ChatView, QuestionView):
     def show_busy(self, busy: bool) -> None:
         """See ``ChatView.show_busy``."""
         self._stop.visible = busy
+
+    def show_problems(self, problems: Sequence[Problem]) -> None:
+        """See ``ChatView.show_problems``."""
+        self._canvas.problems.show(problems)
 
     # QuestionView
 
@@ -861,6 +877,12 @@ class ChatWindow(ChatView, QuestionView):
 
     def _on_stop(self) -> None:
         self._controller.stop()
+
+    def _on_try_again(self, problem: Problem) -> None:
+        typed = self.prompt_text()
+        left = self._controller.try_again(problem, typed)
+        if left != typed:
+            self.set_prompt_text(left)
 
     def _on_show_question(self) -> None:
         if self._approval is not None:

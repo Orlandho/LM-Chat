@@ -229,7 +229,8 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    window, so the window shows even if the agent cannot start. In an app without an interface
    it creates only the controller, with `LogView`: `kit/_window_setting.py` decides, from the
    setting `/exts/orlandodorival.lm_chat/window` and what the app has. The modules that import
-   `omni.ui` (`kit/window.py`, `kit/settings.py`, `kit/approval.py`, `kit/live.py`) are then not imported, and `build_services`
+   `omni.ui` (`kit/window.py`, `kit/settings.py`, `kit/approval.py`, `kit/problems.py`, `kit/live.py`) are then not
+   imported, and `build_services`
    gets no gate, so the rule of the settings answers in its place.
    It also creates `LiveController`, and turns the MCP server for the open stage on if the settings say so.
    If that fails, only its tab in the settings of the window says why. With no window, other AIs can only read.
@@ -247,7 +248,7 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    `SessionApproval` of the gate: it decides before the user is asked.
    `McpHub` goes on trying to start a server that fails: when it runs, the next turn gets a new
    loop with its tools too. A failure to build
-   closes what was built and shows "Not connected: …" in the window status; it is not raised.
+   closes what was built and shows "Not connected: …" in the window status, and a card; it is not raised.
    The settings are read once. Before each message, `Connection` asks `SettingsInUse` (`app/settings_in_use.py`) whether
    the files changed. Limits and lower permissions go over the same connection (`Services.with_settings`). Another model
    or other MCP servers mean step 2 again, and the message waits for it. More permission waits for the next start, or for
@@ -256,6 +257,12 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 3. If the server of the model is not there, `Connection` tries step 2 again in the background, and
    at once when the user sends a message. The model comes before the MCP servers, so such a try is one
    request and starts no process.
+   A profile with a `default_model` gives a graph without asking anybody (`Services.unasked`), so `Connection` then
+   asks the server (`StatusProbe.unreachable`) before the window says "Ready", and again while nobody answers. The
+   graph stays, and messages go out meanwhile.
+   `app/problems.py` turns each error into a `Problem`: a sentence, the details, the tab of the settings that can
+   help and what "Try again" does. `ChatController` says which ones there are now, and `kit/problems.py` draws them.
+   A message that is sent again takes along what its earlier tries changed (`agent/earlier_tries.py`).
 4. When the extension is disabled it cancels the running turn, denies any open approval
    prompt and any question of another AI, closes the window, and awaits the end of the MCP server for the
    open stage, `McpHub.aclose` and `ChatProvider.aclose` in a task on Kit's loop.
@@ -275,7 +282,7 @@ MCP server, at startup. The Kit tests turn it off and call `LMChatExtension.conn
 | Scene reads and `UsdSceneGateway` on usd-core | `tests/v2/scene/` | pytest, CI |
 | Agent loop with scripted fake providers, and the tool executor | `tests/v2/agent/` | pytest, CI |
 | Scene tools, `run_python` lint, MCP against a fake stdio server | `tests/v2/tools/` | pytest, CI |
-| Settings, also those that change while LM Chat is open, history, atomic files, `build_services` with a scripted provider, the logic of the chat window and of the settings panel with recording views, its questions and which clicks count, and connecting to a model that comes and goes | `tests/v2/app/` | pytest, CI |
+| Settings, also those that change while LM Chat is open, history, atomic files, `build_services` with a scripted provider, the logic of the chat window and of the settings panel with recording views, its questions and which clicks count, connecting to a model that comes and goes, and the cards about errors | `tests/v2/app/` | pytest, CI |
 | CLI end to end: usd-core stage file, real loop, terminal approvals, undo, saving, `--json`, and `python -m` against a local HTTP server | `tests/v2/cli/` | pytest, CI |
 | MCP server through the SDK's client, in memory and as a stdio process | `tests/v2/mcp_server/` | pytest, CI |
 | MCP server for the open stage, over real sockets, and through the SDK's client; its questions, switch and token | `tests/v2/live_server/`, `tests/v2/app/test_live_settings.py` | pytest, CI |
@@ -291,5 +298,6 @@ MCP server, at startup. The Kit tests turn it off and call `LMChatExtension.conn
 | Saved chats in the window | `kit/tests/test_history.py` | Kit, local |
 | How the window looks: header, folded lines, the user's card, the card of a question, the prompt, and 320 points of width | `kit/tests/test_window.py` | Kit, local |
 | The settings page: tabs, fields, the second click, keys that do not stay behind, and a question of the chat | `kit/tests/test_settings.py` | Kit, local |
+| The cards about errors, and "Try again" | `kit/tests/test_problems.py` | Kit, local |
 | The MCP server for the open stage: questions, switch and closing | `kit/tests/test_live_server.py` | Kit, local |
 | `KitPythonExecutor` (stdout, one undo step, `sys.exit`) | `kit/tests/test_python_executor.py` | Kit, local |

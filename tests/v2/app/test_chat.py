@@ -39,6 +39,7 @@ from orlandodorival.lm_chat.app.history import (
     SessionSummary,
     default_history_dir,
 )
+from orlandodorival.lm_chat.app.problems import Problem
 from orlandodorival.lm_chat.app.sessions import SessionManager
 from orlandodorival.lm_chat.domain import (
     ConfigError,
@@ -77,6 +78,7 @@ class RecordingView(ChatView):
         self.approved: bool | None = None
         self.model: str | None = None
         self.busy: list[bool] = []  # each change
+        self.problems: tuple[Problem, ...] = ()  # the cards that are there now
 
     def _check(self, name: str) -> None:
         if name in self.broken:
@@ -146,6 +148,10 @@ class RecordingView(ChatView):
         self._check("show_busy")
         if self.busy[-1:] != [busy]:
             self.busy.append(busy)
+
+    def show_problems(self, problems: Sequence[Problem]) -> None:
+        self._check("show_problems")
+        self.problems = tuple(problems)
 
 
 class Gate(ApprovalGate):
