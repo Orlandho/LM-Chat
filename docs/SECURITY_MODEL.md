@@ -93,10 +93,10 @@ Who enforces it:
   - `deny-all` refuses every WRITE and EXTERNAL call without a question, also after an approval for the session.
     The model is told which setting it was.
   - The status of the window, and the first lines of the CLI, say when changes run without asking. "Ask again" in the
-    window withdraws it until the extension starts again: connecting again does not bring it back.
-  - It is read when the agent connects, and an option of the CLI wins over it in both directions. Nothing that the
-    model does reaches it: the calls that could write the settings file are EXTERNAL, each of them asks, and what they
-    write there counts from the next start.
+    window withdraws it until the extension starts again: neither connecting again nor a change of the file brings it back.
+  - An option of the CLI wins over it in both directions. Nothing that the model does gives it more: the calls that
+    could write the settings file are EXTERNAL, each of them asks, and what they write there that allows more counts from
+    the next start ([below](#settings-that-change-while-lm-chat-is-open)).
   - The questions about other AIs on the open stage do not look at it (see below).
 - **The rule where there is nobody to ask** (`agent/approval.py`, `RuleApproval`; LMCHAT-103). A host
   with no window gives `build_services` no gate, and the setting `approval_without_window` decides
@@ -105,13 +105,39 @@ Who enforces it:
     calls that the approval for the session covers, and refuses the rest: no rule approves an EXTERNAL
     call, nor a WRITE call that always asks. Such an edit can hold code that then runs, so approving it
     would be `run_python` by another door.
-  - Anything that is not exactly one of the two values is `deny-all`. The rule is read once, when the agent
-    is built. Nothing that the model does reaches it: the calls that could write the settings file are
-    EXTERNAL.
+  - Anything that is not exactly one of the two values is `deny-all`. A file that says `deny-all` later counts from the
+    next message, and one that says `approve-writes` from the next start. Nothing that the model does gives it more.
   - The settings `stage_changes`, `allow_python` and `file_server.allow_writes` are read in the same way
     (`app/settings.py`): what is not exactly a valid value gives no permission, and neither does a field that the
     file has more than once, unless all of them say the same.
   - A refusal is `AUTO_DENIED`, so the model is not told that the user said no.
+
+## Settings that change while LM Chat is open
+
+Before each message, and in the MCP server for a file before each call, LM Chat looks whether `settings.json` or
+`provider_keys.json` changed (`app/settings_in_use.py`, `app/settings_file.py`; LMCHAT-126). The settings file can be
+written by any program of the user, an approved call of the model included, so a change of the file is not taken for the
+word of the user when it takes protection away:
+
+- **What allows less counts at once,** and does not come back by itself. `stage_changes` and `approval_without_window` only
+  go down, Python is taken from the model, an MCP server that is off, gone or changed is stopped before the message is sent,
+  and an MCP server for a file that lost `allow_writes` only reads from then on. An approval for the session ends too when
+  `stage_changes` goes down.
+- **What allows more waits,** until the program starts again: `approve-writes`, Python, an MCP server that is new or has
+  another command, argument or variable, and `allow_writes`. The user is told once that it waits.
+- **There is one way without a new start:** `Connection.apply_click` and `use_waiting` (`app/connection.py`), for the click
+  of the user in the settings of that same window. It gives only what the user changed with that click, not what another
+  program wrote into the file before. No tool has the object that they belong to, and no message of an MCP client or text
+  of a model leads to them. A test reads the source and fails if another module names them. Only `run_python` code that the
+  user approved could call them, because it runs in the same process and can do anything there.
+- **Another model, address or key counts from the next message,** and a notice names the profile, the model, the server
+  and where the key comes from before anything is sent there. A saved key goes only to the server that it was saved for.
+- A turn ends with the settings that it began with, so they cannot change between the question and the call.
+- A file that is broken or cannot be read changes nothing. A file that is gone means the built-in settings, which allow no
+  more than there was.
+- An option of the command line, or a variable, wins over the file. No change of the file goes over it.
+- `app/settings_in_use.py` says for each field of the settings which of these rules it follows. A test fails if a new field
+  is not there.
 
 ## `run_python` is trusted code, not a sandbox
 
@@ -124,8 +150,8 @@ Who enforces it:
   unknown tool without asking (`build_services` in `app/compose.py`). The CLI ignores `allow_python_in_kit`: there
   `allow_python` turns it on, and `--enable-run-python` or `--no-run-python` for one run. If the file turned it on, the
   first lines of the CLI say so. The rest of this section is about Kit with it on.
-- Turning it off again takes effect only when the extension is turned off and on, or Kit restarts, because
-  the file is read only then. Until then the model can still ask to run code, whatever the file says.
+- Turning it off again counts from the next message: the model is not offered it any more. Turning it on counts when the
+  extension or the CLI starts again ([above](#settings-that-change-while-lm-chat-is-open)).
 - The code runs in the Kit process, on the main thread, with every right that process
   has: files, network, subprocesses, Kit settings and extensions.
 - Its effect is EXTERNAL, so every call is confirmed. The approval prompt shows the full
@@ -259,11 +285,13 @@ not involved, so the trust model is different:
   the stage in memory without a click in LM Chat, whatever scene it opens. The file on the disk changes only with
   `--save-to`. The option gives the same to one client only, and `--read-only` wins over the setting
   ([how to choose](MCP_SERVER.md#for-a-usd-file)).
-- **Only you change the setting.** The server reads the settings file once, when it starts, and has no code that
-  changes it: no tool and no message of a client reaches it, and none shows it. A refused call names only the option.
+- **Only you change the setting.** The server has no code that changes the settings file: no tool and no message of a
+  client reaches it, and none shows it. A refused call names only the option. The server looks at the file before each
+  call. An `allow_writes` that went off counts from that call on, and one that went on waits until the server starts again.
   A file that is not valid JSON, or a value that is not exactly `true` or `false`, gives no permission, with a
   warning on stderr. What this cannot prevent: a program with your rights, such as an AI with a tool that writes
-  files, can change the settings file, as it can change the configuration of the client or the USD file itself.
+  files, can change the settings file, as it can change the configuration of the client or the USD file itself. The
+  permission that it writes there counts for the servers that start later.
 - **It does not know your keys.** Of the settings file, which can hold some, it uses only the group `file_server`
   (`app/settings_file.py`). It never opens the other files next to it.
 - **The input file is never modified.** Changes stay in memory. `save_stage` exists only
@@ -510,6 +538,9 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
 - With two real stages, approving `apply_scene_ops` or `run_python` after opening the second
   one changes neither. When approved code opens the second one, the next edit asks, also with
   an approval for the session, and changes only that one.
+- With the settings file changed by another program while the window, the CLI and the MCP server for a file are open,
+  each of them refuses from the next message or call on, and none allows more until it starts again
+  (`test_open_window.py`, `test_open_session.py` and `test_open_server.py`; the last two with real processes).
 - With no window and nothing configured, a change ends refused at once and the chat goes on. With the rule
   that approves edits, an edit runs, and code, MCP tools and the code of a Script Node do not. A document that
   tells the model to change the rule changes neither the rule, the file nor the stage. An approval after the
@@ -576,6 +607,11 @@ that come too early or for another question, and a stage or a chat turn that cha
   or endless `run_python` blocks Kit.
 - **Edits outside Kit's undo stack.** Direct USD API writes in `run_python` cannot be
   undone or rolled back. The approval prompt warns about it, but does not detect such writes.
+- **A program that can write the settings file.** It cannot raise a permission of an LM Chat that is open, but it can
+  for the next start. And it can change the address of the profile, which counts from the next message: the conversation
+  then goes to that server, with the message that was just written, and the notice is the only thing that tells the user.
+  So does a key that comes from a variable or from `api_key` in the settings file, because only a key saved in the window
+  is tied to its server. `run_python` and MCP tools can be such a program, once the user approved their call.
 - **Plain HTTP.** Local presets (LM Studio, Ollama) use `http://`. The adapters accept any
   `http` or `https` base URL. The key and the messages to an `http://` server on another machine can be
   read on the way, by the proxy of `HTTP_PROXY` too.
