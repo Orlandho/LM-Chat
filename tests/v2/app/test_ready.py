@@ -28,14 +28,15 @@ from orlandodorival.lm_chat.agent.approval import STAGE_CHANGES_NOTES
 from orlandodorival.lm_chat.app.chat import THINKING
 from orlandodorival.lm_chat.app.compose import ProviderFactory, Services, build_services, close_resources
 from orlandodorival.lm_chat.app.connection import Connection, ServiceFactory
-from orlandodorival.lm_chat.app.panel_state import Tab
+from orlandodorival.lm_chat.app.panel_state import Kind, Tab
 from orlandodorival.lm_chat.app.problems import ModelServer, Problem, Retry
 from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
+from orlandodorival.lm_chat.app.settings_panel import SettingsController
 from orlandodorival.lm_chat.app.status import ModelState, StatusProbe
 from orlandodorival.lm_chat.domain import Message, ProviderError, ProviderErrorKind, StreamError, StreamEvent
 from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.providers.presets import create_provider
-from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig, kill_all_now
+from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig, McpServerState, kill_all_now
 
 from ..agent.fakes import FakeGate, text_round
 from ..providers.fake_server import FakeServer, Script, nobody
@@ -642,6 +643,35 @@ async def test_a_slow_mcp_server_that_fails_is_a_card_when_it_fails(tmp_path: Pa
     assert card.text.startswith("2 MCP servers did not start")
     assert "supports none of" in card.detail
     await host.close()
+
+
+async def test_the_settings_that_are_open_say_when_a_slow_mcp_server_is_ready(tmp_path: Path) -> None:
+    config, hold = _slow(tmp_path)
+    host, model = Host(stop_at=inf), Model()
+
+    def servers() -> tuple[McpServerState, ...]:
+        services = host.connection.services
+        return () if services is None or services.status is None else services.status.mcp_servers
+
+    def shown() -> str:
+        (row,) = (row for row in panel.state.rows if row.kind is Kind.ITEM)
+        return row.help
+
+    entry = {"name": config.name, "command": config.command, "args": [*config.args]}
+    file = tmp_path / "settings.json"
+    file.write_text(json.dumps({"mcp_servers": [entry]}), encoding="utf-8")
+    panel = SettingsController(settings_path=file, mcp_servers=servers, environ={})
+    host.connection.on_mcp_servers = panel.mcp_servers_changed  # as ``kit/extension.py``
+    panel.open()
+    panel.choose_tab(Tab.MCP)
+    assert shown() == "Not started"
+    await _connect(host, Named(model.client, servers=[config], mcp_grace_s=0.0))
+    assert shown() == "Still starting"
+    hold.unlink()
+    await _until(lambda: shown() != "Still starting")
+    assert shown() == "Running, 6 tools"
+    await host.close()
+    assert host.connection.on_mcp_servers is None  # else the two would hold each other
 
 
 async def test_another_connection_ends_a_server_that_is_still_starting(tmp_path: Path) -> None:

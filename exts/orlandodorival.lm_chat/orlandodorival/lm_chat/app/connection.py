@@ -61,7 +61,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import replace
 from typing import Any, Protocol
 
@@ -133,7 +133,9 @@ def _waiting_can_help(error: LMChatError) -> bool:
 class Connection:
     """The agent graph in use, and the tries to build one. One at a time.
 
-    ``approval`` is the gate that every graph gets. ``sleep`` waits between the tries.
+    ``approval`` is the gate that every graph gets. ``sleep`` waits between the tries. ``on_mcp_servers`` is
+    called when a graph is there, and when an MCP server of it that was not ready runs or has failed: for a
+    host that shows how they are doing.
     """
 
     def __init__(
@@ -158,6 +160,7 @@ class Connection:
         self._heard = 0  # how many times a turn got an answer
         self._clicked_in_turn = False  # so the approvals may not be those of ``in_use``
         self._closing: asyncio.Task[None] | None = None
+        self.on_mcp_servers: Callable[[], None] | None = None
         controller.before_message = self.follow_settings
         controller.on_ask_again = self._ask_again
         controller.after_turn = self._after_turn
@@ -199,6 +202,7 @@ class Connection:
             turn = self._controller.close()
             self._cancel_tries()
             services, self._services = self._services, None
+            self.on_mcp_servers = None  # who set it may hold this object
             # The releases of replaced graphs are awaited, not cancelled.
             self._closing = asyncio.ensure_future(_release((turn, *self._running), services))
         return self._closing
@@ -255,6 +259,7 @@ class Connection:
         if services.status is not None:
             self._controller.show_mcp_problem(mcp_problem(services.status.mcp_servers))
             services.status.on_late_start(self._mcp_server_started)
+        self._tell_mcp_servers()
         self._follow()  # also for a message that waits: its turn has not begun
         if services.unasked and self._counts(number):
             await self._ask_before_ready(number)
@@ -286,6 +291,11 @@ class Connection:
         if status is not None:
             self._controller.show_mcp_starting(mcp_starting_text(status.mcp_servers))
             self._controller.show_mcp_problem(mcp_problem(status.mcp_servers), is_news=not runs)
+            self._tell_mcp_servers()
+
+    def _tell_mcp_servers(self) -> None:
+        if self.on_mcp_servers is not None:
+            self.on_mcp_servers()
 
     async def _ask(self, number: int) -> None:
         """Ask the server of the model in use whether it is there, for the ``connect`` of this ``number``."""

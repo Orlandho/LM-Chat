@@ -22,6 +22,7 @@ CHARACTER_PX = 7.0
 """How wide a character is, in omni.ui's points, at its usual font size of 14. Most are narrower."""
 
 _SURROGATE = re.compile("[\ud800-\udfff]")
+_CONTROL = re.compile("[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|\r(?!\n)")  # all but the tab and the line breaks
 _CUT = "..."
 
 
@@ -42,11 +43,13 @@ def displayable(text: str) -> str:
 def copyable(text: str) -> str:
     """``text`` for the clipboard: that of the message, and not how the window shows it.
 
-    So nothing is added, a character that cannot be seen is still itself, and the line breaks stay. Only two
-    things have no place in a clipboard, and become U+FFFD, the sign for a character that is lost: a lone
-    surrogate, which has no UTF-8 form, and a zero character, which would end the text there.
+    So nothing is added, the line breaks stay, and a character that cannot be seen is still itself: emoji and
+    some languages need them. Two things become U+FFFD, the sign for a character that is lost: a lone
+    surrogate, which has no UTF-8 form, and a control character. No message needs one, the window does not
+    show it, and a zero ends the text there. In a terminal, an escape can end the paste, so that what follows
+    it runs, and so does what follows a carriage return without a line feed.
     """
-    return replace_lone_surrogates(text).replace("\0", "\ufffd")
+    return _CONTROL.sub("\ufffd", replace_lone_surrogates(text))
 
 
 def _characters(text: str) -> int:

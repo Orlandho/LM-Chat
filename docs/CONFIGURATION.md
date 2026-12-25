@@ -863,8 +863,9 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
   there while the chat is open. A chat that you open again does not show it.
 - The small button next to what you sent, and below each answer, copies the whole text of that message, with its line
   breaks. It is the text as the model or you wrote it: a character that the window can only show as a code, or not at
-  all, is copied as itself. The button of what you copied last has another color. Nothing else goes into the
-  clipboard. While an answer is being written, you get what is there so far.
+  all, is copied as itself. Only control characters are not, because a terminal can take them for keys: each one becomes
+  a "�". The button of what you copied last has another color. Nothing else goes into the clipboard. While an
+  answer is being written, you get what is there so far.
 - The window can be 320 points wide. Text wraps, and what is on a button or in a folded line is shortened with
   "...". Of a folded line, the number of steps always stays.
 - What each line says, and what is drawn, is in `kit/_plan.py`, and the colors are in `kit/_theme.py`. There is

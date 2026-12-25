@@ -298,6 +298,10 @@ class SettingsController:
     def _complain(self, text: str) -> None:
         self._message = text, Tone.BAD
 
+    def mcp_servers_changed(self) -> None:
+        """An MCP server of the chat got up, or failed: show how they are doing now."""
+        self._show()
+
     def _live_changed(self) -> None:
         """The server for the open stage tells something new.
 
