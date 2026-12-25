@@ -519,9 +519,15 @@ class SettingsController:
         return restored
 
     def _ask_to_restore(self, tab: Tab) -> None:
-        programs = what_starts(self._draft, self._restored(tab))
-        text = f"{_RESTORE} {SERVERS_RISK}" if programs else _RESTORE
-        self._ask(Asked("restore", text, "Restore", partial(self._restore, tab), programs))
+        restored = self._restored(tab)
+        programs = what_starts(self._draft, restored)
+        texts = [_RESTORE]
+        for setting in SETTINGS:  # LM Chat comes with Python, so this can take protection away too
+            if setting.risk and setting.read(restored) == setting.risky != setting.read(self._draft):
+                texts.append(f'This turns on "{setting.label}". {setting.risk}')
+        if programs:
+            texts.append(SERVERS_RISK)
+        self._ask(Asked("restore", " ".join(texts), "Restore", partial(self._restore, tab), programs))
 
     def _restore(self, tab: Tab) -> None:
         """Everything of ``tab`` as LM Chat comes, except what the user made."""

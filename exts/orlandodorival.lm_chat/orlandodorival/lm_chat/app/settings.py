@@ -57,12 +57,12 @@ server says. It is optional and written only if it is set. A value that is not a
 are for the requests to the model, and follow the same rule: without them, nothing is sent.
 
 ``allow_python`` offers ``run_python`` in every host with somebody to ask. It is on without the field, since
-2.2 (LMCHAT-138): each run still asks. ``allow_python_in_kit`` is the field for the same up to 2.1, which was off
-without it. ``true`` there still offers Python in Kit. In a file that has it and not ``allow_python``, anything
-else is off in every host: no version of LM Chat wrote it by itself, so the user did. It is read from a v1 file
-too, because the model told the user to add it to the file they have. Models often left out the comma that goes
-with it, and the file is then not valid JSON. ``load`` reads such a file as if the comma were right, next to
-this field only.
+2.2 (LMCHAT-138): each run still asks. ``allow_python_in_kit`` is the field for the same up to 2.1, which was
+off without it. ``true`` there still offers Python in Kit. In a file that has it and not ``allow_python``,
+anything else is off in every host: no version of LM Chat wrote it by itself, so the user did. It is read
+from a v1 file too, because the model told the user to add it to the file they have. Models often left out
+the comma that goes with it, and the file is then not valid JSON. ``load`` reads such a file as if the comma
+were right, next to this field only.
 
 ``approval_without_window`` is what a host with nobody to ask answers: ``deny-all`` or ``approve-writes``
 (``agent.approval.ApprovalRule``). Anything else is ``deny-all``, with a warning, and so is the field more
@@ -72,11 +72,11 @@ than once in the file, unless every one of them says ``approve-writes``. A varia
 ``stage_changes`` is what happens with a change of the stage where there is somebody to ask
 (``agent.approval.StageChanges``). ``file_server.allow_writes`` lets the MCP server for a file change it; that
 server reads only this group (``settings_file``). These two and ``allow_python`` can take protection away, so
-they follow the rule above: anything that is not exactly a valid value is the protective one (``ask``, or off),
-with a warning, and so is a field that is in the file more than once, unless all of them say the same permissive
-value. ``use_mcp_servers`` is on without the field, as ``allow_python``, and follows that rule too, because an
-MCP server is a program that starts: a value that is not valid is off. ``mcp_start_timeout_s``, ``save_history`` and
-``file_server.save_on_exit`` take their default, with a warning.
+they follow the rule above: anything that is not exactly a valid value is the protective one (``ask``, or
+off), with a warning, and so is a field that is in the file more than once, unless all of them say the same
+permissive value. ``use_mcp_servers`` is on without the field, as ``allow_python``, and follows that rule too,
+because an MCP server is a program that starts: a value that is not valid is off. ``mcp_start_timeout_s``,
+``save_history`` and ``file_server.save_on_exit`` take their default, with a warning.
 
 A program that is open looks before each message whether the files changed, and ``app.settings_in_use`` says
 what it uses of the change then, and what only when it starts again.
@@ -830,6 +830,8 @@ def _merge_change(data: JsonObject, old: AppSettings, new: AppSettings) -> None:
         to_json(replace(settings, skipped_mcp_servers=None)) for settings in (old, new, default_settings())
     )
     merge(data, before, after, builtin=builtin, profile_name=_profile_name, server_name=_server_name)
+    if new.allow_python_in_kit is not old.allow_python_in_kit:  # it decides for both where only it is there
+        data.setdefault("allow_python", new.allow_python)
     with _problems():  # a file can name a profile that it does not have: one that is added must not take over
         if _read(data).active_profile != new.active_profile:
             data["active_profile"] = new.active_profile

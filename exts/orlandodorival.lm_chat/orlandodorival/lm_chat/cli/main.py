@@ -332,7 +332,7 @@ class _Runner:
             sink.notice("settings", starting)
 
     def _offers_python(self, settings: AppSettings, gate: TerminalApprovalGate) -> bool:
-        """Whether the model is offered ``run_python``. The setting offers it only where somebody can say yes."""
+        """Whether the model is offered ``run_python``: by the setting, only where somebody can say yes."""
         return settings.allow_python and (gate.interactive or self._options.enable_python is True)
 
     def _banner(self, session: StageSession, gate: TerminalApprovalGate, sink: EventSink) -> None:
