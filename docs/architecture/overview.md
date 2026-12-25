@@ -233,10 +233,10 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    It also creates `LiveController`, and turns the MCP server for the open stage on if the settings say so.
    If that fails, only its section of the window (`LivePanel`) says why. With no window, other AIs can only read.
 2. `Connection` then runs `DefaultServiceFactory.build` in a task on Kit's loop. It loads the
-   settings (`app/environment.py`: the file, then the `LM_CHAT_` variables over it, as in the
-   CLI) and calls `build_services` with Kit's scene gateway,
+   settings (`app/environment.py`: the file, then the `LM_CHAT_` variables over it and the saved keys, as in
+   the CLI) and calls `build_services` with Kit's scene gateway,
    Python executor and approval gate. `build_services` creates the provider (API key:
-   environment variable first, then the file), the gate if it gets none (`RuleApproval`, with the
+   environment variable first, then `app/provider_keys.py`, then the settings file), the gate if it gets none (`RuleApproval`, with the
    rule of the setting `approval_without_window`), picks the model, and creates the tools (scene
    tools, `run_python` if the setting `allow_python_in_kit` is on, and the tools of every enabled
    MCP server, which start here), the system prompt that goes with them and the real

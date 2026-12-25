@@ -7,7 +7,7 @@ stage for a CLI), an ``ApprovalGate`` (a dialog, a terminal prompt, or None for 
 ``CodeExecutor`` for ``run_python``. Everything else (provider, scene tools, MCP hub,
 model choice, ``ToolCallingAgentLoop``) is built here, in this order:
 
-    1. provider from the active profile (API key: environment first, then the file);
+    1. provider from the active profile (API key: ``ProviderProfile.resolved_config``);
     2. model: the profile's ``default_model``, else the first model the provider lists. Before the
        MCP servers, so that a model that is not there yet costs one request and starts no process:
        ``app.connection`` tries again and again;
@@ -39,7 +39,7 @@ from ..agent.approval import ApprovalGate, RuleApproval
 from ..agent.events import AgentEvent
 from ..agent.loop import AgentLoop, AgentSettings
 from ..agent.tool_calling_loop import ToolCallingAgentLoop
-from ..domain.errors import ConfigError
+from ..domain.errors import ConfigError, ProviderError, ProviderErrorKind
 from ..domain.messages import Message
 from ..providers.base import ChatProvider, ProviderConfig
 from ..providers.presets import create_provider
@@ -117,7 +117,8 @@ class Services:
     ``resources`` are closed in order when the graph is replaced or the host shuts
     down (MCP hub first, provider last). ``list_tool_names`` gives ``tool_names``, and
     ``model`` is the model id the loop uses. ``status`` finds out how the model and the MCP
-    servers are doing, when it is asked.
+    servers are doing, when it is asked. ``notice`` is what the user has to know about this connection, if
+    anything.
     """
 
     loop: AgentLoop
@@ -126,6 +127,7 @@ class Services:
     list_tool_names: Callable[[], tuple[str, ...]] = lambda: ()
     model: str = ""
     status: StatusProbe | None = None
+    notice: str = ""
 
     @property
     def tool_names(self) -> tuple[str, ...]:
@@ -270,9 +272,11 @@ async def build_services(
 
     Raises:
         ConfigError: the active profile is missing or names no usable model.
-        ProviderError: the provider could not list its models.
+        ProviderError: the provider could not list its models. If it wants a key, the message also says
+            why a saved one was not sent.
     """
     profile = settings.profile()
+    key_problem = profile.key_status(environ).problem
     resources: list[AsyncClosable] = []
     python = executor if settings.allow_python_in_kit else None
     if system_prompt is None:
@@ -286,7 +290,13 @@ async def build_services(
     try:
         provider = provider_factory(profile.resolved_config(environ))
         resources.append(provider)
-        model = await choose_model(provider, profile)
+        try:
+            model = await choose_model(provider, profile)
+        except ProviderError as error:
+            if not key_problem or error.kind is not ProviderErrorKind.AUTH:
+                raise
+            text = f"{error.message.rstrip('.')}. {key_problem}"
+            raise ProviderError(error.kind, text, status=error.status, retryable=error.retryable) from error
         tools, hub = await build_tools(settings, scene, python, extra_tools)
         if hub is not None:
             resources.append(hub)
@@ -315,4 +325,5 @@ async def build_services(
         await close_resources(reversed(resources))
         raise
     status = StatusProbe(provider, model, hub)
-    return Services(loop, f"{profile.name}: {model}", tuple(reversed(resources)), list_names, model, status)
+    name = f"{profile.name}: {model}"
+    return Services(loop, name, tuple(reversed(resources)), list_names, model, status, key_problem)

@@ -83,9 +83,11 @@ with a warning. ``activity_detail`` adds the texts of errors to it, and is on on
 ``allow_python_in_kit``. Variables go over both.
 
 API keys: ``ProviderProfile.resolved_config`` takes the first non-empty environment
-variable named in ``api_key_env``, then the key stored in the file. A value read from the
-environment is never written. No key is logged, and ``repr`` of a profile shows no key
-(``ProviderConfig.__repr__``).
+variable named in ``api_key_env``, then the key that the user saved in the window, then ``api_key`` of this
+file. The saved keys are in a file of their own (``app.provider_keys``). ``SettingsStore`` does not read it,
+``app.environment`` does, and nothing here writes them or a value of the environment. A saved key is only for
+the server that it was saved for. No key is logged, and ``repr`` of a profile shows no key
+(``ProviderConfig.__repr__``, ``SavedKey``).
 
 ``live_server`` is the MCP server for the stage that is open in Omniverse (``app.live``): whether it starts
 with the extension, and its port. It is off unless ``enabled`` is the JSON value ``true``. The switch in the
@@ -114,14 +116,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import cast
+from typing import TypeVar, cast
 from urllib.parse import urlsplit
 
 from ..agent.approval import ApprovalRule
 from ..agent.loop import AgentBudgets
 from ..domain.errors import ConfigError
 from ..domain.values import JsonObject, JsonValue
-from ..providers.base import ProviderConfig, ProviderKind
+from ..providers.base import ProviderConfig, ProviderKind, server_origin
 from ..tools.mcp import McpServerConfig
 from ._files import (
     FileEnd,
@@ -139,6 +141,7 @@ from ._lock import lock_file
 from ._settings_merge import OPTIONAL_PROFILE_FIELDS, PROFILE_CHANGES, merge
 
 _LOG = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 SCHEMA_VERSION = 2
 SETTINGS_PATH_VARIABLE = "LM_CHAT_SETTINGS_PATH"
@@ -245,11 +248,51 @@ class StageChanges(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class SavedKey:
+    """What the file of the saved keys has for a profile (``app.provider_keys``). ``repr`` hides the key.
+
+    ``server`` is the origin of the only server that gets it (``server_origin``). ``problem`` is a text for
+    the user: why there is no ``key``, although there is the file or an entry for the profile.
+    """
+
+    key: str = field(default="", repr=False)
+    server: str = ""
+    problem: str = ""
+
+
+class KeySource(StrEnum):
+    """Where the key that a profile uses comes from. The first one that has a key wins."""
+
+    VARIABLE = "variable"
+    """A variable of the environment. Saving or removing a key changes nothing while it is set."""
+    SAVED = "saved"
+    """The file of the saved keys (``app.provider_keys``)."""
+    SETTINGS_FILE = "settings file"
+    """``api_key`` in the settings file."""
+    NONE = "none"
+
+
+@dataclass(frozen=True, slots=True)
+class KeyStatus:
+    """What the user can be told about the key of a profile. It never has the key, nor a part of it."""
+
+    source: KeySource
+    text: str
+    """Where the key comes from, in a few words to show, such as "From the variable OPENAI_API_KEY"."""
+    stored: bool
+    """One of the two files has a key for the profile, used or not, so there is one to remove. It is also true
+    if the file of the saved keys cannot be read: nobody knows then."""
+    problem: str = ""
+    """Why no key is sent although one was saved, and what to do. Empty if there is nothing to say."""
+
+
+@dataclass(frozen=True, slots=True)
 class ProviderProfile:
     """A named provider endpoint and its preferred model.
 
     ``config.api_key`` is the key stored in the settings file. ``api_key_env`` names
-    environment variables checked first, in order, by ``resolved_config``. ``context_window``
+    environment variables checked first, in order, by ``resolved_config``. ``saved_key`` is the one of the
+    other file, which only the settings of a host have (``app.environment``). ``context_window``
     None: the provider is asked (see the module docstring). ``temperature`` and ``max_output_tokens``
     None: the request does not have them.
     """
@@ -261,6 +304,7 @@ class ProviderProfile:
     context_window: int | None = None
     temperature: float | None = None
     max_output_tokens: int | None = None
+    saved_key: SavedKey | None = None
 
     def __post_init__(self) -> None:
         if not self.name.strip():
@@ -273,21 +317,55 @@ class ProviderProfile:
             raise ValueError("max_output_tokens must be above 0")
 
     def resolved_config(self, environ: Mapping[str, str] | None = None) -> ProviderConfig:
-        """The config to connect with: the first non-empty ``api_key_env`` variable, else the stored key."""
-        env = os.environ if environ is None else environ
-        for variable in self.api_key_env:
-            value = env.get(variable, "").strip()
-            if value:
-                return replace(self.config, api_key=value)
-        return self.config
+        """The config to connect with: the key is the first of ``KeySource`` that there is.
+
+        A saved key counts only if ``config.base_url`` is still at the server that it was saved for.
+        """
+        _source, key, _variable = self._key(environ)
+        return replace(self.config, api_key=key)
 
     def key_source(self, environ: Mapping[str, str] | None = None) -> str:
-        """Where the key comes from, for display: ``env:<NAME>``, ``file`` or ``none``. Never the key."""
+        """Where the key comes from, in one word: ``env:<NAME>``, ``saved``, ``file`` or ``none``."""
+        source, _key, variable = self._key(environ)
+        return {
+            KeySource.VARIABLE: f"env:{variable}",
+            KeySource.SAVED: "saved",
+            KeySource.SETTINGS_FILE: "file",
+            KeySource.NONE: "none",
+        }[source]
+
+    def key_status(self, environ: Mapping[str, str] | None = None) -> KeyStatus:
+        """What the user can be told about the key. Never the key."""
+        source, _key, variable = self._key(environ)
+        saved = self.saved_key
+        text = {
+            KeySource.VARIABLE: f"From the variable {variable}",
+            KeySource.SAVED: f"Saved for {saved.server if saved else ''}",
+            KeySource.SETTINGS_FILE: "From the settings file",
+            KeySource.NONE: "No key",
+        }[source]
+        problem = ""
+        if source is KeySource.NONE and saved is not None:
+            # Only the server: the rest of the address can hold a key.
+            server = server_origin(self.config.base_url) or "an address that is not valid"
+            problem = saved.problem or (
+                f"The saved key of {self.name!r} is for {saved.server}, so it is not sent to {server}; "
+                "save the key again if it is for this server."
+            )
+        return KeyStatus(source, text, saved is not None or bool(self.config.api_key), problem)
+
+    def _key(self, environ: Mapping[str, str] | None) -> tuple[KeySource, str, str]:
+        """Where the key comes from, the key, and the name of its variable if it comes from one."""
         env = os.environ if environ is None else environ
         for variable in self.api_key_env:
-            if env.get(variable, "").strip():
-                return f"env:{variable}"
-        return "file" if self.config.api_key else "none"
+            if value := env.get(variable, "").strip():
+                return KeySource.VARIABLE, value, variable
+        saved = self.saved_key
+        if saved is not None and saved.key and saved.server == server_origin(self.config.base_url):
+            return KeySource.SAVED, saved.key, ""
+        if self.config.api_key:
+            return KeySource.SETTINGS_FILE, self.config.api_key, ""
+        return KeySource.NONE, "", ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -511,23 +589,7 @@ class SettingsStore:
         return self._change(edit, _ATTEMPTS)
 
     def _change(self, edit: SettingsEdit, attempts: int) -> SettingsLoad:
-        path = _without_link(self._path)
-        ensure_private_dir(path.parent)
-        had_file = False
-        with lock_file(path):
-            for _attempt in range(attempts):
-                before = read_content(path, wait_for_lock=True)
-                if before is None and had_file:
-                    break  # moved away, maybe to write a new one: ours would have only this change
-                had_file = before is not None
-                load, content = _edited(path, before, edit)
-                if content is None:
-                    return load
-                # All of the file, not only its end: another program can change any part, and keep the size.
-                end = None if before is None else FileEnd(len(before), before)
-                if not isinstance(replace_if_unchanged(path, content, end), NotReplaced):
-                    return load
-        raise ConfigError(f"{path.name} is in use or was changed by another program; try again")
+        return change_file(self._path, lambda path, before: _edited(path, before, edit), attempts)
 
     def live_server(self) -> LiveServerSettings:
         """Only the field ``live_server`` of the file. Raises as ``load``."""
@@ -547,6 +609,36 @@ class SettingsStore:
             return replace(settings, live_server=replace(settings.live_server, enabled=on))
 
         return self._change(switched, 1).settings.live_server
+
+
+def change_file(
+    path: Path, edited: Callable[[Path, bytes | None], tuple[_T, bytes | None]], attempts: int = _ATTEMPTS
+) -> _T:
+    """Change the file at ``path`` as ``SettingsStore.change`` says, and return the first value of ``edited``.
+
+    ``edited`` gets the file that is written, which is another one if ``path`` is a link, and its content now,
+    None if there is no file. The second value that it gives is the new content, or None to write nothing.
+
+    Raises:
+        ConfigError: the file could not be written, and is as it was. Or what ``edited`` raises.
+    """
+    path = _without_link(path)
+    ensure_private_dir(path.parent)
+    had_file = False
+    with lock_file(path):
+        for _attempt in range(attempts):
+            before = read_content(path, wait_for_lock=True)
+            if before is None and had_file:
+                break  # moved away, maybe to write a new one: ours would have only this change
+            had_file = before is not None
+            result, content = edited(path, before)
+            if content is None:
+                return result
+            # All of the file, not only its end: another program can change any part, and keep the size.
+            end = None if before is None else FileEnd(len(before), before)
+            if not isinstance(replace_if_unchanged(path, content, end), NotReplaced):
+                return result
+    raise ConfigError(f"{path.name} is in use or was changed by another program; try again")
 
 
 def to_json(settings: AppSettings) -> JsonObject:
@@ -679,8 +771,12 @@ def _edited(path: Path, before: bytes | None, edit: SettingsEdit) -> tuple[Setti
 
 
 def _comparable(settings: AppSettings) -> AppSettings:
-    """``settings`` without what a change does not write: the order of the profiles, and what was skipped."""
-    profiles = tuple(sorted(settings.profiles, key=lambda profile: profile.name))
+    """``settings`` without what a change does not write.
+
+    That is the order of the profiles, the keys of the other file, and what was skipped.
+    """
+    without_keys = (replace(profile, saved_key=None) for profile in settings.profiles)
+    profiles = tuple(sorted(without_keys, key=lambda profile: profile.name))
     return replace(settings, profiles=profiles, skipped_mcp_servers=None)
 
 

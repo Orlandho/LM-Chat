@@ -46,8 +46,8 @@ These are known limits, not vulnerabilities:
   change, unless you chose to approve changes in advance;
 - when LM Chat is the MCP server, asking you before a call is the job of the MCP client;
 - the TypeScript agent runs a tool without asking if its MCP server says that the tool only reads;
-- a key in the settings file is plain text, and a key inside a base URL can show up in an error. Use an
-  environment variable;
+- a key in the settings file or in `provider_keys.json` is plain text, which every program of your user can read, and a
+  key inside a base URL can show up in an error. Use an environment variable;
 - approval prompts show lookalike letters and unusual spaces as they are;
 - the rest of [What is not protected](https://github.com/Orlandho/LM-Chat/blob/main/docs/SECURITY_MODEL.md#what-is-not-protected).
 
