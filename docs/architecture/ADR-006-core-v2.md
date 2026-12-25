@@ -184,7 +184,8 @@ pytest covers it.
   lists no model. A turn is never repeated.
 - The provider and the model come before the MCP servers in `build_services`, so a try that fails costs one
   request. The settings are read once for each connection, not at each try: a file that is being edited would
-  end the tries, and its warnings would be logged each time.
+  end the tries, and its warnings would be logged each time. Since LMCHAT-126 a message of the user also looks whether
+  they changed (see "Settings that change", below).
 - `ChatController.submit` takes a message while there is no connection, if it is tried again and again. It
   asks for a try at once. A message that cannot be sent goes back to the view, so its text is never lost.
 - One graph at a time: the next one is built only when every older one has closed.
@@ -223,6 +224,23 @@ file takes from it whether clients may change the stage, and whether it saves at
   as before, so no message reaches the settings.
 - What is not right gives no permission, and is never an error: the client would only see that the server does not
   start. The server is read-only then, and stderr has one warning.
+
+### Settings that change
+
+Added on 2026-12-25 (LMCHAT-126). Every program reads one settings file, so one that is open has to notice when another
+changes it.
+
+- **It looks before a message or a call, and only then.** Watching the file would need a thread or a timer in each program,
+  and would change settings in the middle of a turn. The look compares a digest of the two small files, because on some
+  systems two writes can have the same time and size.
+- **What allows less counts at once, what allows more waits** for a new start or for a click in the same window. A program
+  cannot know who wrote the file, and an approved call of the model can write files. So the file is enough to lose a
+  permission and not enough to gain one.
+- `app/settings_in_use.py` holds the rule as a comparison of two `AppSettings`, without files or Kit, and a table with every
+  field. The hosts only do what it says: show the notices, change the limits or connect again. The MCP server for a file has
+  its own small form in `app/settings_file.py`, because it may not import the rest of `app`.
+- A changed MCP server is a server that goes and one that comes. To go on with the old command until the next start was the
+  alternative: then a server that the user corrected, because it was wrong, would go on running.
 
 ### Security model
 

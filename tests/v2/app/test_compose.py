@@ -135,6 +135,23 @@ async def test_the_context_window_of_the_profile_reaches_the_loop() -> None:
         assert ("[LM-Chat]" in provider.requests[0].messages[1].content) is outlined
 
 
+async def test_the_limits_of_the_profile_reach_the_request() -> None:
+    settings = _settings()
+    limited = replace(settings.profile(), temperature=0.0, max_output_tokens=77)
+    for profile, expected in ((settings.profile(), (None, None)), (limited, (0.0, 77))):
+        provider = FakeProvider(text_round("ok"))
+        services = await build_services(
+            replace(settings, profiles=(profile,)),
+            approval=FakeGate(),
+            scene=None,
+            provider_factory=Recorder(provider),
+            environ={},
+        )
+        await _run(services, "hello")
+        (request,) = provider.requests
+        assert (request.temperature, request.max_output_tokens) == expected
+
+
 def test_the_kit_prompt_with_python_is_the_one_of_2_0_0() -> None:
     assert kit_system_prompt(python=True) == SYSTEM_PROMPT
     assert SYSTEM_PROMPT == (
@@ -364,6 +381,36 @@ async def test_the_time_to_start_a_server_leaves_time_for_its_list_of_tools(
     assert hub is not None
     await hub.aclose()
     assert (hub.start_timeout_s, hub.request_timeout_s) == limits
+
+
+async def test_other_limits_and_approvals_keep_the_connection(tmp_path: Path) -> None:
+    server = McpServerConfig("fake", sys.executable, ("-I", MCP_SERVER, "modern", str(tmp_path / "pid")))
+    settings, scene = _settings(servers=(server,)), FakeScene()
+    model = FakeProvider(EDIT, text_round("ok"), EDIT, text_round("ok"))
+    provider = Recorder(model)
+    first = await build_services(settings, approval=None, scene=scene, provider_factory=provider)
+    try:
+        assert first.with_settings is not None
+        changed = replace(
+            settings,
+            budgets=AgentBudgets(max_tool_rounds=1),
+            mcp_start_timeout_s=70.0,
+            approval_without_window=ApprovalRule.APPROVE_WRITES,
+        )
+        second = first.with_settings(changed)
+        assert second.resources == first.resources
+        assert second.list_tool_names() == first.list_tool_names()
+        hub = second.resources[0]
+        assert isinstance(hub, McpHub)
+        assert hub.start_timeout_s == 70.0
+        for services, applied in ((first, 0), (second, 1)):
+            await asyncio.wait_for(_run(services, "Delete the cube"), 10)
+            assert len(scene.applied) == applied
+        offered = [bool(request.tools) for request in model.requests]
+        assert offered == [True, True, True, False]  # the only round of the second is over
+        assert len(provider.configs) == 1
+    finally:
+        await close_resources(first.resources)
 
 
 async def test_a_model_that_is_not_there_costs_no_mcp_server(tmp_path: Path) -> None:

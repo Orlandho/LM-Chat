@@ -18,6 +18,7 @@ Startup:
        reaches that gate through the ``SessionApproval`` of step 4, when the graph is attached to
        the controller. A failure is shown in the window status, not
        raised. If the server of the model is not there yet, ``Connection`` tries again by itself.
+       Before each message it also looks whether the settings files changed (``app.settings_in_use``).
 
     The setting ``/exts/orlandodorival.lm_chat/connectOnStartup`` (default true) runs
     the default factory at startup. The Kit tests turn it off, so they never read the
@@ -126,11 +127,11 @@ from ..app.compose import (
     close_resources,
 )
 from ..app.connection import Connection, ServiceFactory
-from ..app.environment import load_settings
 from ..app.live import LiveController
 from ..app.log_view import LogView
 from ..app.sessions import open_saved_chats
 from ..app.settings import ActivityLog, AppSettings
+from ..app.settings_in_use import SettingsInUse
 from ..app.status import AgentStatus, ModelState
 from ..providers.presets import create_provider
 from ..tools.mcp import kill_all_now
@@ -181,8 +182,9 @@ class DefaultServiceFactory(ServiceFactory):
     ``app.settings.default_settings_path``) and the environment variables that go over it
     (``app.environment``), when it builds for the first time. The next tries of a connection use the
     same ones: to read them again would repeat in the log, at each try, what is wrong in the file.
+    ``Connection`` looks whether the files changed, before each message, with ``in_use``.
     ``provider_factory`` replaces the HTTP adapter, which is how the Kit tests run the real loop
-    against a scripted provider.
+    against a scripted provider. ``asks`` False: there is no window, so nobody to ask.
     """
 
     def __init__(
@@ -191,16 +193,20 @@ class DefaultServiceFactory(ServiceFactory):
         *,
         settings: AppSettings | None = None,
         provider_factory: ProviderFactory = create_provider,
+        asks: bool = True,
     ) -> None:
-        self._settings_path = settings_path
-        self._settings = settings
+        self._given = settings
+        self._in_use = SettingsInUse(settings_path, asks=asks)
         self._provider_factory = provider_factory
 
+    @property
+    def in_use(self) -> SettingsInUse | None:
+        """See ``ServiceFactory.in_use``. None if the settings were given to the constructor."""
+        return self._in_use if self._given is None else None
+
     def load_settings(self) -> AppSettings:
-        """The settings given to the constructor, else the user's settings file and environment, read once."""
-        if self._settings is None:
-            self._settings = load_settings(self._settings_path)
-        return self._settings
+        """The settings given to the constructor, else those in use of the user's file and environment."""
+        return self._in_use.settings if self._given is None else self._given
 
     async def build(self, approval: ApprovalGate | None) -> Services:
         """See ``ServiceFactory.build``."""
@@ -371,7 +377,7 @@ class LMChatExtension(omni.ext.IExt):
         )
         _running.append(self)
         if _flag(CONNECT_ON_STARTUP_SETTING):
-            self.connect(DefaultServiceFactory())
+            self.connect(DefaultServiceFactory(asks=self._approval is not None))
             self._live.start()
 
     def _create_window(self) -> None:

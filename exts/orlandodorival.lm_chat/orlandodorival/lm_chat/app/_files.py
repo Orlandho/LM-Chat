@@ -121,6 +121,23 @@ def content_digest(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
+UNREADABLE = "unreadable"
+"""What ``file_digest`` gives for a file that is there and cannot be read now. No digest is like it."""
+
+
+def file_digest(path: Path) -> str | None:
+    """The digest of what ``path`` holds now, None if there is no file, or ``UNREADABLE``.
+
+    For who asks often whether a file changed: it logs nothing. Who reads the file next says what is wrong.
+    """
+    try:
+        return content_digest(retry_while_locked(path.read_bytes))
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return UNREADABLE
+
+
 def _reason(action: str, path: Path, exc: OSError) -> str:
     reason = exc.strerror or str(exc)
     _LOG.warning("cannot %s %s: %s", action, path, reason)

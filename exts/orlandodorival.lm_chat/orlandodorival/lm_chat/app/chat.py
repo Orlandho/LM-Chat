@@ -24,6 +24,11 @@ No model yet (LMCHAT-105):
     - A message whose try fails, or that Stop or another connection takes back, was never sent. The
       view gets its text, to put it back where the user wrote it.
 
+Settings that change while the window is open (LMCHAT-126):
+    - ``submit`` calls ``before_message`` first, which ``app.connection`` sets. It looks whether the settings
+      changed, and may attach another loop, or connect again. Then the message waits for that connection as
+      above. No setting changes during a turn.
+
 Saved chats (``app.sessions.SessionManager``, when chat history is on):
     - The controller saves the session after every turn that ends without a provider
       error. A stopped turn is kept and saved if a call that can change something had
@@ -53,7 +58,8 @@ Session approval (``agent.approval.SessionApproval``): the controller tells the 
 are approved for the session, and ``ask_again`` withdraws it. Showing another chat withdraws it too.
 The setting ``stage_changes`` comes with the connection (``attach``) and holds for every chat. While it
 approves or refuses without asking, the status says so whenever the user can send. ``ask_again`` withdraws
-that approval too, until the host starts again.
+that approval too, until the host starts again or the user chooses it again in the settings of this window
+(``approve_again``).
 """
 
 from __future__ import annotations
@@ -193,6 +199,10 @@ class ChatController:
         self._approval = SessionApproval() if approval is None else approval
         self._approval.on_change = self._approval_changed
         self._closed = False
+        self.before_message: Callable[[], None] | None = None
+        """What ``submit`` calls before a message, while no turn runs. ``app.connection`` sets it."""
+        self.on_ask_again: Callable[[], None] | None = None
+        """Called when the user wants to be asked again. ``app.connection`` sets it."""
 
     @property
     def history(self) -> tuple[Message, ...]:
@@ -292,11 +302,14 @@ class ChatController:
 
         If there is no connection yet, but it is tried again and again, this tries at once, and the task
         returned waits for it. If that fails, the task ends without a turn: see ``ChatView.message_not_sent``.
+        It is the same if the settings changed, and need another connection.
         """
         self.withdraw_discard()
         text = text.strip()
         if not text or self.busy:
             return None
+        if self.before_message is not None:
+            self.before_message()
         if self._loop is not None:
             work = self._run_turn(self._loop, Message.user(text))
         elif self._connect_now is not None:
@@ -346,6 +359,16 @@ class ChatController:
         """Withdraw the approval of stage changes for the session: the next one asks."""
         self.withdraw_discard()
         self._approval.forget()
+        if self.on_ask_again is not None:
+            self.on_ask_again()
+
+    def approve_again(self) -> None:
+        """The user chose ``approve-writes`` in the settings of this window, maybe after ``ask_again``.
+
+        It counts from the next ``attach`` that says so, and approves nothing by itself. See
+        ``SessionApproval.choose_again``, also for who may call it: only ``app.connection`` does.
+        """
+        self._approval.choose_again()
 
     def _show_approval(self) -> None:
         self._render(lambda view: view.show_session_approval(self._approval.active))
@@ -371,6 +394,7 @@ class ChatController:
         self._view = None
         self._closed = True
         self._loop = self._connect_now = None  # nothing can be sent any more
+        self.before_message = self.on_ask_again = None
         self.stop()
         self._save_at_exit()
         return running

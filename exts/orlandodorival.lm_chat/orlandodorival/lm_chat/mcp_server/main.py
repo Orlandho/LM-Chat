@@ -7,8 +7,10 @@ pointed at stderr for the rest of the process, and only the transport keeps the 
 Logs, usage errors and USD's own messages go to stderr.
 
 What no option says about changes and about saving at the end comes from the group ``file_server`` of the
-settings file (``app.settings_file``), read once, before the stage is opened. A file that is not there or
-cannot be used allows nothing, and the server starts.
+settings file (``app.settings_file``), read before the stage is opened. A file that is not there or cannot be
+used allows nothing, and the server starts. Before each call the server looks whether the file changed. What
+it does not allow any more is refused from then on, and what it allows more waits for the next start. Whether
+to save at the end is what the file says at the end.
 
 However the server ends (``_Ending``), the call that is running finishes first, and then the
 log says how many changes no file has, or, if it saves on exit, they are saved to
@@ -34,7 +36,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
-from ..app.settings_file import read_file_server
+from ..app.settings_file import FileServerInUse
 from ..domain.errors import ConfigError, SceneError, SceneUnavailableError
 from ..scene.stopping import (
     changes_were,
@@ -167,16 +169,22 @@ def _run(args: argparse.Namespace, client: int) -> int:
 
     if args.save_on_exit and args.save_to is None:
         raise ConfigError("--save-on-exit needs --save-to: it is the file to save to")
-    settings, file = read_file_server(args.settings)
-    allow_writes = settings.allow_writes if args.allow_writes is None else args.allow_writes
-    save_on_exit = settings.save_on_exit if args.save_on_exit is None else args.save_on_exit
+    in_use = FileServerInUse(args.settings, allow_writes=args.allow_writes, save_on_exit=args.save_on_exit)
+    allow_writes = in_use.settings.allow_writes
     if allow_writes and args.allow_writes is None:
-        _LOG.info("AI clients can change the stage, because %s says so (allow_writes of file_server)", file)
+        _LOG.info(
+            "AI clients can change the stage, because %s says so (allow_writes of file_server)", in_use.path
+        )
     stage = UsdFileStage.open(args.stage)
-    ending = _Ending(save=save_on_exit and args.save_to is not None)
+    ending = _Ending(save=lambda: args.save_to is not None and in_use.look().save_on_exit)
     # Before the server exists, because it starts a process that has to end with it.
     with handled_by(ending.on_signal, (*_INTERRUPTS, *stop_signals())):
-        ending.server = StageServer(stage, allow_writes=allow_writes, save_to=args.save_to)
+        ending.server = StageServer(
+            stage,
+            allow_writes=allow_writes,
+            save_to=args.save_to,
+            still_allowed=lambda: in_use.look().allow_writes,
+        )
         _LOG.info("serving %s with tools: %s", args.stage, ", ".join(ending.server.tool_names))
         try:
             asyncio.run(_serve(ending.server, client, ending))
@@ -207,7 +215,7 @@ class _Ending:
     Either way a signal that arrives during ``finish`` cannot cut it short.
     """
 
-    def __init__(self, *, save: bool) -> None:
+    def __init__(self, *, save: Callable[[], bool]) -> None:
         self.server: StageServer | None = None
         self._save = save
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -245,7 +253,7 @@ class _Ending:
         server = self.server
         if server is None:
             return code
-        if (count := server.unsaved_changes) and not self._save:
+        if (count := server.unsaved_changes) and not self._save():
             _LOG.warning("the server ends, and %s not saved", changes_were(count))
         elif count:
             try:

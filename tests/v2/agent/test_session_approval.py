@@ -207,6 +207,13 @@ def test_the_setting_that_denies_refuses_everything_also_what_the_user_had_appro
     assert _decided(approval, request_) == (None, "")  # the opt-in does not come back
 
 
+def test_an_approval_for_the_session_ends_for_good_when_the_setting_denies(opted_in: Host) -> None:
+    opted_in.approval.follow(StageChanges.DENY_ALL)
+    opted_in.approval.follow(StageChanges.ASK)
+    assert not opted_in.approval.active
+    assert _decided(opted_in.approval, EDIT) == (None, "")
+
+
 def test_who_wants_to_be_asked_again_is_asked_until_the_next_start(host: Host) -> None:
     host.approval.follow(StageChanges.APPROVE_WRITES)
     host.approval.forget()
@@ -218,6 +225,35 @@ def test_who_wants_to_be_asked_again_is_asked_until_the_next_start(host: Host) -
     assert _decided(host.approval, EDIT) == (ApprovalDecision.APPROVED, "session")
     host.approval.follow(StageChanges.DENY_ALL)  # what takes away always counts
     assert _decided(host.approval, EDIT) == (ApprovalDecision.AUTO_DENIED, "setting:deny-all")
+
+
+def test_who_chooses_it_again_with_a_click_is_not_asked_any_more(host: Host) -> None:
+    host.approval.follow(StageChanges.APPROVE_WRITES)
+    host.approval.forget()
+    host.approval.choose_again()
+    assert _decided(host.approval, EDIT) == (None, "")  # by itself it approves nothing
+    host.approval.follow(StageChanges.ASK)
+    assert _decided(host.approval, EDIT) == (None, "")
+    host.approval.follow(StageChanges.APPROVE_WRITES)
+    assert _decided(host.approval, EDIT) == (ApprovalDecision.APPROVED, "setting:approve-writes")
+    host.approval.forget()  # and this counts again
+    host.approval.follow(StageChanges.APPROVE_WRITES)
+    assert _decided(host.approval, EDIT) == (None, "")
+
+
+def test_a_setting_that_allows_less_ends_the_opt_in_and_another_one_does_not(opted_in: Host) -> None:
+    approval = opted_in.approval
+    approval.follow(StageChanges.ASK)  # as before: the settings changed somewhere else
+    assert _decided(approval, EDIT) == (ApprovalDecision.APPROVED, "session")
+    approval.follow(StageChanges.APPROVE_WRITES)
+    approval.follow(StageChanges.ASK)
+    assert _decided(approval, EDIT) == (None, "")
+
+
+def test_the_rules_have_an_order() -> None:
+    deny, ask, approve = StageChanges.DENY_ALL, StageChanges.ASK, StageChanges.APPROVE_WRITES
+    more = {(one, other) for one in StageChanges for other in StageChanges if one.allows_more_than(other)}
+    assert more == {(approve, ask), (approve, deny), (ask, deny)}
 
 
 def test_the_window_hears_of_each_change_of_the_setting_once(host: Host) -> None:

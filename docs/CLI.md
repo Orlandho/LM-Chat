@@ -66,6 +66,14 @@ also with `--json`: "Stage changes run without asking (stage_changes in the sett
 offered (allow_python in the settings file)." The first object of `--json` has the choice in `approvals`, and in
 `approvals_from` whether an `option` or the `settings` made it.
 
+**Settings that change while it is open.** Before each message, also before each `--prompt`, the CLI looks whether the
+settings file or the saved keys changed. Another model, address, key or limit counts from that message, and so does what
+allows less. What allows more, such as `approve-writes`, Python or a new MCP server, waits until you start the CLI again
+([the whole rule](CONFIGURATION.md#changing-the-settings-while-lm-chat-is-open)). A line on stderr says what changed, before
+anything is sent. The options of the run still win over the file. The stage, the conversation and `/undo` stay as they
+are. If the CLI cannot connect with the new settings, it says that the message was not sent, and the next one tries again.
+With `--json`, the notices are the objects `settings` and `not_sent` on stdout, and `not_sent` has the message in `text`.
+
 **Saving and undo.** The stage is opened in memory, and the file is written only when you
 ask: `--save`, `--save-as`, or `/save [FILE]` in the REPL. The REPL also has `/undo`, which
 reverts the last turn as a whole (every batch it applied, and its messages), `/status`, which says whether the

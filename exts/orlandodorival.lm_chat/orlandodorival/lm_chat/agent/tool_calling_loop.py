@@ -388,6 +388,7 @@ class ToolCallingAgentLoop(AgentLoop):
                 closed_tools=specs if final else (),
                 closing_note=FINAL_ROUND_NOTICE if final else "",
                 temperature=self._settings.temperature,
+                max_output_tokens=self._settings.max_output_tokens,
             )
             overflow: StreamError | None = None
             answering = False

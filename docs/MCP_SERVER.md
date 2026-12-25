@@ -77,7 +77,8 @@ server, with an option in the configuration of the client, or for all of them, i
 | `save_on_exit` | `false` | `--save-on-exit`, `--no-save-on-exit` | Saves at the end what is not saved. Only for a server with `--save-to`; without it, nothing is saved, and it is no error |
 
 - **The risk of `allow_writes` in the settings:** every AI client that starts this server, for any scene, can then
-  change the scene in memory without a click in LM Chat. Whether the client asks you is up to the client. A file on
+  change the scene in memory without a click in LM Chat. Whether the client asks you is up to the client. That
+  includes the changes that the window always asks about, such as the code of a Script Node. A file on
   the disk changes only with `--save-to`, and only that file. To let one client change one scene, use the option
   `--allow-writes` instead. Use `--read-only` where a server must never change anything.
 - **The order:** the option, then the settings file, then the default. The file is the one of `--settings FILE`, else
@@ -91,9 +92,14 @@ server, with an option in the configuration of the client, or for all of them, i
   reads.
 - `--save-to` is always an option, because it belongs to one scene. Without permission to change the scene there is
   nothing to save, so `--save-to` is then a usage error, and the server does not start (exit code 2). If you use it
-  with the permission of the settings file, it therefore stops working when you take that permission away.
-- The server reads the file when it starts, uses only the group `file_server`, and never writes it. It does not use
-  keys, and does not open the files next to it. No tool shows or changes the settings.
+  with the permission of the settings file, it therefore does not start any more after you take that permission away.
+- **While the server runs,** it looks before each call whether the file changed. When you turn `allow_writes` off, the
+  next call is already refused, and the tools that change the scene are not listed any more. That includes `undo_last` and
+  `save_stage`: what was changed before stays in memory. When you turn it on, that counts when the client starts the server
+  again, and the log says so once ([why](CONFIGURATION.md#changing-the-settings-while-lm-chat-is-open)). `save_on_exit` is
+  what the file says when the server ends. While the file is not valid JSON, the server goes on as it was.
+- The server uses only the group `file_server`, and never writes the file. It does not use keys, and does not open the
+  files next to it. No tool shows or changes the settings.
 
 In the rest of this page, "with `--allow-writes`" and "with `--save-on-exit`" also mean the setting.
 

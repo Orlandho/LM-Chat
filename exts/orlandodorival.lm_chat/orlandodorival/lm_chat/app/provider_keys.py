@@ -32,7 +32,8 @@ order is the one in which a failure between the steps loses no key and brings no
 - ``remove`` blanks the old one first. The other way round, it would be in use again.
 
 The file is changed as the settings file (``settings.change_file``): what LM Chat does not know in it stays,
-and a file that it cannot read is never overwritten. The program then goes on without those keys.
+and a file that it cannot read is never overwritten. The program then goes on without those keys. Nor is one
+overwritten that has a field twice (``_nothing_twice``): there, the last one counts.
 
 No error, log line or ``repr`` of this module has a key.
 """
@@ -47,10 +48,10 @@ from pathlib import Path
 from ..domain.errors import ConfigError
 from ..domain.values import JsonObject, JsonValue
 from ..providers.base import server_origin
-from ._files import corrupt_file, decode_json_object, encode_json, read_content
+from ._files import ObjectPairsHook, corrupt_file, decode_json_object, encode_json, read_content
+from .settings import KEYS_FILE as KEYS_FILE  # noqa: PLC0414 - this module is about that file
 from .settings import AppSettings, ProviderProfile, SavedKey, SettingsStore, change_file
 
-KEYS_FILE = "provider_keys.json"
 _KEYS, _KEY, _SERVER = "keys", "key", "server"
 
 
@@ -126,7 +127,7 @@ class ProviderKeys:
         """
         nothing_done = f"the key of {name!r} was not removed"
         with _told(nothing_done):
-            is_saved = name in _keys_of(self._path, self._read())
+            is_saved = name in _keys_of(self._path, self._read(_nothing_twice))
             has_old_key = self._is_in_the_settings(name)
             if has_old_key:
                 self._blank_in_the_settings(name)
@@ -154,16 +155,16 @@ class ProviderKeys:
         with _told(f"the saved key of {old!r} did not go to its new name, {new!r}; save it again there"):
             self._change(renamed)
 
-    def _read(self) -> JsonObject:
+    def _read(self, make_object: ObjectPairsHook | None = None) -> JsonObject:
         """The object of the file, or an empty one if there is no file. Raises ConfigError."""
         content = read_content(self._path, wait_for_lock=True)
-        return {} if content is None else decode_json_object(self._path, content, None, None)
+        return {} if content is None else decode_json_object(self._path, content, make_object, None)
 
     def _change(self, edit: Callable[[JsonObject], JsonObject]) -> None:
         """Write what ``edit`` makes of the entries by name. The rest of the file stays."""
 
         def edited(path: Path, before: bytes | None) -> tuple[None, bytes | None]:
-            data = {} if before is None else decode_json_object(path, before, None, None)
+            data = {} if before is None else decode_json_object(path, before, _nothing_twice, None)
             keys = _keys_of(path, data)
             changed = edit(keys)
             if changed == keys:
@@ -196,6 +197,24 @@ def _told(what: str) -> Generator[None, None, None]:
         yield
     except ConfigError as error:
         raise ConfigError(f"{what}: {error}") from None
+
+
+def _nothing_twice(pairs: list[tuple[str, JsonValue]]) -> JsonObject:
+    """An object of the file that will be written again. As in ``settings``, a field that it has twice stays.
+
+    All but the last of them would go, with the keys in them, such as a second ``keys`` that somebody pasted.
+
+    Raises:
+        ConfigError: there is such a field. The message names it, without a value.
+    """
+    last = dict(pairs)
+    for name, value in pairs:
+        if value is not last[name] and value != last[name]:
+            raise ConfigError(
+                f"{name!r} is in {KEYS_FILE} more than once, and only the last one counts; "
+                "put them together, or take one out"
+            )
+    return last
 
 
 def _keys_of(path: Path, data: JsonObject) -> JsonObject:

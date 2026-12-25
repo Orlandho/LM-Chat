@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from orlandodorival.lm_chat.app.settings import SettingsStore
-from orlandodorival.lm_chat.app.settings_file import FileServerSettings, read_file_server
+from orlandodorival.lm_chat.app.settings_file import FileServerInUse, FileServerSettings, read_file_server
 from orlandodorival.lm_chat.domain.errors import ConfigError
 
 KEY = "placeholder-key-0000"
@@ -174,3 +174,42 @@ def test_with_no_home_there_is_no_usual_file(
         "settings: no home folder is known for '~'",
         "settings: LM_CHAT_SETTINGS_PATH: no home folder is known for '~'",
     ]
+
+
+def _write(path: Path, *, allow_writes: object, save_on_exit: bool = False) -> None:
+    group = {"allow_writes": allow_writes, "save_on_exit": save_on_exit}
+    path.write_text(json.dumps({"file_server": group}), encoding="utf-8")
+
+
+def test_a_server_that_runs_loses_a_permission_and_never_gains_one(path: Path) -> None:
+    _write(path, allow_writes=True)
+    in_use = FileServerInUse(path)
+    assert (in_use.settings, in_use.look()) == (WRITES, WRITES)
+    _write(path, allow_writes=1)  # not valid, so off
+    assert in_use.look() == OFF
+    _write(path, allow_writes=True, save_on_exit=True)
+    assert in_use.look() == in_use.settings == FileServerSettings(allow_writes=False, save_on_exit=True)
+    assert FileServerInUse(path).settings == FileServerSettings(allow_writes=True, save_on_exit=True)
+
+
+def test_what_the_command_line_says_stays(path: Path) -> None:
+    _write(path, allow_writes=False)
+    in_use = FileServerInUse(path, allow_writes=True, save_on_exit=False)
+    for on in (True, False):
+        _write(path, allow_writes=on, save_on_exit=on)
+        assert in_use.look() == WRITES
+    path.unlink()
+    assert in_use.look() == WRITES
+
+
+def test_a_server_that_runs_goes_on_with_a_broken_file_and_says_so_once(
+    path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _write(path, allow_writes=True)
+    in_use = FileServerInUse(path)
+    path.write_text('{"file_server": ', encoding="utf-8")
+    for _call in range(3):
+        assert in_use.look() == WRITES
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
+    _write(path, allow_writes=False)
+    assert in_use.look() == OFF

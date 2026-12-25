@@ -127,8 +127,11 @@ SLOW = "settings: 'mcp_start_timeout_s' must be a number of seconds above 0, wit
             "settings: 'file_server' is not an object; the MCP server for a file only reads it",
         ),
         *[
-            (name, value, f"settings: '{name}' must be true or false, without quotes; it stays on")
-            for name in ("use_mcp_servers", "save_history")
+            (
+                "save_history",
+                value,
+                "settings: 'save_history' must be true or false, without quotes; it stays on",
+            )
             for value in ("false", 0, None)
         ],
         *[("mcp_start_timeout_s", value, SLOW) for value in ("30", 0, -1, True, None, [30])],
@@ -144,12 +147,31 @@ def test_what_is_not_valid_gives_no_permission_and_has_a_warning(
     assert caplog.messages == [warning]  # it names the valid values, not the one of the file
 
 
+@pytest.mark.parametrize("value", ["true", "false", 1, 0, None, [True], KEY], ids=repr)
+def test_no_mcp_server_starts_with_a_switch_that_is_not_true_or_false(
+    store: SettingsStore, caplog: pytest.LogCaptureFixture, value: object
+) -> None:
+    """They are programs (LMCHAT-126). Without the field they start, as before 2.2."""
+    assert _load(store, {**V2, "use_mcp_servers": value}) == replace(
+        default_settings(), use_mcp_servers=False
+    )
+    assert caplog.messages == [
+        "settings: 'use_mcp_servers' must be true or false, without quotes; it stays off"
+    ]
+
+
 @pytest.mark.parametrize(
     ("fields", "expected", "warning"),
     [
         ('"allow_python": true, "allow_python": true', {"allow_python": True}, ""),
         ('"allow_python": false, "allow_python": true', {}, "'allow_python' is in the file more than once"),
         ('"allow_python": true, "allow_python": 1', {}, "'allow_python' is in the file more than once"),
+        ('"use_mcp_servers": true, "use_mcp_servers": true', {}, ""),
+        (
+            '"use_mcp_servers": false, "use_mcp_servers": true',
+            {"use_mcp_servers": False},
+            "'use_mcp_servers' is in the file more than once; it stays off",
+        ),
         (
             '"stage_changes": "approve-writes", "stage_changes": "approve-writes"',
             {"stage_changes": StageChanges.APPROVE_WRITES},
@@ -205,7 +227,7 @@ def test_a_permission_that_the_file_has_twice_counts_only_if_all_allow_the_same(
     warning: str,
 ) -> None:
     loaded = _load(store, f'{{"schema_version": 2, {fields}}}')
-    for name in ("stage_changes", "allow_python", "file_server"):
+    for name in ("stage_changes", "allow_python", "use_mcp_servers", "file_server"):
         assert getattr(loaded, name) == expected.get(name, getattr(default_settings(), name)), name
     assert warning in caplog.text
     assert len(caplog.records) == bool(warning)
