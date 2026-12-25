@@ -86,7 +86,8 @@ def test_an_app_without_an_interface_can_load_the_extension() -> None:
     optional = {name for name, options in data["dependencies"].items() if options.get("optional")}
     interface = {"omni.ui", "omni.kit.uiapp", "omni.kit.mainwindow"}
     interface |= {"omni.kit.menu.utils", "omni.kit.actions.core"}  # an app with a window can lack them too
-    assert optional == interface | {"omni.client"}
+    # The physics engine is not here: LM Chat looks for it each time that a scene plays.
+    assert optional == interface | {"omni.client", "omni.timeline"}
     (with_window,) = (test for test in data["test"] if test.get("name") != "startup")
     assert "omni.kit.uiapp" in with_window["dependencies"]
     # With it, no Kit test would start where Kit has no copy of that menu. The test of it asks for it itself.
