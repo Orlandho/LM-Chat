@@ -11,22 +11,28 @@ nothing plays that costs one question to the timeline.
   anybody. The user is asked about it, with its code, the first time that the scene plays. A no holds until
   another stage is opened. Without a window there is nobody to ask, so it does not run.
 - With Python off in the settings no program runs, also one that was approved before.
-- What cannot run is said in the chat, once for each time that the scene plays.
+- What cannot run is said in the chat, once for each time that the scene plays, and at most ``MAX_TOLD`` lines
+  of it: a scene can have thousands of broken reactions.
+- An error of LM Chat itself stops the logic until the scene stops. It does not come back in each frame.
 
-``play`` is what the tool ``play_scene`` does: it presses Play and Stop itself, and says what moved.
+``play`` is what the tool ``play_scene`` does: it presses Play and Stop itself, and says what moved. A scene
+that is shorter than that starts again at its end, as it does for the user: physics goes on through that, and
+only Stop resets it. To make it longer instead would write to the user's stage.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import logging
+import sys
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from enum import Enum, auto
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, NoReturn, Protocol, cast
 
-from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest
+from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest, DecidedBy
 from ..domain.errors import SceneUnavailableError
 from ..domain.scene import PlayReport
 from ..domain.tools import ToolEffect
@@ -40,8 +46,17 @@ if TYPE_CHECKING:  # what imports pxr is loaded when the first scene plays
 
 _LOG = logging.getLogger(__name__)
 _SLOW = 4.0  # a scene can play slower than the clock. After this many times the seconds, the look ends.
+_LONGEST = 90.0  # and after this many seconds in any case: a tool has 120 of them (``AgentBudgets``)
 _START_FRAMES = 30  # how many frames Kit may take to start or to stop the timeline
-_NO_PROGRAMS = "This scene has a program that did not run: {why}."
+_SETTLE_FRAMES = 3  # how many an engine that was just turned on gets, to look at the stage that is open
+MAX_TOLD = 10
+"""How many problems the chat, or the model, hears about each time that the scene plays."""
+
+_FAILED = (
+    "an error of LM Chat itself, which is in the log of Omniverse, stopped the reactions and the programs. "
+    "Stop the scene and play it again to try once more"
+)
+_ENDED_ITSELF = "a program called exit, which stopped the reactions and the programs"
 
 
 class PlayState(Enum):
@@ -62,7 +77,10 @@ class Engine(Enum):
 
 
 class Timeline(Protocol):
-    """The timeline of Kit. All calls happen on the main thread."""
+    """The timeline of Kit. All calls happen on the main thread.
+
+    What it is asked to do counts from the next frame, as in Kit.
+    """
 
     def state(self) -> PlayState:
         """What it does now."""
@@ -80,8 +98,12 @@ class Timeline(Protocol):
         """Press Stop."""
         ...
 
-    def hold_end(self, seconds: float) -> Callable[[], None]:
-        """Do not come to the end, or start again, before ``seconds``. Returns what puts that back."""
+    def to_start(self) -> None:
+        """Go to the start of the scene: the user can have moved to another moment of it."""
+        ...
+
+    def keep_playing(self) -> Callable[[], None]:
+        """Start again at the end of the scene, and do not stop there. Returns what puts that back."""
         ...
 
     def next_frame(self) -> Awaitable[None]:
@@ -100,6 +122,10 @@ class Simulation(Protocol):
         """Turn it on until Omniverse closes. False if it did not start."""
         ...
 
+    def is_running(self) -> bool:
+        """Whether it moves the bodies of the scene now."""
+        ...
+
     @property
     def pose_of(self) -> PoseOf:
         """See ``scene.scene_player.PoseOf``."""
@@ -111,20 +137,70 @@ _TURNS_ON = (
     f"It also turns on the physics engine of this Omniverse ({ENGINE_NAME}), which is off now, until "
     "Omniverse closes."
 )
+_WAS_PAUSED = "The scene is paused now. It starts again from its beginning, and it is stopped afterwards."
 _ENGINE_OFF = (
-    f"This scene has physics, and the physics engine of this Omniverse ({ENGINE_NAME}) is off, so nothing "
-    "falls. Ask the AI to play the scene, which turns it on, or turn it on in the menu Window > Extensions."
+    f"this scene has physics, and the physics engine of this Omniverse ({ENGINE_NAME}) is off, so nothing "
+    "falls. Ask the AI to play the scene, which turns it on, or turn it on in the menu Window > Extensions"
 )
 _ENGINE_MISSING = (
     f"this Omniverse has no physics engine ({ENGINE_NAME}), so nothing falls, collides or turns on a joint. "
     "Keys, reactions and programs do run"
 )
+_ENGINE_DID_NOT_START = f"the physics engine ({ENGINE_NAME}) did not start, so nothing falls or collides"
+_ENGINE_DID_NOT_RUN = (
+    f"the physics engine ({ENGINE_NAME}) is on and did not simulate this scene. If it was turned on just "
+    "now, stop the scene and play it again, or save the scene and open it again"
+)
+
+_NOT_YET = "the user has not approved its code"
+_REFUSED = "the user did not allow its code"
+_NOBODY_TO_ASK = "there is no window in which the user could approve its code"
+_BY_SETTING = {
+    DecidedBy.SETTING_DENY_ALL: "the settings of LM Chat refuse all changes and code (stage_changes)",
+    DecidedBy.SETTING_PYTHON_OFF: "Python is off in the settings of LM Chat",
+}
+
+
+# --------------------------------------------------------------------------- the end of a program
+
+
+def _exit(status: object = None, /) -> NoReturn:
+    """``sys.exit`` without what Kit's does: it closes Omniverse."""
+    raise SystemExit(status)
+
+
+EXIT_NAMES: dict[str, object] = {"exit": _exit, "quit": _exit}
+"""For the names of a program."""
+
+
+@contextlib.contextmanager
+def contained_exit() -> Generator[None]:
+    """While a program of the scene runs, ``sys.exit`` ends the program, and not Omniverse."""
+    own, sys.exit = sys.exit, _exit
+    try:
+        yield
+    finally:
+        sys.exit = own
+
+
+# --------------------------------------------------------------------------- the playback
+
+
+class _Report:
+    """What ``play`` tells the model about the stage ``key``. The chat does not hear it then."""
+
+    def __init__(self, key: object, problems: list[str]) -> None:
+        self.key = key
+        self.problems = problems
+        self.changed: dict[str, None] = {}  # the attributes that the logic wrote, each once
+        self.simulated = False
 
 
 class Playback(ScenePlay):
     """See the module docstring.
 
-    ``gate`` None: there is nobody to ask. ``notify`` says something in the chat.
+    ``gate`` None: there is nobody to ask. ``no_python`` says why no program may run now, and is empty if they
+    may. ``notify`` says something in the chat.
     """
 
     def __init__(
@@ -135,7 +211,7 @@ class Playback(ScenePlay):
         stage: Callable[[], object],
         stage_key: Callable[[], object],
         gate: ApprovalGate | None,
-        may_use_python: Callable[[], bool],
+        no_python: Callable[[], str],
         notify: Callable[[str], None],
         names: Mapping[str, object] | None = None,
         approved: ApprovedPrograms | None = None,
@@ -148,19 +224,22 @@ class Playback(ScenePlay):
         self._stage = stage
         self._stage_key = stage_key
         self._gate = gate
-        self._may_use_python = may_use_python
+        self._no_python = no_python
         self._notify = notify
-        self._names = names
+        self._names = {**EXIT_NAMES, **(names or {})}
         self._clock = clock
         self._player: ScenePlayer | None = None
-        self._key: object = None  # of the stage that the player is for
+        self._key: object = None  # of the stage that played last
         self._last = 0.0
-        self._said = 0  # how many of the player's problems the user knows
+        self._failed = False  # an error of our own ended the logic, until the scene stops
+        self._told: list[str] = []  # the problems that the user, or the model, knows since the scene plays
+        self._not_run: dict[str, str] = {}  # the programs of the scene that do not run, and why
         self._refused: set[str] = set()  # the digests that the user said no to, on this stage
         self._refused_on: object = None
         self._asking: asyncio.Task[None] | None = None
+        self._asking_on: object = None
         self._numbers = itertools.count(1)
-        self._watched = False  # ``play`` runs, and tells the model what did not run
+        self._report: _Report | None = None  # while ``play`` runs
 
     # ------------------------------------------------------------------ each frame
 
@@ -168,31 +247,46 @@ class Playback(ScenePlay):
         """A frame was drawn. Never raises: an error stops the logic of the scene, and not the frames."""
         try:
             self._tick()
-        except Exception:
-            _LOG.exception("LM Chat stopped the logic of the scene")
+        except (Exception, SystemExit) as error:
             player, self._player = self._player, None
             if player is not None:
                 _put_back(player)
+            if self._failed:  # the log has it already: this can happen in each frame
+                return
+            self._failed = True
+            if isinstance(error, SystemExit):  # a mistake of the program, and not an error of LM Chat
+                _LOG.warning("LM Chat: %s", _ENDED_ITSELF)
+            else:
+                _LOG.exception("LM Chat stopped the logic of the scene")
+            with contextlib.suppress(Exception):
+                self._tell([_ENDED_ITSELF if isinstance(error, SystemExit) else _FAILED])
 
     def _tick(self) -> None:
         state = self._timeline.state()
         if state is PlayState.STOPPED:
             self.end()
+            self._forget_this_play()
             return
-        if self._player is not None and self._key != self._stage_key():
-            self.end()  # another stage is open. This one is gone or going, and nobody sees it
-        if state is PlayState.PAUSED:
+        key = self._stage_key()
+        if key != self._key:  # another stage is open. The one before is gone or going, and nobody sees it
+            self.end()
+            self._forget_this_play()
+            self._key = key
+        if state is PlayState.PAUSED or self._failed:
             return
         now = self._timeline.seconds()
         if self._player is None:
             self._begin(now)
             return
         dt, self._last = now - self._last, now
-        if dt < 0:  # it came to its end and started again
-            dt = 0.0
-        if dt and self._player.has_work:
-            self._player.step(dt)
-            self._say_problems()
+        if dt > 0 and self._player.has_work:  # it is less when the scene came to its end and started again
+            with contained_exit():
+                self._player.step(dt, _time_code(self._stage(), now))
+            self._tell(self._player.problems)
+
+    def _forget_this_play(self) -> None:
+        self._failed = False
+        self._told.clear()
 
     def _begin(self, now: float) -> None:
         from ..scene.scene_player import ScenePlayer  # noqa: PLC0415 - see the top
@@ -200,25 +294,27 @@ class Playback(ScenePlay):
         stage = self._stage()
         if stage is None:
             return
-        python = self._may_use_python()
+        no_python = self._no_python()
         player = ScenePlayer(
             stage,
-            may_run=lambda program: python and self.approved.covers(program),
+            may_run=lambda program: not no_python and self.approved.covers(program),
             pose_of=self._simulation.pose_of,
             names=self._names,
         )
-        self._player, self._key, self._last, self._said = player, self._stage_key(), now, 0
+        self._player, self._last = player, now
         if player.has_work:
-            player.start()
-        self._say_problems()
+            with contained_exit():
+                player.start()
+        self._tell(player.problems)
+        self._not_run = {}
         if player.not_approved:
-            self._ask_about(player.not_approved, python=python)
-        if not self._watched and self._simulation.engine() is not Engine.ON and _needs_physics(stage):
-            missing = self._simulation.engine() is Engine.MISSING
-            self._notify(f"In this scene, {_ENGINE_MISSING}." if missing else _ENGINE_OFF)
+            self._ask_about(player.not_approved, no_python)
+        if self._watched is None and self._simulation.engine() is not Engine.ON and _needs_physics(stage):
+            self._tell([_ENGINE_MISSING if self._simulation.engine() is Engine.MISSING else _ENGINE_OFF])
 
     def end(self) -> None:
         """The scene stopped, or it closes: put everything back."""
+        self._note_changes()
         player, self._player = self._player, None
         if player is not None:
             _put_back(player)
@@ -230,41 +326,67 @@ class Playback(ScenePlay):
             self._asking = None
         self.end()
 
-    def _say_problems(self) -> None:
-        player = self._player
-        if player is None or self._watched:
-            return
-        for problem in player.problems[self._said :]:
-            self._notify(f"In this scene, {problem}")
-        self._said = len(player.problems)
+    @property
+    def _watched(self) -> _Report | None:
+        """The report of ``play``, if it is about the stage that plays now."""
+        report = self._report
+        return report if report is not None and report.key == self._key else None
+
+    def _tell(self, problems: Sequence[str]) -> None:
+        """Say each of ``problems`` once: to the model if ``play`` runs, and otherwise in the chat."""
+        for problem in problems:
+            if len(self._told) > MAX_TOLD:
+                return
+            if problem in self._told:
+                continue
+            self._told.append(problem)
+            text = problem if len(self._told) <= MAX_TOLD else "there are more problems than these"
+            if self._watched is not None:
+                self._watched.problems.append(text)
+            else:
+                self._notify(f"In this scene, {text}.")
+
+    def _note_changes(self) -> None:
+        """Keep what the logic changed for ``play``, before it is put back."""
+        if self._watched is not None and self._player is not None:
+            self._watched.changed.update(dict.fromkeys(self._player.changed()))
 
     # ------------------------------------------------------------------ a program that came with the scene
 
-    def _ask_about(self, programs: Sequence[Program], *, python: bool) -> None:
+    def _ask_about(self, programs: Sequence[Program], no_python: str) -> None:
+        """Say why ``programs`` do not run, or ask about those that the user has not said no to."""
         if self._refused_on != self._key:
             self._refused, self._refused_on = set(), self._key
         waiting = [program for program in programs if program.digest not in self._refused]
-        if not waiting or (self._asking is not None and not self._asking.done()):
-            return
-        if not python:
-            self._refused.update(program.digest for program in waiting)
-            self._notify(_NO_PROGRAMS.format(why="Python is off in the settings of LM Chat"))
-        elif self._gate is None:
-            self._refused.update(program.digest for program in waiting)
-            self._notify(_NO_PROGRAMS.format(why="there is no window in which the user could approve it"))
-        else:
-            self._asking = asyncio.ensure_future(self._ask(self._gate, waiting, self._key))
+        why = no_python or ("" if self._gate is not None else _NOBODY_TO_ASK)
+        for program in programs:
+            self._not_run[program.path] = why or (_NOT_YET if program in waiting else _REFUSED)
+        if why:
+            self._say_not_run()
+        elif self._gate is not None and waiting:
+            if self._asking is not None and not self._asking.done():
+                if self._asking_on == self._key:
+                    return
+                self._asking.cancel()  # it is about a stage that is not open any more
+            self._asking_on = self._key
+            asking = self._ask(self._gate, waiting[:MAX_TOLD], self._key)
+            self._asking = asyncio.ensure_future(asking)
+
+    def _say_not_run(self) -> None:
+        self._tell([f"{path} did not run: {why}" for path, why in self._not_run.items()])
 
     async def _ask(self, gate: ApprovalGate, programs: Sequence[Program], key: object) -> None:
         """Ask about each program. With a yes, the logic of the scene starts again, with it."""
         added = False
         for program in programs:
+            decided: list[DecidedBy] = []
             request = ApprovalRequest(
                 f"play-{next(self._numbers)}",
                 RUN_PROGRAM,
                 ToolEffect.EXTERNAL,
                 program_preview(program.path, program.code),
                 "{}",
+                tell=decided.append,
                 on_stage=True,
             )
             try:
@@ -275,8 +397,14 @@ class Playback(ScenePlay):
             if decision is ApprovalDecision.APPROVED:
                 self.approved.add(program.code)
                 added = True
-            else:
+            elif key != self._key:
+                return
+            elif decision is ApprovalDecision.DENIED:
                 self._refused.add(program.digest)
+                self._not_run[program.path] = _REFUSED
+            elif decided and (why := _BY_SETTING.get(decided[-1])):  # nobody was asked, so it is no answer
+                self._not_run[program.path] = why
+                self._say_not_run()
         if added and key == self._key and self._player is not None:
             self.end()  # the next frame starts it again
 
@@ -285,8 +413,11 @@ class Playback(ScenePlay):
     def notes(self) -> tuple[str, ...]:
         """See ``ScenePlay.notes``."""
         stage = self._stage()
-        off = stage is not None and self._simulation.engine() is Engine.OFF and _needs_physics(stage)
-        return (_TURNS_ON,) if off else ()
+        if stage is None:
+            return ()
+        paused = (_WAS_PAUSED,) if self._timeline.state() is PlayState.PAUSED else ()
+        off = self._simulation.engine() is Engine.OFF and _needs_physics(stage)
+        return (*paused, _TURNS_ON) if off else paused
 
     async def play(self, seconds: float) -> PlayReport:
         """See ``ScenePlay.play``."""
@@ -295,47 +426,58 @@ class Playback(ScenePlay):
         stage, key = self._stage(), self._stage_key()
         if stage is None:
             raise SceneUnavailableError("no stage is open")
-        problems = self._ready_to_simulate(stage)
+        needs_physics = _needs_physics(stage)
+        report = _Report(key, await self._ready_to_simulate() if needs_physics else [])
+        simulates = needs_physics and self._simulation.engine() is Engine.ON
         was_playing = self._timeline.state() is PlayState.PLAYING
-        put_back = self._timeline.hold_end(seconds + 1)
-        self._watched = True
+        put_back = self._timeline.keep_playing()
+        self._report = report
         try:
-            if not was_playing:
+            if was_playing:
+                report.problems.extend(problem for problem in self._told if problem != _ENGINE_OFF)
+            else:
                 await self._until(PlayState.STOPPED, self._timeline.stop)
                 self.end()
+                self._not_run = {}
+                self._timeline.to_start()
             watcher = Watcher(stage, self._simulation.pose_of)
             if not was_playing:
                 await self._until(PlayState.PLAYING, self._timeline.play)
-            played = await self._look(watcher, seconds, key)
-            changed: tuple[str, ...] = ()
-            if self._player is not None:
-                problems.extend(self._player.problems)
-                problems.extend(
-                    f"{program.path} did not run: the user has not approved its code"
-                    for program in self._player.not_approved
-                )
-                changed = self._player.changed()
+            played, why = await self._look(watcher, report, seconds)
+            self._note_changes()
         finally:
             if not was_playing:
                 self._timeline.stop()
             put_back()
-            self._watched = False
+            self._report = None
         if not was_playing:
             await self._until(PlayState.STOPPED, self._timeline.stop)
-        if played < seconds / 2:
-            problems.append(f"it played for {played:.3g} s only")
+            await self._timeline.next_frame()  # the engine puts the bodies back in this one
+        problems = report.problems
+        if self._key == key:
+            not_run = [f"{path} did not run: {reason}" for path, reason in self._not_run.items()]
+            problems.extend(problem for problem in not_run[:MAX_TOLD] if problem not in problems)
+        if simulates and played and not report.simulated:
+            problems.append(_ENGINE_DID_NOT_RUN)
+        if why:
+            problems.append(f"it played for {played:.3g} s only: {why}")
         moved, still = watcher.report()
-        others = tuple(path for path in changed if ".xformOp" not in path)
+        others = tuple(path for path in report.changed if ".xformOp" not in path)
         return PlayReport(played, moved, still, others, tuple(problems))
 
-    def _ready_to_simulate(self, stage: object) -> list[str]:
-        """Turn the engine on if the scene needs it, as ``notes`` told the user. Returns why it cannot run."""
-        engine = self._simulation.engine()
-        if engine is Engine.ON or not _needs_physics(stage):
-            return []
-        if engine is Engine.MISSING:
-            return [_ENGINE_MISSING]
-        return [] if self._simulation.turn_on() else [f"the physics engine ({ENGINE_NAME}) did not start"]
+    async def _ready_to_simulate(self) -> list[str]:
+        """Turn the engine on if it is off, as ``notes`` told the user. Returns why it cannot run."""
+        match self._simulation.engine():
+            case Engine.ON:
+                return []
+            case Engine.MISSING:
+                return [_ENGINE_MISSING]
+            case Engine.OFF:
+                if not self._simulation.turn_on():
+                    return [_ENGINE_DID_NOT_START]
+        for _ in range(_SETTLE_FRAMES):
+            await self._timeline.next_frame()
+        return []
 
     async def _until(self, state: PlayState, press: Callable[[], None]) -> None:
         """Press the button, and wait until the timeline did it."""
@@ -347,18 +489,33 @@ class Playback(ScenePlay):
             if self._timeline.state() is state:
                 return
 
-    async def _look(self, watcher: Watcher, seconds: float, key: object) -> float:
-        """Look at the scene in each frame until it played for ``seconds``. Returns for how long it did."""
+    async def _look(self, watcher: Watcher, report: _Report, seconds: float) -> tuple[float, str]:
+        """Look at the scene in each frame until it played for ``seconds``.
+
+        Returns for how long it did, and why if that is less.
+        """
         played, last = 0.0, self._timeline.seconds()
-        deadline = self._clock() + _SLOW * seconds
-        while played < seconds and self._clock() < deadline:
+        if self._timeline.state() is not PlayState.PLAYING:
+            return played, "it did not start"
+        deadline = self._clock() + min(_SLOW * seconds, _LONGEST)
+        while played < seconds:
+            if self._clock() >= deadline:
+                return played, "it plays more slowly than the clock here"
             await self._timeline.next_frame()
-            if self._timeline.state() is not PlayState.PLAYING or self._stage_key() != key:
-                break  # the user pressed Stop, or opened another stage
+            if self._stage_key() != report.key:
+                return played, "another stage was opened, or the stage was closed"
+            if self._timeline.state() is not PlayState.PLAYING:
+                return played, "it was stopped or paused"
             now = self._timeline.seconds()
             played, last = played + max(0.0, now - last), now
-            watcher.look(now)
-        return played
+            report.simulated = report.simulated or self._simulation.is_running()
+            watcher.look(_time_code(self._stage(), now))
+        return played, ""
+
+
+def _time_code(stage: object, seconds: float) -> float:
+    """The time code of ``stage`` at which the timeline is at ``seconds``."""
+    return seconds * float(cast("Any", stage).GetTimeCodesPerSecond())
 
 
 def _needs_physics(stage: object) -> bool:
@@ -369,6 +526,7 @@ def _needs_physics(stage: object) -> bool:
 
 def _put_back(player: ScenePlayer) -> None:
     try:
-        player.stop()
-    except Exception:  # its stage can be closed already
+        with contained_exit():
+            player.stop()
+    except (Exception, SystemExit):  # its stage can be closed already
         _LOG.debug("could not put the scene back", exc_info=True)

@@ -36,6 +36,9 @@ name = "orlandodorival.lm_chat.kit"
 "omni.kit.usd_undo" = {}  # UsdLayerUndo, for the exact undo of SetTransform
 "omni.usd" = {}
 "omni.client" = { optional = true }  # asset search folders; only two tools need them
+# LM Chat plays the logic of a scene with it, and looks for it once, when it starts. Kit starts it before LM
+# Chat if the app has it, as every app that opens stages should. Without it, all the rest of LM Chat works.
+"omni.timeline" = { optional = true }
 # Only the window needs these. Kit does not enable an optional dependency, but starts it before LM Chat
 # if the app has it, as every app with an interface does.
 "omni.kit.uiapp" = { optional = true }

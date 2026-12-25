@@ -111,6 +111,7 @@ from ..scene.usd_author import Authored
 from ..scene.usd_before import values_before
 from ..scene.usd_motion import motion_report, plan_motion
 from ..scene.usd_values import coerce_attribute_value, kit_rotation, to_vec3d
+from ._playback import EXIT_NAMES, contained_exit
 from .undo import AtomicUndoGroup, last_undo_entry
 
 try:
@@ -308,7 +309,11 @@ class KitSceneGateway(SceneGateway):
 
     def try_program(self, path: str) -> ProgramTrial | None:
         """See ``SceneGateway.try_program``. It runs in the Kit process, before the next frame is drawn."""
-        return try_program(self._stage(), path, names={"omni": omni})
+        try:
+            with contained_exit():
+                return try_program(self._stage(), path, names={"omni": omni, **EXIT_NAMES})
+        except SystemExit:
+            return ProgramTrial("SystemExit: a program must not end itself. Let update return instead")
 
     def _stage(self) -> object:
         """Return the context's ``Usd.Stage``; typed ``object`` because kit/ does not import pxr."""

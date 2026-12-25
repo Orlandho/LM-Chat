@@ -382,7 +382,7 @@ class LMChatExtension(omni.ext.IExt):
         else:
             self._controller.bind_view(LogView())
         self._playback = make_playback(
-            gate=self._approval, may_use_python=self._may_use_python, notify=self._controller.notify
+            gate=self._approval, no_python=self._no_python, notify=self._controller.notify
         )
         self._controller.restore_latest()
         if notice:
@@ -434,10 +434,12 @@ class LMChatExtension(omni.ext.IExt):
         self._live_panel = LivePanel(self._live, self._window.show_other_ais)
         self._live.bind_view(self._live_panel)
 
-    def _may_use_python(self) -> bool:
-        """Whether the settings in use let code run, so also the programs of a scene."""
+    def _no_python(self) -> str:
+        """Why no program of a scene may run now: they need the setting of ``run_python``. Empty: they may."""
         services = self._connection.services
-        return services is not None and PYTHON_TOOL in services.tool_names
+        if services is None:  # so nobody has read what the settings say
+            return "LM Chat is not connected to a model yet, and until then it runs no code"
+        return "" if PYTHON_TOOL in services.tool_names else "Python is off in the settings of LM Chat"
 
     def _mcp_servers(self) -> tuple[McpServerState, ...]:
         """How the MCP servers of the chat are doing now."""
