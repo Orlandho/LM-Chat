@@ -5,9 +5,11 @@
 ``LivePanel`` draws two things, and passes the clicks on:
 
 - the section "Other AIs (MCP)" of the chat window: the switch, the state, and the lines to paste;
-- a window for each question about a change, on top of the others like the prompt of the chat, so that it
-  is seen when the chat window is closed or behind another tab. It says that another AI asks, and has the
-  button that turns the server off. A second, smaller window says why a question went away.
+- a window for each question about a change, on top of the others, so that it is seen when the chat window is
+  closed or behind another tab. The chat asks about its own changes with a card inside it (``kit.approval``),
+  and this is a window of its own on purpose: who asks cannot be mixed up. It says that another AI asks, and
+  has the button that turns the server off, and no box to approve anything in advance. A second window says
+  why a question went away.
 
 No window is destroyed at the moment when it goes away, because that can be inside the click on one of its own
 buttons. It is only hidden, and destroyed before the next one is made, or with the panel.
@@ -26,17 +28,16 @@ from omni import ui
 from ..app.live import LiveController, LiveState, LiveView
 from ..live_server.questions import Question
 from ._display import displayable
+from ._theme import ASK_WINDOW_STYLE, STYLE
+from .approval import arguments_fold, detail_box
 
 SECTION_TITLE = "Other AIs (MCP)"
 QUESTION_TITLE = "LM Chat: another AI asks"
 NOTICE_TITLE = "LM Chat: about another AI"
 
-_STYLE = {
-    "Label::title": {"font_size": 18},
-    "Label::other_ai": {"color": 0xFF40C0FF},
-    "Label::effect": {"color": 0xFF3FB0FF},
-    "Label::warning": {"color": 0xFF5050FF},
-}
+_WIDTH = 560
+_CONTENT_WIDTH = 540
+"""``auto_resize`` fits the window to its content, and ignores the width that the window asks for."""
 
 
 class _Popup:
@@ -47,7 +48,7 @@ class _Popup:
         self._hiding = False
         window = ui.Window(
             title,
-            width=560,
+            width=_WIDTH,
             height=0,
             auto_resize=True,
             flags=ui.WINDOW_FLAGS_NO_COLLAPSE | ui.WINDOW_FLAGS_NO_DOCKING,
@@ -55,7 +56,8 @@ class _Popup:
         )
         self._window = window
         try:
-            with window.frame:
+            window.frame.set_style(ASK_WINDOW_STYLE)
+            with window.frame, ui.VStack(width=ui.Pixel(_CONTENT_WIDTH), height=0, spacing=8, style=STYLE):
                 build()
         except BaseException:
             self.destroy()  # half a question must not stay on the screen, with nobody behind it
@@ -263,70 +265,66 @@ class LivePanel(LiveView):
 
     def _build_question(self, question: Question) -> None:
         questions = self._controller.questions
-        with ui.VStack(spacing=6, height=0, style=_STYLE):
-            ui.Label("Another AI asks to change the open stage", name="title", height=0)
+        ui.Label("Another AI asks to change the open stage", name="ask_title", word_wrap=True, height=0)
+        ui.Label(
+            f"It is not the chat of LM Chat. {displayable(question.who)}",
+            name="ask_warning",
+            word_wrap=True,
+            hide_text_after_hash=False,
+            height=0,
+            identifier="lm_chat_live_question_who",
+        )
+        if question.before:
             ui.Label(
-                f"It is not the chat of LM Chat. {displayable(question.who)}",
-                name="other_ai",
+                displayable(question.before),
+                name="ask",
                 word_wrap=True,
                 hide_text_after_hash=False,
                 height=0,
-                identifier="lm_chat_live_question_who",
             )
-            if question.before:
-                ui.Label(displayable(question.before), word_wrap=True, hide_text_after_hash=False, height=0)
+        ui.Label(
+            f"{question.tool_name}: changes the open stage. The whole batch is one undo step.",
+            name="ask",
+            word_wrap=True,
+            height=0,
+        )
+        if question.warning:
             ui.Label(
-                f"{question.tool_name}: changes the open stage. The whole batch is one undo step.",
-                name="effect",
+                displayable(question.warning),
+                name="ask_warning",
                 word_wrap=True,
+                hide_text_after_hash=False,
                 height=0,
+                identifier="lm_chat_live_question_warning",
             )
-            if question.warning:
-                ui.Label(
-                    displayable(question.warning),
-                    name="warning",
-                    word_wrap=True,
-                    hide_text_after_hash=False,
-                    height=0,
-                    identifier="lm_chat_live_question_warning",
-                )
-            with ui.ScrollingFrame(height=ui.Pixel(180)):
-                ui.Label(
-                    displayable(question.summary),
-                    word_wrap=True,
-                    hide_text_after_hash=False,
-                    identifier="lm_chat_live_question_summary",
-                )
-            with ui.CollapsableFrame("Arguments", collapsed=True, height=0):
-                ui.StringField(
-                    ui.SimpleStringModel(displayable(question.arguments)),
-                    multiline=True,
-                    read_only=True,
-                    height=ui.Pixel(140),
-                )
-            self._progress = ui.Label(
-                "", hide_text_after_hash=False, height=0, identifier="lm_chat_live_question_progress"
+        detail_box(question.summary, _CONTENT_WIDTH, "lm_chat_live_question_summary")
+        arguments_fold(question.arguments)
+        self._progress = ui.Label(
+            "", name="ask", hide_text_after_hash=False, height=0, identifier="lm_chat_live_question_progress"
+        )
+        with ui.HStack(height=30, spacing=8):
+            ui.Button(
+                "Turn off for other AIs",
+                name="deny",
+                width=170,
+                identifier="lm_chat_live_question_stop",
+                clicked_fn=partial(self._controller.switch, on=False),
             )
-            with ui.HStack(height=0, spacing=8):
-                ui.Button(
-                    "Turn off for other AIs",
-                    width=170,
-                    identifier="lm_chat_live_question_stop",
-                    clicked_fn=partial(self._controller.switch, on=False),
-                )
-                ui.Spacer()
-                ui.Button(
-                    "Deny",
-                    width=100,
-                    identifier="lm_chat_live_question_deny",
-                    clicked_fn=partial(questions.answer, question.number, approve=False),
-                )
-                ui.Button(
-                    "Approve",
-                    width=100,
-                    identifier="lm_chat_live_question_approve",
-                    clicked_fn=partial(questions.answer, question.number, approve=True),
-                )
+            ui.Spacer()
+            ui.Button(
+                "Deny",
+                name="deny",
+                width=90,
+                identifier="lm_chat_live_question_deny",
+                clicked_fn=partial(questions.answer, question.number, approve=False),
+            )
+            ui.Button(
+                "Approve",
+                name="approve",
+                width=90,
+                identifier="lm_chat_live_question_approve",
+                clicked_fn=partial(questions.answer, question.number, approve=True),
+            )
 
     def show_progress(self, seconds_left: int, waiting: int) -> None:
         """See ``QuestionView.show_progress``."""
@@ -345,22 +343,23 @@ class LivePanel(LiveView):
         )
 
     def _build_notice(self, text: str) -> None:
-        with ui.VStack(spacing=8, height=0, style=_STYLE):
-            ui.Label(
-                displayable(text),
-                word_wrap=True,
-                hide_text_after_hash=False,
-                height=0,
-                identifier="lm_chat_live_notice",
+        ui.Label(
+            displayable(text),
+            name="ask",
+            word_wrap=True,
+            hide_text_after_hash=False,
+            height=0,
+            identifier="lm_chat_live_notice",
+        )
+        with ui.HStack(height=30):
+            ui.Spacer()
+            ui.Button(
+                "Close",
+                name="deny",
+                width=90,
+                identifier="lm_chat_live_notice_close",
+                clicked_fn=self._on_close_notice,
             )
-            with ui.HStack(height=0):
-                ui.Spacer()
-                ui.Button(
-                    "Close",
-                    width=100,
-                    identifier="lm_chat_live_notice_close",
-                    clicked_fn=self._on_close_notice,
-                )
 
     def _on_close_notice(self) -> None:
         if self._popup is not None:

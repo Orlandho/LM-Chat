@@ -226,6 +226,8 @@ class TestLiveServer(omni.kit.test.AsyncTestCase):
         summary: str = shown.text
         self.assertIn(_BOX, summary)
         self.assertFalse(shown.hide_text_after_hash)  # "##" in one operation must not hide the next ones
+        self.assertGreater(shown.computed_width, 500)  # also in the first question
+        self.assertGreater(ui.Workspace.get_window(QUESTION_TITLE).width, 540)
 
         await self._click("approve")
         done, text = await asyncio.wait_for(answer, timeout=10)
@@ -261,7 +263,7 @@ class TestLiveServer(omni.kit.test.AsyncTestCase):
         self._assert_nothing_changed()
 
     async def test_closing_the_question_says_no(self) -> None:
-        """As with the prompt of the chat. This change names another machine, and the question warns of it."""
+        """As closing the chat while it asks does. This change names another machine, and it warns of that."""
         texture = {"path": _BOX, "name": "inputs:file", "value": "https://host.invalid/a.png"}
         ops = [*_MAKE_BOX["ops"], {"action": "set_attribute", **texture}]
         answer = asyncio.ensure_future(self._ai.call("apply_scene_ops", {"ops": ops}))

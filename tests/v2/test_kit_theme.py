@@ -97,6 +97,7 @@ def test_errors_notices_and_answers_do_not_look_alike() -> None:
     [
         ("window", {"Label::hint", "Rectangle::user", "Button::send", "Field::prompt", "Label::waiting"}),
         ("approval", {"Label::ask_title", "Label::ask_warning", "CheckBox::ask", "Button::approve"}),
+        ("live", {"Label::ask_title", "Label::ask_warning", "Button::approve", "Button::deny"}),
     ],
 )
 def test_every_name_that_is_drawn_has_a_style(name: str, some: set[str]) -> None:
