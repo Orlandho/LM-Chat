@@ -398,6 +398,7 @@ class ChatWindow(ChatView, QuestionView):
         self._approval = approval
         self._status_text = ""
         self._chats_were_open = False  # when the question came up
+        self._visibility_fn: Callable[[], None] | None = None
         self._window = ui.Window(
             WINDOW_TITLE,
             width=_WIDTH,
@@ -782,10 +783,25 @@ class ChatWindow(ChatView, QuestionView):
         """Say whether other AIs can reach the open stage: a server that is on must be seen."""
         self._other_ais.visible = on
 
+    def shown(self) -> bool:
+        """True unless the user closed the window. It is also true behind another tab."""
+        shown: bool = self._window.visible
+        return shown
+
     def show(self) -> None:
         """Make the window visible and focused."""
         self._window.visible = True
         self._window.focus()
+        self._on_visibility_changed(True)
+
+    def hide(self) -> None:
+        """Hide the window, as its close button does: no to an open question, and out of the settings."""
+        self._window.visible = False
+        self._on_visibility_changed(False)
+
+    def on_visibility(self, call: Callable[[], None] | None) -> None:
+        """Run ``call`` whenever the window is shown or hidden, also when it already was. None: nothing."""
+        self._visibility_fn = call
 
     def destroy(self) -> None:
         """Detach from the controller and release the window."""
@@ -897,7 +913,7 @@ class ChatWindow(ChatView, QuestionView):
 
     def question_sight(self) -> Sight:
         """See ``QuestionView.question_sight``."""
-        if not self._window.visible:  # it is, also behind another tab: this is what its close button does
+        if not self.shown():  # this is what its close button does
             return Sight(None, closed=True)
         return Sight(None) if self.settings_shown() else self._canvas.sight()
 
@@ -1020,11 +1036,14 @@ class ChatWindow(ChatView, QuestionView):
     def _on_visibility_changed(self, visible: bool) -> None:
         """The user closed the window: they left the settings, so no key and no token stays there.
 
-        Nor a key that was typed before a question of the chat took their place.
+        Nor a key that was typed before a question of the chat took their place. ``show`` and ``hide`` call
+        this too, because omni.ui does not always do it when code changes the window. Twice does no harm.
         """
         if not visible and self._settings is not None:
             self._settings.leave()
             self._turn_to_settings(False)
+        if self._visibility_fn is not None:
+            self._visibility_fn()
 
     def _on_prompt_changed(self, _model: object) -> None:
         self._hint.visible = not self.prompt_text()

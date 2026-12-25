@@ -41,6 +41,8 @@ name = "orlandodorival.lm_chat.kit"
 "omni.kit.uiapp" = { optional = true }
 "omni.kit.mainwindow" = { optional = true }
 "omni.ui" = { optional = true }
+"omni.kit.menu.utils" = { optional = true }  # the entry in the menu Window; an app with a window can lack it
+"omni.kit.actions.core" = { optional = true }  # what that entry runs
 
 [settings]
 # Build the agent from the user's settings when the extension starts.

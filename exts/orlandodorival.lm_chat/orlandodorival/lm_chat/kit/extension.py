@@ -6,7 +6,8 @@ Owner: work piece (d), kit and UI.
 
 Startup:
     1. The approval gate, the chat controller and the window are created at once, so
-       the window shows even when the agent cannot start. In an app without an interface there
+       the window shows even when the agent cannot start. Its entry in Omniverse's menu Window (``kit.menu``)
+       brings it back when the user closed it. In an app without an interface there
        is no window: see "Without a window" below.
     2. ``app.connection.Connection`` has a ``ServiceFactory`` build the agent graph in a task on Kit's
        loop, so MCP servers start without blocking the main thread.
@@ -53,9 +54,9 @@ Without a window (LMCHAT-104): the setting ``/exts/orlandodorival.lm_chat/window
 ``off`` (``kit._window_setting``), and is read when the extension starts. By default there is a window if the
 app has an interface. Without one, the agent works the same, and:
 
-- ``kit.window``, ``kit.settings``, ``kit.approval``, ``kit.problems`` and ``kit.live``, the modules that
-  draw, are not imported. They are imported in ``_create_window`` and nowhere else, so this module never
-  needs ``omni.ui`` (``tests/v2/test_import_boundaries.py`` checks it);
+- ``kit.window``, ``kit.settings``, ``kit.approval``, ``kit.problems``, ``kit.menu`` and ``kit.live``, the
+  modules that draw, are not imported. They are imported in ``_create_window`` and nowhere else, so this
+  module never needs ``omni.ui`` (``tests/v2/test_import_boundaries.py`` checks it);
 - there is nobody to ask, so the factory gets None as the approval gate, and the settings decide
   (``app.compose.build_services``): by default every change is refused;
 - the controller tells ``app.log_view.LogView``, which logs the status and what goes wrong;
@@ -149,6 +150,7 @@ from .scene_gateway import KitSceneGateway, unregister_commands
 
 if TYPE_CHECKING:  # they import omni.ui, which an app without an interface does not have
     from .live import LivePanel
+    from .menu import WindowMenu
     from .window import ChatWindow
 
 __all__ = [
@@ -360,6 +362,7 @@ class LMChatExtension(omni.ext.IExt):
         self._session_approval = SessionApproval(KitSceneGateway().stage_key)
         self._approval = WindowApproval(self._session_approval) if _wants_window() else None
         self._window: ChatWindow | None = None
+        self._menu: WindowMenu | None = None
         sessions, notice = open_saved_chats(wanted=_flag(SAVE_HISTORY_SETTING))
         self._controller = ChatController(sessions, self._session_approval)
         self._live = LiveController(KitSceneGateway(), lambda: self._controller.busy)
@@ -401,6 +404,7 @@ class LMChatExtension(omni.ext.IExt):
     def _create_window(self, approval: WindowApproval) -> None:
         """Import the modules that draw, and create the window, in which ``approval`` asks."""
         from .live import LivePanel  # noqa: PLC0415 - needs omni.ui
+        from .menu import WindowMenu  # noqa: PLC0415 - needs omni.ui
         from .window import ChatWindow  # noqa: PLC0415 - needs omni.ui
 
         self._settings = SettingsController(
@@ -413,6 +417,7 @@ class LMChatExtension(omni.ext.IExt):
             refuses_temperature=self._connection.refuses_temperature,
         )
         self._window = ChatWindow(self._controller, approval=approval, settings=self._settings)
+        self._menu = WindowMenu(self._window)
         self._live_panel = LivePanel(self._live, self._window.show_other_ais)
         self._live.bind_view(self._live_panel)
 
@@ -430,6 +435,8 @@ class LMChatExtension(omni.ext.IExt):
         self._release_services()
         if may_be_exit:
             self._close_for_exit()
+        if self._menu is not None:
+            self._menu.destroy()
         if self._window is not None:
             self._window.destroy()
         if self._live_panel is not None:
