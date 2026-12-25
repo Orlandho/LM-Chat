@@ -43,19 +43,22 @@ from orlandodorival.lm_chat.domain import (
     UncheckedReason,
     ValuesBefore,
 )
-from orlandodorival.lm_chat.domain.scene import MAX_PATH_LEVELS, SceneOp
+from orlandodorival.lm_chat.domain.scene import MAX_PATH_LEVELS, MotionOp, SceneOp, SetScript
 from orlandodorival.lm_chat.tools.base import Tool
+from orlandodorival.lm_chat.tools.scene_ops import (
+    MAX_OPS_PER_BATCH,
+    MAX_REPORTED_OPS,
+    OP_TOOLS,
+    describe_change,
+    describe_op,
+    parse_scene_ops,
+)
 from orlandodorival.lm_chat.tools.scene_tools import (
     MAX_AUDIT_RESULTS,
     MAX_FILE_TEXT,
-    MAX_OPS_PER_BATCH,
-    MAX_REPORTED_OPS,
-    describe_change,
-    describe_op,
     format_layer_stack,
     format_missing_assets,
     make_scene_tools,
-    parse_scene_ops,
     quote_file_text,
 )
 
@@ -80,6 +83,7 @@ def test_tool_set_and_effects(scene: FakeScene) -> None:
         "audit_missing_assets": ToolEffect.READ,
         "get_layer_stack": ToolEffect.READ,
         "apply_scene_ops": ToolEffect.WRITE,
+        "apply_motion_ops": ToolEffect.WRITE,
     }
     for tool in tools.values():
         assert tool.spec.parameters()["type"] == "object"
@@ -210,7 +214,7 @@ _MIXED_UP: JsonValue = {"action": "bind_material", "path": "/A", "translate": [3
         (
             {"action": "explode"},
             "ops[0]: 'action' must be one of create_prim, delete_prims, set_transform, set_attribute, "
-            "bind_material, group_prims, move_prim.",
+            "bind_material, group_prims, move_prim, animate, set_physics, add_joint, react.",
         ),
         (
             _MIXED_UP,
@@ -288,7 +292,7 @@ def test_a_path_that_would_hold_or_end_omniverse_is_refused(levels: int) -> None
         (
             {"op": "explode"},
             ". ops[0]: 'action' must be one of create_prim, delete_prims, set_transform, set_attribute, "
-            "bind_material, group_prims, move_prim",
+            "bind_material, group_prims, move_prim, animate, set_physics, add_joint, react",
         ),
     ],
     ids=["alone", "both_action_wins", "both_action_faulty", "fields", "value", "unknown_action"],
@@ -300,7 +304,8 @@ def test_the_old_field_op_is_told_to_be_action_with_the_next_error(op: JsonValue
     assert _error({"ops": [op, op]}) == expected
 
 
-def test_action_sorts_before_every_required_field_of_every_op(scene: FakeScene) -> None:
+@pytest.mark.parametrize("tool", OP_TOOLS)
+def test_action_sorts_before_every_required_field_of_every_op(scene: FakeScene, tool: str) -> None:
     """Some chat templates sort the fields of tool schemas and calls by name (gemma: ``dictsort``).
 
     With the name of the operation in a field called ``op``, the model saw ``name``,
@@ -308,7 +313,7 @@ def test_action_sorts_before_every_required_field_of_every_op(scene: FakeScene) 
     14 of 60 eval runs, and 32 of 60 with ``action``. A required field that sorts before
     ``action`` would bring that back.
     """
-    schema = json.loads(_tools(scene)["apply_scene_ops"].spec.parameters_json)
+    schema = json.loads(_tools(scene)[tool].spec.parameters_json)
     item = schema["properties"]["ops"]["items"]
     assert item["required"] == ["action"]
     for kind in item["properties"]["action"]["enum"]:
@@ -553,7 +558,9 @@ def _parts(field: object) -> list[str]:
 
 
 def test_every_kind_of_operation_is_told_in_words() -> None:
-    assert {type(op) for op, _ in _CHANGES} == set(get_args(SceneOp))
+    """Those that make the scene move are in ``test_scene_ops``."""
+    building = set(get_args(SceneOp)) - {*get_args(MotionOp), SetScript}
+    assert {type(op) for op, _ in _CHANGES} == building
 
 
 def test_a_change_stays_on_its_line_and_shows_hidden_characters() -> None:

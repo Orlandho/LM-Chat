@@ -33,6 +33,7 @@ from .scene_ops import PLAY_TOOL, check_keys, clean_fault, json_escaped
 DEFAULT_SECONDS = 5.0
 MAX_SECONDS = 30.0
 _MAX_SHOWN = 40
+_MAX_PROBLEMS = 20
 
 _SCHEMA: JsonObject = {
     "type": "object",
@@ -115,9 +116,15 @@ def _seconds(arguments: JsonObject) -> float:
 
 
 def play_text(report: PlayReport) -> str:
-    """What happened, for the model. The problems come first: a long result is cut at its end."""
+    """What happened, for the model. The problems come first: a long result is cut at its end.
+
+    A problem can quote a scene file that comes from anybody, and the model reads this result as trusted. So
+    each one is cleaned and cut, as a fault (``clean_fault``), and only the first ones are there.
+    """
     lines = [f"the scene played for {report.seconds:.3g} s."]
-    lines.extend(f"PROBLEM: {json_escaped(problem)}" for problem in report.problems)
+    lines.extend(f"PROBLEM: {clean_fault(problem)}" for problem in report.problems[:_MAX_PROBLEMS])
+    if len(report.problems) > _MAX_PROBLEMS:
+        lines.append(f"PROBLEM: and {len(report.problems) - _MAX_PROBLEMS} more")
     if report.moved:
         lines.append("moved:")
         lines.extend(f"- {line}" for line in _cut(report.moved))

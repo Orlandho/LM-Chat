@@ -35,6 +35,7 @@ from orlandodorival.lm_chat.domain import (
     SceneOp,
     ToolEffect,
 )
+from orlandodorival.lm_chat.domain.scene import SetScript
 from orlandodorival.lm_chat.mcp_server import server as server_module
 from orlandodorival.lm_chat.mcp_server.recording import RecordingGateway
 from orlandodorival.lm_chat.mcp_server.server import UNTRUSTED_NOTICE, StageServer
@@ -124,12 +125,13 @@ async def test_write_tools_are_listed_and_annotated_with_allow_writes(file: Path
         assert [t.name for t in (await client.list_tools()).tools] == [
             *READ_TOOLS,
             "apply_scene_ops",
+            "apply_motion_ops",
             "undo_last",
         ]
     async with connect(file, allow_writes=True, save_to=tmp_path / "out.usda") as client:
         tools = {t.name: t for t in (await client.list_tools()).tools}
-    assert list(tools) == [*READ_TOOLS, "apply_scene_ops", "undo_last", "save_stage"]
-    for name in ("apply_scene_ops", "undo_last", "save_stage"):
+    assert list(tools) == [*READ_TOOLS, "apply_scene_ops", "apply_motion_ops", "undo_last", "save_stage"]
+    for name in ("apply_scene_ops", "apply_motion_ops", "undo_last", "save_stage"):
         annotations = tools[name].annotations
         assert annotations is not None
         assert annotations.read_only_hint is False
@@ -268,9 +270,10 @@ async def test_an_unexpected_exception_is_a_generic_error_result(
     assert "internal detail" in caplog.text
 
 
-@pytest.mark.parametrize("name", ["run_python", "no_such_tool"])
-async def test_unknown_tools_and_run_python_are_protocol_errors(file: Path, name: str) -> None:
+@pytest.mark.parametrize("name", ["run_python", "add_scene_script", "play_scene", "no_such_tool"])
+async def test_unknown_tools_and_those_that_run_code_are_protocol_errors(file: Path, name: str) -> None:
     async with connect(file, allow_writes=True) as client:
+        assert name not in [tool.name for tool in (await client.list_tools()).tools]
         with pytest.raises(MCPError, match="Unknown tool"):
             await client.call_tool(name, {"code": "1"})
 
@@ -308,6 +311,7 @@ async def test_writes_are_refused_without_allow_writes(file: Path) -> None:
     async with connect(file) as client:
         for name, arguments in (
             ("apply_scene_ops", {"ops": [CREATE_CRATE]}),
+            ("apply_motion_ops", {"ops": [CREATE_CRATE]}),
             ("undo_last", {}),
             ("save_stage", {}),
         ):
@@ -315,6 +319,60 @@ async def test_writes_are_refused_without_allow_writes(file: Path) -> None:
             assert result.is_error
             assert "--allow-writes" in text_of(result)
         assert await paths(client, "Crate") == []
+
+
+async def test_a_client_makes_an_object_move_and_reads_that_it_does(file: Path) -> None:
+    """The client of the SDK checks every result against the output schema of its tool."""
+    slide = {
+        "action": "animate",
+        "path": CRATE,
+        "name": "translate",
+        "keys": [{"time": 0, "value": [0, 0, 0]}, {"time": 2, "value": [3, 0, 0]}],
+    }
+    async with connect(file, allow_writes=True) as client:
+        schemas = {tool.name: tool.output_schema or {} for tool in (await client.list_tools()).tools}
+        built = data_of(await client.call_tool("apply_scene_ops", {"ops": [CREATE_CRATE]}))
+        assert not {"motion", "motion_warnings"} & set(built)
+        described = [data_of(await client.call_tool("describe_prim", {"path": CRATE}))]
+        moved = await client.call_tool("apply_motion_ops", {"ops": [slide]})
+        result = await client.call_tool("describe_prim", {"path": CRATE})
+        described.append(data_of(result))
+        assert data_of(await client.call_tool("undo_last")) == {"undone": True, "remaining_steps": 1}
+        described.append(data_of(await client.call_tool("describe_prim", {"path": CRATE})))
+
+    line = "animated: xformOp:translate, 2 keys from 0 to 2 s"
+    assert data_of(moved)["motion"] == [f"{CRATE}: {line}"]
+    assert f"{CRATE}: {line}\nIt moves while the scene plays" in text_of(moved)
+    assert [data["motion"] for data in described] == [[], [line], []]
+    assert f"\n{line}\n" in text_of(result)
+    for name in ("describe_prim", "apply_motion_ops"):
+        [data, _nothing] = schemas[name]["properties"]["data"]["anyOf"]
+        assert data["properties"]["motion"]["type"] == "array"
+        assert ("motion" in data["required"]) is (name == "describe_prim")
+
+
+async def test_a_warning_about_what_may_not_move_reaches_the_client(tmp_path: Path) -> None:
+    file = tmp_path / "ball.usda"
+    file.write_text('#usda 1.0\ndef Sphere "Ball"\n{\n}\n', encoding="utf-8")
+    fall = {"action": "set_physics", "path": "/Ball", "body": "dynamic"}
+    async with connect(file, allow_writes=True) as client:
+        await client.list_tools()
+        result = await client.call_tool("apply_motion_ops", {"ops": [fall]})
+    [warning] = data_of(result)["motion_warnings"]
+    assert "nothing holds the dynamic bodies" in warning
+    assert f"WARNING: {warning}" in text_of(result)
+
+
+def test_a_program_can_be_tried_through_the_recording_gateway(file: Path) -> None:
+    """No server offers it. But a call that returns nothing would pass for a host that runs no programs."""
+    stage = open_stage(file)
+    recording = RecordingGateway(stage.gateway)
+    recording.apply([SetScript("/World/Logic", "def update(time, dt):\n    print('hi')\n")])
+    recording.take()
+    trial = recording.try_program("/World/Logic")
+    assert trial is not None
+    assert (trial.fault, trial.printed.splitlines()[0]) == ("", "hi")
+    assert recording.take() is None
 
 
 async def test_a_move_names_the_layers_that_still_point_to_the_old_path(tmp_path: Path) -> None:

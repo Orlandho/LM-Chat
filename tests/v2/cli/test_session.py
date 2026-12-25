@@ -70,6 +70,8 @@ SCENE_TOOLS = [
     "audit_missing_assets",
     "get_layer_stack",
     "apply_scene_ops",
+    "apply_motion_ops",
+    "play_scene",
 ]
 
 
@@ -267,7 +269,7 @@ async def test_enable_python_offers_run_python_described_for_the_cli(tmp_path: P
         await session.ask("hello")
 
     specs = {spec.name: spec for spec in provider.requests[0].tools}
-    assert list(specs) == [*SCENE_TOOLS, "run_python"]
+    assert list(specs) == [*SCENE_TOOLS, "add_scene_script", "run_python"]
     assert specs["run_python"].description == CLI_PYTHON_HOST.description
     assert "omni" not in specs["run_python"].parameters_json
     assert "run_python runs Python in this process" in provider.requests[0].messages[0].content

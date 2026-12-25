@@ -21,6 +21,7 @@ from collections.abc import Callable, Mapping, Sequence
 from ..domain.errors import ToolArgumentError
 from ..domain.scene import (
     AXES,
+    TRANSFORM_FIELDS,
     AddJoint,
     Animate,
     AttrValue,
@@ -238,6 +239,8 @@ def _joint_text(op: AddJoint) -> str:
     parts = [f"join {op.body1} to {op.body0 or 'the world'} with a {op.kind} joint at {op.path}"]
     if op.kind in (JointKind.HINGE, JointKind.SLIDER):
         parts.append(f"axis {op.axis or 'up'}")
+    elif op.axis is not None:
+        parts.append(f"axis {op.axis}, which changes nothing in this kind")
     if op.anchor is not None:
         parts.append(f"around the point {_exact_vec(op.anchor)}")
     if op.lower is not None:
@@ -459,12 +462,13 @@ def _attr_value(obj: JsonObject, where: str) -> AttrValue:
 
 def _choice(obj: JsonObject, key: str, where: str, choices: Mapping[str, str]) -> str:
     """The value of ``choices`` for the word that ``key`` has. The error names each value once."""
-    word = req_str(obj, key, where).casefold()
-    if word not in choices:
+    word = obj.get(key)
+    found = choices.get(word.casefold()) if isinstance(word, str) else None
+    if found is None:
         raise ToolArgumentError(
             f"{where}: '{key}' must be one of {', '.join(dict.fromkeys(choices.values()))}"
         )
-    return choices[word]
+    return found
 
 
 _BODIES = {body.value: body.value for body in PhysicsBody}
@@ -486,7 +490,7 @@ def _animate(obj: JsonObject, where: str) -> Animate:
     for index, key in enumerate(raw):
         at = f"{where}: keys[{index}]"
         if not isinstance(key, dict) or set(key) != {"time", "value"}:
-            raise ToolArgumentError(f"{at} must be an object with 'time', in seconds, and 'value'")
+            raise ToolArgumentError(f"{at} must be an object with only 'time', in seconds, and 'value'")
         times.append(_req_number(key, "time", at))
         values.append(_attr_value(key, at))
     return Animate(req_str(obj, "path", where), req_str(obj, ATTRIBUTE, where), tuple(times), tuple(values))
@@ -578,6 +582,22 @@ _PHYSICS_HINT = (
     "physics is the action set_physics {path, body: dynamic, static or kinematic, mass?, friction?, "
     "bounce?}, and it adds gravity by itself"
 )
+
+
+# The same for what moves: these are no attributes of a prim, and "xformOp:..." has a fault of its own.
+_TRANSFORM_WORDS = re.compile(r"(?!xformop).*(?:position|location|translat|rotat|orient)")
+_TRANSFORM_HINT = f"to move, turn or resize an object, '{ATTRIBUTE}' is {', '.join(TRANSFORM_FIELDS)}"
+
+
+def hint_for(op: SceneOp) -> str:
+    """What to send in place of ``op``, which failed, if its words show what it was for. Else empty."""
+    match op:
+        case SetAttribute(name=word) | CreatePrim(prim_type=word):
+            return _PHYSICS_HINT if _PHYSICS_WORDS.search(word.casefold()) else ""
+        case Animate(name=word) | React(name=word) if word not in TRANSFORM_FIELDS:
+            return _TRANSFORM_HINT if _TRANSFORM_WORDS.match(word.casefold()) else ""
+        case _:
+            return ""
 
 
 def _check_op_fields(raw: JsonObject, kind: str, where: str) -> None:

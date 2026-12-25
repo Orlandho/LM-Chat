@@ -79,7 +79,7 @@ def _contained_exit(status: object = None, /) -> NoReturn:
 
 
 @contextlib.contextmanager
-def _signals_interrupt() -> Generator[None]:
+def signals_interrupt() -> Generator[None]:
     """While the block runs on the main thread, SIGINT raises ``KeyboardInterrupt`` in it.
 
     So do the stop signals that the host handles. The others keep their default action.
@@ -140,7 +140,7 @@ class StagePythonExecutor(CodeExecutor):
         buffer = io.StringIO()
         error: str | None = None
         try:
-            with _signals_interrupt(), contextlib.redirect_stdout(buffer):
+            with signals_interrupt(), contextlib.redirect_stdout(buffer):
                 exec(compiled, namespace)  # noqa: S102 - user-approved code; see the module docstring
         except BaseException as exc:  # also SystemExit, KeyboardInterrupt and asyncio.CancelledError
             error = f"{_format_error(exc)}\n{self._roll_back(before)}"

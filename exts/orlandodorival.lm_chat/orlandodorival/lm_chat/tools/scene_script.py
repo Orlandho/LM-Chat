@@ -20,8 +20,15 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 
-from ..domain.errors import SceneApplyError, SceneUnavailableError, ToolArgumentError, ToolExecutionError
+from ..domain.errors import (
+    PrimNotFoundError,
+    SceneApplyError,
+    SceneUnavailableError,
+    ToolArgumentError,
+    ToolExecutionError,
+)
 from ..domain.scene import ApplyResult, ProgramTrial, SetScript
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject
@@ -60,13 +67,22 @@ _DESCRIPTION = (
 class AddSceneScriptTool(Tool):
     """EXTERNAL tool ``add_scene_script`` with ``path`` and ``code``.
 
-    ``approve`` gets the code that the user approved, once it is in the scene.
+    ``approve`` gets the code that the user approved, once it is in the scene. ``trying`` is around the try
+    of the program, for a host that can stop one that does not end.
     """
 
-    def __init__(self, scene: SceneGateway, approve: Callable[[str], None], process: str = "Kit") -> None:
+    def __init__(
+        self,
+        scene: SceneGateway,
+        approve: Callable[[str], None],
+        process: str = "Kit",
+        *,
+        trying: Callable[[], AbstractContextManager[None]] = nullcontext,
+    ) -> None:
         self._scene = scene
         self._approve = approve
         self._process = process
+        self._trying = trying
         self._spec = ToolSpec(
             SCRIPT_TOOL,
             _DESCRIPTION,
@@ -83,7 +99,7 @@ class AddSceneScriptTool(Tool):
     def preview(self, arguments: JsonObject) -> str:
         """See ``Tool.preview``: the whole code, with hidden characters as escapes, and what to look at."""
         op = _parse(arguments)
-        return program_preview(op.path, op.code, self._process)
+        return program_preview(op.path, op.code, self._process, is_new=True)
 
     async def run(self, arguments: JsonObject) -> str:
         """See ``Tool.run``. Never suspends, as ``RunPythonTool.run``."""
@@ -95,15 +111,27 @@ class AddSceneScriptTool(Tool):
         except SceneApplyError as exc:
             raise ToolExecutionError(failed_batch([op], exc)) from exc
         self._approve(op.code)
-        return _result_text(op, result, self._scene.try_program(op.path))
+        try:
+            with self._trying():
+                trial = self._scene.try_program(op.path)
+        except PrimNotFoundError:  # below a class, for example
+            return (
+                f"{_kept_text(op, result)}\nIt never runs there: that place is not a part of the scene that "
+                "plays. Delete it, and send it again with another path, such as /World/Logic."
+            )
+        return _result_text(op, result, trial)
 
 
-def program_preview(path: str, code: str, process: str = "Kit") -> str:
-    """What the user approves: where the program is, what running it means, and all of its code."""
+def program_preview(path: str, code: str, process: str = "Kit", *, is_new: bool = False) -> str:
+    """What the user approves: where the program is, what running it means, and all of its code.
+
+    ``is_new``: it is not in the scene yet, and a yes also tries it at once.
+    """
     warnings = lint(code, process)
+    when = "is tried for one second now, and it runs" if is_new else "runs"
     parts = [
-        f"A program of the scene, at {json_escaped(path)}. It runs each time the scene plays, with the full "
-        f"rights of the {process} process (not sandboxed):",
+        f"A program of the scene, at {json_escaped(path)}. It {when} each time the scene plays, with the "
+        f"full rights of the {process} process (not sandboxed):",
         reveal_hidden(code),
     ]
     if warnings:
@@ -123,9 +151,13 @@ def _parse(arguments: JsonObject) -> SetScript:
         raise ToolArgumentError(clean_fault(f"{SCRIPT_TOOL}: {exc}")) from exc
 
 
-def _result_text(op: SetScript, result: ApplyResult, trial: ProgramTrial | None) -> str:
+def _kept_text(op: SetScript, result: ApplyResult) -> str:
     where = json_escaped(result.created_paths[0] if result.created_paths else op.path)
-    lines = [f"the program is in the scene at {where}, as one undo step."]
+    return f"the program is in the scene at {where}, as one undo step."
+
+
+def _result_text(op: SetScript, result: ApplyResult, trial: ProgramTrial | None) -> str:
+    lines = [_kept_text(op, result)]
     if trial is None:
         lines.append("It was not tried: it runs in Omniverse, while the scene plays.")
     elif trial.fault:
