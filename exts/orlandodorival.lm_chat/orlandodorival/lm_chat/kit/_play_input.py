@@ -7,7 +7,8 @@
 - A key counts while it is down, whatever part of Omniverse has it, but not while the user writes in the
   window of LM Chat.
 - A click in the viewport selects what is under it, so a prim that is selected anew was clicked. If the scene
-  waits for a click on it, it is unselected again: else a second click on it would change nothing.
+  waits for a click on it, it is unselected again: else a second click on it would change nothing. So is one
+  that was selected before Play, such as a button that the user has just made.
 """
 
 from __future__ import annotations
@@ -77,7 +78,7 @@ class UserInput:
         before, self._selected = self._selected, tuple(selection.paths())
         clicked = tuple(path for path in self._selected if path not in before)
         objects = [one.name for one in awaited if not one.is_key]
-        if any(path == name or path.startswith(f"{name}/") for path in clicked for name in objects):
+        if any(path == name or path.startswith(f"{name}/") for path in self._selected for name in objects):
             selection.clear()
             self._selected = ()
         return PlayInputs(frozenset(held), clicked)

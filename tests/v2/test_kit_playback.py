@@ -1205,7 +1205,8 @@ def test_a_click_can_come_again_and_the_selection_from_before_is_none() -> None:
     kit.selection.selected = [PERSON]
     kit.press_play()
     kit.run(0.2)
-    assert (kit.height(DOOR), kit.selection.selected) == (0, [PERSON])
+    # It was not clicked. It is unselected, because a click on what is selected would change nothing.
+    assert (kit.height(DOOR), kit.selection.selected) == (0, [])
     kit.selection.selected = [BALL]
     kit.run(0.2)
     assert (kit.height(DOOR), kit.selection.selected) == (0, [BALL])  # nothing waits for a click on it
