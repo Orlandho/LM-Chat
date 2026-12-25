@@ -654,8 +654,9 @@ async def test_another_connection_ends_a_server_that_is_still_starting(tmp_path:
         return [int(line) for line in starts.read_text(encoding="utf-8").split()] if starts.exists() else []
 
     for number in (1, 2):
+        before = pids()
         await _connect(host, Named(model.client, servers=[config], mcp_grace_s=0.0))
-        assert all(map(has_ended, pids()))  # those of the connection before
+        assert all(map(has_ended, before))
         assert host.controller.status == f"{READY}. {STARTING}"
         await _until(lambda number=number: len(pids()) == number)
     await _connect(host, Named(model.client))
