@@ -29,7 +29,8 @@ one when it is saved, when another provider is chosen, and when the user leaves 
 This window (``_panel_waiting``): what the file allows and the window does not use yet has a row of its own,
 with a button.
 
-The server of the model (``_panel_check``): only "Test" and "Find models" contact it.
+The server of the model (``_panel_check``): only a click on "Test", "Find models", "See what is loaded" or
+"Free memory" contacts it. The last two are for LM Studio.
 
 Only the clicks of the user may call this module, never a tool or a message of a model or of an MCP client.
 """
@@ -60,6 +61,7 @@ from ._panel_profiles import (
     checked_name,
     free_name,
     is_cloud,
+    is_usual_lm_studio,
     new_at_address,
     planned,
     server_of,
@@ -224,7 +226,7 @@ class SettingsController:
 
     @property
     def check_task(self) -> asyncio.Task[None] | None:
-        """The task of "Test" or "Find models" while it runs."""
+        """The task that asks the server of the model, while it runs."""
         return self._check.task
 
     def bind_view(self, view: SettingsView | None) -> None:
@@ -863,6 +865,8 @@ class SettingsController:
         self._row(page, _SETTING["profile.default_model"], options=self._check.options, buttons=(find,))
         self._key_row(page, self._where_it_is_used(profile), settled=settled)
         self._check.add_row(page, host, self._to_check, enabled=valid)
+        is_usual = valid and is_usual_lm_studio(profile)
+        self._check.add_memory(page, host, self._to_check, self._ask, is_usual=is_usual)
         page.heading("answers", "Answers")
         self._row(page, _SETTING["profile.temperature"], note=self._note_about_temperature(profile))
         for key in ("max_output_tokens", "context_window"):

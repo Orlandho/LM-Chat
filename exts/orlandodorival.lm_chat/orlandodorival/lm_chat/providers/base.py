@@ -97,11 +97,12 @@ class ProviderConfig:
 
 @dataclass(frozen=True, slots=True)
 class ModelInfo:
-    """One entry of the provider model catalog."""
+    """One entry of the provider model catalog. ``in_lm_studio``: it says that the server is LM Studio."""
 
     id: str
     display_name: str | None = None
     context_length: int | None = None
+    in_lm_studio: bool = False
 
 
 @dataclass(frozen=True, slots=True)
