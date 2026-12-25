@@ -254,7 +254,10 @@ class Playback(ScenePlay):
             if self._failed:  # the log has it already: this can happen in each frame
                 return
             self._failed = True
-            _LOG.exception("LM Chat stopped the logic of the scene")
+            if isinstance(error, SystemExit):  # a mistake of the program, and not an error of LM Chat
+                _LOG.warning("LM Chat: %s", _ENDED_ITSELF)
+            else:
+                _LOG.exception("LM Chat stopped the logic of the scene")
             with contextlib.suppress(Exception):
                 self._tell([_ENDED_ITSELF if isinstance(error, SystemExit) else _FAILED])
 

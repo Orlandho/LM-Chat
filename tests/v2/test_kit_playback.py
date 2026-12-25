@@ -654,7 +654,9 @@ def test_a_program_that_fails_is_said_once_and_the_reactions_go_on() -> None:
 
 
 @pytest.mark.parametrize("way", ["import sys\n    sys.exit()", "exit()", "quit(1)"])
-def test_a_program_that_exits_does_not_close_omniverse(way: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_program_that_exits_does_not_close_omniverse(
+    way: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     """Kit has its own ``sys.exit``, which closes the app."""
     closed: list[object] = []
 
@@ -678,6 +680,7 @@ def test_a_program_that_exits_does_not_close_omniverse(way: str, monkeypatch: py
     assert sys.exit is kits
     assert content(kit.now) == before
     assert len(kit.chat) == 1
+    assert not [record for record in caplog.records if record.levelno >= logging.ERROR]  # it is no bug here
 
 
 # --------------------------------------------------------------------------- physics

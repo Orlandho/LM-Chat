@@ -9,7 +9,7 @@ another extension runs it with the timeline (``DRIVERS``). There are two, and on
   ``omni.physx.bundle`` runs it so;
 - ``omni.physx.stageupdate``, which needs nothing but the engine.
 
-``turn_on`` turns on what is on disk, for as long as Kit runs, and installs nothing.
+``turn_on`` turns on what is on disk, for as long as Kit runs.
 
 A body that the simulation moves is asked from the engine, because it may not write each step to USD: with
 ``omni.physx.fabric`` it does not. The engine writes an error to the log when it is asked about a prim that it
