@@ -51,8 +51,8 @@ providers (--provider):
   lm_studio (http://localhost:1234/v1), ollama, openai, anthropic, gemini (native API),
   gemini_openai, nvidia, or a profile of the settings file (which wins when it has the
   same name). Keys come from the environment (OPENAI_API_KEY,
-  ANTHROPIC_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY, NVIDIA_API_KEY) or the file.
-  Keys are never printed.
+  ANTHROPIC_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY, NVIDIA_API_KEY), from those saved
+  in the window, or from the file. Keys are never printed.
 
 environment (for a server or a container; an option wins, then the variable, then the file):
   LM_CHAT_SETTINGS_PATH  the settings file, as --settings

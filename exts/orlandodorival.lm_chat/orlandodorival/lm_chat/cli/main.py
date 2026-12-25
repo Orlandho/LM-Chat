@@ -19,7 +19,7 @@ signal's number. A session that is already closing goes on to its own end.
 
 Output: the conversation goes to stdout (text, or JSON lines with ``--json``); the
 banner, approval prompts and errors go to stderr. No API key is ever printed: the
-banner shows where a key comes from (``env:NAME``, ``file`` or ``none``), never its value. The record of
+banner shows where a key comes from (``ProviderProfile.key_source``), never its value. The record of
 what the agent did (``app.activity``) goes to stderr too, and only when it is asked for.
 """
 

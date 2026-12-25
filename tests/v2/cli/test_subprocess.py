@@ -22,6 +22,10 @@ import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+from orlandodorival.lm_chat.app.provider_keys import ProviderKeys
+from orlandodorival.lm_chat.app.settings import ProviderProfile, SettingsStore
+from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
+
 from ..tools.test_mcp import SERVER as FAKE_MCP_SERVER
 from ..tools.test_mcp import has_ended
 from .helpers import EXAMPLE_STAGE, REPO_ROOT, copy_example
@@ -220,6 +224,41 @@ async def test_python_m_runs_a_full_turn_with_the_native_gemini_adapter(tmp_path
     second = json.dumps(server.bodies[1])
     assert "functionResponse" in second
     assert "c2lnbmF0dXJl" in second  # the thought signature goes back with its call
+
+
+@pytest.mark.parametrize("same_server", [True, False], ids=["its server", "another server"])
+async def test_python_m_uses_the_key_saved_in_the_window(tmp_path: Path, same_server: bool) -> None:
+    """The key goes to the server that it was saved for, and to no other one that the settings name."""
+    key = "placeholder-saved-key-0001"
+    server = ChatServer(_text_stream("Hello."))
+    await server.start()
+    url = server.base_url
+    settings = tmp_path / "settings.json"
+    profile = {"name": "Local", "base_url": url, "default_model": "m-1"}
+    settings.write_text(json.dumps({"schema_version": 2, "profiles": [profile]}))
+    saved_for = url if same_server else "https://models.example/v1"
+    config = ProviderConfig(ProviderKind.OPENAI_COMPAT, saved_for)
+    ProviderKeys(SettingsStore(settings)).save(ProviderProfile("Local", config), key)
+    try:
+        code, out, err = await _run_cli(
+            "--stage", str(copy_example(tmp_path)), "--settings", str(settings), "--prompt", "Hi",
+            "--activity-log", "json",
+        )  # fmt: skip
+    finally:
+        await server.stop()
+
+    assert code == 0, err
+    assert "Hello." in out
+    assert server.keys == ([f"Bearer {key}"] if same_server else [None])
+    lines = err.splitlines()
+    assert f"LM-Chat CLI | Local: m-1 | key: {'saved' if same_server else 'none'}" in lines
+    warning = (
+        "settings: The saved key of 'Local' is for https://models.example, so it is not sent to "
+        f"{url.removesuffix('/v1')}; save the key again if it is for this server."
+    )
+    assert lines.count(warning) == (0 if same_server else 1)
+    assert '"model": "m-1"' in err  # the record of the turn
+    assert key not in out + err
 
 
 async def test_python_m_without_a_terminal_denies_the_write(tmp_path: Path, crate_server: ChatServer) -> None:

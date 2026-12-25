@@ -22,6 +22,7 @@ import pytest
 from orlandodorival.lm_chat.app.activity import ACTIVITY_LOGGER, known_secrets
 from orlandodorival.lm_chat.app.compose import build_services, close_resources
 from orlandodorival.lm_chat.app.environment import load_settings
+from orlandodorival.lm_chat.app.provider_keys import KEYS_FILE
 from orlandodorival.lm_chat.app.settings import AppSettings
 from orlandodorival.lm_chat.domain import Message
 from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig
@@ -47,6 +48,8 @@ KEYS = {
     "header of a server": "fakeheader0013",
     "path of an address": "fake-path-0123456789abcd0014",
     "env with a header": "fakeauthorization0015",
+    "saved in the window": "sk-fake-saved-0016",
+    "saved for another server": "sk-fake-elsewhere-0017",
 }
 OF_THE_SERVER = (
     "env of a server",
@@ -134,6 +137,11 @@ def settings_file(tmp_path: Path, server: FakeServer, monkeypatch: pytest.Monkey
     }
     path = tmp_path / "settings.json"
     path.write_text(json.dumps(data), encoding="utf-8")
+    saved = {
+        "Mine": {"key": KEYS["saved in the window"], "server": server.base_url},
+        "Other": {"key": KEYS["saved for another server"], "server": "https://elsewhere.example"},
+    }
+    path.with_name(KEYS_FILE).write_text(json.dumps({"keys": saved}), encoding="utf-8")
     return path
 
 
