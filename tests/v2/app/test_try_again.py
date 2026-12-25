@@ -190,11 +190,13 @@ async def test_a_change_of_a_turn_that_a_bug_ended_is_told_too(app: App) -> None
     assert "had already changed the stage" in card.note
     assert app.controller.history == ()
     assert app.controller.status == "Error."
-    provider = app.connect(text_round("Done."))
-    await _try_again(app)
-    assert "- edit: it did not end well, and it may have changed something" in str(
-        provider.requests[0].messages
-    )
+    provider = app.connect(READ, [DOWN], text_round("Done."), tools=_tools())
+    for _ in range(2):  # also after a try that only reads, and fails too
+        assert "had already changed the stage" in _card(app).note
+        await _try_again(app)
+        assert "- edit: it did not end well, and it may have changed something" in str(
+            provider.requests[-1].messages
+        )
     assert app.controller.history == (A, DONE)
 
 

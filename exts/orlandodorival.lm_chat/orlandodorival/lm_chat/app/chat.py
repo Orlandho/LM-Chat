@@ -839,6 +839,7 @@ class ChatController:
             self.notify(_NOT_ALL_SHOWN)
         start = len(self._history) if message.start is None else max(message.start, self._in_the_file)
         message.start = start
+        message.tries.begin()
         changes, note = message.tries.changes, message.tries.note
         asked = Message.user(f"{message.text}\n\n{note}" if note else message.text)
         to_save = False

@@ -27,6 +27,10 @@ class EarlierTries:
         self._ended: list[ToolResult] = []
         self._running: ToolCall | None = None
 
+    def begin(self) -> None:
+        """A turn starts. A bug can have ended the one before while a call ran."""
+        self._ended, self._running = self._results, None
+
     def see(self, event: AgentEvent) -> None:
         """An event of the turn that runs."""
         if isinstance(event, ToolCallStarted):
