@@ -4,8 +4,9 @@
 Célula Robótica Autónoma de Manufactura y Clasificación con Gemelo Digital
 Generado mediante Google Gemini 3.6 Flash (Free Tier) vía OmniAgent Inference Router.
 
-Compatible con NVIDIA Omniverse Kit SDK (Isaac Sim, Code, Create).
-Utiliza OpenUSD (pxr), NVIDIA PhysX (pxr.UsdPhysics, pxr.PhysxSchema) y sombreado PBR (pxr.UsdShade).
+Crea la escena gemini_industrial_cell.usda en el stage abierto de Omniverse, y además le da movimiento a
+la cinta y hace del sensor un trigger. Ese archivo no tiene ninguna de las dos cosas: usan PhysxSchema, que
+viene con Omniverse y no con usd-core. Cómo ejecutarlo y qué falta por probar: examples/README.md.
 """
 
 import omni.usd
@@ -113,9 +114,11 @@ def build_autonomous_cell(stage=None):
     belt_rb.CreateKinematicEnabledAttr().Set(True)
     UsdPhysics.CollisionAPI.Apply(belt.GetPrim())
 
-    conveyor_api = PhysxSchema.PhysxConveyorBeltAPI.Apply(belt.GetPrim())
-    conveyor_api.CreateVelocityAttr().Set(Gf.Vec3f(0.0, 0.6, 0.0))  # 0.6 m/s en eje Y
-    conveyor_api.CreateEnabledAttr().Set(True)
+    # La cinta no se mueve: arrastra lo que la toca. En espacio local, su escala multiplicaría la velocidad.
+    surface_api = PhysxSchema.PhysxSurfaceVelocityAPI.Apply(belt.GetPrim())
+    surface_api.CreateSurfaceVelocityLocalSpaceAttr().Set(False)
+    surface_api.CreateSurfaceVelocityAttr().Set(Gf.Vec3f(0.0, 0.6, 0.0))  # 0.6 m/s en eje Y
+    surface_api.CreateSurfaceVelocityEnabledAttr().Set(True)
 
     apply_physics_material_properties(stage, belt.GetPrim(), static_friction=0.9, dynamic_friction=0.85, restitution=0.0)
     UsdShade.MaterialBindingAPI.Apply(belt.GetPrim()).Bind(mat_rubber)
@@ -236,6 +239,15 @@ def build_autonomous_cell(stage=None):
     UsdPhysics.CollisionAPI.Apply(payload_blue.GetPrim())
     apply_physics_material_properties(stage, payload_blue.GetPrim(), 0.6, 0.5, 0.1)
     UsdShade.MaterialBindingAPI.Apply(payload_blue.GetPrim()).Bind(mat_blue)
+
+    payload_orange = UsdGeom.Cube.Define(stage, "/World/DynamicPayloads/Payload_Orange")
+    payload_orange.CreateSizeAttr().Set(0.15)
+    payload_orange.AddTranslateOp().Set(Gf.Vec3d(1.0, -0.8, 0.8))
+    UsdPhysics.RigidBodyAPI.Apply(payload_orange.GetPrim())
+    UsdPhysics.MassAPI.Apply(payload_orange.GetPrim()).CreateMassAttr().Set(0.5)
+    UsdPhysics.CollisionAPI.Apply(payload_orange.GetPrim())
+    apply_physics_material_properties(stage, payload_orange.GetPrim(), 0.6, 0.5, 0.1)
+    UsdShade.MaterialBindingAPI.Apply(payload_orange.GetPrim()).Bind(mat_orange)
 
     print("✅ Célula robótica industrial con física PhysX y OpenUSD generada exitosamente en /World.")
 

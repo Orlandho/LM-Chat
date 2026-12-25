@@ -98,8 +98,8 @@ rewrite. This page is the short path through it. Package paths are relative to
 - **v1 features** not carried over: the v1 terminal CLI (v2 has its own, `cli/`, on the
   same agent loop), execution and turbo modes, cluster and VRAM management, the AST
   allowlist "sandbox".
-- Not part of the extension: `scripts/demo_industrial_cell.py` and `examples/stages/`
-  are a standalone scene script and its sample stage. The extension does not use them.
+- Not part of the extension: [`examples/`](../examples/README.md) has scenes and the code that they need.
+  The extension does not use them.
 
 ## Not done yet
 
