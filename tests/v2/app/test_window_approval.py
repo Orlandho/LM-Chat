@@ -45,7 +45,8 @@ from orlandodorival.lm_chat.app.window_approval import (
 from orlandodorival.lm_chat.domain import JsonObject, OldValue, SceneOp, ToolCall, ToolEffect
 from orlandodorival.lm_chat.tools.base import Tool
 from orlandodorival.lm_chat.tools.run_python import ExecutionOutcome, RunPythonTool
-from orlandodorival.lm_chat.tools.scene_tools import MAX_OPS_PER_BATCH, make_scene_tools
+from orlandodorival.lm_chat.tools.scene_ops import MAX_OPS_PER_BATCH, OP_TOOLS
+from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools
 
 from ..agent.fakes import FakeTool, LoopClock
 from ..live_server.host_support import between_frames, turns
@@ -222,11 +223,78 @@ def test_code_and_calls_of_other_tools_are_shown_whole(request_: ApprovalRequest
     assert question.reason == ""
 
 
+@pytest.mark.parametrize("tool", OP_TOOLS)
 @pytest.mark.parametrize("arguments", ["{}", '{"ops": []}', "not JSON", "[1]", batch({"action": "explode"})])
-def test_a_change_that_has_no_operations_shows_the_preview(arguments: str) -> None:
-    question = question_about(1, replace(edit(), arguments_json=arguments), approved_in_advance=False)
+def test_a_change_that_has_no_operations_shows_the_preview(arguments: str, tool: str) -> None:
+    request = replace(edit(), tool_name=tool, arguments_json=arguments)
+    question = question_about(1, request, approved_in_advance=False)
     assert (question.title, question.changes, question.detail) == ("Approve this change?", (), "the preview")
     assert question.offers_session
+
+
+FALL: JsonObject = {"action": "set_physics", "path": "/World/Ball", "body": "dynamic"}
+SLIDE: JsonObject = {
+    "action": "animate",
+    "path": "/World/Table",
+    "name": "translate",
+    "keys": [{"time": 0, "value": [0, 0, 0]}, {"time": 2, "value": [0, 85, 0]}],
+}
+HINGE: JsonObject = {"action": "add_joint", "path": "/World/H", "joint": "hinge", "body1": "/World/Ball"}
+OPEN: JsonObject = {
+    "action": "react",
+    "path": "/World/Door",
+    "watch": "/World/Ball",
+    "distance": 2,
+    "name": "visibility",
+    "value": "invisible",
+}
+
+
+def test_what_makes_the_scene_move_has_a_line_for_each_change_too() -> None:
+    motion = replace(edit(SLIDE, FALL, DELETE, HINGE, OPEN), tool_name="apply_motion_ops")
+    question = question_about(1, motion, approved_in_advance=False)
+    assert question.title == "Approve 5 changes?"
+    assert question.about == (
+        "With deletions (3). apply_motion_ops: changes the open stage. The whole batch is one undo step."
+    )
+    assert question.changes == (
+        "Animate /World/Table: translate (0, 0, 0) at 0 s, (0, 85, 0) at 2 s",
+        "Make /World/Ball a dynamic body: it falls, and others push it",
+        "Delete, with everything inside: /World/Old, /World/Lamp",
+        "Join /World/Ball to the world with a hinge joint at /World/H, axis up",
+        "Make /World/Door react: while /World/Ball is within 2 of its first place, its visibility goes to "
+        "'invisible' in 1 s, and then back",
+    )
+    assert (question.detail, question.reason, question.offers_session) == ("", "", True)
+    one = question_about(1, replace(motion, arguments_json=batch(FALL)), approved_in_advance=True)
+    assert (one.title, one.offers_session) == ("Approve 1 change?", False)
+
+
+@pytest.mark.parametrize("in_advance", [False, True])
+def test_playing_the_scene_says_that_nothing_stays_changed(in_advance: bool) -> None:
+    preview = "Play the scene for 5 seconds and stop it.\nIt also turns on the physics engine."
+    request = ApprovalRequest("c4", "play_scene", WRITE, preview, "{}", on_stage=True)
+    question = question_about(1, request, approved_in_advance=in_advance)
+    assert (question.title, question.changes, question.detail) == ("Play the scene?", (), preview)
+    assert question.about == "play_scene: plays the scene and stops it. Then it is again as it was."
+    assert question.offers_session is not in_advance
+
+
+@pytest.mark.parametrize(
+    ("tool", "title"),
+    [
+        ("add_scene_script", "Keep this program in the scene?"),
+        ("run_scene_program", "Run the program of this scene?"),  # one that came with the file
+    ],
+)
+def test_a_program_of_the_scene_is_shown_whole_as_any_code(tool: str, title: str) -> None:
+    code = "\n".join(f"line_{number}()" for number in range(500))
+    request = ApprovalRequest("c5", tool, EXTERNAL, code, '{"path": "/World/Logic"}', on_stage=True)
+    question = question_about(1, request, approved_in_advance=True)
+    assert (question.title, question.changes, question.detail) == (title, (), code)
+    assert question.about.startswith(f"{tool}: may act beyond the stage, with every right of the Kit process")
+    assert not question.offers_session
+    assert question.reason == ""
 
 
 def test_the_reason_says_so_when_changes_are_approved_in_advance() -> None:
