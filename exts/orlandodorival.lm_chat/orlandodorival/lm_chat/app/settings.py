@@ -134,6 +134,7 @@ from ._files import (
     ensure_private_dir,
     read_content,
     read_json_object,
+    remove_stale_temp_files,
     replace_if_unchanged,
 )
 from ._lock import lock_file
@@ -616,6 +617,7 @@ def change_file(
     ensure_private_dir(path.parent)
     had_file = False
     with lock_file(path):
+        remove_stale_temp_files(path.parent)  # who died in the middle of a write left a copy, keys included
         for _attempt in range(attempts):
             before = read_content(path, wait_for_lock=True)
             if before is None and had_file:

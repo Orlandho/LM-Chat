@@ -480,6 +480,22 @@ def test_the_old_key_leaves_the_settings_file(
     assert store.load() == blanked
 
 
+@pytest.mark.parametrize("name", [KEYS_FILE, "settings.json"])
+def test_a_removed_key_is_not_left_in_the_file_of_a_write_that_was_cut(
+    store: SettingsStore, keys: ProviderKeys, name: str
+) -> None:
+    """A program that was killed in the middle of a write leaves its temporary file."""
+    _write(store.path, _v2(api_key=STORED))
+    _write(keys.path, {"keys": {"Mine": _entry()}})
+    old, new = (store.path.with_name(f".{name}.{number}.{'0' * 32}.tmp") for number in (1, 2))
+    for file in (old, new):
+        _write(file, {"keys": {"Mine": _entry()}})
+    os.utime(old, (1, 1))
+    keys.remove("Mine")
+    assert not old.exists()
+    assert new.exists()  # it can be a write of a program that is alive
+
+
 def test_a_key_that_is_only_in_the_settings_file_is_removed(store: SettingsStore, keys: ProviderKeys) -> None:
     _write(store.path, _v2(api_key=STORED))
     keys.remove("Mine")
