@@ -44,7 +44,7 @@ BEHIND = {
     "Label::ask": theme.ASK_CARD,
     "Label::ask_title": theme.ASK_CARD,
     "Label::ask_warning": theme.ASK_CARD,
-    "Label::ask_detail": _color("ScrollingFrame::ask", "background_color"),
+    "Label::ask_detail": _color("Rectangle::ask_box", "background_color"),
     "Label::waiting": theme.BAR,
     "Label::hint": _color("Rectangle::prompt", "background_color"),
 }
@@ -77,7 +77,7 @@ def test_every_button_can_be_read_also_with_the_mouse_on_it(label: str) -> None:
         (theme.TEXT, theme.WINDOW),  # what is typed in the prompt
         (theme.SECONDARY, theme.WINDOW),  # a folded line
         (theme.SECONDARY, theme.PILL),  # with the mouse on it
-        (theme.ASK_TEXT, theme.BAR),  # a long list of changes, in the box that scrolls
+        (theme.ASK_TEXT, theme.BAR),  # the changes, in their box
         (theme.SECONDARY, theme.ASK_CARD),  # the folded arguments in the card
         (theme.ASK_TEXT, _color("Button::deny:disabled", "background_color")),
         (theme.APPROVE_TEXT, _color("Button::approve:disabled", "background_color")),
@@ -124,6 +124,11 @@ def test_every_name_that_is_drawn_has_a_style(name: str, some: set[str]) -> None
                 used.add(f"{kind}::{option.value.value}")
     assert some <= used
     assert used <= STYLE.keys(), sorted(used - STYLE.keys())
+
+
+def test_a_text_to_approve_has_the_same_box_whether_it_scrolls_or_not() -> None:
+    for look in ("background_color", "border_radius"):
+        assert STYLE["Rectangle::ask_box"][look] == STYLE["ScrollingFrame::ask"][look]
 
 
 def test_the_buttons_of_a_question_look_different_while_no_click_counts() -> None:

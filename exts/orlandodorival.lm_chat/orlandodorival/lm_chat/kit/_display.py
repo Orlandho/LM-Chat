@@ -60,7 +60,11 @@ def fitted(text: str, width: float, *, keep_end: bool = False) -> str:
 
 
 def wrapped_lines(text: str, width: float) -> int:
-    """How many lines ``text`` takes in a label that wraps, ``width`` points wide. A high estimate."""
+    """An estimate of how many lines ``text`` takes in a label that wraps, ``width`` points wide.
+
+    It is high for most texts, but capitals and long words can take two or three times as many. So nothing may
+    be cut to it.
+    """
     room = max(int(width / CHARACTER_PX), 1)
     return sum(max(1, -(-_characters(line) // room)) for line in text.split("\n"))
 

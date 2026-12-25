@@ -48,6 +48,47 @@ def test_no_label_with_text_from_outside_hides_what_comes_after_two_hashes(name:
         assert options.get("hide_text_after_hash") == "False", f"{name}.py, line {label.lineno}"
 
 
+@pytest.mark.parametrize("name", ["live", "window"])
+def test_a_window_that_asks_cannot_be_folded_into_its_title_bar(name: str) -> None:
+    """omni.ui says that it is visible all the same, so the question would wait where nobody sees it."""
+    source = Path(_display.__file__).with_name(f"{name}.py").read_text(encoding="utf-8")
+    calls = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)]
+    windows = [call for call in calls if ast.unparse(call.func) == "ui.Window"]
+    assert windows
+    for window in windows:
+        options = {option.arg: ast.unparse(option.value) for option in window.keywords}
+        assert "ui.WINDOW_FLAGS_NO_COLLAPSE" in options.get("flags", ""), f"{name}.py, line {window.lineno}"
+
+
+def test_whatever_scrolls_in_a_question_says_that_there_is_more() -> None:
+    """``wrapped_lines`` is an estimate. A box with a height of its own could hide the end without a word."""
+    source = Path(_display.__file__).with_name("approval.py").read_text(encoding="utf-8")
+    scrolling: list[str] = []
+    for function in ast.walk(ast.parse(source)):
+        if not isinstance(function, ast.FunctionDef):
+            continue
+        calls = [ast.unparse(node) for node in ast.walk(function) if isinstance(node, ast.Call)]
+        if any(call.startswith("ui.ScrollingFrame(") for call in calls):
+            scrolling.append(function.name)
+            assert "_text(SCROLLS_TEXT, 'ask_warning')" in calls, function.name
+    assert scrolling == ["_box"]
+
+
+def test_what_a_call_says_is_always_in_the_box_of_the_card() -> None:
+    """There, no line of it can pass for one of LM Chat."""
+    source = Path(_display.__file__).with_name("approval.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    boxes = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.With) and ast.unparse(node.items[0].context_expr).startswith("_box(")
+    ]
+    inside = [ast.unparse(node) for box in boxes for node in ast.walk(box) if isinstance(node, ast.Call)]
+    everywhere = [ast.unparse(node) for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    for call in ("self._build_rows(changes)", "_text(text, 'ask_detail', identifier)"):
+        assert inside.count(call) == everywhere.count(call) == 1, call
+
+
 @pytest.mark.parametrize(
     ("text", "characters", "start", "middle"),
     [

@@ -10,9 +10,13 @@ card at the end of the chat, and brings it into sight.
 
 An approval that is cut, or that hides a part, would be a security problem. So:
     - Every text wraps, goes through ``displayable``, and turns ``hide_text_after_hash`` off.
-    - The changes of a batch are shown whole, as high as they are. Only a list that is long, and the code or
-      the arguments of another call, go into a box that scrolls on its own, which says so when it does not
-      show all.
+    - The changes of a batch, the code and the arguments of another call are as high as they are. Only what is
+      long goes into a box that scrolls on its own, which says so. How long it is can only be estimated here
+      (``wrapped_lines``), and wide letters take more lines than that. So no box has a height of its own
+      without saying that it scrolls.
+    - What comes from the model or from the stage is always in a dark box, and what LM Chat says is never in
+      one. A value can fill a line up with spaces and go on in the next one with "LM Chat checked this".
+      Without the box, that line would look like one of the card.
     - Approve, Deny and the box for the session are off (``enabled``) while no click counts, so what the user
       sees is what happens. ``WindowApproval`` checks each click all the same.
 
@@ -21,6 +25,8 @@ An approval that is cut, or that hides a part, would be a security problem. So:
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from functools import partial
 from typing import Any
 
@@ -36,7 +42,7 @@ _PADDING = 12
 _GAP = 8
 _NUMBER_WIDTH = 24
 _BOX_HEIGHT = 180
-_BOX_LINES = 9  # what the box shows at once, on the low side
+_BOX_LINES = 9  # what a box that scrolls shows at once, on the low side
 _SCROLLBAR = 12
 
 
@@ -51,19 +57,26 @@ def _text(text: str, name: str, identifier: str = "") -> Any:  # noqa: ANN401 - 
     )
 
 
-def _scroll_box() -> Any:  # noqa: ANN401 - omni has no stubs
-    return ui.ScrollingFrame(
+@contextmanager
+def _box(lines: int) -> Generator[None]:
+    """A box for a text of about ``lines`` lines. If it is long, the box scrolls, and says so."""
+    if lines <= _BOX_LINES:
+        with ui.ZStack(height=0):
+            ui.Rectangle(name="ask_box")
+            yield
+        return
+    _text(SCROLLS_TEXT, "ask_warning")
+    with ui.ScrollingFrame(
         name="ask",
         height=ui.Pixel(_BOX_HEIGHT),
         horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
-    )
+    ):
+        yield
 
 
 def detail_box(text: str, width: float, identifier: str) -> None:
-    """``text``, whole, in a box that scrolls and is ``width`` points wide."""
-    if wrapped_lines(text, width - 2 * _GAP - _SCROLLBAR) > _BOX_LINES:
-        _text(SCROLLS_TEXT, "ask_warning")
-    with _scroll_box():
+    """``text``, whole, in a box that is ``width`` points wide."""
+    with _box(wrapped_lines(text, width - 2 * _GAP - _SCROLLBAR)):
         _text(text, "ask_detail", identifier)
 
 
@@ -146,13 +159,8 @@ class ApprovalCard:
         self._controls += (deny, self._approve)
 
     def _build_changes(self, changes: tuple[str, ...]) -> None:
-        """As high as they are, or in a box if they would push the buttons far down."""
-        room = self._width - _NUMBER_WIDTH - _GAP
-        if sum(wrapped_lines(change, room) for change in changes) <= _BOX_LINES:
-            self._build_rows(changes)
-            return
-        _text(SCROLLS_TEXT, "ask_warning")
-        with _scroll_box(), ui.HStack(height=0):
+        room = self._width - _NUMBER_WIDTH - 3 * _GAP - _SCROLLBAR
+        with _box(sum(wrapped_lines(change, room) for change in changes)), ui.HStack(height=0):
             ui.Spacer(width=_GAP)
             self._build_rows(changes)
             ui.Spacer(width=_GAP)
@@ -161,10 +169,12 @@ class ApprovalCard:
     def _build_rows(changes: tuple[str, ...]) -> None:
         # The number has a column of its own, so a text with many spaces cannot pass for the next change.
         with ui.VStack(height=0, spacing=4):
+            ui.Spacer(height=2)
             for number, change in enumerate(changes, start=1):
                 with ui.HStack(height=0, spacing=_GAP):
                     ui.Label(f"{number}.", name="ask", width=_NUMBER_WIDTH, height=0)
                     _text(change, "ask", "lm_chat_approval_summary")
+            ui.Spacer(height=2)
 
     @property
     def ready(self) -> bool:

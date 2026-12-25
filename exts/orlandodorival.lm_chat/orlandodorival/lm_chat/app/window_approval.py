@@ -19,7 +19,9 @@ Which clicks count
       it can move under the mouse: a line comes above it, one is folded, the window changes its size. So a
       click counts only once the card was seen in the same place for ``GUARD_TICKS`` looks, ``TICK_SECONDS``
       apart, and only if it is still there. That is about half a second. Looks are counted, and not the time,
-      because Omniverse can stand still for seconds, and a click from then was meant for something else.
+      because Omniverse can stand still for seconds, and a click from then was meant for something else. That
+      click can still be on its way at the first look after that, so that look does not count. Only one is
+      passed over in each place, because where Omniverse draws few frames every look comes late.
     - That goes for Deny, and for the box that approves the changes for the session, as well.
     - A click names its question, by number, so one for an earlier question does nothing.
     - Closing the window says no.
@@ -55,6 +57,8 @@ _LOG = logging.getLogger(__name__)
 
 TICK_SECONDS = 0.25
 GUARD_TICKS = 2
+_LATE_SECONDS = 1.5 * TICK_SECONDS
+"""Longer than this from one look to the next: Omniverse stood still."""
 
 WAITING = "Waiting for your approval."
 """What the status says while a question is open."""
@@ -203,6 +207,7 @@ class _Open:
         request: ApprovalRequest,
         stage: object,
         answer: asyncio.Future[ApprovalDecision | None],
+        now: float,
     ) -> None:
         self.number = number
         self.request = request
@@ -210,8 +215,10 @@ class _Open:
         self.answer = answer
         self.remember = False
         self.looks = 0
+        self.looked = now  # when the last look was, or when the question came
         self.still = 0  # the looks in a row that found the card in ``at``
         self.at: tuple[float, float] | None = None
+        self.passed_over = False  # one look that came late was not counted in ``still``
 
     def set(self, decision: ApprovalDecision | None) -> bool:
         """Answer it. False if it has an answer already."""
@@ -295,11 +302,14 @@ class WindowApproval(ApprovalGate):
                 request.tell(DecidedBy.NOBODY)
                 return ApprovalDecision.AUTO_DENIED
             self._asked += 1
-            shown = _Open(self._asked, request, stage, asyncio.get_running_loop().create_future())
+            answer: asyncio.Future[ApprovalDecision | None] = asyncio.get_running_loop().create_future()
+            shown = _Open(self._asked, request, stage, answer, self._clock.time())
             self._open = shown
-            question = question_about(shown.number, request, approved_in_advance=self._session.active)
             try:
-                self._view.show_question(question)
+                in_advance = self._session.active
+                self._view.show_question(
+                    question_about(shown.number, request, approved_in_advance=in_advance)
+                )
                 decision = await self._answer_to(shown)
             finally:
                 self._put_away()
@@ -362,15 +372,19 @@ class WindowApproval(ApprovalGate):
         if sight.closed:
             shown.set(ApprovalDecision.DENIED)
             return
+        now = self._clock.time()
+        late, shown.looked = now - shown.looked > _LATE_SECONDS, now
         shown.looks += 1
         if shown.looks == 1:  # its texts had no height yet when it came up, so it may be out of sight
             view.scroll_to_question(end=False)
         if sight.at is None:
             shown.still, shown.at = 0, None
-        elif _is_near(shown.at, sight.at):
-            shown.still += 1
+        elif not _is_near(shown.at, sight.at):
+            shown.still, shown.at, shown.passed_over = 1, sight.at, False
+        elif late and not shown.passed_over:
+            shown.passed_over = True
         else:
-            shown.still, shown.at = 1, sight.at
+            shown.still += 1
         view.update_question(ready=shown.still >= GUARD_TICKS, out_of_sight=sight.below > _EDGE)
 
     @staticmethod
