@@ -8,11 +8,15 @@ Also the words that must not turn an error into another one (LMCHAT-84).
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 
 import pytest
 
 from orlandodorival.lm_chat.domain import JsonObject, JsonValue, ProviderErrorKind
+from orlandodorival.lm_chat.providers import _http
 from orlandodorival.lm_chat.providers._http import failure_from_error_payload, failure_from_status
+
+NOW = datetime(2026, 12, 21, 9, 59, 29, 500_000, tzinfo=UTC)
 
 
 def _gemini(delay: str) -> str:
@@ -26,7 +30,17 @@ def _gemini(delay: str) -> str:
         ("37", "{}", 37.0),
         ("0.5", "", 0.5),
         ("0", "{}", 0.0),
-        ("Mon, 21 Dec 2026 10:00:00 GMT", "{}", None),
+        ("Mon, 21 Dec 2026 10:00:00 GMT", "{}", 31.0),  # 30.5 s, rounded up
+        ("Mon, 21 Dec 2026 11:00:00 +0100", "{}", 31.0),
+        ("Monday, 21-Dec-26 10:00:00 GMT", "{}", 31.0),
+        ("Mon Dec 21 10:00:00 2026", "{}", 31.0),  # no zone: UTC
+        ("Mon, 21 Dec 2026 10:00:00 GMT", _gemini("37s"), 31.0),
+        ("Mon, 21 Dec 2026 09:59:29 GMT", "{}", None),  # in the past
+        ("Sun Nov  6 08:49:37 1994", "{}", None),
+        ("Sun Nov  6 08:49:37 1994", _gemini("37s"), 37.0),
+        ("Mon, 32 Dec 2026 10:00:00 GMT", "{}", None),
+        ("Mon, 21 Dec 2026 10:00:00 +99999999999999", "{}", None),
+        ("tomorrow", "{}", None),
         ("-3", "{}", None),
         ("", _gemini("37s"), 37.0),
         ("", _gemini("37.250s"), 37.25),
@@ -36,7 +50,10 @@ def _gemini(delay: str) -> str:
         ("", "not json", None),
     ],
 )
-def test_the_wait_that_the_server_asks_for(header: str, body: str, wait: float | None) -> None:
+def test_the_wait_that_the_server_asks_for(
+    monkeypatch: pytest.MonkeyPatch, header: str, body: str, wait: float | None
+) -> None:
+    monkeypatch.setattr(_http, "_utc_now", lambda: NOW)
     failure = failure_from_status(429, body, (), header)
     assert failure.retry_after_s == wait
     assert ("retry after" in failure.message) == (wait is not None)
