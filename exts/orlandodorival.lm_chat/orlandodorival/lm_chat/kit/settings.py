@@ -18,6 +18,7 @@ for each kind of row (``_Row``), and nothing about any single setting:
   widgets, because the user can look at another tab before they save, and it is emptied as soon as
   ``PanelState.typed`` does not name it, or the user leaves. So are the texts to copy: they can have the
   token.
+- **A new question comes into sight,** wherever its row is, also with its buttons (``_sight``).
 - Every text from outside goes through ``displayable``, and no label hides what comes after "##".
 """
 
@@ -28,6 +29,7 @@ from contextlib import contextmanager
 from functools import partial
 from typing import Any, cast
 
+import omni.kit.app
 from omni import ui
 
 from ..app.panel_state import Kind, PanelState, Question, Row, Tab
@@ -51,10 +53,11 @@ from ._settings_plan import (
     place_buttons,
     place_tabs,
     placeholder_of,
-    question_height,
+    question_of,
     shape_of,
     texts_of,
 )
+from ._sight import Drawn, IntoSight, TooHigh
 from ._theme import SETTINGS_ICON
 from .approval import detail_box
 
@@ -130,21 +133,16 @@ class _Row:
         self._texts: list[Any] = []
         self._buttons: dict[str, Any] = {}
         self._copied: Any = None  # the model of a text to copy
-        self._scroll_to_question: float | None = None  # see ``SettingsPage.way_into_sight``
         self._frame = ui.Frame(height=0)
         with self._frame:
             self._build()
 
     def show(self, row: Row) -> None:
         """Show ``row``, a later state of the same one."""
-        asked, self._row = self._row.question is not None, row
+        self._row = row
         if shape_of(row, self._page.room) == self._shape:
             self._show_values()
             return
-        if row.question is not None and not asked:
-            bottom = cast(float, self._frame.screen_position_y + self._frame.computed_height)
-            height = question_height(row.question, self._page.room)
-            self._scroll_to_question = self._page.way_into_sight(bottom, height)
         self._frame.set_build_fn(self._build)
         self._frame.rebuild()
 
@@ -484,12 +482,7 @@ class _Row:
                             )
                     ui.Spacer(width=_CARD_PADDING)
                 ui.Spacer(height=_CARD_PADDING)
-        ratio, self._scroll_to_question = self._scroll_to_question, None
-        if ratio is not None:
-            card.scroll_here_y(ratio)
-            # Its texts have no height before they are drawn, so then it is higher than now.
-            card.set_computed_content_size_changed_fn(partial(card.scroll_here_y, ratio))
-            self._releases.append(card.destroy)
+        self._page.drew_question(card)
 
 
 def _nothing() -> None:
@@ -507,6 +500,8 @@ class SettingsPage(SettingsView):
         self._rows: dict[str, _Row] = {}
         self._rows_layout: Hashable = None  # that of the rows that are drawn
         self._secrets: dict[str, Any] = {}  # the models of the secret fields, by the key of the row
+        self._question_is_new = False
+        self._into_sight: IntoSight | None = None  # None until ``build``
         self._is_quiet = False
         self._is_waiting = False
         self._title: Any = None  # None until ``build``
@@ -557,6 +552,9 @@ class SettingsPage(SettingsView):
     def destroy(self) -> None:
         """Let go of the callbacks, which refer back to this object and would keep the window alive."""
         self._controller.bind_view(None)
+        if self._into_sight is not None:
+            self._into_sight.stop()
+            self._into_sight = None
         self._release_rows()
         self._empty_secrets(())
         self._secrets.clear()
@@ -573,6 +571,8 @@ class SettingsPage(SettingsView):
     def show_settings(self, state: PanelState) -> None:
         """See ``SettingsView.show_settings``."""
         before, self._state = self._state, state
+        if (question := question_of(state)) != question_of(before):
+            self._question_is_new = question is not None
         self._empty_secrets(state.typed)
         if self._body is None:
             return
@@ -598,16 +598,11 @@ class SettingsPage(SettingsView):
         """How wide a row is."""
         return self._width - 2 * _MARGIN - _SCROLLBAR
 
-    def way_into_sight(self, top: float, height: float) -> float | None:
-        """Where ``scroll_here_y`` has to bring what begins at ``top`` on the screen. None: it is in sight.
-
-        Its end goes to the end of what can be seen, or its start to the start if there is no room for all of
-        it: then the user reads before they get to the buttons.
-        """
-        room = cast(float, self._scroll.computed_height)
-        if top + height <= self._scroll.screen_position_y + room:
-            return None
-        return 1.0 if height <= room else 0.0
+    def drew_question(self, card: Drawn) -> None:
+        """Bring the question into sight if it is new. If it is too high, the user reads its start first."""
+        if self._question_is_new and self._into_sight is not None:
+            self._question_is_new = False
+            self._into_sight.bring(card, TooHigh.START)
 
     def edit(self, key: str, value: str | bool) -> None:
         """The user typed or chose ``value`` in the row ``key``."""
@@ -659,6 +654,8 @@ class SettingsPage(SettingsView):
                 ui.Spacer(width=_MARGIN)
                 self._body = ui.Frame(height=0, build_fn=self._build_rows)
                 ui.Spacer(width=_MARGIN)
+            next_frame = cast(Any, omni.kit.app.get_app().next_update_async)
+            self._into_sight = IntoSight(cast(Any, self._scroll), cast(Any, self._body), next_frame)
             self._foot = ui.Frame(height=0, build_fn=self._build_foot)
 
     def _build_header(self) -> None:

@@ -56,6 +56,8 @@ chat, and what the window of 1.2 had: copy, export and import, temperature and t
 
 - New look: messages in cards, the steps of a turn and the reasoning folded, the name of the model in the header, and
   text that wraps from 320 points of width. (LMCHAT-16, LMCHAT-82)
+- Answers are shown without the signs of their Markdown, with larger headings and code in a dark box. "Copy", the
+  saved chat and the model keep the text as it came. (LMCHAT-139)
 - The question before a change is a card at the end of the chat, and no longer a dialog. It says each change in words,
   with the value of now next to the new one, and a click counts only once the card has stood still for half a second.
   (LMCHAT-112, LMCHAT-132)

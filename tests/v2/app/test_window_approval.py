@@ -433,6 +433,90 @@ async def test_the_card_is_scrolled_to_once_more_when_its_height_is_known(desk: 
         assert desk.glass.scrolls == [False]
 
 
+WIDE, NARROW, LOW = (480.0, 640.0), (320.0, 640.0), (320.0, 400.0)
+
+
+async def test_the_card_comes_back_when_the_window_or_the_card_changes_its_size(desk: Desk) -> None:
+    """Its texts take more lines then, and push the buttons out of sight."""
+    glass = desk.glass
+    glass.sight = replace(glass.sight, window=WIDE)
+    async with desk.asking():
+        await desk.looks()
+        assert glass.scrolls == [False]
+        for step, window in enumerate((NARROW, LOW), start=2):  # while the user drags the edge of the window
+            glass.sight = replace(glass.sight, window=window, height=150.0 * step, below=100.0)
+            await desk.looks(1)
+            assert glass.scrolls == [False] * step
+            assert not glass.out_of_sight  # it is on its way
+        glass.sight = replace(glass.sight, height=500.0, below=0.0)
+        await desk.looks(1)
+        glass.sight = replace(glass.sight, height=380.0, below=80.0)  # the raw arguments
+        await desk.looks(1)
+        assert glass.scrolls == [False] * 4
+        await desk.looks(3)
+        assert len(glass.scrolls) == 4
+
+
+async def test_who_reads_something_else_is_not_brought_back_to_the_card(desk: Desk) -> None:
+    glass = desk.glass
+    glass.sight = replace(glass.sight, window=WIDE)
+    async with desk.asking():
+        await desk.looks()
+        glass.sight = replace(glass.sight, below=300.0)
+        await desk.looks(1)
+        glass.sight = replace(glass.sight, below=360.0, height=260.0, window=NARROW)
+        await desk.looks(1)
+        assert glass.scrolls == [False]
+        assert glass.out_of_sight
+
+
+async def test_a_card_that_is_too_high_stays_at_its_start_or_where_the_user_took_it(desk: Desk) -> None:
+    glass = desk.glass
+    glass.sight = Sight(HERE, below=512.0, height=900.0, room=400.0, window=WIDE)
+    async with desk.asking():
+        await desk.looks()
+        assert glass.scrolls == [False]
+        assert glass.out_of_sight  # there is more to read, and "Show it" leads there
+        glass.sight = replace(glass.sight, below=1100.0, height=1400.0, window=NARROW)
+        await desk.looks(1)
+        assert glass.scrolls == [False, False]
+        # "Show it" comes and goes while the user reads down to the buttons, which changes the room.
+        for below, room in ((1012.0, 394.0), (500.0, 394.0), (0.0, 394.0), (6.0, 400.0)):
+            glass.sight = replace(glass.sight, below=below, room=room)
+            await desk.looks(1)
+        glass.sight = replace(glass.sight, below=0.0, height=1500.0)  # more of the raw arguments
+        await desk.looks(1)
+        assert glass.scrolls == [False, False]
+        glass.sight = replace(glass.sight, below=400.0, window=LOW)
+        await desk.looks(1)
+        assert glass.scrolls == [False, False, True]  # the user had read it, and was at the buttons
+
+
+async def test_a_card_that_nearly_fits_shows_its_start_when_the_window_gets_narrower(desk: Desk) -> None:
+    """Its buttons were in sight too, but the user did not go there."""
+    glass = desk.glass
+    glass.sight = Sight(HERE, height=406.0, room=400.0, window=WIDE)
+    async with desk.asking():
+        await desk.looks()
+        glass.sight = replace(glass.sight, below=300.0, height=700.0, window=NARROW)
+        await desk.looks(1)
+        assert glass.scrolls == [False, False]
+
+
+async def test_the_card_comes_back_into_sight_after_the_settings(desk: Desk) -> None:
+    """The user changed the size of the window there."""
+    glass = desk.glass
+    glass.sight = there = replace(glass.sight, window=WIDE)
+    async with desk.asking():
+        await desk.looks()
+        glass.sight = Sight(None, window=NARROW)
+        await desk.looks(2)
+        assert glass.scrolls == [False]
+        glass.sight = replace(there, window=NARROW, height=300.0, below=120.0)
+        await desk.looks(1)
+        assert glass.scrolls == [False, False]
+
+
 @pytest.mark.parametrize(("below", "out"), [(0.0, False), (12.0, False), (20.0, True), (2000.0, True)])
 async def test_the_way_back_is_there_while_the_buttons_are_out_of_sight(
     desk: Desk, below: float, out: bool

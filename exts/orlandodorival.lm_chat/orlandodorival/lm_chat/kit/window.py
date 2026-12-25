@@ -28,7 +28,9 @@ both without Kit, where pytest covers them. The colors are in ``_theme``. Here i
       decides all of it: here is only how it is drawn, and where it is now (``question_sight``).
     - What went wrong is told in a card at the end of the chat, above that question (``problems``). "Open
       settings" on it goes to the tab with what can help. It is not there in a window without settings.
-    - "Copy" next to what the user sent, and below each answer, puts that text into the clipboard
+    - An answer is drawn without its Markdown: paragraphs, headings, and code in a dark box (``_markdown``).
+      While it comes, its labels stay and get the new text.
+    - "Copy" next to what the user sent, and below each answer, puts that text into the clipboard as it came
       (``_clipboard``), and nothing else does. The last one that was copied is marked.
     - In a narrow window, a ``ui.Label`` wraps. A button and a folded line cannot, so their text is cut to the
       width of the window (``_display.fitted``), again each time it changes.
@@ -39,9 +41,11 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from functools import partial
 from typing import Any, cast
 
+import omni.kit.app
 from omni import ui
 
 from ..agent.events import AgentEvent
@@ -55,7 +59,9 @@ from ..app.window_approval import Question, QuestionView, Sight, WindowApproval,
 from ..domain.messages import Message
 from . import _clipboard
 from ._display import CHARACTER_PX, displayable, fitted
+from ._markdown import Look, Segment, kept
 from ._plan import Canvas, Item, Shape, TranscriptPlan
+from ._sight import IntoSight, TooHigh
 from ._theme import COPY_ICON, SETTINGS_ICON, STYLE, WINDOW_STYLE
 from .approval import ApprovalCard
 from .problems import ProblemCards
@@ -94,6 +100,7 @@ _AROUND_MODEL = _MARGIN + 58 + _CHATS_WIDTH + _NEW_WIDTH + _GEAR_WIDTH + 6 * _GA
 _AROUND_FOLD = 2 * _MARGIN + _SCROLLBAR + 28  # the arrow
 _AROUND_CHAT = 2 * _MARGIN + _SCROLLBAR + _BUTTON_PADDING
 _AROUND_CARD = 2 * _MARGIN + _SCROLLBAR
+_EDGE = 16  # nearer than this to its end, the chat shows it
 
 
 @contextmanager
@@ -103,6 +110,11 @@ def _margins() -> Generator[None]:
         ui.Spacer(width=_MARGIN)
         yield
         ui.Spacer(width=_MARGIN)
+
+
+def _style_of(segment: Segment, text: str) -> str:
+    """The name of the style of its label. ``text`` is that of a paragraph."""
+    return text if segment.look is Look.TEXT else segment.look.value
 
 
 class _Text:
@@ -115,24 +127,28 @@ class _Text:
         self._item = item
         self._on_copy = on_copy
         self._copy: Any = None  # the button
+        self._labels: list[Any] = []
+        self._answer: Any = None  # the container of the labels of an answer
+        self._shown: tuple[Segment, ...] = ()  # what they show, one each
         if item.shape is Shape.CARD:
             self._draw_card()
         elif item.message is not None:
             self._draw_answer()
         else:
-            self._draw_label(item.blocks[-1].style)
+            self._add_segments(item.segments, item.blocks[-1].style)
 
     def _draw_card(self) -> None:
         with ui.Stack(ui.Direction.RIGHT_TO_LEFT, height=0, spacing=_GAP):
             with ui.ZStack(width=ui.Percent(_CARD_WIDTH), height=0):
                 ui.Rectangle(name="user")
-                self._draw_label("user")
+                self._add_segments(self._item.segments, "user")
             self._draw_copy()
 
     def _draw_answer(self) -> None:
         with ui.VStack(height=0, spacing=2):
-            self._draw_label(self._item.blocks[-1].style)
+            self._answer = ui.VStack(height=0, spacing=8)
             self._draw_copy()  # below, where the user is after reading a long one
+        self._show_answer()
 
     def _draw_copy(self) -> None:
         self._copy = ui.Button(
@@ -148,14 +164,37 @@ class _Text:
             clicked_fn=partial(self._on_copy, self),
         )
 
-    def _draw_label(self, name: str) -> None:
-        self._label = ui.Label(
-            displayable(self._item.text),
-            name=name,
-            word_wrap=True,
-            hide_text_after_hash=False,
-            height=0,
-        )
+    def _show_answer(self) -> None:
+        """Show the segments of the answer as it is now, in the labels that are there if they can."""
+        now = self._item.segments
+        stay = kept(self._shown, now)
+        if stay < len(self._labels):
+            self._answer.clear()
+            self._labels.clear()
+        style = self._item.blocks[-1].style
+        for label, old, new in zip(self._labels, self._shown, now, strict=False):
+            if new.look is not old.look:
+                label.name = _style_of(new, style)
+            if new.text != old.text:
+                label.text = displayable(new.text)
+        if stay < len(now):
+            with self._answer:
+                self._add_segments(now[stay:], style)
+        self._shown = now
+
+    def _add_segments(self, segments: Sequence[Segment], name: str) -> None:
+        """Draw ``segments`` in the current container. ``name`` is the style of their paragraphs."""
+        for segment in segments:
+            draw = self._draw_code if segment.look is Look.CODE else self._draw_label
+            self._labels.append(draw(segment.text, _style_of(segment, name)))
+
+    def _draw_code(self, text: str, name: str) -> Any:  # noqa: ANN401 - omni has no stubs
+        with ui.ZStack(height=0):
+            ui.Rectangle(name="code")
+            return self._draw_label(text, name)
+
+    def _draw_label(self, text: str, name: str) -> Any:  # noqa: ANN401 - omni has no stubs
+        return ui.Label(displayable(text), name=name, word_wrap=True, hide_text_after_hash=False, height=0)
 
     @property
     def message(self) -> str:
@@ -169,22 +208,22 @@ class _Text:
             self._copy.tooltip = "Copied" if copied else "Copy"
 
     def texts(self) -> list[str]:
-        """The text of each block. The last one is what the label shows now."""
-        shown: str = self._label.text
+        """The text of each block. The last one is what the labels show now."""
+        shown = "\n\n".join(str(label.text) for label in self._labels)
         headings = [displayable(block.text) for block in self._item.blocks[:-1]]
         return [*headings, shown.removeprefix(self._item.lead)]
 
     def scroll_here(self) -> None:
         """Bring its end into view."""
         in_card = self._item.shape is Shape.CARD
-        (self._label if self._copy is None or in_card else self._copy).scroll_here_y(1.0)
+        (self._labels[-1] if self._copy is None or in_card else self._copy).scroll_here_y(1.0)
 
     def set_width(self, width: float) -> None:
-        """Nothing to do: the label wraps."""
+        """Nothing to do: the labels wrap."""
 
     def changed(self) -> None:
         """Show the text that the item has now. It is not the one that was copied any more."""
-        self._label.text = displayable(self._item.text)
+        self._show_answer()
         if self._copy is not None and self._copy.checked:
             self.mark_copied(False)
 
@@ -286,9 +325,13 @@ class _TranscriptCanvas(Canvas):
             horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
             identifier="lm_chat_transcript_scroll",
         )
-        with self._scroll, _margins(), ui.VStack(height=0, spacing=10):
+        with self._scroll, _margins():
+            content = cast(Any, ui.VStack(height=0, spacing=10))
+        next_frame = cast(Any, omni.kit.app.get_app().next_update_async)
+        self._into_sight = IntoSight(cast(Any, self._scroll), content, next_frame)
+        with content:
             self._column = ui.VStack(height=0, spacing=10, identifier="lm_chat_transcript")
-            self.problems = ProblemCards(try_again, on_fix)
+            self.problems = ProblemCards(try_again, on_fix, self._into_sight.bring)
             self._card_room = ui.VStack(height=0, visible=False)
         self._width = width
         self._drawn: dict[Item, _Text | _Fold] = {}
@@ -312,7 +355,7 @@ class _TranscriptCanvas(Canvas):
         if self._card is None:
             (self.problems if self.problems.shown else drawn).scroll_here()
         elif self.card_in_sight:
-            self._card.scroll_here(end=False)
+            self._into_sight.bring(self._card.widget, TooHigh.START)
 
     def changed(self, item: Item) -> None:
         """See ``Canvas.changed``."""
@@ -328,16 +371,23 @@ class _TranscriptCanvas(Canvas):
 
     def destroy(self) -> None:
         """Take everything away, and let go of the callbacks, which refer to the window."""
+        self._into_sight.stop()
         self.hide_card()
         self.problems.destroy()
         self.clear()
         self._copy = _copies_nothing
 
     def set_width(self, width: float) -> None:
-        """Fit the folded lines in ``width``."""
+        """Fit the folded lines in ``width``. The other texts take more lines, or fewer, in the next frames.
+
+        So the cards about problems stay in sight, if they are there. That of a question does it by itself.
+        """
         self._width = width
         for drawn in self._drawn.values():
             drawn.set_width(width)
+        ends_in_sight = self._scroll.scroll_y_max - self._scroll.scroll_y <= _EDGE
+        if self._card is None and self.problems.shown and (ends_in_sight or self._into_sight.busy):
+            self.problems.scroll_here()
 
     def texts(self, item: Item) -> list[str]:
         """The text of each block of ``item``, as shown now."""
@@ -361,6 +411,7 @@ class _TranscriptCanvas(Canvas):
         """Take the card away."""
         card, self._card = self._card, None
         if card is not None:
+            self._into_sight.stop()
             card.destroy()
         self._card_room.visible = False
         self._card_room.clear()
@@ -821,8 +872,9 @@ class ChatWindow(ChatView, QuestionView):
     def destroy(self) -> None:
         """Detach from the controller and release the window.
 
-        Omniverse goes on listing a window as open while something refers to it, also after its ``destroy``.
-        So this lets go of it at once, whoever still refers to this object. What is in the window lets go of
+        Omniverse goes on listing a window while something refers to it, also after its ``destroy``, and as
+        open once another one has its title, as when LM Chat is turned off and on. So this lets go of it at
+        once, whoever still refers to this object. What is in the window lets go of
         this object too: in a circle, both would stay until Python looks for circles, which can take long.
         """
         self._controller.bind_view(None)
@@ -860,9 +912,9 @@ class ChatWindow(ChatView, QuestionView):
         self._status_text = text
         self._show_status()
 
-    def turn_started(self, user_text: str) -> None:
+    def turn_started(self, user_text: str, *, again: bool = False) -> None:
         """See ``ChatView.turn_started``. The oldest turns make room for this one if there are too many."""
-        self._plan.turn_started(user_text)
+        self._plan.turn_started(user_text, again=again)
 
     def message_not_sent(self, user_text: str, reason: str) -> None:
         """See ``ChatView.message_not_sent``. The text goes before what was typed meanwhile."""
@@ -933,9 +985,10 @@ class ChatWindow(ChatView, QuestionView):
 
     def question_sight(self) -> Sight:
         """See ``QuestionView.question_sight``."""
-        if not self.shown():  # this is what its close button does
+        if self._window is None or not self.shown():  # this is what its close button does
             return Sight(None, closed=True)
-        return Sight(None) if self.settings_shown() else self._canvas.sight()
+        size = cast(float, self._window.width), cast(float, self._window.height)
+        return Sight(None) if self.settings_shown() else replace(self._canvas.sight(), window=size)
 
     def update_question(self, *, ready: bool, out_of_sight: bool) -> None:
         """See ``QuestionView.update_question``."""
