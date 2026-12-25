@@ -27,7 +27,7 @@ Three adapters (`providers/`) serve seven built-in profiles (`default_settings` 
   native adapter in the exact part they came in).
 - The adapters are tested against local HTTP servers that follow each provider's documented
   wire format (`tests/v2/providers/`). `scripts/smoke_gemini.py` runs a three-call live check
-  of the Gemini adapter when a key is set. LM Studio has been used
+  of the Gemini adapter when a key is set: [last run](acceptance/gemini.md#the-adapter). LM Studio has been used
   [live](acceptance/cli-lm-studio.md). Other OpenAI-compatible servers use the same adapter but
   are untested.
 - Redirects are not followed, so a key never reaches another host. The error names the status:

@@ -34,8 +34,8 @@ Settings: https://github.com/Orlandho/LM-Chat/blob/main/docs/CONFIGURATION.md
   changes to files, settings or the network.
 - It is tested in Kit 107.3.7, 110.4.1 and 110.4.2, not in other versions. If your Kit lacks something that a tool
   needs, the tool says what is missing.
-- It has been used live only with LM Studio and Claude. Ollama and NVIDIA are untested, and no live call to
-  OpenAI or Gemini has succeeded yet.
+- It has been used live only with LM Studio, Claude and Gemini. Ollama and NVIDIA are untested, and no live call
+  to OpenAI has succeeded yet.
 
 What works and what does not: https://github.com/Orlandho/LM-Chat#status-and-limits
 
