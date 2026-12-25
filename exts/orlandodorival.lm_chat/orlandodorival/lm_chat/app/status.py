@@ -35,6 +35,11 @@ _NO_LIST = frozenset(
 )
 
 
+def has_no_list(error: ProviderError) -> bool:
+    """Whether ``error``, of ``ChatProvider.list_models``, says that the server is there without a list."""
+    return error.kind in _NO_LIST or error.status == HTTPStatus.NOT_IMPLEMENTED
+
+
 class ModelState(StrEnum):
     """Whether the server of the model answers."""
 
@@ -100,9 +105,6 @@ class StatusProbe:
         except TimeoutError:
             return ModelState.NOT_CONNECTED, f"no answer in {self._timeout_s:g} s"
         except ProviderError as exc:
-            has_no_list = exc.kind in _NO_LIST or exc.status == HTTPStatus.NOT_IMPLEMENTED
-            return (
-                ModelState.UNKNOWN if has_no_list else ModelState.NOT_CONNECTED,
-                short_line(exc.message),
-            )
+            state = ModelState.UNKNOWN if has_no_list(exc) else ModelState.NOT_CONNECTED
+            return state, short_line(exc.message)
         return ModelState.CONNECTED, ""
