@@ -7,4 +7,4 @@ import without Kit. Kit loads the extension from ``orlandodorival.lm_chat.kit.ex
 (see ``config/extension.toml`` and ``docs/architecture/ADR-006-core-v2.md``).
 """
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"

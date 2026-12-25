@@ -268,7 +268,7 @@ Limits of the design:
 - `run_python` is off by default ([turn it on in Kit](docs/CONFIGURATION.md#python-code-in-kit)). It is
   not a sandbox and has no timeout. Approved code runs with the full rights of its process, and in Kit
   Ctrl+Z does not undo everything that it can change.
-- The Kit window has its settings behind a gear, new after 2.1.0, with the choice of the provider and the model. What was
+- The Kit window has its settings behind a gear, new in 2.2.0, with the choice of the provider and the model. What was
   tried of it is in the [QA matrix](docs/QA_MATRIX.md). Before, the only way was the
   [settings file](docs/CONFIGURATION.md#settings-file-and-keys).
 - When LM Chat is the MCP server for a USD file, asking the user before a call is the client's job. The server
