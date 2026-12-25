@@ -702,3 +702,18 @@ async def test_cancelling_the_start_during_the_grace_leaves_nothing(tmp_path: Pa
     await _until(lambda: asyncio.all_tasks() == others)
     assert kill_all_now() == 0
     assert time.waits == [GRACE_S]
+
+
+async def test_closing_during_the_grace_ends_what_is_still_starting(tmp_path: Path) -> None:
+    others = asyncio.all_tasks()
+    _hold("held", tmp_path)
+    time = Time(stop_at=0.0)
+    hub = _hub(time, _server("held", tmp_path))
+    start = asyncio.create_task(hub.start(GRACE_S))
+    await _until((tmp_path / "held.pid.starts").exists)
+    await hub.aclose()
+    time.go_on.set()  # the grace is over
+    assert await start == ()
+    assert kill_all_now() == 0
+    await _until(lambda: asyncio.all_tasks() == others)
+    assert hub.tools == ()
