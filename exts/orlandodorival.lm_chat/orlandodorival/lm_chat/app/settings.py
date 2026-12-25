@@ -71,9 +71,10 @@ than once in the file, unless every one of them says ``approve-writes``. A varia
 
 ``stage_changes`` is what happens with a change of the stage where there is somebody to ask
 (``StageChanges``). ``allow_python`` offers ``run_python`` everywhere, and ``file_server.allow_writes`` lets
-the MCP server for a file change it. These three can take protection away, so they follow the rule above:
-anything that is not exactly a valid value is the protective one (``ask``, or off), with a warning, and so
-is a field that is in the file more than once, unless all of them say the same permissive value.
+the MCP server for a file change it; that server reads only this group (``settings_file``). These three can
+take protection away, so they follow the rule above: anything that is not exactly a valid value is the
+protective one (``ask``, or off), with a warning, and so is a field that is in the file more than once, unless
+all of them say the same permissive value.
 ``use_mcp_servers``, ``mcp_start_timeout_s``, ``save_history`` and ``file_server.save_on_exit`` take their
 default, with a warning.
 
@@ -110,8 +111,7 @@ import logging
 import math
 import os
 import re
-from collections.abc import Callable, Generator, Mapping
-from contextvars import ContextVar
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
 from pathlib import Path
@@ -134,15 +134,25 @@ from ._files import (
     read_content,
     read_json_object,
     replace_if_unchanged,
-    user_path,
 )
 from ._lock import lock_file
 from ._settings_merge import OPTIONAL_PROFILE_FIELDS, PROFILE_CHANGES, merge
+from .settings_file import SETTINGS_PATH_VARIABLE as SETTINGS_PATH_VARIABLE  # noqa: PLC0414 - for the hosts
+from .settings_file import (
+    FileServerSettings,
+    default_settings_path,
+    file_server_once,
+    off_unless_all_allow,
+    repeated,
+)
+from .settings_file import file_server as _file_server
+from .settings_file import is_on as _is_on
+from .settings_file import problems as _problems
+from .settings_file import warn as _warn
 
 _LOG = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 2
-SETTINGS_PATH_VARIABLE = "LM_CHAT_SETTINGS_PATH"
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 # Free on a usual computer, and below the ports that Windows, Linux and macOS give out by themselves.
 LIVE_SERVER_PORT = 28411
@@ -205,14 +215,6 @@ _V1_ALIASES = {
     "google": "Google Gemini API",
     "google_gemini": "Google Gemini API",
 }
-
-
-def default_settings_path() -> Path:
-    """``$LM_CHAT_SETTINGS_PATH`` when set, else ``~/.omni_lm_chat/settings.json``, the file v1 used too.
-
-    Raises: as ``user_path``.
-    """
-    return user_path(SETTINGS_PATH_VARIABLE, ".omni_lm_chat", "settings.json")
 
 
 class ActivityLog(StrEnum):
@@ -286,17 +288,6 @@ class LiveServerSettings:
 
     enabled: bool = False
     port: int = LIVE_SERVER_PORT
-
-
-@dataclass(frozen=True, slots=True)
-class FileServerSettings:
-    """The MCP server for a USD file: whether an AI can change it, and whether it is saved at the end.
-
-    ``save_on_exit`` counts only for a server that was given a file to save to.
-    """
-
-    allow_writes: bool = False
-    save_on_exit: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -718,28 +709,6 @@ def _server_name(entry: JsonValue) -> str | None:
 
 # --- parsing helpers -------------------------------------------------------------
 
-_FOUND: ContextVar[list[str] | None] = ContextVar("lm_chat_settings_problems", default=None)
-
-
-def _warn(message: str, *values: object) -> None:
-    """Tell the log what is wrong with the settings, or who asked for it with ``_problems``."""
-    found = _FOUND.get()
-    if found is None:
-        _LOG.warning(message, *values)
-    else:
-        found.append(message % values)
-
-
-@contextlib.contextmanager
-def _problems() -> Generator[list[str], None, None]:
-    """Until the end of the block, the warnings go to this list and not to the log."""
-    found: list[str] = []
-    token = _FOUND.set(found)
-    try:
-        yield found
-    finally:
-        _FOUND.reset(token)
-
 
 def _decode(path: Path, content: bytes) -> JsonObject:
     """The JSON object of the settings file. Raises as ``decode_json_object``."""
@@ -923,17 +892,6 @@ def _start_timeout(data: JsonObject) -> float:
     return MCP_START_TIMEOUT_S
 
 
-def _file_server(data: JsonObject) -> FileServerSettings:
-    """``file_server``. What is not right is off."""
-    value = data.get("file_server")
-    if value is None:
-        return FileServerSettings()
-    if not isinstance(value, dict):
-        _warn("settings: 'file_server' is not an object; the MCP server for a file only reads it")
-        return FileServerSettings()
-    return FileServerSettings(_is_on(value, "allow_writes"), _is_on(value, "save_on_exit"))
-
-
 def _live_server(data: JsonObject) -> LiveServerSettings:
     """``live_server``. What is not right is off, or the usual port: nothing is guessed.
 
@@ -1048,26 +1006,13 @@ def _permissions_once(pairs: list[tuple[str, JsonValue]]) -> JsonObject:
 
 def _new_permissions_once(pairs: list[tuple[str, JsonValue]], data: JsonObject) -> None:
     """The same for the permissions of 2.2, which count when all the repeated fields allow the same."""
-
-    def said(field: str) -> list[JsonValue]:
-        """The values of ``field`` if it is repeated, else nothing."""
-        values = [value for key, value in pairs if key == field]
-        return values if len(values) > 1 else []
-
-    for name in ("allow_python", "allow_writes"):
-        if any(value is not True for value in said(name)):
-            _warn("settings: '%s' is in the file more than once; it stays off", name)
-            data[name] = False
-    rules = said("stage_changes")
+    off_unless_all_allow(pairs, data, "allow_python")
+    file_server_once(pairs, data)
+    rules = repeated(pairs, "stage_changes")
     if any(rule != StageChanges.APPROVE_WRITES for rule in rules):
         rule = StageChanges.DENY_ALL if StageChanges.DENY_ALL in rules else StageChanges.ASK
         _warn("settings: 'stage_changes' is in the file more than once; '%s' is used", rule.value)
         data["stage_changes"] = rule.value
-    servers = said("file_server")
-    if any(not isinstance(server, dict) or server.get("allow_writes") is not True for server in servers):
-        _warn("settings: 'file_server' is in the file more than once; its 'allow_writes' stays off")
-        last = data["file_server"]
-        data["file_server"] = {**(last if isinstance(last, dict) else {}), "allow_writes": False}
 
 
 def _fix_python_commas(text: str) -> str:
@@ -1082,16 +1027,6 @@ def _fix_python_commas(text: str) -> str:
     if fixed != text:
         _warn("settings: the comma next to 'allow_python_in_kit' is missing or not needed; correct it")
     return fixed
-
-
-def _is_on(data: JsonObject, name: str, *, default: bool = False) -> bool:
-    """The field ``name``, true or false. Nothing is guessed from another type: that is ``default``."""
-    value = data.get(name, default)
-    if not isinstance(value, bool):
-        usual = "on" if default else "off"
-        _warn("settings: '%s' must be true or false, without quotes; it stays %s", name, usual)
-        return default
-    return value
 
 
 def _stage_changes(data: JsonObject) -> StageChanges:
