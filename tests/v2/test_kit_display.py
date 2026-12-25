@@ -91,7 +91,7 @@ def test_what_a_call_says_is_always_in_the_box_of_the_card() -> None:
     ]
     inside = [ast.unparse(node) for box in boxes for node in ast.walk(box) if isinstance(node, ast.Call)]
     everywhere = [ast.unparse(node) for node in ast.walk(tree) if isinstance(node, ast.Call)]
-    for call in ("self._build_rows(changes)", "_text(text, 'ask_detail', identifier)"):
+    for call in ("_change_rows(changes, identifier)", "_text(text, 'ask_detail', identifier)"):
         assert inside.count(call) == everywhere.count(call) == 1, call
 
 
