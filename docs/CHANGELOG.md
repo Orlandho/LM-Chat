@@ -6,6 +6,84 @@ y este proyecto se adhiere a [Semantic Versioning (SemVer 2.0.0)](https://semver
 
 ---
 
+## [2.2.0] - Unreleased
+
+A window with its own settings, which the command line and the MCP servers use too, approvals and errors inside the
+chat, and what the window of 1.2 had: copy, export and import, temperature and the memory of LM Studio.
+
+### Before you update
+
+- **One settings file now decides for the window, the command line and the MCP server for a file.** A file of 2.0 or 2.1
+  means the same as before. A permission that you turn on in the window also holds for `lmchat` and `lmchat-mcp` the
+  next time they start; their options still win for one run. (LMCHAT-124, LMCHAT-125)
+- **"Ready" now means that the server of the model answered.** LM Chat asks it for its list of models when it connects,
+  also if the settings name a model. It sends your key, and nothing of the chat or the stage. (LMCHAT-133)
+- "Other AIs (MCP)" is no longer a section of the window. It is in the settings, on the tab MCP, and the header says
+  "Other AIs: on" while it is on. (LMCHAT-131)
+
+### Added
+
+- The window has a gear with all the settings, in five tabs: Model, Permissions, MCP, Limits and General. What takes a
+  protection away has its risk next to it and needs a second click. A change writes only what you changed in the
+  file, also if another program changes it at the same time. (LMCHAT-122, LMCHAT-128, LMCHAT-129)
+- You can type an API key in the window. It is saved in a file of its own, `provider_keys.json`, that only your user can
+  read, for one provider and one server, and the command line uses it too. The window never shows it again. Environment
+  variables still come first. (LMCHAT-123)
+- "Find models" and "Test" ask the server that the button names, and only after a click. (LMCHAT-130)
+- Settings that were options of one run: what to do with changes of the stage (`stage_changes`), Python (`allow_python`),
+  whether to use MCP servers (`use_mcp_servers`), what the MCP server for a file may do (`file_server`), and whether to
+  save the chats (`save_history`). New options undo each one for a single run, such as `--ask`, `--no-run-python` and
+  `--read-only`. (LMCHAT-124, LMCHAT-125)
+- Temperature and the longest answer, for each provider. Without them nothing is sent, as before. If a model does not
+  take the temperature, LM Chat sends the message without it and says so once. (LMCHAT-134)
+- `mcp_start_timeout_s` sets how long an MCP server may take to start. (LMCHAT-65)
+- A button copies the whole text of a message or an answer. (LMCHAT-135)
+- The tab Model says which model LM Studio has in its memory, and "Free memory" takes it out. It needs LM Studio 0.4 or
+  later. (LMCHAT-135)
+- Chats can be exported to a file and imported, in the window under "Chats" and with `lmchat --list-chats`,
+  `--export-chat` and `--import-chat`. The file has no key. An imported chat never replaces another one. (LMCHAT-57)
+- **Window > LM Chat** opens the window again after you close it. (LMCHAT-137)
+
+### Changed
+
+- New look: messages in cards, the steps of a turn and the reasoning folded, the name of the model in the header, and
+  text that wraps from 320 points of width. (LMCHAT-16, LMCHAT-82)
+- The question before a change is a card at the end of the chat, and no longer a dialog. It says each change in words,
+  with the value of now next to the new one, and a click counts only once the card has stood still for half a second.
+  (LMCHAT-112, LMCHAT-132)
+- An error is a card with one sentence, the details folded, "Try again", and "Open settings" when a setting can help.
+  After an error, "Try again" tells the model what the failed turn had already changed. (LMCHAT-133)
+- Programs that are open use a change of the settings from their next message, and say so. What allows less counts at
+  once. What allows more waits for a click in that window or for the next start, so nothing that a running agent does
+  widens its own permissions. (LMCHAT-126)
+- A slow MCP server no longer holds back the chat. After 8 seconds you can start with the tools that are ready, and the
+  others come with a later message. `--prompt` and scripts still wait for all of them. (LMCHAT-65)
+- LM Chat opens at once also with hundreds of long chats that it has not listed before. (LMCHAT-48)
+
+### Fixed
+
+- With a model named in the settings, the window said "Ready" when its server was off. (LMCHAT-133)
+- Files of other programs in the folder of the chats were listed, moved to quarantine or deleted. Chats edited by hand
+  could lose text or stop a turn. (LMCHAT-48)
+- An answer cut by its maximum length says where to change it, and still says so when you open the chat again.
+  (LMCHAT-134)
+- The card about an MCP server that did not start could go away too early when another one started. (LMCHAT-133)
+
+### Known gaps
+
+- Opening a file that already has prims specializing each other in a circle can still hang, inside USD. (LMCHAT-136)
+- In Kit, moving a prim does not change the path expressions that name it, and LM Chat does not say so.
+- LM Chat has not run in Omniverse on Linux.
+- Another program that runs as your user can write the settings file, and a permission that it writes there counts from
+  the next start. LM Chat cannot tell who wrote it. See `docs/SECURITY_MODEL.md`.
+
+### For contributors
+
+- The logic of the settings page, of the question before a change and of the errors is in `app/`, without Kit
+  (`settings_panel.py`, `window_approval.py`, `problems.py`). `kit/` only draws it. (LMCHAT-128, LMCHAT-132, LMCHAT-133)
+- `app/settings_in_use.py` has a table that says for each setting what a program that is open does when it changes. A
+  new setting without a line there fails a test. (LMCHAT-126)
+
 ## [2.1.0] - 2026-12-24
 
 LM Chat on servers and without a window, other AIs on the stage that is open in Omniverse, and long chats that stay

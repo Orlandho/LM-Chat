@@ -3,6 +3,24 @@
 The main changes of each version. The full list is at
 https://github.com/Orlandho/LM-Chat/blob/main/docs/CHANGELOG.md
 
+## 2.2.0
+
+A window with its own settings, and approvals and errors inside the chat.
+
+- Press the gear for all the settings: the model and its key, permissions, MCP servers, limits and more. The command
+  line and the MCP servers of LM Chat use the same ones.
+- The question before a change is part of the chat. It says each change in words, with the value of now and the new one.
+- An error says what happened, tries again, and takes you to the setting that can help.
+- Copy a message with one click. Export a chat and import it on another computer, under "Chats".
+- See which model LM Studio has in memory, and free it from the settings.
+- A slow MCP server no longer holds back the chat.
+- **Window > LM Chat** opens the window again after you close it.
+
+Before you update
+
+- A permission that you turn on in the window also holds for the command line and the MCP server for a file.
+- "Other AIs (MCP)" is now in the settings, on the tab MCP.
+
 ## 2.1.0
 
 Other AIs on your open scene, long chats that stay fast, and LM Chat without a window.
