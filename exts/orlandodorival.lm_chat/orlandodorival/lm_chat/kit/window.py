@@ -16,10 +16,10 @@ both without Kit, where pytest covers them. The colors are in ``_theme``. Here i
       logged and reported in a notice by the controller (``ChatController._render``).
     - While stage changes are approved for the session, a row says so and "Ask again" withdraws it.
     - The approval of a change is asked in a card at the end of the chat (``approval.ApprovalCard``). When it
-      comes up, the window comes to the front, and what was typed stays. While it waits, the header and the
-      status say so, a new line of the chat does not push it away, and "Show it" leads back to it.
-      ``app.window_approval`` decides all of it: here is only how it is drawn, and where it is now
-      (``question_sight``).
+      comes up, the window comes to the front, and what was typed stays. While it waits, what is above the
+      chat gives its room to it, the header and the status say so, a new line of the chat does not push it
+      away, and "Show it" leads back to it. ``app.window_approval`` decides all of it: here is only how it is
+      drawn, and where it is now (``question_sight``).
     - In a narrow window, a ``ui.Label`` wraps. A button and a folded line cannot, so their text is cut to the
       width of the window (``_display.fitted``), again each time it changes.
 """
@@ -310,6 +310,8 @@ class ChatWindow(ChatView, QuestionView):
         self._pill: ui.Button | None = None
         self._approval = approval
         self._status_text = ""
+        self._section: ui.VStack | None = None
+        self._chats_were_open = False  # when the question came up
         self._window = ui.Window(WINDOW_TITLE, width=_WIDTH, height=640, padding_x=0, padding_y=0)
         self._width = cast(float, self._window.width)
         self._window.frame.set_style(WINDOW_STYLE)
@@ -318,7 +320,8 @@ class ChatWindow(ChatView, QuestionView):
             if controller.sessions is not None:
                 self._build_saved_chats()
             if build_section is not None:
-                with _margins():
+                self._section = section = ui.VStack(height=0)
+                with section, _margins():
                     build_section()
             self._canvas = _TranscriptCanvas(self._width - _AROUND_FOLD)
             self._build_discard_offer()
@@ -588,6 +591,7 @@ class ChatWindow(ChatView, QuestionView):
         self._canvas.clear()
         self._rows.clear()
         self._chats = None
+        self._section = None
         self._session_list = None
         self._pill = None
         self._window.destroy()
@@ -696,6 +700,13 @@ class ChatWindow(ChatView, QuestionView):
         self._title.visible = not waiting
         if self._pill is not None:
             self._pill.visible = not waiting
+        # Unfolded, these two can leave no room for the card. They come back as they were.
+        if self._section is not None:
+            self._section.visible = not waiting
+        if self._chats is not None:
+            shown = self.saved_chats_shown()
+            self._chats.visible = not waiting and (shown or self._chats_were_open)
+            self._chats_were_open = waiting and shown
         self._show_it.visible = False
         self._show_status()
 

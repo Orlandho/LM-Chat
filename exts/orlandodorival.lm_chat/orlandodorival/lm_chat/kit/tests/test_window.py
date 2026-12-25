@@ -336,6 +336,17 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         await ui_test.find(_APPROVE).click()
         await asyncio.wait_for(task, timeout=10)
 
+    async def test_the_list_of_chats_makes_room_for_the_question(self) -> None:
+        """It closes while the question waits, and is open again after it."""
+        await ui_test.find(_path("Button", "lm_chat_chats")).click()
+        self.assertTrue(self._window.saved_chats_shown())
+        for _ in range(2):  # the second time it was open because the first question had left it so
+            task = await self._ask(_batch(1))
+            self.assertFalse(self._window.saved_chats_shown())
+            await ui_test.find(_APPROVE).click()
+            await asyncio.wait_for(task, timeout=10)
+            self.assertTrue(self._window.saved_chats_shown())
+
     async def test_a_notice_goes_above_the_question_and_does_not_push_it_away(self) -> None:
         """The card stays the last thing in the chat, with its buttons in sight."""
         task = await self._ask(_batch(1), *[_text_round(_LONG * 4)] * 3)

@@ -395,8 +395,9 @@ Before a change of the stage, code or a call to an MCP server, LM Chat asks in a
 and the window comes to the front. For a change of the stage, the card has a line for each thing that it does. Code and
 calls are there in full.
 
-- While it waits, the header says "Waiting for you", and the line above the prompt "Waiting for your approval." If you
-  scroll away, **Show it** next to that line brings you back.
+- While it waits, the header says "Waiting for you", and the line above the prompt "Waiting for your approval." The list
+  of chats and the section "Other AIs (MCP)" make room for the card, and come back after it. If you scroll away,
+  **Show it**, next to that line, brings you back.
 - **Approve** and **Deny** are off for about half a second when the card comes up, and again each time it moves, so
   that a click for something else does not answer. No key answers.
 - Closing the window says no. **Stop** ends the turn, and its question with it.

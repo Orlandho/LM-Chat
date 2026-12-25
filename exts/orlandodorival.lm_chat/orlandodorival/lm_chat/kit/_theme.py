@@ -111,14 +111,15 @@ STYLE: dict[str, dict[str, float]] = {
     **_button("::approve", APPROVE, APPROVE_HOVER, APPROVE_TEXT),
     "Button::approve:disabled": {"background_color": APPROVE_OFF},
     "CheckBox::ask": {"background_color": ASK_TEXT, "color": APPROVE_TEXT, "border_radius": 3},
+    "CollapsableFrame::ask": {"background_color": ASK_CARD, "secondary_color": ASK_CARD, "border_radius": 7},
+    "CollapsableFrame::ask:hovered": {"secondary_color": BAR},
+    "CollapsableFrame::ask:pressed": {"secondary_color": BAR},
+    "ScrollingFrame::ask": {"background_color": BAR, "secondary_color": SECONDARY, "border_radius": 7},
     **_button("::current_session", USER_CARD, USER_CARD, USER_TEXT),
     "CollapsableFrame": {"background_color": WINDOW, "secondary_color": WINDOW, "border_radius": 7},
     "CollapsableFrame:hovered": {"secondary_color": PILL},
     "CollapsableFrame:pressed": {"secondary_color": PILL},
     "CollapsableFrame.Header": {"color": SECONDARY, "font_size": 14},
-    "CollapsableFrame::ask": {"background_color": ASK_CARD, "secondary_color": ASK_CARD, "border_radius": 7},
-    "CollapsableFrame::ask:hovered": {"secondary_color": BAR},
-    "CollapsableFrame::ask:pressed": {"secondary_color": BAR},
     "Field": {
         "background_color": BAR,
         "color": TEXT,
@@ -131,7 +132,6 @@ STYLE: dict[str, dict[str, float]] = {
     "Field::prompt:hovered": {"background_color": TRANSPARENT},
     "Field::prompt:pressed": {"background_color": TRANSPARENT},
     "ScrollingFrame": {"background_color": WINDOW, "secondary_color": BORDER},
-    "ScrollingFrame::ask": {"background_color": BAR, "secondary_color": SECONDARY, "border_radius": 7},
     "Tooltip": {"background_color": BAR, "color": TEXT},
 }
 """For everything inside the window. The ``name`` of a widget comes after ``::``."""
