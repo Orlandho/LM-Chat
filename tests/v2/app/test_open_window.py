@@ -31,7 +31,7 @@ from orlandodorival.lm_chat.providers.presets import create_provider
 
 from ..agent.fakes import FakeProvider, Script, text_round, tool_round
 from ..package_scan import PACKAGE, scan
-from ..providers.fake_server import FakeServer
+from ..providers.fake_server import FakeServer, sse
 from ..providers.fake_server import Script as ServerScript
 from ..tools.test_mcp import has_ended
 from .test_shared_permissions import (
@@ -305,6 +305,45 @@ async def test_a_key_that_was_saved_meanwhile_is_used_and_another_address_does_n
     assert {request.headers.get("Authorization") for request in second.requests} == {None}
     assert KEY not in caplog.text
     assert KEY not in repr(window.view.transcript)
+    await window.close()
+
+
+REFUSED = ServerScript(status=400, body='{"error": {"message": "Unsupported value: \'temperature\'"}}')
+STREAMS: dict[str, tuple[str, list[JsonObject]]] = {
+    "openai_compat": (
+        "/v1/chat/completions",
+        [{"choices": [{"index": 0, "delta": {"content": "Hello."}, "finish_reason": "stop"}]}],
+    ),
+    "gemini": (
+        "/v1/models/m-1:streamGenerateContent",
+        [{"candidates": [{"content": {"parts": [{"text": "Hello."}]}, "finishReason": "STOP"}]}],
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", STREAMS)
+async def test_a_model_that_takes_no_temperature_answers_all_the_same(
+    tmp_path: Path, servers: tuple[FakeServer, FakeServer], kind: str
+) -> None:
+    """With the real HTTP adapters. The one of Anthropic never sends it."""
+    server, _other = servers
+    path, answer = STREAMS[kind]
+    taken = ServerScript(chunks=[sse(chunk) for chunk in answer])
+    server.script(
+        "POST", path, ServerScript(choose=lambda body: REFUSED if "temperature" in str(body) else taken)
+    )
+    window = OpenWindow(tmp_path)
+    window.start["profiles"] = _profile(kind=kind, base_url=server.base_url)
+    window.write()
+    window.provider_factory = create_provider
+    await window.open()
+    window.write(profiles=_profile(kind=kind, base_url=server.base_url, temperature=0.3))
+    await window.turn()
+    assert window.controller.history[-1].content == "Hello."
+    sent = len(server.requests)
+    await window.turn()
+    assert window.controller.history[-1].content == "Hello."
+    assert len(server.requests) == sent + 1  # it does not try again
     await window.close()
 
 

@@ -106,7 +106,7 @@ from ._conversation import (
     shorter,
 )
 from ._raw_calls import is_only_raw_calls
-from ._retry import MAX_RETRIES, retry_delay
+from ._retry import MAX_RETRIES, refuses_temperature, retry_delay
 from ._window import WindowWatch, fills_window
 from .approval import ApprovalGate
 from .events import (
@@ -425,7 +425,7 @@ class ToolCallingAgentLoop(AgentLoop):
         """Send ``request``, again if it fails before any output with a temporary error (``_retry``).
 
         The failed stream is closed before the wait. Yields the deltas, the retries and the
-        last terminal event.
+        last terminal event. A temperature that the server refuses is left out, from then on.
         """
         for retry in count(1):
             error: StreamError | None = None
@@ -438,6 +438,15 @@ class ToolCallingAgentLoop(AgentLoop):
                     has_output = True
                     yield event
             if error is None:
+                return
+            if refuses_temperature(error, request):
+                _log.warning(
+                    "%r does not take the temperature of the settings; it is left out", request.model
+                )
+                self._settings = replace(self._settings, temperature=None)
+                async with contextlib.aclosing(self._request(replace(request, temperature=None))) as events:
+                    async for event in events:
+                        yield event
                 return
             delay = retry_delay(error, retry)
             if delay is None:

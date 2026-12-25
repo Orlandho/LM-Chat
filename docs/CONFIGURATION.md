@@ -363,7 +363,7 @@ All of them are optional. Without them, a file means what it meant in 2.1. A com
 | `file_server` | `{"allow_writes": false, "save_on_exit": false}` | For the [MCP server for a USD file](MCP_SERVER.md): whether an AI can change the scene, and whether it is saved at the end if the server has a file to save to. With `allow_writes`, every AI client that starts that server can change the scene in memory without a click in LM Chat ([the options and the risk](MCP_SERVER.md#for-a-usd-file)) |
 | `save_history` | `true` | `false` saves no chats of the window. So does `false` in Kit's own setting `/exts/orlandodorival.lm_chat/saveHistory`: one of the two is enough |
 | `profile_changes` | none | What is different from the built-in profiles, by name, see below |
-| `temperature`, in a profile | not sent | A number from 0 to 2 for each request to the model. Claude does not get it, because its API takes none |
+| `temperature`, in a profile | not sent | A number from 0 to 2 for each request to the model. Claude does not get it, because its API takes none. If another model refuses it, LM Chat asks again without it, and the log says so |
 | `max_output_tokens`, in a profile | not sent | The most tokens of an answer, a whole number above 0 |
 
 - `stage_changes`, `allow_python` and `allow_writes` can take protection away. A value that is not exactly one of
