@@ -254,6 +254,24 @@ def test_the_rest_of_an_address_is_not_shown(store: SettingsStore, keys: Provide
         assert f"so it is not sent to {shown}; save" in _mine(store).key_status({}).problem
 
 
+def test_a_server_that_looks_like_the_one_of_the_key_does_not_when_it_is_shown(
+    store: SettingsStore, keys: ProviderKeys
+) -> None:
+    """Else the notice says that the key of an address is not sent to that address, and to save it again."""
+    other = "https://m\u043edels.example"  # a Cyrillic letter
+    _write(keys.path, {"keys": {"Mine": _entry()}})
+    _write(store.path, _v2(base_url=f"{other}/v1"))
+    assert f"is for {SERVER}, so it is not sent to https://xn--mdels-jye.example; save" in (
+        _mine(store).key_status({}).problem
+    )
+    keys.save(_mine(store), SAVED)
+    assert _mine(store).key_status({}).text == "Saved for https://xn--mdels-jye.example"
+    _write(store.path, _v2())
+    assert f"is for https://xn--mdels-jye.example, so it is not sent to {SERVER}; save" in (
+        _mine(store).key_status({}).problem
+    )
+
+
 def test_the_address_of_the_environment_takes_no_saved_key_along(
     store: SettingsStore, keys: ProviderKeys
 ) -> None:

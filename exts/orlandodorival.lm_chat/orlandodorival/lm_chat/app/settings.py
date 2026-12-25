@@ -332,17 +332,17 @@ class ProviderProfile:
         saved = self.saved_key
         text = {
             KeySource.VARIABLE: f"From the variable {variable}",
-            KeySource.SAVED: f"Saved for {saved.server if saved else ''}",
+            KeySource.SAVED: f"Saved for {_shown(saved.server) if saved else ''}",
             KeySource.SETTINGS_FILE: "From the settings file",
             KeySource.NONE: "No key",
         }[source]
         problem = ""
         if source is KeySource.NONE and saved is not None:
             # Only the server: the rest of the address can hold a key.
-            server = server_origin(self.config.base_url) or "an address that is not valid"
+            server = _shown(server_origin(self.config.base_url)) or "an address that is not valid"
             problem = saved.problem or (
-                f"The saved key of {self.name!r} is for {saved.server}, so it is not sent to {server}; "
-                "save the key again if it is for this server."
+                f"The saved key of {self.name!r} is for {_shown(saved.server)}, so it is not sent to "
+                f"{server}; save the key again if it is for this server."
             )
         return KeyStatus(source, text, saved is not None or bool(self.config.api_key), problem)
 
@@ -358,6 +358,18 @@ class ProviderProfile:
         if self.config.api_key:
             return KeySource.SETTINGS_FILE, self.config.api_key, ""
         return KeySource.NONE, "", ""
+
+
+def _shown(server: str) -> str:
+    """``server``, an origin, to show it: what is not ASCII in it is as browsers write it, ``xn--...``.
+
+    Two letters can look the same, and the user has to see that a server is not the one of the key.
+    """
+    return re.sub(
+        r"[^./:]+",
+        lambda name: name[0] if name[0].isascii() else f"xn--{name[0].encode('punycode').decode()}",
+        server,
+    )
 
 
 @dataclass(frozen=True, slots=True)
