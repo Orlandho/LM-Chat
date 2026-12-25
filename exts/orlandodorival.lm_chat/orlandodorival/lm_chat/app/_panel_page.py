@@ -14,6 +14,9 @@ from dataclasses import dataclass, replace
 from ..tools._text import quote_line
 from .panel_state import Button, Kind, Question, Row
 
+CONFIRM = "confirm"
+"""The id of the button of a second click."""
+
 OnEdit = Callable[[str | bool], None]
 _NAME_CHARS = 80
 
@@ -54,7 +57,7 @@ class Page:
         asked = self._asked
         if asked is not None and asked.key == row.key:
             cancel = self.button("cancel", "Cancel", self._dismiss)
-            confirm = self.button("confirm", asked.label, asked.confirmed)
+            confirm = self.button(CONFIRM, asked.label, asked.confirmed)
             row = replace(row, question=Question(asked.text, asked.detail, cancel, confirm))
         self.rows.append(row)
 

@@ -18,6 +18,7 @@ from orlandodorival.lm_chat.app.live import LiveController
 from orlandodorival.lm_chat.app.panel_state import Tab
 from orlandodorival.lm_chat.app.provider_keys import ProviderKeys
 from orlandodorival.lm_chat.app.settings import SettingsStore
+from orlandodorival.lm_chat.app.settings_panel import DOUBLE_CLICK_S
 from orlandodorival.lm_chat.domain import JsonObject, JsonValue
 
 from ..app.panel_support import Panel
@@ -73,6 +74,20 @@ async def test_the_second_click_is_only_about_what_the_first_one_was(tmp_path: P
     panel.controller.press("confirm")  # the click comes all the same
     assert set(panel.keys) == {"A", "B"}
     await live.close()
+
+
+def test_a_double_click_is_not_a_second_click(tmp_path: Path) -> None:
+    """The question scrolls into sight, so its button can come up right under the mouse."""
+    clock = ManualClock()
+    panel = Panel(tmp_path, clock=clock).go(Tab.PERMISSIONS)
+    panel.set("allow_python", True)
+    clock.advance(DOUBLE_CLICK_S - 0.01)
+    panel.press("confirm")
+    assert panel.question is not None  # it still asks
+    assert panel.row("allow_python").value is False
+    clock.advance(0.02)
+    panel.press("confirm")
+    assert panel.row("allow_python").value is True
 
 
 # ------------------------------------------------------------------ texts of the file

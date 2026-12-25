@@ -15,7 +15,8 @@ The settings file:
       fields meanwhile, nothing is written: the panel shows the new value, and says what the user had.
     - If the write fails, everything that was typed is still there.
     - What takes protection away asks for a second click, with the risk (``Setting.risk``). So does a new or
-      changed command of an MCP server, and one that is turned on. The other way needs one click.
+      changed command of an MCP server, and one that is turned on. The other way needs one click. The second
+      click of a double click is none of them (``DOUBLE_CLICK_S``).
 
 Providers (``_panel_profiles``): the one in the list is the one that Apply puts in use. So "Remove" takes out
 the one on the screen, unless it is the one that the file has in use.
@@ -45,13 +46,14 @@ from pathlib import Path
 from typing import Protocol
 
 from ..domain.errors import ConfigError
+from ..live_server.port import Clock, SystemClock
 from ..providers.base import ChatProvider, ProviderConfig
 from ..providers.presets import create_provider
 from ..tools._text import one_line
 from ..tools.mcp import McpServerConfig, McpServerState
 from ._panel_check import CheckPanel
 from ._panel_live import add_live_setup, add_live_status
-from ._panel_page import Asked, Page, quoted
+from ._panel_page import CONFIRM, Asked, Page, quoted
 from ._panel_profiles import (
     PRESETS,
     as_it_comes,
@@ -100,7 +102,7 @@ from .settings import (
 from .settings_file import problems
 from .settings_in_use import Waiting
 
-__all__ = ["ONE_RUN", "SettingsController", "SettingsView"]
+__all__ = ["DOUBLE_CLICK_S", "ONE_RUN", "SettingsController", "SettingsView"]
 
 _LOG = logging.getLogger(__name__)
 
@@ -109,6 +111,8 @@ ONE_RUN = (
     "output of the command line and of lmchat-mcp, and whether Omniverse opens the window and connects at "
     "the start."
 )
+DOUBLE_CLICK_S = 0.5
+"""How long a question takes no yes: its button can come up right under a double click."""
 _APPLIES = "Applies to the window, the command line and MCP."
 _SAVED = "Saved for the window, the command line and MCP."
 _USED = "This window uses it from your next message on."
@@ -154,6 +158,7 @@ class SettingsController:
         use_waiting: Callable[[Waiting], None] | None = None,
         environ: Mapping[str, str] | None = None,
         provider_factory: Callable[[ProviderConfig], ChatProvider] = create_provider,
+        clock: Clock | None = None,
     ) -> None:
         """Take the parts. Nothing is read until ``open``.
 
@@ -197,7 +202,9 @@ class SettingsController:
         self._tab = Tab.MODEL
         self._adding = False
         self._form: ServerForm | None = None
+        self._clock = clock or SystemClock()
         self._asked: Asked | None = None
+        self._asked_at = 0.0
         self._message: tuple[str, Tone] | None = None
         self._page = Page(None, self._cancel)
         self._state = PanelState(self._tab, (), "", Tone.PLAIN, ())
@@ -261,6 +268,8 @@ class SettingsController:
 
     def press(self, button: str) -> None:
         """The user pressed the button with this id. One that is not on the screen any more does nothing."""
+        if button == CONFIRM and self._clock.time() - self._asked_at < DOUBLE_CLICK_S:
+            return
         self._do(self._page.press_of(button))
 
     def close(self) -> asyncio.Task[None] | None:
@@ -433,7 +442,7 @@ class SettingsController:
         )
 
     def _ask(self, asked: Asked) -> None:
-        self._asked = asked
+        self._asked, self._asked_at = asked, self._clock.time()
 
     def _cancel(self) -> None:
         """Everything is as before the click that asked."""

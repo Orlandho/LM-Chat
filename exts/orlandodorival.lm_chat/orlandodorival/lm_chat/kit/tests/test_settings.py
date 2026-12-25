@@ -33,7 +33,7 @@ from ...app.chat import ChatController
 from ...app.environment import load_settings
 from ...app.panel_state import Tab
 from ...app.settings import SETTINGS_PATH_VARIABLE
-from ...app.settings_panel import SettingsController
+from ...app.settings_panel import DOUBLE_CLICK_S, SettingsController
 from ...domain.events import Done, FinishReason, StreamEvent, TextDelta
 from ...domain.messages import Message, ToolCall
 from ...domain.tools import ToolEffect
@@ -90,6 +90,12 @@ async def click_in_settings(kind: str, *names: str) -> None:
     """Click a widget of the rows, and wait until the page is drawn again."""
     await (await in_sight(in_settings(kind, *names))).click()
     await ui_test.human_delay(10)
+
+
+async def confirm() -> None:
+    """Say yes to the question. It takes no click in the first half second."""
+    await asyncio.sleep(DOUBLE_CLICK_S)
+    await click_in_settings("Button", "confirm")
 
 
 async def press(name: str) -> None:
@@ -205,7 +211,7 @@ class TestSettings(omni.kit.test.AsyncTestCase):
         scroll = ui_test.find(in_settings("ScrollingFrame", "scroll")).widget
         bottom = question.screen_position_y + question.computed_height
         self.assertLessEqual(bottom, scroll.screen_position_y + scroll.computed_height + 1)
-        await click_in_settings("Button", "confirm")
+        await confirm()
         self.assertTrue(is_ticked("allow_python"))
         self.assertIsNone(ui_test.find(in_settings("ZStack", "question")))
         self.assertFalse(self._file.exists())

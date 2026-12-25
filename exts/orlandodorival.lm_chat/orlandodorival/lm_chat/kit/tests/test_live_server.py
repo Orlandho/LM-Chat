@@ -46,7 +46,7 @@ from .test_acceptance import (
     _prim_exists,  # pyright: ignore[reportPrivateUsage]
     _undo_steps,  # pyright: ignore[reportPrivateUsage]
 )
-from .test_settings import click_in_settings, field_text, is_ticked, press, text_in_settings
+from .test_settings import click_in_settings, confirm, field_text, is_ticked, press, text_in_settings
 from .test_smoke import (
     FakeServiceFactory,
     ScriptedProvider,
@@ -361,7 +361,7 @@ class TestLiveServer(omni.kit.test.AsyncTestCase):
 
         await click_in_settings("Button", "live.new_token")
         self.assertEqual(_token_in(self._folder), token)  # not yet: it asks first
-        await click_in_settings("Button", "confirm")
+        await confirm()
         await _follow(extension.live)
         self.assertNotEqual(_token_in(self._folder), token)
 

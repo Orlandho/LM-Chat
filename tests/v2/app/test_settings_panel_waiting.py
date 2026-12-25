@@ -26,7 +26,7 @@ from orlandodorival.lm_chat.app.settings_panel import SettingsController
 from orlandodorival.lm_chat.domain import StreamEvent
 
 from ..agent.fakes import text_round, tool_round
-from .panel_support import Panel
+from .panel_support import NextClock, Panel
 from .test_open_window import OpenWindow
 from .test_shared_permissions import EDIT, RUNS, calls, mcp_server
 
@@ -47,6 +47,7 @@ class WindowPanel(Panel):
             on_saved=connection.follow_settings,
             waiting=connection.look_for_waiting,
             use_waiting=connection.use_waiting,
+            clock=NextClock(),
             environ={},
         )
         self.view.controller = self.controller
