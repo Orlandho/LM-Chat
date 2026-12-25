@@ -521,6 +521,24 @@ async def test_an_mcp_server_that_does_not_start_is_a_card(tmp_path: Path) -> No
     await host.close()
 
 
+async def test_try_again_on_the_card_of_an_mcp_server_starts_it_also_while_the_model_is_off(
+    tmp_path: Path,
+) -> None:
+    script = tmp_path / "server.py"
+    config = McpServerConfig("notes", sys.executable, ("-I", str(script), "modern", str(tmp_path / "pid")))
+    host, model = Host(), Model(error=OFF)
+    await _connect(host, Named(model.client, servers=[config]))
+    server, mcp = host.view.problems
+    assert (server.retry, mcp.retry) == (Retry.SERVER, Retry.CONNECTION)
+    shutil.copy(SERVER, script)
+    host.controller.try_again(mcp)
+    await _until(lambda: host.view.problems == (server,))
+    services = host.connection.services
+    assert services is not None
+    assert "mcp__notes__echo" in services.tool_names
+    await host.close()
+
+
 async def test_the_card_goes_when_the_server_starts_late(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

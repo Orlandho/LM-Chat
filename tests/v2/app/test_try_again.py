@@ -233,6 +233,17 @@ async def test_the_next_message_takes_the_card_away(app: App) -> None:
     assert app.controller.task is task
 
 
+async def test_a_late_click_on_an_old_card_does_not_send_another_message(app: App) -> None:
+    app.connect([DOWN], [StreamError(ProviderErrorKind.SERVER, "HTTP 500", 500)], text_round("Hello."))
+    await app.chat("Make a cube")
+    old = _card(app)
+    await app.chat("Delete it")
+    assert _card(app) != old
+    task = app.controller.task
+    assert app.controller.try_again(old, "typed") == "typed"
+    assert app.controller.task is task
+
+
 @pytest.mark.parametrize("action", ["new", "open", "delete it"])
 async def test_another_chat_has_no_card(app: App, action: str) -> None:
     other = app.another_chat((Message.user("Other"), Message.assistant("Chat.")))
