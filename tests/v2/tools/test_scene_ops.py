@@ -308,10 +308,10 @@ def test_a_reaction_takes_a_key_a_click_or_another_reaction() -> None:
     (press,) = parse_scene_ops({"ops": [{**PRESS, **more, "seconds": 0}]}, MOTION_TOOL)
     assert press == React("/World/Door", None, None, "size", 2, seconds=0, key="E")
     others: list[JsonValue] = [{**PRESS, "key": None, name: "/World/Button"} for name in ("click", "follow")]
-    assert parse_scene_ops({"ops": others}, MOTION_TOOL) == (
-        React("/World/Door", None, None, "size", 2, click="/World/Button"),
-        React("/World/Door", None, None, "size", 2, follow="/World/Button"),
-    )
+    assert [parsed(one) for one in others] == [
+        (React("/World/Door", None, None, "size", 2, click="/World/Button"),),
+        (React("/World/Door", None, None, "size", 2, follow="/World/Button"),),
+    ]
 
 
 @pytest.mark.parametrize("number", [float("inf"), float("-inf"), float("nan"), 10**400])
@@ -350,6 +350,18 @@ def test_every_faulty_operation_of_a_batch_is_named_with_the_name_of_the_tool() 
 PHYSICS_IS = (
     "physics is the action set_physics {path, body: dynamic, static or kinematic, mass?, friction?, bounce?}"
 )
+
+
+def test_two_operations_for_the_same_value_are_a_fault_because_only_the_last_one_would_happen() -> None:
+    door: JsonObject = {"action": "react", "path": "/W/Door", "name": "translate", "key": "E"}
+    keys: list[JsonValue] = [{"time": 0, "value": 1}, {"time": 1, "value": 2}]
+    size: JsonObject = {"action": "animate", "path": "/W/Box", "name": "size", "keys": keys}
+    opened: JsonObject = {**door, "value": [0, 0, 3]}
+    closed: JsonObject = {**door, "value": [0, 0, 0]}
+    first, second = fault(opened, size, closed, size).splitlines()
+    assert first.startswith("ops[2] (react): ops[0] is for translate of /W/Door too, and a value has only")
+    assert second.startswith("ops[3] (animate): ops[1] is for size of /W/Box too, and only the last keys")
+    assert len(parsed(opened, {**closed, "name": "scale"}, {**closed, "path": "/W/Gate"}, size)) == 4
 
 
 @pytest.mark.parametrize("tool", OP_TOOLS)

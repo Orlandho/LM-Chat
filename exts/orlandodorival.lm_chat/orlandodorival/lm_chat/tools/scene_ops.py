@@ -666,6 +666,34 @@ def _parse_op(raw: JsonValue, index: int, tool: str = SCENE_TOOL) -> SceneOp:
         raise ToolArgumentError(f"{where}: {exc}") from exc
 
 
+def _undone_faults(ops: Sequence[SceneOp]) -> list[str]:
+    """A fault for each operation that takes the place of an earlier one of the batch.
+
+    The user would approve both, and only the last one happens. Small models send one reaction to open a door
+    and another one to close it, or the keys of one value in two parts.
+    """
+    faults: list[str] = []
+    seen: dict[tuple[type[SceneOp], str, str], int] = {}
+    for index, op in enumerate(ops):
+        if not isinstance(op, Animate | React):
+            continue
+        first = seen.setdefault((type(op), op.path, op.name), index)
+        if first == index:
+            continue
+        there = f"ops[{first}] is for {op.name} of {op.path} too"
+        if isinstance(op, React):
+            faults.append(
+                f"ops[{index}] (react): {there}, and a value has only one reaction. One is enough: the value "
+                "goes back by itself when the trigger ends, or at the next press or click"
+            )
+        else:
+            faults.append(
+                f"ops[{index}] (animate): {there}, and only the last keys stay: send all of them "
+                "in one operation"
+            )
+    return faults
+
+
 def parse_scene_ops(arguments: JsonObject, tool: str = SCENE_TOOL) -> tuple[SceneOp, ...]:
     """Map ``{"ops": [{"action": ...}, ...]}`` to validated ``SceneOp`` values. ``tool``: the one called.
 
@@ -689,6 +717,7 @@ def parse_scene_ops(arguments: JsonObject, tool: str = SCENE_TOOL) -> tuple[Scen
             ops.append(_parse_op(raw, index, tool))
         except ToolArgumentError as exc:
             faults.append(str(exc))
+    faults = faults or _undone_faults(ops)
     if faults:
         more = len(faults) - MAX_REPORTED_OPS
         lines = [f"{clean_fault(fault)}." for fault in faults[:MAX_REPORTED_OPS]] + (
