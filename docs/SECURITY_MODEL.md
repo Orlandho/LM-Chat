@@ -79,7 +79,8 @@ Who enforces it:
     place for about half a second, and only if it is still there. Until then they are off. A click for an earlier
     question does nothing. No key answers a question, and nothing is chosen in advance. A question that follows
     another one in the same turn comes up in its place, so its first line says so, and what the answer to that one was.
-  - **What says no.** Deny, and closing the window while it asks. The question also goes away, and nothing runs, when
+  - **What says no.** Deny, and closing the window while it asks, also with its entry in Omniverse's menu Window
+    (`kit/menu.py`, LMCHAT-137). The question also goes away, and nothing runs, when
     the turn is stopped, the time to answer runs out, the extension closes, or another stage is opened (not for an
     MCP call, which does not act on the stage). So it does when the user goes to the settings and chooses to refuse
     changes, or turns Python off while it asks about Python code.
