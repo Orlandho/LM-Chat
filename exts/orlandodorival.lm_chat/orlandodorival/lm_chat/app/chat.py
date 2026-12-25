@@ -371,7 +371,7 @@ class ChatController:
 
     def detach(self, reason: str) -> None:
         """Stop the running turn and drop the loop; ``reason`` becomes the status."""
-        self.stop()
+        self._cancel()
         self.not_connected(reason)
 
     def not_connected(
@@ -516,6 +516,10 @@ class ChatController:
 
     def stop(self) -> None:
         """Cancel the running turn, or take back the message whose turn has not started, if any."""
+        self._cancel()
+        self._unsent = ""  # the user took it back, so "Try again" does not send it
+
+    def _cancel(self) -> None:
         self.withdraw_discard()
         if self._task is not None and self.busy:
             self._task.cancel()
@@ -706,6 +710,7 @@ class ChatController:
         self._approval.end_session()  # the user approved the changes of the chat they were in
         self._history = list(messages)
         self._failed = self._turn_problem = None
+        self._unsent = ""  # it was for the other chat, so only the user sends it here
         self._show_current()
         self._show_problems()
 

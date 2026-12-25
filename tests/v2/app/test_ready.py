@@ -367,6 +367,44 @@ async def test_try_again_sends_the_message_that_found_no_server(typed: str, left
     await host.close()
 
 
+async def test_try_again_sends_that_message_also_when_it_has_to_connect_from_the_start() -> None:
+    host, model = Host(), Model(text_round("Done."), error=OFF)
+    await _connect(host, Named(model.client, model=""))
+    model.error = REJECTED  # so nothing is tried again by itself
+    await host.chat("Make a cube")
+    model.error = None
+    assert host.controller.try_again(_card(host.view), "Make a cube") == ""
+    turn = host.controller.task
+    assert turn is not None
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    assert host.controller.history == (Message.user("Make a cube"), Message.assistant("Done."))
+    await host.close()
+
+
+@pytest.mark.parametrize("then", ["Stop", "New chat"])
+async def test_try_again_does_not_send_what_the_user_took_back(then: str) -> None:
+    """The text is in the prompt, as after a message that found no server. Only the user sends it now."""
+    host, model = Host(), Model(text_round("Done."), error=OFF)
+    await _connect(host, Named(model.client, model=""))
+    if then == "Stop":
+        model.hang()
+        turn = host.send("Make a cube")
+        await asyncio.wait_for(model.waiting.wait(), TIMEOUT_S)
+        host.controller.stop()
+        await asyncio.gather(turn, return_exceptions=True)
+        model.answers.set()
+    else:
+        await host.chat("Make a cube")
+        assert host.controller.new_chat()
+    assert [text for text, _why in host.view.returned] == ["Make a cube"]
+    model.error = None
+    assert host.controller.try_again(_card(host.view), "Make a cube") == "Make a cube"
+    await asyncio.wait_for(host.view.ready.wait(), TIMEOUT_S)
+    assert (host.controller.history, model.requests) == ((), [])
+    assert host.controller.status == READY
+    await host.close()
+
+
 async def test_try_again_connects_when_waiting_did_not_help() -> None:
     """The server rejected the key, so nothing was tried again. Then its owner let it in."""
     host, model = Host(stop_at=inf), Model(error=REJECTED)
