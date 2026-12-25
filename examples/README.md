@@ -16,7 +16,7 @@ files are not here.
 ## Edited scenes
 
 Scenes from trying LM Chat, most of them simple changes to the industrial cell. Open one to see the request, the
-model and, when an AI made the change, a drawing of the result.
+model and, when an AI made the change, a drawing of the result. Two are not from an AI, and the table says so.
 
 | Scene | What you see | Who made the change |
 |---|---|---|
@@ -76,7 +76,8 @@ The file stays as it is, because the [evaluations](../evals/README.md) are recor
 
 ## Add a scene
 
-Keep here what an AI makes with LM Chat, whether it works or not. Do not make scenes only to fill this folder.
+Keep here what an AI makes with LM Chat, whether it works or not, except in the [evaluations](../evals/README.md).
+Do not make scenes only to fill this folder.
 
 | Folder | What goes in it |
 |---|---|
@@ -86,5 +87,6 @@ Keep here what an AI makes with LM Chat, whether it works or not. Do not make sc
 
 In the last two, add a `README.md` with the request word for word, the model and the version of LM Chat, and a
 drawing or a screenshot if you can. If the scene fails, say so at the top. The reason is not needed.
+Save the code as the AI wrote it. If it is not valid Python, use a `.py.txt` file.
 
 Then add a line for the scene above. Leave out test files, private scenes, keys and personal data.

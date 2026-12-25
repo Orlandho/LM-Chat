@@ -2,7 +2,7 @@
 
 **It fails.** Nothing moves when you press **Play**, in any of the three attempts.
 
-The scene should have a door that opens when a ball comes near and closes when it goes away. Each `attempt-N.usda` is the scene at the end of that attempt. Each `attempt-N.py.txt` has all the Python that the AI wrote in that attempt, in order and as it wrote it. Only the lines that number each code were added. The last code of attempt 3 was in its answer, and was not run.
+The scene should have a door that opens when a ball comes near and closes when it goes away. Each `attempt-N.usda` is the scene at the end of that attempt. Each `attempt-N.py.txt` has all the Python that the AI wrote in that attempt, in order and as it wrote it. We added only the lines that number each piece of code. The code of attempts 1 and 3 does not create the shapes of their scenes. The last code of attempt 3 was in its answer, and was not run.
 
 Attempt 3, with two walls, the door and the ball:
 

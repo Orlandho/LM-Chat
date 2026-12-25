@@ -1,8 +1,8 @@
 # Ball and dominoes
 
-**It fails.** The AI did not make a scene that works in any of the three attempts. No scene was saved, only the code.
+**It fails.** The AI did not make a scene that works in any of the three attempts. The objects of attempt 1 were not saved, so only the code is here.
 
-The scene should have a ball that rolls down a ramp and knocks over five dominoes. Each `attempt-N.py.txt` has all the Python that the AI wrote in that attempt, in order and as it wrote it. Only the lines that number each code were added.
+The scene should have a ball that rolls down a ramp and knocks over five dominoes. Each `attempt-N.py.txt` has all the Python that the AI wrote in that attempt, in order and as it wrote it. We added only the lines that number each piece of code.
 
 ## Requests
 
