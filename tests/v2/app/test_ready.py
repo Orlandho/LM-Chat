@@ -26,7 +26,7 @@ import pytest
 
 from orlandodorival.lm_chat.agent import ApprovalGate, StageChanges
 from orlandodorival.lm_chat.app.compose import ProviderFactory, Services, build_services, close_resources
-from orlandodorival.lm_chat.app.connection import ServiceFactory
+from orlandodorival.lm_chat.app.connection import Connection, ServiceFactory
 from orlandodorival.lm_chat.app.panel_state import Tab
 from orlandodorival.lm_chat.app.problems import ModelServer, Problem, Retry
 from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
@@ -205,6 +205,42 @@ async def test_a_server_that_never_answers_does_not_hold_the_start(monkeypatch: 
     assert host.controller.status == said
     assert _card(host.view).text == "localhost:1234 did not answer in time."
     model.answers.set()
+    await host.close()
+
+
+async def test_the_status_is_one_line_whatever_the_server_says() -> None:
+    """Without a message in JSON, the whole body is the reason. Its lines could pass for lines of LM Chat."""
+    said = "HTTP 403: <p>\nReady. P: m-1\u202e"
+    host, model = Host(), Model(error=ProviderError(ProviderErrorKind.AUTH, said, status=403))
+    await _connect(host, Named(model.client, model=""))
+    assert host.controller.status == "Not connected: HTTP 403: <p> Ready. P: m-1\\u202e"
+    assert _card(host.view).detail == "HTTP 403: <p>\nReady. P: m-1\\u202e"
+    await host.close()
+
+
+async def test_try_again_says_a_reason_that_is_one_too_many() -> None:
+    """After a few reasons, a new one is not told by itself. After a click it is, in place of "Connecting"."""
+    host, model = Host(stop_at=60.0), Model(error=OFF)
+
+    def new_reason() -> str:
+        reason = f"request {model.asked} failed"
+        model.error = ProviderError(ProviderErrorKind.NETWORK, reason, retryable=True)
+        return f"Not connected: localhost:1234: {reason}. LM Chat keeps trying."
+
+    async def sleep(delay: float) -> None:
+        new_reason()
+        await host.time.sleep(delay)
+
+    host.connection = Connection(host.controller, host.gate, sleep=sleep)
+    await _connect(host, Named(model.client))
+    await asyncio.wait_for(host.time.stopped.wait(), TIMEOUT_S)
+    status = new_reason()
+    assert host.controller.status != status
+    host.controller.try_again(_card(host.view))
+    assert host.controller.status == "Connecting..."
+    asked = model.asked
+    await _until(lambda: model.asked > asked)
+    assert host.controller.status == status
     await host.close()
 
 
@@ -555,6 +591,20 @@ async def test_a_real_server_that_is_off_and_one_without_a_list(caplog: pytest.L
         assert (host.controller.status, host.view.problems) == (READY, ())
         await host.chat("Hello")
         assert host.controller.history[-1] == Message.assistant("Hi.")
+        await host.close()
+
+
+async def test_a_key_that_no_request_can_carry_is_not_ready() -> None:
+    """Nothing got to the server, so it is not known to answer. A message changes nothing about that."""
+    async with _server(("GET", "/v1/models", Script(body='{"data": []}'))) as server:
+        host = Host(stop_at=inf)
+        await _connect(host, Named(base_url=server.base_url, api_key="placeholder\nkey"))
+        why = host.controller.status
+        assert why.startswith("Not connected: unexpected ")
+        assert _card(host.view).fix is Tab.MODEL
+        await host.chat("Hello")
+        assert host.controller.status == why
+        assert (server.requests, host.time.waits) == ([], [])  # waiting cannot change it
         await host.close()
 
 
