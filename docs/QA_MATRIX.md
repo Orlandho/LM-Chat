@@ -56,9 +56,9 @@ Where it runs:
 | Scripts that run the Kit tests | CI | `tests/test_run_kit_tests.py`, with a program that prints what Kit prints: the same launch from both scripts; a failed test, an empty run, fewer tests than `kit/tests/` has and a crash all fail, also with the results of an older run in the folder, and with a Kit that writes its summary only to a file, as 110 does; Kit's own data folders are refused. Only for Linux: the time limit and Ctrl+C end Kit and its children. `run_kit_tests.ps1` is tested on Windows, with PowerShell 5.1 and 7, and on Linux where there is PowerShell | Done. `run_kit_tests.ps1` also ran the three real Kits, with both versions of PowerShell; `run_kit_tests.sh` has not run a real one |
 | Release ZIP install in a clean Kit | Manual | See below | Done for 2.0.1 on the bare Kit SDK 107.3.7. That of 2.1.0 opens in clean SDKs 107.3.7 and 110.4.2. Not in a full Kit app |
 
-The Kit suite has 169 tests (saved chats 39, smoke 28, scene gateway 24, look of the window 20, acceptance 13, MCP
-server for the open stage 10, settings page 13, Python executor 7, scene editing 5, no window 5, error cards 5). It has
-not run since the window got its new look (LMCHAT-82), its settings (LMCHAT-129), and asks for approvals (LMCHAT-132)
+The Kit suite has 176 tests (saved chats 39, smoke 28, scene gateway 24, look of the window 20, acceptance 13, MCP
+server for the open stage 10, settings page 13, Python executor 7, menu entry 7, scene editing 5, no window 5, error
+cards 5). It has not run since the window got its new look (LMCHAT-82), its settings (LMCHAT-129), and asks for approvals (LMCHAT-132)
 and tells errors (LMCHAT-133) in the chat. On the maintainer's machine, with Windows, at
 commit 5036c76 (2026-12-24), its 118 tests of then all passed on Kit 110.4.1 and 110.4.2. On 107.3.7, 117 passed and
 one was skipped: it needs the limit of undo steps that newer Kit versions have. LM Chat left no error in the log.
