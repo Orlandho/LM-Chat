@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from orlandodorival.lm_chat.agent import ApprovalRule, StageChanges
-from orlandodorival.lm_chat.app._panel_settings import SETTINGS, Setting
+from orlandodorival.lm_chat.app._panel_settings import PYTHON_RISK, SETTINGS, Setting
 from orlandodorival.lm_chat.app.environment import (
     ACTIVITY_DETAIL_VARIABLE,
     ACTIVITY_LOG_VARIABLE,
@@ -60,7 +60,7 @@ OTHER: dict[str, tuple[str | bool, JsonValue]] = {
     "profile.request_timeout_s": ("300", 300.0),
     "profile.connect_timeout_s": ("2.5", 2.5),
     "stage_changes": ("deny-all", "deny-all"),
-    "allow_python": (True, True),
+    "allow_python": (False, False),
     "approval_without_window": ("approve-writes", "approve-writes"),
     "use_mcp_servers": (False, False),
     "live_server.enabled": (True, True),
@@ -138,7 +138,6 @@ ELSEWHERE_IN_THE_PANEL = {
     "profile.name": "profile.name",
     "profile.config.api_key": "key",
     "profile.saved_key": "key",
-    "allow_python_in_kit": "allow_python",  # one switch for both
 }
 NO_SETTING = {
     "skipped_mcp_servers": "what is wrong in the file; the tab General says it",
@@ -340,7 +339,7 @@ def test_typing_keeps_the_widgets(tmp_path: Path) -> None:
 
 
 def test_a_late_click_does_nothing(tmp_path: Path) -> None:
-    panel = Panel(tmp_path).go(Tab.PERMISSIONS)
+    panel = Panel(tmp_path, {"allow_python": False}).go(Tab.PERMISSIONS)
     panel.set("allow_python", True)
     panel.press("confirm")
     panel.press("apply")
@@ -353,7 +352,8 @@ def test_a_late_click_does_nothing(tmp_path: Path) -> None:
 
 
 def test_a_click_after_leaving_does_nothing(tmp_path: Path) -> None:
-    panel = Panel(tmp_path).go(Tab.PERMISSIONS)
+    file: JsonObject = {"allow_python": False}
+    panel = Panel(tmp_path, file).go(Tab.PERMISSIONS)
     panel.set("stage_changes", "deny-all")
     panel.set("allow_python", True)
     panel.controller.leave()
@@ -361,7 +361,7 @@ def test_a_click_after_leaving_does_nothing(tmp_path: Path) -> None:
     for button in ("confirm", "apply", "discard"):
         panel.controller.press(button)
     panel.controller.edit("allow_python", True)
-    assert not panel.file.exists()
+    assert panel.saved == file
     panel.controller.open()
     assert (panel.row("stage_changes").value, panel.row("allow_python").value) == ("deny-all", False)
     assert panel.question is None
@@ -430,10 +430,9 @@ def test_a_variable_that_is_not_valid_does_not_close_the_panel(tmp_path: Path) -
 
 @pytest.mark.parametrize("setting", [setting for setting in SETTINGS if setting.risk], ids=_ids)
 def test_less_protection_needs_a_second_click_and_more_needs_one(tmp_path: Path, setting: Setting) -> None:
-    panel = Panel(tmp_path).go(setting.tab)
-    safe, (risky, _wanted) = panel.row(setting.key).value, OTHER[setting.key]
-    if setting.key == "stage_changes":
-        risky = "approve-writes"
+    panel = Panel(tmp_path, {"allow_python": False}).go(setting.tab)
+    safe, risky = panel.row(setting.key).value, setting.show(setting.risky)
+    assert safe != risky
 
     panel.set(setting.key, risky)
     row = panel.question
@@ -473,30 +472,54 @@ def test_the_risky_settings_are_these() -> None:
     assert "every AI client that starts this server, on any scene" in risk
 
 
-def test_one_switch_for_both_fields_of_python(tmp_path: Path) -> None:
-    panel = Panel(tmp_path, {"allow_python_in_kit": True}).go(Tab.PERMISSIONS)
+@pytest.mark.parametrize("file", [None, {}, {"allow_python": True}, {"allow_python_in_kit": True}])
+def test_python_is_on_and_one_click_turns_it_off(tmp_path: Path, file: JsonObject | None) -> None:
+    """As LM Chat comes. Then it takes two clicks to turn it on again."""
+    panel = Panel(tmp_path, file).go(Tab.PERMISSIONS)
     row = panel.row("allow_python")
-    assert (row.value, row.saved) == (True, True)
-    assert "in Omniverse only" in row.note
+    assert (row.value, row.saved, row.note) == (True, True, "")
+    assert "asks before each run" in row.help
     panel.set("allow_python", False)
+    assert panel.question is None
     assert panel.apply() == SAVED
-    assert not panel.settings.allow_python_in_kit
     assert not panel.settings.allow_python
+    assert panel.saved["allow_python"] is False
+
     panel.set("allow_python", True)
-    panel.press("confirm")
-    panel.apply()
-    assert panel.saved["allow_python"] is True
-    assert panel.saved["allow_python_in_kit"] is False
-    assert panel.row("allow_python").note == ""
+    question = panel.question
+    assert question is not None
+    assert question.question is not None
+    assert (question.question.text, question.value) == (PYTHON_RISK, False)
 
 
-def test_off_and_on_again_makes_the_older_python_field_the_new_one(tmp_path: Path) -> None:
-    panel = Panel(tmp_path, {"allow_python_in_kit": True}).go(Tab.PERMISSIONS)
-    panel.set("allow_python", False)
+@pytest.mark.parametrize("file", [{"allow_python_in_kit": False}, {"allow_python_in_kit": "yes"}])
+def test_python_turned_on_in_a_file_that_said_no_in_2_1_is_on(tmp_path: Path, file: JsonObject) -> None:
+    panel = Panel(tmp_path, file).go(Tab.GENERAL)
+    panel.set("save_history", False)
+    assert panel.apply() == SAVED
+    assert panel.saved == {**file, "save_history": False}  # the no stays, and nothing is said over it
+    row = panel.go(Tab.PERMISSIONS).row("allow_python")
+    assert (row.value, row.saved) == (False, False)
+
     panel.set("allow_python", True)
+    assert panel.question is not None
     panel.press("confirm")
     assert panel.apply() == SAVED
-    assert panel.saved == {"allow_python": True, "allow_python_in_kit": False}
+    assert panel.saved == {"save_history": False, "allow_python": True, "allow_python_in_kit": True}
+    assert panel.settings.allow_python
+
+
+def test_the_switch_of_python_shows_the_field_that_decides_and_writes_both(tmp_path: Path) -> None:
+    panel = Panel(tmp_path, {"allow_python": False, "allow_python_in_kit": True}).go(Tab.PERMISSIONS)
+    row = panel.row("allow_python")
+    assert (row.value, row.saved, row.note) == (False, False, "")
+    for on in (True, False):
+        panel.set("allow_python", on)
+        assert (panel.question is not None) is on
+        if on:
+            panel.press("confirm")
+        assert panel.apply() == SAVED
+        assert panel.saved == {"allow_python": on, "allow_python_in_kit": on}
 
 
 # ------------------------------------------------------------------ other programs
@@ -565,18 +588,28 @@ def test_a_text_that_was_typed_back_does_not_hide_the_new_value_of_another_progr
     assert (row.value, row.saved) == ("20", "20")
 
 
-def test_python_does_not_stay_on_behind_a_click_that_turned_it_off(tmp_path: Path) -> None:
-    panel = Panel(tmp_path, {"allow_python_in_kit": True}).go(Tab.PERMISSIONS)
+@pytest.mark.parametrize("start", [{}, {"allow_python": True, "allow_python_in_kit": False}], ids=str)
+@pytest.mark.parametrize(
+    "theirs",
+    [
+        {"allow_python": True},
+        {"allow_python_in_kit": True},
+        {"allow_python_in_kit": True, "allow_python": True},
+        {"later": 1},
+    ],
+    ids=str,
+)
+def test_python_does_not_stay_on_behind_a_click_that_turned_it_off(
+    tmp_path: Path, start: JsonObject, theirs: JsonObject
+) -> None:
+    """Whatever another program writes in one of the two fields after the user turned Python off."""
+    panel = Panel(tmp_path, start).go(Tab.PERMISSIONS)
     panel.set("allow_python", False)
-    theirs: JsonObject = {"allow_python_in_kit": True, "allow_python": True}
     panel.write(theirs)
-    assert panel.apply().startswith('Nothing was saved: another program changed "Let the AI run Python"')
-    assert panel.saved == theirs
-    row = panel.row("allow_python")
-    assert (row.value, row.note) == (True, "Another program changed this meanwhile. You had: off.")
-    panel.set("allow_python", False)
     assert panel.apply() == SAVED
-    assert panel.saved == {"allow_python_in_kit": False, "allow_python": False}
+    older: JsonObject = {"allow_python_in_kit": False} if "allow_python_in_kit" in theirs else {}
+    assert panel.saved == {**theirs, "allow_python": False, **older}
+    assert panel.row("allow_python").value is False
 
 
 @pytest.mark.parametrize("broken", ['{"budgets": {"max_repairs": 1},\n oops}', "[]"])
@@ -705,6 +738,37 @@ def test_restore_a_tab_and_nothing_that_the_user_made(tmp_path: Path, tab: Tab) 
     assert after.profile("OpenAI") == before.profile("OpenAI")  # its key is for that server
     config = replace(usual.profile("Anthropic").config, api_key="placeholder-an")
     assert after.profile("Anthropic") == replace(usual.profile("Anthropic"), config=config)
+
+
+@pytest.mark.parametrize("off", ["allow_python", "allow_python_in_kit"])
+def test_restore_says_that_it_turns_python_on(tmp_path: Path, off: str) -> None:
+    """LM Chat comes with Python, so that is the one restored value that takes protection away."""
+    panel = Panel(tmp_path, {off: False}).go(Tab.PERMISSIONS)
+    panel.press("restore")
+    row = panel.question
+    assert row is not None
+    assert row.question is not None
+    assert row.question.text.endswith(f'This turns on "Let the AI run Python". {PYTHON_RISK}')
+    assert panel.row("allow_python").value is False
+    panel.press("confirm")
+    assert panel.apply() == SAVED
+    assert panel.settings.allow_python
+
+
+@pytest.mark.parametrize("tab", Tab)
+def test_restore_names_no_risk_where_it_takes_no_protection_away(tmp_path: Path, tab: Tab) -> None:
+    less: JsonObject = {
+        "allow_python": True,
+        "stage_changes": "approve-writes",
+        "approval_without_window": "approve-writes",
+        "file_server": {"allow_writes": True},
+    }
+    panel = Panel(tmp_path, less).go(tab)
+    panel.press("restore")
+    row = panel.question
+    assert row is not None
+    assert row.question is not None
+    assert row.question.text.endswith("your MCP servers stay.")
 
 
 def test_settings_of_version_1_stay_readable_for_version_1(tmp_path: Path) -> None:

@@ -37,7 +37,7 @@ class LogView(ChatView):
         """See ``ChatView.set_status``."""
         _log(logging.INFO, text)
 
-    def turn_started(self, user_text: str) -> None:
+    def turn_started(self, user_text: str, *, again: bool = False) -> None:
         """See ``ChatView.turn_started``: the status says it."""
 
     def message_not_sent(self, user_text: str, reason: str) -> None:

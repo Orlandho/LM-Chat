@@ -123,7 +123,10 @@ class TestProblemCards(omni.kit.test.AsyncTestCase):
         await ui_test.human_delay(10)
 
     async def test_a_failed_turn_is_a_card_and_try_again_sends_it(self) -> None:
-        """One sentence, the details folded, the way to the settings, and the same message again."""
+        """One sentence, the details folded, the way to the settings, and the same message again.
+
+        The failed turn had nothing else, so the message is in the chat once, without the error.
+        """
         provider = ScriptedProvider([[_LOST], _text_round("Here I am.")])
         await self._connect(provider)
         await self._chat("Are you there?")
@@ -148,8 +151,10 @@ class TestProblemCards(omni.kit.test.AsyncTestCase):
         self.assertEqual(self._window.prompt_text(), "half a sentence")
         self.assertEqual(_texts("lm_chat_problem_text"), [])
         self.assertIsNone(ui_test.find(_TRY_AGAIN))
-        entry = ("error", f"Provider error (network): {_LOST.message}")
-        self.assertIn(entry, self._window.transcript())  # what the card said stays in the chat
+        chat = self._window.transcript()
+        self.assertEqual([text for kind, text in chat if kind == "user"], ["Are you there?"])
+        self.assertEqual(chat[-1], ("assistant", "Here I am."))
+        self.assertNotIn("error", [kind for kind, _ in chat])
 
     async def test_the_details_unfold(self) -> None:
         """They are whole, and "##" hides nothing."""
@@ -177,6 +182,8 @@ class TestProblemCards(omni.kit.test.AsyncTestCase):
         self.assertEqual(len(tool.runs), 1)
         self.assertIn("- apply_scene_ops: applied 1 op(s)", provider.requests[-1].messages[-1].content)
         self.assertEqual(self._controller.history[-2], Message.user("Make a cube"))
+        entry = ("error", f"Provider error (network): {_LOST.message}")
+        self.assertIn(entry, self._window.transcript())  # that turn stays, with what its card said
 
     async def test_two_cards_in_a_narrow_window(self) -> None:
         """Nothing is cut, and the last card is in sight."""
@@ -197,12 +204,45 @@ class TestProblemCards(omni.kit.test.AsyncTestCase):
             self.assertLessEqual(
                 widget.screen_position_x + widget.computed_width, right + 1, widget.identifier
             )
-        scroll = ui_test.find(_path("ScrollingFrame", "lm_chat_transcript_scroll")).widget
-        self.assertAlmostEqual(scroll.scroll_y, scroll.scroll_y_max, delta=20)
+        self._assert_in_sight(_widgets(_CARD)[-1])
 
         self._window.show_problems([])
         await ui_test.human_delay(10)
         self.assertEqual(_widgets(_CARD), [])
+
+    def _assert_in_sight(self, widget: Any) -> None:  # noqa: ANN401 - omni has no stubs
+        """All of ``widget`` is in the part of the chat that can be seen."""
+        scroll = ui_test.find(_path("ScrollingFrame", "lm_chat_transcript_scroll")).widget
+        self.assertGreater(widget.computed_height, 0)
+        self.assertGreaterEqual(widget.screen_position_y, scroll.screen_position_y - 1)
+        bottom = scroll.screen_position_y + scroll.computed_height
+        self.assertLessEqual(widget.screen_position_y + widget.computed_height, bottom + 1)
+
+    async def test_the_buttons_of_a_card_stay_in_sight(self) -> None:
+        """When it comes up in a narrow window, when its details unfold, and when the window changes."""
+        self._window.show_messages([Message.user(_LONG), Message.assistant(_LONG)] * 3)
+        handle = ui.Workspace.get_window(_TITLE)
+        handle.width = _NARROW
+        await ui_test.human_delay(20)
+        self._window.show_problems([Problem(_LONG[:200], _LONG[:120], Tab.MODEL, Retry.MESSAGE)])
+        await ui_test.human_delay(20)
+        self._assert_in_sight(ui_test.find(_CARD).widget)
+        self._assert_in_sight(ui_test.find(_TRY_AGAIN).widget)
+        await ui_test.find(_DETAILS).click()
+        await ui_test.human_delay(20)
+        self.assertFalse(ui_test.find(_DETAILS).widget.collapsed)
+        self._assert_in_sight(ui_test.find(_CARD).widget)
+        for width in (600, 450, _NARROW):
+            handle.width = width
+            await ui_test.human_delay(20)
+            self._assert_in_sight(ui_test.find(_CARD).widget)
+
+        scroll = ui_test.find(_path("ScrollingFrame", "lm_chat_transcript_scroll")).widget
+        scroll.scroll_y = 0
+        await ui_test.human_delay(20)
+        handle.width = 450
+        await ui_test.human_delay(20)
+        self.assertAlmostEqual(scroll.scroll_y, 0, delta=1)  # the user reads what is above
 
     async def test_no_server_in_the_window_of_the_extension(self) -> None:
         """The message is back in the prompt. "Try again" sends it once the server is there."""

@@ -249,9 +249,10 @@ async def test_a_message_goes_out_once_the_file_that_was_wrong_at_the_start_is_r
     await asyncio.wait_for(window.connection.connect(window), TIMEOUT_S)
     assert window.controller.status.startswith("Not connected: settings.json is not valid JSON (line 1,")
     assert window.controller.submit("Go") is None
-    window.write(allow_python=True)
+    window.write(stage_changes="approve-writes", allow_python=True)
     await window.send(text_round("Hello."))
-    assert "run_python" in window.offered  # this is the start: no agent has run in this window
+    # This is the start: no agent has run in this window, so also what allows more counts.
+    assert ("run_python" in window.offered, window.view.statuses[-1]) == (True, RUNS)
     await window.close()
 
 
@@ -520,11 +521,21 @@ async def test_a_click_that_takes_away_counts_for_a_message_that_waits_for_the_c
     await window.close()
 
 
-async def test_python_goes_with_the_next_message(tmp_path: Path) -> None:
-    window = await OpenWindow(tmp_path, {"allow_python_in_kit": True}).open()
+@pytest.mark.parametrize(
+    ("start", "field"),
+    [
+        ({}, "allow_python"),
+        ({}, "allow_python_in_kit"),  # the field of 2.1, which somebody adds to a file without the other one
+        ({"allow_python": True}, "allow_python"),
+        ({"allow_python_in_kit": True}, "allow_python_in_kit"),
+        ({"allow_python": True, "allow_python_in_kit": True}, "allow_python"),  # both
+    ],
+)
+async def test_python_goes_with_the_next_message(tmp_path: Path, start: Fields, field: str) -> None:
+    window = await OpenWindow(tmp_path, start).open()
     window.gate.answer = ApprovalDecision.APPROVED
     assert "ran print(1)" in (await window.send(CODE, text_round("ok")))[0]
-    window.write(allow_python_in_kit=False)
+    window.write(**{field: False})
     (result,) = await window.send(CODE, text_round("ok"))
     assert "ran print(1)" not in result
     assert "run_python" not in window.offered
@@ -575,11 +586,21 @@ async def test_without_a_window_the_rule_for_that_goes_with_the_next_message(tmp
     await window.close()
 
 
+async def test_without_a_window_a_change_of_python_is_not_told_and_restarts_nothing(tmp_path: Path) -> None:
+    window = await OpenWindow(tmp_path, has_window=False).open()
+    for on in (False, True):
+        window.write(allow_python=on)
+        await window.send(text_round("ok"))
+        assert "run_python" not in window.offered
+        assert (window.new_notices(), window.model.connected) == ([], [URL])
+    await window.close()
+
+
 # What allows more --------------------------------------------------------------------------------
 
 
 async def test_nothing_more_is_allowed_until_the_window_starts_again(tmp_path: Path) -> None:
-    window = await OpenWindow(tmp_path).open()
+    window = await OpenWindow(tmp_path, {"allow_python": False}).open()
     window.gate.answer = ApprovalDecision.APPROVED
     more: dict[str, object] = {
         "stage_changes": "approve-writes",
@@ -613,6 +634,33 @@ async def test_nothing_more_is_allowed_until_the_window_starts_again(tmp_path: P
     assert "run_python" in again.offered
     assert any(name.startswith("mcp__") for name in again.offered)
     await again.close()
+
+
+@pytest.mark.parametrize(
+    "start", [{"allow_python": False}, {"allow_python_in_kit": False}], ids=["2.2", "2.1"]
+)
+@pytest.mark.parametrize("how", ["no field", "no file"])
+async def test_the_default_does_not_turn_python_on_in_a_window_that_began_without_it(
+    tmp_path: Path, start: Fields, how: str
+) -> None:
+    """Python is on without the field, so an agent that takes the field out, or the file, would get it."""
+    window = await OpenWindow(tmp_path, start).open()
+    window.gate.answer = ApprovalDecision.APPROVED
+    if how == "no file":
+        window.settings.unlink()
+    else:
+        window.start = {name: value for name, value in window.start.items() if name not in start}
+        window.write()
+    for told in ([f"Python code is on in the settings now; the model can use it {LATER}"], []):
+        (result,) = await window.send(CODE, text_round("ok"))
+        assert result.startswith("Error: unknown tool 'run_python'")
+        assert "run_python" not in window.offered
+        assert "run_python" not in {spec.name for spec in window.last.tools}
+        assert [text for text in window.new_notices() if "Python" in str(text)] == told
+    (item,) = window.connection.waiting
+    window.connection.use_waiting(item)  # and now the user clicks on it
+    assert "ran print(1)" in (await window.send(CODE, text_round("ok")))[0]
+    await window.close()
 
 
 # During a turn, and a file that is broken ------------------------------------------------------------
@@ -653,7 +701,7 @@ async def test_a_file_in_the_middle_of_an_edit_does_not_cut_the_chat(tmp_path: P
 
 
 async def test_after_a_click_the_window_uses_all_that_it_changed(tmp_path: Path) -> None:
-    window = await OpenWindow(tmp_path).open()
+    window = await OpenWindow(tmp_path, {"allow_python": False}).open()
     window.gate.answer = ApprovalDecision.APPROVED
     from_the_file = SettingsStore(tmp_path / "other.json")
     from_the_file.path.write_text(json.dumps({"mcp_servers": [mcp_server(tmp_path)]}), encoding="utf-8")
@@ -755,11 +803,11 @@ async def test_python_that_a_click_turned_off_is_refused_in_the_turn_that_runs(
     window = await OpenWindow(tmp_path, {"allow_python": True, "allow_python_in_kit": True}).open()
     window.gate.answer = ApprovalDecision.APPROVED
     apply_click = window.connection.apply_click
-    actions = [partial(apply_click, _edit(allow_python=False, allow_python_in_kit=False))]
+    actions = [partial(apply_click, _edit(allow_python=False))]
     if again:
         actions.append(partial(apply_click, _edit(allow_python=True)))
-    one_field = _then(CODE, partial(apply_click, _edit(allow_python=False)))  # Kit has it by the other one
-    first, second = await window.send(one_field, _then(CODE, *actions), text_round("ok"))
+    about_something_else = _then(CODE, partial(apply_click, _edit(mcp_start_timeout_s=9.0)))
+    first, second = await window.send(about_something_else, _then(CODE, *actions), text_round("ok"))
     assert "ran print(1)" in first
     assert (second, window.gate.asked) == (PYTHON_OFF_TEXT, ["run_python"])
     (third,) = await window.send(CODE, text_round("ok"))
@@ -801,7 +849,7 @@ async def test_what_a_click_took_away_in_a_turn_stays_away_whatever_the_agent_wr
 
 
 async def test_of_the_clicks_in_a_turn_the_last_one_about_each_thing_counts(tmp_path: Path) -> None:
-    window = await OpenWindow(tmp_path).open()
+    window = await OpenWindow(tmp_path, {"allow_python": False}).open()
 
     async def clicked() -> AsyncIterator[StreamEvent]:
         more, less = StageChanges.APPROVE_WRITES, StageChanges.ASK
@@ -832,7 +880,7 @@ async def test_a_click_on_ask_counts_in_a_window_that_refuses_and_a_file_that_ap
 
 async def test_a_click_does_not_give_what_another_program_wrote(tmp_path: Path) -> None:
     """An agent with a tool that writes files waits for the user to save anything at all."""
-    window = await OpenWindow(tmp_path).open()
+    window = await OpenWindow(tmp_path, {"allow_python": False}).open()
     window.write(stage_changes="approve-writes", allow_python=True)
     window.connection.apply_click(_edit(save_history=True, activity_log=ActivityLog.JSON))
     assert await window.results(EDIT) == [DENIED_TEXT]

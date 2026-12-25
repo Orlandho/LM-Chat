@@ -505,7 +505,7 @@ class Connection:
         self._controller.allow_less(
             now.stage_changes,
             chosen=now.stage_changes is not before[-1].stage_changes,  # ``edit`` can run more than once
-            python_off=not (now.allow_python or now.allow_python_in_kit),
+            python_off=not now.allow_python,
         )
         self._clicked()
         return load

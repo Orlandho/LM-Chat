@@ -74,8 +74,8 @@ from ._panel_servers import (
     command_line,
     what_starts,
 )
-from ._panel_settings import OLD_PYTHON, PYTHON, SETTINGS, Setting
-from ._panel_waiting import add_waiting
+from ._panel_settings import SETTINGS, Setting
+from ._panel_waiting import add_waiting, options_in_use
 from ._settings_merge import PROFILE_CHANGES
 from ._settings_rebase import Path as FieldPath
 from ._settings_rebase import changed, rebase
@@ -519,9 +519,15 @@ class SettingsController:
         return restored
 
     def _ask_to_restore(self, tab: Tab) -> None:
-        programs = what_starts(self._draft, self._restored(tab))
-        text = f"{_RESTORE} {SERVERS_RISK}" if programs else _RESTORE
-        self._ask(Asked("restore", text, "Restore", partial(self._restore, tab), programs))
+        restored = self._restored(tab)
+        programs = what_starts(self._draft, restored)
+        texts = [_RESTORE]
+        for setting in SETTINGS:  # LM Chat comes with Python, so this can take protection away too
+            if setting.risk and setting.read(restored) == setting.risky != setting.read(self._draft):
+                texts.append(f'This turns on "{setting.label}". {setting.risk}')
+        if programs:
+            texts.append(SERVERS_RISK)
+        self._ask(Asked("restore", " ".join(texts), "Restore", partial(self._restore, tab), programs))
 
     def _restore(self, tab: Tab) -> None:
         """Everything of ``tab`` as LM Chat comes, except what the user made."""
@@ -827,7 +833,6 @@ class SettingsController:
         notes = (
             self._notes.get(self._path(setting), ""),
             _wins(setting.variable) if wins else "",
-            setting.older_note(now),
             note,
         )
         row = Row(
@@ -837,7 +842,7 @@ class SettingsController:
             setting.help,
             self._typed.get(setting.key, setting.show(setting.read(now))),
             "" if saved is None else setting.show(setting.read(saved)),
-            options or setting.options,
+            options or options_in_use(setting.options, self._waiting, setting.path[0]),
             setting.placeholder,
             setting.valid,
             self._problems.get(setting.key, ""),
@@ -847,7 +852,7 @@ class SettingsController:
         )
         page.add(row, partial(self._change, setting))
         if not setting.of_profile:
-            self._waiting_rows(page, setting.path[0], setting.older)
+            self._waiting_rows(page, setting.path[0])
 
     def _waiting_rows(self, page: Page, *fields: str) -> None:
         add_waiting(page, self._waiting, fields, self._use, self._ask)
@@ -1033,7 +1038,6 @@ def _tab_of(key: str) -> Tab:
 def _setting_at(path: FieldPath) -> Setting | None:
     """The setting at ``path``, which starts at ``AppSettings``. None for a whole profile or server."""
     of_profile, rest = path[0] == "profiles", path[2:] if path[0] == "profiles" else path
-    rest = (PYTHON,) if rest == (OLD_PYTHON,) else rest
     return next((s for s in SETTINGS if s.of_profile == of_profile and s.path == rest), None)
 
 

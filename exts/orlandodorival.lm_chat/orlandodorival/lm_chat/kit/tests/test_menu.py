@@ -52,8 +52,16 @@ from .test_smoke import (
 _T = TypeVar("_T")
 
 _MENUS = "omni.kit.menu.utils"
-_NO_MENU = Mock(side_effect=ImportError("no menu"))
 _TYPED = "placeholder-key-0002"
+
+
+# Functions, and no exception as side_effect: a mock keeps that one, whose traceback keeps the window.
+def _no_menu(_name: str) -> Any:  # noqa: ANN401 - in place of import_module
+    raise ImportError("no menu")
+
+
+def _another_menu(*_args: object) -> None:
+    raise TypeError("this Kit has another menu")
 
 
 def _visible() -> bool:
@@ -232,7 +240,7 @@ class TestMenuWindow(omni.kit.test.AsyncTestCase):
             self.assertIs(_visible(), shown)
 
         window, workspace = Mock(), Mock()
-        with patch.object(menu_module, "ui", workspace), patch.object(menu_module, "import_module", _NO_MENU):
+        with patch.object(menu_module, "ui", workspace), patch.object(menu_module, "import_module", _no_menu):
             menu = WindowMenu(window)
             ((title, show),) = (call.args for call in workspace.Workspace.set_show_window_fn.call_args_list)
             show(True)
@@ -247,8 +255,8 @@ class TestMenuWindow(omni.kit.test.AsyncTestCase):
         """Nor does a menu that works in another way stop anything. The log says it."""
         broken = Mock()
         for name in ("add_menu_items", "remove_menu_items", "refresh_menu_items"):
-            getattr(broken, name).side_effect = TypeError("this Kit has another menu")
-        for find in (_NO_MENU, Mock(return_value=broken)):
+            getattr(broken, name).side_effect = _another_menu
+        for find in (_no_menu, Mock(return_value=broken)):
             await self._stop()
             with self.assertLogs(menu_module.__name__, "INFO"):
                 self._start(find)

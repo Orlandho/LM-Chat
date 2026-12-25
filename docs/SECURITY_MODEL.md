@@ -23,7 +23,7 @@ Every tool declares one effect in its `ToolSpec` (`domain/tools.py`, `ToolEffect
 |---|---|---|---|
 | `READ` | Reads the stage or app state. | `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack` | Never asked. |
 | `WRITE` | Changes the open stage through `SceneGateway.apply`, as one undo step. | `apply_scene_ops` | Asked before each call. The question offers "Approve stage changes for this session (this stage and chat only)", off by default. Some changes ask even then (see the gate, below). |
-| `EXTERNAL` | May act beyond the stage: files, network, processes, Kit settings. | `run_python` (off by default), every MCP tool (`mcp__<server>__<tool>`) | Asked before every call. Never remembered. No setting approves one. |
+| `EXTERNAL` | May act beyond the stage: files, network, processes, Kit settings. | `run_python` (on by default since 2.2, only where somebody can be asked), every MCP tool (`mcp__<server>__<tool>`) | Asked before every call. Never remembered. No setting approves one. |
 
 Who enforces it:
 
@@ -73,7 +73,8 @@ Who enforces it:
     calls, the whole preview, in a box that scrolls. Also the tool, its effect, why it always asks if it does, and
     the raw arguments on demand. Nothing of the change is cut: texts wrap, and a long one is in a box that scrolls
     and says that there is more. The changes, the code and the arguments are in a box of another color, so that no
-    value can pass for a line of LM Chat.
+    value can pass for a line of LM Chat. For code, that box begins with what LM Chat says of it, how many lines there are
+    and the `lint` warnings. A line after the code that looks like these is of the code.
   - **Which clicks count.** A question can come up under the mouse, or move there, just when the user clicks on
     something else. So Approve, Deny and the box for the session take a click only once the card has stood in the same
     place for about half a second, and only if it is still there. Until then they are off. A click for an earlier
@@ -136,8 +137,10 @@ Who enforces it:
   [what it has](CONFIGURATION.md#the-settings-panel)). Only the clicks of the user reach it: no tool, no message of the
   model and no MCP message does.
   - What takes protection away needs a second click, next to its risk: `approve-writes` in `stage_changes` and in
-    `approval_without_window`, `allow_python`, and `allow_writes` of the MCP server for a file, whose text says that it
-    holds for every AI client on any scene. More protection needs one click.
+    `approval_without_window`, `allow_python` when it was off, and `allow_writes` of the MCP server for a file, whose text
+    says that it holds for every AI client on any scene. More protection needs one click. One case is different:
+    **Restore this tab**, on Permissions, turns Python on, because that is how LM Chat comes. Its question names Python
+    and its risk.
   - A new or changed MCP server is a program that will run, so its whole command line is shown before the second click,
     with hidden characters as escapes. So is the line of a server that is turned on or gets another name, and those of all
     of them with the switch **Use MCP servers** or **Restore this tab**: another program can have written them into the
@@ -179,15 +182,17 @@ Who enforces it:
     next message, and one that says `approve-writes` from the next start. Nothing that the model does gives it more.
   - The settings `stage_changes`, `allow_python` and `file_server.allow_writes` are read in the same way
     (`app/settings.py`): what is not exactly a valid value gives no permission, and neither does a field that the
-    file has more than once, unless all of them say the same.
+    file has more than once, unless all of them say the same. Without its field, `allow_python` is on, and the other two
+    give no permission.
   - A refusal is `AUTO_DENIED`, so the model is not told that the user said no.
 
 ## Who can take a protection away
 
 Only you: with an option or a variable when you start a program, or in the settings file. The settings that do it are
-`stage_changes` and `approval_without_window` with `approve-writes`, `allow_python`, `allow_python_in_kit`,
-`allow_writes` of `file_server`, and the `command` of an MCP server, because LM Chat starts that program with your
-rights (LMCHAT-127).
+`stage_changes` and `approval_without_window` with `approve-writes`, `allow_writes` of `file_server`, and the `command` of
+an MCP server, because LM Chat starts that program with your rights (LMCHAT-127). So does `allow_python` with `true`, or
+taking it out of the file, if you had turned Python off. Without it, Python is [on, and asks before each
+run](#why-python-is-on-by-default-and-what-that-costs).
 
 - **No tool changes them, and no message does,** of a model or of another AI. LM Chat has no tool for it, and no
   request to its MCP servers leads to the code that changes the settings. No stage is saved over the settings file or
@@ -196,7 +201,8 @@ rights (LMCHAT-127).
 - **They do not approve everything.** Each call of `run_python` and of a tool of an MCP server needs its own yes,
   always. So does a change that can run code or reach another machine, except with `--approve-writes` or the
   answer `a` in the CLI, and at an MCP server for a file that you let change it, which has nobody to ask. If nobody can
-  say yes, the call is refused, also if the input of the CLI is a pipe with a `y` in it.
+  say yes, the call is refused, also if the input of the CLI is a pipe with a `y` in it. A `y` that was typed or pasted
+  in the terminal before the question does not answer it.
 - **A program that runs gets no more.** What something else writes into the settings file gives nothing to the agent
   that runs, nor to an MCP server for a file that runs. It counts for the programs that start later.
 
@@ -217,10 +223,10 @@ rights (LMCHAT-127).
   setting. Do it only if it was your idea.
 
 So read the code and the arguments before you approve them, above all if they name `settings.json`,
-`.omni_lm_chat` or LM Chat itself. The first lines of the CLI say that the settings file approves changes or offers
-Python, the status of the window says that it approves changes, and the log of the MCP server for a file says that it
-allows them. The window does not say that Python is on, but each call of it asks. If you did not choose one of these,
-close the program and look at the file.
+`.omni_lm_chat` or LM Chat itself. The first lines of the CLI say that the settings file approves changes, the status of
+the window says so too, and the log of the MCP server for a file says that it allows them. If you did not choose that,
+close the program and look at the file. The first lines of the CLI also say whether Python is on. The window says it only
+in its settings, but each call of it asks.
 
 ## Settings that change while LM Chat is open
 
@@ -252,8 +258,9 @@ word of the user when it takes protection away:
   and where the key comes from before anything is sent there. A saved key goes only to the server that it was saved for.
 - For the rest, a turn ends with the settings that it began with. None that allows more can count between the question
   and the call.
-- A file that is broken or cannot be read changes nothing. A file that is gone means the built-in settings, which allow no
-  more than there was.
+- A file that is broken or cannot be read changes nothing. A file that is gone means the built-in settings. They have
+  Python on, so if it was off, that waits until the program starts again, as everything that allows more. The rest of them
+  allows no more than there was.
 - An option of the command line, or a variable, wins over the file. No change of the file goes over it.
 - `app/settings_in_use.py` says for each field of the settings which of these rules it follows. A test fails if a new field
   is not there.
@@ -262,21 +269,25 @@ word of the user when it takes protection away:
 
 `tools/run_python.py` and `kit/python_executor.py`:
 
-- It is off by default. In Kit, only `true` for `allow_python_in_kit` or `allow_python` in the settings file turns
-  it on ([how](CONFIGURATION.md#python-code-in-kit)); any other value, or a field that is there twice and does not say
-  `true` both times, leaves it off. `allow_python_in_kit` twice is always off. While it
-  is off, the model is not offered it, and a call to it anyway, as an old chat can suggest, is refused as an
-  unknown tool without asking (`build_services` in `app/compose.py`). The CLI ignores `allow_python_in_kit`: there
-  `allow_python` turns it on, and `--enable-run-python` or `--no-run-python` for one run. If the file turned it on, the
-  first lines of the CLI say so. The rest of this section is about Kit with it on.
-- Turning it off again counts from the next message: the model is not offered it any more. In the settings of the window
+- It is on by default since 2.2 (LMCHAT-138), in Kit and in the CLI. `allow_python` in the settings file decides
+  ([how to turn it off](CONFIGURATION.md#turn-python-off-or-on)): `false`, a value that is not `true` or `false`, or the
+  field twice unless both are `true`, is off. A file without it that has `allow_python_in_kit`, the field of 2.0.1 to 2.1,
+  has Python on only if that one is `true`, once. `--enable-run-python` and `--no-run-python` win for one run of the CLI, and its first lines say whether Python is
+  on.
+- It is offered only where somebody can say yes: not in Omniverse without a window (`build_services` in
+  `app/compose.py`), and not in the CLI when stdin or stderr is not a terminal (`cli/main.py`). With `--enable-run-python` the CLI
+  offers it there too, and each call is denied. No MCP server of LM Chat serves it.
+- While it is off or not offered, a call to it anyway, as an old chat can suggest, is refused as an unknown tool without
+  asking. The rest of this section is about Kit with it on.
+- Turning it off counts from the next message: the model is not offered it any more. In the settings of the window
   it counts at once: a turn that runs still has the tool, and each call of it is refused. Turning it on in the file counts
   when the extension or the CLI starts again, and in the settings of the window, from the next message there
   ([above](#settings-that-change-while-lm-chat-is-open)).
 - The code runs in the Kit process, on the main thread, with every right that process
   has: files, network, subprocesses, Kit settings and extensions.
-- Its effect is EXTERNAL, so every call is confirmed. The question shows the full
-  code and the `lint` warnings.
+- Its effect is EXTERNAL, so every call is confirmed. The question shows how many lines the code has, the `lint`
+  warnings and, below them, the full code. No approval is remembered. The approval for the session, `stage_changes` with
+  `approve-writes` and the option `--approve-writes` do not cover it, and `deny-all` refuses it.
 - The question shows a fixed table of hidden characters (`tools/_text.py`) as `\uXXXX`
   escapes, and `lint` names the lines that hold them. The code that runs is unchanged.
   - In the table: control characters except tab and line breaks; format characters,
@@ -304,6 +315,9 @@ word of the user when it takes protection away:
   undone or rolled back. Direct USD API edits (`attr.Set(...)`)
   bypass Kit's undo stack and are neither undone nor rolled back. Neither are changes to
   files, settings or the network. The question says so above the code.
+- Code can leave something that goes on after the call, such as code that runs on each frame. The yes to the call covers
+  it: it runs without another question, also after Python is turned off, until other code ends it or Omniverse closes. The
+  examples that the model gets with the tool have such code, and say how to end it.
 - `sys.exit()`, `exit()` and `quit()` are reported as errors and do not close Kit. Code
   that calls `omni.kit.app.get_app().post_quit()` or `os._exit()` still ends Kit.
 - There is no timeout for this synchronous code. An endless loop freezes Kit.
@@ -311,6 +325,27 @@ word of the user when it takes protection away:
 
 Real isolation would need a separate process with no access to the live stage. That is
 out of scope for 2.0 (ADR-006, rejected alternative 6).
+
+### Why Python is on by default, and what that costs
+
+Python is on so that the AI can do what its other tools cannot: animate a scene, and program how it reacts. The price is
+one more question that can be shown to you. In 2.0.1 to 2.1, a person who never opened the settings could not be shown a
+question about Python code at all, because the model did not have the tool. Now they can.
+
+- **A model that was tricked can ask to run code.** The text that tricks it can be in the scene, in a file or in the
+  result of a tool. It cannot run the code by itself. The protection is the person who reads the code before they approve
+  it. A person who approves without reading has none.
+- **What helps that person.** The question shows all of the code, with hidden characters as escapes. No key answers it in
+  the window, and a click counts only after the card has stood still for about half a second. A call that they denied is
+  refused without a question if it comes again in the same turn. No approval is remembered, and no setting gives one.
+- **What does not.** The same code with one letter changed is another call, and asks again. The chat has no pause after
+  several denials, as the server for other AIs has. Only the [limits of a turn](#budgets-and-limits) end it, by default 8
+  rounds of 8 calls, or you, with **Stop**. The code can do something else than the model says. `lint` knows only a fixed
+  list. So deny code that you do not understand, also when it asks many times.
+- **Who should [turn it off](CONFIGURATION.md#turn-python-off-or-on):** whoever will not read the code, and whoever sets up
+  a computer that several people share or that nobody watches. A question waits until somebody answers, unless
+  `approval_timeout_s` says otherwise, and LM Chat cannot tell who clicks. With Python off, the model does not have the
+  tool, and no question comes up.
 
 ## MCP output is untrusted data
 
@@ -733,7 +768,7 @@ that come too early or for another question, and a stage or a chat turn that cha
 
 - **Approved code and approved MCP calls.** Once the user approves, `run_python` and MCP
   servers can do anything their process can. That includes [taking protections
-  away](#who-can-take-a-protection-away).
+  away](#who-can-take-a-protection-away), and code that goes on after the call.
 - **What MCP servers are given.** A secret placed in a server's own `env` or `args` in
   the settings file reaches that server, and the allowlisted variables (such as `PATH`
   and the user profile paths) reach every server.
@@ -764,7 +799,8 @@ that come too early or for another question, and a stage or a chat turn that cha
   asset paths, layer identifiers and spec paths quoted, cut at 300 characters, with
   line breaks and the hidden characters of `tools/_text.py` escaped. That text cannot
   add lines of its own, but it still reaches the model. The control is approval of
-  WRITE and EXTERNAL calls, so users must read what they approve.
+  WRITE and EXTERNAL calls, so users must read what they approve. Since 2.2 a model that was steered can also
+  ask to run Python code, unless [Python is off](#why-python-is-on-by-default-and-what-that-costs).
 - **Network paths in scene files.** `audit_missing_assets` and `get_layer_stack` run
   without approval, so they never look up a path that leads to another machine: UNC paths
   (`\\host`, `//host`), any `scheme://` (`omniverse://`, `https://`), paths relative to a

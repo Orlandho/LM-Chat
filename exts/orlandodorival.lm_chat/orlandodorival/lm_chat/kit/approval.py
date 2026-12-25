@@ -193,6 +193,11 @@ class ApprovalCard:
         return self._approve.screen_position_x, self._approve.screen_position_y
 
     @property
+    def widget(self) -> Any:  # noqa: ANN401 - omni has no stubs
+        """All of the card."""
+        return self._frame
+
+    @property
     def height(self) -> float:
         """The height of the card, as it was last drawn."""
         height: float = self._frame.computed_height
@@ -219,6 +224,7 @@ class ApprovalCard:
             self._remember_sub = None
         self._controls.clear()
         self._frame.clear()
+        self._approve.destroy()
 
     def _is_ticked(self) -> bool:
         ticked: bool = self._remember.get_value_as_bool()

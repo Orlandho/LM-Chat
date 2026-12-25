@@ -35,6 +35,7 @@ from ...app.chat import ChatController
 from ...app.environment import load_settings
 from ...app.model_memory import Memory
 from ...app.panel_state import Tab
+from ...app.problems import Problem, Retry
 from ...app.settings import SETTINGS_PATH_VARIABLE
 from ...app.settings_panel import DOUBLE_CLICK_S, SettingsController
 from ...domain.events import Done, FinishReason, StreamEvent, TextDelta
@@ -53,6 +54,7 @@ from .test_smoke import (
     _text_round,  # pyright: ignore[reportPrivateUsage]
     _tool_round,  # pyright: ignore[reportPrivateUsage]
     _wait_until,  # pyright: ignore[reportPrivateUsage]
+    _window_visibility,  # pyright: ignore[reportPrivateUsage]
     wait_until_ready,
 )
 
@@ -201,6 +203,8 @@ class TestSettings(omni.kit.test.AsyncTestCase):
 
     async def test_what_is_applied_is_in_the_file_that_the_command_line_reads(self) -> None:
         """A number, a value of a list, one of the options, and a switch that asks for a second click."""
+        python_off = '{"allow_python": false}'  # it is on without the field, and only turning it on asks
+        self._file.write_text(python_off, encoding="utf-8")
         await self._open(Tab.LIMITS)
         _field("budgets.max_tool_rounds").model.set_value("12")
         await click_tab(Tab.GENERAL)
@@ -217,7 +221,7 @@ class TestSettings(omni.kit.test.AsyncTestCase):
         await confirm()
         self.assertTrue(is_ticked("allow_python"))
         self.assertIsNone(ui_test.find(in_settings("ZStack", "question")))
-        self.assertFalse(self._file.exists())
+        self.assertEqual(self._file.read_text(encoding="utf-8"), python_off)
 
         await press("apply")
         self.assertEqual(text_in_settings("message"), "Saved for the window, the command line and MCP.")
@@ -262,6 +266,32 @@ class TestSettings(omni.kit.test.AsyncTestCase):
         await click_in_settings("Button", "restore")
         self._assert_the_question_is_in_sight()
         await click_in_settings("Button", "cancel")
+
+    async def test_the_question_about_a_new_program_comes_into_sight(self) -> None:
+        """Below the form of an MCP server, which is as high as the window. Also with Apply on another tab."""
+        await self._resize(520)
+        await self._open(Tab.MCP)
+        await click_in_settings("Button", "server.new")
+        _field("server.name").model.set_value("slow")
+        _field("server.command").model.set_value("C:/tools/python.exe")
+        _field("server.args").model.set_value("C:/tools/servers/one_with_a_long_path.py\n--port\n8000")
+        await ui_test.human_delay(10)
+        scroll = ui_test.find(in_settings("ScrollingFrame", "scroll")).widget
+        scroll.scroll_y = scroll.scroll_y_max
+        await ui_test.human_delay(10)
+        await ui_test.find(in_settings("Button", "server.finish")).click()
+        await ui_test.human_delay(20)
+        self._assert_the_question_is_in_sight()
+        await click_in_settings("Button", "cancel")
+
+        await click_tab(Tab.LIMITS)
+        await press("apply")
+        await ui_test.human_delay(20)
+        self.assertIs(self._extension.settings.state.tab, Tab.MCP)
+        self._assert_the_question_is_in_sight()
+        await confirm()
+        self.assertIsNone(ui_test.find(in_settings("ZStack", "question")))
+        await press("discard")
 
     def _assert_the_question_is_in_sight(self) -> None:
         question = ui_test.find(in_settings("ZStack", "question")).widget
@@ -392,7 +422,8 @@ class TestSettings(omni.kit.test.AsyncTestCase):
         profile = {"name": name, "base_url": f"http://{'long-' * 9}host.example:1/v1"}
         server = {"name": "a_server_with_a_long_name_" * 3, "command": "x", "enabled": False}
         fields = {"active_profile": name, "profiles": [profile], "mcp_servers": [server]}
-        self._file.write_text(json.dumps(fields), encoding="utf-8")
+        python_off = {"allow_python": False}  # only turning it on asks for a second click
+        self._file.write_text(json.dumps({**fields, **python_off}), encoding="utf-8")
         for width in (_NARROW, _WIDE):
             await self._resize(width)
             await self._open()
@@ -522,19 +553,38 @@ class TestSettings(omni.kit.test.AsyncTestCase):
             other.destroy()
             await ui_test.human_delay(10)
 
-    async def test_a_window_with_its_settings_is_released(self) -> None:
-        """Every tab was drawn. No callback of a widget or of a model keeps the window in memory."""
+    async def test_a_window_is_gone_at_once_and_nothing_keeps_it_in_memory(self) -> None:
+        """Every tab was drawn, and the chat had a card with its buttons and a message to copy.
+
+        Python does not look for circles meanwhile, because it does so whenever it wants. Until then, a window
+        that is in one stays open, next to the one of the extension that starts again (LMCHAT-133).
+        """
+        title = "LM Chat, one that goes"
         chat = ChatController()
         settings = SettingsController(settings_path=self._file, environ={})
-        with patch.object(window_module, "WINDOW_TITLE", "LM Chat, one that goes"):
+        with patch.object(window_module, "WINDOW_TITLE", title):
             window = ChatWindow(chat, settings=settings)
+        window.turn_started("Hello")
+        window.show_problems((Problem("Nobody answered.", "The detail.", Tab.MODEL, Retry.SERVER),))
+        await ui_test.human_delay(10)
         for tab in Tab:
             window.open_settings(tab)
             await ui_test.human_delay(10)
+        self.assertIn(True, _window_visibility(title))
         settings.close()
-        window.destroy()
-        released = weakref.ref(window)
-        del window
-        await ui_test.human_delay(10)
         gc.collect()
-        self.assertIsNone(released())
+        gc.disable()
+        try:
+            window.destroy()
+            await ui_test.human_delay(10)
+            self.assertNotIn(True, _window_visibility(title))  # also while something refers to the object
+            new = ui.Window(title, width=200, height=100)
+            await ui_test.human_delay(10)
+            self.assertEqual(_window_visibility(title), [True])
+            new.destroy()
+            released = weakref.ref(window)
+            del window
+            await ui_test.human_delay(10)
+            self.assertIsNone(released())
+        finally:
+            gc.enable()

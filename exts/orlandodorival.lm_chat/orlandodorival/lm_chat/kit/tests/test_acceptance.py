@@ -7,8 +7,8 @@ The extension's ``DefaultServiceFactory`` builds the graph exactly as at startup
 ``KitSceneGateway``, real ``KitPythonExecutor``, the extension's ``WindowApproval``),
 with one stand-in: the provider, which replays scripted rounds and never opens a
 network connection. The question is answered programmatically, except where a test
-is about what its checkbox and its button do. ``run_python`` is off by default, so its
-tests turn on ``allow_python_in_kit``.
+is about what its checkbox and its button do. Python is off (``allow_python``), except in
+the tests of ``run_python``, although LM Chat comes with it on.
 
 Flow under test: user message -> the provider asks for ``apply_scene_ops`` (create a
 prim, set its transform) -> the WRITE approval gate -> the Kit scene gateway applies
@@ -33,7 +33,7 @@ from omni.kit import ui_test
 
 from ...agent.approval import ApprovalDecision
 from ...agent.tool_executor import DENIED_TEXT, SETTING_DENIED_TEXT, STAGE_CHANGED_TEXT
-from ...app.settings import AppSettings, ProviderProfile, StageChanges
+from ...app.settings import AppSettings, ProviderProfile, StageChanges, default_settings
 from ...domain.events import Done, FinishReason, StreamEvent, TextDelta, ToolCallDelta
 from ...domain.messages import Message, Role, ToolCall, ToolResult
 from ...domain.scene import CreatePrim, SetTransform
@@ -109,8 +109,7 @@ def _settings(*, python: bool = False) -> AppSettings:
     # The URL is never contacted: the provider factory below replaces the HTTP adapter.
     config = ProviderConfig(ProviderKind.OPENAI_COMPAT, "http://127.0.0.1:9/v1")
     profile = ProviderProfile("Scripted", config, default_model="scripted-model")
-    settings = AppSettings((profile,), "Scripted")
-    return replace(settings, allow_python_in_kit=True) if python else settings
+    return AppSettings((profile,), "Scripted", allow_python=python)
 
 
 def _undo_steps() -> int:
@@ -278,8 +277,9 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
             self.assertFalse(provider.closed)
             await self._connect(ScriptedProvider([]))  # the next test starts with the usual settings
 
-    async def test_by_default_run_python_is_not_offered_and_cannot_run(self) -> None:
+    async def test_with_python_off_run_python_is_not_offered_and_cannot_run(self) -> None:
         """No tool, no mention in the system prompt; a call anyway runs nothing and asks nobody."""
+        self.assertTrue(default_settings().allow_python)  # so it is off only where the settings say so
         call = ToolCall("call-python-off", "run_python", _PYTHON)
         provider = ScriptedProvider([_tool_round(call), _text_round("Python is turned off.")])
         await self._connect(provider)

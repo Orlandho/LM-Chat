@@ -88,7 +88,7 @@ server, with an option in the configuration of the client, or for all of them, i
 - With no settings file, the server is read-only. If the file cannot be read, is not valid JSON, or has a value
   that is not exactly `true` or `false`, that gives no permission: the server starts, and the log has one warning with
   the file and the problem. So does a file that you named and is not there. The chat forgives
-  [a missing comma](CONFIGURATION.md#python-code-in-kit) next to `allow_python_in_kit`. This server does not, and only
+  [a missing comma](CONFIGURATION.md#python-after-an-update) next to `allow_python_in_kit`. This server does not, and only
   reads.
 - `--save-to` is always an option, because it belongs to one scene. Without permission to change the scene there is
   nothing to save, so `--save-to` is then a usage error, and the server does not start (exit code 2). If you use it
