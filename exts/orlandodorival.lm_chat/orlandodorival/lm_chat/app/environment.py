@@ -69,6 +69,7 @@ __all__ = [
     "PROVIDER_VARIABLE",
     "NoHomeError",
     "apply_environment",
+    "checked_address",
     "load_settings",
     "profile_key",
     "variable",
@@ -131,11 +132,14 @@ def variable(name: str, environ: Mapping[str, str]) -> str:
     return environ.get(name, "").strip()
 
 
-def _checked_base_url(value: str) -> str:
+def checked_address(value: str, name: str) -> str:
     """``value``, if it is an address with a host. The error does not show it: it can hold a password.
 
     An ``@`` after the host is refused: in ``http://bob:12/pw@gw/v1`` the ``/`` of the password ends the host,
     so ``bob`` would get the request and the rest of the password would pass for a path.
+
+    Raises:
+        ConfigError: it is not one. The message starts with ``name``, what the user calls it.
     """
     late_at = False
     try:
@@ -146,13 +150,12 @@ def _checked_base_url(value: str) -> str:
         valid = False
     if late_at:
         raise ConfigError(
-            f"{BASE_URL_VARIABLE} has an @ after its host: in a user or a password, write the characters "
+            f"{name} has an @ after its host: in a user or a password, write the characters "
             "@, /, ? and # as %40, %2F, %3F and %23, and after the host, write @ as %40"
         )
     if not valid:
         raise ConfigError(
-            f"{BASE_URL_VARIABLE} must be an http:// or https:// address with a host, "
-            "such as http://localhost:1234/v1"
+            f"{name} must be an http:// or https:// address with a host, such as http://localhost:1234/v1"
         )
     return value
 
@@ -205,7 +208,9 @@ def apply_environment(
                 profile.name,
             )
             return chosen
-    config = replace(profile.config, base_url=_checked_base_url(base_url)) if base_url else profile.config
+    config = profile.config
+    if base_url:
+        config = replace(config, base_url=checked_address(base_url, BASE_URL_VARIABLE))
     changed = replace(profile, config=config, default_model=model or profile.default_model)
     return replace(chosen, profiles=tuple(changed if p is profile else p for p in chosen.profiles))
 
