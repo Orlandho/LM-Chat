@@ -20,10 +20,11 @@ What it shows:
 - **Anthropic: works with the real API.** On 2026-12-22, `claude-haiku-5-5`, `claude-sonnet-5-6`
   and `claude-opus-5-6` each edited and saved a USD stage through LM-Chat's MCP server, in one
   full run per model, with `--approve-all`.
-- **OpenAI and Gemini: no live call has succeeded yet.** This agent has made one Gemini request,
-  which was rejected with a 401 (invalid key;
-  [PR #172](https://github.com/Orlandho/LM-Chat/pull/172) quotes the output). Both are checked
-  against fixtures and a scripted provider.
+- **Gemini: works with the real API.** On 2026-12-24, `gemini-3.5-flash-lite` edited and saved a
+  USD stage through LM-Chat's MCP server, in one run, with `--approve-all`. An earlier request,
+  with a key that was not valid, was rejected with a 401
+  ([PR #172](https://github.com/Orlandho/LM-Chat/pull/172) quotes the output).
+- **OpenAI: no live call has succeeded yet.** It is checked against fixtures and a scripted provider.
 - **A local model, `google/gemma-4-12b-qat` in LM Studio** (`--provider openai`,
   `OPENAI_BASE_URL` set to `http://localhost:1234/v1`): on 2026-12-21, at commit `9880be3`, it
   called `find_prims` and listed the seven cubes of the example stage correctly. It has saved
@@ -113,7 +114,7 @@ The result is `cell-edited.usda` in the system's temporary folder, with a cube a
 Without `--allow-writes` and `--save-to`, the server offers only its read tools.
 
 To use a cloud model, set a real key and remove `GOOGLE_GEMINI_BASE_URL`. So far this has
-worked with [Claude](#live-edit-runs); no OpenAI or Gemini call has succeeded yet.
+worked with [Claude](#claude) and [Gemini](#gemini); no OpenAI call has succeeded yet.
 
 - Quote a path with spaces inside `--mcp`: `--mcp "'C:\my venv\python.exe' -m ..."`.
 - `--mcp-env` is needed because servers do not inherit your variables. Do not pass secrets
@@ -235,8 +236,8 @@ or Gemini yet.
 ## Live edit runs
 
 All the attempts at this edit are listed, with the same prompt: six with a local model on
-2026-12-21, and six with Claude on 2026-12-22. Three of those with Claude had a limit of one
-tool round, to test what happens when the budget runs out.
+2026-12-21, six with Claude on 2026-12-22, and one with Gemini on 2026-12-24. Three of those with
+Claude had a limit of one tool round, to test what happens when the budget runs out.
 
 ### Claude
 
@@ -281,6 +282,42 @@ was expected to be saved.
   that the tool limit was reached and what was not done.
 - Sonnet's edit was applied to the stage in the server's memory only, so it was lost when the
   run ended.
+
+### Gemini
+
+Windows, 2026-12-24, 19:26 (Lima), agent and MCP server at commit `5036c76`, with
+`--approve-all`: **nobody was asked to approve anything**. One run, the only attempt, on a new copy
+of the example stage.
+
+```bash
+# With GEMINI_API_KEY set.
+node dist/bin.js --provider gemini --approve-all \
+  --max-output-tokens 16000 --mcp-timeout 120 \
+  --mcp-env PYTHONPATH=<repo>/exts/orlandodorival.lm_chat \
+  --mcp "python -m orlandodorival.lm_chat.mcp_server --stage cell.usda --allow-writes --save-to out.usda" \
+  "<the prompt below>"
+```
+
+| Model | Time | Requests | Tokens in / out | Exit code | Result |
+|---|---|---|---|---|---|
+| `gemini-3.5-flash-lite` | 15 s | 3 | 5,604 / 190 | 0 | **Saved correctly** |
+
+- Both tool calls were valid. The model did not read the stage first: it sent the cube, its
+  position and its material in one `apply_scene_ops` batch, and saved. The output, with the
+  start of the arguments as the agent prints them:
+
+```text
+[tool] mcp__lm-chat__apply_scene_ops {"ops":[{"path":"/World/Crate","action":"create_prim","prim_type":"Cube"},{"action":"set_transform","path":"/World/Crate","translate":[2,1,0.5]},{"material_path":"/World/Materials/AlertOrange","action…
+[tool] mcp__lm-chat__apply_scene_ops → ok (309 chars, 58 ms)
+[tool] mcp__lm-chat__save_stage {}
+[tool] mcp__lm-chat__save_stage → ok (298 chars, 10 ms)
+I have successfully created the cube at `/World/Crate`, moved it to `(2, 1, 0.5)`, bound the material `/World/Materials/AlertOrange` to it, and saved the stage to `<work>/out.usda`.
+[completed · 3 round(s) · 5604 in / 190 out tokens]
+```
+
+- Read with usd-core, the saved file has the cube with that position and material. The input file
+  did not change.
+- One run shows that the path works, not how often it does.
 
 ### Local model
 

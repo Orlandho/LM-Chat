@@ -119,7 +119,7 @@ renders the viewport asynchronously, so the two can differ. Target: 60 frames pe
 
 ## Not tested
 
-- Scenarios 1 to 10 with a second real model or provider. Gemini: there is no valid key.
+- Scenarios 1, 9 and 10 with a second real model. Scenarios 2 to 8 ran with Gemini: [gemini.md](gemini.md#in-kit).
 - A person at the keyboard and mouse: all input was scripted.
 - The server stopping in the middle of an answer.
 - A full Kit app with its own panels, larger stages, and frame times with the model on another GPU.
