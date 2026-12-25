@@ -224,6 +224,11 @@ class _Server:
             _log.info("MCP server %r is available now", self.config.name)
 
     @property
+    def is_up(self) -> bool:
+        """Whether it runs. One that failed at start does so only when its tools are listed."""
+        return not self.problem and self.session is not None and self.session.connection.is_running
+
+    @property
     def given_up(self) -> bool:
         """Whether it never answered in so many starts that the hub does not start it again."""
         return self.silent_starts >= self.hub.max_silent_starts
@@ -443,12 +448,7 @@ class McpHub:
     def states(self) -> tuple[McpServerState, ...]:
         """How each server is doing, in the order of the configuration."""
         return tuple(
-            McpServerState(
-                server.config.name,
-                server.session is not None and server.session.connection.is_running,
-                len(server.tools),
-                server.problem,
-            )
+            McpServerState(server.config.name, server.is_up, len(server.tools), server.problem)
             for server in self._servers
         )
 
