@@ -52,7 +52,8 @@ class DecidedBy(StrEnum):
     NO_TERMINAL = "no_terminal"
     """The command line had no terminal to ask in."""
     NOBODY = "nobody"
-    """The question had no answer: its time ran out, the turn was stopped, or the host was closing."""
+    """The question had no answer: its time ran out, the turn was stopped, another stage was opened, or the
+    host was closing."""
     GATE_FAILED = "gate_failed"
     """The code that asks failed, which counts as a denial."""
     UNKNOWN = "unknown"
@@ -70,7 +71,8 @@ class ApprovalRequest:
     ``summary`` is ``Tool.preview`` output; ``arguments_json`` is the raw call
     arguments for a details view. ``must_ask`` is ``Tool.must_ask`` output: when it is not
     empty, the user is asked even after opting in to approve WRITE calls. The gate calls ``tell``
-    before it answers, with who or what decided.
+    before it answers, with who or what decided. ``on_stage`` says that the call acts on the stage
+    that was open when it was asked for, and on no other.
     """
 
     call_id: str
@@ -80,6 +82,7 @@ class ApprovalRequest:
     arguments_json: str
     must_ask: str = ""
     tell: Callable[[DecidedBy], None] = field(default=_tell_nobody, repr=False, compare=False)
+    on_stage: bool = field(default=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.effect == ToolEffect.READ:
@@ -106,6 +109,8 @@ class ApprovalGate(Protocol):
         - Dismissing the prompt counts as DENIED.
         - The request can be cancelled: the user stops the turn, or the time to answer runs out
           (``ToolExecutor``). It then closes its prompt and lets ``CancelledError`` through at once.
+        - It may take back a question about an ``on_stage`` call once another stage is open, with
+          AUTO_DENIED and ``DecidedBy.NOBODY``. ``ToolExecutor`` then tells the model what happened.
         - It says who or what decided with ``ApprovalRequest.tell``. One that does not is recorded as
           ``DecidedBy.UNKNOWN``.
     """

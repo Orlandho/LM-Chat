@@ -16,7 +16,6 @@ from orlandodorival.lm_chat.kit._theme import STYLE
 from .package_scan import EXT_ROOT, PACKAGE_DIR
 
 READABLE = 4.5  # WCAG 2.2, level AA, for text of this size
-WINDOW_SOURCE = PACKAGE_DIR / "kit" / "window.py"
 
 
 def _luminance(color: int) -> float:
@@ -43,6 +42,10 @@ BEHIND = {
     "Label::title": theme.BAR,
     "Label::user": theme.USER_CARD,
     "Label::ask": theme.ASK_CARD,
+    "Label::ask_title": theme.ASK_CARD,
+    "Label::ask_warning": theme.ASK_CARD,
+    "Label::ask_detail": _color("ScrollingFrame::ask", "background_color"),
+    "Label::waiting": theme.BAR,
     "Label::hint": _color("Rectangle::prompt", "background_color"),
 }
 
@@ -74,6 +77,10 @@ def test_every_button_can_be_read_also_with_the_mouse_on_it(label: str) -> None:
         (theme.TEXT, theme.WINDOW),  # what is typed in the prompt
         (theme.SECONDARY, theme.WINDOW),  # a folded line
         (theme.SECONDARY, theme.PILL),  # with the mouse on it
+        (theme.ASK_TEXT, theme.BAR),  # a long list of changes, in the box that scrolls
+        (theme.SECONDARY, theme.ASK_CARD),  # the folded arguments in the card
+        (theme.ASK_TEXT, _color("Button::deny:disabled", "background_color")),
+        (theme.APPROVE_TEXT, _color("Button::approve:disabled", "background_color")),
     ],
 )
 def test_the_rest_can_be_read_too(text: int, background: int) -> None:
@@ -91,18 +98,37 @@ def test_errors_notices_and_answers_do_not_look_alike() -> None:
     assert len({_color(kind) for kind in kinds}) == len(kinds)
 
 
-def test_every_name_that_the_window_uses_has_a_style() -> None:
+@pytest.mark.parametrize(
+    ("name", "some"),
+    [
+        ("window", {"Label::hint", "Rectangle::user", "Button::send", "Field::prompt", "Label::waiting"}),
+        ("approval", {"Label::ask_title", "Label::ask_warning", "CheckBox::ask", "Button::approve"}),
+        ("live", {"Label::ask_title", "Label::ask_warning", "Button::approve", "Button::deny"}),
+    ],
+)
+def test_every_name_that_is_drawn_has_a_style(name: str, some: set[str]) -> None:
     """omni.ui says nothing when a name has none: the widget would have the look of Kit."""
     used: set[str] = set()
-    for node in ast.walk(ast.parse(WINDOW_SOURCE.read_text(encoding="utf-8"))):
-        if not isinstance(node, ast.Call) or not ast.unparse(node.func).startswith("ui."):
+    source = (PACKAGE_DIR / "kit" / f"{name}.py").read_text(encoding="utf-8")
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
             continue
-        kind = ast.unparse(node.func).removeprefix("ui.").replace("StringField", "Field")
+        function = ast.unparse(node.func)
+        if function == "_text" and isinstance(node.args[1], ast.Constant):  # of ``approval``: a label
+            used.add(f"Label::{node.args[1].value}")
+        if not function.startswith("ui."):
+            continue
+        kind = function.removeprefix("ui.").replace("StringField", "Field")
         for option in node.keywords:
             if option.arg == "name" and isinstance(option.value, ast.Constant):
                 used.add(f"{kind}::{option.value.value}")
-    assert {"Label::hint", "Rectangle::user", "Button::send", "Field::prompt"} <= used
+    assert some <= used
     assert used <= STYLE.keys(), sorted(used - STYLE.keys())
+
+
+def test_the_buttons_of_a_question_look_different_while_no_click_counts() -> None:
+    for button in ("Button::approve", "Button::deny"):
+        assert _color(f"{button}:disabled", "background_color") != _color(button, "background_color")
 
 
 def test_the_gear_is_a_white_drawing_in_the_folder_that_the_extension_ships() -> None:

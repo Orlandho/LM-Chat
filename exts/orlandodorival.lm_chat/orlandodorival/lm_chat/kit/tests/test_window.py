@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""Kit tests of how the chat window looks: its header, folded lines, the prompt, and a narrow window.
+"""Kit tests of how the chat window looks: header, folded lines, a question, the prompt, and a narrow window.
 
 They run in a real Kit process (``scripts/run_kit_tests.ps1``), not in pytest. Each test draws a window of its
 own, with another title, next to the one of the extension: that one has no gear and no saved chats here. What
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import json
 import shutil
 import tempfile
 import weakref
@@ -24,16 +25,18 @@ import omni.kit.test
 from omni import ui
 from omni.kit import ui_test
 
-from ...agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest
+from ...agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest, SessionApproval
 from ...app.chat import ChatController
 from ...app.history import HistoryStore
 from ...app.sessions import SessionManager
+from ...app.window_approval import WAITING, WindowApproval
 from ...domain.events import Done, FinishReason, ReasoningDelta, StreamEvent, TextDelta
 from ...domain.messages import Message, ToolCall
 from ...domain.tools import ToolEffect
 from ...providers.base import ChatRequest
 from ...tools.base import Tool
 from .. import window as window_module
+from ..approval import SCROLLS_TEXT
 from ..window import NO_MODEL, ChatWindow
 from .test_smoke import (
     FakeServiceFactory,
@@ -42,6 +45,7 @@ from .test_smoke import (
     _text_round,  # pyright: ignore[reportPrivateUsage]
     _tool_round,  # pyright: ignore[reportPrivateUsage]
     _wait_until,  # pyright: ignore[reportPrivateUsage]
+    wait_until_ready,
 )
 
 _TITLE = "LM Chat, another window"
@@ -56,6 +60,19 @@ def _path(kind: str, identifier: str) -> str:
 
 _FOLD = _path("CollapsableFrame", "lm_chat_fold")
 _PROMPT = _path("StringField", "lm_chat_prompt")
+_APPROVE = _path("Button", "lm_chat_approval_approve")
+_SHOW_IT = _path("Button", "lm_chat_show_question")
+_OTHER = "LM Chat test, the window in front"
+
+
+def _batch(count: int) -> ToolCall:
+    """A call with ``count`` changes. The paths are long, without a space to wrap at."""
+    path = "/World/" + "A_very_long_name_without_any_space_/" * 3
+    ops = [
+        {"action": "set_attribute", "path": f"{path}P{i}", "name": "inputs:script", "value": f"x ## {_LONG}"}
+        for i in range(count)
+    ]
+    return ToolCall("c1", "apply_scene_ops", json.dumps({"ops": ops}))
 
 
 class _YesGate(ApprovalGate):
@@ -87,10 +104,13 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         """Draw the window, with every part that it can have."""
         self._folder = Path(tempfile.mkdtemp(prefix="lm_chat_look_"))
         self._clicks: list[str] = []
-        self._controller = ChatController(SessionManager(HistoryStore(self._folder)))
+        session = SessionApproval()
+        self._approval = WindowApproval(session)
+        self._controller = ChatController(SessionManager(HistoryStore(self._folder)), session)
         with patch.object(window_module, "WINDOW_TITLE", _TITLE):
             self._window = ChatWindow(
                 self._controller,
+                approval=self._approval,
                 on_settings=lambda: self._clicks.append("settings"),
                 on_model=lambda: self._clicks.append("model"),
             )
@@ -105,6 +125,7 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         if task is not None:
             await asyncio.gather(task, return_exceptions=True)
         self._controller.close()
+        self._approval.close()
         self._window.destroy()
         await ui_test.human_delay()
         shutil.rmtree(self._folder, ignore_errors=True)
@@ -118,6 +139,33 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         assert task is not None  # noqa: S101 - for the type checker
         await asyncio.wait_for(task, timeout=10)
         await ui_test.human_delay(10)
+
+    async def _ask(self, call: ToolCall, *before: tuple[StreamEvent, ...]) -> asyncio.Task[None]:
+        """Send a message to a model that asks for ``call``, after ``before``, and wait for the question."""
+        tool = RecordingTool(call.name, ToolEffect.WRITE)
+        tool.reason = "it sets an attribute that may hold code or choose which code runs (op 1)"
+        provider = ScriptedProvider([*before, _tool_round(call), _text_round("Done.")])
+        services = await FakeServiceFactory(provider, [tool]).build(self._approval)
+        self._controller.attach(services.loop, _MODEL)
+        for _ in before:
+            await self._chat("Tell me more")
+        task = self._controller.submit("Change it")
+        assert task is not None  # noqa: S101 - for the type checker
+        await wait_until_ready(self._window)
+        return task
+
+    def _assert_nothing_is_cut(self) -> None:
+        """Every widget that can be seen is inside the window, from left to right."""
+        handle = ui.Workspace.get_window(_TITLE)
+        left, right = handle.position_x, handle.position_x + handle.width
+        for kind in ("Button", "Label", "StringField", "CollapsableFrame", "CheckBox", "Rectangle"):
+            for widget in _widgets(kind):
+                if not widget.visible:
+                    continue
+                what = f"{kind} {widget.identifier or widget.name}"
+                self.assertGreater(widget.computed_width, 0, what)
+                self.assertGreaterEqual(widget.screen_position_x, left - 1, what)
+                self.assertLessEqual(widget.screen_position_x + widget.computed_width, right + 1, what)
 
     async def _resize(self, width: int) -> Any:  # noqa: ANN401 - omni has no stubs
         """Give the window ``width`` and return it."""
@@ -226,7 +274,7 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         rounds: list[tuple[StreamEvent, ...]] = [_tool_round(call), _text_round(_LONG)]
         await self._connect(ScriptedProvider(rounds), [RecordingTool(call.name, ToolEffect.WRITE)])
         await self._chat(_LONG)
-        handle = await self._resize(_NARROW)
+        await self._resize(_NARROW)
         self._window.show_discard_offer(f"This chat stays open because it could not be saved. {_LONG[:87]}")
         self._window.show_session_approval(True)
         self._window.show_busy(True)
@@ -237,16 +285,105 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         await ui_test.find(_path("Button", f"lm_chat_delete_{chat}")).click()
         await ui_test.human_delay(10)
         self.assertIsNotNone(ui_test.find(_path("Button", f"lm_chat_confirm_delete_{chat}")))
+        self._assert_nothing_is_cut()
 
-        left, right = handle.position_x, handle.position_x + handle.width
-        for kind in ("Button", "Label", "StringField", "CollapsableFrame", "Rectangle"):
-            for widget in _widgets(kind):
-                if not widget.visible:
-                    continue
-                what = f"{kind} {widget.identifier or widget.name}"
-                self.assertGreater(widget.computed_width, 0, what)
-                self.assertGreaterEqual(widget.screen_position_x, left - 1, what)
-                self.assertLessEqual(widget.screen_position_x + widget.computed_width, right + 1, what)
+    async def test_a_question_is_whole_in_a_narrow_window(self) -> None:
+        """Two changes with long paths and values, the reason, the box and the buttons."""
+        await self._resize(_NARROW)
+        call = _batch(2)
+        task = await self._ask(call)
+        self._assert_nothing_is_cut()
+        shown = "".join(_labels())
+        for operation in json.loads(call.arguments_json)["ops"]:
+            self.assertIn(operation["path"], shown)
+            self.assertIn(operation["value"], shown)
+        for label in _widgets("Label"):
+            if label.identifier == "lm_chat_approval_summary":
+                self.assertFalse(label.hide_text_after_hash)
+                self.assertGreater(label.computed_height, 100)  # many lines: it wraps
+        card = ui_test.find(_path("ZStack", "lm_chat_approval_card")).widget
+        column = ui_test.find(_path("VStack", "lm_chat_transcript")).widget
+        self.assertAlmostEqual(card.computed_width, column.computed_width, delta=2)
+        self._window.scroll_to_question(end=True)
+        await wait_until_ready(self._window)
+        await ui_test.find(_APPROVE).click()
+        await asyncio.wait_for(task, timeout=10)
+
+    async def test_a_long_list_of_changes_scrolls_in_its_own_box(self) -> None:
+        """The buttons stay near, the box says that there is more, and every change is in it."""
+        task = await self._ask(_batch(20))
+        self.assertIn(SCROLLS_TEXT, _labels())
+        changes = [label for label in _widgets("Label") if label.identifier == "lm_chat_approval_summary"]
+        self.assertEqual(len(changes), 20)
+        card = ui_test.find(_path("ZStack", "lm_chat_approval_card")).widget
+        self.assertLess(card.computed_height, 600)
+        self._approval.answer(ApprovalDecision.DENIED)
+        await asyncio.wait_for(task, timeout=10)
+
+    async def test_the_way_back_to_the_question(self) -> None:
+        """The user scrolls up in a long chat, and comes back with a double click, which approves nothing."""
+        task = await self._ask(_batch(1), *[_text_round(_LONG * 4)] * 3)
+        self.assertEqual(self._window.status_text(), WAITING)
+        self.assertFalse(self._window.way_back_shown())
+        scroll = ui_test.find(_path("ScrollingFrame", "lm_chat_transcript_scroll")).widget
+        scroll.scroll_y = 0
+        self.assertTrue(await _wait_until(self._window.way_back_shown, frames=3000))
+        await ui_test.human_delay()
+        await ui_test.find(_SHOW_IT).click(double=True)
+        self.assertTrue(await _wait_until(lambda: not self._window.way_back_shown(), frames=3000))
+        self.assertIsNotNone(self._approval.pending)
+        await wait_until_ready(self._window)
+        await ui_test.find(_APPROVE).click()
+        await asyncio.wait_for(task, timeout=10)
+
+    async def test_the_list_of_chats_makes_room_for_the_question(self) -> None:
+        """It closes while the question waits, and is open again after it."""
+        await ui_test.find(_path("Button", "lm_chat_chats")).click()
+        self.assertTrue(self._window.saved_chats_shown())
+        for _ in range(2):  # the second time it was open because the first question had left it so
+            task = await self._ask(_batch(1))
+            self.assertFalse(self._window.saved_chats_shown())
+            await ui_test.find(_APPROVE).click()
+            await asyncio.wait_for(task, timeout=10)
+            self.assertTrue(self._window.saved_chats_shown())
+
+    async def test_a_notice_goes_above_the_question_and_does_not_push_it_away(self) -> None:
+        """The card stays the last thing in the chat, with its buttons in sight."""
+        task = await self._ask(_batch(1), *[_text_round(_LONG * 4)] * 3)
+        self._window.show_notice(_LONG * 2)
+        await ui_test.human_delay(10)
+        await asyncio.sleep(1)  # time for a few looks, which would offer the way back
+        self.assertFalse(self._window.way_back_shown())
+        await wait_until_ready(self._window)
+        column = ui_test.find(_path("VStack", "lm_chat_transcript")).widget
+        card = ui_test.find(_path("ZStack", "lm_chat_approval_card")).widget
+        self.assertGreaterEqual(card.screen_position_y, column.screen_position_y + column.computed_height - 1)
+        self._approval.answer(ApprovalDecision.DENIED)
+        await asyncio.wait_for(task, timeout=10)
+
+    async def test_the_question_comes_to_the_front_of_its_dock(self) -> None:
+        """The chat is behind another tab when the question comes. Going to that tab later does not say no."""
+        other = ui.Window(_OTHER, width=300, height=300)
+        try:
+            await ui_test.human_delay(10)
+            handle = ui.Workspace.get_window(_TITLE)
+            front = ui.Workspace.get_window(_OTHER)
+            front.dock_in(handle, ui.DockPosition.SAME)
+            await ui_test.human_delay(10)
+            front.focus()
+            await ui_test.human_delay(10)
+            task = await self._ask(_batch(1))
+            self.assertTrue(handle.is_selected_in_dock())
+            front.focus()
+            await asyncio.sleep(1)  # time for a few looks, which would say no if the window counted as closed
+            self.assertIsNotNone(self._approval.pending)
+            self._window.show()
+            await wait_until_ready(self._window)
+            await ui_test.find(_APPROVE).click()
+            await asyncio.wait_for(task, timeout=10)
+        finally:
+            other.destroy()
+            await ui_test.human_delay(10)
 
     async def test_the_prompt_says_what_it_is_for_until_something_is_typed(self) -> None:
         """The hint is behind the field, so a click on it goes to the field."""

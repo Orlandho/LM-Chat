@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from orlandodorival.lm_chat.kit import _display
-from orlandodorival.lm_chat.kit._display import CHARACTER_PX, displayable, fitted
+from orlandodorival.lm_chat.kit._display import CHARACTER_PX, displayable, fitted, wrapped_lines
 
 
 @pytest.mark.parametrize(
@@ -77,3 +77,20 @@ def test_a_shortened_text_is_never_wider_than_asked(keep_end: bool) -> None:
         wide = sum(2 if character in "机器手臂" else 1 for character in shown)
         assert wide <= characters
         assert shown == text or "..." in shown
+
+
+@pytest.mark.parametrize(
+    ("text", "characters", "lines"),
+    [
+        ("", 10, 1),
+        ("ten letter", 10, 1),
+        ("eleven here", 10, 2),
+        ("one\n\nthree", 10, 3),
+        ("机器人手臂和桌子", 10, 2),  # each takes the room of two
+        ("anything", 0, 8),
+    ],
+)
+def test_a_text_that_wraps_takes_at_least_the_lines_that_its_width_needs(
+    text: str, characters: int, lines: int
+) -> None:
+    assert wrapped_lines(text, characters * CHARACTER_PX) == lines

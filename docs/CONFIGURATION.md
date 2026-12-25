@@ -452,6 +452,19 @@ All of them are optional. Without them, a file means what it meant in 2.1. A com
   changing the address of a built-in profile: the old version then falls back to LM Studio, and sends nothing to
   the usual address.
 
+### How the window asks
+
+Before a change of the stage, code or a call to an MCP server, LM Chat asks in an amber card at the end of the chat,
+and the window comes to the front. For a change of the stage, the card has a line for each thing that it does. Code and
+calls are there in full.
+
+- While it waits, the header says "Waiting for you", and the line above the prompt "Waiting for your approval." The list
+  of chats and the section "Other AIs (MCP)" make room for the card, and come back after it. If you scroll away,
+  **Show it**, next to that line, brings you back.
+- **Approve** and **Deny** are off for about half a second when the card comes up, and again each time it moves, so
+  that a click for something else does not answer. No key answers.
+- Closing the window says no. **Stop** ends the turn, and its question with it.
+
 ### Stage changes without asking
 
 `stage_changes` is for where there is somebody to ask: the window, and the CLI. When you change it in the file, what
@@ -462,7 +475,7 @@ allows less counts from your next message, and what allows more
 - **`approve-writes`** is as if you had already ticked "Approve stage changes for this session", in every chat and on
   every stage. Changes run without a question, deletions included, and you can undo them. A change that can run code or
   make USD contact another machine still asks, and so does every call of `run_python` and of an MCP server.
-- **`deny-all`** refuses at once, without a prompt, every change, `run_python` and every tool of an MCP server. The model
+- **`deny-all`** refuses at once, without a question, every change, `run_python` and every tool of an MCP server. The model
   is told which setting refused the call, so that it can tell you.
 - While one of the two is on, the status of the window says so after "Ready". With `approve-writes` the window also has
   the button "Ask again": from then on it asks, until you turn the extension off and on or restart Omniverse.
@@ -504,7 +517,7 @@ It is the same whether you changed it in an editor or a program did (`app/settin
 ## Approvals without a window
 
 A change to the stage, code and the tools of MCP servers need an approval. On a server without a screen there
-is no prompt and nobody to answer it, so a rule that you choose before the start decides at once. It is the
+is no window and nobody to answer, so a rule that you choose before the start decides at once. It is the
 field `approval_without_window` of the settings file, or the variable `LM_CHAT_APPROVAL_WITHOUT_WINDOW`, which
 wins over the file:
 
@@ -522,13 +535,13 @@ wins over the file:
 - When you change the field to `deny-all`, that counts from the next message.
   [`approve-writes` counts](#changing-the-settings-while-lm-chat-is-open) when the extension or Omniverse starts again. So
   does the variable, in both directions.
-- With a window, this setting does nothing: the prompt asks, or [`stage_changes`](#stage-changes-without-asking)
+- With a window, this setting does nothing: LM Chat asks, or [`stage_changes`](#stage-changes-without-asking)
   decides. The CLI ignores it too: there, `stage_changes` and its [options](CLI.md) decide.
 - It is for the chat only. [Other AIs](MCP_SERVER.md#for-the-stage-open-in-omniverse) can change nothing without a
   window, also with `approve-writes`: they only read.
 
 **A time limit.** `approval_timeout_s`, in `budgets`, is how many seconds a request for approval waits for an
-answer. By default it is `null`: the prompt waits until somebody answers. When the time runs out, the prompt closes,
+answer. By default it is `null`: the question waits until somebody answers. When the time runs out, it goes away,
 the call does not run, and the model is told that nobody answered. An approval after that changes nothing. It is
 not a denial, so the model may ask again. The CLI has no such limit: a line that you type late would answer its next
 question. The questions of other AIs do not use it: they always wait 50 seconds at most.
@@ -693,13 +706,13 @@ your log system keep them.
 | `decided_by` | |
 |---|---|
 | `not_needed` | The tool only reads |
-| `user` | The user answered the prompt |
+| `user` | The user answered the question |
 | `session` | The user had approved the changes of the stage for the session |
 | `setting:approve-writes`, `setting:deny-all` | [`stage_changes`](#stage-changes-without-asking) of the settings file, in the window or in the CLI |
 | `rule:deny-all`, `rule:approve-writes` | [The rule for no window](#approvals-without-a-window) |
 | `option:--deny-all`, `option:--approve-writes` | The option of the CLI |
 | `no_terminal` | The CLI had no terminal to ask in |
-| `nobody` | Nobody answered: the time ran out, the turn was stopped or LM Chat was closing |
+| `nobody` | Nobody answered: the time ran out, the turn was stopped, another stage was opened or LM Chat was closing |
 | `not_asked` | The call was wrong, the user had already denied it in this turn, or another stage was open. For another AI also: there is no window, the chat was working, there was a pause after several questions, or the change was too long to show |
 | `gate_failed`, `unknown` | The code that asks failed, or did not say it |
 
