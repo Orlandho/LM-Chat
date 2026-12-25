@@ -18,8 +18,8 @@ you> Add a 1 m cube named Crate at (0, 0, 0.5)
 
 [approval] apply_scene_ops (WRITE): changes the stage in memory; the file is written only when you save
   2 scene op(s), applied all or nothing as one undo step:
-  1. create_prim /World/Crate (Cube)
-  2. set_transform /World/Crate translate=(0, 0, 0.5) scale=(0.5, 0.5, 0.5)
+  1. Create /World/Crate (Cube)
+  2. Set /World/Crate: translate to (0, 0, 0.5), scale to (0.5, 0.5, 0.5)
 Approve? [y]es / [N]o / [a]ll stage changes this session: y
 -> apply_scene_ops [write] {"ops": [...]}
 <- apply_scene_ops ok: applied 2 op(s) as one undo step; created: /World/Crate
@@ -268,7 +268,9 @@ Limits of the design:
 - `run_python` is off by default ([turn it on in Kit](docs/CONFIGURATION.md#python-code-in-kit)). It is
   not a sandbox and has no timeout. Approved code runs with the full rights of its process, and in Kit
   Ctrl+Z does not undo everything that it can change.
-- The Kit window has no settings screen or model picker.
+- The Kit window has its settings behind a gear, new after 2.1.0, with the choice of the provider and the model. What was
+  tried of it is in the [QA matrix](docs/QA_MATRIX.md). Before, the only way was the
+  [settings file](docs/CONFIGURATION.md#settings-file-and-keys).
 - When LM Chat is the MCP server for a USD file, asking the user before a call is the client's job. The server
   is read-only unless it is started with `--allow-writes`, or the settings file allows changes.
 - MCP works over stdio only, except the server for the open stage, which listens on this computer only.

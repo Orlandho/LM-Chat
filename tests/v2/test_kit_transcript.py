@@ -4,22 +4,29 @@
 
 from __future__ import annotations
 
+import importlib
 from collections.abc import Sequence
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
 from orlandodorival.lm_chat.agent.events import UNFINISHED_TEXT, UNSENT_TEXT
 from orlandodorival.lm_chat.domain import Message, ToolCall, ToolResult
 from orlandodorival.lm_chat.kit._transcript import (
+    CARD_WIDGETS,
     MAX_BLOCKS,
     MAX_CHARACTERS,
+    MAX_WIDGETS,
     OLDER_TEXT,
+    SCENE_TOOLS,
     Block,
     saved_blocks,
     shortened,
     user_blocks,
 )
+from orlandodorival.lm_chat.scene.usd_gateway import UsdSceneGateway
+from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools
 
 OLDER = Block("older", OLDER_TEXT, "notice")
 YOU = Block("role", "You")
@@ -61,6 +68,16 @@ def test_characters_count_too() -> None:
     kept = shortened(_turns(10, long))
     assert kept is not None
     assert _names(kept) == [f"Turn {number}" for number in range(6, 10)]  # five would be a little over half
+
+
+def test_widgets_count_too() -> None:
+    """The card of a user's message needs several, and a turn that was stopped is a card and little else."""
+    turn = [*user_blocks("Stop"), Block("notice", "Stopped by the user.", "notice")]
+    fits = MAX_WIDGETS // (CARD_WIDGETS + 1)
+    assert fits * len(turn) < MAX_BLOCKS
+    assert shortened(turn * fits) is None
+    kept = shortened(turn * (fits + 1))
+    assert kept == [OLDER, *turn * (fits // 2)]
 
 
 @pytest.mark.parametrize("before", [0, 1, 3])
@@ -133,3 +150,9 @@ def test_a_saved_chat_is_shown_as_it_was() -> None:
 def test_a_user_who_writes_you_starts_no_turn() -> None:
     blocks = [*user_blocks("You"), Block("role", "Assistant"), Block("assistant", "x" * (MAX_CHARACTERS + 1))]
     assert shortened(blocks) is None
+
+
+def test_the_tools_of_the_scene_have_the_effect_that_the_transcript_says() -> None:
+    usd: Any = importlib.import_module("pxr.Usd")
+    tools = make_scene_tools(UsdSceneGateway(usd.Stage.CreateInMemory()))
+    assert {tool.spec.name: tool.spec.effect for tool in tools} == SCENE_TOOLS

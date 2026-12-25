@@ -17,6 +17,7 @@ from ..domain.scene import (
     SceneOp,
     SceneSnapshot,
     SnapshotLimits,
+    ValuesBefore,
 )
 
 
@@ -87,6 +88,16 @@ class SceneGateway(Protocol):
         layer, contacts no other machine and changes nothing.
         """
         ...
+
+    def values_before(self, ops: Sequence[SceneOp]) -> tuple[ValuesBefore, ...]:
+        """Return what each of ``ops`` would take the place of, for the user who approves them.
+
+        One entry for each op, in order, or none at all when the gateway cannot tell, as this default says.
+        The value is the one right before that op: what an earlier op of the batch sets counts. Whatever is
+        not known for certain is left out (``ValuesBefore``): the user decides on this, so no value is better
+        than a wrong one. Changes nothing, opens no file, and takes a bounded time, whatever the ops are.
+        """
+        return ()
 
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
         """Apply ``ops`` in order, all or nothing.

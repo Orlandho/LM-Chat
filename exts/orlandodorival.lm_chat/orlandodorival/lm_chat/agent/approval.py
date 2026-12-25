@@ -45,6 +45,8 @@ class DecidedBy(StrEnum):
     SETTING_DENY_ALL = "setting:deny-all"
     """``stage_changes`` of the settings file, where there is somebody to ask."""
     SETTING_APPROVE_WRITES = "setting:approve-writes"
+    SETTING_PYTHON_OFF = "setting:python-off"
+    """The user turned Python off in the settings of the window while the turn ran."""
     RULE_DENY_ALL = "rule:deny-all"
     RULE_APPROVE_WRITES = "rule:approve-writes"
     OPTION_DENY_ALL = "option:--deny-all"
@@ -52,7 +54,8 @@ class DecidedBy(StrEnum):
     NO_TERMINAL = "no_terminal"
     """The command line had no terminal to ask in."""
     NOBODY = "nobody"
-    """The question had no answer: its time ran out, the turn was stopped, or the host was closing."""
+    """The question had no answer: its time ran out, the turn was stopped, another stage was opened, or the
+    host was closing."""
     GATE_FAILED = "gate_failed"
     """The code that asks failed, which counts as a denial."""
     UNKNOWN = "unknown"
@@ -63,6 +66,11 @@ def _tell_nobody(_by: DecidedBy) -> None:
     """The ``ApprovalRequest.tell`` of a request that nobody records."""
 
 
+def _no_changes() -> tuple[str, ...]:
+    """The ``ApprovalRequest.changes`` of a tool that has only its preview."""
+    return ()
+
+
 @dataclass(frozen=True, slots=True)
 class ApprovalRequest:
     """One tool call waiting for the user.
@@ -70,7 +78,11 @@ class ApprovalRequest:
     ``summary`` is ``Tool.preview`` output; ``arguments_json`` is the raw call
     arguments for a details view. ``must_ask`` is ``Tool.must_ask`` output: when it is not
     empty, the user is asked even after opting in to approve WRITE calls. The gate calls ``tell``
-    before it answers, with who or what decided.
+    before it answers, with who or what decided. ``on_stage`` says that the call acts on the stage
+    that was open when it was asked for, and on no other. ``changes`` is ``Tool.changes``: it reads the
+    stage, so the gate calls it, or ``text``, once, right before it shows the call. ``last_answer`` is what
+    the user said to the question before this one, if there was one in the same turn: this one can take its
+    place on the screen.
     """
 
     call_id: str
@@ -80,10 +92,21 @@ class ApprovalRequest:
     arguments_json: str
     must_ask: str = ""
     tell: Callable[[DecidedBy], None] = field(default=_tell_nobody, repr=False, compare=False)
+    on_stage: bool = field(default=False, compare=False)
+    changes: Callable[[], tuple[str, ...]] = field(default=_no_changes, repr=False, compare=False)
+    last_answer: ApprovalDecision | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if self.effect == ToolEffect.READ:
             raise ValueError("READ tools never need approval")
+
+    def text(self) -> str:
+        """What a gate that shows one text shows: ``summary``, or its first line and ``changes``, numbered."""
+        changes = self.changes()
+        if not changes:
+            return self.summary
+        title, _, _ = self.summary.partition("\n")
+        return "\n".join([title, *(f"{number}. {change}" for number, change in enumerate(changes, start=1))])
 
 
 class ApprovalGate(Protocol):
@@ -106,6 +129,8 @@ class ApprovalGate(Protocol):
         - Dismissing the prompt counts as DENIED.
         - The request can be cancelled: the user stops the turn, or the time to answer runs out
           (``ToolExecutor``). It then closes its prompt and lets ``CancelledError`` through at once.
+        - It may take back a question about an ``on_stage`` call once another stage is open, with
+          AUTO_DENIED and ``DecidedBy.NOBODY``. ``ToolExecutor`` then tells the model what happened.
         - It says who or what decided with ``ApprovalRequest.tell``. One that does not is recorded as
           ``DecidedBy.UNKNOWN``.
     """
@@ -131,6 +156,7 @@ class StageChanges(StrEnum):
 
 
 _STRICTEST_FIRST = (StageChanges.DENY_ALL, StageChanges.ASK, StageChanges.APPROVE_WRITES)
+_PYTHON = "run_python"
 
 STAGE_CHANGES_NOTES: dict[StageChanges, str] = {
     StageChanges.APPROVE_WRITES: "Stage changes run without asking (stage_changes in the settings file).",
@@ -198,9 +224,10 @@ class SessionApproval:
       the opt-in covers, and nothing else. DENY_ALL refuses every WRITE and EXTERNAL call.
 
     ``forget`` is the user who wants to be asked again: it withdraws both, but it does not lift DENY_ALL.
-    ``choose_again`` is the user who chose APPROVE_WRITES after that, with a click. A gate calls ``decide``
-    first, and asks the user if that is None. The host sets ``on_change`` to hear when one of the two is given
-    or ends.
+    ``choose_again`` is the user who chose APPROVE_WRITES after that, with a click. ``allow_less`` is the one
+    who chose less in the settings of the window: it counts at once, also in the turn that runs. A gate calls
+    ``decide`` first, and asks the user if that is None. While it asks, ``refused_by`` can come to say that
+    nobody has to answer any more. The host sets ``on_change`` to hear when one of the two is given or ends.
     """
 
     def __init__(self, stage_key: Callable[[], object] = _one_stage) -> None:
@@ -210,6 +237,7 @@ class SessionApproval:
         self._stage: object = None
         self._rule = StageChanges.ASK
         self._withdrawn = False
+        self._python_off = False  # the turn that runs has the tool still
 
     @property
     def rule(self) -> StageChanges:
@@ -232,10 +260,16 @@ class SessionApproval:
         """Whether ``request`` may run without asking the user."""
         return request.effect is ToolEffect.WRITE and not request.must_ask and self.active
 
+    def refused_by(self, request: ApprovalRequest) -> DecidedBy | None:
+        """The setting that refuses ``request`` now, whatever the user would answer, or None."""
+        if self._rule is StageChanges.DENY_ALL:
+            return DecidedBy.SETTING_DENY_ALL
+        return DecidedBy.SETTING_PYTHON_OFF if self._python_off and request.tool_name == _PYTHON else None
+
     def decide(self, request: ApprovalRequest) -> ApprovalDecision | None:
         """The answer to ``request`` that needs no question, or None: the gate has to ask the user."""
-        if self._rule is StageChanges.DENY_ALL:
-            request.tell(DecidedBy.SETTING_DENY_ALL)
+        if (refused_by := self.refused_by(request)) is not None:
+            request.tell(refused_by)
             return ApprovalDecision.AUTO_DENIED
         if not self.covers(request):
             return None
@@ -260,7 +294,22 @@ class SessionApproval:
         if rule is StageChanges.DENY_ALL or self._rule.allows_more_than(rule):
             self._given = False  # who allows less wants to be asked, and it does not come back by itself
         changed, self._rule = self._rule is not rule, rule
+        self._python_off = False  # the tools are those of the settings now
         self._tell_host(changed)
+
+    def allow_less(self, rule: StageChanges, *, chosen: bool, python_off: bool) -> None:
+        """The user clicked in the settings of the window: what allows less than now counts at once.
+
+        ``rule`` is what the settings say after it, and ``chosen`` whether the click changed that.
+        ``python_off``: the settings do not have Python any more. A turn can be running, with the tools that
+        it began with. What allows more waits for ``follow``, also if the user has changed their mind.
+        """
+        python_off = python_off or self._python_off
+        # The same rule as here, but chosen now: they want to be asked, so the opt-in ends.
+        if self._rule.allows_more_than(rule) or (chosen and rule is self._rule):
+            self.end_session()
+            self.follow(rule)
+        self._python_off = python_off
 
     def remember(self, stage: object) -> None:
         """Opt in for ``stage``, the key read when the request that the user answered arrived.

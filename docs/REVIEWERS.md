@@ -92,7 +92,8 @@ rewrite. This page is the short path through it. Package paths are relative to
   (`tools/mcp.py` docstring). Outside Kit, `mcp_server/` uses the `mcp` SDK and the TypeScript
   agent uses the providers' SDKs.
 - **Several Kit extensions** (core, UI, MCP). One package with tested layers instead.
-- **Settings screen, provider or model picker.** Not in 2.0: edit the settings file.
+- **Settings screen, provider or model picker.** Not in 2.0 and 2.1: edit the settings file. From 2.2 on, the window
+  [has them](CONFIGURATION.md#the-settings-panel).
 - **Kit tests in GitHub CI.** Runners have no Kit SDK.
 - **v1 features** not carried over: the v1 terminal CLI (v2 has its own, `cli/`, on the
   same agent loop), execution and turbo modes, cluster and VRAM management, the AST

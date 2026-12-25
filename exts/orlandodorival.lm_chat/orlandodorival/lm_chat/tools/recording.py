@@ -28,6 +28,7 @@ from ..domain.scene import (
     SceneOp,
     SceneSnapshot,
     SnapshotLimits,
+    ValuesBefore,
 )
 from ..domain.values import JsonObject, JsonValue
 from ..scene.gateway import SceneGateway
@@ -78,6 +79,10 @@ class RecordingGateway(SceneGateway):
         result = self._inner.layer_stack()
         self._last = _to_object(asdict(result))
         return result
+
+    def values_before(self, ops: Sequence[SceneOp]) -> tuple[ValuesBefore, ...]:
+        """See ``SceneGateway.values_before``. It is for the user, and no tool returns it: not remembered."""
+        return self._inner.values_before(ops)
 
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
         """See ``SceneGateway.apply``."""

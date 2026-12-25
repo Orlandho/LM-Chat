@@ -132,7 +132,7 @@ async def test_an_approved_change_is_made_and_its_result_has_data(kit: Omniverse
     async with changing(server) as reply:
         question = await kit.user.sees()
         assert question.tool_name == "apply_scene_ops"
-        assert question.summary.endswith(f"\n1. create_prim {CRATE} (Cube)")  # as in the prompt of the chat
+        assert question.changes == (f"Create {CRATE} (Cube)",)  # as in the card of the chat
         assert json.loads(question.arguments) == MAKE_CRATE
         assert '"test client 1.2"' in question.who
         assert kit.last_call() == "waits for you"
@@ -144,6 +144,29 @@ async def test_an_approved_change_is_made_and_its_result_has_data(kit: Omniverse
     assert kit.stages.crates() == [True, False]
     assert kit.last_call() == "you approved it: done"
     assert (kit.view.question, kit.view.notice) == (None, "")
+
+
+async def test_the_question_says_what_the_value_was_before(kit: Omniverse, server: LiveServer) -> None:
+    move: JsonObject = {"action": "set_transform", "path": "/World/RoboticArm", "translate": [0, 0, 1]}
+    async with changing(server, {"ops": [move]}):
+        question = await kit.user.sees()
+        assert question.changes == ("Set /World/RoboticArm: translate (0, 0, 0) -> (0, 0, 1)",)
+
+
+async def test_no_value_can_pass_for_another_change_of_the_batch(kit: Omniverse, server: LiveServer) -> None:
+    """It could fill its line up with spaces and go on with "2. ", so each change has a row and a number."""
+    value = f"Crate{' ' * 200}2. Create /World/Nothing (Xform)"
+    name: JsonObject = {"action": "set_attribute", "path": "/World", "name": "ui:name", "value": value}
+    deletion: JsonObject = {"action": "delete_prims", "paths": ["/World/RoboticArm"]}
+    async with changing(server, {"ops": [name, deletion]}):
+        question = await kit.user.sees()
+        assert question.summary == (
+            "2 scene op(s) with deletions (op 2), applied all or nothing as one undo step:"
+        )
+        assert question.changes == (
+            f"Set /World: ui:name to '{value}' (there is no such attribute now)",
+            "Delete, with everything inside: /World/RoboticArm",
+        )
 
 
 async def test_the_question_warns_of_a_change_that_can_run_code(kit: Omniverse, server: LiveServer) -> None:

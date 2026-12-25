@@ -20,6 +20,7 @@ from orlandodorival.lm_chat.domain.scene import (
     SceneOp,
     SceneSnapshot,
     SnapshotLimits,
+    ValuesBefore,
 )
 from orlandodorival.lm_chat.live_server.questions import (
     GUARD_TICKS,
@@ -153,6 +154,9 @@ class TwoStages(SceneGateway):
 
     def layer_stack(self) -> LayerStackReport:
         return self._now.layer_stack()
+
+    def values_before(self, ops: Sequence[SceneOp]) -> tuple[ValuesBefore, ...]:
+        return self._now.values_before(ops)
 
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
         return self._now.apply(ops)

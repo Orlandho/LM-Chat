@@ -1,248 +1,233 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""``ApprovalGate`` that asks the user in an omni.ui prompt window.
+"""The card in which the user approves a call of the chat's agent (omni.ui). See ``app.window_approval`` too.
 
 Owner: work piece (d), kit and UI.
 
-Rules (see ``agent.approval.ApprovalGate``):
-    - The prompt shows the tool name, its effect and the ``Tool.preview`` summary. The
-      raw arguments are in a collapsed section.
-    - EXTERNAL calls always ask. Only WRITE prompts offer "remember for this session",
-      which is off by default. EXTERNAL approvals are never remembered.
-    - ``agent.approval.SessionApproval`` holds that opt-in and its rules: it ends with the
-      stage and with the chat, and a request with a ``must_ask`` reason still asks. Its
-      prompt says why, and does not offer again what the user already chose. It also has the
-      setting ``stage_changes``, which can approve the same calls in every chat, or refuse every
-      call that needs an approval without a prompt.
-    - Closing the prompt, cancelling the waiting turn, or shutting the gate down counts
-      as DENIED.
-    - Requests are shown one at a time, in arrival order.
+``ApprovalCard`` only draws a ``Question`` and passes the clicks on. What the question says, which clicks
+count and when it goes away is decided there, without Kit, where pytest covers it. ``kit.window`` puts the
+card at the end of the chat, and brings it into sight.
+
+An approval that is cut, or that hides a part, would be a security problem. So:
+    - Every text wraps, goes through ``displayable``, and turns ``hide_text_after_hash`` off.
+    - The changes of a batch, the code and the arguments of another call are as high as they are. Only what is
+      long goes into a box that scrolls on its own, which says so. How long it is can only be estimated here
+      (``wrapped_lines``), and wide letters take more lines than that. So no box has a height of its own
+      without saying that it scrolls.
+    - What comes from the model or from the stage is always in a dark box, and what LM Chat says is never in
+      one. A value can fill a line up with spaces and go on in the next one with "LM Chat checked this".
+      Without the box, that line would look like one of the card.
+    - Approve, Deny and the box for the session are off (``enabled``) while no click counts, so what the user
+      sees is what happens. ``WindowApproval`` checks each click all the same.
+
+``detail_box``, ``changes_box`` and ``arguments_fold`` are for the question about another AI too
+(``kit.live``).
 """
 
 from __future__ import annotations
 
-import asyncio
-import json
+from collections.abc import Generator
+from contextlib import contextmanager
+from functools import partial
+from typing import Any
 
 from omni import ui
 
-from ..agent.approval import (
-    ApprovalDecision,
-    ApprovalGate,
-    ApprovalRequest,
-    DecidedBy,
-    SessionApproval,
-)
-from ..domain.tools import ToolEffect
-from ._display import displayable
+from ..app.window_approval import Question, WindowApproval
+from ._display import displayable, wrapped_lines
 
-PROMPT_TITLE = "LM Chat: approve tool call"
+SESSION_TEXT = "Approve stage changes for this session (this stage and chat only)"
+SCROLLS_TEXT = "There is more than fits in this box: scroll to read all of it."
 
-_EFFECT_NOTES: dict[ToolEffect, str] = {
-    ToolEffect.WRITE: "Changes the open stage. The whole batch is one undo step.",
-    ToolEffect.EXTERNAL: (
-        "May act beyond the stage, with every right of the Kit process (files, network, "
-        "settings). Its output is untrusted data."
-    ),
-}
-
-_STYLE = {
-    "Label::title": {"font_size": 18},
-    "Label::effect_write": {"color": 0xFF3FB0FF},
-    "Label::effect_external": {"color": 0xFF4040FF},
-}
+_PADDING = 12
+_GAP = 8
+_NUMBER_WIDTH = 24
+_BOX_HEIGHT = 180
+_BOX_LINES = 9  # what a box that scrolls shows at once, on the low side
+_SCROLLBAR = 12
 
 
-def _pretty_arguments(arguments_json: str) -> str:
-    """Indent the arguments for reading; invalid or too deeply nested JSON is shown as received."""
-    try:
-        return json.dumps(json.loads(arguments_json), indent=2, ensure_ascii=False)
-    except (ValueError, RecursionError):
-        return arguments_json
+def _text(text: str, name: str, identifier: str = "") -> Any:  # noqa: ANN401 - omni has no stubs
+    return ui.Label(
+        displayable(text),
+        name=name,
+        word_wrap=True,
+        hide_text_after_hash=False,
+        height=0,
+        identifier=identifier,
+    )
 
 
-class _Prompt:
-    """The omni.ui window for one request. Its future is resolved at most once.
+@contextmanager
+def _box(lines: int) -> Generator[None]:
+    """A box for a text of about ``lines`` lines. If it is long, the box scrolls, and says so."""
+    if lines <= _BOX_LINES:
+        with ui.ZStack(height=0):
+            ui.Rectangle(name="ask_box")
+            yield
+        return
+    _text(SCROLLS_TEXT, "ask_warning")
+    with ui.ScrollingFrame(
+        name="ask",
+        height=ui.Pixel(_BOX_HEIGHT),
+        horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
+    ):
+        yield
 
-    ``stage`` is the key of the stage that was open when the request arrived. ``opted_in``
-    tells that WRITE calls are approved for the session, so only ``must_ask`` brought it here.
-    """
 
-    def __init__(
-        self,
-        request: ApprovalRequest,
-        future: asyncio.Future[ApprovalDecision],
-        *,
-        stage: object,
-        opted_in: bool,
-    ) -> None:
-        self.request = request
-        self.stage = stage
-        self._opted_in = opted_in
-        self._future = future
-        self._remember = ui.SimpleBoolModel(False)
-        self._closing = False
-        window = ui.Window(
-            PROMPT_TITLE,
-            width=560,
-            height=0,
-            auto_resize=True,
-            flags=ui.WINDOW_FLAGS_NO_COLLAPSE | ui.WINDOW_FLAGS_NO_DOCKING,
-            visibility_changed_fn=self._on_visibility_changed,
+def detail_box(text: str, width: float, identifier: str) -> None:
+    """``text``, whole, in a box that is ``width`` points wide."""
+    with _box(wrapped_lines(text, width - 2 * _GAP - _SCROLLBAR)):
+        _text(text, "ask_detail", identifier)
+
+
+def changes_box(changes: tuple[str, ...], width: float, identifier: str) -> None:
+    """A row for each of ``changes``, whole, in a box that is ``width`` points wide."""
+    room = width - _NUMBER_WIDTH - 3 * _GAP - _SCROLLBAR
+    with _box(sum(wrapped_lines(change, room) for change in changes)), ui.HStack(height=0):
+        ui.Spacer(width=_GAP)
+        _change_rows(changes, identifier)
+        ui.Spacer(width=_GAP)
+
+
+def _change_rows(changes: tuple[str, ...], identifier: str) -> None:
+    # The number has a column of its own, so a text with many spaces cannot pass for the next change.
+    with ui.VStack(height=0, spacing=4):
+        ui.Spacer(height=2)
+        for number, change in enumerate(changes, start=1):
+            with ui.HStack(height=0, spacing=_GAP):
+                ui.Label(f"{number}.", name="ask", width=_NUMBER_WIDTH, height=0)
+                _text(change, "ask", identifier)
+        ui.Spacer(height=2)
+
+
+def arguments_fold(arguments: str) -> None:
+    """The raw arguments of the call, for who wants to see them."""
+    with ui.CollapsableFrame("Arguments", name="ask", collapsed=True, height=0):
+        ui.StringField(
+            ui.SimpleStringModel(displayable(arguments)),
+            multiline=True,
+            read_only=True,
+            height=ui.Pixel(140),
         )
-        self._window = window
-        with window.frame:
-            self._build()
+
+
+class ApprovalCard:
+    """The card of ``question``, created in the current omni.ui container, ``width`` points wide."""
+
+    def __init__(self, question: Question, approval: WindowApproval, width: float) -> None:
+        self._question = question
+        self._approval = approval
+        self._width = width - 2 * _PADDING
+        self._ready = False
+        self._remember = ui.SimpleBoolModel(False)
+        self._remember_sub: int | None = None
+        self._controls: list[Any] = []
+        self._frame = ui.ZStack(height=0, identifier="lm_chat_approval_card")
+        with self._frame:
+            ui.Rectangle(name="ask")
+            with ui.VStack(height=0):
+                ui.Spacer(height=_PADDING)
+                with ui.HStack(height=0):
+                    ui.Spacer(width=_PADDING)
+                    with ui.VStack(height=0, spacing=_GAP):
+                        self._build()
+                    ui.Spacer(width=_PADDING)
+                ui.Spacer(height=_PADDING)
 
     def _build(self) -> None:
-        """Build the prompt in the current omni.ui container."""
-        request = self.request
-        write = request.effect == ToolEffect.WRITE
-        with ui.VStack(spacing=6, height=0, style=_STYLE):
-            ui.Label(displayable(request.tool_name), name="title", hide_text_after_hash=False, height=0)
-            ui.Label(
-                f"Effect: {request.effect.value.upper()}. {_EFFECT_NOTES[request.effect]}",
-                name=f"effect_{request.effect.value}",
-                word_wrap=True,
-                height=0,
+        question = self._question
+        text = question.before
+        before = _text(text, "ask_warning", "lm_chat_approval_before") if text else None
+        title = _text(question.title, "ask_title", "lm_chat_approval_title")
+        self._start = title if before is None else before
+        _text(question.about, "ask", "lm_chat_approval_about")
+        if question.changes:
+            changes_box(question.changes, self._width, "lm_chat_approval_summary")
+        else:
+            detail_box(question.detail, self._width, "lm_chat_approval_summary")
+        if question.reason:
+            _text(question.reason, "ask_warning", "lm_chat_approval_reason")
+        arguments_fold(question.arguments)
+        if question.offers_session:
+            self._remember_sub = self._remember.add_value_changed_fn(self._on_remember)
+            with ui.HStack(height=0, spacing=_GAP):
+                box = ui.CheckBox(
+                    self._remember,
+                    name="ask",
+                    width=20,
+                    height=20,
+                    enabled=False,
+                    identifier="lm_chat_approval_remember",
+                )
+                _text(SESSION_TEXT, "ask")
+            self._controls.append(box)
+        with ui.HStack(height=30, spacing=_GAP):
+            ui.Spacer()
+            deny = ui.Button(
+                "Deny",
+                name="deny",
+                width=90,
+                enabled=False,
+                identifier="lm_chat_approval_deny",
+                clicked_fn=partial(self._approval.click, question.number, approve=False),
             )
-            if write and self._opted_in:
-                ui.Label(
-                    "Stage changes are approved for this session, but this one always asks: "
-                    f"{displayable(request.must_ask)}.",
-                    word_wrap=True,
-                    hide_text_after_hash=False,
-                    height=0,
-                    identifier="lm_chat_approval_reason",
-                )
-            with ui.ScrollingFrame(height=ui.Pixel(180)):
-                ui.Label(
-                    displayable(request.summary),
-                    word_wrap=True,
-                    hide_text_after_hash=False,
-                    identifier="lm_chat_approval_summary",
-                )
-            with ui.CollapsableFrame("Arguments", collapsed=True, height=0):
-                ui.StringField(
-                    ui.SimpleStringModel(displayable(_pretty_arguments(request.arguments_json))),
-                    multiline=True,
-                    read_only=True,
-                    height=ui.Pixel(140),
-                )
-            if write and not self._opted_in:
-                with ui.HStack(height=0, spacing=6):
-                    ui.CheckBox(self._remember, width=20, identifier="lm_chat_approval_remember")
-                    ui.Label("Approve stage changes for this session (this stage and chat only)")
-            with ui.HStack(height=0, spacing=8):
-                ui.Spacer()
-                ui.Button(
-                    "Deny",
-                    width=100,
-                    identifier="lm_chat_approval_deny",
-                    clicked_fn=lambda: self.answer(ApprovalDecision.DENIED),
-                )
-                ui.Button(
-                    "Approve",
-                    width=100,
-                    identifier="lm_chat_approval_approve",
-                    clicked_fn=lambda: self.answer(ApprovalDecision.APPROVED),
-                )
+            self._approve = ui.Button(
+                "Approve",
+                name="approve",
+                width=90,
+                enabled=False,
+                identifier="lm_chat_approval_approve",
+                clicked_fn=self._on_approve,
+            )
+        self._controls += (deny, self._approve)
 
     @property
-    def remember(self) -> bool:
-        """True when the user ticked "remember for this session" (WRITE only)."""
-        return self.request.effect == ToolEffect.WRITE and self._remember.get_value_as_bool()
+    def ready(self) -> bool:
+        """Whether the buttons are on."""
+        return self._ready
 
-    def answer(self, decision: ApprovalDecision) -> None:
-        """Resolve this prompt's request. Later answers are ignored."""
-        if not self._future.done():
-            self._future.set_result(decision)
+    @property
+    def place(self) -> tuple[float, float]:
+        """Where Approve is on the screen, as it was last drawn."""
+        return self._approve.screen_position_x, self._approve.screen_position_y
 
-    def _on_visibility_changed(self, visible: bool) -> None:
-        if not visible and not self._closing:
-            self.answer(ApprovalDecision.DENIED)
+    @property
+    def height(self) -> float:
+        """The height of the card, as it was last drawn."""
+        height: float = self._frame.computed_height
+        return height
+
+    def set_ready(self, ready: bool) -> None:
+        """Turn the buttons and the box for the session on or off."""
+        if ready != self._ready:
+            self._ready = ready
+            for control in self._controls:
+                control.enabled = ready
+
+    def scroll_here(self, *, end: bool) -> None:
+        """Bring the start into view, or the buttons. All of the card, if it fits: nothing comes after it."""
+        if end:
+            self._approve.scroll_here_y(1.0)
+        else:
+            self._start.scroll_here_y(0.0)
 
     def destroy(self) -> None:
-        """Close the window without answering again. Idempotent.
+        """Let go of the callbacks, which refer back to this object and would keep the widgets alive."""
+        if self._remember_sub is not None:
+            self._remember.remove_value_changed_fn(self._remember_sub)
+            self._remember_sub = None
+        self._controls.clear()
+        self._frame.clear()
 
-        The window reference is dropped too: a cancelled turn can keep this prompt alive
-        (through its traceback), and the destroyed window would stay listed by
-        ``ui.Workspace`` for as long as Python holds it.
-        """
-        window, self._window = self._window, None
-        if window is None:
-            return
-        self._closing = True
-        window.visible = False
-        window.destroy()
+    def _is_ticked(self) -> bool:
+        ticked: bool = self._remember.get_value_as_bool()
+        return ticked
 
+    def _on_remember(self, _model: object) -> None:
+        # The user could overlook a box that a click for something else ticked.
+        if self._is_ticked() and not self._approval.takes_clicks(self._question.number):
+            self._remember.set_value(False)
 
-class KitApprovalGate(ApprovalGate):
-    """Asks the user in a prompt window; may remember WRITE approvals for the session."""
-
-    def __init__(self, session: SessionApproval) -> None:
-        self._lock = asyncio.Lock()
-        self._prompt: _Prompt | None = None
-        self._session = session
-        self._closed = False
-
-    @property
-    def remembers_writes(self) -> bool:
-        """True when WRITE calls run without a prompt on the open stage: the user, or the settings, say so."""
-        return self._session.active
-
-    @property
-    def pending(self) -> ApprovalRequest | None:
-        """The request the open prompt is asking about, if any."""
-        return self._prompt.request if self._prompt else None
-
-    def forget_session_approvals(self) -> None:
-        """Ask again for every WRITE call from now on."""
-        self._session.forget()
-
-    def answer(self, decision: ApprovalDecision, *, remember: bool = False) -> None:
-        """Answer the open prompt, as its buttons do. No-op when nothing is pending.
-
-        ``remember`` applies to an approved WRITE request only.
-        """
-        prompt = self._prompt
-        if prompt is None:
-            return
-        if remember and decision == ApprovalDecision.APPROVED and prompt.request.effect == ToolEffect.WRITE:
-            self._session.remember(prompt.stage)
-        prompt.answer(decision)
-
-    def close(self) -> None:
-        """Deny the open request and every later one, and close the prompt now.
-
-        Used on shutdown: the waiting turn may never resume, so the prompt window is
-        destroyed here rather than when ``request`` returns.
-        """
-        self._closed = True
-        prompt = self._prompt
-        self.answer(ApprovalDecision.DENIED)
-        if prompt is not None:
-            prompt.destroy()
-
-    async def request(self, request: ApprovalRequest) -> ApprovalDecision:
-        """See ``ApprovalGate.request``."""
-        stage = self._session.stage_key()  # now: the user can open another one while this waits
-        async with self._lock:
-            if self._closed:
-                request.tell(DecidedBy.NOBODY)
-                return ApprovalDecision.DENIED
-            if (decided := self._session.decide(request)) is not None:
-                return decided
-            future: asyncio.Future[ApprovalDecision] = asyncio.get_running_loop().create_future()
-            prompt = _Prompt(request, future, stage=stage, opted_in=self._session.active)
-            self._prompt = prompt
-            try:
-                decision = await future
-                # ``close`` denies what is open: the user did not.
-                request.tell(DecidedBy.NOBODY if self._closed else DecidedBy.USER)
-            finally:
-                self._prompt = None
-                prompt.destroy()
-            if decision == ApprovalDecision.APPROVED and prompt.remember:
-                self._session.remember(prompt.stage)
-            return decision
+    def _on_approve(self) -> None:
+        self._approval.click(self._question.number, approve=True, remember=self._is_ticked())

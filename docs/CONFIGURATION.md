@@ -196,6 +196,77 @@ too, and lower case wins.
 - `ALL_PROXY`, the proxy settings of Windows and macOS, and `~/.netrc` are not read.
 - MCP servers do not get these variables. Put them in the server's own `env` if it needs them.
 
+## The settings panel
+
+From 2.2 on, the gear at the top of the LM Chat window opens the settings, in the same window. The name of the model,
+next to it, opens them at the tab **Model**. **< Back** and the gear go back to the chat, which is as you left it. The
+settings are those of the [settings file](#settings-file-and-keys), so a change there holds for the window, the CLI and
+the MCP servers, and a change of the file shows in the panel. Everything that the CLI and the MCP servers can be told is
+there, except [what belongs to one run](#not-in-the-panel). The logic is in `app/settings_panel.py`, and the drawing in
+`kit/settings.py`.
+
+- **Nothing is written until you press Apply.** Then only what you changed is written. **Discard** forgets it, and going
+  back to the chat keeps it for later, except a key or the value of a variable of an MCP server. A value that is not
+  valid is not saved: a line below it says what is valid.
+- **If the model asks for an approval meanwhile,** the window goes to the chat, because the question is there. What you
+  typed is still in the settings when you come back, also a key. The token of the open stage is hidden again.
+- **If another program changed the same setting meanwhile,** nothing is written. The panel shows the new value, and
+  says what you had. If the list of the MCP servers changed after you turned them on, they are off again until you look. If the
+  file cannot be written, what you typed is still there.
+- **What takes protection away asks for a second click,** and says the risk first: changes without asking, Python, what
+  is approved with no window, changes by the MCP server for a file, and each MCP server that is new, has another
+  command or is turned on. The other way takes one click.
+- **A [variable](#environment-variables) that wins over a setting** is told next to it. The panel shows what the file
+  has, and never writes the value of a variable.
+- **Restore this tab** brings back how LM Chat comes, after a second click. Your keys, your chats, the providers that
+  you added and your MCP servers stay. You still have to press Apply.
+- What you apply counts at once in this window, or from your next message while an answer runs. A choice of **Permissions**
+  that asks you about the changes or refuses them, and Python off, count in that answer too: the next change asks, or is
+  refused, and a question that is open goes away if its call is refused now. The panel says so when you press Apply. Other
+  programs of LM Chat that are open notice what you apply,
+  [with their own rules](#changing-the-settings-while-lm-chat-is-open): what allows more waits there until they start again. **Let another AI connect** and its port count at once in the Omniverse where you
+  change them. If another Omniverse changed that switch, **Turn it on here** or **Turn it off here** does the same in
+  this one.
+- **What the file allows and this window does not use yet** has a line, "Not in this window yet", below its setting, with
+  the button **Use it here now**. It asks for the second click too when it takes protection away. **Keep my chats** has
+  the line without the button: it counts from the next start.
+- In a narrow window the tabs take two lines. The panel reads the file when you open it, and again before it writes.
+
+| Tab | What it has |
+|---|---|
+| Model | The provider in use, with **Add** and **Remove**, its address, its model and its key. **Test** and **Find models**. Temperature, the longest answer and the context window. The name of the provider, the protocol, the variable with the key and two time limits |
+| Permissions | What happens [when the AI wants to change the stage](#stage-changes-without-asking), [Python](#python-code-in-kit), and what is approved [with no window open](#approvals-without-a-window) |
+| MCP | The MCP servers that LM Chat uses: which of them run, on or off, add, change and remove, and one switch for all of them. [Other AIs on the open stage](MCP_SERVER.md#for-the-stage-open-in-omniverse): the switch, the port, how it is doing, the token and the lines to paste. [Other AIs on a saved file](MCP_SERVER.md#for-a-usd-file): whether they can change it, whether it is saved at the end, and the lines to paste |
+| Limits | The limits of a turn (`budgets`), and how long an MCP server can take to start |
+| General | [Saved chats](#saved-chats-in-the-kit-window), [the record of what the agent did](#what-the-agent-did), where the settings file is, and what is wrong in it |
+
+**Providers**
+
+- The provider that you choose in the list is the one in use after Apply. The one in use cannot be removed: choose
+  another one first. Nor can the one that `LM_CHAT_PROVIDER` names.
+- A cloud service of the built-in list keeps its address. If you type the address of another server there, Apply saves a
+  new provider, such as `OpenAI (gw.example)`, and puts it in use. The key and the variable of the usual one do not
+  go with it. The address of LM Studio and of Ollama changes in place.
+- **Save key** and **Remove key** act at once. The panel never shows a key again, and forgets one that you typed and did
+  not save when you choose another provider, go back to the chat or close the window. [Where a key is](#api-keys).
+- **Test** and **Find models** ask the server for its list of models, and nothing else, so they cost nothing. They use
+  the address and the key on the screen, also before you save them. The button names the server. The answer says which
+  of these it is: nobody answers, the key is refused, the model is not in the list, the server gives no list (it may
+  still work), or everything is right.
+
+**MCP servers**
+
+- Before a new command, or a changed one, is taken, you see the whole line that will run. When you turn a server on you see
+  its line again, and those of all of them when you turn on **Use MCP servers**: another program can have changed them.
+- The values of variables are not shown, not even the old ones: type a new value to replace one. Arguments are shown, so
+  put a key into a variable and not into an argument.
+
+### Not in the panel
+
+The scene to open, the question, where to save and `--json` are of one run of the [CLI](CLI.md) or of
+[`lmchat-mcp`](MCP_SERVER.md). The Kit settings `window`, `connectOnStartup` and `saveHistory` are of one start of
+Omniverse. `LM_CHAT_SETTINGS_PATH` and `LM_CHAT_STORAGE_PATH` say where the files are.
+
 ## Settings file and keys
 
 - At startup, and [before each message if it changed](#changing-the-settings-while-lm-chat-is-open), LM Chat reads
@@ -226,11 +297,12 @@ too, and lower case wins.
   values (`"8080"`, not `8080`), and `enabled` is `true` or `false` without quotes. A server
   that breaks one of these rules is not started.
 - `live_server` is the MCP server for the stage open in Omniverse, for other AIs
-  ([what it is](MCP_SERVER.md#for-the-stage-open-in-omniverse)). The switch in the window writes `enabled`; only the JSON
-  value `true` turns it on. `port` can be changed only here, to a number from 1024 to 65535: then turn the switch
-  off and on. With `0`, the system gives a free port, another one at each start, so clients lose the address. The
-  CLI ignores it. Its token is in a file of its own, `live_server_token.json`, in the same folder,
-  written like the settings file. To replace it, press **New token** in the window.
+  ([what it is](MCP_SERVER.md#for-the-stage-open-in-omniverse)). **Let another AI connect**, in
+  [the panel](#the-settings-panel), writes `enabled`; only the JSON value `true` turns it on. `port` is a number from
+  1024 to 65535. The panel uses another one at once; if you change it here, turn that switch off and on, with **Apply**
+  each time. With `0`, the system gives a free port, another one at each start, so clients lose the address. The CLI
+  ignores it. Its token is in a file of its own, `live_server_token.json`, in the same folder, written like the settings
+  file. To replace it, press **New token** in the tab **MCP** of the panel.
 - Each MCP server has 60 s in total to start and list its tools (`tools/mcp.py`), or the seconds of
   [`mcp_start_timeout_s`](#fields-from-22-on). One that does
   not is stopped and skipped, with a message, and the others still work. LM Chat goes on trying to
@@ -283,9 +355,8 @@ too, and lower case wins.
 - The Kit setting `/exts/orlandodorival.lm_chat/connectOnStartup` (default `true`) builds
   the agent at startup, and starts the MCP server for the open stage if its switch is on. With `false`, neither
   starts by itself. The Kit tests turn it off.
-- There is no settings screen, except the switch of the MCP server. Edit the file:
-  [when the change counts](#changing-the-settings-while-lm-chat-is-open). That switch writes its own field and keeps
-  the content of the others.
+- You can change the settings in [the window](#the-settings-panel) or edit the file:
+  [when a change of the file counts](#changing-the-settings-while-lm-chat-is-open).
 - When LM Chat changes the settings file, it writes only the fields that change. Everything else stays: fields that
   it does not know, entries that it could not read and the order. A file that is not valid JSON is left as it is, and
   the error names the line and the column. So is a file that has a field twice with different values, such as a second
@@ -300,19 +371,54 @@ too, and lower case wins.
   key is taken out of a profile, it goes from the old fields too.
 - If the provider cannot be reached at startup (for example, LM Studio is not running), the
   Kit window opens and its status reads "Not connected: …" with the reason, or with a pointer
-  to the Kit log for an unexpected error. The CLI prints the reason and exits with 1.
+  to the Kit log for an unexpected error. [A card](#when-something-goes-wrong) in the chat says what to do. The CLI
+  prints the reason and exits with 1. If the profile has a `default_model`, the CLI does not ask the server
+  first, so the first message shows the error.
+- From 2.2 on, "Ready" in Kit means that the server answered, also with a `default_model`. LM Chat asks it for its
+  list of models, with your key and nothing of the chat, and waits 5 s at most. Until then the status is
+  "Connecting...", and you can send a message already. A server that has no such list, or refuses it, did answer,
+  so it counts as ready. The next message then shows whether your key and model are right.
 - In Kit you do not have to connect again when you start the model later. LM Chat keeps trying by itself,
-  after 2 s and then less and less often, up to once a minute. It does so when the server does not answer, is
-  busy or lists no model, and the status says it. To go on at once, send your message: LM Chat tries right
-  then, and sends the message if it can. If it cannot, the text goes back to the prompt.
-- The two points above are for settings that name no model. With one in `default_model` or `LM_CHAT_MODEL`, LM Chat
-  does not ask the server at startup. The window says "Ready" also when the server is off, and a message then ends
-  with an error that says why.
+  after 2 s and then less and less often, up to once a minute. It does so when the server does not answer or,
+  with no `default_model`, is busy or lists no model, and the status says it. To go on at once, send your message:
+  LM Chat tries right then. If it cannot reach the server, the text goes back to the prompt. With a
+  `default_model`, the message stays in the chat, and "Try again" sends it again.
 - What waiting cannot change is not tried again: a key that the server rejects, an address where another web
   server answers, or an error in the settings. The settings file is not read at each try. After you correct
-  it, send your message: LM Chat reads the file and connects again before it sends anything.
-- If the model goes away in the middle of a chat, that turn ends with the error. Nothing is sent again by
-  itself, because a tool may already have changed something. Start the model and send the next message.
+  it, send your message or press "Try again": LM Chat reads the file and connects again before it sends anything.
+- If the model goes away in the middle of a chat, that turn ends with the error, and the status says "Not
+  connected" until the server answers again. Nothing is sent again by itself, because a tool may already have
+  changed something. Start the model, and press "Try again" or send another message.
+
+### When something goes wrong
+
+From 2.2 on, the window in Omniverse shows a card at the end of the chat when a turn fails, when there is no
+connection and when an MCP server does not start. It has one sentence, with the host of the server or the name
+of the model, and what the error said under "Details". A card about the connection goes when the server answers.
+The others go with your next message, and that of an MCP server also when the server starts after all. The error of
+a turn then stays in the chat as text.
+
+| What happened | "Open settings" goes to |
+|---|---|
+| Nobody answers, too late an answer, or an answer that is not that of a model | Model |
+| The key is refused, or there is none | Model |
+| The model is not there, the server has none, or it does not accept the request | Model |
+| The conversation or the answer is too long for the model | Model |
+| The active profile is not in the settings | Model |
+| An MCP server did not start | MCP |
+| The turn used all its steps, or too many calls of tools were not valid | Limits |
+| Too many requests, a payment that is due, an error of the server itself, an answer that the model declined, a proxy, a settings file that cannot be read, or a bug of LM Chat | no button, because no setting of the window helps |
+
+"Try again" sends the same message again, and what you wrote in the prompt meanwhile stays there. On a card about the
+connection, it looks for the server at once, and then sends the message that could not be sent if that is still in the
+prompt. After Stop, or in another chat, it leaves that message for you to send. On the card of an MCP server, it connects again from the start, which starts
+all your MCP servers again.
+
+If the turn changed the stage before it failed, the card says so. Those changes stay. When you try again, the
+model gets a list of them and is told not to make them again. It is still the model that decides, so look at what it
+asks for. If you do not want them, undo them first with Ctrl+Z.
+
+At a limit there is no "Try again": the turn has an answer, and a new message goes on from there.
 
 ### API keys
 
@@ -400,20 +506,39 @@ All of them are optional. Without them, a file means what it meant in 2.1. A com
   changing the address of a built-in profile: the old version then falls back to LM Studio, and sends nothing to
   the usual address.
 
+### How the window asks
+
+Before a change of the stage, code or a call to an MCP server, LM Chat asks in an amber card at the end of the chat,
+and the window comes to the front. For a change of the stage, the card has a line for each thing that it does, with the
+value of now where LM Chat is sure of it: `Set /World/Table: translate (0, 75, 0) -> (0, 85, 0)`. Code and calls are
+there in full.
+
+- While it waits, the header says "Waiting for you", and the line above the prompt "Waiting for your approval." The list
+  of chats makes room for the card, and comes back after it. If you scroll away, **Show it**, next to that line, brings
+  you back.
+- If [the settings](#the-settings-panel) are open, the window goes to the chat, and stays there after your answer. If you
+  open them again before you answer, their header says "Waiting for you" too.
+- **Approve** and **Deny** are off for about half a second when the card comes up, and again each time it moves, so
+  that a click for something else does not answer. No key answers.
+- If another question comes right after your answer, the first line of its card says so, and what you answered before.
+- Closing the window says no. **Stop** ends the turn, and its question with it.
+
 ### Stage changes without asking
 
-`stage_changes` is for where there is somebody to ask: the window, and the CLI. When you change it in the file, what
-allows less counts from your next message, and what allows more
-[when you open LM Chat again](#changing-the-settings-while-lm-chat-is-open). For one run of the CLI, its
-[options](CLI.md) win.
+`stage_changes` is for where there is somebody to ask: the window, and the CLI. In [the panel](#the-settings-panel) it is
+**When the AI wants to change the stage**, in the tab **Permissions**. When you change it in the file, what allows less
+counts from your next message, and what allows more
+[when you open LM Chat again](#changing-the-settings-while-lm-chat-is-open), or when you press **Use it here now** in the
+panel. For one run of the CLI, its [options](CLI.md) win.
 
 - **`approve-writes`** is as if you had already ticked "Approve stage changes for this session", in every chat and on
   every stage. Changes run without a question, deletions included, and you can undo them. A change that can run code or
   make USD contact another machine still asks, and so does every call of `run_python` and of an MCP server.
-- **`deny-all`** refuses at once, without a prompt, every change, `run_python` and every tool of an MCP server. The model
+- **`deny-all`** refuses at once, without a question, every change, `run_python` and every tool of an MCP server. The model
   is told which setting refused the call, so that it can tell you.
 - While one of the two is on, the status of the window says so after "Ready". With `approve-writes` the window also has
-  the button "Ask again": from then on it asks, until you turn the extension off and on or restart Omniverse.
+  the button "Ask again": from then on it asks, until you press **Use it here now** in the panel, turn the extension off
+  and on, or restart Omniverse.
 - It says nothing for the changes that [other AIs](MCP_SERVER.md#for-the-stage-open-in-omniverse) ask for: each of
   them needs your click, always. Nor for Omniverse without a window, where `approval_without_window` decides.
 
@@ -421,7 +546,9 @@ allows less counts from your next message, and what allows more
 
 From 2.2 on, LM Chat looks whether the settings file, or the file of the [saved keys](#api-keys), changed: before each
 message in the window and in the CLI, and before each call in the [MCP server for a USD file](MCP_SERVER.md#for-a-usd-file).
-It is the same whether you changed it in an editor or a program did (`app/settings_in_use.py`).
+It is the same whether you changed it in an editor or a program did (`app/settings_in_use.py`). What you apply in
+[the panel](#the-settings-panel) of a window is different in that window: your click is there, so it counts from your
+next message at the latest, except **Keep my chats** (`save_history`).
 
 | What changed in the file | When it counts |
 |---|---|
@@ -435,12 +562,15 @@ It is the same whether you changed it in an editor or a program did (`app/settin
   before anything is sent there. It also says what you lost, and once what waits until you open LM Chat again. The window
   shows it in the chat, the CLI writes it on stderr, and the MCP server writes it in its log.
 - **Why more permission waits.** An AI can have a tool that writes files. If the file counted at once, one approved call
-  could turn off the question before all the next ones. To open LM Chat again is something that only you do: turn the
-  extension off and on in **Window > Extensions**, or restart Omniverse, or start the CLI again. For the MCP server,
-  let your AI client start it again.
+  could turn off the question before all the next ones. A click in the window, and to open LM Chat again, are things that
+  only you do. In the window, press the gear, and **Use it here now** next to what waits. Or turn the extension off and on
+  in **Window > Extensions**, or restart Omniverse, or start the CLI again. For the MCP server, let your AI client start
+  it again.
 - An MCP server whose `command`, `args` or `env` changed is another program. The old one is stopped, and the new one waits
-  until you open LM Chat again.
-- An answer that is being written ends with the settings that it began with.
+  until you open LM Chat again, or allow it in the panel.
+- An answer that is being written ends with the settings that it began with. Only two things that you apply in the panel
+  of its window count in it: changes that ask or are refused, and Python off ([more](#the-settings-panel)). An MCP server
+  that you turn off is stopped before your next message, and until then each call of its tools still asks.
 - An option of the CLI, and a [variable](#environment-variables), still win over the file.
 - If the file is not valid JSON at that moment, for example because you are in the middle of an edit, or if it cannot be
   read, the chat goes on with the settings that it had. LM Chat says so once, and looks again at the next message. If the
@@ -453,7 +583,7 @@ It is the same whether you changed it in an editor or a program did (`app/settin
 ## Approvals without a window
 
 A change to the stage, code and the tools of MCP servers need an approval. On a server without a screen there
-is no prompt and nobody to answer it, so a rule that you choose before the start decides at once. It is the
+is no window and nobody to answer, so a rule that you choose before the start decides at once. It is the
 field `approval_without_window` of the settings file, or the variable `LM_CHAT_APPROVAL_WITHOUT_WINDOW`, which
 wins over the file:
 
@@ -471,13 +601,13 @@ wins over the file:
 - When you change the field to `deny-all`, that counts from the next message.
   [`approve-writes` counts](#changing-the-settings-while-lm-chat-is-open) when the extension or Omniverse starts again. So
   does the variable, in both directions.
-- With a window, this setting does nothing: the prompt asks, or [`stage_changes`](#stage-changes-without-asking)
+- With a window, this setting does nothing: LM Chat asks, or [`stage_changes`](#stage-changes-without-asking)
   decides. The CLI ignores it too: there, `stage_changes` and its [options](CLI.md) decide.
 - It is for the chat only. [Other AIs](MCP_SERVER.md#for-the-stage-open-in-omniverse) can change nothing without a
   window, also with `approve-writes`: they only read.
 
 **A time limit.** `approval_timeout_s`, in `budgets`, is how many seconds a request for approval waits for an
-answer. By default it is `null`: the prompt waits until somebody answers. When the time runs out, the prompt closes,
+answer. By default it is `null`: the question waits until somebody answers. When the time runs out, it goes away,
 the call does not run, and the model is told that nobody answered. An approval after that changes nothing. It is
 not a denial, so the model may ask again. The CLI has no such limit: a line that you type late would answer its next
 question. The questions of other AIs do not use it: they always wait 50 seconds at most.
@@ -489,9 +619,13 @@ by default: the model is not offered it, and it is told to say so, and how to tu
 for something that needs it. In 2.0.0 it was always on; after an update from 2.0.0 it is off until you
 turn it on.
 
-To turn it on, set `allow_python_in_kit` to `true` in the settings file, and keep the rest of the file.
-If the field is already there, change it. If it is not, add it as the first line, after the `{` and with
-a comma at its end, like this:
+To turn it on from 2.2 on, press the gear at the top of the LM Chat window, open the tab **Permissions**, tick **Let the
+AI run Python**, press **Turn it on**, which is next to its risk, and then **Apply**. It counts from your next message,
+and for the CLI too, because this writes [`allow_python`](#fields-from-22-on).
+
+Without a window, or in an older version, do it in the file: set `allow_python_in_kit` to `true` in the settings file, and
+keep the rest of the file. If the field is already there, change it. If it is not, add it as the first line, after the `{`
+and with a comma at its end, like this:
 
 ```text
 {"allow_python_in_kit": true,
@@ -511,13 +645,15 @@ says so.
 
 Then turn the LM Chat extension off and on in **Window > Extensions**, or restart Kit.
 
-- To turn it off again, set the field to `false` or remove it. That counts from your next message, without a restart:
-  the model does not have Python any more ([why turning it on waits](#changing-the-settings-while-lm-chat-is-open)).
+- To turn it off again, untick it in the panel and press **Apply**, or set the field to `false` or remove it. That counts
+  from your next message, without a restart: the model does not have Python any more. In the panel it counts at once: an
+  answer that runs gets no more Python
+  ([why turning it on in the file waits](#changing-the-settings-while-lm-chat-is-open)).
 - Only `true`, without quotes, turns it on. With any other value, or if the field is in the file twice,
   it stays off, and the Kit log has a warning unless the value is `false`.
 - With the value `true` or `false`, a comma that is missing before or after this field, or one too many after
   it, does no harm: the file is read as if it were right, and the Kit log has a warning. LM Chat does not
-  correct the file, unless you use the switch of the MCP server, which writes it. So correct it yourself, because
+  correct the file, unless you apply something in the panel, which writes it. So correct it yourself, because
   other programs may refuse it. The [MCP server for a USD file](MCP_SERVER.md#for-a-usd-file) does, and then only
   reads.
 - With any other error that makes the file invalid JSON, LM Chat does not connect, and the window says so. For
@@ -642,13 +778,14 @@ your log system keep them.
 | `decided_by` | |
 |---|---|
 | `not_needed` | The tool only reads |
-| `user` | The user answered the prompt |
+| `user` | The user answered the question |
 | `session` | The user had approved the changes of the stage for the session |
 | `setting:approve-writes`, `setting:deny-all` | [`stage_changes`](#stage-changes-without-asking) of the settings file, in the window or in the CLI |
+| `setting:python-off` | You turned Python off in the settings of the window while the answer was running |
 | `rule:deny-all`, `rule:approve-writes` | [The rule for no window](#approvals-without-a-window) |
 | `option:--deny-all`, `option:--approve-writes` | The option of the CLI |
 | `no_terminal` | The CLI had no terminal to ask in |
-| `nobody` | Nobody answered: the time ran out, the turn was stopped or LM Chat was closing |
+| `nobody` | Nobody answered: the time ran out, the turn was stopped, another stage was opened or LM Chat was closing |
 | `not_asked` | The call was wrong, the user had already denied it in this turn, or another stage was open. For another AI also: there is no window, the chat was working, there was a pause after several questions, or the change was too long to show |
 | `gate_failed`, `unknown` | The code that asks failed, or did not say it |
 
@@ -684,6 +821,24 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
 | `unsaved_changes` | Whether the stage has changes that are not saved. `None` (`null`) if no stage is open |
 
 `to_json()` of the result gives the same as a JSON object.
+
+## The chat window
+
+- At the top, the name of the model and the gear open [the settings](#the-settings-panel), **Chats** shows and hides
+  the [saved chats](#saved-chats-in-the-kit-window), and **New** starts an empty one. **Stop** is next to **Send**, only
+  while something runs.
+- If you close the window, an answer that runs goes on, and a question about a change opens the window again. To open it
+  yourself, turn the LM Chat extension off and on in **Window > Extensions**.
+- What the model did with its tools is one folded line, such as "Read the stage, 2 steps", "Changed the stage, 3
+  steps" or "Used blender-files, 1 step", with the name of the MCP server. ", 1 failed" counts the calls that
+  did not work, those that you denied included. Click the line to see each call and its result, and what came
+  from outside, which is marked as such. While a call runs, the line says so.
+- The reasoning of a model that shows it is a folded line too: "Thinking...", then "Thought for 12 s". It is
+  there while the chat is open. A chat that you open again does not show it.
+- The window can be 320 points wide. Text wraps, and what is on a button or in a folded line is shortened with
+  "...". Of a folded line, the number of steps always stays.
+- What each line says, and what is drawn, is in `kit/_plan.py`, and the colors are in `kit/_theme.py`. There is
+  no setting for them.
 
 ## Saved chats in the Kit window
 
@@ -723,9 +878,10 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
     deleted chat stays deleted. The exception is a damaged chat that was moved to quarantine: closing
     saves it too.
 - Of a long chat, the window shows only the newest turns, and its first line says so. When there are more than
-  400 blocks of text (headings, messages, tool calls and results) or 400,000 characters, the oldest turns go
-  until half of that is left: about 20 turns with three tool calls each. The chat itself stays complete: its
-  file and what the model gets do not change. The limits are in `kit/_transcript.py`; there is no setting.
+  320 blocks of text (headings, messages, reasoning, tool calls and results), 400 widgets of `omni.ui` or
+  400,000 characters, the oldest turns go until half of that is left: about 16 turns with three tool calls each,
+  or 40 short questions and answers. The chat itself stays complete: its file and what the model gets do not
+  change. The limits are in `kit/_transcript.py`; there is no setting.
 - `scripts/measure_turns.py` runs a chat of 500 turns without Omniverse, with a simulated model and the real
   chat logic, tools, stage and files. On a Linux container with 4 cores, the chat was on the disk 1 ms after
   the end of a turn, at turn 50 and at turn 500. 2.0.2 took 8 ms and 52 ms, and the window waited for it. The

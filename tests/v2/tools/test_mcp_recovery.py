@@ -21,6 +21,7 @@ import pytest
 
 from orlandodorival.lm_chat.domain import ToolExecutionError
 from orlandodorival.lm_chat.tools import _mcp_rpc
+from orlandodorival.lm_chat.tools._mcp_session import McpSession, RemoteTool
 from orlandodorival.lm_chat.tools.base import Tool
 from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig, kill_all_now
 
@@ -221,6 +222,33 @@ async def test_a_server_that_appears_later_gets_its_tools_offered(tmp_path: Path
         await _crash(hub, "late")  # from now on it is a server like the others
         assert await by_name["mcp__late__echo"].run({}) == "{}"
         assert time.waits == [5, 10, 20]  # it is not tried again once it runs
+    finally:
+        await hub.aclose()
+
+
+async def test_a_server_that_answers_does_not_run_until_it_has_listed_its_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It can still fail, and then the user was told that it runs."""
+    listing = asyncio.Event()
+    list_tools = McpSession.list_tools
+
+    async def note_and_list(self: McpSession, timeout_s: float) -> tuple[RemoteTool, ...]:
+        listing.set()
+        return await list_tools(self, timeout_s)
+
+    monkeypatch.setattr(McpSession, "list_tools", note_and_list)
+    config, script = _late("s", tmp_path, mode="modern+listless")
+    time = Time(stop_at=0.0)
+    hub = _hub(time, config)
+    hub.request_timeout_s = 120.0
+    try:
+        assert await hub.start() == ()
+        shutil.copy(SERVER, script)
+        time.go_on.set()
+        await _until(listing.is_set)
+        (state,) = hub.states
+        assert (state.runs, bool(state.problem)) == (False, True)
     finally:
         await hub.aclose()
 

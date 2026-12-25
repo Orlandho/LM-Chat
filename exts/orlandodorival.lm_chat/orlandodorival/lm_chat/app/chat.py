@@ -23,6 +23,21 @@ No model yet (LMCHAT-105):
       and the turn starts when it is connected. Until then the controller is busy, as in a turn.
     - A message whose try fails, or that Stop or another connection takes back, was never sent. The
       view gets its text, to put it back where the user wrote it.
+    - With a loop, the status says "Ready" only while the server of the model answers, as far as is known.
+      ``app.connection`` asks it, hears how each turn ended (``after_turn``), and says it with ``unreachable``
+      and ``reachable``. The user can send all the same: the message itself is the best question.
+
+What goes wrong (LMCHAT-133):
+    - A turn that fails, a connection that cannot be made and an MCP server that does not start are a
+      ``Problem`` (``app.problems``), and the view draws those that there are now (``problems``) at the end
+      of the chat. There is none during a turn, and the next turn ends them. Only that nobody can reach the
+      server of the model ends when somebody can.
+    - "Try again" (``try_again``) sends the message of a failed turn once more. If that turn changed nothing,
+      the new one takes its place in the chat, so the model and the file have the message once. If it did,
+      it stays, and the request says what ran already, so that the model does not do it twice
+      (``agent.earlier_tries``).
+    - The text in the prompt is the user's: ``try_again`` gets it and says what stays there. It only takes
+      out a message that could not be sent, that is still there as it was, and that it sends now.
 
 Settings that change while the window is open (LMCHAT-126):
     - ``submit`` calls ``before_message`` first, which ``app.connection`` sets. It looks whether the settings
@@ -59,7 +74,7 @@ are approved for the session, and ``ask_again`` withdraws it. Showing another ch
 The setting ``stage_changes`` comes with the connection (``attach``) and holds for every chat. While it
 approves or refuses without asking, the status says so whenever the user can send. ``ask_again`` withdraws
 that approval too, until the host starts again or the user chooses it again in the settings of this window
-(``approve_again``).
+(``approve_again``). What they take away there counts at once, also in the turn that runs (``allow_less``).
 """
 
 from __future__ import annotations
@@ -67,18 +82,30 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from functools import partial
 from typing import Protocol
 
 from ..agent.approval import STAGE_CHANGES_NOTES, SessionApproval, StageChanges
+from ..agent.earlier_tries import EarlierTries
 from ..agent.events import AgentEvent, TurnEndReason, TurnFinished
 from ..agent.loop import AgentLoop
 from ..domain.errors import ConfigError
+from ..domain.events import StreamError
 from ..domain.messages import Message, Role
 from .history import SessionSummary
+from .problems import END_NOTICES, ModelServer, Problem, Retry, bug_problem, turn_problem
 from .sessions import SessionManager
 
-__all__ = ["CLOSE_WAIT_S", "CONNECTING", "DISCARD_LABEL", "END_NOTICES", "ChatController", "ChatView"]
+__all__ = [
+    "CLOSE_WAIT_S",
+    "CONNECTING",
+    "DISCARD_LABEL",
+    "END_NOTICES",
+    "THINKING",
+    "ChatController",
+    "ChatView",
+]
 
 _LOG = logging.getLogger(__name__)
 
@@ -89,14 +116,11 @@ CLOSE_WAIT_S = 2.0
 """How long closing waits for a save under way. One takes milliseconds: only a disk that does not answer,
 such as a network folder that is gone, takes longer, and Omniverse must not hang on it."""
 
-END_NOTICES: dict[TurnEndReason, str] = {
-    TurnEndReason.TOOL_BUDGET_EXHAUSTED: "Stopped calling tools: the tool round limit was reached.",
-    TurnEndReason.REPAIR_BUDGET_EXHAUSTED: "Stopped calling tools: too many invalid tool calls.",
-}
-"""What a view shows when a budget ended the turn."""
-
 CONNECTING = "Connecting..."
 """The status while the agent is built."""
+
+THINKING = "Thinking..."
+"""The status while a turn runs."""
 
 _CANNOT_SEND = "Cannot send yet."
 _NOT_SENT = "The message was not sent."
@@ -152,6 +176,31 @@ class ChatView(Protocol):
         """Say whether stage changes are approved for this session, and offer ``ask_again``."""
         ...
 
+    def show_model(self, description: str) -> None:
+        """Name the model in use, as ``ChatController.attach`` got it; "" while there is none."""
+        ...
+
+    def show_busy(self, busy: bool) -> None:
+        """Offer ``ChatController.stop`` while ``ChatController.busy``."""
+        ...
+
+    def show_problems(self, problems: Sequence[Problem]) -> None:
+        """Show a card for each of ``problems``, in place of those that were there. None: nothing is wrong."""
+        ...
+
+
+class _Sent:
+    """A message of the user, and what its turns did.
+
+    ``start`` is where the next turn for it goes in the history, in place of what is there. So a turn that
+    failed and changed nothing makes room for the next try, and one that changed something stays.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.start: int | None = None  # None: there was no turn yet
+        self.tries = EarlierTries()
+
 
 def _name_turns(messages: Sequence[Message]) -> str:
     """The turns in ``messages`` by their prompts: '2 turns ("Make a cube", "Now a sphere")'."""
@@ -181,20 +230,34 @@ class ChatController:
         self._task: asyncio.Task[None] | None = None
         self._view: ChatView | None = None
         self._status = self._offline_status = "Not connected."
-        self._description = ""  # of the connection
-        self._shown_ready = ""  # the last status that said that the user can send
+        self._description = ""  # of the model in use
+        self._server = ModelServer()  # the one of the model in use
+        self._not_ready = ""  # what the status says in place of "Ready", with a loop: see ``unreachable``
+        self._shown_idle = ""  # the last status between two turns, with a loop
+        self._in_turn = False
         self._saving = False  # the last turn is over, and its task only waits for its save
         self._connect_now: Callable[[], Awaitable[None]] | None = None  # see ``not_connected``
-        self._waiting = ""  # the message whose turn has not started: it can wait for the connection
+        self._waiting: _Sent | None = None  # its turn has not started: it can wait for the connection
+        self._unsent = ""  # the text of the last message that found no connection, which the view has
+        self._failed: _Sent | None = None  # that of the last turn, if it failed
+        self._turn_problem: Problem | None = None
+        self._server_problem: Problem | None = None
+        self._mcp_problem: Problem | None = None
+        self._shown_problems: tuple[Problem, ...] = ()
         self._sessions = sessions
         self._refused: Callable[[], bool] | None = None  # what ``discard_and_continue`` would do
         self._approval = SessionApproval() if approval is None else approval
         self._approval.on_change = self._approval_changed
         self._closed = False
-        self.before_message: Callable[[], None] | None = None
+        self.before_message: Callable[[], object] | None = None
         """What ``submit`` calls before a message, while no turn runs. ``app.connection`` sets it."""
         self.on_ask_again: Callable[[], None] | None = None
         """Called when the user wants to be asked again. ``app.connection`` sets it."""
+        self.after_turn: Callable[[StreamError | None], None] | None = None
+        """Called when a turn ends that the user did not stop: with the error of the model's server that ended
+        it, or None. ``app.connection`` sets it."""
+        self.on_try_again: Callable[[Retry], None] | None = None
+        """Called to look for the server again, or to connect again. ``app.connection`` sets it."""
 
     @property
     def history(self) -> tuple[Message, ...]:
@@ -232,6 +295,9 @@ class ChatController:
         if view is not None:
             view.set_status(self._status)
             self._show_approval()
+            self._show_model()
+            self._show_busy()
+            self._show_problems(again=True)
 
     def set_status(self, text: str) -> None:
         """Update the status line."""
@@ -244,45 +310,93 @@ class ChatController:
         self._render(lambda view: view.show_notice(text))
 
     def attach(
-        self, loop: AgentLoop, description: str, stage_changes: StageChanges = StageChanges.ASK
+        self,
+        loop: AgentLoop,
+        description: str,
+        stage_changes: StageChanges = StageChanges.ASK,
+        *,
+        server: ModelServer | None = None,
+        answers: bool = True,
     ) -> None:
         """Use ``loop`` for the next turns, and for the message that waits, if there is one.
 
         ``stage_changes`` is what the settings say about them. It holds before the first call of ``loop``.
+        ``server`` is what a problem with the model names. ``answers`` False: nobody knows yet that it does,
+        so the status goes on saying what it says, until ``reachable`` or ``unreachable``.
         """
         self.withdraw_discard()
         self._approval.follow(stage_changes)
         self._loop = loop
         self._connect_now = None
         self._description = description
-        self._show_ready()
+        self._server = server or ModelServer()
+        if answers:
+            self._not_ready = ""
+            self._server_problem = None
+        elif not self._not_ready:
+            self._not_ready = CONNECTING
+        self._show_idle()
+        self._show_model()
+        self._show_problems()
 
-    def _show_ready(self) -> None:
-        """The status when the user can send: the connection, and whether the settings decide for the user."""
-        ready = f"Ready. {self._description}".strip()
-        if note := STAGE_CHANGES_NOTES.get(self._approval.rule):
-            ready = f"{ready.rstrip('.')}. {note}"
-        self._shown_ready = ready
-        self.set_status(ready)
+    def _show_idle(self) -> None:
+        """The status when the user can send: if the model is there, and whether the settings decide alone."""
+        text = self._not_ready or f"Ready. {self._description}".strip()
+        note = STAGE_CHANGES_NOTES.get(self._approval.rule)
+        if note and text != CONNECTING:
+            text = f"{text.rstrip('.')}. {note}"
+        if not (self._not_ready and text == self._status):
+            self.set_status(text)
+        self._shown_idle = text
+
+    def unreachable(self, reason: str, problem: Problem, *, show: bool = True) -> None:
+        """Nobody can reach the server of the model now. The loop stays, and the user can send all the same.
+
+        ``reason`` is what the status says in place of "Ready". ``show`` False: only from the next turn on,
+        because the user knows it.
+        """
+        self._not_ready = reason
+        self._server_problem = problem
+        if show and not self._in_turn:
+            self._show_idle()
+        self._show_problems()
+
+    def reachable(self) -> None:
+        """The server of the model answers."""
+        waited = self._status in (CONNECTING, self._shown_idle)
+        self._not_ready, self._server_problem = "", None
+        if waited and self._loop is not None and not self._in_turn:
+            self._show_idle()
+        self._show_problems()
 
     def detach(self, reason: str) -> None:
         """Stop the running turn and drop the loop; ``reason`` becomes the status."""
-        self.stop()
+        self._cancel()
         self.not_connected(reason)
 
     def not_connected(
-        self, reason: str, connect_now: Callable[[], Awaitable[None]] | None = None, *, show: bool = True
+        self,
+        reason: str,
+        connect_now: Callable[[], Awaitable[None]] | None = None,
+        *,
+        show: bool = True,
+        problem: Problem | None = None,
     ) -> None:
         """There is no loop to use. ``reason`` becomes the status, unless ``show`` is False.
 
         ``connect_now`` says that connecting is tried again and again. It tries at once and returns when
-        that try has ended, well or not. ``submit`` uses it.
+        that try has ended, well or not. ``submit`` uses it. ``problem`` is why, to show it in a card.
         """
         self._loop = None
         self._connect_now = connect_now
         self._offline_status = reason
+        self._description = self._not_ready = ""
+        self._server_problem = problem
+        self._mcp_problem = None
         if show:
             self.set_status(reason)
+        self._show_model()
+        self._show_problems()
 
     def submit(self, text: str) -> asyncio.Task[None] | None:
         """Start a turn for ``text``. Returns None when it cannot start now.
@@ -295,46 +409,119 @@ class ChatController:
         text = text.strip()
         if not text or self.busy:
             return None
+        return self._send(_Sent(text))
+
+    def _send(self, message: _Sent) -> asyncio.Task[None] | None:
         if self.before_message is not None:
             self.before_message()
         if self._loop is not None:
-            work = self._run_turn(self._loop, Message.user(text))
+            work = self._run_turn(self._loop, message)
         elif self._connect_now is not None:
             self.set_status(CONNECTING)
-            work = self._send_when_connected(self._connect_now, text)
+            work = self._send_when_connected(self._connect_now, message)
         else:
             if not self._status.endswith(_CANNOT_SEND):
                 self.set_status(f"{self._status} {_CANNOT_SEND}")
             return None
         self._saving = False
-        self._waiting = text
+        self._waiting = message
         self._task = asyncio.ensure_future(work)
         self._task.add_done_callback(self._ended)
+        self._show_busy()
         return self._task
 
-    async def _send_when_connected(self, connect_now: Callable[[], Awaitable[None]], text: str) -> None:
-        """The turn for ``text``, once ``connect_now`` has connected."""
-        await connect_now()
+    async def _send_when_connected(self, connect_now: Callable[[], Awaitable[None]], message: _Sent) -> None:
+        """The turn for ``message``, once ``connect_now`` has connected."""
+        if self._loop is None:  # else it connected before this task began
+            await connect_now()
         if self._loop is None:
             self._give_back()
-        else:
-            await self._run_turn(self._loop, Message.user(text))
+        else:  # the turn begins at once, so the user has not seen yet which MCP servers did not start
+            await self._run_turn(self._loop, message, unseen=self._mcp_problem)
 
     def _ended(self, task: asyncio.Task[None]) -> None:
         """However ``task`` ended, also before it ran: the text of a message that was not sent is not lost."""
         if task is self._task:  # else a new message took its place, just after it ended
             self._give_back()
+            self._show_busy()
 
     def _give_back(self) -> None:
-        """If the turn of the last message has not started, it will not: the view gets its text."""
-        text, self._waiting = self._waiting, ""
-        if text:
-            reason = "Stopped." if self._loop is not None else self._offline_status
-            self._render(lambda view: view.message_not_sent(text, reason))
-            self.set_status(f"{reason.rstrip('.')}. {_NOT_SENT}")
+        """If the turn of the last message has not started, it will not: the view gets its text.
+
+        Not that of a message that is sent again: the chat has it, and the card of its last turn is still
+        there.
+        """
+        message, self._waiting = self._waiting, None
+        if message is None:
+            return
+        connected = self._loop is not None
+        reason = "Stopped." if connected else self._offline_status
+        if message is not self._failed:
+            self._unsent = "" if connected else message.text
+            self._render(lambda view: view.message_not_sent(message.text, reason))
+        self.set_status(f"{reason.rstrip('.')}. {_NOT_SENT}")
+
+    # What goes wrong
+
+    @property
+    def problems(self) -> tuple[Problem, ...]:
+        """What is wrong now, for the view.
+
+        After a turn that failed, it is not said twice that the server of the model cannot be reached. That
+        of other settings can be another server.
+        """
+        if self._in_turn:
+            return ()
+        turn, server = self._turn_problem, self._server_problem
+        if turn is not None and server is not None and self._loop is not None and turn.text == server.text:
+            server = None
+        return tuple(filter(None, (turn, server, self._mcp_problem)))
+
+    def show_mcp_problem(self, problem: Problem | None, *, is_news: bool = True) -> None:
+        """Say which MCP servers did not start, until the next turn. None: all of them run now.
+
+        ``is_news`` False: some of those that did not start run now, so this is only for a user who still
+        sees the card.
+        """
+        if is_news or self._mcp_problem is not None:
+            self._mcp_problem = problem
+            self._show_problems()
+
+    def _show_problems(self, *, again: bool = False) -> None:
+        problems = self.problems
+        if problems == self._shown_problems and not again:
+            return
+        self._shown_problems = problems
+        if not self._render(lambda view: view.show_problems(problems)):
+            for problem in problems:
+                self.notify(problem.text)
+
+    def try_again(self, problem: Problem, typed: str = "") -> str:
+        """Do what "Try again" says on the card of ``problem``. Returns what the prompt has to hold now.
+
+        ``typed`` is what it holds. All of that stays there, but for the message that could not be sent, if it
+        is still there and this sends it. Nothing happens if ``problem`` is gone, or while something runs.
+        """
+        self.withdraw_discard()
+        if problem not in self.problems or self.busy:
+            return typed
+        failed = self._failed if problem.retry is Retry.MESSAGE else None
+        nowhere_to_send = self._loop is None and self._connect_now is None
+        if self.on_try_again is not None and (failed is None or nowhere_to_send):
+            self.on_try_again(problem.retry if failed is None else Retry.SERVER)
+        if failed is not None:
+            self._send(failed)
+            return typed
+        text = self._unsent
+        waits = problem.retry is Retry.SERVER and text and f"{typed}\n".startswith(f"{text}\n")
+        return typed[len(text) + 1 :] if waits and self.submit(text) is not None else typed
 
     def stop(self) -> None:
         """Cancel the running turn, or take back the message whose turn has not started, if any."""
+        self._cancel()
+        self._unsent = ""  # the user took it back, so "Try again" does not send it
+
+    def _cancel(self) -> None:
         self.withdraw_discard()
         if self._task is not None and self.busy:
             self._task.cancel()
@@ -355,13 +542,23 @@ class ChatController:
         """
         self._approval.choose_again()
 
+    def allow_less(self, rule: StageChanges, *, chosen: bool, python_off: bool) -> None:
+        """The user clicked in the settings of this window. See ``SessionApproval.allow_less``."""
+        self._approval.allow_less(rule, chosen=chosen, python_off=python_off)
+
     def _show_approval(self) -> None:
         self._render(lambda view: view.show_session_approval(self._approval.active))
 
     def _approval_changed(self) -> None:
         self._show_approval()
-        if self._loop is not None and self._status == self._shown_ready:
-            self._show_ready()  # what it says about the settings may no longer be so
+        if self._loop is not None and self._status == self._shown_idle:
+            self._show_idle()  # what it says about the settings may no longer be so
+
+    def _show_model(self) -> None:
+        self._render(lambda view: view.show_model(self._description))
+
+    def _show_busy(self) -> None:
+        self._render(lambda view: view.show_busy(self.busy))
 
     def close(self) -> asyncio.Task[None] | None:
         """Stop updating the view, cancel the running turn and save what is not saved yet.
@@ -373,7 +570,7 @@ class ChatController:
         self._view = None
         self._closed = True
         self._loop = self._connect_now = None  # nothing can be sent any more
-        self.before_message = self.on_ask_again = None
+        self.before_message = self.on_ask_again = self.after_turn = self.on_try_again = None
         self.stop()
         self._save_at_exit()
         return running
@@ -464,14 +661,14 @@ class ChatController:
         self.withdraw_discard()
         if self._refused_while_busy("start a new chat"):
             return False
-        return self._leave(self._start_new, then="starts a new chat", again="Clicking New chat again")
+        return self._leave(self._start_new, then="starts a new chat", again="Clicking New again")
 
     def _start_new(self) -> bool:
         if self._sessions is not None:
             self._sessions.start_new()
         self._replace_history(())
         if self._loop is not None:
-            self._show_ready()
+            self._show_idle()
         return True
 
     def discard_and_continue(self) -> bool:
@@ -518,7 +715,10 @@ class ChatController:
         """Show ``messages``, those of the session that is now current."""
         self._approval.end_session()  # the user approved the changes of the chat they were in
         self._history = list(messages)
+        self._failed = self._turn_problem = None
+        self._unsent = ""  # it was for the other chat, so only the user sends it here
         self._show_current()
+        self._show_problems()
 
     def _show_current(self) -> None:
         if not self._render(lambda view: view.show_messages(tuple(self._history))):
@@ -566,6 +766,7 @@ class ChatController:
         if self._sessions is None:
             return
         self._saving = True
+        self._show_busy()
         error = await self._sessions.record_after_turn_async(self._history)
         self._show_sessions()
         if error and self._unsaved():
@@ -610,32 +811,69 @@ class ChatController:
         self._render(lambda view: view.show_discard_offer(text))
         return False
 
-    def _keep(self, end: TurnFinished) -> bool:
-        """Add a turn that has ended to the chat. True if ``_save`` has to follow, once the end is shown."""
-        self._history.extend(end.new_messages)
+    @property
+    def _in_the_file(self) -> int:
+        """How many messages of the open chat are in its file, which is only added to."""
+        return 0 if self._sessions is None else self._sessions.saved_count
+
+    def _keep(self, end: TurnFinished, message: _Sent, start: int) -> bool:
+        """Put a turn that has ended into the chat, from ``start`` on.
+
+        True if ``_save`` has to follow, once the end is shown.
+        """
+        turn = end.new_messages
+        if turn and turn[0].role is Role.USER:  # without the note about the earlier turns
+            turn = (replace(turn[0], content=message.text), *turn[1:])
+        self._history[max(start, self._in_the_file) :] = turn
         if self._closed:
             self._save_at_exit()
             return False
         return end.reason != TurnEndReason.PROVIDER_ERROR
 
-    async def _run_turn(self, loop: AgentLoop, user_message: Message) -> None:
-        self._waiting = ""
-        self.set_status("Thinking...")
-        all_shown = self._render(lambda view: view.turn_started(user_message.content))
+    def _turn_begins(self) -> None:
+        self._waiting, self._unsent = None, ""
+        self._failed = self._turn_problem = self._mcp_problem = None
+        self._in_turn = True
+        self._show_problems()
+        self.set_status(THINKING)
+
+    def _turn_is_over(self, message: _Sent, problem: Problem | None) -> None:
+        """How the last turn, which the user did not stop, left things."""
+        self._in_turn = False
+        self._turn_problem = problem
+        self._failed = message if problem is not None and problem.retry is Retry.MESSAGE else None
+
+    async def _run_turn(self, loop: AgentLoop, message: _Sent, unseen: Problem | None = None) -> None:
+        """The turn for ``message``. ``unseen`` is about the MCP servers, and is shown after it."""
+        self._turn_begins()
+        self._mcp_problem = unseen
+        all_shown = self._render(lambda view: view.turn_started(message.text))
         if not all_shown:
             self.notify(_NOT_ALL_SHOWN)
+        start = len(self._history) if message.start is None else max(message.start, self._in_the_file)
+        message.start = start
+        message.tries.begin()
+        changes, note = message.tries.changes, message.tries.note
+        asked = Message.user(f"{message.text}\n\n{note}" if note else message.text)
         to_save = False
+        end: TurnFinished | None = None
         try:
-            async for event in loop.run_turn(tuple(self._history), user_message):
+            async for event in loop.run_turn(tuple(self._history[:start]), asked):
+                message.tries.see(event)
                 if isinstance(event, TurnFinished):
-                    to_save = self._keep(event)
+                    end = event
+                    to_save = self._keep(event, message, start)
+                    if message.tries.changes > changes:
+                        message.start = len(self._history)
                 if not self._render_event(event) and all_shown:
                     all_shown = False  # one notice is enough for the turn
                     self.notify(_NOT_ALL_SHOWN)
         except asyncio.CancelledError:
+            self._in_turn = False
             if self._view is not None:
                 self._render(lambda view: view.turn_stopped())
                 self.set_status("Stopped.")
+                self._show_problems()
             if to_save:
                 await self._save()
             raise
@@ -644,8 +882,14 @@ class ChatController:
             _LOG.exception("agent turn failed")
             text = "The turn failed unexpectedly. See the log for details."
             self._render(lambda view: view.turn_failed(text))
+            self._turn_is_over(message, bug_problem(text, message.tries))
             self.set_status("Error.")
         else:
-            self._show_ready()
+            if self.after_turn is not None:
+                self.after_turn(None if end is None else end.error)
+            problem = None if end is None else turn_problem(end, self._server, message.tries)
+            self._turn_is_over(message, problem)
+            self._show_idle()
+        self._show_problems()
         if to_save:
             await self._save()

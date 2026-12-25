@@ -53,7 +53,7 @@ The extension stays a single Kit extension with one Python package,
 | `cli` | A second host of `build_services`: the agent on a USD file with usd-core, a terminal approval gate, and a headless session API for scripts. Never imports `omni` or `carb`; reaches `pxr` only through `scene`. `kit` does not import it. Added in LMCHAT-37. | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
 | `mcp_server` | Serves the scene tools on a USD file to MCP clients, over stdio. No model and no agent loop. The only layer that uses the MCP Python SDK, an optional extra; Kit does not load it, so the SDK's conflict with Kit's packages does not apply. Added in LMCHAT-40. | `domain`, `scene`, `tools`, `agent` (the tool executor and the untrusted-data envelope), and one module of `app`, `settings_file`, only from its `main` ([why](#the-settings-of-the-mcp-server-for-a-file)) |
 | `live_server` | Serves the scene tools on the stage that is open in Omniverse to MCP clients of the same computer, over HTTP. Runs inside Kit, so it is written on aiohttp, without the SDK, but it does not know Kit. Its own host asks the user about each change, with a gate that has nothing to do with that of the chat. Added in LMCHAT-81. | `domain`, `scene` (the port), `tools`, `agent` (the tool executor, the approval port and the untrusted-data envelope) |
-| `kit` | The single `IExt` and Kit-side wiring, the omni.ui window, Kit adapters. Until #163 it also held the settings and history stores, and until LMCHAT-88 the logic of the window. | everything except `cli` and `mcp_server` |
+| `kit` | The single `IExt` and Kit-side wiring, the omni.ui window, Kit adapters. Until #163 it also held the settings and history stores, and until LMCHAT-88 the logic of the window. What the window draws, its texts and its colors are in modules without Kit (`_plan`, `_transcript`, `_display`, `_theme`; LMCHAT-82; `_settings_plan`; LMCHAT-129). | everything except `cli` and `mcp_server` |
 
 Three hard rules apply on top of the layering:
 
@@ -97,6 +97,8 @@ contract text is in each docstring.
 - **`SceneGateway`**
   - Reads: `snapshot(limits)`, `describe_prim(path)`, `find_prims(query)`, and (added
     by LMCHAT-17) `audit_missing_assets(limits)` and `layer_stack()`.
+  - `values_before(ops)` (added by LMCHAT-132) is what each op would take the place of, for the user who
+    approves the batch: only what is certain. No tool returns it. Empty when the gateway cannot tell.
   - Writes: `apply(ops: Sequence[SceneOp]) -> ApplyResult`, all or nothing.
   - `stage_key()` (added by LMCHAT-83) is the identity of the open stage: another value after
     another stage was opened, also when it is the same file. None when the host never changes stage.
@@ -106,9 +108,13 @@ contract text is in each docstring.
   - On failure, the ops already applied are reverted and `SceneApplyError` is raised.
 - **`Tool`**: `spec` (a `ToolSpec` with an `effect`, and `on_stage` for an `EXTERNAL` tool that
   also acts on the stage), `preview(arguments)`, `must_ask(arguments)` (why the user must be
-  asked even after approving changes in advance; "" by default) and `async run(arguments) -> str`.
-- **`ApprovalGate`**: `async request(ApprovalRequest) -> ApprovalDecision`. `SessionApproval`
-  holds the opt-in to approve `WRITE` calls for the session, without Kit. `RuleApproval` is the gate of
+  asked even after approving changes in advance; "" by default), `changes(arguments)` (a line for each change
+  with the value of now, for the user only; none by default) and `async run(arguments) -> str`.
+- **`ApprovalGate`**: `async request(ApprovalRequest) -> ApprovalDecision`. `ApprovalRequest.changes` reads
+  the stage, so a gate calls it once, when it shows the request (LMCHAT-132). `SessionApproval`
+  holds the opt-in to approve `WRITE` calls for the session, without Kit. `WindowApproval`
+  (`app/window_approval.py`, LMCHAT-132) is the gate of the window: it says what to ask, which clicks count and
+  when the question goes away, and `kit/approval.py` draws it. `RuleApproval` is the gate of
   a host with nobody to ask (LMCHAT-103): `build_services(approval=None)` makes one with the rule of the
   settings. A gate says who or what decided with `ApprovalRequest.tell(DecidedBy)`, for the record
   (LMCHAT-106). The decision does not depend on it, and a gate that says nothing works as before.
@@ -203,8 +209,8 @@ Since LMCHAT-104 the extension also runs in a Kit app without an interface.
   so in an app with an interface nothing changes. NVIDIA
   [allows this](https://github.com/NVIDIA-Omniverse/kit-app-template/blob/main/templates/apps/kit_service/README.md#customization)
   for an extension that a headless service also uses, if its imports are guarded too.
-- Only `kit/window.py` and `kit/approval.py` import `omni.ui`, and `kit/extension.py` imports them only when
-  it creates the window. A test checks it on the source.
+- Only `kit/window.py`, `kit/settings.py`, `kit/approval.py` and `kit/live.py` import `omni.ui`, and `kit/extension.py`
+  imports them only when it creates the window. A test checks it on the source.
 - The setting `/exts/orlandodorival.lm_chat/window` is `auto`, `on` or `off`. `auto` looks for what the
   window needs, never for a Kit version or for `--no-window`, which keeps the interface.
 - Without a window the approval gate is None: `build_services` puts in its place the rule that the user chose

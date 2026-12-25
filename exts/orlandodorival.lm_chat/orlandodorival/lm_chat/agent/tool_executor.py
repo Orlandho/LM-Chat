@@ -21,7 +21,8 @@ effect rules are the same in all of them. They are enforced here, not in the too
   ``on_stage``) runs only on the stage that was open when its scope was made
   (``SceneGateway.stage_key``). On another one it is refused with ``STAGE_CHANGED_TEXT``: before
   the user is asked, and again right before the tool runs, because the user can open a stage
-  while the prompt waits (LMCHAT-83).
+  while the prompt waits (LMCHAT-83). A gate that takes its question back for that reason gets
+  the same text (``ApprovalRequest.on_stage``).
 - A stage that such an EXTERNAL call (``run_python``) opens becomes the one of the scope, so
   that "make a new stage and build a table" works. Only if the call never suspended: then
   nothing else ran, so the approved code opened it (``kit/python_executor.py`` tells of the
@@ -58,6 +59,7 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import partial
 from types import MappingProxyType
 from weakref import WeakKeyDictionary
 
@@ -84,6 +86,10 @@ SETTING_DENIED_TEXT = (
     "Denied automatically: the user's settings refuse every call that needs an approval (stage_changes "
     "is deny-all), and the user was not asked. The tool call was not executed. Do not retry it. Tell the "
     "user that this setting refused it."
+)
+PYTHON_OFF_TEXT = (
+    "Denied automatically: the user turned Python off in the settings during this turn, and was not asked. "
+    "The code was not executed. Do not retry it. Tell the user that this setting refused it."
 )
 # The TypeScript agent (ts/agent/src/loop.ts) uses the same text.
 REPEATED_DENIAL_TEXT = (
@@ -232,18 +238,25 @@ class _Decision:
         if self.asking:
             self.by = by
 
+    @property
+    def is_of_the_user(self) -> bool:
+        """Whether the user answered a question about the call."""
+        return self.by is DecidedBy.USER
+
 
 class CallScope:
     """What one turn of a chat, or one client of a server, remembers between its calls.
 
     ``stage`` is the ``SceneGateway.stage_key`` of the stage that they may act on: the one that was
     open at the start, or that approved code of the scope opened since. ``denied`` has the
-    ``_call_key`` of each call that the user denied. Only the executor makes and changes a scope.
+    ``_call_key`` of each call that the user denied. ``last_answer`` is what they said to the last question,
+    if they answered it. Only the executor makes and changes a scope.
     """
 
     def __init__(self, stage: object) -> None:
         self.stage = stage
         self.denied: set[tuple[str, str]] = set()
+        self.last_answer: ApprovalDecision | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False, weakref_slot=True)
@@ -379,9 +392,7 @@ class ToolExecutor:
 
     def _is_on_another_stage(self, prepared: _Prepared) -> bool:
         """Whether the call would change a stage other than the one it is for."""
-        spec = prepared.spec
-        on_stage = spec.effect is ToolEffect.WRITE or (spec.effect is ToolEffect.EXTERNAL and spec.on_stage)
-        return on_stage and self._stage_key() != prepared.stage
+        return _acts_on_stage(prepared.spec) and self._stage_key() != prepared.stage
 
     async def _approve(self, prepared: _Prepared) -> ToolOutcome | None:
         """Ask the gate, unless the user already denied this same call. Returns None if it may run."""
@@ -390,8 +401,19 @@ class ToolExecutor:
             return shown
         key, summary, must_ask = shown
         call, effect, decided = prepared.call, prepared.spec.effect, prepared.decision
+        scope = prepared.scope
+        last_answer, scope.last_answer = scope.last_answer, None  # until this question has an answer
         request = ApprovalRequest(
-            call.id, call.name, effect, summary, call.arguments_json, must_ask, tell=decided.tell
+            call.id,
+            call.name,
+            effect,
+            summary,
+            call.arguments_json,
+            must_ask,
+            tell=decided.tell,
+            on_stage=_acts_on_stage(prepared.spec),
+            changes=partial(prepared.tool.changes, prepared.arguments),
+            last_answer=last_answer,
         )
         decided.by, decided.asking = None, True
         try:
@@ -407,11 +429,18 @@ class ToolExecutor:
         finally:
             decided.asking = False
         decided.by = decided.by or DecidedBy.UNKNOWN
+        if decided.is_of_the_user:
+            scope.last_answer = decision
+        elif decision is ApprovalDecision.APPROVED:  # in advance, so there was no question
+            scope.last_answer = last_answer
         if decision is ApprovalDecision.APPROVED:
             return None
         if decision is ApprovalDecision.AUTO_DENIED:
-            return ToolOutcome(OutcomeKind.AUTO_DENIED, call, _refusal_text(decided.by), effect)
-        prepared.scope.denied.add(key)
+            kind, text = OutcomeKind.AUTO_DENIED, _refusal_text(decided.by)
+            if self._is_on_another_stage(prepared):  # the gate took the question back
+                kind, text = OutcomeKind.STAGE_CHANGED, STAGE_CHANGED_TEXT
+            return ToolOutcome(kind, call, text, effect)
+        scope.denied.add(key)
         return ToolOutcome(OutcomeKind.DENIED, call, DENIED_TEXT, effect)
 
     async def _ask(self, request: ApprovalRequest) -> ApprovalDecision:
@@ -545,6 +574,11 @@ class ToolExecutor:
                 _log.warning("a tool call could not be recorded: %s", type(exc).__name__)
 
 
+def _acts_on_stage(spec: ToolSpec) -> bool:
+    """Whether a call of the tool changes the open stage, or can."""
+    return spec.effect is ToolEffect.WRITE or (spec.effect is ToolEffect.EXTERNAL and spec.on_stage)
+
+
 def _stops() -> int:
     """How many times the running task was told to stop. ``asyncio.timeout`` takes its own one back."""
     task = asyncio.current_task()
@@ -559,7 +593,11 @@ def _is_over(limit: asyncio.Timeout) -> bool:
 
 def _refusal_text(by: DecidedBy) -> str:
     """What the model is told about a call that the host refused without asking."""
-    return SETTING_DENIED_TEXT if by is DecidedBy.SETTING_DENY_ALL else AUTO_DENIED_TEXT
+    texts = {
+        DecidedBy.SETTING_DENY_ALL: SETTING_DENIED_TEXT,
+        DecidedBy.SETTING_PYTHON_OFF: PYTHON_OFF_TEXT,
+    }
+    return texts.get(by, AUTO_DENIED_TEXT)
 
 
 def _call_key(name: str, arguments: JsonObject) -> tuple[str, str]:

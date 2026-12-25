@@ -4,94 +4,309 @@
 
 Owner: work piece (d), kit and UI.
 
-What sending, Stop, saving and changing chats do is in ``app.chat``, without Kit, where pytest covers
-it. Here is only what the user sees:
+What sending, Stop, saving and changing chats do is in ``app.chat``, and what is drawn of a chat in ``_plan``,
+both without Kit, where pytest covers them. The colors are in ``_theme``. Here is only what omni.ui needs:
     - Everything runs on Kit's main thread, and nothing blocks: each event is rendered as it arrives.
-    - "Saved chats" lists past sessions, newest first, with a title filter, Refresh,
-      Open and Delete (two clicks: Delete, then Confirm). "New chat" starts an empty
-      session. None of them runs while a turn is running.
+    - The header has the model in use, "Chats", "New" and the gear. The gear, and the model at its own tab,
+      turn the same window to the settings (``kit.settings``), and Back or the gear turn it to the chat. The
+      chat is only hidden meanwhile: an answer goes on, and the prompt and the scroll stay as they are.
+    - While other AIs can reach the open stage, a line below the header says so, and leads to that setting.
+    - "Chats" shows and hides the past sessions, newest first, with a title filter, Refresh, Open and Delete
+      (two clicks: Delete, then Confirm). "New" starts an empty session. None of them runs while a turn is
+      running.
     - omni.ui cannot show some text: all of it goes through ``displayable``. Any other error is
       logged and reported in a notice by the controller (``ChatController._render``).
-    - While stage changes are approved for the session, a row says so and "Ask again" withdraws it.
-    - The transcript has a widget for each block of text. Of a long chat it keeps only the newest turns,
-      and its first line says so. ``_transcript`` decides which, without Kit.
+    - While stage changes are approved for the session or by the settings, a row says that they run without
+      asking, and "Ask again" withdraws it.
+    - The approval of a change is asked in a card at the end of the chat (``approval.ApprovalCard``). When it
+      comes up, the window comes to the front and turns to the chat, and what was typed stays, also in the
+      settings. While it waits, the saved chats give their room to it, the header and the status say so, a
+      new line of the chat does not push it away, and "Show it" leads back to it. ``app.window_approval``
+      decides all of it: here is only how it is drawn, and where it is now (``question_sight``).
+    - What went wrong is told in a card at the end of the chat, above that question (``problems``). "Open
+      settings" on it goes to the tab with what can help. It is not there in a window without settings.
+    - In a narrow window, a ``ui.Label`` wraps. A button and a folded line cannot, so their text is cut to the
+      width of the window (``_display.fitted``), again each time it changes.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from dataclasses import replace
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from functools import partial
+from typing import cast
 
 from omni import ui
 
-from ..agent.events import (
-    AgentEvent,
-    HistoryShortened,
-    RetryScheduled,
-    RoundStarted,
-    ToolCallFinished,
-    ToolCallStarted,
-    TurnFinished,
-    answer_notice,
-    retry_text,
-    shortened_text,
-)
-from ..app.chat import DISCARD_LABEL, END_NOTICES, ChatController, ChatView
+from ..agent.events import AgentEvent
+from ..app.chat import DISCARD_LABEL, ChatController, ChatView
 from ..app.history import SessionSummary
+from ..app.panel_state import Tab
+from ..app.problems import Problem
 from ..app.sessions import describe_session, filter_sessions
-from ..domain.events import ReasoningDelta, TextDelta
+from ..app.settings_panel import SettingsController
+from ..app.window_approval import Question, QuestionView, Sight, WindowApproval, status_while_asking
 from ..domain.messages import Message
-from ._display import displayable
-from ._transcript import Block, result_blocks, saved_blocks, shortened, user_blocks
+from ._display import CHARACTER_PX, displayable, fitted
+from ._plan import Canvas, Item, Shape, TranscriptPlan
+from ._theme import SETTINGS_ICON, STYLE, WINDOW_STYLE
+from .approval import ApprovalCard
+from .problems import ProblemCards
+from .settings import WAITING_TITLE, SettingsPage
 
 WINDOW_TITLE = "LM Chat"
+PROMPT_HINT = "Ask about the stage"
+NO_MODEL = "No model"
+OTHER_AIS_ON = "Other AIs: on"
 
-_STYLE = {
-    "Label::role": {"color": 0xFFB0B0B0, "font_size": 14},
-    "Label::status": {"color": 0xFFA0A0A0},
-    "Label::reasoning": {"color": 0xFF909090},
-    "Label::tool": {"color": 0xFFD0A060},
-    "Label::error": {"color": 0xFF5050FF},
-    "Label::untrusted": {"color": 0xFF40A0FF},
-    "Label::notice": {"color": 0xFF40C0FF},
-    "Button::current_session": {"background_color": 0xFF5A4A2A},
-}
+_WIDTH = 480
+_MARGIN = 10
+_GAP = 4
+_CARD_WIDTH = 85  # percent of the transcript, for what the user sent
+_CHATS_WIDTH = 50
+_NEW_WIDTH = 42
+_GEAR_WIDTH = 34
+_DELETE_WIDTH = 60
+_CONFIRM_WIDTH = 66
+_CANCEL_WIDTH = 60
+_SHOW_WIDTH = 64
+_OTHER_AIS_WIDTH = 106
+_SCROLLBAR = 12
+_BUTTON_PADDING = 14
+# What is not text in a window, in each line whose text has to fit: the rest is for the text.
+_AROUND_MODEL = _MARGIN + 58 + _CHATS_WIDTH + _NEW_WIDTH + _GEAR_WIDTH + 6 * _GAP + _BUTTON_PADDING
+_AROUND_FOLD = 2 * _MARGIN + _SCROLLBAR + 28  # the arrow
+_AROUND_CHAT = 2 * _MARGIN + _SCROLLBAR + _BUTTON_PADDING
+_AROUND_CARD = 2 * _MARGIN + _SCROLLBAR
 
 
-class TranscriptEntry:
-    """One block of the transcript with its label, which is created in the current omni.ui container."""
+@contextmanager
+def _margins() -> Generator[None]:
+    """Some room at both sides of one widget."""
+    with ui.HStack(height=0):
+        ui.Spacer(width=_MARGIN)
+        yield
+        ui.Spacer(width=_MARGIN)
 
-    def __init__(self, block: Block) -> None:
-        self.block = block
-        self.label = ui.Label(
-            displayable(block.text), name=block.style, word_wrap=True, hide_text_after_hash=False, height=0
+
+class _Text:
+    """A message or a notice of the transcript, created in the current omni.ui container."""
+
+    def __init__(self, item: Item) -> None:
+        self._item = item
+        if item.shape is Shape.CARD:
+            self._draw_card()
+        else:
+            self._draw_label(item.blocks[-1].style)
+
+    def _draw_card(self) -> None:
+        with (
+            ui.Stack(ui.Direction.RIGHT_TO_LEFT, height=0),
+            ui.ZStack(width=ui.Percent(_CARD_WIDTH), height=0),
+        ):
+            ui.Rectangle(name="user")
+            self._draw_label("user")
+
+    def _draw_label(self, name: str) -> None:
+        self._label = ui.Label(
+            displayable(self._item.text),
+            name=name,
+            word_wrap=True,
+            hide_text_after_hash=False,
+            height=0,
         )
 
-    @property
-    def text(self) -> str:
-        """The text the label shows now."""
-        text: str = self.label.text
-        return text
+    def texts(self) -> list[str]:
+        """The text of each block. The last one is what the label shows now."""
+        shown: str = self._label.text
+        headings = [displayable(block.text) for block in self._item.blocks[:-1]]
+        return [*headings, shown.removeprefix(self._item.lead)]
 
-    def append(self, text: str) -> None:
-        """Append streamed ``text``."""
-        # As received: a surrogate pair can be split between two deltas.
-        self.block = replace(self.block, text=self.block.text + text)
-        self.label.text = displayable(self.block.text)
+    def scroll_here(self) -> None:
+        """Bring its end into view."""
+        self._label.scroll_here_y(1.0)
+
+    def set_width(self, width: float) -> None:
+        """Nothing to do: the label wraps."""
+
+    def changed(self) -> None:
+        """Show the text that the item has now."""
+        self._label.text = displayable(self._item.text)
+
+    def destroy(self) -> None:
+        """Nothing to do: it has no callbacks."""
 
 
-class ChatWindow(ChatView):
-    """The ``LM Chat`` window: saved chats, transcript, status, prompt, New chat, Send, Stop.
+class _Fold:
+    """A folded line of the transcript, created in the current omni.ui container.
 
-    ``build_section`` draws one more section, below the saved chats (``kit.live``).
+    Its content is built when the user unfolds it (``build_fn``), so a long result costs no label before.
     """
 
-    def __init__(self, controller: ChatController, build_section: Callable[[], None] | None = None) -> None:
+    def __init__(self, item: Item, width: float) -> None:
+        self._item = item
+        self._width = width
+        self._label: ui.Label | None = None  # the text of reasoning, which grows
+        self._frame = ui.CollapsableFrame(
+            item.title(width), collapsed=True, height=0, identifier="lm_chat_fold"
+        )
+        self._frame.set_build_fn(self._build)
+        self._frame.set_collapsed_changed_fn(self._on_collapsed_changed)
+
+    def _build(self) -> None:
+        self._label = None
+        if self._frame.collapsed:
+            return
+        with ui.VStack(height=0, spacing=_GAP):
+            for block in self._item.blocks:
+                self._label = ui.Label(
+                    displayable(block.text),
+                    name=block.style,
+                    word_wrap=True,
+                    hide_text_after_hash=False,
+                    height=0,
+                )
+
+    def _on_collapsed_changed(self, collapsed: bool) -> None:
+        if not collapsed:
+            self._frame.rebuild()
+
+    def texts(self) -> list[str]:
+        """The text of each block, folded or not."""
+        return [displayable(block.text) for block in self._item.blocks]
+
+    def scroll_here(self) -> None:
+        """Bring its end into view."""
+        self._frame.scroll_here_y(1.0)
+
+    def set_width(self, width: float) -> None:
+        """Fit the line in ``width``."""
+        self._width = width
+        title = self._item.title(width)
+        if self._frame.title != title:
+            self._frame.title = title
+
+    def changed(self) -> None:
+        """Show what the item has now. Of the content, only what is unfolded."""
+        self.set_width(self._width)
+        if self._frame.collapsed:
+            return
+        if self._item.shape is Shape.STEPS:
+            self._frame.rebuild()
+        elif self._label is not None:
+            self._label.text = displayable(self._item.blocks[-1].text)
+
+    def destroy(self) -> None:
+        """Let go of the callbacks, which refer back to this object and would keep the widget alive."""
+        self._label = None
+        self._frame.destroy()
+
+
+class _TranscriptCanvas(Canvas):
+    """Draws the items of the chat, in the current omni.ui container. ``width`` is for the folded lines.
+
+    Below them there is room for the cards about problems, and for the card of a question, so that it is
+    always the last thing, also when a notice comes while it waits.
+    """
+
+    def __init__(
+        self,
+        width: float,
+        try_again: Callable[[Problem], None],
+        on_fix: Callable[[Tab], None] | None,
+    ) -> None:
+        self._scroll = ui.ScrollingFrame(
+            horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
+            identifier="lm_chat_transcript_scroll",
+        )
+        with self._scroll, _margins(), ui.VStack(height=0, spacing=10):
+            self._column = ui.VStack(height=0, spacing=10, identifier="lm_chat_transcript")
+            self.problems = ProblemCards(try_again, on_fix)
+            self._card_room = ui.VStack(height=0, visible=False)
+        self._width = width
+        self._drawn: dict[Item, _Text | _Fold] = {}
+        self._card: ApprovalCard | None = None
+        self.card_in_sight = True
+        """Whether a line that comes above the card brings it into sight again. Not while the user reads."""
+
+    def clear(self) -> None:
+        """See ``Canvas.clear``."""
+        self._column.clear()
+        for drawn in self._drawn.values():
+            drawn.destroy()
+        self._drawn.clear()
+
+    def add(self, item: Item) -> None:
+        """See ``Canvas.add``."""
+        with self._column:
+            drawn = _Fold(item, self._width) if item.folds else _Text(item)
+        self._drawn[item] = drawn
+        if self._card is None:
+            (self.problems if self.problems.shown else drawn).scroll_here()
+        elif self.card_in_sight:
+            self._card.scroll_here(end=False)
+
+    def changed(self, item: Item) -> None:
+        """See ``Canvas.changed``."""
+        self._drawn[item].changed()
+
+    def set_width(self, width: float) -> None:
+        """Fit the folded lines in ``width``."""
+        self._width = width
+        for drawn in self._drawn.values():
+            drawn.set_width(width)
+
+    def texts(self, item: Item) -> list[str]:
+        """The text of each block of ``item``, as shown now."""
+        return self._drawn[item].texts()
+
+    @property
+    def card(self) -> ApprovalCard | None:
+        """The card of the question that is open."""
+        return self._card
+
+    def show_card(self, question: Question, approval: WindowApproval, width: float) -> None:
+        """Draw the card, ``width`` points wide, and scroll to its start."""
+        self.hide_card()
+        self._card_room.visible = True
+        with self._card_room:
+            self._card = ApprovalCard(question, approval, width)
+        self.card_in_sight = True
+        self._card.scroll_here(end=False)
+
+    def hide_card(self) -> None:
+        """Take the card away."""
+        card, self._card = self._card, None
+        if card is not None:
+            card.destroy()
+        self._card_room.visible = False
+        self._card_room.clear()
+
+    def sight(self) -> Sight:
+        """Where the card is, if the window shows the chat."""
+        if self._card is None:
+            return Sight(None)
+        below = cast(float, self._scroll.scroll_y_max - self._scroll.scroll_y)
+        room = cast(float, self._scroll.computed_height)
+        return Sight(self._card.place, below=below, height=self._card.height, room=room)
+
+
+class ChatWindow(ChatView, QuestionView):
+    """The ``LM Chat`` window: the chat, and the settings in its place while the user is there.
+
+    The chat has the header, the saved chats, the transcript, the status, the prompt, Send and Stop.
+    ``approval`` asks the user in this window. Without ``settings`` there is no gear, the header does not name
+    the model, and the card of a problem has no "Open settings".
+    """
+
+    def __init__(
+        self,
+        controller: ChatController,
+        *,
+        approval: WindowApproval | None = None,
+        settings: SettingsController | None = None,
+    ) -> None:
         self._controller = controller
-        self._entries: list[TranscriptEntry] = []
-        self._streaming: TranscriptEntry | None = None
-        self._reasoning: TranscriptEntry | None = None
         self._prompt = ui.SimpleStringModel("")
         self._filter = ui.SimpleStringModel("")
         self._sessions: tuple[SessionSummary, ...] = ()
@@ -99,74 +314,121 @@ class ChatWindow(ChatView):
         self._listed: tuple[str, ...] = ()
         self._armed_delete: str | None = None
         self._shown: tuple[SessionSummary, ...] = ()
+        self._rows: list[tuple[ui.Button, str, float]] = []  # each with its whole text, and what is around it
+        self._chats: ui.VStack | None = None
         self._session_list: ui.Frame | None = None
-        self._window = ui.Window(WINDOW_TITLE, width=480, height=640)
-        with self._window.frame, ui.VStack(spacing=6, style=_STYLE):
-            if controller.sessions is not None:
-                self._build_saved_chats()
-            if build_section is not None:
-                build_section()
-            with ui.ScrollingFrame(
-                horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
-                identifier="lm_chat_transcript_scroll",
-            ):
-                self._transcript = ui.VStack(height=0, spacing=8, identifier="lm_chat_transcript")
-            # Between the transcript, which gives up the room, and the prompt. While the transcript has
-            # enough room to give, showing the offer moves neither New chat nor the saved chats. In a
-            # short window, or with the list open and several long unsaved prompts, it can move them.
-            self._discard_offer = ui.VStack(height=0, spacing=4, visible=False)
-            with self._discard_offer:
-                self._discard_text = ui.Label(
-                    "",
-                    name="notice",
-                    height=0,
-                    word_wrap=True,
-                    hide_text_after_hash=False,
-                    identifier="lm_chat_discard_text",
-                )
-                with ui.HStack(height=0, spacing=8):
-                    ui.Spacer()
-                    ui.Button(
-                        "Keep this chat",
-                        width=120,
-                        identifier="lm_chat_keep",
-                        clicked_fn=controller.withdraw_discard,
-                    )
-                    ui.Button(
-                        DISCARD_LABEL,
-                        width=160,
-                        identifier="lm_chat_discard",
-                        clicked_fn=self._on_discard,
-                    )
-            self._approval_row = ui.HStack(
-                height=0, spacing=8, visible=False, identifier="lm_chat_session_approval"
-            )
-            with self._approval_row:
-                ui.Label("Stage changes are approved for this session.", name="notice", word_wrap=True)
-                ui.Button(
-                    "Ask again", width=90, identifier="lm_chat_ask_again", clicked_fn=controller.ask_again
-                )
-            self._status = ui.Label(
-                "",
-                name="status",
-                height=0,
-                word_wrap=True,
-                hide_text_after_hash=False,
-                identifier="lm_chat_status",
-            )
-            ui.StringField(self._prompt, multiline=True, height=ui.Pixel(72), identifier="lm_chat_prompt")
-            with ui.HStack(height=0, spacing=8):
-                ui.Button("New chat", width=90, identifier="lm_chat_new", clicked_fn=self._on_new_chat)
-                ui.Spacer()
-                ui.Button("Stop", width=90, identifier="lm_chat_stop", clicked_fn=self._on_stop)
-                ui.Button("Send", width=90, identifier="lm_chat_send", clicked_fn=self._on_send)
+        self._model = ""
+        self._pill: ui.Button | None = None
+        self._approval = approval
+        self._status_text = ""
+        self._chats_were_open = False  # when the question came up
+        self._window = ui.Window(
+            WINDOW_TITLE,
+            width=_WIDTH,
+            height=640,
+            padding_x=0,
+            padding_y=0,
+            # Folded into its title bar, it would count as visible, and a question would wait unseen.
+            flags=ui.WINDOW_FLAGS_NO_COLLAPSE,
+        )
+        self._width = cast(float, self._window.width)
+        self._window.frame.set_style(WINDOW_STYLE)
+        self._settings: SettingsPage | None = None
+        self._settings_frame: ui.Frame | None = None
+        if settings is not None:
+            self._settings = SettingsPage(settings, self._width, self.close_settings)
+        on_fix = None if settings is None else self.open_settings
+        with self._window.frame, ui.ZStack(style=STYLE):
+            self._chat_page = ui.VStack(spacing=6, identifier="lm_chat_page")
+            with self._chat_page:
+                self._build_header()
+                if controller.sessions is not None:
+                    self._build_saved_chats()
+                self._canvas = _TranscriptCanvas(self._width - _AROUND_FOLD, self._on_try_again, on_fix)
+                self._build_discard_offer()
+                self._build_approval_row()
+                self._build_status()
+                self._build_prompt()
+            if self._settings is not None:  # omni.ui calls ``build`` when the frame can first be seen
+                self._settings_frame = ui.Frame(visible=False, build_fn=self._settings.build)
+        self._plan = TranscriptPlan(self._canvas)
+        self._window.set_width_changed_fn(self._on_width_changed)
+        self._window.set_visibility_changed_fn(self._on_visibility_changed)
         self._filter_sub: int | None = self._filter.add_value_changed_fn(self._on_filter_changed)
+        self._prompt_sub: int | None = self._prompt.add_value_changed_fn(self._on_prompt_changed)
         controller.bind_view(self)
+        if approval is not None:
+            approval.bind_view(self)
+
+    def _build_header(self) -> None:
+        with ui.VStack(height=0):
+            self._build_bar()
+            self._other_ais = ui.ZStack(height=26, visible=False)
+            with self._other_ais:
+                ui.Rectangle(name="bar")
+                with ui.HStack():
+                    ui.Spacer(width=_MARGIN - _GAP)
+                    ui.Button(
+                        OTHER_AIS_ON,
+                        name="bar",
+                        width=_OTHER_AIS_WIDTH,
+                        tooltip="They can read the open stage, and ask you for changes",
+                        identifier="lm_chat_other_ais",
+                        clicked_fn=partial(self.open_settings, Tab.MCP),
+                    )
+                    ui.Spacer()
+
+    def _build_bar(self) -> None:
+        with ui.ZStack(height=40):
+            ui.Rectangle(name="bar")
+            with ui.HStack(spacing=_GAP):
+                ui.Spacer(width=_MARGIN - _GAP)
+                self._title = ui.Label("LM Chat", name="title", width=0)
+                self._waiting = ui.Label(
+                    WAITING_TITLE, name="waiting", width=0, visible=False, identifier="lm_chat_waiting"
+                )
+                if self._settings is not None:
+                    self._pill = ui.Button(
+                        "",
+                        name="pill",
+                        width=0,
+                        identifier="lm_chat_model",
+                        clicked_fn=partial(self.open_settings, Tab.MODEL),
+                    )
+                ui.Spacer()
+                if self._controller.sessions is not None:
+                    ui.Button(
+                        "Chats",
+                        name="bar",
+                        width=_CHATS_WIDTH,
+                        identifier="lm_chat_chats",
+                        clicked_fn=self._on_chats,
+                    )
+                ui.Button(
+                    "New",
+                    name="bar",
+                    width=_NEW_WIDTH,
+                    tooltip="New chat",
+                    identifier="lm_chat_new",
+                    clicked_fn=self._on_new_chat,
+                )
+                if self._settings is not None:
+                    ui.Button(
+                        "",
+                        name="bar",
+                        width=_GEAR_WIDTH,
+                        image_url=SETTINGS_ICON,
+                        image_width=18,
+                        image_height=18,
+                        tooltip="Settings",
+                        identifier="lm_chat_settings",
+                        clicked_fn=self.open_settings,
+                    )
 
     def _build_saved_chats(self) -> None:
-        frame = ui.CollapsableFrame("Saved chats", collapsed=True, height=0, identifier="lm_chat_saved_chats")
-        with frame, ui.VStack(height=0, spacing=4):
-            with ui.HStack(height=0, spacing=4):
+        self._chats = panel = ui.VStack(height=0, visible=False, identifier="lm_chat_saved_chats")
+        with panel, _margins(), ui.VStack(height=0, spacing=_GAP):
+            with ui.HStack(height=0, spacing=_GAP):
                 ui.Label("Filter", width=40)
                 ui.StringField(self._filter, identifier="lm_chat_session_filter")
                 ui.Button("Refresh", width=70, identifier="lm_chat_refresh", clicked_fn=self._on_refresh)
@@ -178,6 +440,109 @@ class ChatWindow(ChatView):
                 # which clearing a container inside its own event cannot do.
                 self._session_list = ui.Frame(height=0, build_fn=self._build_session_rows)
 
+    def _build_discard_offer(self) -> None:
+        # Below the transcript, which gives up the room.
+        self._discard_offer = ui.VStack(height=0, visible=False)
+        with self._discard_offer, _margins(), ui.ZStack(height=0):
+            ui.Rectangle(name="ask")
+            with ui.VStack(height=0):
+                ui.Spacer(height=_MARGIN)
+                with _margins(), ui.VStack(height=0, spacing=8):
+                    self._discard_text = ui.Label(
+                        "",
+                        name="ask",
+                        height=0,
+                        word_wrap=True,
+                        hide_text_after_hash=False,
+                        identifier="lm_chat_discard_text",
+                    )
+                    with ui.HStack(height=0, spacing=8):
+                        ui.Spacer()
+                        ui.Button(
+                            "Keep this chat",
+                            name="approve",
+                            width=106,
+                            identifier="lm_chat_keep",
+                            clicked_fn=self._controller.withdraw_discard,
+                        )
+                        ui.Button(
+                            DISCARD_LABEL,
+                            name="deny",
+                            width=150,
+                            identifier="lm_chat_discard",
+                            clicked_fn=self._on_discard,
+                        )
+                ui.Spacer(height=_MARGIN)
+
+    def _build_approval_row(self) -> None:
+        self._approval_row = ui.HStack(
+            height=0, spacing=8, visible=False, identifier="lm_chat_session_approval"
+        )
+        with self._approval_row:
+            ui.Spacer(width=_MARGIN - 8)
+            ui.Label("Stage changes run without asking.", name="notice", word_wrap=True)
+            ui.Button(
+                "Ask again",
+                width=90,
+                identifier="lm_chat_ask_again",
+                clicked_fn=self._controller.ask_again,
+            )
+            ui.Spacer(width=_MARGIN - 8)
+
+    def _build_status(self) -> None:
+        with _margins(), ui.HStack(height=0, spacing=8):
+            self._status = ui.Label(
+                "",
+                name="status",
+                height=0,
+                word_wrap=True,
+                hide_text_after_hash=False,
+                identifier="lm_chat_status",
+            )
+            self._show_it = ui.Button(
+                "Show it",
+                width=_SHOW_WIDTH,
+                height=24,
+                visible=False,
+                tooltip="Go to the question",
+                identifier="lm_chat_show_question",
+                clicked_fn=self._on_show_question,
+            )
+
+    def _build_prompt(self) -> None:
+        with ui.ZStack(height=0):
+            ui.Rectangle(name="bar")
+            with ui.VStack(height=0):
+                ui.Spacer(height=_MARGIN)
+                with ui.HStack(height=ui.Pixel(72), spacing=8):
+                    ui.Spacer(width=2)
+                    with ui.ZStack():
+                        ui.Rectangle(name="prompt")
+                        # Behind the field, which has no background: the field gets the clicks, and omni.ui
+                        # would draw a multiline one over it anyway.
+                        self._hint = ui.Label(PROMPT_HINT, name="hint", alignment=ui.Alignment.LEFT_TOP)
+                        ui.StringField(
+                            self._prompt, multiline=True, name="prompt", identifier="lm_chat_prompt"
+                        )
+                    with ui.VStack(width=64):
+                        self._stop = ui.Button(
+                            "Stop",
+                            height=34,
+                            visible=False,
+                            identifier="lm_chat_stop",
+                            clicked_fn=self._on_stop,
+                        )
+                        ui.Spacer()
+                        ui.Button(
+                            "Send",
+                            name="send",
+                            height=34,
+                            identifier="lm_chat_send",
+                            clicked_fn=self._on_send,
+                        )
+                    ui.Spacer(width=2)
+                ui.Spacer(height=_MARGIN)
+
     def prompt_text(self) -> str:
         """Text in the prompt field."""
         text: str = self._prompt.get_value_as_string()
@@ -186,6 +551,11 @@ class ChatWindow(ChatView):
     def set_prompt_text(self, text: str) -> None:
         """Replace the text in the prompt field."""
         self._prompt.set_value(text)
+
+    def hint_shown(self) -> bool:
+        """True while the prompt says what it is for, because it is empty."""
+        shown: bool = self._hint.visible
+        return shown
 
     def session_filter(self) -> str:
         """Text of the saved-chats filter."""
@@ -197,8 +567,17 @@ class ChatWindow(ChatView):
         self._filter.set_value(text)
 
     def transcript(self) -> tuple[tuple[str, str], ...]:
-        """``(kind, text)`` of every rendered block, as shown now."""
-        return tuple((entry.block.kind, entry.text) for entry in self._entries)
+        """``(kind, text)`` of every block, as shown now, or as it would be if its line were unfolded."""
+        return tuple(
+            (block.kind, text)
+            for item in self._plan.items
+            for block, text in zip(item.blocks, self._canvas.texts(item), strict=True)
+        )
+
+    def saved_chats_shown(self) -> bool:
+        """True while the list of saved chats is open."""
+        shown: bool = self._chats is not None and self._chats.visible
+        return shown
 
     def listed_sessions(self) -> tuple[str, ...]:
         """Ids of the saved sessions the list shows now, in order."""
@@ -210,9 +589,53 @@ class ChatWindow(ChatView):
         return text
 
     def session_approval_shown(self) -> bool:
-        """True while the window says that stage changes are approved for this session."""
+        """True while the window says that stage changes run without asking."""
         shown: bool = self._approval_row.visible
         return shown
+
+    def stop_shown(self) -> bool:
+        """True while the window offers Stop."""
+        shown: bool = self._stop.visible
+        return shown
+
+    def status_text(self) -> str:
+        """The status line, as shown now."""
+        text: str = self._status.text
+        return text
+
+    def question_ready(self) -> bool:
+        """True while a click on the buttons of a question counts."""
+        card = self._canvas.card
+        return card is not None and card.ready
+
+    def way_back_shown(self) -> bool:
+        """True while the window offers to go back to the question."""
+        shown: bool = self._show_it.visible
+        return shown
+
+    def settings_shown(self) -> bool:
+        """True while the settings are in the place of the chat."""
+        shown: bool = self._settings_frame is not None and self._settings_frame.visible
+        return shown
+
+    def other_ais_shown(self) -> bool:
+        """True while the chat says that other AIs can reach the open stage."""
+        shown: bool = self._other_ais.visible
+        return shown
+
+    def open_settings(self, tab: Tab | None = None) -> None:
+        """Turn the window to the settings, at ``tab`` if given. The chat goes on behind them."""
+        if self._settings is not None:
+            self._settings.open(tab)
+            self._turn_to_settings(True)
+
+    def close_settings(self) -> None:
+        """Turn the window to the chat. What was changed and not applied is there the next time."""
+        self._leave_settings()
+
+    def show_other_ais(self, on: bool) -> None:
+        """Say whether other AIs can reach the open stage: a server that is on must be seen."""
+        self._other_ais.visible = on
 
     def show(self) -> None:
         """Make the window visible and focused."""
@@ -222,29 +645,41 @@ class ChatWindow(ChatView):
     def destroy(self) -> None:
         """Detach from the controller and release the window."""
         self._controller.bind_view(None)
-        # The filter callback refers back to this object; left in place, it keeps the window alive.
+        if self._approval is not None:
+            self._approval.bind_view(None)
+        # These callbacks refer back to this object; left in place, they keep the window alive.
         if self._filter_sub is not None:
             self._filter.remove_value_changed_fn(self._filter_sub)
             self._filter_sub = None
-        self._streaming = None
-        self._reasoning = None
-        self._entries.clear()
+        if self._prompt_sub is not None:
+            self._prompt.remove_value_changed_fn(self._prompt_sub)
+            self._prompt_sub = None
+        self._plan.clear()
+        self._canvas.hide_card()
+        self._canvas.problems.destroy()
+        self._canvas.clear()
+        self._rows.clear()
+        if self._settings is not None:
+            self._settings.destroy()
+            self._settings = None
+        if self._settings_frame is not None:
+            self._settings_frame.destroy()
+            self._settings_frame = None
+        self._chats = None
         self._session_list = None
+        self._pill = None
         self._window.destroy()
 
     # ChatView
 
     def set_status(self, text: str) -> None:
         """See ``ChatView.set_status``."""
-        self._status.text = displayable(text)
+        self._status_text = text
+        self._show_status()
 
     def turn_started(self, user_text: str) -> None:
         """See ``ChatView.turn_started``. The oldest turns make room for this one if there are too many."""
-        if (newest := shortened([entry.block for entry in self._entries])) is not None:
-            self._draw(newest)
-        self._add_blocks(user_blocks(user_text))
-        self._streaming = None
-        self._reasoning = None
+        self._plan.turn_started(user_text)
 
     def message_not_sent(self, user_text: str, reason: str) -> None:
         """See ``ChatView.message_not_sent``. The text goes before what was typed meanwhile."""
@@ -254,46 +689,23 @@ class ChatWindow(ChatView):
 
     def show_event(self, event: AgentEvent) -> None:
         """See ``ChatView.show_event``."""
-        if isinstance(event, TextDelta):
-            if self._streaming is None:
-                self._add("Assistant", "role")
-                self._streaming = self._add("", "assistant")
-            self._streaming.append(event.text)
-        elif isinstance(event, ReasoningDelta):
-            if self._reasoning is None:
-                self._reasoning = self._add("", "reasoning", style_name="reasoning")
-            self._reasoning.append(event.text)
-        elif isinstance(event, RoundStarted):
-            self._streaming = None
-            self._reasoning = None
-        elif isinstance(event, RetryScheduled):
-            self._add(retry_text(event), "notice", style_name="notice")
-        elif isinstance(event, HistoryShortened):
-            self._reasoning = None  # what the request that did not fit had shown stays above the notice
-            self._add(shortened_text(event), "notice", style_name="notice")
-        elif isinstance(event, ToolCallStarted):
-            self._add(f"Tool call: {event.call.name} ({event.effect.value})", "tool", style_name="tool")
-        elif isinstance(event, ToolCallFinished):
-            self._add_blocks(result_blocks(event.result))
-        else:
-            self._show_turn_end(event)
+        self._plan.show_event(event)
 
     def turn_stopped(self) -> None:
         """See ``ChatView.turn_stopped``."""
-        self._add("Stopped by the user.", "notice", style_name="notice")
+        self._plan.turn_stopped()
 
     def turn_failed(self, message: str) -> None:
         """See ``ChatView.turn_failed``."""
-        self._add(message, "error", style_name="error")
+        self._plan.turn_failed(message)
 
     def show_notice(self, text: str) -> None:
         """See ``ChatView.show_notice``."""
-        self._add(text, "notice", style_name="notice")
+        self._plan.notice(text)
 
     def show_messages(self, messages: Sequence[Message]) -> None:
-        """See ``ChatView.show_messages``, and ``saved_blocks`` for what is shown of them."""
-        blocks = saved_blocks(messages)
-        self._draw(shortened(blocks) or blocks)
+        """See ``ChatView.show_messages``."""
+        self._plan.show_messages(messages)
 
     def show_sessions(self, sessions: Sequence[SessionSummary], current_id: str) -> None:
         """See ``ChatView.show_sessions``."""
@@ -312,7 +724,89 @@ class ChatWindow(ChatView):
         """See ``ChatView.show_session_approval``."""
         self._approval_row.visible = active
 
+    def show_model(self, description: str) -> None:
+        """See ``ChatView.show_model``."""
+        self._model = displayable(description)
+        self._fit_model()
+
+    def show_busy(self, busy: bool) -> None:
+        """See ``ChatView.show_busy``."""
+        self._stop.visible = busy
+
+    def show_problems(self, problems: Sequence[Problem]) -> None:
+        """See ``ChatView.show_problems``."""
+        self._canvas.problems.show(problems)
+
+    # QuestionView
+
+    def show_question(self, question: Question) -> None:
+        """See ``QuestionView.show_question``."""
+        if self._approval is None:
+            raise RuntimeError("a question for a window that has no gate")
+        self._leave_settings(typed_stays=True)  # it was not the user who left
+        self._canvas.show_card(question, self._approval, self._width - _AROUND_CARD)
+        self._show_waiting(True)
+        self.show()
+
+    def question_sight(self) -> Sight:
+        """See ``QuestionView.question_sight``."""
+        if not self._window.visible:  # it is, also behind another tab: this is what its close button does
+            return Sight(None, closed=True)
+        return Sight(None) if self.settings_shown() else self._canvas.sight()
+
+    def update_question(self, *, ready: bool, out_of_sight: bool) -> None:
+        """See ``QuestionView.update_question``."""
+        if self._canvas.card is not None:
+            self._canvas.card.set_ready(ready)
+        self._canvas.card_in_sight = not out_of_sight
+        self._show_it.visible = out_of_sight
+
+    def scroll_to_question(self, *, end: bool) -> None:
+        """See ``QuestionView.scroll_to_question``."""
+        if self._canvas.card is not None:
+            self._canvas.card.scroll_here(end=end)
+
+    def hide_question(self) -> None:
+        """See ``QuestionView.hide_question``."""
+        self._canvas.hide_card()
+        self._show_waiting(False)
+
     # Rendering
+
+    def _turn_to_settings(self, to_settings: bool) -> None:
+        self._chat_page.visible = not to_settings
+        if self._settings_frame is not None:
+            self._settings_frame.visible = to_settings
+
+    def _leave_settings(self, *, typed_stays: bool = False) -> None:
+        if self._settings is not None and self.settings_shown():
+            self._settings.leave(typed_stays=typed_stays)
+            self._turn_to_settings(False)
+
+    def _show_waiting(self, waiting: bool) -> None:
+        """Say in the header and in the status that the user has to answer, or stop saying it."""
+        self._waiting.visible = waiting
+        self._title.visible = not waiting
+        if self._pill is not None:
+            self._pill.visible = not waiting
+        if self._settings is not None:
+            self._settings.show_waiting(waiting)
+        # Open, the list can leave no room for the card. It comes back as it was.
+        if self._chats is not None:
+            shown = self.saved_chats_shown()
+            self._chats.visible = not waiting and (shown or self._chats_were_open)
+            self._chats_were_open = waiting and shown
+        self._show_it.visible = False
+        self._show_status()
+
+    def _show_status(self) -> None:
+        asking = self._canvas.card is not None
+        text = status_while_asking(self._status_text) if asking else self._status_text
+        self._status.text = displayable(text)
+
+    def _fit_model(self) -> None:
+        if self._pill is not None:  # its end says more than its middle: the size, or the version
+            self._pill.text = fitted(self._model or NO_MODEL, self._width - _AROUND_MODEL, keep_end=True)
 
     def _render_sessions(self) -> None:
         if self._session_list is None:
@@ -322,67 +816,71 @@ class ChatWindow(ChatView):
         self._session_list.rebuild()
 
     def _build_session_rows(self) -> None:
+        self._rows.clear()
         with ui.VStack(height=0, spacing=2, identifier="lm_chat_sessions"):
             if not self._shown:
-                ui.Label("No saved chats." if not self._sessions else "No chat matches the filter.", height=0)
+                ui.Label(
+                    "No saved chats." if not self._sessions else "No chat matches the filter.",
+                    word_wrap=True,
+                    height=0,
+                )
             for summary in self._shown:
-                with ui.HStack(height=0, spacing=4):
-                    ui.Button(
-                        displayable(describe_session(summary)),
-                        name="current_session" if summary.id == self._current_id else "",
-                        identifier=f"lm_chat_open_{summary.id}",
-                        clicked_fn=partial(self._controller.open_session, summary.id),
-                    )
-                    if summary.id == self._armed_delete:
-                        ui.Button(
-                            "Confirm",
-                            width=70,
-                            identifier=f"lm_chat_confirm_delete_{summary.id}",
-                            clicked_fn=partial(self._on_confirm_delete, summary.id),
-                        )
-                        ui.Button("Cancel", width=60, clicked_fn=partial(self._on_arm_delete, None))
-                    else:
-                        ui.Button(
-                            "Delete",
-                            width=70,
-                            identifier=f"lm_chat_delete_{summary.id}",
-                            clicked_fn=partial(self._on_arm_delete, summary.id),
-                        )
+                self._build_session_row(summary)
 
-    def _show_turn_end(self, event: TurnFinished) -> None:
-        self._streaming = None
-        self._reasoning = None
-        if event.error is not None:
-            self._add(f"Provider error ({event.error.kind.value}): {event.error.message}", "error", "error")
-        if missing := answer_notice(event):
-            self._add(missing, "notice", style_name="notice")
-        notice = END_NOTICES.get(event.reason)
-        if notice:
-            self._add(notice, "notice", style_name="notice")
-
-    def _draw(self, blocks: Sequence[Block]) -> None:
-        """Show ``blocks`` in place of everything in the transcript."""
-        self._transcript.clear()
-        self._entries.clear()
-        self._streaming = None
-        self._reasoning = None
-        self._add_blocks(blocks)
-
-    def _add_blocks(self, blocks: Sequence[Block]) -> None:
-        for block in blocks:
-            self._add_block(block)
-
-    def _add(self, text: str, kind: str, style_name: str = "") -> TranscriptEntry:
-        return self._add_block(Block(kind, text, style_name))
-
-    def _add_block(self, block: Block) -> TranscriptEntry:
-        with self._transcript:
-            entry = TranscriptEntry(block)
-        self._entries.append(entry)
-        entry.label.scroll_here_y(1.0)
-        return entry
+    def _build_session_row(self, summary: SessionSummary) -> None:
+        armed = summary.id == self._armed_delete
+        text = displayable(describe_session(summary))
+        others = _CONFIRM_WIDTH + _CANCEL_WIDTH + 2 * _GAP if armed else _DELETE_WIDTH + _GAP
+        around = _AROUND_CHAT + others
+        with ui.HStack(height=0, spacing=_GAP):
+            button = ui.Button(
+                fitted(text, self._width - around),
+                name="current_session" if summary.id == self._current_id else "",
+                tooltip=text,
+                identifier=f"lm_chat_open_{summary.id}",
+                clicked_fn=partial(self._controller.open_session, summary.id),
+            )
+            self._rows.append((button, text, around))
+            if armed:
+                ui.Button(
+                    "Confirm",
+                    width=_CONFIRM_WIDTH,
+                    identifier=f"lm_chat_confirm_delete_{summary.id}",
+                    clicked_fn=partial(self._on_confirm_delete, summary.id),
+                )
+                ui.Button("Cancel", width=_CANCEL_WIDTH, clicked_fn=partial(self._on_arm_delete, None))
+            else:
+                ui.Button(
+                    "Delete",
+                    width=_DELETE_WIDTH,
+                    identifier=f"lm_chat_delete_{summary.id}",
+                    clicked_fn=partial(self._on_arm_delete, summary.id),
+                )
 
     # omni.ui callbacks (no running asyncio loop here)
+
+    def _on_width_changed(self, width: float) -> None:
+        if int(width / CHARACTER_PX) == int(self._width / CHARACTER_PX):
+            return  # it comes for each step of a drag, and no text can change
+        self._width = width
+        self._fit_model()
+        if self._settings is not None:
+            self._settings.set_width(width)
+        self._canvas.set_width(width - _AROUND_FOLD)
+        for button, text, around in self._rows:
+            button.text = fitted(text, width - around)
+
+    def _on_visibility_changed(self, visible: bool) -> None:
+        """The user closed the window: they left the settings, so no key and no token stays there.
+
+        Nor a key that was typed before a question of the chat took their place.
+        """
+        if not visible and self._settings is not None:
+            self._settings.leave()
+            self._turn_to_settings(False)
+
+    def _on_prompt_changed(self, _model: object) -> None:
+        self._hint.visible = not self.prompt_text()
 
     def _on_send(self) -> None:
         if self._controller.submit(self.prompt_text()) is not None:
@@ -390,6 +888,20 @@ class ChatWindow(ChatView):
 
     def _on_stop(self) -> None:
         self._controller.stop()
+
+    def _on_try_again(self, problem: Problem) -> None:
+        typed = self.prompt_text()
+        left = self._controller.try_again(problem, typed)
+        if left != typed:
+            self.set_prompt_text(left)
+
+    def _on_show_question(self) -> None:
+        if self._approval is not None:
+            self._approval.lead_back()
+
+    def _on_chats(self) -> None:
+        if self._chats is not None:
+            self._chats.visible = not self._chats.visible
 
     def _on_new_chat(self) -> None:
         self._controller.new_chat()

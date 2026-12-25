@@ -60,11 +60,10 @@ from .test_smoke import FakeServiceFactory, RecordingTool, ScriptedProvider
 
 _T = TypeVar("_T")
 
-_FRAME = f"{WINDOW_TITLE}//Frame/**/CollapsableFrame[*].identifier=='lm_chat_saved_chats'"
+_CHATS = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_chats'"
 _NEW = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_new'"
 _REFRESH = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_refresh'"
 _SEND = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_send'"
-_STOP = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_stop'"
 _DISCARD = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_discard'"
 _KEEP = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_keep'"
 _FAKE_KEY = "sk-lmchat-kit-test-placeholder"
@@ -164,8 +163,10 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         await asyncio.wait_for(turn, timeout=10)
 
     async def _open_saved_chats(self) -> None:
-        ui_test.find(_FRAME).widget.collapsed = False
+        self.assertFalse(self._extension.window.saved_chats_shown())
+        await ui_test.find(_CHATS).click()
         await ui_test.human_delay()
+        self.assertTrue(self._extension.window.saved_chats_shown())
 
     async def test_a_chat_is_saved_and_restored_after_a_reload(self) -> None:
         """A finished turn is written to the folder; a restart shows it again."""
@@ -196,7 +197,7 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         settings.write_text('{"save_history": false}', encoding="utf-8")
         await _restart(self._extension)
         self.assertIsNone(self._extension.controller.sessions)
-        self.assertIsNone(ui_test.find(_FRAME))
+        self.assertIsNone(ui_test.find(_CHATS))
         await self._connect(ScriptedProvider([_answer("Hello back.")]))
         await self._chat("Hello")
         self.assertEqual(self._files(), [])
@@ -634,6 +635,9 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
             finally:
                 logger.disabled = False
 
+        async def stop() -> None:
+            controller.stop()  # its button is not there, because nothing runs
+
         async def filter_the_list() -> None:
             window.set_session_filter("other")
             window.set_session_filter("")
@@ -647,7 +651,7 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
             ("reconnect", partial(reconnect, hanging)),
             ("send, then stop", send_and_stop),
             ("send, then crash", send_and_crash),
-            ("stop", partial(click, _STOP)),
+            ("stop", stop),
             ("first click on delete", partial(click, _button("delete", other))),
         ]
         with self._disk_full():

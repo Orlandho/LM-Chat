@@ -48,6 +48,7 @@ from orlandodorival.lm_chat.agent.untrusted import wrap_untrusted
 from orlandodorival.lm_chat.domain import (
     JsonObject,
     Message,
+    OldValue,
     SceneError,
     ToolArgumentError,
     ToolCall,
@@ -152,6 +153,30 @@ async def test_other_calls_wait_for_the_gate_which_sees_what_will_run(effect: To
     assert request == ApprovalRequest("c1", "act", effect, 'preview of act {"a": 1}', '{"a": 1}')
     assert (await ready.run()).kind is OutcomeKind.OK
     assert tool.calls == [{"a": 1}]
+
+
+async def test_what_there_is_now_is_read_when_the_gate_shows_the_call_and_not_before() -> None:
+    """A gate can let a call wait behind another one, or approve it in advance and show nothing."""
+    scene, gate = FakeScene(), FakeGate()
+    executor = ToolExecutor(make_scene_tools(scene), gate, scene.stage_key, timeout_s=None)
+    change = '{"ops": [{"action": "set_attribute", "path": "/A", "name": "size", "value": 2}]}'
+    await executor.prepare(ToolCall("c", "apply_scene_ops", change), executor.new_scope())
+    [request] = gate.requests
+    assert scene.read_before == []
+    scene.before = ({"value": OldValue(1)},)
+    title = "1 scene op(s), applied all or nothing as one undo step:"
+    assert request.text() == f"{title}\n1. Set /A: size 1 -> 2"
+    assert request.changes() == ("Set /A: size 1 -> 2",)
+    assert len(scene.read_before) == 2
+    assert request.summary == f"{title}\n1. set_attribute /A.size = 2"
+
+
+async def test_a_tool_without_changes_is_shown_by_its_preview() -> None:
+    host = Host(FakeTool("act", EXTERNAL))
+    await host.ready("act")
+    [request] = host.gate.requests
+    assert request.changes() == ()
+    assert request.text() == request.summary == "preview of act {}"
 
 
 async def test_a_read_tool_that_gets_the_arguments_of_a_change_changes_nothing() -> None:
@@ -631,6 +656,35 @@ async def test_a_stage_that_changes_while_the_gate_waits_stops_the_call() -> Non
     assert tool.calls == []
 
 
+@pytest.mark.parametrize(
+    ("tool", "on_stage"),
+    [
+        (FakeTool("t", WRITE), True),
+        (FakeTool("t", EXTERNAL, on_stage=True), True),
+        (FakeTool("t", EXTERNAL), False),
+    ],
+)
+async def test_the_gate_knows_which_calls_are_for_the_open_stage_and_can_take_its_question_back(
+    tool: FakeTool, on_stage: bool
+) -> None:
+    """The model is not told that a rule refused it, nor that the user said no: it hears of the stage."""
+
+    async def take_back() -> object:
+        host.stage = 2
+        return ApprovalDecision.AUTO_DENIED
+
+    host = Host(tool)
+    await host.ready("t")
+    assert host.gate.requests[0].on_stage is on_stage
+    host = Host(tool, gate=Gate(take_back))
+    outcome = await host.call("t")
+    if on_stage:
+        assert (outcome.kind, outcome.text) == (OutcomeKind.STAGE_CHANGED, STAGE_CHANGED_TEXT)
+    else:
+        assert (outcome.kind, outcome.text) == (OutcomeKind.AUTO_DENIED, AUTO_DENIED_TEXT)
+    assert tool.calls == []
+
+
 class _Opener(FakeTool):
     """Opens another stage as approved code can, and maybe suspends after it."""
 
@@ -675,6 +729,50 @@ async def test_an_approval_does_not_move_to_a_stage_that_another_call_of_the_sco
     assert host.scope.stage == host.stage == 2
     assert (await edit.run()).kind is OutcomeKind.STAGE_CHANGED
     assert write.calls == []
+
+
+# What the user said to the question before (LMCHAT-132) --------------------------------------
+
+
+async def test_a_question_knows_the_answer_to_the_one_before_it_in_its_turn_only() -> None:
+    asked: list[ApprovalDecision | None] = []
+
+    class Next(ApprovalGate):
+        """The user, or what decides instead of them, says ``answer``. None: the question is taken back."""
+
+        by, answer = DecidedBy.USER, ApprovalDecision.APPROVED
+
+        async def request(self, request: ApprovalRequest) -> ApprovalDecision:
+            asked.append(request.last_answer)
+            request.tell(self.by)
+            return self.answer
+
+    gate, (approved, denied, refused) = Next(), ApprovalDecision
+    host = Host(FakeTool("t", WRITE), FakeTool("look", READ), gate=gate)
+
+    async def call(by: DecidedBy, answer: ApprovalDecision, arguments: str) -> ApprovalDecision | None:
+        gate.by, gate.answer = by, answer
+        await host.call("t", arguments)
+        return asked[-1]
+
+    assert await call(DecidedBy.USER, approved, '{"x": 1}') is None
+    await host.call("look")
+    assert await call(DecidedBy.USER, denied, '{"x": 2}') is approved
+    await host.call("t", '{"x": 2}')  # the same one: nobody is asked
+    assert await call(DecidedBy.SESSION, approved, '{"x": 3}') is denied
+    assert await call(DecidedBy.USER, approved, '{"x": 4}') is denied  # there was no question between
+    assert await call(DecidedBy.NOBODY, refused, '{"x": 5}') is approved
+    assert await call(DecidedBy.USER, approved, '{"x": 6}') is None  # that one went away without an answer
+    host.scope = host.executor.new_scope()
+    assert await call(DecidedBy.USER, approved, '{"x": 7}') is None
+
+
+async def test_a_gate_that_failed_leaves_no_answer_for_the_next_question() -> None:
+    host = Host(FakeTool("t", WRITE), gate=(gate := FakeGate()))
+    host.scope.last_answer = ApprovalDecision.APPROVED
+    gate.raise_error = True
+    await host.call("t")
+    assert host.scope.last_answer is None
 
 
 # What an observer hears (LMCHAT-106) ---------------------------------------------------------
@@ -956,9 +1054,9 @@ _TOOL_METHODS = {"preview", "must_ask", "run"}
 _NOT_A_TOOL = {
     ("agent.approval", "request.must_ask"),
     ("agent.tool_calling_loop", "outcome.run"),  # a ReadyCall
+    ("app.window_approval", "request.must_ask"),
     ("cli.main", "asyncio.run"),
     ("cli.main", "runner.run"),
-    ("kit.approval", "request.must_ask"),
     ("live_server.calls", "prepared.run"),  # a PreparedCall of the host, right after the call started
     ("live_server.host", "ready.run"),  # a ReadyCall
     ("live_server.protocol", "self._calls.run"),  # it asks the LiveStage of the host
