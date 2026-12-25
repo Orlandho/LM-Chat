@@ -339,7 +339,8 @@ The CLI says at the start which one it is, and never shows it: `env:` and the na
 - If only one of the two files could be written, the message says what is left and where. A new key is saved before the
   old one goes, so none is lost.
 - If `provider_keys.json` cannot be read, LM Chat works without those keys and says why, with the line and the column
-  if it is not valid JSON. It does not overwrite such a file: correct it, or delete it and save the keys again.
+  if it is not valid JSON. It does not overwrite such a file: correct it, or delete it and save the keys again. A file
+  that has a field twice with different values, such as a second `keys` that somebody pasted, is not changed either.
 - The file is written like the settings file: for its owner only (mode `0o600`), never half, with its own lock file,
   `.provider_keys.json.lock`, and a link stays a link. [What protects a key, and what does
   not](SECURITY_MODEL.md#secrets).

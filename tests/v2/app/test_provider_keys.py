@@ -254,6 +254,24 @@ def test_the_rest_of_an_address_is_not_shown(store: SettingsStore, keys: Provide
         assert f"so it is not sent to {shown}; save" in _mine(store).key_status({}).problem
 
 
+def test_a_server_that_looks_like_the_one_of_the_key_does_not_when_it_is_shown(
+    store: SettingsStore, keys: ProviderKeys
+) -> None:
+    """Else the notice says that the key of an address is not sent to that address, and to save it again."""
+    other = "https://m\u043edels.example"  # a Cyrillic letter
+    _write(keys.path, {"keys": {"Mine": _entry()}})
+    _write(store.path, _v2(base_url=f"{other}/v1"))
+    assert f"is for {SERVER}, so it is not sent to https://xn--mdels-jye.example; save" in (
+        _mine(store).key_status({}).problem
+    )
+    keys.save(_mine(store), SAVED)
+    assert _mine(store).key_status({}).text == "Saved for https://xn--mdels-jye.example"
+    _write(store.path, _v2())
+    assert f"is for https://xn--mdels-jye.example, so it is not sent to {SERVER}; save" in (
+        _mine(store).key_status({}).problem
+    )
+
+
 def test_the_address_of_the_environment_takes_no_saved_key_along(
     store: SettingsStore, keys: ProviderKeys
 ) -> None:
@@ -376,6 +394,30 @@ def test_a_broken_file_stays_and_the_program_goes_on(
     assert SAVED not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("twice", "text"),
+    [
+        ("keys", '{"keys": {"Other": %s}, "keys": {"Mine": %s}}'),
+        ("Other", '{"keys": {"Other": %s, "Other": %s}}'),
+    ],
+)
+def test_what_the_file_has_twice_is_not_deleted_by_a_change(
+    store: SettingsStore, keys: ProviderKeys, twice: str, text: str
+) -> None:
+    """Such as a second ``keys`` that somebody pasted: a change would write only the last one."""
+    text = text.replace("%s", json.dumps(_entry(STORED)), 1).replace("%s", json.dumps(_entry()))
+    _write(store.path, _v2())
+    _write(keys.path, text)
+    for act in (
+        lambda: keys.save(_mine(store), NEW),
+        lambda: keys.remove("Other"),
+        lambda: keys.rename("Mine", "New"),
+    ):
+        with pytest.raises(ConfigError, match=rf": '{twice}' is in {KEYS_FILE} more than once, and only"):
+            act()
+    assert keys.path.read_text(encoding="utf-8") == text
+
+
 def test_a_file_that_cannot_be_read_does_not_stop_the_program(
     store: SettingsStore, keys: ProviderKeys
 ) -> None:
@@ -454,6 +496,22 @@ def test_the_old_key_leaves_the_settings_file(
     mine = before.profile("Mine")
     blanked = before.with_profile(replace(mine, config=replace(mine.config, api_key="")))
     assert store.load() == blanked
+
+
+@pytest.mark.parametrize("name", [KEYS_FILE, "settings.json"])
+def test_a_removed_key_is_not_left_in_the_file_of_a_write_that_was_cut(
+    store: SettingsStore, keys: ProviderKeys, name: str
+) -> None:
+    """A program that was killed in the middle of a write leaves its temporary file."""
+    _write(store.path, _v2(api_key=STORED))
+    _write(keys.path, {"keys": {"Mine": _entry()}})
+    old, new = (store.path.with_name(f".{name}.{number}.{'0' * 32}.tmp") for number in (1, 2))
+    for file in (old, new):
+        _write(file, {"keys": {"Mine": _entry()}})
+    os.utime(old, (1, 1))
+    keys.remove("Mine")
+    assert not old.exists()
+    assert new.exists()  # it can be a write of a program that is alive
 
 
 def test_a_key_that_is_only_in_the_settings_file_is_removed(store: SettingsStore, keys: ProviderKeys) -> None:
