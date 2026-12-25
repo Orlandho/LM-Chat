@@ -286,6 +286,10 @@ class KeyStatus:
     """Why no key is sent although one was saved, and what to do. Empty if there is nothing to say."""
 
 
+class NoProfileError(ConfigError):
+    """The settings name a provider that they do not have."""
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderProfile:
     """A named provider endpoint and its preferred model.
@@ -429,13 +433,13 @@ class AppSettings:
         """The profile ``name`` (default: the active one).
 
         Raises:
-            ConfigError: no profile has that name.
+            NoProfileError: no profile has that name.
         """
         wanted = self.active_profile if name is None else name
         for profile in self.profiles:
             if profile.name == wanted:
                 return profile
-        raise ConfigError(f"provider profile {wanted!r} is not defined")
+        raise NoProfileError(f"provider profile {wanted!r} is not defined")
 
     def with_profile(self, profile: ProviderProfile) -> AppSettings:
         """These settings with ``profile`` in the place of the one with its name, or as one more."""

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from ..domain.errors import ProviderError, ProviderErrorKind
+from ..domain.events import StreamError
 from ..providers.base import ChatProvider, ProviderConfig, server_origin
 from ..providers.presets import create_provider
 from ..tools._text import one_line
@@ -102,7 +103,8 @@ def _failed(error: ProviderError, host: str, *, has_key: bool) -> ServerCheck:
     if error.kind is ProviderErrorKind.TIMEOUT and error.status is None:
         return ServerCheck(Found.NO_ANSWER, f"{host} did not answer in time.")
     if error.kind is ProviderErrorKind.NETWORK:
-        return ServerCheck(Found.NO_ANSWER, _no_connection(error, host))
+        silent = f"Nobody answers at {host}. Look at the address, and whether the server runs."
+        return ServerCheck(Found.NO_ANSWER, no_way_text(error, host) or silent)
     if has_no_list(error) and not _never_got_there(error):
         text = f"{host} answers, but gives no list of models{status}, so nobody knows yet if the model works."
         return ServerCheck(Found.NO_LIST, text)
@@ -116,13 +118,21 @@ def _never_got_there(error: ProviderError) -> bool:
     return error.kind is ProviderErrorKind.UNKNOWN and error.status is None
 
 
-def _no_connection(error: ProviderError, host: str) -> str:
-    """The adapter says why in its own words, which quote no server (``providers._http``)."""
-    if error.status is not None or "PROXY" in error.message.upper():
+def is_about_the_proxy(error: ProviderError | StreamError) -> bool:
+    """Whether a NETWORK ``error`` comes from the proxy that the environment names, or from its address."""
+    return error.status is not None or "PROXY" in error.message.upper()
+
+
+def no_way_text(error: ProviderError | StreamError, host: str) -> str:
+    """What is in the way to ``host``, for a NETWORK ``error``; "" if nobody answers there.
+
+    The adapter says it in its own words, which quote no server (``providers._http``).
+    """
+    if is_about_the_proxy(error):
         return f"There is no way to {host}: {error.message.rstrip('.')}."
     if "Certificate" in error.message or "SSL" in error.message:
         return (
             f"There is no secure connection with {host}. Look at http:// or https:// in the address, and at "
             "the certificate of the server."
         )
-    return f"Nobody answers at {host}. Look at the address, and whether the server runs."
+    return ""
