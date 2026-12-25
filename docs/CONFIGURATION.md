@@ -520,6 +520,7 @@ there in full.
   open them again before you answer, their header says "Waiting for you" too.
 - **Approve** and **Deny** are off for about half a second when the card comes up, and again each time it moves, so
   that a click for something else does not answer. No key answers.
+- If another question comes right after your answer, the first line of its card says so, and what you answered before.
 - Closing the window says no. **Stop** ends the turn, and its question with it.
 
 ### Stage changes without asking
@@ -547,7 +548,7 @@ From 2.2 on, LM Chat looks whether the settings file, or the file of the [saved 
 message in the window and in the CLI, and before each call in the [MCP server for a USD file](MCP_SERVER.md#for-a-usd-file).
 It is the same whether you changed it in an editor or a program did (`app/settings_in_use.py`). What you apply in
 [the panel](#the-settings-panel) of a window is different in that window: your click is there, so it counts from your
-next message, except **Keep my chats** (`save_history`).
+next message at the latest, except **Keep my chats** (`save_history`).
 
 | What changed in the file | When it counts |
 |---|---|
@@ -567,8 +568,9 @@ next message, except **Keep my chats** (`save_history`).
   it again.
 - An MCP server whose `command`, `args` or `env` changed is another program. The old one is stopped, and the new one waits
   until you open LM Chat again, or allow it in the panel.
-- An answer that is being written ends with the settings that it began with. Only what you take away in the panel of its
-  window, as [said above](#the-settings-panel), counts in it.
+- An answer that is being written ends with the settings that it began with. Only two things that you apply in the panel
+  of its window count in it: changes that ask or are refused, and Python off ([more](#the-settings-panel)). An MCP server
+  that you turn off is stopped before your next message, and until then each call of its tools still asks.
 - An option of the CLI, and a [variable](#environment-variables), still win over the file.
 - If the file is not valid JSON at that moment, for example because you are in the middle of an edit, or if it cannot be
   read, the chat goes on with the settings that it had. LM Chat says so once, and looks again at the next message. If the
@@ -822,8 +824,11 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
 
 ## The chat window
 
-- At the top, **Chats** shows and hides the [saved chats](#saved-chats-in-the-kit-window), and **New** starts
-  an empty one. **Stop** is next to **Send**, only while something runs.
+- At the top, the name of the model and the gear open [the settings](#the-settings-panel), **Chats** shows and hides
+  the [saved chats](#saved-chats-in-the-kit-window), and **New** starts an empty one. **Stop** is next to **Send**, only
+  while something runs.
+- If you close the window, an answer that runs goes on, and a question about a change opens the window again. To open it
+  yourself, turn the LM Chat extension off and on in **Window > Extensions**.
 - What the model did with its tools is one folded line, such as "Read the stage, 2 steps", "Changed the stage, 3
   steps" or "Used blender-files, 1 step", with the name of the MCP server. ", 1 failed" counts the calls that
   did not work, those that you denied included. Click the line to see each call and its result, and what came
