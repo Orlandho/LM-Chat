@@ -80,6 +80,12 @@ def test_the_rest_can_be_read_too(text: int, background: int) -> None:
     assert _contrast(text, background) >= READABLE
 
 
+def test_the_arrow_of_a_folded_line_has_the_color_of_its_text() -> None:
+    """Left to Kit, it would be dark on dark in a light theme."""
+    header = "CollapsableFrame.Header"
+    assert _color(header, "background_color") == _color(header) == theme.SECONDARY
+
+
 def test_errors_notices_and_answers_do_not_look_alike() -> None:
     kinds = ["Label", "Label::error", "Label::notice", "Label::tool", "Label::reasoning"]
     assert len({_color(kind) for kind in kinds}) == len(kinds)
