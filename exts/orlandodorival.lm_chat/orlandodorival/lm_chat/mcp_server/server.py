@@ -185,7 +185,7 @@ def _same_file(target: Path, other: Path) -> bool:
 
 
 class _FlagGate(ApprovalGate):
-    """Nobody can be asked here: the user gave the permission, or not, when they started the server."""
+    """Nobody can be asked here: the user gave the permission, or not, before the server started."""
 
     def __init__(self, *, allow_writes: bool) -> None:
         self._allow_writes = allow_writes
@@ -212,7 +212,10 @@ class StageServer:
         self._files: StageFiles | None = None
         if save_to is not None:
             if not allow_writes:
-                raise ConfigError("--save-to needs --allow-writes: a read-only stage has nothing to save")
+                raise ConfigError(
+                    "--save-to needs --allow-writes, or allow_writes of file_server in the settings: a "
+                    "read-only stage has nothing to save"
+                )
             from ..scene.usd_layers import StageFiles  # noqa: PLC0415 - pxr loads only with a stage
 
             self._files = StageFiles(stage.usd_stage, stage.opened_at)

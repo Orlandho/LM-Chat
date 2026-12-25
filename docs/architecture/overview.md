@@ -18,7 +18,7 @@ listed for it.
 | `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; `ToolExecutor`, the only code that runs a tool; UI events. | `domain`, `providers`, `scene`, `tools` |
 | `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), owner-only JSON files that are written atomically or only added to, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, `LogView` (the view of an app without a window: the log), `ActivityRecord` (a line of the log for each turn and each tool call), `StatusProbe` (the state of the agent, when asked), `build_services`, the Kit-free composition of the agent graph, and `LiveController` (the switch, the token and the state of the MCP server for the open stage) with its `LiveView` port. | `domain`, `providers`, `scene`, `tools`, `agent`, `live_server` |
 | `cli/` | The command-line host: the headless `StageSession` API (`open_stage`, `open_session`), the terminal approval gate, the REPL and `--json` output, and `run_python` in the CLI process (off by default). | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
-| `mcp_server/` | The MCP server on a USD file: the scene tools with annotations and structured results, `undo_last`, `save_stage`, and the stdio command. | `domain`, `scene`, `tools`, `agent` |
+| `mcp_server/` | The MCP server on a USD file: the scene tools with annotations and structured results, `undo_last`, `save_stage`, and the stdio command. | `domain`, `scene`, `tools`, `agent`, and of `app` only `settings_file.py` |
 | `live_server/` | An MCP server over HTTP for the stage that is open in Omniverse: the protocol, the token and the limits; the `LiveStage` port for its host; `SceneHost`, the scene tools with a `ToolExecutor` of their own; and `Questions`, the gate that asks the user about each change. | `domain`, `scene`, `tools`, `agent` |
 | `kit/` | The single `IExt`, the omni.ui window, `KitApprovalGate`, `KitSceneGateway`, `KitPythonExecutor`, `atomic_undo_group`, `LivePanel` (what the user sees of the server for the open stage), and the Kit side of start-up and shutdown. | everything except `cli` and `mcp_server` |
 
@@ -27,7 +27,7 @@ only `mcp_server/` imports `mcp`, the MCP Python SDK (an optional extra; `tools/
 our own client). The Kit window and the CLI are two hosts of the same `build_services`
 graph. The MCP server is a third host of the scene tools only: the MCP client brings the
 model and asks for approval. It runs them through the same `ToolExecutor` as the agent loop,
-with `--allow-writes` as the only permission. The server for the open stage is a fourth host, inside Kit: the other
+with one permission for all changes, from `--allow-writes` or the settings file. The server for the open stage is a fourth host, inside Kit: the other
 AI brings the model, and LM Chat asks the user about each change.
 `tests/v2/test_import_boundaries.py` checks the table and these rules on the source of
 every module. `tests/v2/test_import_isolation.py` imports the non-Kit layers in a clean

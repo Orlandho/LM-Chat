@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import sys
+from dataclasses import replace
 
 import pytest
 
@@ -13,6 +14,7 @@ from .package_scan import LAYERS, PACKAGE, ModuleInfo, scan
 
 MODULES = scan()
 IDS = [m.name for m in MODULES]
+APP_MODULES = frozenset(m.name for m in MODULES if m.layer == "app")
 
 # Internal layers each layer may import (besides itself).
 ALLOWED_LAYERS: dict[str, frozenset[str]] = {
@@ -27,6 +29,8 @@ ALLOWED_LAYERS: dict[str, frozenset[str]] = {
     "live_server": frozenset({"domain", "scene", "tools", "agent"}),
     "kit": frozenset(LAYERS) - {"cli", "mcp_server"},
 }
+# One module of a layer that is not allowed. The reason of each is in ADR-006.
+ALLOWED_MODULES: dict[str, str] = {f"{PACKAGE}.mcp_server.main": f"{PACKAGE}.app.settings_file"}
 
 
 def test_every_layer_has_modules() -> None:
@@ -55,6 +59,10 @@ def test_only_mcp_server_imports_the_mcp_sdk(module: ModuleInfo) -> None:
 @pytest.mark.parametrize("module", MODULES, ids=IDS)
 def test_layer_dependencies(module: ModuleInfo) -> None:
     allowed = ALLOWED_LAYERS[module.layer] | {module.layer}
+    if single := ALLOWED_MODULES.get(module.name):
+        others = {name for name in module.imports if name != single and not name.startswith(f"{single}.")}
+        assert others != module.imports, f"{single} is not used any more"
+        module = replace(module, imports=frozenset(others))
     assert module.internal_layers() <= allowed, sorted(module.internal_layers() - allowed)
 
 
@@ -96,6 +104,20 @@ def _loaded_with(name: str) -> frozenset[str]:
                 if module in by_name:
                     todo.extend(by_name[module].imports_on_load)
     return frozenset(names)
+
+
+def test_the_server_for_a_file_has_no_code_for_the_keys_or_to_change_the_settings() -> None:
+    """It reads one group of the settings file (LMCHAT-125). The handlers of the messages do not."""
+    names = {m.name: _loaded_with(m.name) for m in MODULES if m.layer == "mcp_server"}
+    of_app = {name: {n for n in loaded if n in APP_MODULES} for name, loaded in names.items()}
+    read_only = {f"{PACKAGE}.app", f"{PACKAGE}.app._files", f"{PACKAGE}.app.settings_file"}
+    main = f"{PACKAGE}.mcp_server.main"
+    assert {name: found for name, found in of_app.items() if found} == {
+        main: read_only,
+        f"{PACKAGE}.mcp_server.__main__": read_only,
+    }
+    # The rule can fail: this is what all of the settings would bring.
+    assert f"{PACKAGE}.app._settings_merge" in _loaded_with(f"{PACKAGE}.app.settings")
 
 
 def test_loading_the_extension_does_not_import_omni_ui() -> None:
