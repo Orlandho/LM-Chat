@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""Text for omni.ui widgets. No Kit import, so pytest covers it.
+"""Text for omni.ui widgets, and for the clipboard. No Kit import, so pytest covers it.
 
 A ``ui.Label`` can wrap its text. A button and the header of a ``ui.CollapsableFrame`` cannot, and what does
 not fit in them would be cut without a word, so theirs goes through ``fitted``.
@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
+
+from ..tools._text import replace_lone_surrogates
 
 CHARACTER_PX = 7.0
 """How wide a character is, in omni.ui's points, at its usual font size of 14. Most are narrower."""
@@ -35,6 +37,16 @@ def displayable(text: str) -> str:
         return text
     joined = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
     return _SURROGATE.sub(lambda match: f"\\u{ord(match.group()):04x}", joined)
+
+
+def copyable(text: str) -> str:
+    """``text`` for the clipboard: that of the message, and not how the window shows it.
+
+    So nothing is added, a character that cannot be seen is still itself, and the line breaks stay. Only two
+    things have no place in a clipboard, and become U+FFFD, the sign for a character that is lost: a lone
+    surrogate, which has no UTF-8 form, and a zero character, which would end the text there.
+    """
+    return replace_lone_surrogates(text).replace("\0", "\ufffd")
 
 
 def _characters(text: str) -> int:

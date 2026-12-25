@@ -512,9 +512,9 @@ def _labels(blocks: Sequence[Block]) -> int:
 
 def test_a_chat_with_tool_calls_has_fewer_widgets_than_before() -> None:
     chat = _turn(3) * (MAX_BLOCKS // 10)
-    assert (_labels(chat), _widgets(chat)) == (320, 192)
-    assert _widgets(_turn(1)) == _labels(_turn(1)) == 6
-    assert _widgets(_turn(20)) == 6  # one line, however many calls: before, 44
+    assert (_labels(chat), _widgets(chat)) == (320, 288)
+    assert (_labels(_turn(1)), _widgets(_turn(1))) == (6, 9)
+    assert _widgets(_turn(20)) == 9  # one line, however many calls: before, 44
     assert _widgets(_turn(0, "x" * 100_000)) == _widgets(_turn(0))  # nor does the length count
 
 
@@ -532,6 +532,27 @@ def test_the_window_never_has_more_widgets_than_before(turn: list[Block]) -> Non
         most = max(most, _widgets(shown))
         shown += turn
     assert most <= MAX_WIDGETS == 400
+
+
+def test_what_copy_takes_is_the_whole_text_of_a_message_and_no_other_line_has_it() -> None:
+    long = "First line.\n\n    second = 'half \ud83d'\r\n\tthird\u200b " * 2_000
+    messages = [
+        Message.user("  Look\n"),
+        Message.assistant("I look.", tool_calls=(_call("find_prims"),)),
+        Message.tool(_result("find_prims")),
+        Message.assistant(long),
+        Message.user("Never answered"),
+    ]
+    copied = [(item.shape, item.message) for item in items_of(saved_blocks(messages))]
+    assert copied == [
+        (Shape.CARD, "  Look\n"),
+        (Shape.TEXT, "I look."),
+        (Shape.STEPS, None),
+        (Shape.TEXT, long),
+        (Shape.CARD, "Never answered"),
+        (Shape.TEXT, None),  # the notice that the turn did not finish
+    ]
+    assert Item(Shape.TEXT).message is None
 
 
 def test_a_chat_that_got_too_long_is_drawn_again_from_its_newest_turns() -> None:
@@ -577,6 +598,9 @@ def test_the_window_makes_as_many_widgets_as_the_plan_counts() -> None:
             made[f"{owner.name}.{method.name}"] = len(widgets)
     label = made["_Text._draw_label"]
     assert made["_Text.__init__"] == 0
-    assert Item(Shape.TEXT).widgets == label == 1
-    assert Item(Shape.CARD).widgets == made["_Text._draw_card"] + label == 4
+    copy = made["_Text._draw_copy"]
+    card, answer = items_of([*user_blocks("Hi"), *answer_blocks("Hello")])
+    assert Item(Shape.TEXT).widgets == label == copy == 1
+    assert card.widgets == made["_Text._draw_card"] + label + copy == 5
+    assert answer.widgets == made["_Text._draw_answer"] + label + copy == 3
     assert Item(Shape.STEPS).widgets == Item(Shape.THOUGHT).widgets == made["_Fold.__init__"] == 1

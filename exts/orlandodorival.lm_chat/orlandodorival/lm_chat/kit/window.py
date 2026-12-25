@@ -24,16 +24,19 @@ both without Kit, where pytest covers them. The colors are in ``_theme``. Here i
       decides all of it: here is only how it is drawn, and where it is now (``question_sight``).
     - What went wrong is told in a card at the end of the chat, above that question (``problems``). "Open
       settings" on it goes to the tab with what can help. It is not there in a window without settings.
+    - "Copy" next to what the user sent, and below each answer, puts that text into the clipboard
+      (``_clipboard``), and nothing else does. The last one that was copied is marked.
     - In a narrow window, a ``ui.Label`` wraps. A button and a folded line cannot, so their text is cut to the
       width of the window (``_display.fitted``), again each time it changes.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from functools import partial
-from typing import cast
+from typing import Any, cast
 
 from omni import ui
 
@@ -46,9 +49,10 @@ from ..app.sessions import describe_session, filter_sessions
 from ..app.settings_panel import SettingsController
 from ..app.window_approval import Question, QuestionView, Sight, WindowApproval, status_while_asking
 from ..domain.messages import Message
+from . import _clipboard
 from ._display import CHARACTER_PX, displayable, fitted
 from ._plan import Canvas, Item, Shape, TranscriptPlan
-from ._theme import SETTINGS_ICON, STYLE, WINDOW_STYLE
+from ._theme import COPY_ICON, SETTINGS_ICON, STYLE, WINDOW_STYLE
 from .approval import ApprovalCard
 from .problems import ProblemCards
 from .settings import WAITING_TITLE, SettingsPage
@@ -57,11 +61,13 @@ WINDOW_TITLE = "LM Chat"
 PROMPT_HINT = "Ask about the stage"
 NO_MODEL = "No model"
 OTHER_AIS_ON = "Other AIs: on"
+NOT_COPIED = "LM Chat could not copy this: the clipboard of this app does not work. The log says why."
 
 _WIDTH = 480
 _MARGIN = 10
 _GAP = 4
-_CARD_WIDTH = 85  # percent of the transcript, for what the user sent
+_CARD_WIDTH = 85  # percent of the transcript, for what the user sent. In a window of 320 points, 40 are left
+_COPY_SIZE = 24
 _CHATS_WIDTH = 50
 _NEW_WIDTH = 42
 _GEAR_WIDTH = 34
@@ -89,22 +95,47 @@ def _margins() -> Generator[None]:
 
 
 class _Text:
-    """A message or a notice of the transcript, created in the current omni.ui container."""
+    """A message or a notice of the transcript, created in the current omni.ui container.
 
-    def __init__(self, item: Item) -> None:
+    ``on_copy`` is called when the user presses "Copy", which a message has and a notice has not.
+    """
+
+    def __init__(self, item: Item, on_copy: Callable[[_Text], None]) -> None:
         self._item = item
+        self._on_copy = on_copy
+        self._copy: Any = None  # the button
         if item.shape is Shape.CARD:
             self._draw_card()
+        elif item.message is not None:
+            self._draw_answer()
         else:
             self._draw_label(item.blocks[-1].style)
 
     def _draw_card(self) -> None:
-        with (
-            ui.Stack(ui.Direction.RIGHT_TO_LEFT, height=0),
-            ui.ZStack(width=ui.Percent(_CARD_WIDTH), height=0),
-        ):
-            ui.Rectangle(name="user")
-            self._draw_label("user")
+        with ui.Stack(ui.Direction.RIGHT_TO_LEFT, height=0, spacing=_GAP):
+            with ui.ZStack(width=ui.Percent(_CARD_WIDTH), height=0):
+                ui.Rectangle(name="user")
+                self._draw_label("user")
+            self._draw_copy()
+
+    def _draw_answer(self) -> None:
+        with ui.VStack(height=0, spacing=2):
+            self._draw_label(self._item.blocks[-1].style)
+            self._draw_copy()  # below, where the user is after reading a long one
+
+    def _draw_copy(self) -> None:
+        self._copy = ui.Button(
+            "",
+            name="copy",
+            width=_COPY_SIZE,
+            height=_COPY_SIZE,
+            image_url=COPY_ICON,
+            image_width=14,
+            image_height=14,
+            tooltip="Copy",
+            identifier="lm_chat_copy",
+            clicked_fn=partial(self._on_copy, self),
+        )
 
     def _draw_label(self, name: str) -> None:
         self._label = ui.Label(
@@ -115,6 +146,17 @@ class _Text:
             height=0,
         )
 
+    @property
+    def message(self) -> str:
+        """What "Copy" copies: the text of the message, and not what the label shows of it."""
+        return self._item.message or ""
+
+    def mark_copied(self, copied: bool) -> None:
+        """Say on the button that this is what was copied last, or stop saying it."""
+        if self._copy is not None:
+            self._copy.checked = copied
+            self._copy.tooltip = "Copied" if copied else "Copy"
+
     def texts(self) -> list[str]:
         """The text of each block. The last one is what the label shows now."""
         shown: str = self._label.text
@@ -123,17 +165,23 @@ class _Text:
 
     def scroll_here(self) -> None:
         """Bring its end into view."""
-        self._label.scroll_here_y(1.0)
+        in_card = self._item.shape is Shape.CARD
+        (self._label if self._copy is None or in_card else self._copy).scroll_here_y(1.0)
 
     def set_width(self, width: float) -> None:
         """Nothing to do: the label wraps."""
 
     def changed(self) -> None:
-        """Show the text that the item has now."""
+        """Show the text that the item has now. It is not the one that was copied any more."""
         self._label.text = displayable(self._item.text)
+        if self._copy is not None and self._copy.checked:
+            self.mark_copied(False)
 
     def destroy(self) -> None:
-        """Nothing to do: it has no callbacks."""
+        """Let go of the callback, which refers back to this object and would keep the widget alive."""
+        button, self._copy = self._copy, None
+        if button is not None:
+            button.destroy()
 
 
 class _Fold:
@@ -204,6 +252,8 @@ class _Fold:
 class _TranscriptCanvas(Canvas):
     """Draws the items of the chat, in the current omni.ui container. ``width`` is for the folded lines.
 
+    ``copy`` puts a text into the clipboard, and says whether it could.
+
     Below them there is room for the cards about problems, and for the card of a question, so that it is
     always the last thing, also when a notice comes while it waits.
     """
@@ -213,7 +263,10 @@ class _TranscriptCanvas(Canvas):
         width: float,
         try_again: Callable[[Problem], None],
         on_fix: Callable[[Tab], None] | None,
+        copy: Callable[[str], bool],
     ) -> None:
+        self._copy = copy
+        self._copied: _Text | None = None
         self._scroll = ui.ScrollingFrame(
             horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
             identifier="lm_chat_transcript_scroll",
@@ -234,11 +287,12 @@ class _TranscriptCanvas(Canvas):
         for drawn in self._drawn.values():
             drawn.destroy()
         self._drawn.clear()
+        self._copied = None
 
     def add(self, item: Item) -> None:
         """See ``Canvas.add``."""
         with self._column:
-            drawn = _Fold(item, self._width) if item.folds else _Text(item)
+            drawn = _Fold(item, self._width) if item.folds else _Text(item, self._on_copy)
         self._drawn[item] = drawn
         if self._card is None:
             (self.problems if self.problems.shown else drawn).scroll_here()
@@ -248,6 +302,14 @@ class _TranscriptCanvas(Canvas):
     def changed(self, item: Item) -> None:
         """See ``Canvas.changed``."""
         self._drawn[item].changed()
+
+    def _on_copy(self, drawn: _Text) -> None:
+        if not self._copy(drawn.message):
+            return
+        if self._copied is not None:
+            self._copied.mark_copied(False)
+        drawn.mark_copied(True)
+        self._copied = drawn
 
     def set_width(self, width: float) -> None:
         """Fit the folded lines in ``width``."""
@@ -343,7 +405,9 @@ class ChatWindow(ChatView, QuestionView):
                 self._build_header()
                 if controller.sessions is not None:
                     self._build_saved_chats()
-                self._canvas = _TranscriptCanvas(self._width - _AROUND_FOLD, self._on_try_again, on_fix)
+                self._canvas = _TranscriptCanvas(
+                    self._width - _AROUND_FOLD, self._on_try_again, on_fix, self._on_copy
+                )
                 self._build_discard_offer()
                 self._build_approval_row()
                 self._build_status()
@@ -889,6 +953,12 @@ class ChatWindow(ChatView, QuestionView):
         left = self._controller.try_again(problem, typed)
         if left != typed:
             self.set_prompt_text(left)
+
+    def _on_copy(self, text: str) -> bool:
+        copied = _clipboard.copy(text)
+        if not copied:  # after the click: its button is in the container that gets the notice
+            asyncio.get_event_loop().call_soon(self.show_notice, NOT_COPIED)
+        return copied
 
     def _on_show_question(self) -> None:
         if self._approval is not None:

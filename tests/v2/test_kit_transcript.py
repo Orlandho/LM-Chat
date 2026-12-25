@@ -14,6 +14,7 @@ import pytest
 from orlandodorival.lm_chat.agent.events import CUT_TEXTS, UNFINISHED_TEXT, UNSENT_TEXT
 from orlandodorival.lm_chat.domain import CutBy, Message, ToolCall, ToolResult
 from orlandodorival.lm_chat.kit._transcript import (
+    ANSWER_WIDGETS,
     CARD_WIDGETS,
     MAX_BLOCKS,
     MAX_CHARACTERS,
@@ -32,6 +33,10 @@ OLDER = Block("older", OLDER_TEXT, "notice")
 YOU = Block("role", "You")
 
 
+FIT = MAX_WIDGETS // (CARD_WIDGETS + ANSWER_WIDGETS)
+"""How many of these turns the window shows at most: their widgets reach a limit before their blocks do."""
+
+
 def _turn(name: str, answer: str = "Yes.") -> list[Block]:
     """Four blocks."""
     return [*user_blocks(name), Block("role", "Assistant"), Block("assistant", answer)]
@@ -47,18 +52,19 @@ def _names(blocks: Sequence[Block]) -> list[str]:
 
 def test_nothing_goes_while_the_chat_fits() -> None:
     assert shortened([]) is None
-    assert shortened(_turns(MAX_BLOCKS // 4)) is None
+    assert shortened(_turns(FIT)) is None
+    assert shortened([*user_blocks("One"), *[Block("tool", "x")] * (MAX_BLOCKS - 2)]) is None
     short = _turn("One", "")
     answer = "x" * (MAX_CHARACTERS - sum(len(block.text) for block in short))
     assert shortened(_turn("One", answer)) is None
 
 
 def test_over_the_limit_the_newest_turns_that_fit_in_half_of_it_stay() -> None:
-    count = MAX_BLOCKS // 4 + 1
+    count = FIT + 1
     kept = shortened(_turns(count))
     assert kept is not None
     assert kept[:2] == [OLDER, YOU]  # whole turns
-    stay = MAX_BLOCKS // 2 // 4
+    stay = FIT // 2
     assert _names(kept) == [f"Turn {number}" for number in range(count - stay, count)]
     assert len(kept) == 1 + 4 * stay
 
@@ -68,6 +74,18 @@ def test_characters_count_too() -> None:
     kept = shortened(_turns(10, long))
     assert kept is not None
     assert _names(kept) == [f"Turn {number}" for number in range(6, 10)]  # five would be a little over half
+
+
+def test_blocks_count_too() -> None:
+    """A turn with tool calls has many, in one folded line."""
+    turn = [*user_blocks("Look"), *[Block("tool", "x")] * 8]
+    fits = MAX_BLOCKS // len(turn)
+    assert fits * (CARD_WIDGETS + 8) > MAX_WIDGETS  # each counts as a widget, until it is known to be folded
+    assert shortened(turn * 30) is None
+    kept = shortened(turn * 33)
+    assert kept is not None
+    assert kept[:3] == [OLDER, *user_blocks("Look")]
+    assert len(kept) - 1 <= MAX_BLOCKS / 2
 
 
 def test_widgets_count_too() -> None:
@@ -89,7 +107,7 @@ def test_the_last_turn_stays_whole_however_long_it_is(before: int) -> None:
 
 def test_what_is_shown_before_the_first_turn_goes_first() -> None:
     notice = Block("notice", "Something about the app.", "notice")
-    kept = shortened([notice, *_turns(MAX_BLOCKS // 4)])
+    kept = shortened([notice, *_turns(FIT)])
     assert kept is not None
     assert notice not in kept
     assert shortened([notice] * (MAX_BLOCKS + 1)) is None  # no turn: nothing that could stay
@@ -107,7 +125,7 @@ def test_a_long_chat_stays_within_the_limits_and_is_seldom_drawn_again() -> None
         shown += _turn(f"Turn {number}")
         assert shown.count(OLDER) == (1 if drawn else 0)
         assert _names(shown)[-1] == f"Turn {number}"
-    assert 0 < drawn < 2_000 / 40
+    assert 0 < drawn <= 2_000 / (FIT // 2)
 
 
 def test_a_saved_chat_is_shown_as_it_was() -> None:

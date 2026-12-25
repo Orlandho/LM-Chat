@@ -13,8 +13,8 @@ The chat itself, its file and what goes to the model do not change.
 - Why these limits: a turn with three tool calls has ten blocks and some 10,000 characters, so the first limit
   comes after about 32 of them, and the last 16 stay to scroll back to. Characters count too, because one
   tool result can have 60,000 (``agent.tool_executor.MAX_RESULT_CHARS``). Widgets count because Omniverse goes
-  through all of them in each frame, and the card of a user's message needs several. A chat of short questions
-  and answers reaches both limits at once.
+  through all of them in each frame, and a message needs several, with its button "Copy". A chat of short
+  questions and answers reaches that limit first, after 50 turns.
 - Why half: an omni.ui container can be emptied (``clear``), but not lose one widget, so the window draws
   again what stays. That is as much work as opening a saved chat, and this way it comes once in many turns.
 """
@@ -34,8 +34,11 @@ MAX_WIDGETS = 400
 MAX_CHARACTERS = 400_000
 OLDER_TEXT = "Older messages are not shown here. The chat itself is complete."
 
-CARD_WIDGETS = 4
-"""What a user's message is drawn with. Another block has one widget at most, while nothing is unfolded."""
+CARD_WIDGETS = 5
+"""What a user's message is drawn with."""
+ANSWER_WIDGETS = 3
+"""The same for an answer. Another block has one widget at most, while nothing is unfolded."""
+_WIDGETS = {"role": 0, "user": CARD_WIDGETS, "assistant": ANSWER_WIDGETS}
 
 _YOU = "You"
 
@@ -149,7 +152,7 @@ def _too_many(blocks: int, widgets: int, characters: int, share: int = 1) -> boo
 
 def _widgets_of(block: Block) -> int:
     """How many widgets ``block`` needs at most, while nothing is unfolded."""
-    return {"role": 0, "user": CARD_WIDGETS}.get(block.kind, 1)
+    return _WIDGETS.get(block.kind, 1)
 
 
 def shortened(blocks: Sequence[Block]) -> list[Block] | None:
