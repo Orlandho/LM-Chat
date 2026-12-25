@@ -94,9 +94,9 @@ Who enforces it:
     The model is told which setting it was.
   - The status of the window, and the first lines of the CLI, say when changes run without asking. "Ask again" in the
     window withdraws it until the extension starts again: connecting again does not bring it back.
-  - It is read when the agent connects, and an option of the CLI wins over it in both directions. Nothing that the
-    model does reaches it: the calls that could write the settings file are EXTERNAL, each of them asks, and what they
-    write there counts from the next start.
+  - It is read when the agent connects, and an option of the CLI wins over it in both directions. No call that runs
+    without your yes reaches it: those that could write the settings file are EXTERNAL, and each of them asks. What
+    such a yes can do is in [Who can take a protection away](#who-can-take-a-protection-away).
   - The questions about other AIs on the open stage do not look at it (see below).
 - **The rule where there is nobody to ask** (`agent/approval.py`, `RuleApproval`; LMCHAT-103). A host
   with no window gives `build_services` no gate, and the setting `approval_without_window` decides
@@ -112,6 +112,46 @@ Who enforces it:
     (`app/settings.py`): what is not exactly a valid value gives no permission, and neither does a field that the
     file has more than once, unless all of them say the same.
   - A refusal is `AUTO_DENIED`, so the model is not told that the user said no.
+
+## Who can take a protection away
+
+Only you: with an option or a variable when you start a program, or in the settings file. The settings that do it are
+`stage_changes` and `approval_without_window` with `approve-writes`, `allow_python`, `allow_python_in_kit`,
+`allow_writes` of `file_server`, and the `command` of an MCP server, because LM Chat starts that program with your
+rights (LMCHAT-127).
+
+- **No tool changes them, and no message does,** of a model or of another AI. LM Chat has no tool for it, and no
+  request to its MCP servers leads to the code that changes the settings. No stage is saved over the settings file or
+  the file of the keys, also not through a link: the name of the file that is written must end in `.usda`,
+  `.usdc` or `.usd`.
+- **They do not approve everything.** Each call of `run_python` and of a tool of an MCP server needs its own yes,
+  always. So does a change that can run code or reach another machine, except with `--approve-writes` or the
+  answer `a` in the CLI, and at an MCP server for a file that you let change it, which has nobody to ask. If nobody can
+  say yes, the call is refused, also if the input of the CLI is a pipe with a `y` in it.
+- **A program that runs gets no more.** What something else writes into the settings file gives nothing to the agent
+  that runs, nor to an MCP server for a file that runs. It counts for the programs that start later.
+
+**What this cannot prevent.** One yes, or one program with your rights, is enough for all of this:
+
+- **Python code that you approve.** It runs inside LM Chat's own process, which is Omniverse or the CLI. It can write
+  the settings file. It can also change LM Chat in memory, at once: from then on LM Chat can approve every
+  call by itself, and nothing on the screen has to show it, until you close Omniverse or the CLI. The same goes for
+  any other extension or script that runs inside Omniverse.
+- **A tool of an MCP server that writes files or runs commands,** when you approve its call. It can write the settings
+  file. The Omniverse, CLI or MCP server for a file that starts next has the permissions that were written there, and
+  Omniverse and the CLI start the MCP servers that were added.
+- **An MCP server, without any call.** It is a program with your rights from the moment that LM Chat starts it. Only
+  what its tools are asked to do waits for your yes.
+- **Another AI or program of your user,** such as one with a tool for files or a terminal. It can write the settings
+  file, start the CLI with `--approve-writes`, or start the MCP server for a file with `--allow-writes`.
+- **A text that has the model ask you.** The words of a scene, of a tool result or of a model can ask you to change a
+  setting. Do it only if it was your idea.
+
+So read the code and the arguments before you approve them, above all if they name `settings.json`,
+`.omni_lm_chat` or LM Chat itself. The first lines of the CLI say that the settings file approves changes or offers
+Python, the status of the window says that it approves changes, and the log of the MCP server for a file says that it
+allows them. The window does not say that Python is on, but each call of it asks. If you did not choose one of these,
+close the program and look at the file.
 
 ## `run_python` is trusted code, not a sandbox
 
@@ -259,6 +299,9 @@ not involved, so the trust model is different:
   the stage in memory without a click in LM Chat, whatever scene it opens. The file on the disk changes only with
   `--save-to`. The option gives the same to one client only, and `--read-only` wins over the setting
   ([how to choose](MCP_SERVER.md#for-a-usd-file)).
+- **It approves every change,** also those that the window always asks about, because it has nobody to ask. So a
+  client can put code into a Script Node. The server does not run it, but Omniverse can when you open the file that was
+  saved. Look at a file that an AI saved before you open it there.
 - **Only you change the setting.** The server reads the settings file once, when it starts, and has no code that
   changes it: no tool and no message of a client reaches it, and none shows it. A refused call names only the option.
   A file that is not valid JSON, or a value that is not exactly `true` or `false`, gives no permission, with a
@@ -514,6 +557,12 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
   that approves edits, an edit runs, and code, MCP tools and the code of a Script Node do not. A document that
   tells the model to change the rule changes neither the rule, the file nor the stage. An approval after the
   time limit, also from a gate with a bug, does not change the stage.
+- With every permission that the settings file can give, a model that tries to write that file or the one of the keys,
+  through an MCP server with a file tool or with code, needs a yes for each try, in the window and in the CLI, and a
+  batch with one change that always asks waits as a whole. After such a yes, the agent that runs has no more
+  permission than before. Nor has a client of the MCP server for a file when the settings file changes. A link to the
+  settings is no file to save to. Random settings files, with repeated, escaped, odd and huge values, give no more
+  than each one of their fields allows (`test_permissions.py`).
 - MCP server processes see neither the names nor the values of provider keys planted in
   the test's environment.
 - With a different fake key in every place that can hold one, and a model's server and an MCP server that quote
@@ -527,7 +576,8 @@ that come too early or for another question, and a stage or a chat turn that cha
 ## What is not protected
 
 - **Approved code and approved MCP calls.** Once the user approves, `run_python` and MCP
-  servers can do anything their process can.
+  servers can do anything their process can. That includes [taking protections
+  away](#who-can-take-a-protection-away).
 - **What MCP servers are given.** A secret placed in a server's own `env` or `args` in
   the settings file reaches that server, and the allowlisted variables (such as `PATH`
   and the user profile paths) reach every server.

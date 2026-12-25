@@ -35,8 +35,8 @@ vulnerability:
 - an approval prompt hides or changes part of what will run, in a way that those pages do not mention;
 - LM Chat writes the API key of a provider to a log, a saved chat or an error message, or gives it to an MCP
   server that you did not give it to;
-- LM Chat's own MCP server changes its input file, changes a file other than the one in `--save-to`, or
-  changes the scene without `--allow-writes`.
+- LM Chat's own MCP server for a file changes its input file, changes a file other than the one in `--save-to`, or
+  changes the scene when neither `--allow-writes` nor your settings file allows it.
 
 These are known limits, not vulnerabilities:
 

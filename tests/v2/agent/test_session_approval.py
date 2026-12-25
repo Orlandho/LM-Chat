@@ -207,6 +207,13 @@ def test_the_setting_that_denies_refuses_everything_also_what_the_user_had_appro
     assert _decided(approval, request_) == (None, "")  # the opt-in does not come back
 
 
+def test_an_approval_for_the_session_ends_for_good_when_the_setting_denies(opted_in: Host) -> None:
+    opted_in.approval.follow(StageChanges.DENY_ALL)
+    opted_in.approval.follow(StageChanges.ASK)
+    assert not opted_in.approval.active
+    assert _decided(opted_in.approval, EDIT) == (None, "")
+
+
 def test_who_wants_to_be_asked_again_is_asked_until_the_next_start(host: Host) -> None:
     host.approval.follow(StageChanges.APPROVE_WRITES)
     host.approval.forget()
