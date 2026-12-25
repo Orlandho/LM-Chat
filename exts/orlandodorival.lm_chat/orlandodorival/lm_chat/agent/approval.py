@@ -125,6 +125,12 @@ class StageChanges(StrEnum):
     DENY_ALL = "deny-all"
     """Every WRITE and EXTERNAL call is refused: the agent only reads."""
 
+    def allows_more_than(self, other: StageChanges) -> bool:
+        """Whether a call can run with this value that would ask, or be refused, with ``other``."""
+        return _STRICTEST_FIRST.index(self) > _STRICTEST_FIRST.index(other)
+
+
+_STRICTEST_FIRST = (StageChanges.DENY_ALL, StageChanges.ASK, StageChanges.APPROVE_WRITES)
 
 STAGE_CHANGES_NOTES: dict[StageChanges, str] = {
     StageChanges.APPROVE_WRITES: "Stage changes run without asking (stage_changes in the settings file).",
@@ -192,8 +198,9 @@ class SessionApproval:
       the opt-in covers, and nothing else. DENY_ALL refuses every WRITE and EXTERNAL call.
 
     ``forget`` is the user who wants to be asked again: it withdraws both, but it does not lift DENY_ALL.
-    A gate calls ``decide`` first, and asks the user if that is None. The host sets ``on_change`` to hear
-    when one of the two is given or ends.
+    ``choose_again`` is the user who chose APPROVE_WRITES after that, with a click. A gate calls ``decide``
+    first, and asks the user if that is None. The host sets ``on_change`` to hear when one of the two is given
+    or ends.
     """
 
     def __init__(self, stage_key: Callable[[], object] = _one_stage) -> None:
@@ -241,15 +248,17 @@ class SessionApproval:
         return request.must_ask if request.effect is ToolEffect.WRITE and self.active else ""
 
     def follow(self, rule: StageChanges) -> None:
-        """Do what the settings say from now on. The host calls it with what it read when it connected.
+        """Do what the settings say from now on.
 
-        An APPROVE_WRITES that the user withdrew with ``forget`` stays withdrawn as long as this object
-        lives: only a new start brings it back.
+        The host calls it when it connected, and before a message if the settings changed. Whether they may
+        allow more by then is not decided here (``app.settings_in_use``). An APPROVE_WRITES that the user
+        withdrew with ``forget`` stays withdrawn as long as this object lives, unless they ``choose_again``:
+        only a new start brings it back.
         """
         if rule is StageChanges.APPROVE_WRITES and self._withdrawn:
             rule = StageChanges.ASK
-        if rule is StageChanges.DENY_ALL:
-            self._given = False  # it does not come back with the next rule
+        if rule is StageChanges.DENY_ALL or self._rule.allows_more_than(rule):
+            self._given = False  # who allows less wants to be asked, and it does not come back by itself
         changed, self._rule = self._rule is not rule, rule
         self._tell_host(changed)
 
@@ -275,6 +284,14 @@ class SessionApproval:
             changed = self._withdrawn = True
             self._rule = StageChanges.ASK
         self._tell_host(changed)
+
+    def choose_again(self) -> None:
+        """The user chose APPROVE_WRITES after ``forget``: the next ``follow`` with it counts.
+
+        By itself it approves nothing. Only for a click of the user in the settings of this window
+        (``app.connection.Connection.apply_click``), never for a tool, an MCP message or a text of a model.
+        """
+        self._withdrawn = False
 
     def check_stage(self) -> None:
         """Forget the opt-in for good if its stage is no longer the open one."""

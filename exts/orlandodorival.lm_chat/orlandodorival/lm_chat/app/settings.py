@@ -79,6 +79,9 @@ in the file more than once, unless all of them say the same permissive value.
 that starts: a value that is not valid is off. ``mcp_start_timeout_s``, ``save_history`` and
 ``file_server.save_on_exit`` take their default, with a warning.
 
+A program that is open looks before each message whether the files changed, and ``app.settings_in_use`` says
+what it uses of the change then, and what only when it starts again.
+
 ``activity_log`` is how the log tells what the agent did (``app.activity``): ``text``, ``json`` or ``off``.
 Null, or no field, is the default of the host: ``text`` in Kit and ``off`` in the CLI. So is any other value,
 with a warning. ``activity_detail`` adds the texts of errors to it, and is on only for ``true``, as
@@ -133,6 +136,7 @@ from ._files import (
     decode_json_object,
     encode_json,
     ensure_private_dir,
+    file_digest,
     read_content,
     read_json_object,
     replace_if_unchanged,
@@ -156,6 +160,8 @@ _LOG = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 SCHEMA_VERSION = 2
+KEYS_FILE = "provider_keys.json"
+"""The file of the saved keys, next to the settings file (``app.provider_keys``)."""
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 # Free on a usual computer, and below the ports that Windows, Linux and macOS give out by themselves.
 LIVE_SERVER_PORT = 28411
@@ -491,11 +497,13 @@ SettingsEdit = Callable[[AppSettings], AppSettings]
 class SettingsLoad:
     """The settings of the file at one moment, and what tells that content from any other.
 
-    ``digest`` is of the bytes of the file. None: there was no file.
+    ``digest`` is of the bytes of the file. None: there was no file. ``keys_digest`` is the same for the file
+    of the saved keys next to it, which is not read here.
     """
 
     settings: AppSettings
     digest: str | None
+    keys_digest: str | None = None
 
 
 class SettingsStore:
@@ -518,24 +526,31 @@ class SettingsStore:
         return self.read().settings
 
     def read(self) -> SettingsLoad:
-        """As ``load``, for who asks later with ``changed_since`` whether the file is another one."""
+        """As ``load``, for who asks later with ``changed_since`` whether the files are others."""
+        keys = self._keys_digest()  # first: who reads the keys after this gets these, or newer ones
         content = read_content(self._path, wait_for_lock=True)  # Windows, while another program replaces it
         if content is None:
-            return SettingsLoad(default_settings(), None)
-        return SettingsLoad(_read(_decode(self._path, content)), content_digest(content))
+            return SettingsLoad(default_settings(), None, keys)
+        return SettingsLoad(_read(_decode(self._path, content)), content_digest(content), keys)
 
     def changed_since(self, load: SettingsLoad) -> bool:
-        """Whether the file has another content than when ``read`` or ``change`` gave ``load``.
+        """Whether the file, or that of the saved keys, has another content than when ``load`` was given.
 
-        It reads the file, a few kilobytes, and compares all of it: a time or a size can stay the same. So it
-        is cheap enough for each message, and too much for each frame. A file that cannot be read now counts
-        as changed, and ``read`` says what is wrong with it.
+        ``load`` is of ``read`` or ``change``. A file that cannot be read now counts as changed, and ``read``
+        says what is wrong with it.
         """
-        try:
-            content = read_content(self._path, wait_for_lock=True)
-        except ConfigError:
-            return True
-        return load.digest != (None if content is None else content_digest(content))
+        return self.digests() != (load.digest, load.keys_digest)
+
+    def digests(self) -> tuple[str | None, str | None]:
+        """What tells the settings file, and the one of the saved keys next to it, from any other content.
+
+        It reads both files, a few kilobytes, and all of them: a time or a size can stay the same. So it is
+        cheap enough for each message, and too much for each frame. See ``_files.file_digest``.
+        """
+        return file_digest(self._path), self._keys_digest()
+
+    def _keys_digest(self) -> str | None:
+        return file_digest(self._path.with_name(KEYS_FILE))
 
     def change(self, edit: SettingsEdit) -> SettingsLoad:
         """Write what ``edit`` changes of the settings into the file, and return them as they are then.
@@ -571,7 +586,8 @@ class SettingsStore:
         return self._change(edit, _ATTEMPTS)
 
     def _change(self, edit: SettingsEdit, attempts: int) -> SettingsLoad:
-        return change_file(self._path, lambda path, before: _edited(path, before, edit), attempts)
+        load = change_file(self._path, lambda path, before: _edited(path, before, edit), attempts)
+        return replace(load, keys_digest=self._keys_digest())
 
     def live_server(self) -> LiveServerSettings:
         """Only the field ``live_server`` of the file. Raises as ``load``."""

@@ -854,3 +854,18 @@ def test_a_disk_without_locks_gets_the_change_without_one(
     monkeypatch.setattr(_lock, "_is_ours", no_locks)
     assert store.change(_field(save_history=False)).settings.save_history is False
     assert caplog.messages == [f"no lock for {store.path} (No locks available); it is changed without one"]
+
+
+def test_changed_since_sees_the_file_of_the_keys_too(store: SettingsStore) -> None:
+    """The key of a profile can be there, and a change of the settings says nothing of it (LMCHAT-126)."""
+    _write(store, {"schema_version": 2})
+    keys = store.path.with_name(module.KEYS_FILE)
+    load = store.read()
+    for content in ('{"keys": {}}', '{"keys": []}', "broken"):
+        keys.write_text(content, encoding="utf-8")
+        assert store.changed_since(load)
+        load = store.read()
+        assert not store.changed_since(load)
+    assert not store.changed_since(store.change(_field(save_history=False)))
+    keys.unlink()
+    assert store.changed_since(load)

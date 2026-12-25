@@ -48,9 +48,9 @@ from ..domain.errors import ConfigError
 from ..domain.values import JsonObject, JsonValue
 from ..providers.base import server_origin
 from ._files import corrupt_file, decode_json_object, encode_json, read_content
+from .settings import KEYS_FILE as KEYS_FILE  # noqa: PLC0414 - this module is about that file
 from .settings import AppSettings, ProviderProfile, SavedKey, SettingsStore, change_file
 
-KEYS_FILE = "provider_keys.json"
 _KEYS, _KEY, _SERVER = "keys", "key", "server"
 
 
