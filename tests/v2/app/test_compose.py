@@ -30,6 +30,7 @@ from orlandodorival.lm_chat.app.compose import (
     NoModelsError,
     Services,
     build_services,
+    build_tools,
     close_resources,
     kit_system_prompt,
 )
@@ -348,6 +349,21 @@ async def test_mcp_servers_start_and_are_closed_first(tmp_path: Path) -> None:
     finally:
         for resource in services.resources:
             await resource.aclose()
+
+
+@pytest.mark.parametrize(
+    ("seconds", "limits"), [(60.0, (60.0, 30.0)), (10.0, (10.0, 30.0)), (200.0, (200.0, 100.0))]
+)
+async def test_the_time_to_start_a_server_leaves_time_for_its_list_of_tools(
+    tmp_path: Path, seconds: float, limits: tuple[float, float]
+) -> None:
+    """Without the setting, both are what they were in 2.1."""
+    server = McpServerConfig("fake", sys.executable, ("-I", MCP_SERVER, "modern", str(tmp_path / "pid")))
+    settings = replace(_settings(servers=(server,)), mcp_start_timeout_s=seconds)
+    _tools, hub = await build_tools(settings, None, None)
+    assert hub is not None
+    await hub.aclose()
+    assert (hub.start_timeout_s, hub.request_timeout_s) == limits
 
 
 async def test_a_model_that_is_not_there_costs_no_mcp_server(tmp_path: Path) -> None:

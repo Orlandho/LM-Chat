@@ -214,6 +214,9 @@ async def build_tools(
     if not any(server.enabled for server in settings.mcp_servers):
         return tuple(tools), None
     hub = McpHub(settings.mcp_servers)
+    hub.start_timeout_s = settings.mcp_start_timeout_s
+    # Listing the tools is part of the start. A longer limit is of no use if one page may not take longer.
+    hub.request_timeout_s = max(hub.request_timeout_s, settings.mcp_start_timeout_s / 2)
     try:
         await hub.start()
     except BaseException:
