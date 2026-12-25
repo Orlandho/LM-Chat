@@ -126,6 +126,10 @@ OF_ONE_RUN = {
     "--save-to": "where to save this scene",
     "--overwrite": "it allows this one save to replace a file",
     "--json": "who reads the output of this run",
+    "--list-chats": "the chats, which are not settings: they have their own buttons in the window",
+    "--export-chat": "as --list-chats",
+    "--to": "as --list-chats",
+    "--import-chat": "as --list-chats",
 }
 ELSEWHERE_IN_THE_PANEL = {
     "profiles": "provider",

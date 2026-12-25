@@ -14,6 +14,9 @@ both without Kit, where pytest covers them. The colors are in ``_theme``. Here i
     - "Chats" shows and hides the past sessions, newest first, with a title filter, Refresh, Open and Delete
       (two clicks: Delete, then Confirm). "New" starts an empty session. None of them runs while a turn is
       running.
+    - Below that list, "Export this chat" writes the open one to a file, and shows its path in a field from
+      which it can be copied. "Import a chat" asks for the path of such a file. There is no file dialog:
+      ``app.chat_files`` says why.
     - omni.ui cannot show some text: all of it goes through ``displayable``. Any other error is
       logged and reported in a notice by the controller (``ChatController._render``).
     - While stage changes are approved for the session or by the settings, a row says that they run without
@@ -58,6 +61,10 @@ WINDOW_TITLE = "LM Chat"
 PROMPT_HINT = "Ask about the stage"
 NO_MODEL = "No model"
 OTHER_AIS_ON = "Other AIs: on"
+IMPORT_HINT = (
+    "Paste the path of the exported file. The model gets all that is in it, so import only the chats of "
+    "people that you trust."
+)
 
 _WIDTH = 480
 _MARGIN = 10
@@ -69,6 +76,9 @@ _GEAR_WIDTH = 34
 _DELETE_WIDTH = 60
 _CONFIRM_WIDTH = 66
 _CANCEL_WIDTH = 60
+_EXPORT_WIDTH = 128
+_IMPORT_WIDTH = 106
+_FOLDER_WIDTH = 92
 _SHOW_WIDTH = 64
 _OTHER_AIS_WIDTH = 106
 _SCROLLBAR = 12
@@ -316,6 +326,10 @@ class ChatWindow(ChatView, QuestionView):
         self._shown: tuple[SessionSummary, ...] = ()
         self._rows: list[tuple[ui.Button, str, float]] = []  # each with its whole text, and what is around it
         self._chats: ui.VStack | None = None
+        self._export_row: ui.HStack | None = None  # with the path of the last export
+        self._import_box: ui.VStack | None = None
+        self._exported = ui.SimpleStringModel("")
+        self._to_import = ui.SimpleStringModel("")
         self._session_list: ui.Frame | None = None
         self._model = ""
         self._pill: ui.Button | None = None
@@ -439,6 +453,54 @@ class ChatWindow(ChatView, QuestionView):
                 # A Frame rebuilds on the next layout: the rows can be replaced from a click on one of them,
                 # which clearing a container inside its own event cannot do.
                 self._session_list = ui.Frame(height=0, build_fn=self._build_session_rows)
+            with ui.HStack(height=0, spacing=_GAP):
+                ui.Button(
+                    "Export this chat",
+                    width=_EXPORT_WIDTH,
+                    tooltip="Write the open chat to a file, to keep it or to open it on another computer",
+                    identifier="lm_chat_export",
+                    clicked_fn=self._on_export,
+                )
+                ui.Button(
+                    "Import a chat",
+                    width=_IMPORT_WIDTH,
+                    tooltip="Add the chat of an exported file",
+                    identifier="lm_chat_import",
+                    clicked_fn=self._on_import,
+                )
+                ui.Spacer()
+            self._build_export_row()
+            self._build_import_box()
+
+    def _build_export_row(self) -> None:
+        self._export_row = row = ui.HStack(height=0, spacing=_GAP, visible=False)
+        with row:
+            ui.StringField(
+                self._exported,
+                read_only=True,
+                tooltip="Where the exported chat is. Select the path to copy it",
+                identifier="lm_chat_exported",
+            )
+            ui.Button(
+                "Open folder",
+                width=_FOLDER_WIDTH,
+                identifier="lm_chat_open_folder",
+                clicked_fn=self._controller.show_exports,
+            )
+
+    def _build_import_box(self) -> None:
+        self._import_box = box = ui.VStack(height=0, spacing=_GAP, visible=False)
+        with box:
+            ui.Label(IMPORT_HINT, name="notice", word_wrap=True, height=0)
+            with ui.HStack(height=0, spacing=_GAP):
+                ui.StringField(self._to_import, identifier="lm_chat_import_path")
+                ui.Button(
+                    "Import",
+                    width=_CONFIRM_WIDTH,
+                    identifier="lm_chat_import_file",
+                    clicked_fn=self._on_import_file,
+                )
+                ui.Button("Cancel", width=_CANCEL_WIDTH, clicked_fn=self._on_import)
 
     def _build_discard_offer(self) -> None:
         # Below the transcript, which gives up the room.
@@ -579,6 +641,25 @@ class ChatWindow(ChatView, QuestionView):
         shown: bool = self._chats is not None and self._chats.visible
         return shown
 
+    def exported_path(self) -> str:
+        """The path that the window shows after an export; empty when it shows none."""
+        text: str = self._exported.get_value_as_string()
+        return text if self._export_row is not None and self._export_row.visible else ""
+
+    def import_shown(self) -> bool:
+        """True while the window asks for the file to import."""
+        shown: bool = self._import_box is not None and self._import_box.visible
+        return shown
+
+    def import_path(self) -> str:
+        """Text in the field for the file to import."""
+        text: str = self._to_import.get_value_as_string()
+        return text
+
+    def set_import_path(self, text: str) -> None:
+        """Replace the text in the field for the file to import."""
+        self._to_import.set_value(text)
+
     def listed_sessions(self) -> tuple[str, ...]:
         """Ids of the saved sessions the list shows now, in order."""
         return self._listed
@@ -666,6 +747,8 @@ class ChatWindow(ChatView, QuestionView):
             self._settings_frame.destroy()
             self._settings_frame = None
         self._chats = None
+        self._export_row = None
+        self._import_box = None
         self._session_list = None
         self._pill = None
         self._window.destroy()
@@ -902,6 +985,25 @@ class ChatWindow(ChatView, QuestionView):
     def _on_chats(self) -> None:
         if self._chats is not None:
             self._chats.visible = not self._chats.visible
+
+    def _on_export(self) -> None:
+        path = self._controller.export_chat()
+        if self._export_row is not None:
+            self._exported.set_value(displayable("" if path is None else str(path)))
+            self._export_row.visible = path is not None
+
+    def _on_import(self) -> None:
+        self._controller.withdraw_discard()
+        self._ask_for_a_file(not self.import_shown())
+
+    def _on_import_file(self) -> None:
+        if self._controller.import_chat(self.import_path()):
+            self._ask_for_a_file(False)
+
+    def _ask_for_a_file(self, ask: bool) -> None:
+        self._to_import.set_value("")
+        if self._import_box is not None:
+            self._import_box.visible = ask
 
     def _on_new_chat(self) -> None:
         self._controller.new_chat()

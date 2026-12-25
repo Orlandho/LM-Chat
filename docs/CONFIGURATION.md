@@ -143,7 +143,7 @@ The window and the CLI read the same variables, so a server or a container needs
 | `LM_CHAT_APPROVAL_WITHOUT_WINDOW` | What is approved where there is [no window to ask in](#approvals-without-a-window): `deny-all` or `approve-writes` | The CLI ignores it, and has `--ask`, `--approve-writes` and `--deny-all` |
 | `LM_CHAT_ACTIVITY_LOG` | [The record of what the agent did](#what-the-agent-did): `text`, `json` or `off` | `--activity-log` |
 | `LM_CHAT_ACTIVITY_DETAIL` | `true` adds the texts of errors to that record | none |
-| `LM_CHAT_STORAGE_PATH` | The folder of the saved chats, instead of `~/.lm_chat/sessions`. The CLI saves no chats | none |
+| `LM_CHAT_STORAGE_PATH` | The folder of the saved chats, instead of `~/.lm_chat/sessions`. The CLI saves no chats, but it can [list, export and import](CLI.md) those | none |
 | `OPENAI_API_KEY` and the others of the table above, or those in `api_key_env` | API keys | none |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | The [proxy](#proxy) for the connection to the model | none |
 
@@ -354,7 +354,8 @@ Omniverse. `LM_CHAT_SETTINGS_PATH` and `LM_CHAT_STORAGE_PATH` say where the file
   hold messages only, never API keys or headers. If a chat cannot be saved after a turn, the
   turn stays as it ended and a notice says why. A session file that is not valid JSON
   (v1 files too), or a file of 2.0 or later that is not a valid session, is moved unchanged to
-  `quarantine/` in that folder, and the window names it. Set
+  `quarantine/` in that folder, and the window names it. If LM Chat did not give the file its name, the file
+  stays where it is. [Other programs can have files in that folder](#saved-chats-in-the-kit-window). Set
   `/exts/orlandodorival.lm_chat/saveHistory` to false, or [`save_history`](#fields-from-22-on) in the settings
   file, to keep chats in memory only. Chats are saved only if both say so. The files that are there stay.
 - `repr` hides secrets: `ProviderConfig` leaves out `api_key` and `extra_headers`, and
@@ -856,12 +857,18 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
   messages that it added. So a save takes as long in a long chat as in a short one. If Kit or the
   computer stops in the middle of a save, that turn is lost and the rest of the chat is whole.
 - The save after a turn runs next to Omniverse, not in its way: you can send the next message at once. What
-  needs the saved chats (open, new, delete, Refresh) and closing Kit wait for it first, which takes
+  needs the saved chats (open, new, delete, Refresh, export, import) and closing Kit wait for it first, which takes
   milliseconds. If the disk does not answer, closing gives up on that save after two seconds, and the last
   turn may be lost.
 - `index.cache`, in the same folder, has the title, the date and the number of messages of each chat, so
   that a start does not read them all. It is safe to delete: the next start reads the chats and writes
-  it again.
+  it again. When that takes more than a moment, as with hundreds of long chats, the window opens with the
+  newest ones, and the others come into the list while you work.
+- The folder can have files of other programs, and also the settings of LM Chat. They are not listed, moved or
+  deleted. A file is a chat if it says so: it has `messages`, and `schema_version` or the `session_id` of 1.x.
+- You can edit a chat file by hand, with no LM Chat open. If a tool call has no result there, a request to the
+  model says so in its place, and the file stays as you wrote it. A message whose text is not text, such as a
+  list, makes the file a damaged one, so that nothing of it is lost.
 - Chats of 2.0, in `<id>.json` files, open as before, and LM Chat does not change those files. When you go
   on with one, the whole chat goes to a new `.jsonl` file, whose name starts with the old one, and the list
   shows only that one. If you go back to 2.0.2, you find the chat as 2.0.2 left it, without what you added
@@ -896,3 +903,23 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
   the end of a turn, at turn 50 and at turn 500. 2.0.2 took 8 ms and 52 ms, and the window waited for it. The
   whole turn, without the time of the model, took 1.1 to 1.4 times as long at turn 500 as at turn 50; what
   still grows is the building of the request. The memory of the process grew by 2%.
+
+### Export and import a chat
+
+- **Export this chat,** below the list of **Chats**, writes the open chat to a new file in the folder `exports`, next
+  to the saved chats. It has what the window shows, also a turn that is not saved yet. The whole path is in a notice,
+  and in a field from which you can copy it. **Open folder** opens that folder in the file manager.
+- The file has all that you, the model, the scene and the tools said in the chat, and none of the keys of your settings.
+  Look at it before you send it to somebody.
+- **Import a chat** asks for the path of such a file. You can paste it with the quotes that Windows puts around it. A
+  name without a folder is a file in `exports`. The chat is added as a new one and opens. None is replaced, also if you
+  import the same file twice.
+- The model gets all of an imported chat with your next message, so
+  [import only those of people that you trust](SECURITY_MODEL.md#imported-chats). What the chat says was approved gives
+  no permission.
+- An exported file can be imported, and so can a `.json` chat file of 1.x or 2.0, up to 10 MB and 50,000 messages and
+  tool calls. Of any other file, a notice says in one sentence why not, and nothing changes. An export of more than
+  10 MB says so. A `.jsonl` file of the saved chats needs no import: copy it to their folder and click **Refresh**.
+- Neither is done while a turn runs. The [command line](CLI.md) has `--list-chats`, `--export-chat` and `--import-chat`
+  for the same chats.
+- There is no file dialog: those of Kit are extensions of their own, and an app may not have them.
