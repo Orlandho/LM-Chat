@@ -1,6 +1,6 @@
 # A grid of 100 shapes
 
-Spheres, cylinders, cones and cubes of several sizes, 3 m apart, without materials or lights. It does not come from the industrial cell.
+Spheres, cylinders, cones and cubes of several sizes, without materials or lights. Their centers are 3 m apart, so the big ones overlap. It does not come from the industrial cell.
 
 ## Request
 

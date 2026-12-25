@@ -1,6 +1,6 @@
 # Add a 1 m box
 
-The [industrial cell](../../stages/gemini_industrial_cell.usda) with a new 1 m cube, `/World/Caja`, on the floor at the center. It hides most of the robot. It has no material.
+The [industrial cell](../../stages/gemini_industrial_cell.usda) with a new 1 m cube, `/World/Caja`, on the floor at the center. It hides most of the robot, and one side goes 0.1 m into the conveyor. It has no material.
 
 ![The cell with a grey box where the robot is](add-1m-box.jpg)
 

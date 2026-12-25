@@ -1,6 +1,6 @@
 # Add a 2 m orange crate
 
-The [industrial cell](../../stages/gemini_industrial_cell.usda) with a new cube, `/World/Crate`, at (2, 1, 0.5), in the orange material of the scene. The request gave no size, so the cube has the default one of USD, 2 m. It goes 0.5 m below the level of the floor and into the conveyor.
+The [industrial cell](../../stages/gemini_industrial_cell.usda) with a new cube, `/World/Crate`, at (2, 1, 0.5), in the orange material of the scene. The request gave no size, so the cube has the default one of USD, 2 m. It goes about 0.5 m below the level of the floor and into the conveyor.
 
 ![The cell with a big orange crate that goes into the conveyor](add-2m-orange-crate.jpg)
 
@@ -18,7 +18,7 @@ Create a Cube prim at /World/Crate, move it to (2, 1, 0.5), bind the material /W
 
 ## LM Chat
 
-The TypeScript agent, whose commit was not recorded, with the MCP server of commit `04cf632` (2026-12-22). The files of the server say version 1.2.0.
+The TypeScript agent of commit `7ab5eb9` with the MCP server of commit `04cf632` (2026-12-22). The files of both say version 1.2.0. The [record of the run](../../../ts/agent/README.md#claude) has more.
 
 ## Checked in Omniverse
 

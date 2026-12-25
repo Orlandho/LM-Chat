@@ -1,8 +1,8 @@
 # Add a cube with Python
 
-The [industrial cell](../../stages/gemini_industrial_cell.usda) with a new cube, `/World/Cubo13`, at (0, 0, 0). It has the default size of USD, 2 m, so half of it is below the level of the floor, and the rest hides most of the robot.
+The [industrial cell](../../stages/gemini_industrial_cell.usda) with a new cube, `/World/Cubo13`, at (0, 0, 0). It has the default size of USD, 2 m, so about half of it is below the level of the floor. The rest hides most of the robot and goes into the conveyor and the orange box.
 
-![The cell with a big grey cube where the robot is](add-cube-with-python.jpg)
+![The cell with a big grey cube over the robot and part of the conveyor](add-cube-with-python.jpg)
 
 *Drawn from the shapes in the file. It is not a screenshot of Omniverse.*
 

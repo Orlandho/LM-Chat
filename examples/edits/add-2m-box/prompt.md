@@ -1,6 +1,6 @@
 # Add a 2 m box
 
-The [industrial cell](../../stages/gemini_industrial_cell.usda) with a new cube, `/World/Caja`, at (0, 0, 0.5). It has no size of its own, so it has the default one of USD, 2 m, and goes 0.5 m below the level of the floor. It has no material.
+The [industrial cell](../../stages/gemini_industrial_cell.usda) with a new cube, `/World/Caja`, at (0, 0, 0.5). It has no size of its own, so it has the default one of USD, 2 m. It goes about 0.5 m below the level of the floor, and hides the robot and part of the conveyor. It has no material.
 
 ## Request
 
