@@ -75,6 +75,7 @@ from .scene_ops import (
     clean_op,
     describe_change,
     describe_op,
+    hint_for,
     json_escaped,
     must_ask_reasons,
     opt_int,
@@ -307,7 +308,7 @@ def _format_prim_detail(detail: PrimDetail) -> str:
         f"world_bbox: min={_format_vec(bbox[0])} max={_format_vec(bbox[1])}" if bbox else "world_bbox: -"
     )
     lines.append(f"children ({len(detail.children)}): " + (", ".join(detail.children) or "-"))
-    lines.extend(json_escaped(line) for line in detail.motion)
+    lines.extend(map(clean_fault, detail.motion))  # a fault in it can quote any text of the file
     lines.append(f"attributes ({len(detail.attributes)}):")
     lines.extend(f"  {a.name} ({a.type_name}) = {a.value_repr}" for a in detail.attributes)
     return "\n".join(lines)
@@ -691,6 +692,9 @@ def failed_batch(ops: Sequence[SceneOp], error: SceneApplyError) -> str:
         state = "the ops before it were rolled back, so the stage is unchanged"
     else:
         state = "the rollback FAILED, so the stage may be partly changed; ask the user to check it"
+    hint = hint_for(ops[error.failed_index]) if in_range else ""
+    if hint:
+        reason = f"{reason}; {hint}"
     return f"op #{error.failed_index} ({label}) failed: {reason}; {state}"
 
 
