@@ -297,16 +297,17 @@ class SessionApproval:
         self._python_off = False  # the tools are those of the settings now
         self._tell_host(changed)
 
-    def allow_less(self, rule: StageChanges | None, *, python_off: bool) -> None:
+    def allow_less(self, rule: StageChanges, *, chosen: bool, python_off: bool) -> None:
         """The user clicked in the settings of the window: what allows less than now counts at once.
 
-        ``rule`` is what they chose, if they did. ``python_off``: the settings do not have Python any more. A
-        turn can be running, with the tools that it began with. What allows more waits for ``follow``, also if
-        the user has changed their mind.
+        ``rule`` is what the settings say after it, and ``chosen`` whether the click changed that.
+        ``python_off``: the settings do not have Python any more. A turn can be running, with the tools that
+        it began with. What allows more waits for ``follow``, also if the user has changed their mind.
         """
         python_off = python_off or self._python_off
-        if rule is not None and not rule.allows_more_than(self._rule):
-            self.end_session()  # also if the rule was the same here: they want to be asked
+        # The same rule as here, but chosen now: they want to be asked, so the opt-in ends.
+        if self._rule.allows_more_than(rule) or (chosen and rule is self._rule):
+            self.end_session()
             self.follow(rule)
         self._python_off = python_off
 

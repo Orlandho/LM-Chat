@@ -253,31 +253,40 @@ def test_a_setting_that_allows_less_ends_the_opt_in_and_another_one_does_not(opt
 def test_a_click_that_asks_more_counts_at_once_and_one_that_asks_less_waits(host: Host) -> None:
     approval = host.approval
     approval.follow(StageChanges.APPROVE_WRITES)
-    approval.allow_less(StageChanges.ASK, python_off=False)
+    approval.allow_less(StageChanges.ASK, chosen=True, python_off=False)
     assert _decided(approval, EDIT) == (None, "")
     approval.remember(host.stage)  # the box of the next question: it is later than the click
     assert _decided(approval, EDIT) == (ApprovalDecision.APPROVED, "session")
-    approval.allow_less(StageChanges.ASK, python_off=False)
+    approval.allow_less(StageChanges.ASK, chosen=True, python_off=False)
     assert _decided(approval, EDIT) == (None, "")
     approval.remember(host.stage)
-    approval.allow_less(None, python_off=False)  # a click on something else
+    approval.allow_less(StageChanges.ASK, chosen=False, python_off=False)  # a click on something else
     assert _decided(approval, EDIT) == (ApprovalDecision.APPROVED, "session")
-    approval.allow_less(StageChanges.DENY_ALL, python_off=False)
+    approval.allow_less(StageChanges.DENY_ALL, chosen=True, python_off=False)
     for rule in (StageChanges.ASK, StageChanges.APPROVE_WRITES):
-        approval.allow_less(rule, python_off=False)
+        approval.allow_less(rule, chosen=True, python_off=False)
         assert _decided(approval, EDIT) == (ApprovalDecision.AUTO_DENIED, "setting:deny-all")
     assert host.redrawn[-1] is False
+
+
+@pytest.mark.parametrize("rule", [StageChanges.ASK, StageChanges.DENY_ALL])
+def test_a_stricter_rule_counts_at_a_click_also_if_another_program_wrote_it(
+    host: Host, rule: StageChanges
+) -> None:
+    host.approval.follow(StageChanges.APPROVE_WRITES)
+    host.approval.allow_less(rule, chosen=False, python_off=False)
+    assert host.approval.rule is rule
 
 
 def test_python_that_the_user_turned_off_is_refused_until_the_settings_are_used_again(host: Host) -> None:
     approval = host.approval
     approval.follow(StageChanges.APPROVE_WRITES)
-    approval.allow_less(None, python_off=True)
+    approval.allow_less(StageChanges.APPROVE_WRITES, chosen=False, python_off=True)
     refused = (ApprovalDecision.AUTO_DENIED, "setting:python-off")
     assert _decided(approval, CODE) == refused
     assert _decided(approval, EDIT) == (ApprovalDecision.APPROVED, "setting:approve-writes")
     assert _decided(approval, MCP_CALL) == (None, "")
-    approval.allow_less(StageChanges.ASK, python_off=False)  # the user turned it on again
+    approval.allow_less(StageChanges.ASK, chosen=True, python_off=False)  # the user turned it on again
     assert _decided(approval, CODE) == refused
     approval.follow(StageChanges.ASK)
     assert _decided(approval, CODE) == (None, "")

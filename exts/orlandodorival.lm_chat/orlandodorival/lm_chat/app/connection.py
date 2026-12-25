@@ -483,9 +483,9 @@ class Connection:
 
         load = in_use.apply_click(noted)
         now = load.settings
-        chosen = now.stage_changes is not before[-1].stage_changes  # ``edit`` can run more than once
         self._controller.allow_less(
-            now.stage_changes if chosen else None,
+            now.stage_changes,
+            chosen=now.stage_changes is not before[-1].stage_changes,  # ``edit`` can run more than once
             python_off=not (now.allow_python or now.allow_python_in_kit),
         )
         self._clicked()
