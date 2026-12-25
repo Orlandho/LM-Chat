@@ -195,6 +195,61 @@ too, and lower case wins.
 - `ALL_PROXY`, the proxy settings of Windows and macOS, and `~/.netrc` are not read.
 - MCP servers do not get these variables. Put them in the server's own `env` if it needs them.
 
+## The settings panel
+
+From 2.2 on, the gear in the LM Chat window opens the settings (`app/settings_panel.py`). They are those of the
+[settings file](#settings-file-and-keys), so a change there holds for the window, the CLI and the MCP servers, and a
+change of the file shows in the panel. Everything that the CLI and the MCP servers can be told is there, except
+[what belongs to one run](#not-in-the-panel).
+
+- **Nothing is written until you press Apply.** Then only what you changed is written. **Discard** forgets it, and going
+  back to the chat keeps it for later. A value that is not valid is not saved: a line below it says what is valid.
+- **If another program changed the same setting meanwhile,** nothing is written. The panel shows the new value, and
+  says what you had. If the file cannot be written, what you typed is still there.
+- **What takes protection away asks for a second click,** and says the risk first: changes without asking, Python, what
+  is approved with no window, changes by the MCP server for a file, and each new or changed command of an MCP
+  server. The other way takes one click.
+- **A [variable](#environment-variables) that wins over a setting** is told next to it. The panel shows what the file
+  has, and never writes the value of a variable.
+- **Restore this tab** brings back how LM Chat comes, after a second click. Your keys, your chats, the providers that
+  you added and your MCP servers stay. You still have to press Apply.
+- Programs of LM Chat that are open read the settings again when they start. **Let another AI connect** and its port
+  count at once in the Omniverse where you change them.
+
+| Tab | What it has |
+|---|---|
+| Model | The provider in use, with **Add** and **Remove**, its address, its model and its key. **Test** and **Find models**. Temperature, the longest answer and the context window. The name of the provider, the protocol, the variable with the key and two time limits |
+| Permissions | What happens [when the AI wants to change the stage](#stage-changes-without-asking), [Python](#python-code-in-kit), and what is approved [with no window open](#approvals-without-a-window) |
+| MCP | The MCP servers that LM Chat uses: which of them run, on or off, add, change and remove, and one switch for all of them. [Other AIs on the open stage](MCP_SERVER.md#for-the-stage-open-in-omniverse): the switch, the port, how it is doing, the token and the lines to paste. [Other AIs on a saved file](MCP_SERVER.md#for-a-usd-file): whether they can change it, whether it is saved at the end, and the lines to paste |
+| Limits | The limits of a turn (`budgets`), and how long an MCP server can take to start |
+| General | [Saved chats](#saved-chats-in-the-kit-window), [the record of what the agent did](#what-the-agent-did), where the settings file is, and what is wrong in it |
+
+**Providers**
+
+- The provider that you choose in the list is the one in use after Apply. The one in use cannot be removed: choose
+  another one first.
+- A cloud service of the built-in list keeps its address. If you type the address of another server there, Apply saves a
+  new provider, such as `OpenAI (gw.example)`, and puts it in use. The key and the variable of the usual one do not
+  go with it. The address of LM Studio and of Ollama changes in place.
+- **Save key** and **Remove key** act at once. The panel never shows a key again, and forgets one that you typed and did
+  not save when you choose another provider or go back to the chat. [Where a key is](#api-keys).
+- **Test** and **Find models** ask the server for its list of models, and nothing else, so they cost nothing. They use
+  the address and the key on the screen, also before you save them. The button names the server. The answer says which
+  of these it is: nobody answers, the key is refused, the model is not in the list, the server gives no list (it may
+  still work), or everything is right.
+
+**MCP servers**
+
+- Before a new command, or a changed one, is taken, you see the whole line that will run.
+- The values of variables are not shown, not even the old ones: type a new value to replace one. Arguments are shown, so
+  put a key into a variable and not into an argument.
+
+### Not in the panel
+
+The scene to open, the question, where to save and `--json` are of one run of the [CLI](CLI.md) or of
+[`lmchat-mcp`](MCP_SERVER.md). The Kit settings `window`, `connectOnStartup` and `saveHistory` are of one start of
+Omniverse. `LM_CHAT_SETTINGS_PATH` and `LM_CHAT_STORAGE_PATH` say where the files are.
+
 ## Settings file and keys
 
 - At startup the extension reads `~/.omni_lm_chat/settings.json`, or the file that
@@ -225,10 +280,11 @@ too, and lower case wins.
   that breaks one of these rules is not started.
 - `live_server` is the MCP server for the stage open in Omniverse, for other AIs
   ([what it is](MCP_SERVER.md#for-the-stage-open-in-omniverse)). The switch in the window writes `enabled`; only the JSON
-  value `true` turns it on. `port` can be changed only here, to a number from 1024 to 65535: then turn the switch
-  off and on. With `0`, the system gives a free port, another one at each start, so clients lose the address. The
-  CLI ignores it. Its token is in a file of its own, `live_server_token.json`, in the same folder,
-  written like the settings file. To replace it, press **New token** in the window.
+  value `true` turns it on. `port` is a number from 1024 to 65535. [The panel](#the-settings-panel) uses another one at
+  once; if you change it here, turn the switch off and on. With `0`, the system gives a free port, another one at
+  each start, so clients lose the address. The CLI ignores it. Its token is in a file of its own,
+  `live_server_token.json`, in the same folder, written like the settings file. To replace it, press
+  **New token** in the window.
 - Each MCP server has 60 s in total to start and list its tools (`tools/mcp.py`), or the seconds of
   [`mcp_start_timeout_s`](#fields-from-22-on). One that does
   not is stopped and skipped, with a message, and the others still work. LM Chat goes on trying to
@@ -281,8 +337,8 @@ too, and lower case wins.
 - The Kit setting `/exts/orlandodorival.lm_chat/connectOnStartup` (default `true`) builds
   the agent at startup, and starts the MCP server for the open stage if its switch is on. With `false`, neither
   starts by itself. The Kit tests turn it off.
-- There is no settings screen, except the switch of the MCP server. Edit the file, then re-enable the extension or
-  restart the CLI. That switch writes its own field and keeps the content of the others.
+- You can change the settings in [the window](#the-settings-panel) or edit the file. Then re-enable the extension or
+  restart the CLI.
 - When LM Chat changes the settings file, it writes only the fields that change. Everything else stays: fields that
   it does not know, entries that it could not read and the order. A file that is not valid JSON is left as it is, and
   the error names the line and the column. So is a file that has a field twice with different values, such as a second

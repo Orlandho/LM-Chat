@@ -218,7 +218,8 @@ model for this.
 
 It is off until you turn it on. In the LM Chat window, open **Other AIs (MCP)** and tick **Let other AIs work on
 the open stage**. The section then says `On, at http://127.0.0.1:28411/mcp`. From then on it starts with
-Omniverse, until you untick it.
+Omniverse, until you untick it. From 2.2 on, the switch, the port and the token are also in the tab **MCP** of
+[the settings](CONFIGURATION.md#the-settings-panel).
 
 Under **Connect Claude Code or Codex** are the lines to paste. Press **Show the token** first, and then click in a
 line and press Ctrl+A and Ctrl+C. These are the lines, with `TOKEN` in place of yours:
