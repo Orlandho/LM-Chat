@@ -126,6 +126,15 @@ class McpServerConfig:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class McpServerState:
+    """Whether a server runs now, and how many of its tools are offered, also while it is down."""
+
+    name: str
+    runs: bool
+    tools: int
+
+
 def mcp_tool_name(server: str, tool: str, taken: set[str]) -> str:
     """Return a unique ``mcp__<server>__<tool>`` name that matches the ToolSpec pattern.
 
@@ -420,8 +429,19 @@ class McpHub:
     @property
     def servers(self) -> tuple[tuple[str, bool], ...]:
         """The name of each server, in the order of the configuration, and whether it runs now."""
-        sessions = ((server.config.name, server.session) for server in self._servers)
-        return tuple((name, live is not None and live.connection.is_running) for name, live in sessions)
+        return tuple((state.name, state.runs) for state in self.states)
+
+    @property
+    def states(self) -> tuple[McpServerState, ...]:
+        """How each server is doing, in the order of the configuration."""
+        return tuple(
+            McpServerState(
+                server.config.name,
+                server.session is not None and server.session.connection.is_running,
+                len(server.tools),
+            )
+            for server in self._servers
+        )
 
     async def start(self) -> tuple[Tool, ...]:
         """Start enabled servers and return their tools, named ``mcp__<server>__<tool>``.

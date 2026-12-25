@@ -99,6 +99,23 @@ Who enforces it:
     from the next start ([below](#settings-that-change-while-lm-chat-is-open)). What such a yes can do is in
     [Who can take a protection away](#who-can-take-a-protection-away).
   - The questions about other AIs on the open stage do not look at it (see below).
+- **The settings panel** (`app/settings_panel.py`; LMCHAT-128;
+  [what it has](CONFIGURATION.md#the-settings-panel)). Only the clicks of the user reach it: no tool, no message of the
+  model and no MCP message does.
+  - What takes protection away needs a second click, next to its risk: `approve-writes` in `stage_changes` and in
+    `approval_without_window`, `allow_python`, and `allow_writes` of the MCP server for a file, whose text says that it
+    holds for every AI client on any scene. More protection needs one click.
+  - A new or changed MCP server is a program that will run, so its whole command line is shown before the second click,
+    with hidden characters as escapes. Turning on a server that is in the file already does not ask again.
+  - Apply writes what the user changed and nothing else. If another program changed the same setting meanwhile, nothing
+    is written, and the user sees both values.
+  - It never gives back a key, the value of an `env` or the password in an address. A typed key is forgotten when it is
+    saved, when the user chooses another provider and when they leave.
+  - "Test" and "Find models" contact only the server that the button names, only after a click, and only for its list of
+    models (`app/model_check.py`). They send it the key on the screen. What the server says is not in the answer,
+    because it could quote a part of the key.
+  - Another server in the address of a built-in cloud service makes a new profile, so the key of that service, and its
+    variable, do not go there.
 - **The rule where there is nobody to ask** (`agent/approval.py`, `RuleApproval`; LMCHAT-103). A host
   with no window gives `build_services` no gate, and the setting `approval_without_window` decides
   ([how to choose it](CONFIGURATION.md#approvals-without-a-window)).

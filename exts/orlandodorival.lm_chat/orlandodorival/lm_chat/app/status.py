@@ -19,7 +19,7 @@ from http import HTTPStatus
 from ..domain.errors import ProviderError, ProviderErrorKind
 from ..domain.values import JsonObject
 from ..providers.base import ChatProvider
-from ..tools.mcp import McpHub
+from ..tools.mcp import McpHub, McpServerState
 from .activity import short_line
 
 STATUS_TIMEOUT_S = 5.0
@@ -33,6 +33,11 @@ _NO_LIST = frozenset(
         ProviderErrorKind.UNKNOWN,
     }
 )
+
+
+def has_no_list(error: ProviderError) -> bool:
+    """Whether ``error``, of ``ChatProvider.list_models``, says that the server is there without a list."""
+    return error.kind in _NO_LIST or error.status == HTTPStatus.NOT_IMPLEMENTED
 
 
 class ModelState(StrEnum):
@@ -82,6 +87,11 @@ class StatusProbe:
         self._hub = hub
         self._timeout_s = timeout_s
 
+    @property
+    def mcp_servers(self) -> tuple[McpServerState, ...]:
+        """The MCP servers that are turned on, in the order of the settings. It asks nobody."""
+        return () if self._hub is None else self._hub.states
+
     async def ask(self, *, turn_running: bool, unsaved_changes: bool | None) -> AgentStatus:
         """The state now, with what the host knows. It raises nothing for a server that is down."""
         connection, why = await self._connection()
@@ -95,9 +105,6 @@ class StatusProbe:
         except TimeoutError:
             return ModelState.NOT_CONNECTED, f"no answer in {self._timeout_s:g} s"
         except ProviderError as exc:
-            has_no_list = exc.kind in _NO_LIST or exc.status == HTTPStatus.NOT_IMPLEMENTED
-            return (
-                ModelState.UNKNOWN if has_no_list else ModelState.NOT_CONNECTED,
-                short_line(exc.message),
-            )
+            state = ModelState.UNKNOWN if has_no_list(exc) else ModelState.NOT_CONNECTED
+            return state, short_line(exc.message)
         return ModelState.CONNECTED, ""
