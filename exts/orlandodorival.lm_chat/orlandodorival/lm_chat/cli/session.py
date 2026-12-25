@@ -482,9 +482,9 @@ class _StoppablePlay(ScenePlay):
         """See ``ScenePlay.notes``."""
         return self._play.notes()
 
-    def must_ask(self) -> str:
-        """See ``ScenePlay.must_ask``."""
-        return self._play.must_ask()
+    def why_always_ask(self) -> str:
+        """See ``ScenePlay.why_always_ask``."""
+        return self._play.why_always_ask()
 
     async def control(self, action: PlayAction) -> tuple[str, tuple[str, ...]]:
         """See ``ScenePlay.control``."""

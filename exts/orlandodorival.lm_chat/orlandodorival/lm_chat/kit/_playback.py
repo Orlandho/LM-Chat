@@ -469,8 +469,8 @@ class Playback(ScenePlay):
         off = self._simulation.engine() is Engine.OFF and _needs_physics(stage)
         return (*paused, _TURNS_ON) if off else paused
 
-    def must_ask(self) -> str:
-        """See ``ScenePlay.must_ask``: an extension that starts is more than a change of the scene."""
+    def why_always_ask(self) -> str:
+        """See ``ScenePlay.why_always_ask``: an extension that starts is more than a change of the scene."""
         stage = self._stage()
         off = stage is not None and self._simulation.engine() is Engine.OFF and _needs_physics(stage)
         return _ENGINE_REASON if off else ""

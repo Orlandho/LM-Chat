@@ -48,8 +48,8 @@ class StagePlay:
         """See ``ScenePlay.notes``."""
         return ()
 
-    def must_ask(self) -> str:
-        """See ``ScenePlay.must_ask``."""
+    def why_always_ask(self) -> str:
+        """See ``ScenePlay.why_always_ask``."""
         return ""
 
     async def control(self, action: PlayAction) -> tuple[str, tuple[str, ...]]:

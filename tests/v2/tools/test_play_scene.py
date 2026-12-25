@@ -34,7 +34,7 @@ class Played(ScenePlay):
     def notes(self) -> tuple[str, ...]:
         return self.said
 
-    def must_ask(self) -> str:
+    def why_always_ask(self) -> str:
         return "turns on the engine" if self.said else ""
 
     async def control(self, action: PlayAction) -> tuple[str, tuple[str, ...]]:
@@ -114,7 +114,8 @@ def test_the_user_reads_what_else_playing_would_do() -> None:
 )
 async def test_each_action_presses_its_button(sent: str, action: PlayAction, preview: str) -> None:
     host = Played(notes=("It turns on the physics engine.",))
-    tool, arguments = PlaySceneTool(host), {"action": sent}
+    arguments: JsonObject = {"action": sent}
+    tool = PlaySceneTool(host)
     shown = tool.preview(arguments).split("\n")
     assert shown == [preview, *(host.said if action is PlayAction.START else ())]
     assert host.pressed == []

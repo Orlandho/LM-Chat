@@ -1293,19 +1293,19 @@ async def test_a_button_that_changes_nothing_says_so() -> None:
 async def test_start_turns_the_engine_on_and_says_what_the_scene_waits_for() -> None:
     kit = Omniverse(FALL, SWITCH, BUTTON, LIFT, engine=Engine.OFF)
     kit.no_python = PYTHON_OFF
-    assert kit.playback.must_ask().startswith("turns on the physics engine of this Omniverse")
+    assert kit.playback.why_always_ask().startswith("turns on the physics engine of this Omniverse")
     said, problems = await kit.press(PlayAction.START)
     assert said.endswith(f"It waits for the user: a click on {PERSON}.")
     assert problems == (f"{LOGIC} did not run: {PYTHON_OFF}",)
     assert (kit.physics.turned_on, kit.chat) == (1, [])
-    assert kit.playback.must_ask() == ""
+    assert kit.playback.why_always_ask() == ""
 
 
 @pytest.mark.parametrize(
     ("ops", "engine"), [((WALK,), Engine.OFF), ((FALL,), Engine.ON), ((FALL,), Engine.MISSING)]
 )
 def test_nothing_more_is_asked_when_no_engine_has_to_start(ops: tuple[Moving, ...], engine: Engine) -> None:
-    assert Omniverse(*ops, engine=engine).playback.must_ask() == ""
+    assert Omniverse(*ops, engine=engine).playback.why_always_ask() == ""
 
 
 async def test_a_timeline_that_does_not_obey_is_told() -> None:

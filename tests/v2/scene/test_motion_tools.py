@@ -40,7 +40,7 @@ from orlandodorival.lm_chat.agent.tool_executor import (
 from orlandodorival.lm_chat.app.window_approval import WindowApproval
 from orlandodorival.lm_chat.cli.session import EditableStage, open_stage
 from orlandodorival.lm_chat.domain import JsonObject, Message, ToolCall, ToolExecutionError, ToolResult
-from orlandodorival.lm_chat.domain.scene import PlayReport, SetScript
+from orlandodorival.lm_chat.domain.scene import PlayAction, PlayReport, SetScript
 from orlandodorival.lm_chat.scene.programs import ApprovedPrograms, code_digest
 from orlandodorival.lm_chat.scene.stage_play import StagePlay
 from orlandodorival.lm_chat.scene.usd_gateway import UsdSceneGateway
@@ -106,6 +106,12 @@ class Watched(ScenePlay):
 
     def notes(self) -> tuple[str, ...]:
         return self._play.notes()
+
+    def why_always_ask(self) -> str:
+        return ""
+
+    async def control(self, action: PlayAction) -> tuple[str, tuple[str, ...]]:
+        raise AssertionError(f"nobody asked to {action}")
 
     async def play(self, seconds: float) -> PlayReport:
         self.count += 1

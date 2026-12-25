@@ -63,8 +63,8 @@ class ScenePlay(Protocol):
         """What else playing the scene now would do, in sentences for the user who approves it."""
         ...
 
-    def must_ask(self) -> str:
-        """See ``Tool.must_ask``, for playing the scene now."""
+    def why_always_ask(self) -> str:
+        """What ``Tool.must_ask`` says of playing the scene now."""
         ...
 
     async def play(self, seconds: float) -> PlayReport:
@@ -130,7 +130,7 @@ class PlaySceneTool(Tool):
     def must_ask(self, arguments: JsonObject) -> str:
         """See ``Tool.must_ask``."""
         action, _ = _parse(arguments)
-        return self._play.must_ask() if _plays(action) else ""
+        return self._play.why_always_ask() if _plays(action) else ""
 
     async def run(self, arguments: JsonObject) -> str:
         """See ``Tool.run``. ``test`` waits while the scene plays."""

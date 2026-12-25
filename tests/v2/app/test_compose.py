@@ -36,7 +36,7 @@ from orlandodorival.lm_chat.app.compose import (
 from orlandodorival.lm_chat.app.panel_state import Tab
 from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
 from orlandodorival.lm_chat.domain import ConfigError, Message, StreamEvent, ToolCall, ToolResult
-from orlandodorival.lm_chat.domain.scene import PlayReport
+from orlandodorival.lm_chat.domain.scene import PlayAction, PlayReport
 from orlandodorival.lm_chat.providers import ChatProvider, ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig
 from orlandodorival.lm_chat.tools.play_scene import ScenePlay
@@ -63,6 +63,12 @@ class NoPlay(ScenePlay):
 
     def notes(self) -> tuple[str, ...]:
         return ()
+
+    def why_always_ask(self) -> str:
+        return ""
+
+    async def control(self, action: PlayAction) -> tuple[str, tuple[str, ...]]:
+        raise AssertionError(f"nobody asked to {action}")
 
     async def play(self, seconds: float) -> PlayReport:
         raise AssertionError(f"nobody asked to play for {seconds} seconds")

@@ -66,7 +66,10 @@ def test_a_batch_makes_a_scene_that_moves_and_says_what_is_ready(usd: UsdApi, st
         f"{CUBE}/React_primvars_displayColor",
         "/World/Logic/Program",
     )
-    assert result.motion_warnings == ()
+    (warning,) = result.motion_warnings  # everything in this scene is at the same place
+    assert warning.startswith(
+        f"{CUBE}/React_primvars_displayColor: {SPHERE} is only 0 from {DOOR} at the start"
+    )
     assert [line.partition(": ")[0] for line in result.motion] == [
         CUBE,
         SPHERE,
