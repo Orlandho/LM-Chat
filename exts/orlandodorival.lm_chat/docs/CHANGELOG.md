@@ -7,6 +7,8 @@ https://github.com/Orlandho/LM-Chat/blob/main/docs/CHANGELOG.md
 
 A window with its own settings, and approvals and errors inside the chat.
 
+- The AI can run Python code, to animate a scene or program how it reacts. It shows you the code and asks before each
+  run.
 - Press the gear for all the settings: the model and its key, permissions, MCP servers, limits and more. The command
   line and the MCP servers of LM Chat use the same ones.
 - The question before a change is part of the chat. It says each change in words, with the value of now and the new one.
@@ -19,6 +21,10 @@ A window with its own settings, and approvals and errors inside the chat.
 
 Before you update
 
+- **The AI can now run Python code, and asks you before each run.** In 2.0.1 to 2.1 it was off unless you turned it on.
+  Read the code before you approve it: it can do anything that Omniverse can. To turn it off, press the gear, open
+  "Permissions", untick "Let the AI run Python" and press "Apply". If your settings file says
+  `"allow_python_in_kit": false`, it stays off.
 - What you allow or refuse in the window also holds for the command line. The MCP server for a file has settings of its
   own, on the tab MCP.
 - If you go back to 2.1, it does not know the new settings, nor a key that you saved in the window. Keep a copy of your

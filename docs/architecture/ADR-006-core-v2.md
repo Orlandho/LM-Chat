@@ -281,10 +281,12 @@ changes it.
    - Its effect is `EXTERNAL`, so every call is confirmed. The user sees the full
      code plus lint warnings before approving. Since 2.0.1 the prompt in Kit also says
      what Ctrl+Z does not undo.
-   - It is off unless the user turns it on: in Kit with `allow_python_in_kit` in the
-     settings file (since 2.0.1; it was always on in 2.0.0), in the CLI with
-     `--enable-run-python`, and in both with `allow_python` in the settings file (since
-     2.2). While it is off, the system prompt does not name it.
+   - Since 2.2 it is on by default, in Kit and in the CLI, so that the model can animate a
+     scene and program it (LMCHAT-138). It is offered only where somebody can answer the
+     question, and `allow_python` in the settings file turns it off. It was always on in Kit
+     in 2.0.0. From 2.0.1 to 2.1 it was off there unless `allow_python_in_kit` was on, and
+     before 2.2 the CLI had it only with `--enable-run-python`. While it is not offered, the
+     system prompt does not name it.
    - The lint is a usability aid, not a security control. There is no import
      allowlist.
    - Real isolation would need a separate process that we can kill and that has no

@@ -4,7 +4,7 @@
 
 ``python -m orlandodorival.lm_chat.cli --stage scene.usda``. The CLI supplies what Kit
 supplies to the extension: a usd-core scene gateway (``scene.usd_file``), a terminal
-approval gate, and no Python executor unless ``--enable-run-python`` is given.
+approval gate, and a Python executor of its own.
 ``app.compose.build_services`` builds the rest, exactly as for the Kit window.
 
 Modules:
@@ -13,7 +13,7 @@ Modules:
     console          the REPL, scripted prompts, commands, Ctrl-C and saving;
     terminal         line reader, ``TerminalApprovalGate``, text cleaning;
     output           text and JSON-lines output;
-    python_executor  ``run_python`` in this process (off by default);
+    python_executor  ``run_python`` in this process (on by default on a terminal);
     options, main    the command line.
 
 Depends on domain, providers, scene, tools, agent and app; never on ``omni`` or

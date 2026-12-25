@@ -214,13 +214,14 @@ there, except [what belongs to one run](#not-in-the-panel). The logic is in `app
 - **If another program changed the same setting meanwhile,** nothing is written. The panel shows the new value, and
   says what you had. If the list of the MCP servers changed after you turned them on, they are off again until you look. If the
   file cannot be written, what you typed is still there.
-- **What takes protection away asks for a second click,** and says the risk first: changes without asking, Python, what
-  is approved with no window, changes by the MCP server for a file, and each MCP server that is new, has another
-  command or is turned on. The other way takes one click.
+- **What takes protection away asks for a second click,** and says the risk first: changes without asking, Python if it was
+  off, what is approved with no window, changes by the MCP server for a file, and each MCP server that is new, has
+  another command or is turned on. The other way takes one click.
 - **A [variable](#environment-variables) that wins over a setting** is told next to it. The panel shows what the file
   has, and never writes the value of a variable.
 - **Restore this tab** brings back how LM Chat comes, after a second click. Your keys, your chats, the providers that
-  you added and your MCP servers stay. You still have to press Apply.
+  you added and your MCP servers stay. On **Permissions**, that turns [Python](#turn-python-off-or-on) on. You still have
+  to press Apply.
 - What you apply counts at once in this window, or from your next message while an answer runs. A choice of **Permissions**
   that asks you about the changes or refuses them, and Python off, count in that answer too: the next change asks, or is
   refused, and a question that is open goes away if its call is refused now. The panel says so when you press Apply. Other
@@ -299,7 +300,7 @@ Omniverse. `LM_CHAT_SETTINGS_PATH` and `LM_CHAT_STORAGE_PATH` say where the file
    "mcp_servers": [{"name": "files", "command": "my-mcp-server", "args": [], "enabled": true}],
    "budgets": {"max_tool_rounds": 8, "max_repairs": 2, "approval_timeout_s": null},
    "live_server": {"enabled": false, "port": 28411},
-   "allow_python_in_kit": false,
+   "allow_python": true,
    "approval_without_window": "deny-all",
    "activity_log": null,
    "activity_detail": false}
@@ -489,13 +490,13 @@ The CLI says at the start which one it is, and never shows it: `env:` and the na
 
 ### Fields from 2.2 on
 
-All of them are optional. Without them, a file means what it meant in 2.1. A command-line option wins over them, as
-[always](#environment-variables).
+All of them are optional. Without them, a file means what it meant in 2.1, except that
+[Python is on](#python-after-an-update). A command-line option wins over them, as [always](#environment-variables).
 
 | Field | Default | What it sets |
 |---|---|---|
 | `stage_changes` | `"ask"` | [What happens with a change of the stage](#stage-changes-without-asking) in the window and in the CLI: `"ask"` asks you each time, `"approve-writes"` makes what "Approve stage changes for this session" covers and still asks for the rest, and `"deny-all"` refuses every change, Python code and MCP tool. Other AIs on the stage open in Omniverse always ask |
-| `allow_python` | `false` | `true` offers [`run_python`](#python-code-in-kit) in Omniverse and in the CLI. `allow_python_in_kit` still offers it in Omniverse only |
+| `allow_python` | `true` | Whether the AI is offered [`run_python`](#python-code-in-kit), in Omniverse and in the CLI. Each run asks. `false` [turns it off](#turn-python-off-or-on). If the file does not have it but has the older `allow_python_in_kit`, [that one decides](#python-after-an-update) |
 | `use_mcp_servers` | `true` | `false` starts none of `mcp_servers`, in the window and in the CLI. So does a value that is not `true` or `false` |
 | `mcp_start_timeout_s` | `60` | Seconds that each of `mcp_servers` has to start and list its tools. One page of that list can take half of it, or 30 s if that is more |
 | `file_server` | `{"allow_writes": false, "save_on_exit": false}` | For the [MCP server for a USD file](MCP_SERVER.md): whether an AI can change the scene, and whether it is saved at the end if the server has a file to save to. With `allow_writes`, every AI client that starts that server can change the scene in memory without a click in LM Chat ([the options and the risk](MCP_SERVER.md#for-a-usd-file)) |
@@ -601,7 +602,8 @@ next message at the latest, except **Keep my chats** (`save_history`).
 - An option of the CLI, and a [variable](#environment-variables), still win over the file.
 - If the file is not valid JSON at that moment, for example because you are in the middle of an edit, or if it cannot be
   read, the chat goes on with the settings that it had. LM Chat says so once, and looks again at the next message. If the
-  file is gone, the built-in settings count, and they allow nothing that was not allowed before.
+  file is gone, the built-in settings count. They have Python on: if it was off, that waits until you open LM Chat again,
+  as everything that allows more.
 - Another model or address, or a change of the MCP servers, needs a new connection. LM Chat makes it before it sends your
   message, and the chat goes on where it was. If it cannot connect, the message is not lost: the text goes back to the
   prompt, or the CLI says that it was not sent. The next message tries again. The window does so while the server of the
@@ -619,9 +621,9 @@ wins over the file:
 | `deny-all`, the default | Nothing that needs an approval. The model can only read the stage |
 | `approve-writes` | The changes to the stage that "Approve stage changes for this session" covers in the window |
 
-- **No value approves code.** `run_python` and the tools of MCP servers are always refused without a window. So is
-  a change that can bring in code or make Omniverse contact another machine, such as the code of a Script Node
-  ([the list, and what it misses](SECURITY_MODEL.md#what-is-not-protected)).
+- **No value approves code.** Without a window the model is not offered `run_python`, and the tools of MCP servers are
+  always refused. So is a change that can bring in code or make Omniverse contact another machine, such as the code of
+  a Script Node ([the list, and what it misses](SECURITY_MODEL.md#what-is-not-protected)).
 - The model is told that the call is not allowed here and that nobody was asked, and the chat goes on.
 - Any other value is `deny-all`, with a warning in the log that names the valid ones. So is the field more than
   once in the file, unless all of them say `approve-writes`. Write the values exactly as they are here.
@@ -641,58 +643,84 @@ question. The questions of other AIs do not use it: they always wait 50 seconds 
 
 ## Python code in Kit
 
-`run_python` lets the model run Python code inside Omniverse, for what no other tool can do. It is off
-by default: the model is not offered it, and it is told to say so, and how to turn it on, when you ask
-for something that needs it. In 2.0.0 it was always on; after an update from 2.0.0 it is off until you
-turn it on.
+`run_python` lets the model run Python code inside Omniverse, for what its other tools cannot do: animate a scene, give
+it physics, or program how it reacts while it plays. From 2.2 on it is on by default, in the window and in the
+[CLI](CLI.md). Before each run, LM Chat shows you the code and asks. Nothing runs until you approve it.
 
-To turn it on from 2.2 on, press the gear at the top of the LM Chat window, open the tab **Permissions**, tick **Let the
-AI run Python**, press **Turn it on**, which is next to its risk, and then **Apply**. It counts from your next message,
-and for the CLI too, because this writes [`allow_python`](#fields-from-22-on).
+- **Each run asks.** No approval is remembered. "Approve stage changes for this session", `approve-writes` in
+  [`stage_changes`](#stage-changes-without-asking) and the option `--approve-writes` do not cover it. `deny-all` refuses
+  it without a question.
+- **It is not a sandbox.** The code has every right of the Kit process: your files, the network, other programs. Ctrl+Z
+  does not undo changes that it makes with the USD API directly, nor changes to files, settings or the network. So read
+  the code before you approve it. If you will not, [turn Python off](#turn-python-off-or-on). The
+  [security model](SECURITY_MODEL.md#run_python-is-trusted-code-not-a-sandbox) says what protects you and what does not.
+- **Code can go on after the run.** Code that runs on each frame is approved once. Then it runs, without another
+  question, until other code ends it or Omniverse closes. Turning Python off does not end it.
+- **The model gets short examples** with the tool: an animation with time samples, physics, and code on each frame. They
+  are there because a local model invented calls of Omniverse in a test. Physics needs NVIDIA's physics extensions,
+  which not every app has. The CLI gives only the first two: they play in Omniverse, not there.
+- **It is offered only where somebody can say yes.** That is not so in Omniverse [without a
+  window](#approvals-without-a-window), nor in the CLI when stdin is not a terminal. In that case, the option
+  [`--enable-run-python`](CLI.md) of the CLI offers it all the same, and then each call is denied. No
+  [MCP server of LM Chat](MCP_SERVER.md) serves it.
 
-Without a window, or in an older version, do it in the file: set `allow_python_in_kit` to `true` in the settings file, and
-keep the rest of the file. If the field is already there, change it. If it is not, add it as the first line, after the `{`
-and with a comma at its end, like this:
+### Turn Python off or on
 
-```text
-{"allow_python_in_kit": true,
- ... the rest of your file, as it was
-```
+To turn it off, press the gear at the top of the LM Chat window, open the tab **Permissions**, untick **Let the AI run
+Python** and press **Apply**. Or write `"allow_python": false` in the [settings file](#settings-file-and-keys). Both
+hold for the window and for the CLI. For one run of the CLI, use `--no-run-python`.
 
-If `LM_CHAT_SETTINGS_PATH` is set, the settings file is the one it names. If you have no settings file,
-create `.omni_lm_chat/settings.json` in your home folder (on Windows,
-`%USERPROFILE%\.omni_lm_chat\settings.json`) with only this. The rest keeps its defaults:
+- In the panel it counts at once: an answer that runs gets no more Python. In the file it counts from your next message.
+- The model then has no tool for Python, and is told so. When you ask for something that needs it, the model in the
+  window is told to say how you turn it on.
+- If you write it in the file, look for `"allow_python_in_kit": true` there and take it out: in Omniverse, one of the two
+  fields is enough to have Python on. The panel does that for you.
+- If you have no settings file, create `.omni_lm_chat/settings.json` in your home folder (on Windows,
+  `%USERPROFILE%\.omni_lm_chat\settings.json`), or the file that `LM_CHAT_SETTINGS_PATH` names, with only this. The rest
+  keeps its defaults:
 
-```json
-{"schema_version": 2, "allow_python_in_kit": true}
-```
+  ```json
+  {"schema_version": 2, "allow_python": false}
+  ```
 
-In Notepad, choose "All files" when you save it. A file named `settings.json.txt` is not read, and nothing
-says so.
+  In Notepad, choose "All files" when you save it. A file named `settings.json.txt` is not read, nothing says so, and
+  Python stays on.
 
-Then turn the LM Chat extension off and on in **Window > Extensions**, or restart Kit.
+To turn it on again, tick **Let the AI run Python**, press **Turn it on**, which is next to its risk, and then **Apply**.
+It counts from your next message. Or set `allow_python` to `true` in the file: that counts when you press **Use it here
+now** in the panel, or when LM Chat starts again
+([why it waits](#changing-the-settings-while-lm-chat-is-open)). **Restore this tab**, on **Permissions**, and **Apply**
+turn it on too, because that is how LM Chat comes.
 
-- To turn it off again, untick it in the panel and press **Apply**, or set the field to `false` or remove it. That counts
-  from your next message, without a restart: the model does not have Python any more. In the panel it counts at once: an
-  answer that runs gets no more Python
-  ([why turning it on in the file waits](#changing-the-settings-while-lm-chat-is-open)).
-- Only `true`, without quotes, turns it on. With any other value, or if the field is in the file twice,
-  it stays off, and the Kit log has a warning unless the value is `false`.
-- With the value `true` or `false`, a comma that is missing before or after this field, or one too many after
-  it, does no harm: the file is read as if it were right, and the Kit log has a warning. LM Chat does not
-  correct the file, unless you apply something in the panel, which writes it. So correct it yourself, because
-  other programs may refuse it. The [MCP server for a USD file](MCP_SERVER.md#for-a-usd-file) does, and then only
-  reads.
-- With any other error that makes the file invalid JSON, LM Chat does not connect, and the window says so. For
-  example, a comma is missing somewhere else, or the value is `True`, as in Python, in place of `true`.
-- Each run still asks you first and shows the code. The code has every right of the Kit process, and it
-  is not a sandbox. Ctrl+Z does not undo changes that it makes with the USD API directly, nor changes to
-  files, settings or the network. See the
-  [security model](SECURITY_MODEL.md#run_python-is-trusted-code-not-a-sandbox).
-- The CLI reads the same file but ignores this field. To offer Python there too, set
-  [`allow_python`](#fields-from-22-on) to `true` in place of it, or use the option
-  [`--enable-run-python`](CLI.md) for one run. In Omniverse, Python is on if one of the two fields is `true`.
-  What the points above say of a comma that is missing is only for `allow_python_in_kit`.
+What the file can say:
+
+- Without `allow_python`, Python is on, unless the file has `allow_python_in_kit` with something else than `true`
+  ([below](#python-after-an-update)).
+- `allow_python` with `false`, or with a value that is not `true` or `false`, such as `"true"` in quotes, is off. So is
+  the field twice, unless both are `true`. The log has a warning when it is not a plain `false`.
+- Any error that makes the file invalid JSON, such as a missing comma or `True` in place of `true`, stops LM Chat from
+  connecting, and the window says so. There is one exception, for `allow_python_in_kit`, in the next section.
+
+### Python after an update
+
+`allow_python_in_kit` is the field that turned Python on in 2.0.1, 2.0.2 and 2.1.0, only in Omniverse. Without it,
+Python was off there. Those versions never wrote it by themselves. In 2.0.0 there was no such field, and Python was
+always on in Omniverse. From 2.2 on:
+
+| The file has | After the update |
+|---|---|
+| Neither field, or there is no file | Python is on |
+| `"allow_python_in_kit": true` | Python stays on, and is on in the CLI too |
+| `"allow_python_in_kit": false` | Python stays off, and is off in the CLI too, until you turn it on. You put that line there, or it came with the example that this page had before 2.2 |
+
+- Any other value of `allow_python_in_kit`, or the field twice, counts as `false`, with a warning in the log.
+- `allow_python`, if the file has it too, decides for the CLI. In Omniverse, Python is on if one of the two is `true`.
+- In versions before 2.2 the model told people to add `allow_python_in_kit` by hand, and a comma was often left out. So
+  if the value is `true` or `false`, a comma that is missing before or after this field, or one too many after it, does
+  no harm: the file is read as if it were right, and the log has a warning. LM Chat does not correct the file, unless you
+  apply something in the panel, which writes it. So correct it yourself, because other programs may refuse it. The
+  [MCP server for a USD file](MCP_SERVER.md#for-a-usd-file) does, and then only reads.
+- If you go back to a version before 2.2, only `allow_python_in_kit` counts there, so Python is off unless it is `true`.
 
 ## Without a window
 
@@ -714,7 +742,7 @@ on to get its window.
 - `--no-window` hides the window of an app, but the app keeps its interface, so `auto` still creates the chat
   window and LM Chat waits for an approval that nobody can give. For such an app on a server, use `off`.
 - Without the window there is nobody to ask, so [a rule decides](#approvals-without-a-window). By default the
-  agent only reads: every change is refused, and the model is told so. `run_python` and the tools of MCP
+  agent only reads: every change is refused, and the model is told so. `run_python` is not offered, and the tools of MCP
   servers are always refused.
 - The chat has no tool to save the stage. If the rule allows edits, your code has to save them before it closes the
   app. The example below shows where.
