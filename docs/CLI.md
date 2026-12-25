@@ -28,7 +28,7 @@ python -m orlandodorival.lm_chat.cli --stage scene.usda --provider gemini --mode
 
 | Option | Effect |
 |---|---|
-| `--provider NAME`, `--model ID` | Profile (`lm_studio`, `ollama`, `openai`, `anthropic`, `gemini`, `gemini_openai`, `nvidia`, or one from the settings file) and model. Keys come from the environment, as in [CONFIGURATION.md](CONFIGURATION.md). |
+| `--provider NAME`, `--model ID` | Profile (`lm_studio`, `ollama`, `openai`, `anthropic`, `gemini`, `gemini_openai`, `nvidia`, or one from the settings file) and model. [Where the key comes from](CONFIGURATION.md#api-keys): a variable, the keys saved in the window or the settings file. |
 | `--settings FILE`, `--no-mcp` | Settings file (default: `$LM_CHAT_SETTINGS_PATH`, else the one Kit uses); do not start its MCP servers. |
 | `--prompt TEXT` | Run this turn and exit instead of the REPL. Repeat it for more turns. |
 | `--approve-writes`, `--deny-all` | Approve stage changes without asking, or deny every change. The field `approval_without_window` of the settings file, and its variable, are only for Kit without a window: they do nothing here. |

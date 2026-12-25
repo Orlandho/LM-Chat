@@ -408,7 +408,7 @@ Other limits:
     shows the base URL without user info, query or fragment;
   - `McpServerConfig` (`tools/mcp.py`) shows only how many `args` and `env` entries it
     has, because arguments often carry tokens or connection strings;
-  - `ProviderProfile` (`app/settings.py`) shows no key.
+  - `ProviderProfile` (`app/settings.py`) shows no key, neither the one of the settings file nor the saved one.
 - Provider error text is redacted before it reaches events or exceptions
   (`redact` in `domain/redaction.py`), and redacted before it is cut to 300 characters,
   so a key that straddles the cut is not partly shown.
@@ -429,9 +429,15 @@ Other limits:
   one line and without the keys of its own `env` and `args` (`tools/mcp.py`, `tools/_mcp_rpc.py`). The model and the
   user still see the errors of its tools as they are.
 - API keys (`app/settings.py`, `ProviderProfile.resolved_config`): the first non-empty
-  environment variable named in the profile's `api_key_env` wins, then the key stored in
-  the settings file. A change of the settings writes only the fields that change, never a key read from the
-  environment (`SettingsStore.change`). Keys are never logged.
+  environment variable named in the profile's `api_key_env` wins, then the key saved in the window
+  (`provider_keys.json`, `app/provider_keys.py`), then the key stored in the settings file. A change of the settings
+  writes only the fields that change, never a key read from the environment or from `provider_keys.json`
+  (`SettingsStore.change`). Keys are never logged. The window says where a key comes from, and never shows it again.
+- **A saved key goes only to the server that it was saved for** (scheme, host and port; `server_origin` in
+  `providers/base.py`). It is checked each time that the key is taken, with the address in use then. So the settings of
+  a guide that somebody pastes, a program that changes only `base_url`, or `LM_CHAT_BASE_URL` do not take it to another
+  server: it is not sent, and the user reads which two servers they are. The next point is about the other keys, which
+  have no such check.
 - **Where a key goes:** to the base URL of its profile. `LM_CHAT_BASE_URL` changes that address, for a
   gateway or for your own server, so whoever sets the environment of the process decides who gets the
   key (`app/environment.py`). It changes only the profile that the variables or the settings file choose:
@@ -444,11 +450,14 @@ Other limits:
   through a proxy. The user and the password of a proxy go only to the proxy, and they are in no error,
   log or `repr`; an error page of the proxy is redacted. `~/.netrc` is not read, because aiohttp would send
   a password from it to the model server.
-- The settings file, the chat session files and the index of their titles, `index.cache`, have mode `0o600`
-  in a `0o700` directory (`app/_files.py`). They are written atomically, except that a save adds a line at
-  the end of its chat. Two processes that share the folder never use the same temporary file. On Windows
-  these modes are best effort; the files live in the user's profile.
-- Keys stored in the settings file are plain text. Prefer `api_key_env`.
+- The settings file, `provider_keys.json`, the chat session files and the index of their titles, `index.cache`,
+  have mode `0o600` in a `0o700` directory (`app/_files.py`). They are written atomically, except that a save
+  adds a line at the end of its chat. Two processes that share the folder never use the same temporary file. On
+  Windows these modes are best effort; the files live in the user's profile.
+- **Keys in a file are plain text,** in `provider_keys.json` and in the settings file. The permissions of the file keep
+  other users of the computer out. On Windows it has those of the user's folder. They do not stop a program that runs as
+  the same user: it can read the file, and so can code that you approve in `run_python`, or an MCP server with a tool
+  that reads files. A copy or a backup of the folder has the keys too. Prefer a variable (`api_key_env`) on a server.
 
 ## How these rules are tested
 

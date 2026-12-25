@@ -151,7 +151,8 @@ The window and the CLI read the same variables, so a server or a container needs
   before you start Omniverse or the CLI: a running program does not see a later change.
 - **`LM_CHAT_BASE_URL` also says where the key goes.** The key of the profile is sent to that address,
   as a gateway needs. The CLI shows that server at the start, without the rest of the address, which can hold
-  a key. In a user or a password, write `@`, `/`, `?` and `#` as `%40`, `%2F`, `%3F` and `%23`. After the
+  a key. A key [saved in the window](#api-keys) is the exception: it only goes to the server that it was saved
+  for. In a user or a password, write `@`, `/`, `?` and `#` as `%40`, `%2F`, `%3F` and `%23`. After the
   host, write `@` as `%40`. For your own OpenAI-compatible server, `LM_CHAT_PROVIDER=lm_studio` sends no key, and
   `LM_CHAT_PROVIDER=openai` sends `OPENAI_API_KEY`.
 - **With another `--provider`,** `LM_CHAT_BASE_URL` and `LM_CHAT_MODEL` are not used, and a warning
@@ -238,9 +239,8 @@ too, and lower case wins.
 - An MCP server that goes down later is started again when one of its tools is called next, up to 3
   times in 10 minutes. The call that was running when it went down fails and is not sent again,
   because it may have done its work.
-- API keys: each profile can name environment variables in `api_key_env`. The first
-  non-empty one wins; the key stored in the file (`api_key`) is the fallback. An empty
-  key sends no auth header.
+- API keys: from the environment, from the keys saved in the window or from `api_key` of the profile
+  ([the order, and where they are](#api-keys)). An empty key sends no auth header.
 - With no `default_model`, the first model the provider lists is used
   (`choose_model` in `app/compose.py`).
 - `request_timeout_s` in a profile, 120 by default, is how many seconds LM Chat waits for each new piece of an
@@ -302,6 +302,43 @@ too, and lower case wins.
   it, turn the LM Chat extension off and on.
 - If the model goes away in the middle of a chat, that turn ends with the error. Nothing is sent again by
   itself, because a tool may already have changed something. Start the model and send the next message.
+
+### API keys
+
+For each profile, the window and the CLI use the first of these keys that there is:
+
+1. The first variable of its `api_key_env` that is not empty, such as `OPENAI_API_KEY`.
+2. From 2.2 on, the key that you save in the settings of the window. It is in a file of its own,
+   `provider_keys.json`, in the folder of the settings file in use.
+3. `api_key` of the profile in the settings file. It works as before: who has a key there, or in a variable, has
+   nothing to do.
+
+The CLI says at the start which one it is, and never shows it: `env:` and the name of the variable, `saved`, `file` or
+`none`.
+
+```json
+{"keys": {"OpenAI": {"key": "<your key>", "server": "https://api.openai.com"}}}
+```
+
+- **Why another file:** people show their settings file when they ask for help. Do not show this one, and do not put
+  it in a repository. On a server, a variable is better.
+- **A saved key is only for the server that it was saved for:** the same `http` or `https`, host and port. If the
+  address of the profile changes to another server, by hand, by the settings of a guide that you paste or by
+  `LM_CHAT_BASE_URL`, the key is not sent there. If the profile has no other key, a notice in the window, or a warning
+  of the CLI, names both servers. If the new one should get the key, save it again. The path of the address can change.
+- A variable and `api_key` go to the address of the profile, whatever it is, as before. So look at the address and at
+  `api_key_env` of the settings that you paste.
+- When you save or remove a key, `api_key` of that profile goes empty in the settings file, so that a key that you
+  removed is gone. That is also so in the fields of version 1. So an LM Chat before 2.2 that uses the same settings
+  file does not have that key any more: it does not know `provider_keys.json`.
+- If only one of the two files could be written, the message says what is left and where. A new key is saved before the
+  old one goes, so none is lost.
+- If `provider_keys.json` cannot be read, LM Chat works without those keys and says why, with the line and the column
+  if it is not valid JSON. It does not overwrite such a file: correct it, or delete it and save the keys again.
+- The file is written like the settings file: for its owner only (mode `0o600`), never half, with its own lock file,
+  `.provider_keys.json.lock`, and a link stays a link. [What protects a key, and what does
+  not](SECURITY_MODEL.md#secrets).
+- Two settings files in one folder share it, by the names of their profiles.
 
 ### Fields from 2.2 on
 
