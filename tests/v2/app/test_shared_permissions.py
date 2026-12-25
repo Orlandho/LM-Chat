@@ -99,9 +99,9 @@ class Window(ServiceFactory):
         self.scene = FakeScene()
         self.provider = FakeProvider()
         self.view = RecordingView()
-        session = SessionApproval(self.scene.stage_key)
-        self.gate = WindowGate(session)
-        self.controller = ChatController(SessionManager(HistoryStore(folder / "chats")), session)
+        self.approval = SessionApproval(self.scene.stage_key)
+        self.gate = WindowGate(self.approval)
+        self.controller = ChatController(SessionManager(HistoryStore(folder / "chats")), self.approval)
         self.controller.bind_view(self.view)
         self.connection = Connection(self.controller, self.gate if has_window else None)
 
@@ -140,7 +140,7 @@ class Window(ServiceFactory):
         await asyncio.wait_for(self.connection.close(), TIMEOUT_S)
 
 
-def _calls(*ops: JsonObject) -> Script:
+def calls(*ops: JsonObject) -> Script:
     """A round with one ``apply_scene_ops`` call for each of ``ops``."""
     return tool_round(*((f"c{n}", "apply_scene_ops", json.dumps({"ops": [op]})) for n, op in enumerate(ops)))
 
@@ -151,7 +151,7 @@ def _calls(*ops: JsonObject) -> Script:
 @pytest.mark.parametrize("fields", [{}, {"stage_changes": "ask"}], ids=["no field", "ask"])
 async def test_by_default_the_window_asks_about_each_change(tmp_path: Path, fields: Fields) -> None:
     window = Window(tmp_path, fields)
-    await window.connect(_calls(EDIT, CODE_EDIT), text_round("ok"))
+    await window.connect(calls(EDIT, CODE_EDIT), text_round("ok"))
     assert (window.view.statuses[-1], window.view.approved) == (READY, False)
     assert await window.turn() == [DENIED_TEXT, DENIED_TEXT]
     assert (len(window.gate.asked), window.scene.applied) == (2, [])
@@ -161,7 +161,7 @@ async def test_by_default_the_window_asks_about_each_change(tmp_path: Path, fiel
 async def test_the_window_makes_plain_changes_without_asking_and_asks_about_the_rest(tmp_path: Path) -> None:
     code = ("p", "run_python", '{"code": "print(1)"}')
     window = Window(tmp_path, {"stage_changes": "approve-writes", "allow_python": True})
-    await window.connect(_calls(EDIT, CODE_EDIT), text_round("ok"), tool_round(code), text_round("ok"))
+    await window.connect(calls(EDIT, CODE_EDIT), text_round("ok"), tool_round(code), text_round("ok"))
     assert (window.view.statuses[-1], window.view.approved) == (RUNS, True)
 
     plain, always_asks = await window.turn()
@@ -178,7 +178,7 @@ async def test_the_window_refuses_every_change_and_the_model_can_say_why(tmp_pat
     code = ("p", "run_python", '{"code": "print(1)"}')
     window = Window(tmp_path, {"stage_changes": "deny-all", "allow_python": True})
     window.gate.answer = ApprovalDecision.APPROVED
-    await window.connect(_calls(EDIT, CODE_EDIT), text_round("ok"), tool_round(code), text_round("ok"))
+    await window.connect(calls(EDIT, CODE_EDIT), text_round("ok"), tool_round(code), text_round("ok"))
     assert (window.view.statuses[-1], window.view.approved) == (REFUSES, False)
     assert [*await window.turn(), *await window.turn()] == [SETTING_DENIED_TEXT] * 3
     assert (window.gate.asked, window.scene.applied) == ([], [])
@@ -189,7 +189,7 @@ async def test_the_window_refuses_every_change_and_the_model_can_say_why(tmp_pat
 
 async def test_the_setting_goes_on_in_another_chat_and_ask_again_ends_it(tmp_path: Path) -> None:
     window = Window(tmp_path, {"stage_changes": "approve-writes"})
-    await window.connect(*(_calls(EDIT), text_round("ok")) * 3)
+    await window.connect(*(calls(EDIT), text_round("ok")) * 3)
     await window.turn()
     assert window.controller.new_chat()
     assert (window.view.statuses[-1], window.view.approved) == (RUNS, True)
@@ -201,7 +201,7 @@ async def test_the_setting_goes_on_in_another_chat_and_ask_again_ends_it(tmp_pat
     assert await window.turn() == [DENIED_TEXT]
     assert len(window.gate.asked) == 1
 
-    await window.connect(_calls(EDIT), text_round("ok"))  # to connect again does not bring it back
+    await window.connect(calls(EDIT), text_round("ok"))  # to connect again does not bring it back
     assert (window.view.statuses[-1], window.view.approved) == (READY, False)
     assert await window.turn() == [DENIED_TEXT]
     await window.close()
@@ -214,7 +214,7 @@ async def test_without_a_window_only_the_rule_for_that_decides(
 ) -> None:
     fields = {"stage_changes": here, "approval_without_window": without_window}
     window = Window(tmp_path, fields, has_window=False)
-    await window.connect(_calls(EDIT, CODE_EDIT), text_round("ok"))
+    await window.connect(calls(EDIT, CODE_EDIT), text_round("ok"))
     assert (window.view.statuses[-1], window.view.approved) == (READY, False)
     plain, always_asks = await window.turn()
     assert plain.startswith("applied 1 op(s)" if without_window == "approve-writes" else AUTO_DENIED_TEXT)
@@ -226,7 +226,7 @@ async def test_the_log_says_that_the_setting_decided(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     window = Window(tmp_path, {"stage_changes": "approve-writes"})
-    await window.connect(_calls(EDIT), text_round("ok"))
+    await window.connect(calls(EDIT), text_round("ok"))
     with caplog.at_level(logging.INFO):
         await window.turn()
     (line,) = [text for text in caplog.messages if text.startswith("LM-Chat tool:")]
@@ -263,7 +263,7 @@ async def test_the_window_offers_python_if_one_of_the_two_fields_does(
 # ``use_mcp_servers`` and ``mcp_start_timeout_s``
 
 
-def _mcp_server(folder: Path, mode: str = "modern") -> JsonObject:
+def mcp_server(folder: Path, mode: str = "modern") -> JsonObject:
     return {
         "name": "fake",
         "command": sys.executable,
@@ -274,7 +274,7 @@ def _mcp_server(folder: Path, mode: str = "modern") -> JsonObject:
 @pytest.mark.parametrize("fields", [{}, {"use_mcp_servers": True}, {"use_mcp_servers": False}])
 async def test_the_window_starts_mcp_servers_only_if_the_file_lets_it(tmp_path: Path, fields: Fields) -> None:
     wanted = fields.get("use_mcp_servers", True)
-    window = Window(tmp_path, {"mcp_servers": [_mcp_server(tmp_path)], **fields})
+    window = Window(tmp_path, {"mcp_servers": [mcp_server(tmp_path)], **fields})
     await window.connect()
     try:
         assert any(name.startswith("mcp__") for name in window.offered) is wanted
@@ -288,7 +288,7 @@ async def test_the_time_to_start_an_mcp_server_is_that_of_the_file_and_the_error
     tmp_path: Path, caplog: pytest.LogCaptureFixture, silent: str
 ) -> None:
     """With the default, a server that does not answer would hold the window for a minute."""
-    server = _mcp_server(tmp_path, f"modern+{silent}")
+    server = mcp_server(tmp_path, f"modern+{silent}")
     window = Window(tmp_path, {"mcp_servers": [server], "mcp_start_timeout_s": 0.5})
     with caplog.at_level(logging.WARNING):
         await window.connect()

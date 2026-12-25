@@ -383,6 +383,36 @@ async def test_the_time_to_start_a_server_leaves_time_for_its_list_of_tools(
     assert (hub.start_timeout_s, hub.request_timeout_s) == limits
 
 
+async def test_other_limits_and_approvals_keep_the_connection(tmp_path: Path) -> None:
+    server = McpServerConfig("fake", sys.executable, ("-I", MCP_SERVER, "modern", str(tmp_path / "pid")))
+    settings, scene = _settings(servers=(server,)), FakeScene()
+    model = FakeProvider(EDIT, text_round("ok"), EDIT, text_round("ok"))
+    provider = Recorder(model)
+    first = await build_services(settings, approval=None, scene=scene, provider_factory=provider)
+    try:
+        assert first.with_settings is not None
+        changed = replace(
+            settings,
+            budgets=AgentBudgets(max_tool_rounds=1),
+            mcp_start_timeout_s=70.0,
+            approval_without_window=ApprovalRule.APPROVE_WRITES,
+        )
+        second = first.with_settings(changed)
+        assert second.resources == first.resources
+        assert second.list_tool_names() == first.list_tool_names()
+        hub = second.resources[0]
+        assert isinstance(hub, McpHub)
+        assert hub.start_timeout_s == 70.0
+        for services, applied in ((first, 0), (second, 1)):
+            await asyncio.wait_for(_run(services, "Delete the cube"), 10)
+            assert len(scene.applied) == applied
+        offered = [bool(request.tools) for request in model.requests]
+        assert offered == [True, True, True, False]  # the only round of the second is over
+        assert len(provider.configs) == 1
+    finally:
+        await close_resources(first.resources)
+
+
 async def test_a_model_that_is_not_there_costs_no_mcp_server(tmp_path: Path) -> None:
     """``app.connection`` tries again every minute: a try starts no process."""
     server = McpServerConfig("fake", sys.executable, ("-I", MCP_SERVER, "modern", str(tmp_path / "pid")))
