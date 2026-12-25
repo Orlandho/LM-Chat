@@ -16,6 +16,7 @@ import signal
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import cast
 
 import pytest
 import pytest_asyncio
@@ -242,6 +243,91 @@ async def test_python_m_without_a_terminal_denies_the_write(tmp_path: Path, crat
     assert "denied: stdin is not a terminal" in err
     assert "Denied automatically" in out
     assert stage.read_text(encoding="utf-8") == original
+
+
+def _shared_settings(folder: Path, server: ChatServer, **fields: object) -> Path:
+    """The settings file of a user who also has the window: its permissions, and an MCP server that works."""
+    profile = {"name": "Local", "kind": "openai_compat", "base_url": server.base_url, "default_model": "m-1"}
+    mcp = {
+        "name": "fake",
+        "command": sys.executable,
+        "args": ["-I", FAKE_MCP_SERVER, "modern", str(folder / "pid")],
+    }
+    file = {"schema_version": 2, "active_profile": "Local", "profiles": [profile], "mcp_servers": [mcp]}
+    path = folder / "settings.json"
+    path.write_text(json.dumps({**file, **fields}), encoding="utf-8")
+    return path
+
+
+def _offered(body: dict[str, object]) -> set[str]:
+    """What the tools of a request are for: ``scene``, ``python`` and ``mcp``."""
+    tools = cast("list[dict[str, dict[str, str]]]", body["tools"])
+    names = [tool["function"]["name"] for tool in tools]
+    kinds = {"run_python": "python", "apply_scene_ops": "scene"}
+    return {kinds[name] for name in names if name in kinds} | {
+        "mcp" for name in names if name.startswith("mcp__")
+    }
+
+
+PERMISSIONS = {"stage_changes": "approve-writes", "allow_python": True, "use_mcp_servers": False}
+"""Each one the other way round than the default."""
+
+
+async def test_the_permissions_of_the_file_hold_in_a_real_process(
+    tmp_path: Path, crate_server: ChatServer
+) -> None:
+    """No option says anything, and nobody is there to ask (LMCHAT-124)."""
+    stage = copy_example(tmp_path)
+    settings = _shared_settings(tmp_path, crate_server, **PERMISSIONS)
+
+    code, _out, err = await _run_cli(
+        "--stage", str(stage), "--settings", str(settings), "--prompt", "Add a crate", "--save"
+    )
+
+    assert code == 0, err
+    assert 'def Cube "Crate"' in stage.read_text(encoding="utf-8")
+    assert _offered(crate_server.bodies[0]) == {"scene", "python"}
+    assert not (tmp_path / "pid.starts").exists()  # the MCP server was not started
+    lines = err.splitlines()
+    assert "Stage changes run without asking (stage_changes in the settings file)." in lines
+    assert "run_python is offered (allow_python in the settings file)." in lines
+
+
+async def test_the_options_win_over_the_permissions_of_the_file_in_a_real_process(
+    tmp_path: Path, crate_server: ChatServer
+) -> None:
+    stage = copy_example(tmp_path)
+    original = stage.read_text(encoding="utf-8")
+    settings = _shared_settings(tmp_path, crate_server, **PERMISSIONS)
+
+    code, _out, err = await _run_cli(
+        "--stage", str(stage), "--settings", str(settings), "--prompt", "Add a crate", "--save",
+        "--ask", "--no-run-python", "--with-mcp",
+    )  # fmt: skip
+
+    assert code == 0, err
+    assert stage.read_text(encoding="utf-8") == original
+    assert "denied: stdin is not a terminal" in err
+    assert _offered(crate_server.bodies[0]) == {"scene", "mcp"}
+    assert "in the settings file)." not in err
+
+
+async def test_the_time_of_the_file_to_start_an_mcp_server_holds_in_a_real_process(tmp_path: Path) -> None:
+    """The server runs and never answers. With the default, this would take a minute (LMCHAT-65)."""
+    server = ChatServer(_text_stream("hi"))
+    await server.start()
+    settings = _shared_settings(tmp_path, server, mcp_start_timeout_s=0.5)
+    settings.write_text(settings.read_text(encoding="utf-8").replace('"modern"', '"modern+mute"'), "utf-8")
+    try:
+        code, _out, err = await _run_cli(
+            "--stage", str(copy_example(tmp_path)), "--settings", str(settings), "--prompt", "hi"
+        )
+    finally:
+        await server.stop()
+    assert code == 0, err
+    assert "answered nothing within 0.5 s" in err
+    assert "To give it more time, raise mcp_start_timeout_s in the settings" in err
+    assert _offered(server.bodies[0]) == {"scene"}
 
 
 async def test_a_container_with_no_home_and_a_read_only_disk_completes_a_turn(

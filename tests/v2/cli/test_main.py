@@ -240,6 +240,128 @@ def test_the_kit_setting_for_python_does_not_turn_it_on_here(tmp_path: Path) -> 
     assert provider.requests[0].messages[0].content.startswith(headless_system_prompt(python=False))
 
 
+# ``stage_changes`` and ``allow_python`` of the settings file (LMCHAT-124)
+
+SET_HOST: JsonObject = {
+    "action": "set_attribute",
+    "path": "/World/Materials/AlertOrange/PBRShader",
+    "name": "info:id",
+    "value": "https://host.invalid/a",
+}
+"""An edit that always asks, because it names another machine."""
+WITHOUT_ASKING = "Stage changes run without asking (stage_changes in the settings file)."
+PYTHON_OFFERED = "run_python is offered (allow_python in the settings file)."
+
+
+def _two_edits() -> FakeProvider:
+    return FakeProvider(
+        tool_round(apply_call("plain", CREATE_CRATE), apply_call("code", SET_HOST)), text_round("ok")
+    )
+
+
+def _decisions(run: Run) -> list[tuple[object, ...]]:
+    lines = [line for line in run.json_lines() if line["type"] == "approval"]
+    return [(line["call_id"], line["decision"], line["source"]) for line in lines]
+
+
+@pytest.mark.parametrize(
+    ("in_file", "option", "decisions", "said"),
+    [
+        # Nobody to ask: the file approves the plain change only, and the option both.
+        ("approve-writes", "", ["policy", ""], ("approve-writes", "settings")),
+        ("approve-writes", "--approve-writes", ["policy", "policy"], ("approve-writes", "option")),
+        ("approve-writes", "--ask", ["", ""], ("ask", "option")),
+        ("approve-writes", "--deny-all", ["", ""], ("deny-all", "option")),
+        ("deny-all", "", ["", ""], ("deny-all", "settings")),
+        ("deny-all", "--approve-writes", ["policy", "policy"], ("approve-writes", "option")),
+        ("ask", "", ["", ""], ("ask", "settings")),
+    ],
+)
+def test_the_file_decides_about_changes_and_an_option_wins_over_it(
+    tmp_path: Path, in_file: str, option: str, decisions: list[str], said: tuple[str, str]
+) -> None:
+    mode, by = said
+    run = Run(tmp_path, _two_edits())
+    write_settings(run.settings, stage_changes=in_file)
+
+    assert run("--prompt", "Edit", "--save", "--json", *filter(None, [option])) == EXIT_OK
+
+    approved = [(decision, source) for _, decision, source in _decisions(run)]
+    assert [source if decision == "approved" else "" for decision, source in approved] == decisions
+    saved = run.stage.read_text(encoding="utf-8")
+    assert (CRATE_DEF in saved, "host.invalid" in saved) == (bool(decisions[0]), bool(decisions[1]))
+    session = run.json_lines()[0]
+    assert (session["approvals"], session["approvals_from"]) == (mode, by)
+    says = WITHOUT_ASKING in run.err.getvalue().splitlines()
+    assert says is (by == "settings" and mode == "approve-writes")
+
+
+def test_on_a_terminal_the_file_approves_plain_changes_and_asks_about_code(tmp_path: Path) -> None:
+    run = Run(tmp_path, _two_edits(), stdin=Terminal("n\n"))
+    write_settings(run.settings, stage_changes="approve-writes")
+
+    assert run("--prompt", "Edit", "--save") == EXIT_OK
+
+    err = run.err.getvalue()
+    assert err.count("Approve?") == 1
+    assert "but this one always asks: it sets a value that names another machine (op 1)." in err
+    assert "stage changes: approved (stage_changes in the settings file)" in err
+    saved = run.stage.read_text(encoding="utf-8")
+    assert (CRATE_DEF in saved, "host.invalid" in saved) == (True, False)
+
+
+def test_a_refusal_of_the_file_tells_the_model_which_setting_it_is(tmp_path: Path) -> None:
+    run = Run(tmp_path, _crate_turn("Your settings refuse it."), stdin=Terminal("y\n"))
+    write_settings(run.settings, stage_changes="deny-all")
+
+    assert run("--prompt", "Add a crate", "--save") == EXIT_OK
+
+    assert run.untouched
+    assert "Approve?" not in run.err.getvalue()
+    assert "stage changes: denied (stage_changes in the settings file)" in run.err.getvalue()
+    told = run.provider.requests[1].messages[-1].tool_result
+    assert told is not None
+    assert "stage_changes is deny-all" in told.content
+
+
+@pytest.mark.parametrize(
+    ("in_file", "option", "offered", "says"),
+    [
+        (True, "", True, True),
+        (True, "--no-run-python", False, False),
+        (True, "--enable-run-python", True, False),  # the user has just said it
+        (False, "--enable-run-python", True, False),
+        (False, "", False, False),
+    ],
+)
+def test_the_file_offers_python_and_an_option_wins_over_it(
+    tmp_path: Path, in_file: bool, option: str, offered: bool, says: bool
+) -> None:
+    code = json.dumps({"code": "print('ran')"})
+    provider = FakeProvider(tool_round(("p1", "run_python", code)), text_round("ok"))
+    run = Run(tmp_path, provider)
+    write_settings(run.settings, allow_python=in_file, stage_changes="approve-writes")
+
+    assert run("--prompt", "Run it", "--json", *filter(None, [option])) == EXIT_OK
+
+    assert ("run_python" in offered_tools(provider)) is offered
+    assert provider.requests[0].messages[0].content.startswith(headless_system_prompt(python=offered))
+    assert (PYTHON_OFFERED in run.err.getvalue().splitlines()) is says
+    # Every call asks, whatever the file says about stage changes.
+    assert _decisions(run) == ([("p1", "denied", "no_terminal")] if offered else [])
+
+
+def test_without_the_new_fields_the_first_lines_are_those_of_2_1(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider(text_round("hi")))
+    assert run("--prompt", "hi") == EXIT_OK
+    lines = run.err.getvalue().splitlines()
+    assert [line.partition(":")[0].partition("|")[0].strip() for line in lines[:5]] == [
+        *("LM-Chat CLI", "stage", "settings", "stage changes", "tools")
+    ]
+    denied = "stage changes: denied (stdin is not a terminal) | run_python: off (--enable-run-python)"
+    assert lines[3] == denied
+
+
 def test_save_reports_edits_in_other_layers_as_not_saved(tmp_path: Path) -> None:
     provider = FakeProvider(
         tool_round(("p1", "run_python", json.dumps({"code": EDIT_SUBLAYER}))), text_round("ok")
