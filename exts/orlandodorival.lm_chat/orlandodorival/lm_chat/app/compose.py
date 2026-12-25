@@ -13,8 +13,8 @@ model choice, ``ToolCallingAgentLoop``) is built here, in this order:
        ``app.connection`` tries again and again. A profile that names its model costs no request here, so
        that a command line starts as fast as it can (``Services.unasked``);
     3. tools: typed scene tools, ``run_python`` when an executor is given, the setting
-       ``allow_python`` or ``allow_python_in_kit`` is on and there is a gate, the host's ``extra_tools``,
-       then the tools of every enabled MCP server (``McpHub.start``, awaited here, so a host that runs
+       ``allow_python`` is on and there is a gate, the host's ``extra_tools``, then the
+       tools of every enabled MCP server (``McpHub.start``, awaited here, so a host that runs
        ``build_services`` in a task never blocks on server start-up). With ``use_mcp_servers`` off
        no server starts, and each one has ``mcp_start_timeout_s`` to start. A host where a person
        waits for the chat gives ``mcp_grace_s``, and then a slow server does not hold it back;
@@ -304,9 +304,9 @@ async def build_services(
     ``approval`` None says that there is nobody to ask: ``settings.approval_without_window`` decides,
     and it is read here, once. With a gate, that setting does nothing: the gate decides, with
     ``Services.stage_changes``.
-    ``executor`` is Kit's. It is used only when ``settings.allow_python`` or
-    ``settings.allow_python_in_kit`` is on and there is a gate, because nobody else could approve the code:
-    the check is here, and not in the host, so that tests without Kit cover it.
+    ``executor`` is Kit's. It is used only when ``settings.allow_python`` is on and there is a gate, because
+    nobody else could approve the code: the check is here, and not in the host, so that tests without Kit
+    cover it.
     ``system_prompt`` None is ``kit_system_prompt`` for the tools offered. ``extra_tools``
     are host-specific tools offered after the scene tools and ``run_python`` (the CLI passes
     its own ``run_python`` this way). ``sleep`` waits before the agent retries a request.
@@ -322,8 +322,7 @@ async def build_services(
     profile = settings.profile()
     key_problem = profile.key_status(environ).problem
     resources: list[AsyncClosable] = []
-    allowed = settings.allow_python or settings.allow_python_in_kit
-    python = executor if allowed and approval is not None else None
+    python = executor if settings.allow_python and approval is not None else None
     if system_prompt is None:
         system_prompt = kit_system_prompt(python=python is not None, window=approval is not None)
     try:

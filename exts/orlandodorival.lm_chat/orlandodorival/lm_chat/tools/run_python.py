@@ -269,10 +269,6 @@ omni.lm_chat_step = get_eventdispatcher().observe_event(
 """Examples for the model, which invents calls of Omniverse without them (LMCHAT-138). They are short because
 each request has them, and complete because the tests run them: in Kit all, with usd-core those of USD alone.
 """
-USD_EXAMPLES = (
-    "\nAnimation, which runs on Play. A prim that has a transform has xformOp:translate, xformOp:rotateXYZ "
-    f"and xformOp:scale:\n{ANIMATION_CODE}Physics:\n{PHYSICS_CODE}"
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,7 +295,9 @@ KIT_HOST = PythonHost(
     "(it is not sandboxed). The user reviews and approves the exact code before every run. "
     "Globals: omni, stage. Output is what the code prints. Prefer apply_scene_ops for scene "
     "edits; use this only for what the typed tools cannot do. Examples that work here, with your own paths."
-    f"{USD_EXAMPLES}Physics moves things on Play only if this prints True; else say that it is missing:\n"
+    "\nAnimation, which runs on Play. A prim that got a transform from apply_scene_ops has "
+    f"xformOp:translate, xformOp:rotateXYZ and xformOp:scale:\n{ANIMATION_CODE}Physics:\n{PHYSICS_CODE}"
+    "It moves things on Play only if this prints True; else say that physics is missing:\n"
     f"{PHYSX_CODE}Code on each frame, to react to something. It ends if omni.lm_chat_step is set to None:\n"
     f"{FRAME_CODE}",
     code_help="Python source. Globals: omni, stage (the open Usd.Stage or None). print() output is returned.",

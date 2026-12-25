@@ -189,8 +189,8 @@ Who enforces it:
 
 Only you: with an option or a variable when you start a program, or in the settings file. The settings that do it are
 `stage_changes` and `approval_without_window` with `approve-writes`, `allow_writes` of `file_server`, and the `command` of
-an MCP server, because LM Chat starts that program with your rights (LMCHAT-127). So do `allow_python` and
-`allow_python_in_kit` with `true`, if you had turned Python off. Without them it is [on, and asks before each
+an MCP server, because LM Chat starts that program with your rights (LMCHAT-127). So does `allow_python` with `true`, or
+taking it out of the file, if you had turned Python off. Without it, Python is [on, and asks before each
 run](#why-python-is-on-by-default-and-what-that-costs).
 
 - **No tool changes them, and no message does,** of a model or of another AI. LM Chat has no tool for it, and no
@@ -270,8 +270,7 @@ word of the user when it takes protection away:
 - It is on by default since 2.2 (LMCHAT-138), in Kit and in the CLI. `allow_python` in the settings file decides
   ([how to turn it off](CONFIGURATION.md#turn-python-off-or-on)): `false`, a value that is not `true` or `false`, or the
   field twice unless both are `true`, is off. A file without it that has `allow_python_in_kit`, the field of 2.0.1 to 2.1,
-  has Python on only if that one is `true`, once. In Kit, `true` in that older field is enough, whatever `allow_python`
-  says. `--enable-run-python` and `--no-run-python` win for one run of the CLI, and its first lines say whether Python is
+  has Python on only if that one is `true`, once. `--enable-run-python` and `--no-run-python` win for one run of the CLI, and its first lines say whether Python is
   on.
 - It is offered only where somebody can say yes: not in Omniverse without a window (`build_services` in
   `app/compose.py`), and not in the CLI when stdin is not a terminal (`cli/main.py`). With `--enable-run-python` the CLI

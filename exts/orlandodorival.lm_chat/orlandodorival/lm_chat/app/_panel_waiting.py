@@ -70,6 +70,6 @@ def _risk_of(item: Waiting) -> tuple[str, str]:
     if isinstance(item.value, McpServerConfig):
         return SERVER_RISK, command_line(item.value)
     for setting in SETTINGS:
-        if item.field in (*setting.path, setting.older) and setting.risk and item.value == setting.risky:
+        if setting.path == (item.field,) and setting.risk and item.value == setting.risky:
             return setting.risk, ""
     return "", ""

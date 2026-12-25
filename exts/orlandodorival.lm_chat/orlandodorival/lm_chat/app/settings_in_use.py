@@ -96,7 +96,6 @@ FELT: Mapping[str, Felt] = MappingProxyType(
         "stage_changes": Felt.PERMISSION,
         "approval_without_window": Felt.PERMISSION,
         "allow_python": Felt.PERMISSION,
-        "allow_python_in_kit": Felt.PERMISSION,
         "activity_log": Felt.START_OR_CLICK,
         "activity_detail": Felt.START_OR_CLICK,
         "save_history": Felt.START,
@@ -179,7 +178,9 @@ def compare(
     ``asks``: there is somebody to ask, so ``stage_changes`` decides; else ``approval_without_window`` does.
     The other one is not looked at. ``environ`` has the keys (``ProviderProfile.resolved_config``).
     """
-    parts = (_stage_changes if asks else _rule, _python, _servers)
+    parts = (
+        (_stage_changes, _python, _servers) if asks else (_rule, _servers)
+    )  # with nobody to ask, no Python
     allowed = in_use
     for click in clicks:
         for item in click.given:
@@ -248,21 +249,16 @@ def _more(name: str, rule: StageChanges | ApprovalRule, in_use: StageChanges | A
     return Waiting(name, rule, text, in_use=in_use)
 
 
-def _has_python(settings: AppSettings) -> bool:
-    """One permission with two fields. Where only one of them counts, the other is off in both settings."""
-    return settings.allow_python or settings.allow_python_in_kit
-
-
 def _python(
     in_use: AppSettings, settings: AppSettings, now: AppSettings, waiting: list[Waiting], lost: list[str]
 ) -> AppSettings:
-    if _has_python(now) and not _has_python(settings):
+    if now.allow_python and not settings.allow_python:
         text = f"Python code is on in the settings now; the model can use it {_WHEN}."
-        waiting.append(Waiting("allow_python" if now.allow_python else "allow_python_in_kit", True, text))
+        waiting.append(Waiting("allow_python", True, text))
         return settings
-    if _has_python(in_use) and not _has_python(now):
+    if in_use.allow_python and not now.allow_python:
         lost.append("Python code is off now, as the settings file says.")
-    return replace(settings, allow_python=now.allow_python, allow_python_in_kit=now.allow_python_in_kit)
+    return replace(settings, allow_python=now.allow_python)
 
 
 def _running(settings: AppSettings) -> tuple[McpServerConfig, ...]:
@@ -312,7 +308,7 @@ def _connection(
     settings: AppSettings, environ: Mapping[str, str] | None
 ) -> tuple[ProviderProfile, bool, tuple[McpServerConfig, ...]]:
     """What a connection is made of (``app.compose``). Another one is needed if this is different."""
-    return _model(settings, environ), _has_python(settings), _running(settings)
+    return _model(settings, environ), settings.allow_python, _running(settings)
 
 
 def _model(settings: AppSettings, environ: Mapping[str, str] | None) -> ProviderProfile:

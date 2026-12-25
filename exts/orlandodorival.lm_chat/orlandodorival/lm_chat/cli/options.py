@@ -407,7 +407,7 @@ def resolve_settings(options: CliOptions, environ: Mapping[str, str] | None = No
         profiles = tuple(chosen if p is profile else p for p in profiles)
     # The gate reads lines, and it cannot take a question back: a line typed after a time limit would
     # answer the next question. And ``approval_without_window`` is left out: it is for Kit, and here the
-    # options and ``stage_changes`` decide. So is ``allow_python_in_kit``.
+    # options and ``stage_changes`` decide.
     budgets = replace(base.budgets, approval_timeout_s=None)
     if options.max_rounds is not None:
         budgets = replace(budgets, max_tool_rounds=options.max_rounds)

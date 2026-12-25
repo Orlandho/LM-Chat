@@ -673,8 +673,6 @@ hold for the window and for the CLI. For one run of the CLI, use `--no-run-pytho
 - In the panel it counts at once: an answer that runs gets no more Python. In the file it counts from your next message.
 - The model then has no tool for Python, and is told so. When you ask for something that needs it, the model in the
   window is told to say how you turn it on.
-- If you write it in the file, look for `"allow_python_in_kit": true` there and take it out: in Omniverse, one of the two
-  fields is enough to have Python on. The panel does that for you.
 - If you have no settings file, create `.omni_lm_chat/settings.json` in your home folder (on Windows,
   `%USERPROFILE%\.omni_lm_chat\settings.json`), or the file that `LM_CHAT_SETTINGS_PATH` names, with only this. The rest
   keeps its defaults:
@@ -714,13 +712,14 @@ always on in Omniverse. From 2.2 on:
 | `"allow_python_in_kit": false` | Python stays off, and is off in the CLI too, until you turn it on. You put that line there, or it came with the example that this page had before 2.2 |
 
 - Any other value of `allow_python_in_kit`, or the field twice, counts as `false`, with a warning in the log.
-- `allow_python`, if the file has it too, decides for the CLI. In Omniverse, Python is on if one of the two is `true`.
+- If the file has `allow_python` too, that one decides, and `allow_python_in_kit` says nothing.
 - In versions before 2.2 the model told people to add `allow_python_in_kit` by hand, and a comma was often left out. So
   if the value is `true` or `false`, a comma that is missing before or after this field, or one too many after it, does
   no harm: the file is read as if it were right, and the log has a warning. LM Chat does not correct the file, unless you
   apply something in the panel, which writes it. So correct it yourself, because other programs may refuse it. The
   [MCP server for a USD file](MCP_SERVER.md#for-a-usd-file) does, and then only reads.
 - If you go back to a version before 2.2, only `allow_python_in_kit` counts there, so Python is off unless it is `true`.
+  When you turn Python off or on in the panel, LM Chat writes both, if the file has the older one.
 
 ## Without a window
 

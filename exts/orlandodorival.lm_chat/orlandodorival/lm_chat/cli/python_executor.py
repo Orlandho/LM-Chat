@@ -37,10 +37,22 @@ from typing import NoReturn, Protocol
 from ..domain.errors import SceneError
 from ..scene.session_argument import without_session_argument
 from ..scene.stopping import stop_signals
-from ..tools.run_python import USD_EXAMPLES, CodeExecutor, ExecutionOutcome, PythonHost
+from ..tools.run_python import PHYSICS_CODE, CodeExecutor, ExecutionOutcome, PythonHost
 from .terminal import clean
 
 _FILENAME = "<run_python>"
+
+ANIMATION_CODE = """\
+from pxr import UsdGeom
+stage.SetTimeCodesPerSecond(24)
+stage.SetEndTimeCode(48)
+door = UsdGeom.XformCommonAPI(stage.GetPrimAtPath("/World/Door"))
+door.SetRotate((0, 0, 0), time=0)
+door.SetRotate((0, 90, 0), time=48)
+"""
+"""An example for the model, as those of ``tools.run_python``. In Kit it would fail: its commands write the
+rotation with another precision, which this class of USD does not take.
+"""
 
 CLI_PYTHON_HOST = PythonHost(
     description="Run Python in the LM-Chat command-line process, with the full rights of that process "
@@ -48,8 +60,8 @@ CLI_PYTHON_HOST = PythonHost(
     "code before every run. Global: stage, the open pxr Usd.Stage (usd-core); import pxr modules "
     "yourself. Output is what the code prints. If the code raises, its stage changes are rolled "
     "back. Only edits to the root layer can be saved. Prefer apply_scene_ops for scene edits; use "
-    "this only for what the typed tools cannot do. Examples that work here, with your own paths. Both play "
-    f"in Omniverse and not here.{USD_EXAMPLES}",
+    "this only for what the typed tools cannot do. Examples that work here, with your own paths; both play "
+    f"in Omniverse and not here.\nAnimation:\n{ANIMATION_CODE}Physics:\n{PHYSICS_CODE}",
     code_help="Python source. Global: stage (the open pxr Usd.Stage). print() output is returned.",
     preview_title="Python code to run in the LM-Chat CLI process (your user's full rights, not sandboxed):",
     process="LM-Chat",
