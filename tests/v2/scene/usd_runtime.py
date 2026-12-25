@@ -32,6 +32,13 @@ _SCENE_MODULES = (
     f"{_PACKAGE}.usd_before",
     f"{_PACKAGE}.usd_reparent",
     f"{_PACKAGE}.usd_gateway",
+    f"{_PACKAGE}.usd_author",
+    f"{_PACKAGE}.usd_animation",
+    f"{_PACKAGE}.usd_physics",
+    f"{_PACKAGE}.usd_logic",
+    f"{_PACKAGE}.usd_motion",
+    f"{_PACKAGE}.scene_player",
+    f"{_PACKAGE}.stage_play",
 )
 _PXR_MODULES = (
     "pxr.Ar",
@@ -42,6 +49,7 @@ _PXR_MODULES = (
     "pxr.Usd",
     "pxr.UsdGeom",
     "pxr.UsdLux",
+    "pxr.UsdPhysics",
     "pxr.UsdShade",
     "pxr.Vt",
 )

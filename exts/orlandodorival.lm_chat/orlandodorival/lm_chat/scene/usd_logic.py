@@ -27,6 +27,7 @@ from dataclasses import dataclass
 
 from pxr import Sdf, Usd, UsdGeom
 
+from ..domain.errors import PrimNotFoundError
 from ..domain.scene import TRANSFORM_FIELDS, React, SetScript
 from .layer_history import Edits
 from .programs import Program
@@ -36,6 +37,7 @@ from .usd_author import (
     check_free_to_move,
     check_transformable,
     make_room,
+    note_parents,
     prim_to_edit,
 )
 from .usd_values import check_transform_fits, coerce_attribute_value
@@ -82,12 +84,14 @@ def plan_reaction(stage: Usd.Stage, op: React) -> Plan:
         ValueError: that value cannot react, or the prims cannot be near each other.
     """
     target = prim_to_edit(stage, op.path)
-    watch = prim_to_edit(stage, op.watch)
-    near = prim_to_edit(stage, op.near) if op.near is not None else target
+    watch = _prim_to_watch(stage, op.watch)
+    near = _prim_to_watch(stage, op.near) if op.near is not None else target
+    if op.near is None and not UsdGeom.Xformable(target):  # a material, for example
+        raise ValueError(f"{op.path} has no place in the scene: say in near which object counts")
     for prim in (watch, near):
         if not UsdGeom.Xformable(prim):
             raise ValueError(f"{prim.GetPath()} is not an object with a place in the scene")
-    if watch.GetPath().HasPrefix(target.GetPath()):
+    if near == target and watch.GetPath().HasPrefix(target.GetPath()):
         raise ValueError(f"{op.watch} is part of {op.path}, so it is always near")
     type_name = _check_can_react(target, op.name)
     if op.name in TRANSFORM_FIELDS:
@@ -100,6 +104,7 @@ def plan_reaction(stage: Usd.Stage, op: React) -> Plan:
     _check_place(stage, path, _REACTION)
     edits = Edits()
     edits.subtree(path)
+    note_parents(edits, stage, path)
 
     def write() -> str:
         prim = _new_logic_prim(stage, path, _REACTION)
@@ -121,6 +126,14 @@ def plan_reaction(stage: Usd.Stage, op: React) -> Plan:
     return Plan(edits, write, stage_metadata=True)
 
 
+def _prim_to_watch(stage: Usd.Stage, path: str) -> Usd.Prim:
+    """The prim at ``path``, of which only the place is read. It can be inside an instance."""
+    prim = stage.GetPrimAtPath(path)
+    if not prim:
+        raise PrimNotFoundError(path)
+    return prim
+
+
 def _check_can_react(target: Usd.Prim, name: str) -> Sdf.ValueTypeName:
     """The type of the value ``name`` of ``target``. ValueError if a reaction may not change it."""
     path = target.GetPath()
@@ -132,17 +145,23 @@ def _check_can_react(target: Usd.Prim, name: str) -> Sdf.ValueTypeName:
         return Sdf.ValueTypeNames.Double3
     if name.startswith("xformOp"):
         raise ValueError(f"to move an object, use {', '.join(TRANSFORM_FIELDS)}, not {name}")
-    attribute = target.GetAttribute(name)
+    attribute = target.GetAttribute(name) if name else None  # USD raises for an empty name
     if not attribute:
         raise ValueError(f"attribute not found: {path}.{name}")
     type_name = attribute.GetTypeName()
-    has_choices = str(type_name) == "token" and bool(attribute.GetMetadata("allowedTokens"))
+    has_choices = str(type_name) == "token" and bool(_allowed_tokens(target, name))
     if attribute.GetVariability() == Sdf.VariabilityUniform or not (has_choices or _has_numbers(type_name)):
         raise ValueError(
             f"{path}.{name} is a {type_name}, and a reaction can change numbers, true or false, "
             "and visibility"
         )
     return type_name
+
+
+def _allowed_tokens(target: Usd.Prim, name: str) -> tuple[str, ...]:
+    """The tokens that the schema of ``target`` allows. A scene file can say others, so it is not asked."""
+    found = target.GetPrimDefinition().GetPropertyMetadata(name, "allowedTokens")
+    return tuple(str(token) for token in found or ())
 
 
 def _has_numbers(type_name: Sdf.ValueTypeName) -> bool:
@@ -169,12 +188,15 @@ def _read_reaction(prim: Usd.Prim) -> Reaction:
     near = _target_of(prim, _NEAR) if prim.HasRelationship(_NEAR) else target
     name, value = prim.GetAttribute(_NAME).Get(), prim.GetAttribute(_VALUE).Get()
     distance, seconds = prim.GetAttribute(_DISTANCE).Get(), prim.GetAttribute(_SECONDS).Get()
-    if not isinstance(name, str) or value is None or not isinstance(distance, float):
+    numbers = isinstance(distance, float) and isinstance(seconds, float)
+    if not isinstance(name, str) or value is None or not numbers:
         raise ValueError("it is not complete")
     type_name = _check_can_react(target, name)
     if prim.GetAttribute(_VALUE).GetTypeName() != type_name:
         raise ValueError(f"its value is not a {type_name}, as {target.GetPath()}.{name} is")
-    return Reaction(prim, target, watch, near, name, value, distance, max(0.0, float(seconds or 0.0)))
+    if str(type_name) == "token" and value not in _allowed_tokens(target, name):
+        raise ValueError(f"{target.GetPath()}.{name} does not take {value!r}")
+    return Reaction(prim, target, watch, near, name, value, distance, max(0.0, seconds))
 
 
 def _target_of(prim: Usd.Prim, name: str) -> Usd.Prim:
@@ -197,6 +219,7 @@ def plan_script(stage: Usd.Stage, op: SetScript) -> Plan:
     _check_place(stage, op.path, _SCRIPT)
     edits = Edits()
     edits.subtree(op.path)
+    note_parents(edits, stage, op.path)
 
     def write() -> str:
         prim = _new_logic_prim(stage, op.path, _SCRIPT)

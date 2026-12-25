@@ -1,0 +1,230 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""What LM Chat says of a scene that moves: of one prim, and after a batch (LMCHAT-144)."""
+
+from __future__ import annotations
+
+import pytest
+
+from orlandodorival.lm_chat.domain.scene import (
+    AddJoint,
+    Animate,
+    CreatePrim,
+    JointKind,
+    MotionOp,
+    MovePrim,
+    PhysicsBody,
+    React,
+    SceneOp,
+    SetAttribute,
+    SetPhysics,
+    SetScript,
+    SetTransform,
+)
+from orlandodorival.lm_chat.tools.scene_tools import describe_change
+
+from .conftest import UsdApi
+from .motion_helpers import Stage, author
+
+BALL, FLOOR, DOOR = "/World/Ball", "/World/Floor", "/World/Door"
+DYNAMIC, STATIC, KINEMATIC, NONE = PhysicsBody
+FALLS = (
+    "nothing holds the dynamic bodies, so they fall forever: give the floor set_physics with body static",
+)
+UP = ((0, 0, 0), (0, 1, 0))
+
+
+@pytest.fixture
+def stage(usd: UsdApi) -> Stage:
+    """A ball, a door and a floor."""
+    stage = usd.Usd.Stage.CreateInMemory()
+    stage.SetDefaultPrim(usd.UsdGeom.Xform.Define(stage, "/World").GetPrim())
+    usd.UsdGeom.Sphere.Define(stage, BALL)
+    for path in (DOOR, FLOOR):
+        usd.UsdGeom.Cube.Define(stage, path)
+    return stage
+
+
+def said(usd: UsdApi, stage: Stage, path: str) -> tuple[str, ...]:
+    return usd.motion.motion_of(stage.GetPrimAtPath(path))
+
+
+def report(usd: UsdApi, stage: Stage, *ops: MotionOp | SetScript) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """What the result of a batch says."""
+    author(usd, stage, *ops)
+    return usd.motion.motion_report(stage, ops)
+
+
+# ------------------------------------------------------------------------------------ one prim
+
+
+def test_physics_is_said_in_words(usd: UsdApi, stage: Stage) -> None:
+    usd.UsdGeom.Xform.Define(stage, "/World/Car")
+    for name in ("Seat", "Nose"):
+        usd.UsdGeom.Cube.Define(stage, f"/World/Car/{name}")
+    stage.DefinePrim("/World/Car/Lamp", "SphereLight")
+    assert said(usd, stage, BALL) == ()
+    author(usd, stage, SetPhysics("/World/Car", DYNAMIC, 1200, 0.5, 0.25))
+    author(usd, stage, SetPhysics(BALL, KINEMATIC), SetPhysics(FLOOR, STATIC, bounce=1))
+    lines = {
+        "/World/Car": "physics: dynamic body, 2 shape(s) collide, mass 1200 kg, friction 0.5, bounce 0.25",
+        "/World/Car/Seat": "physics: a shape of the body /World/Car",
+        "/World/Car/Lamp": "physics: part of the body /World/Car",
+        BALL: "physics: kinematic body, 1 shape(s) collide",
+        FLOOR: "physics: static, it collides and does not move, friction 0.5, bounce 1",
+        "/World/PhysicsScene": "physics: gravity of the Earth",
+    }
+    assert {path: said(usd, stage, path) for path in lines} == {path: (line,) for path, line in lines.items()}
+    usd.UsdPhysics.Scene(stage.GetPrimAtPath("/World/PhysicsScene")).CreateGravityMagnitudeAttr(1.62)
+    assert said(usd, stage, "/World/PhysicsScene") == ("physics: gravity 1.62",)
+
+
+def test_joints_are_said_in_words(usd: UsdApi, stage: Stage) -> None:
+    author(usd, stage, SetPhysics(BALL, DYNAMIC), SetPhysics(DOOR, DYNAMIC))
+    hinge = JointKind.HINGE
+    for op, line in (
+        (AddJoint("/J", JointKind.FIXED, BALL), f"joint: fixed between the world and {BALL}"),
+        (AddJoint("/J", JointKind.BALL, BALL, DOOR), f"joint: ball between {DOOR} and {BALL}"),
+        (
+            AddJoint("/J", hinge, BALL, axis="z"),
+            f"joint: hinge between the world and {BALL}, axis Z",
+        ),
+        (
+            AddJoint("/J", hinge, BALL, DOOR, lower=-90, upper=0, motor_speed=30),
+            f"joint: hinge between {DOOR} and {BALL}, axis Y, from -90 to 0, motor speed 30 per second",
+        ),
+        (
+            AddJoint("/J", JointKind.SLIDER, BALL, lower=0, motor_target=2.5),
+            f"joint: slider between the world and {BALL}, axis Y, from 0 to inf, motor to 2.5",
+        ),
+    ):
+        author(usd, stage, op)
+        assert said(usd, stage, "/J") == (line,)
+
+
+def test_keys_are_said_in_seconds_and_not_all_of_them(usd: UsdApi, stage: Stage) -> None:
+    root = stage.GetRootLayer()
+    root.timeCodesPerSecond, root.startTimeCode, root.endTimeCode = 60, 30, 90
+    author(usd, stage, Animate(BALL, "translate", (0.5, 1, 2), (*UP, (0, 0, 0))))
+    author(usd, stage, Animate(BALL, "radius", (0,), (3,)))  # one key changes nothing
+    assert said(usd, stage, BALL) == ("animated: xformOp:translate, 3 keys from 0.5 to 2 s",)
+    for name in "abcd":
+        stage.GetPrimAtPath(BALL).CreateAttribute(name, usd.Sdf.ValueTypeNames.Double)
+        author(usd, stage, Animate(BALL, name, (0, 1), (0, 1)))
+    lines = said(usd, stage, BALL)
+    assert lines[-1] == "animated: 1 more attribute(s)"
+    assert len(lines) == 5
+
+
+# ------------------------------------------------------------------------------------ a batch
+
+
+def test_the_report_has_one_line_for_each_prim_as_it_is_in_the_end(usd: UsdApi, stage: Stage) -> None:
+    program = SetScript("/World/P", "def update(time, dt): pass")
+    lines, warnings = report(
+        usd,
+        stage,
+        SetPhysics(FLOOR, STATIC),
+        SetPhysics(BALL, DYNAMIC, mass=1),
+        SetPhysics(BALL, DYNAMIC, mass=2),
+        SetPhysics(DOOR, KINEMATIC),
+        Animate(DOOR, "translate", (0, 1), UP),
+        React(DOOR, BALL, 2, "size", 4),
+        AddJoint("/World/J", JointKind.FIXED, BALL),
+        program,
+    )
+    assert warnings == ()
+    assert lines == (
+        f"{FLOOR}: physics: static, it collides and does not move",
+        f"{BALL}: physics: dynamic body, 1 shape(s) collide, mass 2 kg",
+        f"{DOOR}: animated: xformOp:translate, 2 keys from 0 to 1 s",
+        f"{DOOR}/React_size: reaction: while {BALL} is within 2 of its first place, {DOOR} changes its size "
+        "in 1 s",
+        f"/World/J: joint: fixed between the world and {BALL}",
+        "/World/P: program: 1 line(s) of Python that LM Chat runs while the scene plays",
+    )
+
+
+def test_what_stopped_moving_says_so(usd: UsdApi, stage: Stage) -> None:
+    author(usd, stage, Animate(BALL, "radius", (0, 1), (1, 2)), SetPhysics(DOOR, STATIC))
+    lines, _ = report(usd, stage, Animate(BALL, "radius", (), ()), SetPhysics(DOOR, NONE))
+    assert lines == tuple(f"{path}: it does not move by itself now" for path in (BALL, DOOR))
+
+
+def test_what_is_not_there_any_more_and_the_other_operations_are_left_out(usd: UsdApi, stage: Stage) -> None:
+    ops: tuple[SceneOp, ...] = (
+        CreatePrim("/World/New", "Cube"),
+        SetPhysics(BALL, STATIC),
+        MovePrim(BALL, "/World/Sphere"),
+        SetTransform(DOOR, (0, 0, 0)),
+    )
+    author(usd, stage, SetPhysics(BALL, STATIC))
+    stage.RemovePrim(BALL)
+    assert usd.motion.motion_report(stage, ops) == ((), ())
+
+
+def test_a_body_with_nothing_below_it_falls_forever(usd: UsdApi, stage: Stage) -> None:
+    assert report(usd, stage, SetPhysics(BALL, DYNAMIC))[1] == FALLS
+    # What falls too holds nothing.
+    assert report(usd, stage, SetPhysics(DOOR, DYNAMIC))[1] == FALLS
+    # Nor does an object that only looks like a floor.
+    assert report(usd, stage, SetPhysics(FLOOR, STATIC), SetPhysics(BALL, DYNAMIC))[1] == ()
+    assert report(usd, stage, SetPhysics(FLOOR, NONE), SetPhysics(BALL, DYNAMIC))[1] == FALLS
+    # A lift that moves only as it is told does hold them.
+    assert report(usd, stage, SetPhysics(FLOOR, KINEMATIC), SetPhysics(BALL, DYNAMIC))[1] == ()
+
+
+def test_the_warning_is_for_a_batch_that_makes_something_fall(usd: UsdApi, stage: Stage) -> None:
+    author(usd, stage, SetPhysics(BALL, DYNAMIC))
+    assert report(usd, stage, SetPhysics(DOOR, KINEMATIC), SetPhysics(DOOR, NONE))[1] == ()
+    assert report(usd, stage, SetPhysics(DOOR, DYNAMIC), SetPhysics(DOOR, NONE))[1] == ()
+
+
+def test_what_hangs_on_a_joint_does_not_fall_forever(usd: UsdApi, stage: Stage) -> None:
+    """A pendulum has no floor, and a chain hangs from its first body."""
+    bodies = (SetPhysics(BALL, DYNAMIC), SetPhysics(DOOR, DYNAMIC))
+    assert report(usd, stage, *bodies, AddJoint("/World/B", JointKind.BALL, BALL, DOOR))[1] == FALLS
+    assert report(usd, stage, *bodies, AddJoint("/World/A", JointKind.HINGE, DOOR))[1] == ()
+    usd.UsdGeom.Cube.Define(stage, "/World/Loose")
+    assert report(usd, stage, SetPhysics("/World/Loose", DYNAMIC))[1] == FALLS
+
+
+def test_what_needs_a_simulation(usd: UsdApi, stage: Stage) -> None:
+    author(usd, stage, SetPhysics(FLOOR, STATIC), SetPhysics(DOOR, KINEMATIC))
+    author(usd, stage, Animate(DOOR, "translate", (0, 1), UP), Animate(FLOOR, "size", (0, 1), (1, 2)))
+    assert not usd.motion.needs_physics(stage)
+    assert [str(prim.GetPath()) for prim in usd.motion.moving_prims(stage)] == [DOOR]
+    author(usd, stage, SetPhysics(BALL, DYNAMIC))
+    assert usd.motion.needs_physics(stage)
+    assert {str(prim.GetPath()) for prim in usd.motion.moving_prims(stage)} == {DOOR, BALL}
+
+
+# ------------------------------------------------------------------------------------ before the approval
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        Animate(DOOR, "size", (0, 1), (3, 4)),
+        SetPhysics(DOOR, STATIC),
+        React(DOOR, BALL, 1, "size", 9),
+        SetScript(DOOR, "x = 1"),
+        AddJoint(DOOR, JointKind.FIXED, BALL),
+    ],
+    ids=lambda op: type(op).__name__,
+)
+def test_nothing_is_said_of_a_value_that_an_operation_before_may_have_changed(
+    usd: UsdApi, stage: Stage, op: MotionOp | SetScript
+) -> None:
+    """The user reads the value of now next to the new one, before they approve the batch."""
+    size, radius = SetAttribute(DOOR, "size", 5), SetAttribute(BALL, "radius", 5)
+
+    def lines(*ops: SceneOp) -> list[str]:
+        old = usd.before.values_before(stage, ops, stage.GetRootLayer(), lambda: 0.0)
+        assert len(old) == len(ops)
+        return [describe_change(change, known) for change, known in zip(ops, old, strict=True)]
+
+    before, after = f"Set {DOOR}: size 2 -> 5", f"Set {DOOR}: size to 5"
+    assert lines(size, op, radius)[0::2] == [before, f"Set {BALL}: radius 1 -> 5"]
+    assert lines(op, size)[1] == after
+    assert usd.before.values_before(stage, [op], stage.GetRootLayer(), lambda: 0.0) == ({},)

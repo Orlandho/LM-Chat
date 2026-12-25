@@ -15,11 +15,11 @@ from collections.abc import Sequence
 
 from pxr import Usd, UsdPhysics
 
-from ..domain.scene import AddJoint, Animate, MotionOp, PhysicsBody, React, SceneOp, SetPhysics, SetScript
+from ..domain.scene import AddJoint, Animate, MotionOp, React, SceneOp, SetPhysics, SetScript
 from .usd_animation import keyed_attributes, moves_by_keys, plan_animation
-from .usd_author import Plan, is_kinematic
+from .usd_author import Plan, is_kinematic, simulated_body
 from .usd_logic import logic_of, plan_reaction, plan_script, reaction_path
-from .usd_physics import has_something_static, physics_of, plan_joint, plan_physics
+from .usd_physics import nothing_holds, physics_of, plan_joint, plan_physics
 
 _MAX_KEYED = 4  # attributes of one prim that ``motion_of`` names
 
@@ -74,7 +74,7 @@ def needs_physics(stage: Usd.Stage) -> bool:
 def motion_report(stage: Usd.Stage, ops: Sequence[SceneOp]) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """What a batch that was applied left ready, one line for each prim, and why something may not move."""
     ready: dict[str, str] = {}
-    falls = False
+    fall: list[Usd.Prim] = []
     for op in ops:
         path = _result_path(op)
         prim = stage.GetPrimAtPath(path) if path else None
@@ -86,9 +86,10 @@ def motion_report(stage: Usd.Stage, ops: Sequence[SceneOp]) -> tuple[tuple[str, 
         elif not isinstance(op, Animate):
             lines = tuple(line for line in lines if not line.startswith(("animated", "reacts")))
         ready[path] = "; ".join(lines) if lines else "it does not move by itself now"
-        falls = falls or (isinstance(op, SetPhysics) and op.body is PhysicsBody.DYNAMIC)
+        if isinstance(op, SetPhysics) and simulated_body(prim) == prim:  # a later operation can change it
+            fall.append(prim)
     warnings: list[str] = []
-    if falls and not has_something_static(stage):
+    if fall and nothing_holds(stage, fall):
         warnings.append(
             "nothing holds the dynamic bodies, so they fall forever: give the floor set_physics with body "
             "static"

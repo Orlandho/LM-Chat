@@ -11,9 +11,10 @@ Pure pxr: no omni imports.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
-from pxr import Sdf, Usd
+from pxr import Sdf, Usd, UsdGeom
 
 from ..domain.scene import TRANSFORM_FIELDS, Animate
 from .layer_history import Edits
@@ -24,10 +25,12 @@ from .usd_values import (
     rotation_values,
     set_common_ops,
     transform_attribute,
+    turn_in_xyz,
 )
 
 TRANSFORM_PREFIX = "xformOp"
 _CODE_DIGITS = 6  # a time code from seconds, without the noise of the product
+_CODE_NOISE = 1e-6
 
 
 def plan_animation(stage: Usd.Stage, op: Animate) -> Plan:
@@ -70,7 +73,7 @@ def plan_animation(stage: Usd.Stage, op: Animate) -> Plan:
         attribute.Set(values[0])
         for code, value in zip(codes, values, strict=True):
             attribute.Set(value, code)
-        if attribute.GetTimeSamples() != codes:
+        if not _same_codes(attribute.GetTimeSamples(), codes):
             raise ValueError(f"another layer hides the keys of {op.path}.{attribute.GetName()}")
         make_room(stage, codes[-1])
 
@@ -81,15 +84,19 @@ _ARGUMENTS = {"translate": "translate", "rotate_xyz_deg": "rotate_xyz", "scale":
 
 
 def _time_codes(stage: Usd.Stage, seconds: Sequence[float]) -> list[float]:
-    start, rate = _start(stage), stage.GetTimeCodesPerSecond()
+    start, rate = stage.GetStartTimeCode(), stage.GetTimeCodesPerSecond()
     codes = [round(start + second * rate, _CODE_DIGITS) for second in seconds]
     if len(set(codes)) != len(codes):
         raise ValueError(f"two times are too close to each other for {rate:g} time codes per second")
     return codes
 
 
-def _start(stage: Usd.Stage) -> float:
-    return stage.GetStartTimeCode() if stage.HasAuthoredTimeCodeRange() else 0.0
+def _same_codes(found: Sequence[float], codes: Sequence[float]) -> bool:
+    """A layer with an offset, or with another number of time codes per second, gives them back with noise."""
+    return len(found) == len(codes) and all(
+        math.isclose(one, other, rel_tol=1e-9, abs_tol=_CODE_NOISE)
+        for one, other in zip(found, codes, strict=True)
+    )
 
 
 def _attribute_to_key(prim: Usd.Prim, op: Animate) -> Usd.Attribute:
@@ -97,8 +104,10 @@ def _attribute_to_key(prim: Usd.Prim, op: Animate) -> Usd.Attribute:
     if op.name not in TRANSFORM_FIELDS:
         return prim.GetAttribute(op.name)
     if op.values:
-        first = as_vec3(op.name, op.values[0])
-        if not set_common_ops(prim, **{_ARGUMENTS[op.name]: first}):
+        vectors = [as_vec3(op.name, value) for value in op.values]
+        if op.name == "rotate_xyz_deg":
+            turn_in_xyz(prim, vectors)
+        if not set_common_ops(prim, **{_ARGUMENTS[op.name]: vectors[0]}):
             raise ValueError(f"could not set the transform of {op.path}")
     attribute = transform_attribute(prim, op.name)
     if attribute is None:
@@ -143,6 +152,4 @@ def keyed_attributes(prim: Usd.Prim) -> list[tuple[Usd.Attribute, list[float]]]:
 
 def moves_by_keys(prim: Usd.Prim) -> bool:
     """Whether keys move ``prim`` itself: its translate, its rotation or its scale."""
-    return any(
-        str(attribute.GetName()).startswith(TRANSFORM_PREFIX) for attribute, _ in keyed_attributes(prim)
-    )
+    return bool(prim.IsA(UsdGeom.Xformable)) and UsdGeom.Xformable(prim).TransformMightBeTimeVarying()

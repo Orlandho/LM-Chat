@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from pxr import Usd, UsdGeom, UsdPhysics
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
 from ..domain.errors import PrimNotFoundError
 from ..domain.scene import AttrValue
@@ -77,6 +77,17 @@ def _in_layer(edits: Edits, target: Usd.EditTarget) -> Edits:
     return found
 
 
+def note_parents(edits: Edits, stage: Usd.Stage, path: Sdf.Path | str) -> None:
+    """Tell ``edits`` the parents of ``path`` that a new prim there changes too.
+
+    USD makes a real prim of each parent that is only an "over", one that waits for another layer.
+    """
+    for parent in Sdf.Path(path).GetParentPath().GetPrefixes():
+        prim = stage.GetPrimAtPath(parent)
+        if prim and not prim.IsDefined():
+            edits.prim(parent)
+
+
 def prim_to_edit(stage: Usd.Stage, path: str) -> Usd.Prim:
     """The prim at ``path``, which can get opinions of its own.
 
@@ -90,6 +101,10 @@ def prim_to_edit(stage: Usd.Stage, path: str) -> Usd.Prim:
     if prim.IsInstanceProxy():
         raise ValueError(f"{path} is inside an instance, and what is inside one cannot be changed")
     return prim
+
+
+def _is_dynamic(prim: Usd.Prim) -> bool:
+    return bool(prim.HasAPI(UsdPhysics.RigidBodyAPI)) and not is_kinematic(prim)
 
 
 def simulated_body(prim: Usd.Prim) -> Usd.Prim | None:
@@ -121,6 +136,12 @@ def check_free_to_move(prim: Usd.Prim, name: str) -> None:
             f"{body.GetPath()} is a dynamic body, so the simulation decides its {name}; "
             "to move it this way, first use set_physics with body kinematic"
         )
+    inside = next((part for part in Usd.PrimRange(prim) if _is_dynamic(part)), None)
+    if inside is not None:
+        raise ValueError(
+            f"{inside.GetPath()}, inside {prim.GetPath()}, is a dynamic body, so the simulation decides its "
+            f"{name}; to move them together, first use set_physics with body kinematic on it"
+        )
 
 
 def check_transformable(prim: Usd.Prim) -> None:
@@ -148,24 +169,24 @@ then what falls starts again before it has landed."""
 def make_room(stage: Usd.Stage, last: float | None = None) -> None:
     """The scene lasts at least until the time code ``last``, by default for ``LONG_ENOUGH_S``.
 
-    It never becomes shorter. One without a length gets one that starts at 0.
+    It never becomes shorter. One without a length gets one from its start, which is 0 if the scene does not
+    say it. A file can have only one of the two ends.
     """
     root = stage.GetRootLayer()
-    has_length = stage.HasAuthoredTimeCodeRange()
-    start = stage.GetStartTimeCode() if has_length else 0.0
+    start = stage.GetStartTimeCode()
     if last is None:
         last = start + LONG_ENOUGH_S * stage.GetTimeCodesPerSecond()
-    if not has_length:
-        root.startTimeCode = 0.0
+    if last <= start:
+        return
+    if stage.GetEndTimeCode() < last:
         root.endTimeCode = last
-    elif stage.GetEndTimeCode() < last:
-        root.endTimeCode = last
+    if not stage.HasAuthoredTimeCodeRange():
+        root.startTimeCode = start
 
 
 def center_of(prim: Usd.Prim, time: Usd.TimeCode) -> Vec3 | None:
-    """The middle of what ``prim`` shows, in the world, or its origin if it shows nothing."""
-    cache = UsdGeom.BBoxCache(time, [UsdGeom.Tokens.default_, UsdGeom.Tokens.render, UsdGeom.Tokens.proxy])
-    bound = cache.ComputeWorldBound(prim).ComputeAlignedRange()
+    """The middle of the shapes of ``prim``, in the world, or its origin if it has none."""
+    bound = _bound_of(prim, time)
     if not bound.IsEmpty():
         return from_vec3(bound.GetMidpoint())
     if not UsdGeom.Xformable(prim):
@@ -174,7 +195,14 @@ def center_of(prim: Usd.Prim, time: Usd.TimeCode) -> Vec3 | None:
 
 
 def size_of(prim: Usd.Prim, time: Usd.TimeCode) -> float:
-    """The diagonal of what ``prim`` shows, in the units of the stage. 1 if it shows nothing."""
-    cache = UsdGeom.BBoxCache(time, [UsdGeom.Tokens.default_, UsdGeom.Tokens.render, UsdGeom.Tokens.proxy])
-    bound = cache.ComputeWorldBound(prim).ComputeAlignedRange()
+    """The diagonal of the shapes of ``prim``, in the units of the stage. 1 if it has none."""
+    bound = _bound_of(prim, time)
     return 1.0 if bound.IsEmpty() else float(bound.GetSize().GetLength())
+
+
+def _bound_of(prim: Usd.Prim, time: Usd.TimeCode) -> Gf.Range3d:
+    """Also of what is invisible now: a zone that only a reaction looks at, or what appears later."""
+    tokens = UsdGeom.Tokens
+    purposes = [tokens.default_, tokens.render, tokens.proxy]
+    cache = UsdGeom.BBoxCache(time, purposes, useExtentsHint=False, ignoreVisibility=True)
+    return cache.ComputeWorldBound(prim).ComputeAlignedRange()

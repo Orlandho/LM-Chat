@@ -237,16 +237,18 @@ class JointKind(StrEnum):
 
 AXES = ("x", "y", "z")
 
+MAX_HINGE_LIMIT = 359.0
+"""In degrees. The simulation takes no limit of a full turn or more, and then the joint has none."""
+
 
 @dataclass(frozen=True, slots=True)
 class AddJoint:
     """Join ``body1`` to ``body0``, or to the world, at a new prim. It takes the place of a joint there.
 
     ``axis`` is one of the world, by default the one that points up, and ``anchor`` a point in it, by default
-    the one where ``body1`` is. The rest is
-    for a HINGE, in degrees, and for a SLIDER, in the units of the stage, and 0 is how the two are now:
-    ``lower`` and ``upper`` are how far it can go. ``motor_speed`` keeps it moving, by the second, and
-    ``motor_target`` takes it to a place and holds it there.
+    the one where ``body1`` is. The rest is for a HINGE, in degrees, and for a SLIDER, in the units of the
+    stage, and 0 is how the two are now: ``lower`` and ``upper`` are how far it can go. ``motor_speed`` keeps
+    it moving, by the second, and ``motor_target`` takes it to a place and holds it there.
     """
 
     path: str
@@ -277,6 +279,12 @@ class AddJoint:
             )
         if self.lower is not None and self.upper is not None and self.lower > self.upper:
             raise ValueError("lower must not be more than upper")
+        limits = [limit for limit in (self.lower, self.upper) if limit is not None]
+        if self.kind is JointKind.HINGE and any(abs(limit) > MAX_HINGE_LIMIT for limit in limits):
+            raise ValueError(
+                f"the limits of a hinge go from {-MAX_HINGE_LIMIT:g} to {MAX_HINGE_LIMIT:g} degrees; "
+                "without limits it turns freely"
+            )
         if self.motor_speed is not None and self.motor_target is not None:
             raise ValueError("give the motor a speed or a target, not both")
 

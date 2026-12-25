@@ -11,28 +11,39 @@ What an object needs for each part in the simulation:
   because the simulation has no exact one for it, and a mesh that stays as it is;
 - one that is dynamic or kinematic is a body (``PhysicsRigidBodyAPI``), all of it as one piece. A body cannot
   have another one inside;
-- friction and bounce are in a material of its own, bound for physics only, so its looks do not change;
+- friction and bounce are in a material of its own, bound for physics only, so its looks do not change. The
+  simulation looks for it only on a shape that has ``MaterialBindingAPI``, also when it comes from the body;
 - the scene has one ``PhysicsScene``. Without values of its own it has the gravity of the Earth, down along
   the up axis of the stage and in its units.
 
 ``AddJoint`` takes the axis and the anchor in the world, as people say them. It turns them into the frame of
 the joint in each of the two bodies, so that the bodies stay where they are when the scene starts. As USD
-and PhysX do, a position in a body is before its scale, and a rotation has no scale.
+and PhysX do, a position in a body is before its scale, and a rotation has no scale. PhysX takes the limits of
+a hinge only together, and less than a full turn from 0: when one is missing, it gets the farthest there is.
 
 Pure pxr: no omni imports.
 """
 
 from __future__ import annotations
 
+import itertools
 import math
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade
 
-from ..domain.scene import AddJoint, JointKind, PhysicsBody, SetPhysics
+from ..domain.scene import MAX_HINGE_LIMIT, AddJoint, JointKind, PhysicsBody, SetPhysics
 from .layer_history import Edits
 from .usd_animation import moves_by_keys
-from .usd_author import Plan, is_kinematic, make_room, prim_to_edit, rigid_body
+from .usd_author import (
+    Plan,
+    is_kinematic,
+    make_room,
+    note_parents,
+    prim_to_edit,
+    rigid_body,
+    simulated_body,
+)
 
 _SHAPES = frozenset(
     {"Cube", "Sphere", "Cylinder", "Cylinder_1", "Cone", "Capsule", "Capsule_1", "Plane", "Mesh"}
@@ -58,6 +69,7 @@ _DRIVES = {JointKind.HINGE: "angular", JointKind.SLIDER: "linear"}
 # The motor is an acceleration drive, so it does not depend on the mass of what it moves. It behaves like a
 # spring that does not swing over: stiffness w * w and damping 2 * w. It follows a change in about 0.1 s.
 _MOTOR_W = 30.0
+_NO_SIZE = 1e-9  # a scale below this is 0
 
 
 # --------------------------------------------------------------------------- SetPhysics
@@ -81,7 +93,7 @@ def plan_physics(stage: Usd.Stage, op: SetPhysics) -> Plan:
             f"{op.path} has no shape that can collide: put a Cube, a Sphere, a Cylinder, a Cone, a Capsule "
             "or a Mesh inside it, or give the physics to the shape"
         )
-    _check_body(prim, op.body)
+    _check_body(prim, op.body, shapes)
     for shape in shapes:
         edits.prim(shape.GetPath(), _PHYSICS)
     material = prim.GetPath().AppendChild(_MATERIAL_NAME)
@@ -91,9 +103,11 @@ def plan_physics(stage: Usd.Stage, op: SetPhysics) -> Plan:
         if there and not there.IsA(UsdShade.Material):
             raise ValueError(f"{material} is in the way: it is not a material")
         edits.prim(material, _PHYSICS)
+        note_parents(edits, stage, material)
     new_scene = None if find_physics_scene(stage) else _scene_path(stage, prim)
     if new_scene is not None:
         edits.prim(new_scene)
+        note_parents(edits, stage, new_scene)
 
     def write() -> None:
         if new_scene is not None:
@@ -116,12 +130,28 @@ def plan_physics(stage: Usd.Stage, op: SetPhysics) -> Plan:
             UsdPhysics.MassAPI.Apply(prim).CreateMassAttr().Set(op.mass)
         if has_material:
             _write_material(stage, prim, material, op)
+        if prim.HasRelationship(_PHYSICS_BINDING):
+            for shape in shapes:
+                UsdShade.MaterialBindingAPI.Apply(shape)
+        _check_written(prim, op)
         make_room(stage)
 
     return Plan(edits, write, stage_metadata=True)
 
 
-def _check_body(prim: Usd.Prim, body: PhysicsBody) -> None:
+def _check_written(prim: Usd.Prim, op: SetPhysics) -> None:
+    """Raise ValueError if a layer that is stronger than the edited one says something else."""
+    if op.body is PhysicsBody.STATIC:
+        taken = not prim.HasAPI(UsdPhysics.RigidBodyAPI)
+    else:
+        taken = _is_body(prim) and is_kinematic(prim) == (op.body is PhysicsBody.KINEMATIC)
+    if taken and op.mass is not None:
+        taken = math.isclose(UsdPhysics.MassAPI(prim).GetMassAttr().Get(), op.mass, rel_tol=1e-6)
+    if not taken:
+        raise ValueError(f"another layer hides the physics of {prim.GetPath()}")
+
+
+def _check_body(prim: Usd.Prim, body: PhysicsBody, shapes: list[Usd.Prim]) -> None:
     path, parent = prim.GetPath(), rigid_body(prim.GetParent())
     if parent is not None:
         raise ValueError(
@@ -131,6 +161,12 @@ def _check_body(prim: Usd.Prim, body: PhysicsBody) -> None:
     if inner is not None:
         raise ValueError(f"{path} has another body inside, {inner.GetPath()}: give each part its own physics")
     if body is PhysicsBody.DYNAMIC:
+        plane = next((shape for shape in shapes if shape.GetTypeName() == "Plane"), None)
+        if plane is not None:
+            raise ValueError(
+                f"{plane.GetPath()} is a Plane, which has no end in the simulation and can only be static; "
+                "for one that moves, use a flat Cube"
+            )
         moved = next((part for part in _with_parents(prim) if moves_by_keys(part)), None)
         if moved is not None:
             raise ValueError(
@@ -199,6 +235,9 @@ def _plan_removal(prim: Usd.Prim, edits: Edits) -> Plan:
         prim.RemoveProperty(_PHYSICS_BINDING)
         if material:
             prim.GetStage().RemovePrim(material.GetPath())
+        left = next((part for part in parts if part and _has_physics(part)), None)  # one can go with it
+        if left is not None:
+            raise ValueError(f"another layer gives {left.GetPath()} its physics, so it cannot be taken off")
 
     return Plan(edits, write)
 
@@ -223,7 +262,7 @@ def find_physics_scene(stage: Usd.Stage) -> Usd.Prim | None:
     """The prim with the settings of the simulation. The usual places first: the whole stage can be large."""
     default = stage.GetDefaultPrim()
     near = [*stage.GetPseudoRoot().GetChildren(), *(default.GetChildren() if default else ())]
-    for prim in (*near, *stage.Traverse()):
+    for prim in itertools.chain(near, stage.Traverse()):  # one by one: most often it is near
         if prim.IsA(UsdPhysics.Scene):
             return prim
     return None
@@ -265,6 +304,7 @@ def plan_joint(stage: Usd.Stage, op: AddJoint) -> Plan:
     frames = [_frame_in(cache, body, anchor) for body in (body0, body1)]
     edits = Edits()
     edits.subtree(op.path)
+    note_parents(edits, stage, op.path)
 
     def write() -> str | None:
         if there:
@@ -310,12 +350,16 @@ def _frame_in(
     """The joint's frame, which is that of the world moved to ``anchor``, as ``body`` sees it."""
     if body is None:
         return Gf.Vec3f(anchor), Gf.Quatf(1)
-    to_world = cache.GetLocalToWorldTransform(body)
-    if not math.isfinite(to_world.GetDeterminant()) or not to_world.GetDeterminant():
+    placed = Gf.Transform(cache.GetLocalToWorldTransform(body))
+    scale, turn = placed.GetScale(), placed.GetRotation()
+    if any(not math.isfinite(size) or abs(size) < _NO_SIZE for size in scale):
         raise ValueError(f"{body.GetPath()} has a scale of 0, so nothing can be joined to it")
-    position = to_world.GetInverse().Transform(anchor)
-    rotation = to_world.RemoveScaleShear().ExtractRotationQuat().GetInverse().GetNormalized()
-    return Gf.Vec3f(position), Gf.Quatf(rotation)
+    # By parts, as the simulation reads it, and not through the inverse matrix: a body that is turned inside
+    # a stretched parent is also slanted, and the simulation leaves that out.
+    from_middle = turn.GetInverse().TransformDir(anchor - placed.GetTranslation())
+    back = turn.GetQuat().GetInverse().GetNormalized()
+    position = [from_middle[axis] / scale[axis] + 0.0 for axis in range(3)]  # 0, not -0
+    return Gf.Vec3f(*position), Gf.Quatf(back.GetReal(), *(part + 0.0 for part in back.GetImaginary()))
 
 
 def _write_axis(prim: Usd.Prim, op: AddJoint) -> None:
@@ -323,10 +367,14 @@ def _write_axis(prim: Usd.Prim, op: AddJoint) -> None:
     hinge = op.kind is JointKind.HINGE
     joint = UsdPhysics.RevoluteJoint(prim) if hinge else UsdPhysics.PrismaticJoint(prim)
     joint.CreateAxisAttr().Set((op.axis or str(UsdGeom.GetStageUpAxis(prim.GetStage()))).upper())
-    if op.lower is not None:
-        joint.CreateLowerLimitAttr().Set(op.lower)
-    if op.upper is not None:
-        joint.CreateUpperLimitAttr().Set(op.upper)
+    lower, upper = op.lower, op.upper
+    if hinge and (lower is None) != (upper is None):
+        lower = -MAX_HINGE_LIMIT if lower is None else lower
+        upper = MAX_HINGE_LIMIT if upper is None else upper
+    if lower is not None:
+        joint.CreateLowerLimitAttr().Set(lower)
+    if upper is not None:
+        joint.CreateUpperLimitAttr().Set(upper)
     if op.motor_speed is None and op.motor_target is None:
         return
     # The gains of an angular drive are per degree.
@@ -400,6 +448,29 @@ def _joint_text(prim: Usd.Prim) -> str:
     return text
 
 
-def has_something_static(stage: Usd.Stage) -> bool:
-    """Whether something in the scene holds what falls: a shape that collides and is not part of a body."""
-    return any(prim.HasAPI(UsdPhysics.CollisionAPI) and rigid_body(prim) is None for prim in stage.Traverse())
+def nothing_holds(stage: Usd.Stage, bodies: Iterable[Usd.Prim]) -> bool:
+    """Whether one of the dynamic ``bodies`` falls forever.
+
+    Nothing in the scene collides and stays, or moves only as it is told, and no joint ties that body to what
+    does not fall.
+    """
+    held: set[Sdf.Path | None] = {None}  # None: what does not fall
+    joints: list[set[Sdf.Path | None]] = []
+    for prim in stage.Traverse():
+        if prim.HasAPI(UsdPhysics.CollisionAPI) and simulated_body(prim) is None:
+            return False
+        if prim.IsA(UsdPhysics.Joint):
+            joint = UsdPhysics.Joint(prim)
+            joints.append({_falling_end(stage, end) for end in (joint.GetBody0Rel(), joint.GetBody1Rel())})
+    reached = -1
+    while len(held) != reached:  # a chain can hang from its first body
+        reached = len(held)
+        held.update(*(ends for ends in joints if ends & held))
+    return any(body.GetPath() not in held for body in bodies)
+
+
+def _falling_end(stage: Usd.Stage, end: Usd.Relationship) -> Sdf.Path | None:
+    targets = end.GetTargets()
+    prim = stage.GetPrimAtPath(targets[0]) if targets else None
+    body = simulated_body(prim) if prim else None
+    return body.GetPath() if body else None
