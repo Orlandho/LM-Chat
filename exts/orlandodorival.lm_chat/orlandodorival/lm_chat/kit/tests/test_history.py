@@ -296,13 +296,16 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
 
     async def test_a_corrupt_file_is_quarantined_with_a_notice(self) -> None:
         """A broken file is moved aside at startup; the window shows why and keeps working."""
-        (self._folder / "broken.json").write_text("{ not json", encoding="utf-8")
+        # A damaged file is moved only if its name is one that LM Chat gives: another one can be of anybody.
+        (self._folder / f"{'d' * 32}.json").write_text("{ not json", encoding="utf-8")
+        (self._folder / "tsconfig.json").write_text("{ // not a chat\n}", encoding="utf-8")
         await _restart(self._extension)
 
         notices = [text for kind, text in self._extension.window.transcript() if kind == "notice"]
         self.assertEqual(len(notices), 1, notices)
         self.assertIn("could not be read and was moved to", notices[0])
-        self.assertEqual(self._files(), [])
+        self.assertEqual([f.name for f in self._files()], ["tsconfig.json"])
+        (self._folder / "tsconfig.json").unlink()
         moved = list((self._folder / QUARANTINE_DIR).glob("*.json"))
         self.assertEqual([p.read_text(encoding="utf-8") for p in moved], ["{ not json"])
         self.assertIn(moved[0].name, notices[0])

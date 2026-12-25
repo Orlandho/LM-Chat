@@ -63,6 +63,8 @@ Saved chats (``app.sessions.SessionManager``, when chat history is on):
       the original control again only tries to save again, and any other action
       withdraws the offer. Nothing unsaved is dropped without that button.
     - Opening, deleting and starting a chat are refused while a turn is running.
+    - The start shows the newest chat at once. When there are many that it has to read, the older ones come
+      into the list a moment later (``_list_the_rest``).
     - Storage problems (a corrupt file moved to quarantine, a failed save) become
       notices in the transcript; they never raise into the view's callbacks. Neither does a chat
       that the view cannot show: the error is logged and reported in a notice
@@ -245,6 +247,7 @@ class ChatController:
         self._mcp_problem: Problem | None = None
         self._shown_problems: tuple[Problem, ...] = ()
         self._sessions = sessions
+        self._listing: asyncio.Task[None] | None = None  # reads the older chats after the start
         self._refused: Callable[[], bool] | None = None  # what ``discard_and_continue`` would do
         self._approval = SessionApproval() if approval is None else approval
         self._approval.on_change = self._approval_changed
@@ -572,6 +575,8 @@ class ChatController:
         self._loop = self._connect_now = None  # nothing can be sent any more
         self.before_message = self.on_ask_again = self.after_turn = self.on_try_again = None
         self.stop()
+        if self._listing is not None:
+            self._listing.cancel()
         self._save_at_exit()
         return running
 
@@ -612,14 +617,26 @@ class ChatController:
         self._replace_history(self._sessions.current.messages)
         if notice:
             self.notify(notice)
+        if self._sessions.incomplete:
+            self._listing = asyncio.ensure_future(self._list_the_rest(self._sessions))
+
+    async def _list_the_rest(self, sessions: SessionManager) -> None:
+        """List the older chats that the start had no time to read, while the user goes on."""
+        await sessions.read_rest_async()
+        if not self._closed:
+            self._refresh(sessions)
 
     def refresh_sessions(self) -> None:
         """Re-read the saved sessions from disk and list them again."""
         self.withdraw_discard()
-        if self._sessions is None:
-            return
+        if self._listing is not None and not self._listing.done():
+            return  # a thread reads them now, and then they are listed
+        if self._sessions is not None:
+            self._refresh(self._sessions)
+
+    def _refresh(self, sessions: SessionManager) -> None:
         try:
-            notice = self._sessions.refresh()
+            notice = sessions.refresh()
         except ConfigError as exc:
             notice = f"Chat history could not be read: {exc}"
         self._show_sessions()

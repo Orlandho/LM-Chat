@@ -60,6 +60,8 @@ MESSAGES = (
     Message.assistant("Done."),
 )
 SESSION = ChatSession("abc-123", "Cube", 1_700_000_000.0, 1_700_000_100.5, MESSAGES)
+DAMAGED = "d" * 32
+"""An id as LM Chat gives them: only a file with such a name is ours when nothing in it says so."""
 
 
 def _lines(path: Path) -> list[JsonObject]:
@@ -169,8 +171,8 @@ def test_tool_call_signature_round_trips(tmp_path: Path) -> None:
 BAD_FILES = [
     '{"id": "x", "messages": [], "n": ' + "1" * 5000 + "}",  # over the int digit limit (ValueError)
     "[" * 100_000 + "]" * 100_000,  # deeper than the recursion limit (RecursionError)
-    '{"schema_version": 2, "created_at": 1e400}',  # an infinite time
-    '{"schema_version": 2, "created_at": "2026-13-45T99:00:00"}',  # not a date (ValueError)
+    '{"schema_version": 2, "messages": [], "created_at": 1e400}',  # an infinite time
+    '{"schema_version": 2, "messages": [], "created_at": "2026-13-45T99:00:00"}',  # not a date (ValueError)
 ]
 
 
@@ -178,20 +180,22 @@ BAD_FILES = [
 def test_one_bad_file_is_a_config_error_and_is_skipped(tmp_path: Path, text: str) -> None:
     store = HistoryStore(tmp_path)
     store.save(SESSION)
-    (tmp_path / "bad.json").write_text(text, encoding="utf-8")
+    (tmp_path / f"{DAMAGED}.json").write_text(text, encoding="utf-8")
     with pytest.raises(CorruptFileError):
-        store.load("bad")
+        store.load(DAMAGED)
     with pytest.raises(ConfigError):
         store.import_json(text)
     assert [s.id for s in store.list_sessions()] == ["abc-123"]
-    assert store.scan().corrupt == ("bad.json",)
+    assert store.scan().corrupt == (f"{DAMAGED}.json",)
 
 
 def test_scan_tells_corrupt_files_from_unreadable_ones(tmp_path: Path) -> None:
     store = HistoryStore(tmp_path)
-    (tmp_path / "ok.json").write_text('{"schema_version": 2, "title": "Fine"}', encoding="utf-8")
-    (tmp_path / "broken.json").write_text("{nope", encoding="utf-8")
-    (tmp_path / "bad_message.json").write_text(
+    fine = '{"schema_version": 2, "title": "Fine", "messages": []}'
+    (tmp_path / "ok.json").write_text(fine, encoding="utf-8")
+    (tmp_path / f"{DAMAGED}.json").write_text("{nope", encoding="utf-8")
+    bad_message = "b" * 32
+    (tmp_path / f"{bad_message}.json").write_text(
         json.dumps({"schema_version": 2, "messages": [{"role": "nobody"}]}), encoding="utf-8"
     )
     (tmp_path / "newer.json").write_text('{"schema_version": 3, "messages": "?"}', encoding="utf-8")
@@ -199,10 +203,10 @@ def test_scan_tells_corrupt_files_from_unreadable_ones(tmp_path: Path) -> None:
     (tmp_path / "damaged_v1.json").write_text(json.dumps(old), encoding="utf-8")
     scan = store.scan()
     assert [s.title for s in scan.sessions] == ["Fine"]
-    assert scan.corrupt == ("bad_message.json", "broken.json")
+    assert scan.corrupt == (f"{bad_message}.json", f"{DAMAGED}.json")
     assert scan.unreadable == ("damaged_v1.json", "newer.json")
     with pytest.raises(CorruptFileError, match="message #1"):
-        store.load("bad_message")
+        store.load(bad_message)
     for name, message in (("newer", "newer version of LM-Chat"), ("damaged_v1", "not a valid date")):
         with pytest.raises(ConfigError, match=message) as info:
             store.load(name)

@@ -346,7 +346,8 @@ Omniverse. `LM_CHAT_SETTINGS_PATH` and `LM_CHAT_STORAGE_PATH` say where the file
   hold messages only, never API keys or headers. If a chat cannot be saved after a turn, the
   turn stays as it ended and a notice says why. A session file that is not valid JSON
   (v1 files too), or a file of 2.0 or later that is not a valid session, is moved unchanged to
-  `quarantine/` in that folder, and the window names it. Set
+  `quarantine/` in that folder, and the window names it. If LM Chat did not give the file its name, the file
+  stays where it is. [Other programs can have files in that folder](#saved-chats-in-the-kit-window). Set
   `/exts/orlandodorival.lm_chat/saveHistory` to false, or [`save_history`](#fields-from-22-on) in the settings
   file, to keep chats in memory only. Chats are saved only if both say so. The files that are there stay.
 - `repr` hides secrets: `ProviderConfig` leaves out `api_key` and `extra_headers`, and
@@ -847,7 +848,13 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
   turn may be lost.
 - `index.cache`, in the same folder, has the title, the date and the number of messages of each chat, so
   that a start does not read them all. It is safe to delete: the next start reads the chats and writes
-  it again.
+  it again. When that takes more than a moment, as with hundreds of long chats, the window opens with the
+  newest ones, and the others come into the list while you work.
+- The folder can have files of other programs, and also the settings of LM Chat. They are not listed, moved or
+  deleted. A file is a chat if it says so: it has `messages`, and `schema_version` or the `session_id` of 1.x.
+- You can edit a chat file by hand, with no LM Chat open. If a tool call has no result there, a request to the
+  model says so in its place, and the file stays as you wrote it. A message whose text is not text, such as a
+  list, makes the file a damaged one, so that nothing of it is lost.
 - Chats of 2.0, in `<id>.json` files, open as before, and LM Chat does not change those files. When you go
   on with one, the whole chat goes to a new `.jsonl` file, whose name starts with the old one, and the list
   shows only that one. If you go back to 2.0.2, you find the chat as 2.0.2 left it, without what you added

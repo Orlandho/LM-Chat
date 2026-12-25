@@ -1128,7 +1128,7 @@ def test_refresh_lists_what_changed_in_the_folder(app: App, monkeypatch: pytest.
     assert app.view.listed == ()
     other = app.manager()
     other.record(SAVED)
-    (app.folder / "broken.json").write_text("{ not json", encoding="utf-8")
+    (app.folder / f"{'d' * 32}.json").write_text("{ not json", encoding="utf-8")
     app.controller.refresh_sessions()
     assert app.view.listed == (other.current.id,)
     (notice,) = app.view.notices()
@@ -1148,7 +1148,7 @@ def test_refresh_lists_what_changed_in_the_folder(app: App, monkeypatch: pytest.
 
 def test_a_damaged_file_does_not_stop_the_start(app: App) -> None:
     app.sessions.record(SAVED)
-    (app.folder / "broken.json").write_text("{ not json", encoding="utf-8")
+    (app.folder / f"{'d' * 32}.json").write_text("{ not json", encoding="utf-8")
     app.restart()
     assert app.controller.history == SAVED
     (moved,) = (app.folder / QUARANTINE_DIR).glob("*.json")

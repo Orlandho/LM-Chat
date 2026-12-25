@@ -30,7 +30,7 @@ from ._files import content_digest, encode_json, read_json_object, write_atomic
 
 INDEX_NAME = "index.cache"
 SETTLED_S = 3.0
-_VERSION = 1
+_VERSION = 2  # 1 could have files of other programs too, as empty chats (LMCHAT-48)
 
 
 @dataclass(frozen=True, slots=True)

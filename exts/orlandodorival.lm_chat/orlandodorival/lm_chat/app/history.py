@@ -58,9 +58,18 @@ to inspect; ``scan`` and ``list_sessions`` never look there. A file that cannot 
 reason (an I/O error, a newer ``schema_version``, a v1 file with a bad date) raises a plain
 ``ConfigError`` and stays where it is.
 
+The folder can hold files of other programs (LMCHAT-48), and even the settings of LM Chat: who shares a
+folder with ``LM_CHAT_STORAGE_PATH`` may have both there. They are not listed, moved or deleted. A file
+is a chat if it says so: it has ``messages``, and the ``schema_version`` of LM Chat or the ``session_id``
+of v1. A damaged one is only moved to ``quarantine`` if its name is one that LM Chat gives
+(``is_own_file``). With any other name it can be of anybody, and stays where it is. The user hears of it
+if its start looks like a chat.
+
 ``scan`` reads only the files that are new or changed since the last time: ``_chat_index`` has the
-rest. Session files have no size limit: what was saved can be read again. ``MAX_IMPORT_BYTES``
-limits ``import_json`` only, and ``export_json`` writes the v2 object, which 2.0.2 can import.
+rest. The first scan of a folder has to read them all, so a host that cannot wait gives it a limit, and
+a thread does the rest (``SessionManager.restore_latest``). Session files have no size limit: what was
+saved can be read again. ``MAX_IMPORT_BYTES`` limits ``import_json`` only, and ``export_json`` writes the
+v2 object, which 2.0.2 can import.
 
 Only messages are stored: the provider settings, and with them API keys and request
 headers, never reach a session file.
@@ -125,6 +134,7 @@ __all__ = [
     "default_history_dir",
     "generate_title",
     "goes_on_in",
+    "is_own_file",
     "new_session_id",
     "safe_session_id",
     "session_from_json",
@@ -146,6 +156,11 @@ _OLD = ".json"  # and of those that it only reads
 _DIGEST_CHARS = 12  # of the digest of an old file, in the id of the chat that goes on from it
 _MAX_OLD_ID_CHARS = 200  # so that the longest id still gives a file name
 _GOES_ON = re.compile(rf"(.+)-([0-9a-f]{{{_DIGEST_CHARS}}})")
+_OWN_ID = re.compile(rf"[0-9a-f]{{32}}(?:-[0-9a-f]{{{_DIGEST_CHARS}}})?")  # what ``new_session_id`` gives
+_START_BYTES = 4096  # of a file with another name, to see whether it can be a chat
+_CHAT_KEYS = re.compile(rb'"(?:schema_version|session_id)"\s*:')
+# Up to 2.0.1 the name of a temporary file had no random part, so only the rest of it says that it is ours.
+_OLD_TEMP_NAME = re.compile(rf"\.{_OWN_ID.pattern}\.json\.\d+\.tmp")
 
 
 def default_history_dir() -> Path:
@@ -176,6 +191,12 @@ def new_session_id() -> str:
 def _next_id(old_id: str, digest: str) -> str:
     """The id under which the chat of a ``.json`` file with this content goes on."""
     return f"{old_id[:_MAX_OLD_ID_CHARS]}-{digest[:_DIGEST_CHARS]}"
+
+
+def is_own_file(file_name: str) -> bool:
+    """True if ``file_name`` is one that LM Chat gives to a chat. Then a damaged file is ours too."""
+    stem, _, suffix = file_name.rpartition(".")
+    return f".{suffix}" in (_OLD, _LINES) and _OWN_ID.fullmatch(stem) is not None
 
 
 def goes_on_in(old_id: str, session_id: str) -> bool:
@@ -210,13 +231,16 @@ class SessionScan:
     """Result of ``HistoryStore.scan``.
 
     ``sessions``: the readable sessions, newest first. ``corrupt``: names of files whose
-    content is not a valid session (``CorruptFileError``; candidates for ``quarantine``).
-    ``unreadable``: names of files that could not be read for another reason.
+    content is not a valid session (``CorruptFileError``) and that are surely ours
+    (``is_own_file``): candidates for ``quarantine``. ``unreadable``: names of files that could not
+    be read for another reason, or are damaged and have another name. ``unread``: how many
+    files there was no time to read. Files of other programs are in none of them.
     """
 
     sessions: tuple[SessionSummary, ...]
     corrupt: tuple[str, ...] = ()
     unreadable: tuple[str, ...] = ()
+    unread: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,6 +281,30 @@ class ChatSession:
     stored: StoredFile | None = field(default=None, compare=False, repr=False)
 
 
+class _NotAChatError(ConfigError):
+    """Another program put this file there."""
+
+
+class _NoTimeError(ConfigError):
+    """The file has to be read, and there is no time left for it."""
+
+
+@dataclass(slots=True)
+class _Seen:
+    """What a scan has found so far. ``stop_at``: when it stops reading, once it has read one session."""
+
+    stop_at: float | None
+    found: dict[str, IndexEntry] = field(default_factory=dict[str, IndexEntry])
+    corrupt: list[str] = field(default_factory=list[str])
+    unreadable: list[str] = field(default_factory=list[str])
+    unread: list[str] = field(default_factory=list[str])
+    read_one: bool = False
+
+    @property
+    def is_late(self) -> bool:
+        return self.stop_at is not None and self.read_one and time.monotonic() >= self.stop_at
+
+
 class HistoryStore:
     """One file per session in ``directory`` (see the module docstring)."""
 
@@ -288,18 +336,22 @@ class HistoryStore:
         """Return stored sessions, newest first. Unreadable files are skipped with a warning."""
         return self.scan().sessions
 
-    def scan(self) -> SessionScan:
+    def scan(self, limit_s: float | None = None) -> SessionScan:
         """List the saved sessions; see ``SessionScan``. No session file is moved or changed.
 
         Only the files that the index does not know as they are now are read, and then the index
-        is corrected. Files whose name is not a session id (``safe_session_id``), and temporary
-        files of an interrupted write, are not session files and are ignored. A file that
-        cannot be read is tried once more after all the others, without waiting: another
-        process may have held it for a moment.
+        is corrected. Files of other programs (see the module docstring) and temporary files of an
+        interrupted write are not session files and are ignored. A file that cannot be read is
+        tried once more after all the others, without waiting: another process may have held it for
+        a moment.
+
+        ``limit_s``: read no more files after so many seconds. The newest files come first, and at least
+        one session is read. The next scan goes on from there, because the index has what was read.
 
         Raises:
             ConfigError: the directory exists but cannot be listed.
         """
+        stop_at = None if limit_s is None else time.monotonic() + limit_s
         try:
             if not self._directory.is_dir():
                 return SessionScan(())
@@ -307,38 +359,46 @@ class HistoryStore:
         except OSError as exc:
             raise file_error("list", self._directory, exc) from exc
         known = read_index(self._directory)
-        found: dict[str, IndexEntry] = {}
-        corrupt: list[str] = []
-        unreadable: list[str] = []
         pending = [p for p in paths if p.stem and not _UNSAFE_ID_CHARS.search(p.stem)]
+        if limit_s is not None:
+            pending.sort(key=_time_of, reverse=True)
+        seen = _Seen(stop_at)
         for last_try in (False, True):
-            failed: list[Path] = []
-            for path in pending:
-                try:
-                    entry = self._entry(path, known.get(path.name))
-                except CorruptFileError as exc:
-                    _LOG.warning("history: %s is not a valid session: %s", path.name, exc)
-                    corrupt.append(path.name)
-                except ConfigError as exc:
-                    if last_try:
-                        _LOG.warning("history: %s skipped: %s", path.name, exc)
-                        unreadable.append(path.name)
-                    else:
-                        failed.append(path)
-                else:
-                    if entry is not None:
-                        found[path.name] = entry
-            pending = failed
-        settled = {name: entry for name, entry in found.items() if entry.settled}
+            pending = [p for p in pending if not self._look_at(p, known.get(p.name), seen, last_try=last_try)]
+        settled = {name: entry for name, entry in seen.found.items() if entry.settled}
         if settled != known:
             write_index(self._directory, settled)
-        summaries = _summaries(found, frozenset(unreadable))
-        return SessionScan(summaries, tuple(sorted(corrupt)), tuple(sorted(unreadable)))
+        summaries = _summaries(seen.found, frozenset((*seen.unreadable, *seen.unread)))
+        return SessionScan(
+            summaries, tuple(sorted(seen.corrupt)), tuple(sorted(seen.unreadable)), len(seen.unread)
+        )
 
-    def _entry(self, path: Path, known: IndexEntry | None) -> IndexEntry | None:
+    def _look_at(self, path: Path, noted: IndexEntry | None, seen: _Seen, *, last_try: bool) -> bool:
+        """Put one file where it belongs in ``seen``. False: it has to be tried again."""
+        try:
+            entry = self._entry(path, noted, may_read=not seen.is_late)
+        except _NoTimeError:
+            seen.unread.append(path.name)
+        except _NotAChatError:
+            _LOG.info("history: %s is not a chat of LM Chat: it is left alone", path.name)
+        except CorruptFileError as exc:
+            _LOG.warning("history: %s is not a valid session: %s", path.name, exc)
+            (seen.corrupt if is_own_file(path.name) else seen.unreadable).append(path.name)
+        except ConfigError as exc:
+            if not last_try:
+                return False
+            _LOG.warning("history: %s skipped: %s", path.name, exc)
+            seen.unreadable.append(path.name)
+        else:
+            if entry is not None:
+                seen.found[path.name] = entry
+                seen.read_one = seen.read_one or entry is not noted
+        return True
+
+    def _entry(self, path: Path, known: IndexEntry | None, *, may_read: bool) -> IndexEntry | None:
         """What the list needs of one file: ``known`` if the file is as noted there. None: not a file.
 
-        Raises: as ``_read``.
+        Raises: as ``_read``. _NoTimeError if the file has to be read, and ``may_read`` is False.
         """
         try:
             info = path.stat()  # before reading: what is added after this makes the entry an old one
@@ -350,6 +410,8 @@ class HistoryStore:
             return None
         if known is not None and (known.size, known.time_ns) == (info.st_size, info.st_mtime_ns):
             return known
+        if not may_read:
+            raise _NoTimeError(path.name)
         session = self._read(path)
         return IndexEntry(
             info.st_size,
@@ -361,8 +423,8 @@ class HistoryStore:
         )
 
     def remove_stale_temp_files(self) -> int:
-        """Delete temporary files that interrupted writes left here; return how many."""
-        return remove_stale_temp_files(self._directory)
+        """Delete temporary files that interrupted writes of LM Chat left here; return how many."""
+        return remove_stale_temp_files(self._directory, _OLD_TEMP_NAME)
 
     def quarantine(self, file_name: str) -> Path:
         """Move the session file ``file_name`` into ``quarantine_directory``; return its new path.
@@ -405,14 +467,18 @@ class HistoryStore:
         the chat is then the one that went on, with its new id.
 
         Raises:
-            KeyError: no session with ``session_id``.
+            KeyError: no session with ``session_id``. A file of another program is none.
             CorruptFileError: the file's content is not a valid session.
             ConfigError: the file exists but cannot be read.
         """
         try:
-            path = self._path(session_id)
-        except ValueError:
+            return self._load(session_id)
+        except (ValueError, _NotAChatError):
             raise KeyError(session_id) from None
+
+    def _load(self, session_id: str) -> ChatSession:
+        """``load``, which also raises ValueError for an id that is not safe, and _NotAChatError."""
+        path = self._path(session_id)
         if _is_file(path):
             return self._read(path, wait_for_lock=True)
         old = self._path(session_id, _OLD)
@@ -619,15 +685,20 @@ class HistoryStore:
 
         Raises:
             CorruptFileError: the content is not JSON, or not a valid session of ours.
+            _NotAChatError: it is of another program.
             ConfigError: the file cannot be read, is gone, or is of a newer version or a
                 damaged v1 file: it is not ours to move.
         """
+        if not is_own_file(path.name) and not _starts_as_a_chat(path, wait_for_lock=wait_for_lock):
+            raise _NotAChatError(path.name)
         if path.suffix == _LINES:
             return self._read_lines(path, wait_for_lock=wait_for_lock)
         found = read_json_with_digest(path, wait_for_lock=wait_for_lock)
         if found is None:
             raise _disappeared(path)
         data, digest = found
+        if not _is_a_chat(data):
+            raise _NotAChatError(path.name)
         try:
             session = session_from_json(data, path.stem, _time_of(path))
         except ConfigError as exc:
@@ -646,9 +717,11 @@ class HistoryStore:
         header = _json_line(lines[0]) if lines else None
         if header is None:
             raise corrupt_file(path, "is not valid JSON (line 1)")
+        if "schema_version" not in header:
+            raise _NotAChatError(path.name)
         try:
             _check_schema(header, LINES_SCHEMA_VERSION)
-            if header.get("schema_version") != LINES_SCHEMA_VERSION:
+            if header["schema_version"] != LINES_SCHEMA_VERSION:
                 raise ConfigError("it is not a chat file")
         except ConfigError as exc:
             raise ConfigError(f"{path.name}: {exc}") from None
@@ -700,6 +773,32 @@ def _is_file(path: Path) -> bool:
         return False
     except OSError as exc:
         raise file_error("read", path, exc) from exc
+
+
+def _starts_as_a_chat(path: Path, *, wait_for_lock: bool) -> bool:
+    """Whether a file whose name LM Chat does not give can be a chat all the same, by its first bytes.
+
+    So a long file of another program is not read whole each time.
+
+    Raises:
+        ConfigError: the file cannot be read, or is gone.
+    """
+
+    def start() -> bytes:
+        with path.open("rb") as handle:
+            return handle.read(_START_BYTES)
+
+    try:
+        return _CHAT_KEYS.search(retry_while_locked(start) if wait_for_lock else start()) is not None
+    except FileNotFoundError:
+        raise _disappeared(path) from None
+    except OSError as exc:
+        raise file_error("read", path, exc) from exc
+
+
+def _is_a_chat(data: JsonObject) -> bool:
+    """Whether ``data`` says that it is a chat of LM Chat, v2 or v1, of any version."""
+    return "messages" in data and ("schema_version" in data or "session_id" in data)
 
 
 def _disappeared(path: Path) -> ConfigError:
@@ -836,6 +935,31 @@ def _text(value: JsonValue) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _string(data: JsonObject, key: str) -> str:
+    """The text of a field of a message; "" if it is absent.
+
+    Raises:
+        ValueError: it is something else, for example a list of parts. Nothing is dropped.
+    """
+    value = data.get(key)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"{key} is not text")
+    return value
+
+
+def _joined(content: str, blocks: Sequence[ContentBlock]) -> str:
+    """``content``, or the text of ``blocks`` if both are the same text in another form.
+
+    The two halves of a surrogate pair can be in two blocks. In ``content`` they follow each other, and JSON
+    makes them one character there. The message had them apart, and has to be as it was.
+    """
+    text = "".join(b.text for b in blocks if b.kind == BlockKind.TEXT)
+    whole = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+    return text if whole == content else content
+
+
 def _time(value: JsonValue, fallback: float) -> float:
     """Unix seconds from a number or an ISO 8601 string (v1); ``fallback`` when absent.
 
@@ -899,9 +1023,9 @@ def _message_from_json(raw: JsonObject) -> Message:
     role = Role(_text(raw.get("role")))
     calls = tuple(
         ToolCall(
-            _text(c.get("id")),
-            _text(c.get("name")),
-            _text(c.get("arguments_json")) or "{}",
+            _string(c, "id"),
+            _string(c, "name"),
+            _string(c, "arguments_json") or "{}",
             sig if isinstance(sig := c.get("signature"), str) else None,
         )
         for c in _objects(raw.get("tool_calls"), "tool_calls")
@@ -912,26 +1036,27 @@ def _message_from_json(raw: JsonObject) -> Message:
             raise ValueError("tool_result is not an object")
         r = cast("JsonObject", raw_result)
         result = ToolResult(
-            _text(r.get("call_id")),
-            _text(r.get("tool_name")),
-            _text(r.get("content")),
+            _string(r, "call_id"),
+            _string(r, "tool_name"),
+            _string(r, "content"),
             is_error=r.get("is_error") is True,
             trusted=r.get("trusted") is not False,
         )
     reasoning = tuple(
-        ReasoningBlock(_text(r.get("text")), sig if isinstance(sig := r.get("signature"), str) else None)
+        ReasoningBlock(_string(r, "text"), sig if isinstance(sig := r.get("signature"), str) else None)
         for r in _objects(raw.get("reasoning"), "reasoning")
     )
     blocks = tuple(
         ContentBlock(
             BlockKind(_text(b.get("kind"))),
             idx if isinstance(idx := b.get("index"), int) and not isinstance(idx, bool) else 0,
-            _text(b.get("text")),
+            _string(b, "text"),
         )
         for b in _objects(raw.get("blocks"), "blocks")
     )
+    content = _string(raw, "content")
     unsent = raw.get("unsent") is True
-    return Message(role, _text(raw.get("content")), calls, result, reasoning, blocks, unsent)
+    return Message(role, _joined(content, blocks), calls, result, reasoning, blocks, unsent)
 
 
 def _messages(value: JsonValue, first: int = 1) -> list[Message]:
@@ -979,7 +1104,8 @@ def session_from_json(data: JsonObject, fallback_id: str, fallback_time: float |
     Raises:
         ConfigError: the ``schema_version`` is not supported, a time is not valid, or
             ``messages`` is not a list of valid messages (the whole session is refused,
-            so nothing is dropped and a tool call is never left without its result).
+            so nothing is dropped). A tool call can lack its result, in a file that was edited by
+            hand: a request puts something in its place (``agent._conversation``).
     """
     _check_schema(data)
     now = time.time() if fallback_time is None else fallback_time
