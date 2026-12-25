@@ -192,7 +192,8 @@ word of the user when it takes protection away:
 - **What allows less counts at once,** and does not come back by itself. `stage_changes` and `approval_without_window` only
   go down, Python is taken from the model, an MCP server that is off, gone or changed is stopped before the message is sent,
   and an MCP server for a file that lost `allow_writes` only reads from then on. An approval for the session ends too when
-  `stage_changes` goes down.
+  `stage_changes` goes down. What the user takes away in the window during a turn is gone from the next message, also if
+  the agent of that turn wrote it into the file again, or broke the file.
 - **What allows more waits,** until the program starts again: `approve-writes`, Python, an MCP server that is new or has
   another command, argument or variable, and `allow_writes`. The user is told once that it waits.
 - **There is one way without a new start:** `Connection.apply_click` and `use_waiting` (`app/connection.py`), for the click

@@ -79,7 +79,9 @@ def merge(
             data["profiles"] = _merge_list(listed, old, new, profile_name)
         else:
             _merge_changes(data, old, new, _objects(builtin["profiles"]))
-        _blank_v1_keys(data, old, new)
+        with_key, had_key = ({cast("str", p["name"]) for p in side if p["api_key"]} for side in (new, old))
+        for name in had_key - with_key:  # the user took it out, so it goes from every place
+            blank_key(data, name)
 
 
 def _put(target: JsonObject, field: str, value: JsonValue) -> None:
@@ -205,14 +207,32 @@ def _change_of(found: JsonValue, old: JsonObject | None, new: JsonObject, usual:
     return entry
 
 
-def _blank_v1_keys(data: JsonObject, before: list[JsonObject], after: list[JsonObject]) -> None:
-    """Take a key that the user took out of a profile also out of the fields of version 1, which stay."""
-    providers = data.get("providers")
-    if not isinstance(providers, dict):
-        return
-    with_key = {name for (name, _number), entry in _named(after).items() if entry["api_key"]}
-    for profile in before:
-        name = cast("str", profile["name"])
-        entry = providers.get(name)
-        if profile["api_key"] and name not in with_key and isinstance(entry, dict) and entry.get("api_key"):
-            entry["api_key"] = ""
+def blank_key(data: JsonObject, name: str) -> bool:
+    """Take ``api_key`` out of the profile ``name`` in ``data``, and say whether there was one.
+
+    Everywhere, also in what LM Chat does not use: a second profile of that name, ``profile_changes`` next to
+    ``profiles``, and ``providers`` of version 1. Else a key that the user removed is still in the file.
+    """
+    profiles, changes, providers = (data.get(field) for field in ("profiles", PROFILE_CHANGES, "providers"))
+    entries: list[JsonValue] = [providers.get(name)] if isinstance(providers, dict) else []
+    if isinstance(profiles, list):
+        entries += [entry for entry in profiles if isinstance(entry, dict) and _is_called(entry, name)]
+    found = False
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("api_key"):
+            entry["api_key"], found = "", True
+    if isinstance(changes, dict):
+        for said, change in list(changes.items()):
+            if said.strip() == name and isinstance(change, dict) and change.get("api_key"):
+                found = True
+                del change["api_key"]  # that is how the built-in profile is
+                if not change:
+                    del changes[said]
+        if found and not changes:
+            del data[PROFILE_CHANGES]
+    return found
+
+
+def _is_called(entry: JsonObject, name: str) -> bool:
+    said = entry.get("name")
+    return isinstance(said, str) and said.strip() == name

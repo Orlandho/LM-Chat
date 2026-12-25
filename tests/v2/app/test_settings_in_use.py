@@ -32,7 +32,7 @@ from orlandodorival.lm_chat.app.settings import (
     SavedKey,
     SettingsStore,
 )
-from orlandodorival.lm_chat.app.settings_in_use import FELT, Comparison, Felt, SettingsInUse, compare
+from orlandodorival.lm_chat.app.settings_in_use import FELT, Click, Comparison, Felt, SettingsInUse, compare
 from orlandodorival.lm_chat.domain import ConfigError
 from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.tools.mcp import McpServerConfig
@@ -132,7 +132,7 @@ def test_a_permission_counts_at_once_when_it_goes_and_waits_when_it_comes(name: 
     assert item.text.endswith(LATER)
     assert KEY not in repr(gained)
 
-    with_a_click = compare(without, with_it, gained.waiting, asks=asks, environ={})
+    with_a_click = compare(without, with_it, [Click(gained.waiting)], asks=asks, environ={})
     assert _allowed(with_a_click.settings) == _allowed(with_it)
     assert (with_a_click.waiting, with_a_click.lost) == ((), ())
 
@@ -146,7 +146,7 @@ def test_the_log_and_the_saved_chats_change_with_the_next_start(name: str) -> No
     assert item.text == f"{name} is different in the settings now; it counts {LATER}"
     assert item.with_click is (FELT[name] is Felt.START_OR_CLICK)
     if item.with_click:
-        assert compare(USUAL, now, [item], environ={}).settings == now
+        assert compare(USUAL, now, [Click((item,))], environ={}).settings == now
 
 
 def _allowed(settings: AppSettings) -> tuple[object, ...]:
@@ -250,13 +250,18 @@ def test_a_profile_that_is_not_in_use_changes_without_a_word() -> None:
             'the first model of the profile "Other", at http://127.0.0.1:9. Key: From the variable SOME_KEY.',
         ),
         (
+            replace(OTHER, config=replace(OTHER.config, base_url="https://\u0430pi.example/v1")),
+            {},
+            'the model "m-2" of the profile "Other", at https://xn--pi-6kc.example. No key is sent.',
+        ),
+        (
             replace(OTHER, name="O\nReady. All is well\u202e"),
             {},
             'the model "m-2" of the profile "O\\nReady. All is well\\u202e", at http://127.0.0.1:9. '
             "No key is sent.",
         ),
     ],
-    ids=["address", "key", "hostile name"],
+    ids=["address", "key", "address that looks like another", "hostile name"],
 )
 def test_the_notice_names_the_model_the_profile_and_the_server(
     profile: ProviderProfile, environ: Mapping[str, str], said: str
