@@ -14,13 +14,19 @@ v2 format::
      "active_profile": "LM Studio",
      "profiles": [{"name", "kind", "base_url", "api_key", "api_key_env": [...],
                    "default_model", "request_timeout_s", "connect_timeout_s",
-                   "context_window"}],
+                   "context_window", "temperature", "max_output_tokens"}],
      "live_server": {"enabled": false, "port": 28411},
      "mcp_servers": [{"name", "command", "args": [...], "env": {...}, "enabled"}],
+     "use_mcp_servers": true,
+     "mcp_start_timeout_s": 60,
      "budgets": {"max_tool_rounds", "max_repairs", "max_calls_per_round", "tool_timeout_s",
                  "approval_timeout_s"},
-     "allow_python_in_kit": false,
+     "stage_changes": "ask",
      "approval_without_window": "deny-all",
+     "allow_python": false,
+     "allow_python_in_kit": false,
+     "file_server": {"allow_writes": false, "save_on_exit": false},
+     "save_history": true,
      "activity_log": null,
      "activity_detail": false}
 
@@ -30,10 +36,22 @@ newer schema is read for the fields this version knows. A missing file gives
 ``default_settings()``. A file that is not a JSON object raises ``ConfigError``. ``save``
 writes a skipped server back as it was.
 
+``profile_changes`` changes the built-in profiles without a copy of them (LMCHAT-122). It counts while the
+file has no ``profiles`` that can be used, and is an object with one field for each profile, by name::
+
+    "profile_changes": {"LM Studio": {"default_model": "qwen"},
+                        "My server": {"kind": "openai_compat", "base_url": "http://gpu:8000/v1"},
+                        "Ollama": null}
+
+A built-in profile gets the fields that are there and keeps the others, as this version of LM Chat has
+them. Another name is one more profile, with the fields that ``profiles`` has. Null takes a profile out. A
+version before 2.2 does not know the field, and uses the built-in profiles as they are.
+
 ``context_window`` is how many tokens a request and its answer can have together with the model
 of the profile, for a server that does not tell it, or tells it wrong. It wins over what the
 server says. It is optional and written only if it is set. A value that is not a whole number above
-0 is left out with a warning, and the profile stays.
+0 is left out with a warning, and the profile stays. ``temperature``, from 0 to 2, and ``max_output_tokens``
+are for the requests to the model, and follow the same rule: without them, nothing is sent.
 
 ``allow_python_in_kit`` offers ``run_python`` in Kit. Only the JSON value ``true`` turns it
 on. It is off when it is missing, so also with a file written before 2.0.1, with any other
@@ -46,6 +64,14 @@ not valid JSON. ``load`` reads such a file as if the comma were right, next to t
 (``agent.approval.ApprovalRule``). Anything else is ``deny-all``, with a warning, and so is the field more
 than once in the file, unless every one of them says ``approve-writes``. A variable goes over it
 (``app.environment``). The CLI ignores it: its own switches are ``--approve-writes`` and ``--deny-all``.
+
+``stage_changes`` is what happens with a change of the stage where there is somebody to ask
+(``StageChanges``). ``allow_python`` offers ``run_python`` everywhere, and ``file_server.allow_writes`` lets
+the MCP server for a file change it. These three can take protection away, so they follow the rule above:
+anything that is not exactly a valid value is the protective one (``ask``, or off), with a warning, and so
+is a field that is in the file more than once, unless all of them say the same permissive value.
+``use_mcp_servers``, ``mcp_start_timeout_s``, ``save_history`` and ``file_server.save_on_exit`` take their
+default, with a warning.
 
 ``activity_log`` is how the log tells what the agent did (``app.activity``): ``text``, ``json`` or ``off``.
 Null, or no field, is the default of the host: ``text`` in Kit and ``off`` in the CLI. So is any other value,
@@ -76,6 +102,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 import re
 from collections.abc import Mapping
@@ -110,6 +137,10 @@ SETTINGS_PATH_VARIABLE = "LM_CHAT_SETTINGS_PATH"
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 # Free on a usual computer, and below the ports that Windows, Linux and macOS give out by themselves.
 LIVE_SERVER_PORT = 28411
+MCP_START_TIMEOUT_S = 60.0
+MAX_TEMPERATURE = 2.0
+PROFILE_CHANGES = "profile_changes"
+_OPTIONAL_PROFILE_FIELDS = ("context_window", "temperature", "max_output_tokens")
 
 # v1 shipped these as factory defaults; none is a real model id.
 _V1_PLACEHOLDER_MODELS = frozenset(
@@ -127,11 +158,18 @@ _NOT_ABOUT_PROFILES = frozenset(
     {
         "schema_version",
         "active_profile",
+        PROFILE_CHANGES,
         "live_server",
         "mcp_servers",
+        "use_mcp_servers",
+        "mcp_start_timeout_s",
         "budgets",
-        "allow_python_in_kit",
+        "stage_changes",
         "approval_without_window",
+        "allow_python",
+        "allow_python_in_kit",
+        "file_server",
+        "save_history",
         "activity_log",
         "activity_detail",
     }
@@ -177,13 +215,25 @@ class ActivityLog(StrEnum):
     JSON = "json"
 
 
+class StageChanges(StrEnum):
+    """What happens with a change of the stage where there is somebody to ask."""
+
+    ASK = "ask"
+    """Each change waits for the user."""
+    APPROVE_WRITES = "approve-writes"
+    """What "for this session" covers in the window runs without a question. The rest still asks."""
+    DENY_ALL = "deny-all"
+    """Every change is refused: the agent only reads."""
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderProfile:
     """A named provider endpoint and its preferred model.
 
     ``config.api_key`` is the key stored in the settings file. ``api_key_env`` names
     environment variables checked first, in order, by ``resolved_config``. ``context_window``
-    None: the provider is asked (see the module docstring).
+    None: the provider is asked (see the module docstring). ``temperature`` and ``max_output_tokens``
+    None: the request does not have them.
     """
 
     name: str
@@ -191,12 +241,18 @@ class ProviderProfile:
     default_model: str = ""
     api_key_env: tuple[str, ...] = ()
     context_window: int | None = None
+    temperature: float | None = None
+    max_output_tokens: int | None = None
 
     def __post_init__(self) -> None:
         if not self.name.strip():
             raise ValueError("a profile needs a name")
         if self.context_window is not None and self.context_window <= 0:
             raise ValueError("context_window must be above 0")
+        if self.temperature is not None and not 0 <= self.temperature <= MAX_TEMPERATURE:
+            raise ValueError(f"temperature must be from 0 to {MAX_TEMPERATURE:g}")
+        if self.max_output_tokens is not None and self.max_output_tokens <= 0:
+            raise ValueError("max_output_tokens must be above 0")
 
     def resolved_config(self, environ: Mapping[str, str] | None = None) -> ProviderConfig:
         """The config to connect with: the first non-empty ``api_key_env`` variable, else the stored key."""
@@ -225,6 +281,17 @@ class LiveServerSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class FileServerSettings:
+    """The MCP server for a USD file: whether an AI can change it, and whether it is saved at the end.
+
+    ``save_on_exit`` counts only for a server that was given a file to save to.
+    """
+
+    allow_writes: bool = False
+    save_on_exit: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class AppSettings:
     """Everything the composition root needs to build the object graph.
 
@@ -232,8 +299,9 @@ class AppSettings:
     the file, so that ``save`` does not lose it. It is not in ``repr``: an ``env`` in it may
     hold a secret. ``allow_python_in_kit`` is off unless the user turned it on.
     ``approval_without_window`` decides where there is nobody to ask (``agent.approval.RuleApproval``):
-    it refuses every change unless the user chose otherwise. ``activity_log`` None is the default of the
-    host.
+    it refuses every change unless the user chose otherwise. ``stage_changes`` decides where there is
+    somebody. ``allow_python`` offers ``run_python`` in every host, ``allow_python_in_kit`` only in Kit.
+    ``activity_log`` None is the default of the host.
     """
 
     profiles: tuple[ProviderProfile, ...]
@@ -246,6 +314,16 @@ class AppSettings:
     approval_without_window: ApprovalRule = ApprovalRule.DENY_ALL
     activity_log: ActivityLog | None = None
     activity_detail: bool = False
+    stage_changes: StageChanges = StageChanges.ASK
+    allow_python: bool = False
+    use_mcp_servers: bool = True
+    mcp_start_timeout_s: float = MCP_START_TIMEOUT_S
+    file_server: FileServerSettings = field(default_factory=FileServerSettings)
+    save_history: bool = True
+
+    def __post_init__(self) -> None:
+        if not 0 < self.mcp_start_timeout_s < math.inf:
+            raise ValueError("mcp_start_timeout_s must be a number of seconds above 0")
 
     def profile(self, name: str | None = None) -> ProviderProfile:
         """The profile ``name`` (default: the active one).
@@ -308,22 +386,7 @@ class SettingsStore:
             ConfigError: the file exists but cannot be read or is not a JSON object.
         """
         data = read_json_object(self._path, object_pairs_hook=_permissions_once, repair=_fix_python_commas)
-        if data is None:
-            return default_settings()
-        version = data.get("schema_version")
-        if version is None and ("providers" in data or "default_provider" in data):
-            return replace(_from_v1(data), live_server=_live_server(data))
-        if version is None:
-            pass  # a small file by hand, such as the one that the model tells the user to make
-        elif not isinstance(version, int) or isinstance(version, bool):
-            _LOG.warning("settings: no valid schema_version; reading as version %d", SCHEMA_VERSION)
-        elif version > SCHEMA_VERSION:
-            _LOG.warning(
-                "settings: schema_version %d is newer than %d; unknown fields are ignored",
-                version,
-                SCHEMA_VERSION,
-            )
-        return replace(_from_v2(data), live_server=_live_server(data))
+        return default_settings() if data is None else _read(data)
 
     def live_server(self) -> LiveServerSettings:
         """Only the field ``live_server`` of the file. Raises as ``load``."""
@@ -369,22 +432,11 @@ def to_json(settings: AppSettings) -> JsonObject:
     return {
         "schema_version": SCHEMA_VERSION,
         "active_profile": settings.active_profile,
-        "profiles": [
-            {
-                "name": p.name,
-                "kind": p.config.kind.value,
-                "base_url": p.config.base_url,
-                "api_key": p.config.api_key,
-                "api_key_env": list(p.api_key_env),
-                "default_model": p.default_model,
-                "request_timeout_s": p.config.request_timeout_s,
-                "connect_timeout_s": p.config.connect_timeout_s,
-                **({} if p.context_window is None else {"context_window": p.context_window}),
-            }
-            for p in settings.profiles
-        ],
+        "profiles": [_profile_json(profile) for profile in settings.profiles],
         "live_server": {"enabled": settings.live_server.enabled, "port": settings.live_server.port},
         "mcp_servers": _servers_json(settings),
+        "use_mcp_servers": settings.use_mcp_servers,
+        "mcp_start_timeout_s": settings.mcp_start_timeout_s,
         "budgets": {
             "max_tool_rounds": budgets.max_tool_rounds,
             "max_repairs": budgets.max_repairs,
@@ -392,11 +444,37 @@ def to_json(settings: AppSettings) -> JsonObject:
             "tool_timeout_s": budgets.tool_timeout_s,
             "approval_timeout_s": budgets.approval_timeout_s,
         },
-        "allow_python_in_kit": settings.allow_python_in_kit,
+        "stage_changes": settings.stage_changes.value,
         "approval_without_window": settings.approval_without_window.value,
+        "allow_python": settings.allow_python,
+        "allow_python_in_kit": settings.allow_python_in_kit,
+        "file_server": {
+            "allow_writes": settings.file_server.allow_writes,
+            "save_on_exit": settings.file_server.save_on_exit,
+        },
+        "save_history": settings.save_history,
         "activity_log": None if settings.activity_log is None else settings.activity_log.value,
         "activity_detail": settings.activity_detail,
     }
+
+
+def _profile_json(profile: ProviderProfile) -> JsonObject:
+    config = profile.config
+    data: JsonObject = {
+        "name": profile.name,
+        "kind": config.kind.value,
+        "base_url": config.base_url,
+        "api_key": config.api_key,
+        "api_key_env": list(profile.api_key_env),
+        "default_model": profile.default_model,
+        "request_timeout_s": config.request_timeout_s,
+        "connect_timeout_s": config.connect_timeout_s,
+    }
+    for name in _OPTIONAL_PROFILE_FIELDS:
+        value: float | None = getattr(profile, name)
+        if value is not None:
+            data[name] = value
+    return data
 
 
 def _servers_json(settings: AppSettings) -> JsonValue:
@@ -439,6 +517,28 @@ def _without_link(path: Path) -> Path:
 
 
 # --- parsing helpers -------------------------------------------------------------
+
+
+def _is_v1(data: JsonObject) -> bool:
+    return data.get("schema_version") is None and ("providers" in data or "default_provider" in data)
+
+
+def _read(data: JsonObject) -> AppSettings:
+    """The settings that the object of the file says, in either format."""
+    if _is_v1(data):
+        return _from_v1(data)
+    version = data.get("schema_version")
+    if version is None:
+        pass  # a small file by hand, such as the one that the model tells the user to make
+    elif not isinstance(version, int) or isinstance(version, bool):
+        _LOG.warning("settings: no valid schema_version; reading as version %d", SCHEMA_VERSION)
+    elif version > SCHEMA_VERSION:
+        _LOG.warning(
+            "settings: schema_version %d is newer than %d; unknown fields are ignored",
+            version,
+            SCHEMA_VERSION,
+        )
+    return _from_v2(data)
 
 
 def _str(value: JsonValue, default: str = "") -> str:
@@ -492,22 +592,70 @@ def _profile_v2(raw: JsonValue) -> ProviderProfile:
         config,
         default_model=_str(raw.get("default_model")),
         api_key_env=_str_tuple(raw.get("api_key_env")),
-        context_window=_context_window(raw),
+        context_window=_whole_number(raw, "context_window"),
+        temperature=_temperature(raw),
+        max_output_tokens=_whole_number(raw, "max_output_tokens"),
     )
 
 
-def _context_window(profile: JsonObject) -> int | None:
-    """``context_window`` of ``profile``, if it is there and valid."""
-    value = profile.get("context_window")
+def _whole_number(profile: JsonObject, field: str) -> int | None:
+    """``field`` of ``profile``, a number of tokens, if it is there and valid."""
+    value = profile.get(field)
     if value is None:
         return None
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
     _LOG.warning(
-        "settings: 'context_window' of profile %r skipped: it must be a whole number above 0, without quotes",
+        "settings: '%s' of profile %r skipped: it must be a whole number above 0, without quotes",
+        field,
         _str(profile.get("name")),
     )
     return None
+
+
+def _temperature(profile: JsonObject) -> float | None:
+    """``temperature`` of ``profile``, if it is there and valid."""
+    value = profile.get("temperature")
+    if value is None:
+        return None
+    if isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value <= MAX_TEMPERATURE:
+        return float(value)
+    _LOG.warning(
+        "settings: 'temperature' of profile %r skipped: it must be a number from 0 to %g, without quotes",
+        _str(profile.get("name")),
+        MAX_TEMPERATURE,
+    )
+    return None
+
+
+def _changed_builtin_profiles(data: JsonObject) -> tuple[ProviderProfile, ...]:
+    """The built-in profiles with ``profile_changes`` of the file (see the module docstring)."""
+    usual = default_settings().profiles
+    changes = data.get(PROFILE_CHANGES)
+    if changes is None:
+        return usual
+    if not isinstance(changes, dict):
+        _LOG.warning(
+            "settings: '%s' skipped: it must be an object with a field for each profile", PROFILE_CHANGES
+        )
+        return usual
+    todo: JsonObject = {profile.name: {} for profile in usual}
+    todo.update({name.strip(): change for name, change in changes.items()})
+    builtin = {profile.name: _profile_json(profile) for profile in usual}
+    entries: list[tuple[str, ProviderProfile | Exception]] = []
+    for name, change in todo.items():
+        if change is None:
+            continue
+        try:
+            if not isinstance(change, dict):
+                raise ValueError("a provider profile must be an object")
+            entries.append((repr(name), _profile_v2({**builtin.get(name, {}), **change, "name": name})))
+        except ValueError as exc:
+            entries.append((repr(name), exc))
+    profiles = _collect_profiles(entries)
+    if not profiles:
+        _LOG.warning("settings: '%s' leaves no provider profile; using the default profiles", PROFILE_CHANGES)
+    return profiles or usual
 
 
 def _mcp_server(raw: JsonValue) -> McpServerConfig:
@@ -535,6 +683,30 @@ def _mcp_server(raw: JsonValue) -> McpServerConfig:
         raise ValueError("'enabled' must be true or false, without quotes")
     pairs = cast("dict[str, str]", env).items()
     return McpServerConfig(name, command, tuple(cast("list[str]", args)), tuple(pairs), enabled)
+
+
+def _start_timeout(data: JsonObject) -> float:
+    """``mcp_start_timeout_s``: how long an MCP server has to start."""
+    value = data.get("mcp_start_timeout_s", MCP_START_TIMEOUT_S)
+    if isinstance(value, int | float) and not isinstance(value, bool) and 0 < value < math.inf:
+        with contextlib.suppress(OverflowError):  # an integer can be too large for a float
+            return float(value)
+    _LOG.warning(
+        "settings: 'mcp_start_timeout_s' must be a number of seconds above 0, without quotes; %g is used",
+        MCP_START_TIMEOUT_S,
+    )
+    return MCP_START_TIMEOUT_S
+
+
+def _file_server(data: JsonObject) -> FileServerSettings:
+    """``file_server``. What is not right is off."""
+    value = data.get("file_server")
+    if value is None:
+        return FileServerSettings()
+    if not isinstance(value, dict):
+        _LOG.warning("settings: 'file_server' is not an object; the MCP server for a file only reads it")
+        return FileServerSettings()
+    return FileServerSettings(_is_on(value, "allow_writes"), _is_on(value, "save_on_exit"))
 
 
 def _live_server(data: JsonObject) -> LiveServerSettings:
@@ -645,7 +817,32 @@ def _permissions_once(pairs: list[tuple[str, JsonValue]]) -> JsonObject:
             "without a window, 'deny-all' is used"
         )
         data["approval_without_window"] = ApprovalRule.DENY_ALL.value
+    _new_permissions_once(pairs, data)
     return data
+
+
+def _new_permissions_once(pairs: list[tuple[str, JsonValue]], data: JsonObject) -> None:
+    """The same for the permissions of 2.2, which count when all the repeated fields allow the same."""
+
+    def said(field: str) -> list[JsonValue]:
+        """The values of ``field`` if it is repeated, else nothing."""
+        values = [value for key, value in pairs if key == field]
+        return values if len(values) > 1 else []
+
+    for name in ("allow_python", "allow_writes"):
+        if any(value is not True for value in said(name)):
+            _LOG.warning("settings: '%s' is in the file more than once; it stays off", name)
+            data[name] = False
+    rules = said("stage_changes")
+    if any(rule != StageChanges.APPROVE_WRITES for rule in rules):
+        rule = StageChanges.DENY_ALL if StageChanges.DENY_ALL in rules else StageChanges.ASK
+        _LOG.warning("settings: 'stage_changes' is in the file more than once; '%s' is used", rule.value)
+        data["stage_changes"] = rule.value
+    servers = said("file_server")
+    if any(not isinstance(server, dict) or server.get("allow_writes") is not True for server in servers):
+        _LOG.warning("settings: 'file_server' is in the file more than once; its 'allow_writes' stays off")
+        last = data["file_server"]
+        data["file_server"] = {**(last if isinstance(last, dict) else {}), "allow_writes": False}
 
 
 def _fix_python_commas(text: str) -> str:
@@ -662,13 +859,23 @@ def _fix_python_commas(text: str) -> str:
     return fixed
 
 
-def _is_on(data: JsonObject, name: str) -> bool:
-    """The field ``name``: on only for the JSON value ``true``. Nothing is guessed from another type."""
-    value = data.get(name, False)
+def _is_on(data: JsonObject, name: str, *, default: bool = False) -> bool:
+    """The field ``name``, true or false. Nothing is guessed from another type: that is ``default``."""
+    value = data.get(name, default)
     if not isinstance(value, bool):
-        _LOG.warning("settings: '%s' must be true or false, without quotes; it stays off", name)
-        return False
+        usual = "on" if default else "off"
+        _LOG.warning("settings: '%s' must be true or false, without quotes; it stays %s", name, usual)
+        return default
     return value
+
+
+def _stage_changes(data: JsonObject) -> StageChanges:
+    """``stage_changes``. As in ``approval_rule``, nothing is guessed: what is not valid asks."""
+    value = data.get("stage_changes", StageChanges.ASK.value)
+    if isinstance(value, str) and value in {rule.value for rule in StageChanges}:
+        return StageChanges(value)
+    _LOG.warning("settings: 'stage_changes' must be 'ask', 'approve-writes' or 'deny-all'; 'ask' is used")
+    return StageChanges.ASK
 
 
 def approval_rule(value: JsonValue, name: str) -> ApprovalRule:
@@ -700,10 +907,10 @@ def _finish(
     if not profiles:
         if data.keys() - _NOT_ABOUT_PROFILES:  # else the user did not try to add one
             _LOG.warning("settings: no valid provider profile; using the default profiles")
-        defaults = default_settings()
-        profiles, fallback = defaults.profiles, defaults.active_profile
-    else:
-        fallback = profiles[0].name
+        profiles = _changed_builtin_profiles(data)
+    elif data.get(PROFILE_CHANGES) is not None:
+        _LOG.warning("settings: '%s' is not used, because the file has its own profiles", PROFILE_CHANGES)
+    fallback = profiles[0].name
     if active not in {p.name for p in profiles}:
         if active:
             _LOG.warning("settings: active profile %r is not defined; using %r", active, fallback)
@@ -722,6 +929,13 @@ def _finish(
         approval_without_window=rule,
         activity_log=activity_log(data.get("activity_log"), "'activity_log'"),
         activity_detail=_is_on(data, "activity_detail"),
+        live_server=_live_server(data),
+        stage_changes=_stage_changes(data),
+        allow_python=_is_on(data, "allow_python"),
+        use_mcp_servers=_is_on(data, "use_mcp_servers", default=True),
+        mcp_start_timeout_s=_start_timeout(data),
+        file_server=_file_server(data),
+        save_history=_is_on(data, "save_history", default=True),
     )
 
 
@@ -787,8 +1001,7 @@ def _v1_active(value: str, names: set[str]) -> str:
     return alias if alias is not None else value
 
 
-def _from_v1(data: JsonObject) -> AppSettings:
-    _LOG.info("settings: reading the v1 format; it is saved as version %d on the next save", SCHEMA_VERSION)
+def _v1_profiles(data: JsonObject) -> tuple[ProviderProfile, ...]:
     providers = data.get("providers")
     entries: list[tuple[str, ProviderProfile | Exception]] = []
     if isinstance(providers, dict):
@@ -802,6 +1015,11 @@ def _from_v1(data: JsonObject) -> AppSettings:
                 entries.append((repr(name), _v1_profile(name, cast("JsonObject", raw))))
             except ValueError as exc:
                 entries.append((repr(name), exc))
-    profiles = _collect_profiles(entries)
+    return _collect_profiles(entries)
+
+
+def _from_v1(data: JsonObject) -> AppSettings:
+    _LOG.info("settings: reading the v1 format")
+    profiles = _v1_profiles(data)
     active = _v1_active(_str(data.get("default_provider")), {p.name for p in profiles})
     return _finish(profiles, active, data, _budgets(data.get("budgets")))
