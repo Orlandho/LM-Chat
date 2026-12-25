@@ -223,6 +223,15 @@ async def test_an_option_leaves_the_file_without_a_say() -> None:
     assert await _answers(gate, WRITE) == [(ApprovalDecision.AUTO_DENIED, DecidedBy.OPTION_DENY_ALL)]
 
 
+async def test_with_an_option_the_gate_does_not_look_at_the_setting() -> None:
+    policy = ApprovalPolicy.APPROVE_WRITES
+    gate, _out, _seen = _gate("y\n", policy=policy, stage_changes=StageChanges.DENY_ALL)
+    assert await _answers(gate, SCRIPT, EXTERNAL) == [
+        (ApprovalDecision.APPROVED, DecidedBy.OPTION_APPROVE_WRITES),
+        (ApprovalDecision.APPROVED, DecidedBy.USER),
+    ]
+
+
 async def test_prompt_text_from_the_model_is_cleaned() -> None:
     request = ApprovalRequest(
         "c3", "apply\x1b[2Jscene_ops", ToolEffect.WRITE, "line\x1b]0;evil\x07 one", "{}"
