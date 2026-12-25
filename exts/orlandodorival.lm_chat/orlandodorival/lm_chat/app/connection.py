@@ -64,13 +64,14 @@ from typing import Any, Protocol
 from ..agent.approval import ApprovalGate
 from ..domain.errors import LMChatError, ProviderError
 from ..domain.events import StreamError
+from ..tools._text import reveal_hidden
 from .activity import flat_line
 from .chat import CONNECTING, ChatController
 from .compose import NoModelsError, Services, Sleep, close_resources
 from .problems import ModelServer, Retry, connection_problem, mcp_problem
 from .settings import SettingsEdit, SettingsLoad, SettingsStore
 from .settings_in_use import SettingsInUse, Waiting
-from .status import is_unreachable
+from .status import is_unreachable, never_got_there
 
 __all__ = ["RETRY_WAIT_MAX_S", "RETRY_WAIT_S", "Connection", "ServiceFactory"]
 
@@ -244,6 +245,13 @@ class Connection:
             services.status.on_late_start(self._mcp_server_started)
         self._follow()  # also for a message that waits: its turn has not begun
         if services.unasked and self._counts(number):
+            await self._ask_before_ready(number)
+
+    async def _ask_before_ready(self, number: int) -> None:
+        """``_ask`` as a part of a try. A message that waits for the try does not wait for the answer too."""
+        if self._controller.busy:
+            self._try = self._start(self._ask(number))
+        else:
             await self._ask(number)
 
     def _use(self, services: Services) -> None:
@@ -302,7 +310,7 @@ class Connection:
         if error is not None and is_unreachable(error):
             lost = ProviderError(error.kind, error.message, status=error.status, retryable=error.retryable)
             self._failed(lost, try_again=error.retryable)
-        else:
+        elif error is None or not never_got_there(error):  # else nobody knows more than before
             self._heard += 1
             self._reachable()
 
@@ -312,7 +320,7 @@ class Connection:
 
     def _failed(self, error: LMChatError, *, try_again: bool) -> None:
         """There is no connection, or, with a graph, nobody can reach the server of its model."""
-        reason, server = str(error), self._server
+        reason, server = reveal_hidden(str(error)), self._server
         if self._services is not None and server.host not in reason:
             reason = f"{server.host}: {reason}"
         is_new = reason not in self._reasons and len(self._reasons) < _MAX_REASONS
@@ -320,13 +328,15 @@ class Connection:
         if is_new or not try_again:
             self._reasons.add(reason)
             _LOG.warning("LM-Chat is not connected: %s", flat_line(text))
-        # One of them can come back: a server that was busy goes away again.
-        show = not try_again or (reason != self._reason and reason in self._reasons)
+        # One of them can come back: a server that was busy goes away again. Without a last one, the status
+        # says "Connecting...", and any reason has to take its place.
+        news = not self._reason or (reason != self._reason and reason in self._reasons)
+        show = not try_again or news
         self._reason = reason
         self._answers = False
         if not try_again:
             self._end_retries()
-        status = f"Not connected: {text}"
+        status = f"Not connected: {flat_line(text)}"  # one line: the next could pass for one of LM Chat
         problem = connection_problem(error, reason, server, keeps_trying=try_again)
         if self._services is None:
             connect_now = self._try_now if try_again else None

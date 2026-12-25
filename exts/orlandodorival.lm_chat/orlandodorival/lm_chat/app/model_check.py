@@ -23,7 +23,7 @@ from ..providers.base import ChatProvider, ProviderConfig, server_origin
 from ..providers.presets import create_provider
 from ..tools._text import one_line
 from .settings import shown_server
-from .status import has_no_list
+from .status import has_no_list, never_got_there
 
 CHECK_TIMEOUT_S = 15.0
 """For the whole question. A local server that is busy with an answer, or loads a model, can take a while."""
@@ -106,22 +106,21 @@ def _failed(error: ProviderError, host: str, *, has_key: bool) -> ServerCheck:
     if error.kind is ProviderErrorKind.NETWORK:
         silent = f"Nobody answers at {host}. Look at the address, and whether the server runs."
         return ServerCheck(Found.NO_ANSWER, no_way_text(error, host) or silent)
-    if has_no_list(error) and not _never_got_there(error):
+    if has_no_list(error) and not never_got_there(error):
         text = f"{host} answers, but gives no list of models{status}, so nobody knows yet if the model works."
         return ServerCheck(Found.NO_LIST, text)
-    if _never_got_there(error):
+    if never_got_there(error):
         return ServerCheck(Found.ERROR, f"{host} could not be asked. Look at the address and at the key.")
     return ServerCheck(Found.ERROR, f"{host} answers with an error{status}. Try again later.")
 
 
-def _never_got_there(error: ProviderError) -> bool:
-    """An error of this side, such as a key that no header can have."""
-    return error.kind is ProviderErrorKind.UNKNOWN and error.status is None
-
-
 def is_about_the_proxy(error: ProviderError | StreamError) -> bool:
-    """Whether a NETWORK ``error`` comes from the proxy that the environment names, or from its address."""
-    return error.status is not None or "PROXY" in error.message.upper()
+    """Whether a NETWORK ``error`` comes from the proxy that the environment names, or from its address.
+
+    Its text then has the variable, such as HTTPS_PROXY (``providers._proxy``). A host is in small letters
+    there, and many a server of models has "proxy" in its name.
+    """
+    return error.status is not None or "_PROXY" in error.message
 
 
 def no_way_text(error: ProviderError | StreamError, host: str) -> str:

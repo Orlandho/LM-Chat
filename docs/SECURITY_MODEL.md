@@ -577,9 +577,10 @@ Other limits:
 - Provider error text is redacted before it reaches events or exceptions
   (`redact` in `domain/redaction.py`), and redacted before it is cut to 300 characters,
   so a key that straddles the cut is not partly shown.
-- **The cards about errors** (`app/problems.py`, LMCHAT-133). Their sentence has the host and the port of the server and the
-  name of the model, and nothing that the server said: not the rest of the address, which can hold a password. The
-  details have the text of the error, redacted as above, and what an MCP server said, without its keys.
+- **The cards about errors** (`app/problems.py`, LMCHAT-133). Their sentence has the host and the port of the server and, in
+  quotes, the name of the model, which the server can have chosen. It has nothing else that the server said, and not the
+  rest of the address, which can hold a password. The details have the text of the error, redacted as above and with
+  hidden characters as escapes, and what an MCP server said, without its keys.
   `tests/v2/security/test_no_key_on_a_card.py` checks it with servers that repeat what they are sent.
 - **What counts as a key** in a text from outside (`domain/redaction.py`): the API key; the password of an
   address, also in the base URL, or its user if it has no password and at least 8 characters; a part of its path

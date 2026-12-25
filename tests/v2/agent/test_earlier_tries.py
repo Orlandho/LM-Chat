@@ -65,6 +65,18 @@ def test_a_call_that_a_bug_cut_may_have_changed_something() -> None:
     assert tries.note.endswith("- run_python: it did not end well, and it may have changed something")
 
 
+@pytest.mark.parametrize("started", [True, False], ids=["another call", "a denied call"])
+def test_a_call_that_a_bug_cut_is_not_forgotten_in_the_next_try(started: bool) -> None:
+    tries = EarlierTries()
+    tries.see(ToolCallStarted(ToolCall("c1", "run_python", "{}"), EXTERNAL))
+    tries.begin()
+    if started:
+        tries.see(ToolCallStarted(ToolCall("c1", "look", "{}"), READ))
+    tries.see(ToolCallFinished(ToolResult("c1", "look", "denied", is_error=not started)))
+    assert tries.changes == 1
+    assert tries.note.endswith("- run_python: it did not end well, and it may have changed something")
+
+
 def test_the_note_stays_short() -> None:
     tries = _tries(*[("apply_scene_ops", WRITE, f"{RAN}: {'x' * 500}", False)] * 100)
     assert len(tries.note) < len(AGAIN_NOTE) + OUTLINE_CHARS // 8 + 50

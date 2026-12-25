@@ -371,7 +371,7 @@ class ChatController:
 
     def detach(self, reason: str) -> None:
         """Stop the running turn and drop the loop; ``reason`` becomes the status."""
-        self.stop()
+        self._cancel()
         self.not_connected(reason)
 
     def not_connected(
@@ -432,11 +432,12 @@ class ChatController:
 
     async def _send_when_connected(self, connect_now: Callable[[], Awaitable[None]], message: _Sent) -> None:
         """The turn for ``message``, once ``connect_now`` has connected."""
-        await connect_now()
+        if self._loop is None:  # else it connected before this task began
+            await connect_now()
         if self._loop is None:
             self._give_back()
-        else:
-            await self._run_turn(self._loop, message)
+        else:  # the turn begins at once, so the user has not seen yet which MCP servers did not start
+            await self._run_turn(self._loop, message, unseen=self._mcp_problem)
 
     def _ended(self, task: asyncio.Task[None]) -> None:
         """However ``task`` ended, also before it ran: the text of a message that was not sent is not lost."""
@@ -466,14 +467,15 @@ class ChatController:
     def problems(self) -> tuple[Problem, ...]:
         """What is wrong now, for the view.
 
-        After a turn that failed, it is not said twice that the server of the model cannot be reached.
+        After a turn that failed, it is not said twice that the server of the model cannot be reached. That
+        of other settings can be another server.
         """
         if self._in_turn:
             return ()
-        known = self._turn_problem is not None and self._loop is not None
-        return tuple(
-            filter(None, (self._turn_problem, None if known else self._server_problem, self._mcp_problem))
-        )
+        turn, server = self._turn_problem, self._server_problem
+        if turn is not None and server is not None and self._loop is not None and turn.text == server.text:
+            server = None
+        return tuple(filter(None, (turn, server, self._mcp_problem)))
 
     def show_mcp_problem(self, problem: Problem | None, *, is_news: bool = True) -> None:
         """Say which MCP servers did not start, until the next turn. None: all of them run now.
@@ -516,6 +518,10 @@ class ChatController:
 
     def stop(self) -> None:
         """Cancel the running turn, or take back the message whose turn has not started, if any."""
+        self._cancel()
+        self._unsent = ""  # the user took it back, so "Try again" does not send it
+
+    def _cancel(self) -> None:
         self.withdraw_discard()
         if self._task is not None and self.busy:
             self._task.cancel()
@@ -706,6 +712,7 @@ class ChatController:
         self._approval.end_session()  # the user approved the changes of the chat they were in
         self._history = list(messages)
         self._failed = self._turn_problem = None
+        self._unsent = ""  # it was for the other chat, so only the user sends it here
         self._show_current()
         self._show_problems()
 
@@ -832,13 +839,16 @@ class ChatController:
         self._turn_problem = problem
         self._failed = message if problem is not None and problem.retry is Retry.MESSAGE else None
 
-    async def _run_turn(self, loop: AgentLoop, message: _Sent) -> None:
+    async def _run_turn(self, loop: AgentLoop, message: _Sent, unseen: Problem | None = None) -> None:
+        """The turn for ``message``. ``unseen`` is about the MCP servers, and is shown after it."""
         self._turn_begins()
+        self._mcp_problem = unseen
         all_shown = self._render(lambda view: view.turn_started(message.text))
         if not all_shown:
             self.notify(_NOT_ALL_SHOWN)
         start = len(self._history) if message.start is None else max(message.start, self._in_the_file)
         message.start = start
+        message.tries.begin()
         changes, note = message.tries.changes, message.tries.note
         asked = Message.user(f"{message.text}\n\n{note}" if note else message.text)
         to_save = False

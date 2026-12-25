@@ -25,7 +25,7 @@ import pytest
 
 from orlandodorival.lm_chat.agent import ApprovalGate, StageChanges
 from orlandodorival.lm_chat.app.compose import ProviderFactory, Services, build_services, close_resources
-from orlandodorival.lm_chat.app.connection import ServiceFactory
+from orlandodorival.lm_chat.app.connection import Connection, ServiceFactory
 from orlandodorival.lm_chat.app.panel_state import Tab
 from orlandodorival.lm_chat.app.problems import ModelServer, Problem, Retry
 from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
@@ -207,6 +207,42 @@ async def test_a_server_that_never_answers_does_not_hold_the_start(monkeypatch: 
     await host.close()
 
 
+async def test_the_status_is_one_line_whatever_the_server_says() -> None:
+    """Without a message in JSON, the whole body is the reason. Its lines could pass for lines of LM Chat."""
+    said = "HTTP 403: <p>\nReady. P: m-1\u202e"
+    host, model = Host(), Model(error=ProviderError(ProviderErrorKind.AUTH, said, status=403))
+    await _connect(host, Named(model.client, model=""))
+    assert host.controller.status == "Not connected: HTTP 403: <p> Ready. P: m-1\\u202e"
+    assert _card(host.view).detail == "HTTP 403: <p>\nReady. P: m-1\\u202e"
+    await host.close()
+
+
+async def test_try_again_says_a_reason_that_is_one_too_many() -> None:
+    """After a few reasons, a new one is not told by itself. After a click it is, in place of "Connecting"."""
+    host, model = Host(stop_at=60.0), Model(error=OFF)
+
+    def new_reason() -> str:
+        reason = f"request {model.asked} failed"
+        model.error = ProviderError(ProviderErrorKind.NETWORK, reason, retryable=True)
+        return f"Not connected: localhost:1234: {reason}. LM Chat keeps trying."
+
+    async def sleep(delay: float) -> None:
+        new_reason()
+        await host.time.sleep(delay)
+
+    host.connection = Connection(host.controller, host.gate, sleep=sleep)
+    await _connect(host, Named(model.client))
+    await asyncio.wait_for(host.time.stopped.wait(), TIMEOUT_S)
+    status = new_reason()
+    assert host.controller.status != status
+    host.controller.try_again(_card(host.view))
+    assert host.controller.status == "Connecting..."
+    asked = model.asked
+    await _until(lambda: model.asked > asked)
+    assert host.controller.status == status
+    await host.close()
+
+
 async def test_the_status_still_says_that_changes_are_not_asked_about() -> None:
     """The user can send, so the window has to say what a turn may do without asking."""
     host, model = Host(), Model(error=OFF)
@@ -366,6 +402,44 @@ async def test_try_again_sends_the_message_that_found_no_server(typed: str, left
     await host.close()
 
 
+async def test_try_again_sends_that_message_also_when_it_has_to_connect_from_the_start() -> None:
+    host, model = Host(), Model(text_round("Done."), error=OFF)
+    await _connect(host, Named(model.client, model=""))
+    model.error = REJECTED  # so nothing is tried again by itself
+    await host.chat("Make a cube")
+    model.error = None
+    assert host.controller.try_again(_card(host.view), "Make a cube") == ""
+    turn = host.controller.task
+    assert turn is not None
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    assert host.controller.history == (Message.user("Make a cube"), Message.assistant("Done."))
+    await host.close()
+
+
+@pytest.mark.parametrize("then", ["Stop", "New chat"])
+async def test_try_again_does_not_send_what_the_user_took_back(then: str) -> None:
+    """The text is in the prompt, as after a message that found no server. Only the user sends it now."""
+    host, model = Host(), Model(text_round("Done."), error=OFF)
+    await _connect(host, Named(model.client, model=""))
+    if then == "Stop":
+        model.hang()
+        turn = host.send("Make a cube")
+        await asyncio.wait_for(model.waiting.wait(), TIMEOUT_S)
+        host.controller.stop()
+        await asyncio.gather(turn, return_exceptions=True)
+        model.answers.set()
+    else:
+        await host.chat("Make a cube")
+        assert host.controller.new_chat()
+    assert [text for text, _why in host.view.returned] == ["Make a cube"]
+    model.error = None
+    assert host.controller.try_again(_card(host.view), "Make a cube") == "Make a cube"
+    await asyncio.wait_for(host.view.ready.wait(), TIMEOUT_S)
+    assert (host.controller.history, model.requests) == ((), [])
+    assert host.controller.status == READY
+    await host.close()
+
+
 async def test_try_again_connects_when_waiting_did_not_help() -> None:
     """The server rejected the key, so nothing was tried again. Then its owner let it in."""
     host, model = Host(stop_at=inf), Model(error=REJECTED)
@@ -403,6 +477,19 @@ async def test_a_failed_message_can_be_sent_again_over_another_connection() -> N
     await host.close()
 
 
+async def test_after_a_failed_turn_the_server_of_new_settings_has_its_own_card() -> None:
+    """The user changed the address, and nobody answers there either. The first card names the old one."""
+    host, old, new = Host(), Model([LOST]), Model(error=OFF)
+    await _connect(host, Named(old.client))
+    await host.chat("Make a cube")
+    await _connect(host, Named(new.client, base_url="http://gpu.example:8000/v1"))
+    assert [(problem.text.split(":")[0], problem.retry) for problem in host.view.problems] == [
+        ("Nobody answered at localhost", Retry.MESSAGE),
+        ("Nobody answered at gpu.example", Retry.SERVER),
+    ]
+    await host.close()
+
+
 # MCP servers
 
 
@@ -427,6 +514,24 @@ async def test_an_mcp_server_that_does_not_start_is_a_card(tmp_path: Path) -> No
     assert host.controller.try_again(card, "typed") == "typed"
     await asyncio.wait_for(host.view.ready.wait(), TIMEOUT_S)
     assert host.view.problems == ()
+    services = host.connection.services
+    assert services is not None
+    assert "mcp__notes__echo" in services.tool_names
+    await host.close()
+
+
+async def test_try_again_on_the_card_of_an_mcp_server_starts_it_also_while_the_model_is_off(
+    tmp_path: Path,
+) -> None:
+    script = tmp_path / "server.py"
+    config = McpServerConfig("notes", sys.executable, ("-I", str(script), "modern", str(tmp_path / "pid")))
+    host, model = Host(), Model(error=OFF)
+    await _connect(host, Named(model.client, servers=[config]))
+    server, mcp = host.view.problems
+    assert (server.retry, mcp.retry) == (Retry.SERVER, Retry.CONNECTION)
+    shutil.copy(SERVER, script)
+    host.controller.try_again(mcp)
+    await _until(lambda: host.view.problems == (server,))
     services = host.connection.services
     assert services is not None
     assert "mcp__notes__echo" in services.tool_names
@@ -501,6 +606,20 @@ async def test_a_real_server_that_is_off_and_one_without_a_list(caplog: pytest.L
         assert (host.controller.status, host.view.problems) == (READY, ())
         await host.chat("Hello")
         assert host.controller.history[-1] == Message.assistant("Hi.")
+        await host.close()
+
+
+async def test_a_key_that_no_request_can_carry_is_not_ready() -> None:
+    """Nothing got to the server, so it is not known to answer. A message changes nothing about that."""
+    async with _server(("GET", "/v1/models", Script(body='{"data": []}'))) as server:
+        host = Host(stop_at=inf)
+        await _connect(host, Named(base_url=server.base_url, api_key="placeholder\nkey"))
+        why = host.controller.status
+        assert why.startswith("Not connected: unexpected ")
+        assert _card(host.view).fix is Tab.MODEL
+        await host.chat("Hello")
+        assert host.controller.status == why
+        assert (server.requests, host.time.waits) == ([], [])  # waiting cannot change it
         await host.close()
 
 

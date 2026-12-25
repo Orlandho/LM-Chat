@@ -52,6 +52,14 @@ def is_unreachable(error: ProviderError | StreamError) -> bool:
     return error.kind is ProviderErrorKind.NETWORK
 
 
+def never_got_there(error: ProviderError | StreamError) -> bool:
+    """Whether a request may not have left at all, for an address or a key that cannot be sent.
+
+    Of ``ChatProvider.list_models`` it is sure. In a stream, a server can say an unknown error too.
+    """
+    return error.kind is ProviderErrorKind.UNKNOWN and error.status is None
+
+
 class ModelState(StrEnum):
     """Whether the server of the model answers."""
 
@@ -121,7 +129,7 @@ class StatusProbe:
         For a host that is about to say that the user can send a message.
         """
         error = await self._error()
-        return error if error is not None and is_unreachable(error) else None
+        return error if error is not None and (is_unreachable(error) or never_got_there(error)) else None
 
     async def _connection(self) -> tuple[ModelState, str]:
         error = await self._error()
