@@ -352,6 +352,7 @@ class ChatWindow(ChatView, QuestionView):
                 self._settings_frame = ui.Frame(visible=False, build_fn=self._settings.build)
         self._plan = TranscriptPlan(self._canvas)
         self._window.set_width_changed_fn(self._on_width_changed)
+        self._window.set_visibility_changed_fn(self._on_visibility_changed)
         self._filter_sub: int | None = self._filter.add_value_changed_fn(self._on_filter_changed)
         self._prompt_sub: int | None = self._prompt.add_value_changed_fn(self._on_prompt_changed)
         controller.bind_view(self)
@@ -867,6 +868,11 @@ class ChatWindow(ChatView, QuestionView):
         self._canvas.set_width(width - _AROUND_FOLD)
         for button, text, around in self._rows:
             button.text = fitted(text, width - around)
+
+    def _on_visibility_changed(self, visible: bool) -> None:
+        """The user closed the window: they left the settings, so no key and no token stays there."""
+        if not visible:
+            self.close_settings()
 
     def _on_prompt_changed(self, _model: object) -> None:
         self._hint.visible = not self.prompt_text()

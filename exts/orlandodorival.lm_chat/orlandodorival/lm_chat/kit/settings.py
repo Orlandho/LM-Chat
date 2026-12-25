@@ -130,7 +130,7 @@ class _Row:
         self._texts: list[Any] = []
         self._buttons: dict[str, Any] = {}
         self._copied: Any = None  # the model of a text to copy
-        self._brings_question = False
+        self._scroll_to_question: float | None = None  # see ``SettingsPage.way_into_sight``
         self._frame = ui.Frame(height=0)
         with self._frame:
             self._build()
@@ -144,7 +144,7 @@ class _Row:
         if row.question is not None and not asked:
             bottom = cast(float, self._frame.screen_position_y + self._frame.computed_height)
             height = question_height(row.question, self._page.room)
-            self._brings_question = self._page.is_out_of_sight(bottom + height)
+            self._scroll_to_question = self._page.way_into_sight(bottom, height)
         self._frame.set_build_fn(self._build)
         self._frame.rebuild()
 
@@ -453,7 +453,8 @@ class _Row:
 
     def _build_question(self, question: Question) -> None:
         """In amber, below what the click was on: what it means, and two buttons."""
-        with ui.ZStack(height=0, identifier=identifier("question")):
+        card = ui.ZStack(height=0, identifier=identifier("question"))
+        with card:
             ui.Rectangle(name="ask")
             with ui.VStack(height=0):
                 ui.Spacer(height=_CARD_PADDING)
@@ -474,7 +475,7 @@ class _Row:
                                 identifier=identifier(question.cancel.id),
                                 clicked_fn=partial(self._page.press, question.cancel.id),
                             )
-                            confirm = ui.Button(
+                            ui.Button(
                                 question.confirm.label,
                                 name="approve",
                                 width=button_width(question.confirm.label),
@@ -483,9 +484,9 @@ class _Row:
                             )
                     ui.Spacer(width=_CARD_PADDING)
                 ui.Spacer(height=_CARD_PADDING)
-        if self._brings_question:
-            self._brings_question = False
-            confirm.scroll_here_y(1.0)
+        ratio, self._scroll_to_question = self._scroll_to_question, None
+        if ratio is not None:
+            card.scroll_here_y(ratio)
 
 
 class SettingsPage(SettingsView):
@@ -589,9 +590,16 @@ class SettingsPage(SettingsView):
         """How wide a row is."""
         return self._width - 2 * _MARGIN - _SCROLLBAR
 
-    def is_out_of_sight(self, y: float) -> bool:
-        """Whether ``y``, a place on the screen, is below what can be seen of the rows."""
-        return bool(y > self._scroll.screen_position_y + self._scroll.computed_height)
+    def way_into_sight(self, top: float, height: float) -> float | None:
+        """Where ``scroll_here_y`` has to bring what begins at ``top`` on the screen. None: it is in sight.
+
+        Its end goes to the end of what can be seen, or its start to the start if there is no room for all of
+        it: then the user reads before they get to the buttons.
+        """
+        room = cast(float, self._scroll.computed_height)
+        if top + height <= self._scroll.screen_position_y + room:
+            return None
+        return 1.0 if height <= room else 0.0
 
     def edit(self, key: str, value: str | bool) -> None:
         """The user typed or chose ``value`` in the row ``key``."""

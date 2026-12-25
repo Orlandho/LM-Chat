@@ -325,6 +325,14 @@ class TestSettings(omni.kit.test.AsyncTestCase):
         _field("key").model.set_value(_SECRET)
         await press("back")
         self.assertEqual(model.get_value_as_string(), "")
+        await self._open()
+        _field("key").model.set_value(_SECRET)
+        ui.Workspace.get_window(WINDOW_TITLE).visible = False  # what the close button of the window does
+        await ui_test.human_delay(10)
+        self.assertEqual(model.get_value_as_string(), "")
+        self._extension.window.show()
+        await ui_test.human_delay(10)
+        self.assertFalse(self._extension.window.settings_shown())
         page = ui_test.find(in_settings("VStack", "page")).widget
         texts = [str(w.text) for w in seen_widgets(page) if isinstance(w, ui.Label | ui.Button)]
         self.assertNotIn(_SECRET, " ".join(texts))
