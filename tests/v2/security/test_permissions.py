@@ -298,7 +298,7 @@ def test_a_file_gives_no_more_than_each_one_of_its_fields_allows(tmp_path: Path)
 def test_no_code_that_a_model_or_a_client_reaches_changes_the_settings() -> None:
     """Only the logic of the window does, for a click. The chat, the command line and the servers do not.
 
-    ``app.connection`` does it in one method, ``apply_click``. ``app/test_open_window.py`` checks who names that.
+    ``app.connection`` does it in one method, ``apply_click``; ``app/test_open_window.py`` checks who names it.
     """
     changes = {"change", "change_file", "switch_live_server"}
     callers = {
@@ -314,4 +314,6 @@ def test_no_code_that_a_model_or_a_client_reaches_changes_the_settings() -> None
     assert f"{PACKAGE}.app.live" in names  # the switch of the window: the rule can fail
     assert {name.split(".")[2] for name in names} <= {"app", "kit"}
     chat = {f"{PACKAGE}.app.{name}" for name in ("chat", "compose", "connection", "sessions")}
-    assert {caller for caller in callers if caller[0] in chat} == {(f"{PACKAGE}.app.connection", "apply_click")}
+    assert {caller for caller in callers if caller[0] in chat} == {
+        (f"{PACKAGE}.app.connection", "apply_click")
+    }
