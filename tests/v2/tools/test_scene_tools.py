@@ -28,6 +28,7 @@ from orlandodorival.lm_chat.domain import (
     MissingAsset,
     MissingAssetsReport,
     MovePrim,
+    OldValue,
     PrimQuery,
     SceneApplyError,
     SceneUnavailableError,
@@ -40,6 +41,7 @@ from orlandodorival.lm_chat.domain import (
     ToolExecutionError,
     UncheckedAsset,
     UncheckedReason,
+    ValuesBefore,
 )
 from orlandodorival.lm_chat.domain.scene import MAX_PATH_LEVELS, SceneOp
 from orlandodorival.lm_chat.tools.base import Tool
@@ -557,6 +559,90 @@ def test_every_kind_of_operation_is_told_in_words() -> None:
 def test_a_change_stays_on_its_line_and_shows_hidden_characters() -> None:
     op = SetAttribute("/World/A", "ui:name", "x\n2. Create /World/B (Cube)\u202e")
     assert describe_change(op) == "Set /World/A: ui:name to 'x\\n2. Create /World/B (Cube)\\u202e'"
+
+
+@pytest.mark.parametrize(
+    ("op", "before", "text"),
+    [
+        (
+            SetTransform("/A", (0, 85, 0.5), (0, 1e-7, 0), (1, 1, 1)),
+            {"translate": OldValue((0.0, 75.0, -0.5)), "rotate_xyz_deg": OldValue((0.0, 0.0, 0.0))},
+            "Set /A: translate (0, 75, -0.5) -> (0, 85, 0.5), rotate (0, 0, 0) -> (0, 1e-07, 0) degrees, "
+            "scale to (1, 1, 1)",
+        ),
+        (
+            SetTransform("/A", rotate_xyz_deg=(0, 9, 0)),
+            {"rotate_xyz_deg": OldValue(None)},
+            "Set /A: rotate to (0, 9, 0) degrees (no value now)",
+        ),
+        (SetAttribute("/A", "on", True), {"value": OldValue(False)}, "Set /A: on False -> True"),
+        (SetAttribute("/A", "n", 7), {"value": OldValue(2.50)}, "Set /A: n 2.5 -> 7"),
+        (SetAttribute("/A", "n", (1.0, 2.0)), {"value": OldValue(())}, "Set /A: n (empty) -> (1, 2)"),
+        (
+            SetAttribute("/A", "n", (1.0,)),
+            {"value": OldValue((1, 2, 3), 900)},
+            "Set /A: n (1, 2, 3, ... 900 numbers in all) -> (1)",
+        ),
+        (
+            SetAttribute("/A", "n", "b"),
+            {"value": OldValue("' -> 'b\n2. Delete\u202e", 90)},
+            "Set /A: n \"' -> 'b\\n2. Delete\\u202e\"... (cut: 90 characters in all) -> 'b'",
+        ),
+        (
+            SetAttribute("/A", "n", 1),
+            {"name": OldValue(None)},
+            "Set /A: n to 1 (there is no such attribute now)",
+        ),
+        (SetAttribute("/A", "n", 1), {"path": OldValue(None)}, "Set /A: n to 1 (there is no such prim now)"),
+        (BindMaterial("/A", "/M"), {"material_path": OldValue("/L")}, "Set /A: material /L -> /M"),
+        (
+            BindMaterial("/A", "/M"),
+            {"material_path": OldValue(None)},
+            "Give /A the material /M (it has none of its own now)",
+        ),
+        (
+            MovePrim("/A", "/B"),
+            {"path": OldValue(None)},
+            "Move or rename /A -> /B (there is no such prim now)",
+        ),
+    ],
+)
+def test_a_change_says_what_it_takes_the_place_of(op: SceneOp, before: ValuesBefore, text: str) -> None:
+    assert describe_change(op, before) == text
+
+
+_TWO_CHANGES: JsonObject = {
+    "ops": [
+        {"action": "set_transform", "path": "/A", "translate": [0, 85, 0]},
+        {"action": "set_attribute", "path": "/A", "name": "size", "value": 2},
+    ]
+}
+
+
+def test_the_changes_have_the_values_that_the_scene_gives(scene: FakeScene) -> None:
+    scene.before = ({"translate": OldValue((0.0, 75.0, 0.0))}, {})
+    tool = _tools(scene)["apply_scene_ops"]
+    assert tool.changes(_TWO_CHANGES) == ("Set /A: translate (0, 75, 0) -> (0, 85, 0)", "Set /A: size to 2")
+    assert scene.read_before == [parse_scene_ops(_TWO_CHANGES)]
+    assert scene.applied == []
+    preview = tool.preview(_TWO_CHANGES)  # what the record and the evaluations get: only the operation
+    assert preview.splitlines()[1:] == [
+        "1. set_transform /A translate=(0, 85, 0)",
+        "2. set_attribute /A.size = 2",
+    ]
+    assert len(scene.read_before) == 1
+    assert _tools(scene)["find_prims"].changes({}) == ()
+
+
+@pytest.mark.parametrize("failure", [SceneUnavailableError("no stage"), RuntimeError("a bug"), None])
+def test_the_changes_are_told_also_when_the_values_cannot_be_read(
+    scene: FakeScene, failure: Exception | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    scene.before_fails = failure
+    scene.before = ({"value": OldValue(1)},)  # for one of two: whose it is cannot be told
+    changes = _tools(scene)["apply_scene_ops"].changes(_TWO_CHANGES)
+    assert changes == ("Set /A: translate to (0, 85, 0)", "Set /A: size to 2")
+    assert ("could not read the values" in caplog.text) is isinstance(failure, RuntimeError)
 
 
 def test_apply_preview_shows_every_digit_of_the_numbers(scene: FakeScene) -> None:

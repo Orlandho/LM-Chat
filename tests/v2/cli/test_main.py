@@ -65,6 +65,7 @@ from .helpers import (
 )
 
 CRATE_DEF = 'def Cube "Crate"'
+LAMP, LAMP_INTENSITY = "/World/Lighting/WorkstationLight", 25000  # as in the example stage
 
 
 class Terminal(io.StringIO):
@@ -124,6 +125,27 @@ def test_without_a_terminal_a_write_is_denied_and_the_file_is_untouched(tmp_path
     assert "denied: stdin is not a terminal" in run.err.getvalue()
     assert "stage changes: denied (stdin is not a terminal)" in run.err.getvalue()
     assert "key: none" in run.err.getvalue()
+
+
+def test_the_question_says_what_the_value_was_before(tmp_path: Path) -> None:
+    """The second batch is asked about after the first one was made."""
+    lamp = {"action": "set_attribute", "path": LAMP, "name": "inputs:intensity"}
+    batches = [apply_call(f"c{value}", {**lamp, "value": value}, {**lamp, "value": 1}) for value in (3000, 7)]
+    provider = FakeProvider(*map(tool_round, batches), text_round("Dimmed."))
+    run = Run(tmp_path, provider, stdin=Terminal("y\nn\n"))
+
+    assert run("--prompt", "Dim the light") == EXIT_OK
+
+    lines = run.err.getvalue().splitlines()
+    at = [index for index, line in enumerate(lines) if line.startswith("[approval]")]
+    assert [lines[index + 1 : index + 4] for index in at] == [
+        [
+            "  2 scene op(s), applied all or nothing as one undo step:",
+            f"  1. Set {LAMP}: inputs:intensity {old} -> {new}",
+            f"  2. Set {LAMP}: inputs:intensity {new} -> 1",
+        ]
+        for old, new in ((LAMP_INTENSITY, 3000), (1, 7))
+    ]
 
 
 def test_the_rule_for_no_window_does_not_approve_for_the_command_line(tmp_path: Path) -> None:
