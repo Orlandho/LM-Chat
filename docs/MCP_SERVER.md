@@ -77,7 +77,8 @@ server, with an option in the configuration of the client, or for all of them, i
 | `save_on_exit` | `false` | `--save-on-exit`, `--no-save-on-exit` | Saves at the end what is not saved. Only for a server with `--save-to`; without it, nothing is saved, and it is no error |
 
 - **The risk of `allow_writes` in the settings:** every AI client that starts this server, for any scene, can then
-  change the scene in memory without a click in LM Chat. Whether the client asks you is up to the client. A file on
+  change the scene in memory without a click in LM Chat. Whether the client asks you is up to the client. That
+  includes the changes that the window always asks about, such as the code of a Script Node. A file on
   the disk changes only with `--save-to`, and only that file. To let one client change one scene, use the option
   `--allow-writes` instead. Use `--read-only` where a server must never change anything.
 - **The order:** the option, then the settings file, then the default. The file is the one of `--settings FILE`, else
