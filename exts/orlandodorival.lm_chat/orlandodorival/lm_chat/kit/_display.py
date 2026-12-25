@@ -42,6 +42,11 @@ def _characters(text: str) -> int:
     return sum(2 if unicodedata.east_asian_width(character) in "WF" else 1 for character in text)
 
 
+def text_width(text: str) -> float:
+    """How wide ``text`` is on one line, in points. A high estimate."""
+    return _characters(text) * CHARACTER_PX
+
+
 def fitted(text: str, width: float, *, keep_end: bool = False) -> str:
     """``text`` on one line that fits in ``width`` points: what is too much becomes "...".
 

@@ -41,16 +41,20 @@ Startup:
        the window says about it: the opt-in itself compares stages when it is used.
 
     5. ``app.live.LiveController``, the MCP server that lets another AI work on the open stage, and
-       ``kit.live.LivePanel``, what the user sees of it. It has its own gateway and its own questions,
-       and starts only if the settings say so. That is read with ``connectOnStartup`` too. It closes with
-       the services.
+       ``kit.live.LivePanel``, its questions to the user. It has its own gateway, and starts only if the
+       settings say so. That is read with ``connectOnStartup`` too. It closes with the services.
+
+    6. ``app.settings_panel.SettingsController``, what the gear of the window opens (``kit.settings`` draws
+       it). It reads nothing until then. What the user applies there goes through ``Connection.apply_click``,
+       and what the file allows and this window does not use, through ``Connection.use_waiting``: those two
+       are for clicks of the user, and no other code of this module may name them.
 
 Without a window (LMCHAT-104): the setting ``/exts/orlandodorival.lm_chat/window`` is ``auto``, ``on`` or
 ``off`` (``kit._window_setting``), and is read when the extension starts. By default there is a window if the
 app has an interface. Without one, the agent works the same, and:
 
-- ``kit.window``, ``kit.approval`` and ``kit.live``, the modules that draw, are not imported. They are
-  imported in ``_create_window`` and nowhere else, so this module never needs ``omni.ui``
+- ``kit.window``, ``kit.settings``, ``kit.approval`` and ``kit.live``, the modules that draw, are not
+  imported. They are imported in ``_create_window`` and nowhere else, so this module never needs ``omni.ui``
   (``tests/v2/test_import_boundaries.py`` checks it);
 - there is nobody to ask, so the factory gets None as the approval gate, and the settings decide
   (``app.compose.build_services``): by default every change is refused;
@@ -132,10 +136,11 @@ from ..app.log_view import LogView
 from ..app.sessions import open_saved_chats
 from ..app.settings import ActivityLog, AppSettings
 from ..app.settings_in_use import SettingsInUse
+from ..app.settings_panel import SettingsController
 from ..app.status import AgentStatus, ModelState
 from ..app.window_approval import WindowApproval
 from ..providers.presets import create_provider
-from ..tools.mcp import kill_all_now
+from ..tools.mcp import McpServerState, kill_all_now
 from ._window_setting import MAIN_WINDOW_EXTENSIONS, UI_EXTENSION, WINDOW_SETTING, plan_window
 from .python_executor import KitPythonExecutor
 from .scene_gateway import KitSceneGateway, unregister_commands
@@ -196,7 +201,7 @@ class DefaultServiceFactory(ServiceFactory):
         asks: bool = True,
     ) -> None:
         self._given = settings
-        self._in_use = SettingsInUse(settings_path, asks=asks)
+        self._in_use = SettingsInUse(settings_path, asks=asks, has_gear=asks)
         self._provider_factory = provider_factory
 
     @property
@@ -327,8 +332,8 @@ def _drive_until_done(task: asyncio.Task[None], timeout_s: float) -> bool:
     return task.done()
 
 
-async def _wait_for(*tasks: asyncio.Task[None]) -> None:
-    await asyncio.gather(*tasks, return_exceptions=True)
+async def _wait_for(*tasks: asyncio.Task[None] | None) -> None:
+    await asyncio.gather(*(task for task in tasks if task is not None), return_exceptions=True)
 
 
 class LMChatExtension(omni.ext.IExt):
@@ -341,17 +346,18 @@ class LMChatExtension(omni.ext.IExt):
         self._exit_done = False
         self._closing: asyncio.Task[None] | None = None
         self._session_approval = SessionApproval(KitSceneGateway().stage_key)
-        self._approval: WindowApproval | None = None
+        self._approval = WindowApproval(self._session_approval) if _wants_window() else None
         self._window: ChatWindow | None = None
         sessions, notice = open_saved_chats(wanted=_flag(SAVE_HISTORY_SETTING))
         self._controller = ChatController(sessions, self._session_approval)
         self._live = LiveController(KitSceneGateway(), lambda: self._controller.busy)
         self._live_panel: LivePanel | None = None
-        if _wants_window():
-            self._create_window()
+        self._settings: SettingsController | None = None
+        self._connection = Connection(self._controller, self._approval)
+        if self._approval is not None:
+            self._create_window(self._approval)
         else:
             self._controller.bind_view(LogView())
-        self._connection = Connection(self._controller, self._approval)
         self._controller.restore_latest()
         if notice:
             self._controller.notify(notice)
@@ -380,15 +386,27 @@ class LMChatExtension(omni.ext.IExt):
             self.connect(DefaultServiceFactory(asks=self._approval is not None))
             self._live.start()
 
-    def _create_window(self) -> None:
-        """Import the modules that draw, and create the approval gate and the window in which it asks."""
+    def _create_window(self, approval: WindowApproval) -> None:
+        """Import the modules that draw, and create the window, in which ``approval`` asks."""
         from .live import LivePanel  # noqa: PLC0415 - needs omni.ui
         from .window import ChatWindow  # noqa: PLC0415 - needs omni.ui
 
-        self._approval = WindowApproval(self._session_approval)
-        self._live_panel = LivePanel(self._live)
-        self._window = ChatWindow(self._controller, self._live_panel.build, approval=self._approval)
+        self._settings = SettingsController(
+            live=self._live,
+            mcp_servers=self._mcp_servers,
+            change_settings=self._connection.apply_click,
+            on_saved=self._connection.follow_settings,
+            waiting=self._connection.look_for_waiting,
+            use_waiting=self._connection.use_waiting,
+        )
+        self._window = ChatWindow(self._controller, approval=approval, settings=self._settings)
+        self._live_panel = LivePanel(self._live, self._window.show_other_ais)
         self._live.bind_view(self._live_panel)
+
+    def _mcp_servers(self) -> tuple[McpServerState, ...]:
+        """How the MCP servers of the chat are doing now."""
+        services = self._connection.services
+        return () if services is None or services.status is None else services.status.mcp_servers
 
     def on_shutdown(self) -> None:
         """Release every resource created in ``on_startup``."""
@@ -410,10 +428,11 @@ class LMChatExtension(omni.ext.IExt):
     def _release_services(self) -> asyncio.Task[None]:
         """Cancel the turn and the connection and start closing the services. Idempotent."""
         if self._closing is None:
+            check = None if self._settings is None else self._settings.close()
             services, live = self._connection.close(), self._live.close()
             if self._approval is not None:
                 self._approval.close()
-            self._closing = asyncio.ensure_future(_wait_for(services, live))
+            self._closing = asyncio.ensure_future(_wait_for(services, live, check))
         return self._closing
 
     def _close_for_exit(self) -> None:
@@ -466,12 +485,21 @@ class LMChatExtension(omni.ext.IExt):
 
     @property
     def live_panel(self) -> LivePanel:
-        """What the user sees of ``live``.
+        """The questions of ``live`` to the user.
 
         Raises:
             RuntimeError: the extension runs without a window.
         """
-        return _of_the_window(self._live_panel, "section for other AIs")
+        return _of_the_window(self._live_panel, "questions of other AIs")
+
+    @property
+    def settings(self) -> SettingsController:
+        """What the gear of the window opens.
+
+        Raises:
+            RuntimeError: the extension runs without a window.
+        """
+        return _of_the_window(self._settings, "settings panel")
 
     @property
     def approval(self) -> WindowApproval:

@@ -32,6 +32,7 @@ from omni.kit import ui_test
 from ...app.live import LiveController
 from ...app.live_setup import HIDDEN_TOKEN
 from ...app.live_token import TOKEN_FILE, TokenStore
+from ...app.panel_state import Tab
 from ...app.settings import SETTINGS_PATH_VARIABLE
 from ...domain.scene import CreatePrim
 from ...live_server.host import DENIED_TEXT, NOT_ASKED_TEXTS, REPEATED_TEXT, STAGE_CHANGED_TEXT
@@ -40,11 +41,12 @@ from ...live_server.questions import NotAsked
 from ..extension import EXIT_CLOSE_TIMEOUT_S, LMChatExtension, get_extension
 from ..live import NOTICE_TITLE, QUESTION_TITLE
 from ..scene_gateway import KitSceneGateway
-from ..window import WINDOW_TITLE
+from ..window import OTHER_AIS_ON, WINDOW_TITLE
 from .test_acceptance import (
     _prim_exists,  # pyright: ignore[reportPrivateUsage]
     _undo_steps,  # pyright: ignore[reportPrivateUsage]
 )
+from .test_settings import click_in_settings, field_text, is_ticked, press, text_in_settings
 from .test_smoke import (
     FakeServiceFactory,
     ScriptedProvider,
@@ -74,8 +76,8 @@ _TOOLS = {
 }
 
 
-def _in_section(kind: str, name: str) -> str:
-    return f"{WINDOW_TITLE}//Frame/**/{kind}[*].identifier=='lm_chat_live{name}'"
+_OTHER_AIS = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_other_ais'"
+_LINES = ("live.claude_code", "live.codex", "live.codex_token")
 
 
 def _in_question(kind: str, name: str) -> str:
@@ -94,6 +96,11 @@ def _require(value: _T | None, what: str) -> _T:
 
 def _token_in(folder: Path) -> str:
     return _require(TokenStore(folder / TOKEN_FILE).read(), "token")
+
+
+def _lines() -> tuple[str, ...]:
+    """The lines to paste, as the settings show them: for Claude Code, for Codex, and for its token."""
+    return tuple(field_text(name) for name in _LINES)
 
 
 async def _follow(live: LiveController) -> None:
@@ -164,6 +171,7 @@ class TestLiveServer(omni.kit.test.AsyncTestCase):
 
     async def tearDown(self) -> None:
         """Turn the server off, which puts away an open question, and delete the folder."""
+        self._extension.window.close_settings()
         live = self._extension.live
         live.switch(on=False)
         if live.task is not None:  # None after the extension was started again
@@ -194,13 +202,20 @@ class TestLiveServer(omni.kit.test.AsyncTestCase):
 
         await asyncio.wait_for(click(), timeout=20)
 
+    async def _open_settings(self) -> None:
+        """Press what the header of the chat says, which leads to the tab MCP."""
+        await ui_test.find(_OTHER_AIS).click()
+        await ui_test.human_delay(10)
+        self.assertTrue(self._extension.window.settings_shown())
+        self.assertIs(self._extension.settings.state.tab, Tab.MCP)
+
     def _assert_nothing_changed(self) -> None:
         self.assertFalse(_prim_exists(_BOX))
         self.assertEqual(_undo_steps(), 0)
         self.assertNotIn(True, _window_visibility(QUESTION_TITLE))
 
     async def test_another_ai_lists_the_tools_and_reads_the_open_stage(self) -> None:
-        """Reads bring no question. The section shows who was there."""
+        """Reads bring no question. The settings show who was there."""
         KitSceneGateway().apply((CreatePrim("/OnTheStage", "Xform"),))
         tools = (await self._ai.request("tools/list", {}))["tools"]
         self.assertEqual({tool["name"] for tool in tools}, _TOOLS)
@@ -209,9 +224,8 @@ class TestLiveServer(omni.kit.test.AsyncTestCase):
         self.assertIn("/OnTheStage", text)
 
         self.assertIsNone(self._extension.live_panel.question)
-        ui_test.find(_in_section("CollapsableFrame", "")).widget.collapsed = False
-        await ui_test.human_delay()
-        activity: str = ui_test.find(_in_section("Label", "_activity")).widget.text
+        await self._open_settings()
+        activity = text_in_settings("live.activity", "help")
         self.assertIn("kit test 1", activity)
         self.assertIn("scene_snapshot", activity)
 
@@ -238,7 +252,7 @@ class TestLiveServer(omni.kit.test.AsyncTestCase):
         self.assertFalse(_prim_exists(_BOX))
 
     async def test_a_denied_change_does_nothing_and_is_not_asked_twice(self) -> None:
-        """The second time the user is not asked, until they press the button in the section.
+        """The second time the user is not asked, until they press the button in the settings.
 
         The last question is answered with the button that turns the server off.
         """
@@ -250,9 +264,8 @@ class TestLiveServer(omni.kit.test.AsyncTestCase):
 
         again = await asyncio.wait_for(self._ai.make_box(), timeout=10)  # it would time out if asked
         self.assertEqual(again, (False, REPEATED_TEXT))
-        ui_test.find(_in_section("CollapsableFrame", "")).widget.collapsed = False
-        await ui_test.human_delay()
-        await ui_test.find(_in_section("Button", "_ask_again")).click()
+        await self._open_settings()
+        await click_in_settings("Button", "live.ask_again")
         answer = self._ai.make_box()
         await self._question()
         await self._click("stop")
@@ -322,40 +335,65 @@ class TestLiveServer(omni.kit.test.AsyncTestCase):
         done, text = await self._ai.call("scene_snapshot", {})
         self.assertTrue(done, text)
 
-    async def test_the_section_shows_the_token_only_when_asked_and_has_the_switch(self) -> None:
-        """A button makes a new token. The switch in the window is the one in the settings file."""
+    async def test_the_settings_show_the_token_only_when_asked_and_have_the_switch(self) -> None:
+        """A button makes a new token. The token does not stay behind when the user leaves."""
         extension = self._extension
         url = _require(extension.live.url, "address")
         token = _token_in(self._folder)
-        ui_test.find(_in_section("CollapsableFrame", "")).widget.collapsed = False
-        await ui_test.human_delay()
-        ui_test.find(_in_section("CollapsableFrame", "_setup")).widget.collapsed = False
-        await ui_test.human_delay()
-        status: str = ui_test.find(_in_section("Label", "_status")).widget.text
-        self.assertIn(url, status)
-        for line in extension.live_panel.lines():
+        await self._open_settings()
+        self.assertIn(url, text_in_settings("live.status", "help"))
+        for line in _lines():
             self.assertNotIn(token, line)
 
-        await ui_test.find(_in_section("Button", "_show_token")).click()
-        claude_code, codex, codex_token = extension.live_panel.lines()
+        await click_in_settings("Button", "live.token")
+        claude_code, codex, codex_token = _lines()
         self.assertIn(url, claude_code)
         self.assertIn(token, claude_code)
         self.assertNotIn(token, codex)
         self.assertIn(token, codex_token)
-        await ui_test.find(_in_section("Button", "_hide_token")).click()
-        self.assertIn(HIDDEN_TOKEN, extension.live_panel.lines()[0])
-        await ui_test.find(_in_section("Button", "_new_token")).click()
-        await ui_test.find(_in_section("Button", "_confirm_new_token")).click()
+        await click_in_settings("Button", "live.token")
+        self.assertIn(HIDDEN_TOKEN, _lines()[0])
+        await click_in_settings("Button", "live.token")
+        await press("back")
+        self.assertEqual(_lines(), ("", "", ""))  # the page is only hidden
+        await self._open_settings()
+        self.assertIn(HIDDEN_TOKEN, _lines()[0])
+
+        await click_in_settings("Button", "live.new_token")
+        self.assertEqual(_token_in(self._folder), token)  # not yet: it asks first
+        await click_in_settings("Button", "confirm")
         await _follow(extension.live)
         self.assertNotEqual(_token_in(self._folder), token)
 
-        await ui_test.find(_in_section("CheckBox", "_switch")).click()
+        await click_in_settings("CheckBox", "live_server.enabled")
+        self.assertIsNotNone(extension.live.url)  # until Apply
+        await press("apply")
         await _follow(extension.live)
         self.assertIsNone(extension.live.url)
         saved = json.loads((self._folder / "settings.json").read_text(encoding="utf-8"))
-        self.assertEqual(saved, {"live_server": {"enabled": False, "port": 0}})
+        self.assertEqual(saved["live_server"], {"enabled": False, "port": 0})
         with self.assertRaises(aiohttp.ClientConnectionError):
             await self._ai.request("tools/list", {})
+
+    async def test_the_chat_says_that_the_server_is_on(self) -> None:
+        """Only while it is. The button of a question that turns it off shows in the settings too."""
+        extension = self._extension
+        await ui_test.human_delay(10)
+        header = ui_test.find(_OTHER_AIS).widget
+        self.assertEqual(header.text, OTHER_AIS_ON)
+        self.assertGreater(header.computed_height, 10)
+        await self._open_settings()
+        self.assertTrue(is_ticked("live_server.enabled"))
+        answer = self._ai.make_box()
+        await self._question()
+        self.assertTrue(extension.window.settings_shown())  # it has a window of its own
+        await self._click("stop")
+        await asyncio.wait_for(answer, timeout=10)
+        await _follow(extension.live)
+        await ui_test.human_delay(10)
+        self.assertFalse(is_ticked("live_server.enabled"))
+        self.assertFalse(extension.window.other_ais_shown())
+        await press("back")
 
     async def test_the_extension_closes_with_a_question_open(self) -> None:
         """In less time than Kit gets at exit. Nothing is left running, and nothing changed."""

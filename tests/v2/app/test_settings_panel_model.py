@@ -413,6 +413,47 @@ def test_a_typed_key_is_only_for_the_provider_and_the_server_that_the_user_saw(
     assert not panel.row("key").typed
 
 
+def test_the_state_names_a_typed_key_on_every_tab_until_it_is_saved_or_dropped(tmp_path: Path) -> None:
+    """The window keeps the text of a field while the state names it, and empties it at once after that."""
+    panel = Panel(tmp_path)
+    for way, key in enumerate(("one", "two", "three", "four")):
+        assert panel.state.typed == ()
+        panel.go(Tab.MODEL).set("key", f"placeholder-{key}")
+        assert panel.state.typed == ("key",)
+        assert panel.go(Tab.LIMITS).state.typed == ("key",)
+        if way == 0:
+            assert panel.apply() == SAVED
+        elif way == 1:
+            panel.press("discard")
+        elif way == 2:
+            panel.go(Tab.MODEL).set("provider", "Ollama")
+        else:
+            panel.controller.leave()
+            panel.controller.open()
+    assert panel.state.typed == ()
+
+
+def test_a_key_stays_typed_while_a_question_takes_the_place_of_the_panel(tmp_path: Path) -> None:
+    """It was not the user who left. No click counts meanwhile, and no second one waits after it."""
+    panel = Panel(tmp_path)
+    panel.set("key", KEY)
+    panel.press("key.save")
+    panel.set("key", OTHER_KEY)
+    panel.press("key.remove")
+    assert panel.question is not None
+    states = len(panel.view.states)
+    panel.controller.leave(typed_stays=True)
+    assert len(panel.view.states) == states + 1  # one more, without the question and with the key
+    assert (panel.question, panel.state.typed) == (None, ("key",))
+    panel.press("key.save")
+    assert OTHER_KEY not in str(panel.keys)  # no click counts meanwhile
+    panel.controller.open()
+    assert (panel.question, panel.state.typed) == (None, ("key",))
+    panel.press("key.save")
+    assert panel.keys == {"LM Studio": {"key": OTHER_KEY, "server": "http://localhost:1234"}}
+    assert panel.state.typed == ()
+
+
 @pytest.mark.parametrize("key", ["two\nlines", "\x07"])
 def test_a_key_that_cannot_be_one_stays_typed(tmp_path: Path, key: str) -> None:
     panel = Panel(tmp_path)

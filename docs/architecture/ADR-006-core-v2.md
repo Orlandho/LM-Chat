@@ -53,7 +53,7 @@ The extension stays a single Kit extension with one Python package,
 | `cli` | A second host of `build_services`: the agent on a USD file with usd-core, a terminal approval gate, and a headless session API for scripts. Never imports `omni` or `carb`; reaches `pxr` only through `scene`. `kit` does not import it. Added in LMCHAT-37. | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
 | `mcp_server` | Serves the scene tools on a USD file to MCP clients, over stdio. No model and no agent loop. The only layer that uses the MCP Python SDK, an optional extra; Kit does not load it, so the SDK's conflict with Kit's packages does not apply. Added in LMCHAT-40. | `domain`, `scene`, `tools`, `agent` (the tool executor and the untrusted-data envelope), and one module of `app`, `settings_file`, only from its `main` ([why](#the-settings-of-the-mcp-server-for-a-file)) |
 | `live_server` | Serves the scene tools on the stage that is open in Omniverse to MCP clients of the same computer, over HTTP. Runs inside Kit, so it is written on aiohttp, without the SDK, but it does not know Kit. Its own host asks the user about each change, with a gate that has nothing to do with that of the chat. Added in LMCHAT-81. | `domain`, `scene` (the port), `tools`, `agent` (the tool executor, the approval port and the untrusted-data envelope) |
-| `kit` | The single `IExt` and Kit-side wiring, the omni.ui window, Kit adapters. Until #163 it also held the settings and history stores, and until LMCHAT-88 the logic of the window. What the window draws, its texts and its colors are in modules without Kit (`_plan`, `_transcript`, `_display`, `_theme`; LMCHAT-82). | everything except `cli` and `mcp_server` |
+| `kit` | The single `IExt` and Kit-side wiring, the omni.ui window, Kit adapters. Until #163 it also held the settings and history stores, and until LMCHAT-88 the logic of the window. What the window draws, its texts and its colors are in modules without Kit (`_plan`, `_transcript`, `_display`, `_theme`; LMCHAT-82; `_settings_plan`; LMCHAT-129). | everything except `cli` and `mcp_server` |
 
 Three hard rules apply on top of the layering:
 
@@ -209,8 +209,8 @@ Since LMCHAT-104 the extension also runs in a Kit app without an interface.
   so in an app with an interface nothing changes. NVIDIA
   [allows this](https://github.com/NVIDIA-Omniverse/kit-app-template/blob/main/templates/apps/kit_service/README.md#customization)
   for an extension that a headless service also uses, if its imports are guarded too.
-- Only `kit/window.py`, `kit/approval.py` and `kit/live.py` import `omni.ui`, and `kit/extension.py` imports them only when
-  it creates the window. A test checks it on the source.
+- Only `kit/window.py`, `kit/settings.py`, `kit/approval.py` and `kit/live.py` import `omni.ui`, and `kit/extension.py`
+  imports them only when it creates the window. A test checks it on the source.
 - The setting `/exts/orlandodorival.lm_chat/window` is `auto`, `on` or `off`. `auto` looks for what the
   window needs, never for a Kit version or for `--no-window`, which keeps the interface.
 - Without a window the approval gate is None: `build_services` puts in its place the rule that the user chose

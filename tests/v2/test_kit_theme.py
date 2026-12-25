@@ -11,6 +11,7 @@ from xml.etree import ElementTree
 import pytest
 
 from orlandodorival.lm_chat.kit import _theme as theme
+from orlandodorival.lm_chat.kit._settings_plan import TONES
 from orlandodorival.lm_chat.kit._theme import STYLE
 
 from .package_scan import EXT_ROOT, PACKAGE_DIR
@@ -47,6 +48,7 @@ BEHIND = {
     "Label::ask_detail": _color("Rectangle::ask_box", "background_color"),
     "Label::waiting": theme.BAR,
     "Label::hint": _color("Rectangle::prompt", "background_color"),
+    "Label::placeholder": _color("Rectangle::field", "background_color"),
 }
 
 
@@ -81,6 +83,12 @@ def test_every_button_can_be_read_also_with_the_mouse_on_it(label: str) -> None:
         (theme.SECONDARY, theme.ASK_CARD),  # the folded arguments in the card
         (theme.ASK_TEXT, _color("Button::deny:disabled", "background_color")),
         (theme.APPROVE_TEXT, _color("Button::approve:disabled", "background_color")),
+        (theme.SEND_TEXT, _color("Button::send:disabled", "background_color")),
+        (theme.TEXT, _color("Button:disabled", "background_color")),
+        (_color("ComboBox"), _color("ComboBox", "background_color")),
+        (_color("ComboBox", "secondary_selected_color"), _color("ComboBox", "selected_color")),
+        *((_color(f"Label::{name}"), theme.BAR) for name in TONES.values()),  # the line next to Apply
+        *((_color(f"Label::{name}"), theme.BAR) for name in ("row", "note")),  # an MCP server in the list
     ],
 )
 def test_the_rest_can_be_read_too(text: int, background: int) -> None:
@@ -96,6 +104,8 @@ def test_the_arrow_of_a_folded_line_has_the_color_of_its_text() -> None:
 def test_errors_notices_and_answers_do_not_look_alike() -> None:
     kinds = ["Label", "Label::error", "Label::notice", "Label::tool", "Label::reasoning"]
     assert len({_color(kind) for kind in kinds}) == len(kinds)
+    of_a_row = ["Label::row", "Label::help", "Label::good", "Label::error", "Label::risk", "Label::note"]
+    assert len({_color(kind) for kind in of_a_row}) == len(of_a_row)
 
 
 @pytest.mark.parametrize(
@@ -104,6 +114,7 @@ def test_errors_notices_and_answers_do_not_look_alike() -> None:
         ("window", {"Label::hint", "Rectangle::user", "Button::send", "Field::prompt", "Label::waiting"}),
         ("approval", {"Label::ask_title", "Label::ask_warning", "CheckBox::ask", "Button::approve"}),
         ("live", {"Label::ask_title", "Label::ask_warning", "Button::approve", "Button::deny"}),
+        ("settings", {"Label::row", "Field::over", "CheckBox::option", "Button::tab", "Button::tab_open"}),
     ],
 )
 def test_every_name_that_is_drawn_has_a_style(name: str, some: set[str]) -> None:
@@ -120,8 +131,9 @@ def test_every_name_that_is_drawn_has_a_style(name: str, some: set[str]) -> None
             continue
         kind = function.removeprefix("ui.").replace("StringField", "Field")
         for option in node.keywords:
-            if option.arg == "name" and isinstance(option.value, ast.Constant):
-                used.add(f"{kind}::{option.value.value}")
+            if option.arg == "name":  # also "one if ... else another"
+                names = [node.value for node in ast.walk(option.value) if isinstance(node, ast.Constant)]
+                used |= {f"{kind}::{one}" for one in names if one}
     assert some <= used
     assert used <= STYLE.keys(), sorted(used - STYLE.keys())
 
@@ -131,8 +143,8 @@ def test_a_text_to_approve_has_the_same_box_whether_it_scrolls_or_not() -> None:
         assert STYLE["Rectangle::ask_box"][look] == STYLE["ScrollingFrame::ask"][look]
 
 
-def test_the_buttons_of_a_question_look_different_while_no_click_counts() -> None:
-    for button in ("Button::approve", "Button::deny"):
+def test_a_button_looks_different_while_no_click_counts() -> None:
+    for button in ("Button::approve", "Button::deny", "Button::send", "Button"):
         assert _color(f"{button}:disabled", "background_color") != _color(button, "background_color")
 
 

@@ -125,7 +125,7 @@ def test_loading_the_extension_does_not_import_omni_ui() -> None:
     assert "omni.ui" not in _loaded_with(f"{PACKAGE}.kit.extension")
     # The rule can fail: it sees through the package, and these modules are what the window needs.
     assert "omni.usd" in _loaded_with(f"{PACKAGE}.kit.extension")
-    drawing = {f"{PACKAGE}.kit.approval", f"{PACKAGE}.kit.live", f"{PACKAGE}.kit.window"}
+    drawing = {f"{PACKAGE}.kit.{name}" for name in ("approval", "live", "settings", "window")}
     assert all("omni.ui" in _loaded_with(name) for name in drawing)
     outside_tests = {m.name for m in MODULES if "omni.ui" in m.imports and ".kit.tests" not in m.name}
     assert outside_tests == drawing

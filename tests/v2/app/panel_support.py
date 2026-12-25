@@ -8,6 +8,7 @@ import json
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from pathlib import Path
+from typing import Self
 
 from orlandodorival.lm_chat.app._settings_rebase import Path as FieldPath
 from orlandodorival.lm_chat.app._settings_rebase import changed
@@ -113,7 +114,7 @@ class Panel:
 
     # The user
 
-    def go(self, tab: Tab) -> Panel:
+    def go(self, tab: Tab) -> Self:
         self.controller.choose_tab(tab)
         return self
 

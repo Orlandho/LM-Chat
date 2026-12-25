@@ -199,6 +199,19 @@ def test_apply_on_another_tab_goes_through_a_form_that_is_not_done(tmp_path: Pat
     assert _servers(panel.go(Tab.MCP)).keys() == {"files", "docs"}
 
 
+def test_the_state_names_the_value_of_a_variable_while_it_is_typed(tmp_path: Path) -> None:
+    panel = _panel(tmp_path)
+    panel.press("server.new")
+    panel.set("server.variable", "TOKEN")
+    panel.set("server.value", "placeholder-value")
+    assert panel.go(Tab.MODEL).state.typed == ("server.value",)
+    panel.controller.leave(typed_stays=True)
+    panel.controller.open()
+    assert panel.go(Tab.MCP).state.typed == ("server.value",)
+    panel.press("server.add_variable")
+    assert panel.state.typed == ()
+
+
 def test_the_value_of_a_variable_does_not_stay_behind(tmp_path: Path) -> None:
     panel = Panel(tmp_path, {"mcp_servers": [DOCS]}).go(Tab.MCP)
     panel.press("server:docs:0:edit")
@@ -387,6 +400,44 @@ async def test_another_port_does_not_turn_on_what_another_program_turned_on(
     assert (live.state.on, live.url) == (False, None)
 
 
+async def test_the_button_of_a_question_that_turns_the_server_off_shows_in_the_panel(
+    tmp_path: Path, live: LiveController
+) -> None:
+    """``LiveController.switch`` is that button. It writes the file, and what is not applied yet stays."""
+    panel = Panel(tmp_path, {"live_server": {"enabled": True, "port": 0}}, live=live).go(Tab.LIMITS)
+    live.start()
+    await _settled(live)
+    panel.set("budgets.max_repairs", "4")
+    live.switch(on=False)
+    await _settled(live)
+    assert panel.go(Tab.MCP).row("live_server.enabled").value is False
+    assert panel.row("live.status").buttons == ()
+    assert panel.go(Tab.LIMITS).row("budgets.max_repairs").value == "4"
+    assert panel.apply() == SAVED
+    assert panel.saved["live_server"] == {"enabled": False, "port": 0}
+
+
+@pytest.mark.parametrize("on", [True, False])
+async def test_what_another_omniverse_chose_for_the_server_is_one_click_away(
+    tmp_path: Path, live: LiveController, on: bool
+) -> None:
+    """The switch shows the file. This Omniverse can be the other way round, and then a button says so."""
+    panel = Panel(tmp_path, {"live_server": {"enabled": not on, "port": 0}}, live=live).go(Tab.MCP)
+    live.start()
+    if not on:
+        await _settled(live)
+    panel.write({"live_server": {"enabled": on, "port": 0}})
+    panel.controller.open()
+    assert (panel.row("live_server.enabled").value, live.state.on) == (on, not on)
+    (button,) = panel.row("live.status").buttons
+    assert button.label == ("Turn it on here" if on else "Turn it off here")
+    panel.press(button.id)
+    await _settled(live)
+    assert (live.url is not None) is on
+    assert panel.row("live.status").buttons == ()
+    assert panel.saved["live_server"] == {"enabled": on, "port": 0}
+
+
 async def test_the_token_is_shown_only_when_asked_and_goes_with_the_panel(
     tmp_path: Path, live: LiveController
 ) -> None:
@@ -398,11 +449,13 @@ async def test_the_token_is_shown_only_when_asked_and_goes_with_the_panel(
     assert token in str(panel.row("live.claude_code").value)
     assert token in str(panel.row("live.codex_token").value)
     assert token not in repr(panel.state)
-    panel.controller.leave()
-    assert token not in json.dumps([str(row.value) for row in panel.state.rows])
-    assert token not in str(panel.view.values.values())  # the window let go of it too
-    panel.controller.open()
-    assert token not in json.dumps([str(row.value) for row in panel.state.rows])
+    for typed_stays in (False, True):  # also if a question takes the place of the panel
+        panel.controller.leave(typed_stays=typed_stays)
+        assert token not in json.dumps([str(row.value) for row in panel.state.rows])
+        assert token not in str(panel.view.values.values())  # the window let go of it too
+        panel.controller.open()
+        assert token not in json.dumps([str(row.value) for row in panel.state.rows])
+        panel.press("live.token")
 
     panel.press("live.new_token")
     row = panel.question
