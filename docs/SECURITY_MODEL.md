@@ -654,7 +654,7 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
   stage that is not open any more goes away (`test_window_card.py`).
 - What the question says about the value of now is what is there when each change of a batch has its turn, or it is not
   said: checked with 150 random batches on a stage with references, a class, animation and a stronger layer
-  (`tests/v2/scene/test_usd_before.py`).
+  (`tests/v2/scene/test_usd_before_batches.py`).
 - With two real stages, approving `apply_scene_ops` or `run_python` after opening the second
   one changes neither. When approved code opens the second one, the next edit asks, also with
   an approval for the session, and changes only that one.
