@@ -346,7 +346,7 @@ class StageServer:
 
     def _look(self) -> None:
         """Before a call: only read from now on, if the user does not allow changes any more."""
-        allowed = self._still_allowed()  # asked always: the host also reads its other settings then
+        allowed = self._still_allowed()  # asked always: the host also says in the log what waits
         if self._allow_writes and not allowed:
             self._allow_writes = False
             self._gate.take_away()
