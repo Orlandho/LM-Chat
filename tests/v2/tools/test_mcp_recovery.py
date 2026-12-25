@@ -608,10 +608,32 @@ async def test_a_slow_server_that_cannot_be_used_is_a_failure_only_when_it_faile
         assert (state.runs, state.starting) == (False, False)
         assert "supports none of" in state.problem
         assert len(_logged(caplog, logging.WARNING)) == 1
-        await time.stopped.wait()
+        await _until(time.stopped.is_set)
         assert time.waits == [GRACE_S, 5]  # it is tried again, as one that failed at once
     finally:
         await hub.aclose()
+
+
+async def test_a_server_that_answers_and_has_not_listed_its_tools_is_still_starting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listing = asyncio.Event()
+    list_tools = McpSession.list_tools
+
+    async def note_and_list(self: McpSession, timeout_s: float) -> tuple[RemoteTool, ...]:
+        listing.set()
+        return await list_tools(self, timeout_s)
+
+    monkeypatch.setattr(McpSession, "list_tools", note_and_list)
+    hub = _hub(Time(), _server("s", tmp_path, mode="modern+listless"))
+    hub.request_timeout_s = 120.0
+    try:
+        assert await hub.start(GRACE_S) == ()
+        await _until(listing.is_set)
+        assert hub.states == (McpServerState("s", False, 0, starting=True),)
+    finally:
+        await hub.aclose()
+    assert all(map(has_ended, map(int, _lines("s", "starts", tmp_path))))
 
 
 async def test_the_time_to_start_counts_from_the_start_and_not_from_the_end_of_the_grace(
