@@ -1,6 +1,10 @@
 # Move the blue box
 
-The [industrial cell](../../stages/gemini_industrial_cell.usda) with its blue box, `/World/DynamicPayloads/Payload_Blue`, moved from (1, -1.5, 0.8) to (2, 0.5, 1.2).
+The [industrial cell](../../stages/gemini_industrial_cell.usda) with its blue box, `/World/DynamicPayloads/Payload_Blue`, moved from (1, -1.5, 0.8) to (2, 0.5, 1.2). It is in the air there, on the other side of the conveyor.
+
+![The cell with the blue box in the air, away from the orange one](move-blue-box.jpg)
+
+*Drawn from the shapes in the file. It is not a screenshot of Omniverse.*
 
 ## Request
 

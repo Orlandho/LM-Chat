@@ -1,6 +1,10 @@
 # Add a cube at the origin
 
-The [industrial cell](../../stages/gemini_industrial_cell.usda) with a new cube, `/World/Test`, at (0, 0, 0). It has the default size of USD, 2 m, so half of it is below the level of the floor.
+The [industrial cell](../../stages/gemini_industrial_cell.usda) with a new cube, `/World/Test`, at (0, 0, 0). It has the default size of USD, 2 m, so half of it is below the level of the floor, and the rest hides most of the robot.
+
+![The cell with a big grey cube where the robot is](add-cube-at-origin.jpg)
+
+*Drawn from the shapes in the file. It is not a screenshot of Omniverse.*
 
 ## Request
 

@@ -1,6 +1,10 @@
 # Add a 1 m orange crate
 
-The [industrial cell](../../stages/gemini_industrial_cell.usda) with a new 1 m cube, `/World/Crate`. It stands on the floor, at (3, 0, 0.5), and has the orange material of the scene.
+The [industrial cell](../../stages/gemini_industrial_cell.usda) with a new 1 m cube, `/World/Crate`. It stands on the floor beside the conveyor, at (3, 0, 0.5), and has the orange material of the scene.
+
+![The cell with an orange crate beside the conveyor](add-1m-orange-crate.jpg)
+
+*Drawn from the shapes in the file. It is not a screenshot of Omniverse.*
 
 ## Request
 
