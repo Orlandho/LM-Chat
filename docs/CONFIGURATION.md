@@ -714,7 +714,7 @@ With Python on, the model also has `add_scene_script`, which keeps a program in 
 - The model is not offered the tool, and a call of it is refused.
 - **No program of a scene runs,** also not one that you approved before or one that comes with a file. You are not asked
   about it. When the scene plays, the chat says which program did not run and that Python is off. Everything else in the
-  scene goes on: keys, physics and reactions need no Python.
+  scene goes on: animation, physics and reactions need no Python.
 - A program that runs when you turn Python off goes on until the scene stops: press Stop. If you turn it off while an answer
   is being written, a program that you approved before can still start until your next message.
 
@@ -930,7 +930,7 @@ when a box comes near it and closes when it goes away".
   that it is off.
 - **A program in a scene that you open** asks before it runs, the first time that the scene plays, with its code. Your yes is
   for that code, until you close Omniverse. After a no it does not ask again until you open another stage.
-- **Who needs LM Chat:** keys and physics are standard USD, and work in every program that plays them. Reactions and
+- **Who needs LM Chat:** animation and physics are standard USD, and work in every program that plays them. Reactions and
   programs only run where LM Chat is on ([why](architecture/overview.md#why-lm-chat-runs-the-logic-itself)).
 - The [command line](CLI.md) plays the same scenes, without physics.
 - What a scene from somebody else can do, and what it cannot:

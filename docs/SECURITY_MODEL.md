@@ -366,7 +366,8 @@ one trigger: another object that comes near, a key, a click, or another object t
 layer that is thrown away, and the other layers of the stage cannot be edited, so code that writes there fails and says so.
 Code with all the rights of the process can do this all the same:
 
-- unlock those layers, and write to them. It then changes the scene for good, and neither Stop nor Ctrl+Z takes it back;
+- unlock those layers, and write to them. It then changes the scene for good: Stop does not take it back, and in
+  Omniverse neither does Ctrl+Z;
 - change the layer of a file that the scene references, which is not locked. That change is in memory until somebody
   saves it;
 - write and delete files, use the network, start programs, and change the settings of Omniverse;
@@ -375,9 +376,10 @@ Code with all the rights of the process can do this all the same:
 A program has no time limit. One whose `update` does not end freezes Omniverse. In the CLI, Ctrl-C stops it. `sys.exit()`,
 `exit()` and `quit()` end the program and not Omniverse, and a program that fails is stopped while the others go on.
 
-**`play_scene` presses the buttons Play, Pause and Stop.** Nothing that it does stays in the scene, and it still asks as a
-change does, because Play starts what the scene brought with it: keys, physics, reactions, programs that were approved, and
-whatever else runs with the timeline, such as an Action Graph or a Script Node, with the rules of Omniverse for these.
+**`play_scene` presses the buttons Play, Pause and Stop.** Nothing that it does stays in the scene, and it still asks as
+a change does, because Play starts what the scene brought with it: animation, physics, reactions, programs that were
+approved, and whatever else runs with the timeline, such as an Action Graph or a Script Node, with the rules of
+Omniverse for these.
 
 - The approval for the session covers it, and so does `approve-writes`. It starts no program that the user did not approve.
 - **Turning on the physics engine always asks,** also with those two. If the scene has a dynamic body and `omni.physx`
