@@ -143,7 +143,7 @@ The window and the CLI read the same variables, so a server or a container needs
 | `LM_CHAT_APPROVAL_WITHOUT_WINDOW` | What is approved where there is [no window to ask in](#approvals-without-a-window): `deny-all` or `approve-writes` | The CLI ignores it, and has `--ask`, `--approve-writes` and `--deny-all` |
 | `LM_CHAT_ACTIVITY_LOG` | [The record of what the agent did](#what-the-agent-did): `text`, `json` or `off` | `--activity-log` |
 | `LM_CHAT_ACTIVITY_DETAIL` | `true` adds the texts of errors to that record | none |
-| `LM_CHAT_STORAGE_PATH` | The folder of the saved chats, instead of `~/.lm_chat/sessions`. The CLI saves no chats | none |
+| `LM_CHAT_STORAGE_PATH` | The folder of the saved chats, instead of `~/.lm_chat/sessions`. The CLI saves no chats, but it can [list, export and import](CLI.md) those | none |
 | `OPENAI_API_KEY` and the others of the table above, or those in `api_key_env` | API keys | none |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | The [proxy](#proxy) for the connection to the model | none |
 
@@ -889,3 +889,23 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
   the end of a turn, at turn 50 and at turn 500. 2.0.2 took 8 ms and 52 ms, and the window waited for it. The
   whole turn, without the time of the model, took 1.1 to 1.4 times as long at turn 500 as at turn 50; what
   still grows is the building of the request. The memory of the process grew by 2%.
+
+### Export and import a chat
+
+- **Export this chat,** below the list of **Chats**, writes the open chat to a new file in the folder `exports`, next
+  to the saved chats. It has what the window shows, also a turn that is not saved yet. The whole path is in a notice,
+  and in a field from which you can copy it. **Open folder** opens that folder in the file manager.
+- The file has all that you, the model, the scene and the tools said in the chat, and none of the keys of your settings.
+  Look at it before you send it to somebody.
+- **Import a chat** asks for the path of such a file. You can paste it with the quotes that Windows puts around it. A
+  name without a folder is a file in `exports`. The chat is added as a new one and opens. None is replaced, also if you
+  import the same file twice.
+- The model gets all of an imported chat with your next message, so
+  [import only those of people that you trust](SECURITY_MODEL.md#imported-chats). What the chat says was approved gives
+  no permission.
+- A file of LM Chat 2.x or 1.x can be imported, up to 10 MB and 50,000 messages and tool calls, and 2.0.2 can import
+  those that you export here. Of any other file, a notice says in one sentence why not, and nothing changes. An export
+  that is larger than that says so.
+- Neither is done while a turn runs. The [command line](CLI.md) has `--list-chats`, `--export-chat` and `--import-chat`
+  for the same chats.
+- There is no file dialog: those of Kit are extensions of their own, and an app may not have them.

@@ -42,6 +42,26 @@ window in Omniverse too. The main options:
 | `--json` | One JSON object per event on stdout (format in `cli/output.py`). | none |
 | `--activity-log text`, `json` or `off` | [One line on stderr for each turn and each tool call](CONFIGURATION.md#what-the-agent-did): the time, the tokens, who approved and how it ended, without keys or texts of the chat. By default there is none, unless the settings file or `LM_CHAT_ACTIVITY_LOG` asks for it. What goes to stdout does not change. | `activity_log` |
 
+**Saved chats.** A session here is not saved as a chat. These options work on the
+[chats that the window saves](CONFIGURATION.md#saved-chats-in-the-kit-window), without a stage, a model or settings:
+
+| Option | Effect |
+|---|---|
+| `--list-chats` | One line for each chat, the newest first: its id, title, date and number of messages. |
+| `--export-chat ID --to FILE` | Write that chat to a file. An existing file is replaced only with `--overwrite`. |
+| `--import-chat FILE` | Add the chat of an exported file as a new one, with a new id. It never replaces a chat. |
+
+```bash
+python -m orlandodorival.lm_chat.cli --list-chats
+python -m orlandodorival.lm_chat.cli --export-chat <id> --to table.json
+python -m orlandodorival.lm_chat.cli --import-chat table.json
+```
+
+The file has all that the user and the scene said in the chat, and none of the keys of the settings: look at it before
+you send it to somebody. [What can be imported](CONFIGURATION.md#export-and-import-a-chat). With `--json`, each chat is
+one object of the type `chat`, `chat_exported` or `chat_imported`. The chats are in `~/.lm_chat/sessions`, or in the
+folder of `LM_CHAT_STORAGE_PATH`. Omniverse can be open: click **Refresh** there to see an imported chat.
+
 **Servers and containers.** `LM_CHAT_PROVIDER`, `LM_CHAT_BASE_URL`, `LM_CHAT_MODEL` and
 `LM_CHAT_SETTINGS_PATH` replace the settings file, and `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` name
 the proxy: see [CONFIGURATION.md](CONFIGURATION.md#environment-variables). An option wins over its
@@ -114,7 +134,7 @@ and that turn is not sent again either.
 | Code | Meaning |
 |---|---|
 | 0 | Ok. A chat that ends with `/quit` gives 0 even if a turn in it failed. |
-| 1 | Runtime error, or a save that failed. |
+| 1 | Runtime error, a save that failed, or a saved chat that could not be exported or imported. |
 | 2 | Usage error. |
 | 3 | Incomplete: a `--prompt` turn used up its tool round or repair budget, even if the model then answered, or ended with a tool call written as text instead of an answer. The changes you approved are still saved when `--save` or `--save-as` is given. |
 | 130 | Interrupted. |

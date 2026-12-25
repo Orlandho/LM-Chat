@@ -581,6 +581,23 @@ Other limits:
   because its code can have left a listener that edits the stage. If a layer cannot be put back
   exactly, the undo fails with an error.
 
+## Imported chats
+
+An exported chat can come from somebody else, so what it says is input from outside (`app/chat_files.py`, LMCHAT-57):
+
+- LM Chat reads one regular file of up to 10 MB, with up to 50,000 messages and tool calls. Anything else is refused,
+  and the saved chats stay as they were.
+- No path in the file is used. The chat gets a new id, so it cannot take the place of another one.
+- What it says that was done or approved is only its history. An approval for the session ends when the chat opens, and
+  each change is asked as in any chat. With `stage_changes` `approve-writes`, plain changes are made without asking here
+  too.
+- The model gets all of it with the next message, and it can hold instructions to the model, written as if the user had
+  said them or as the result of a tool. The mark "Untrusted output" is only there if the file has it. So import only the
+  chats of people that you trust.
+
+An exported file has no key of the settings, because no saved chat has one. It has what the user typed and what the
+scene and the tools said.
+
 ## Secrets
 
 - `repr` hides secrets:
@@ -635,8 +652,8 @@ Other limits:
   through a proxy. The user and the password of a proxy go only to the proxy, and they are in no error,
   log or `repr`; an error page of the proxy is redacted. `~/.netrc` is not read, because aiohttp would send
   a password from it to the model server.
-- The settings file, `provider_keys.json`, the chat session files and the index of their titles, `index.cache`,
-  have mode `0o600` in a `0o700` directory (`app/_files.py`). They are written atomically, except that a save
+- The settings file, `provider_keys.json`, the chat session files, those that you export and the index of their titles,
+  `index.cache`, have mode `0o600` in a `0o700` directory (`app/_files.py`). They are written atomically, except that a save
   adds a line at the end of its chat. Two processes that share the folder never use the same temporary file. On
   Windows these modes are best effort; the files live in the user's profile.
 - **Keys in a file are plain text,** in `provider_keys.json` and in the settings file. The permissions of the file keep
