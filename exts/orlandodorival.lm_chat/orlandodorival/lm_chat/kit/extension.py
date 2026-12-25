@@ -62,7 +62,7 @@ app has an interface. Without one, the agent works the same, and:
 Kit's log has a line for each turn and each tool call, with a window too (``app.activity``), unless the
 settings turn that off.
 
-Shutdown (extension disabled): cancel the running turn, deny any open approval prompt,
+Shutdown (extension disabled): cancel the running turn, deny an open approval question,
 close the window, then await ``McpHub.aclose`` and ``ChatProvider.aclose`` in a task on
 Kit's loop (``LMChatExtension.closing``; ``Connection.close``), and unregister the Kit command of
 ``kit.scene_gateway``. No undo group can be open at that point: ``atomic_undo_group``
@@ -132,6 +132,7 @@ from ..app.log_view import LogView
 from ..app.sessions import open_saved_chats
 from ..app.settings import ActivityLog, AppSettings
 from ..app.status import AgentStatus, ModelState
+from ..app.window_approval import WindowApproval
 from ..providers.presets import create_provider
 from ..tools.mcp import kill_all_now
 from ._window_setting import MAIN_WINDOW_EXTENSIONS, UI_EXTENSION, WINDOW_SETTING, plan_window
@@ -139,7 +140,6 @@ from .python_executor import KitPythonExecutor
 from .scene_gateway import KitSceneGateway, unregister_commands
 
 if TYPE_CHECKING:  # they import omni.ui, which an app without an interface does not have
-    from .approval import KitApprovalGate
     from .live import LivePanel
     from .window import ChatWindow
 
@@ -335,7 +335,7 @@ class LMChatExtension(omni.ext.IExt):
         self._exit_done = False
         self._closing: asyncio.Task[None] | None = None
         self._session_approval = SessionApproval(KitSceneGateway().stage_key)
-        self._approval: KitApprovalGate | None = None
+        self._approval: WindowApproval | None = None
         self._window: ChatWindow | None = None
         sessions, notice = open_saved_chats(wanted=_flag(SAVE_HISTORY_SETTING))
         self._controller = ChatController(sessions, self._session_approval)
@@ -375,14 +375,13 @@ class LMChatExtension(omni.ext.IExt):
             self._live.start()
 
     def _create_window(self) -> None:
-        """Import the modules that draw, and create the approval gate and the window."""
-        from .approval import KitApprovalGate  # noqa: PLC0415 - needs omni.ui
+        """Import the modules that draw, and create the approval gate and the window in which it asks."""
         from .live import LivePanel  # noqa: PLC0415 - needs omni.ui
         from .window import ChatWindow  # noqa: PLC0415 - needs omni.ui
 
-        self._approval = KitApprovalGate(self._session_approval)
+        self._approval = WindowApproval(self._session_approval)
         self._live_panel = LivePanel(self._live)
-        self._window = ChatWindow(self._controller, self._live_panel.build)
+        self._window = ChatWindow(self._controller, self._live_panel.build, approval=self._approval)
         self._live.bind_view(self._live_panel)
 
     def on_shutdown(self) -> None:
@@ -469,13 +468,13 @@ class LMChatExtension(omni.ext.IExt):
         return _of_the_window(self._live_panel, "section for other AIs")
 
     @property
-    def approval(self) -> KitApprovalGate:
-        """The approval gate shared by every connection: the one that asks in a prompt window.
+    def approval(self) -> WindowApproval:
+        """The approval gate shared by every connection: the one that asks in the chat window.
 
         Raises:
             RuntimeError: the extension runs without a window, so there is nobody to ask.
         """
-        return _of_the_window(self._approval, "approval prompt")
+        return _of_the_window(self._approval, "approval gate")
 
     @property
     def services(self) -> Services | None:

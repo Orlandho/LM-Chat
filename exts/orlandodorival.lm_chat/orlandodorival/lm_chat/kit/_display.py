@@ -59,6 +59,12 @@ def fitted(text: str, width: float, *, keep_end: bool = False) -> str:
     return f"{_start_of(text, room - tail).rstrip(' ,')}{_CUT}{end.lstrip()}"
 
 
+def wrapped_lines(text: str, width: float) -> int:
+    """How many lines ``text`` takes in a label that wraps, ``width`` points wide. A high estimate."""
+    room = max(int(width / CHARACTER_PX), 1)
+    return sum(max(1, -(-_characters(line) // room)) for line in text.split("\n"))
+
+
 def _start_of(text: str, room: int) -> str:
     """The first characters of ``text``, as many as fit in ``room``."""
     taken = 0

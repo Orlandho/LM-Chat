@@ -72,7 +72,15 @@ from ..domain.messages import Message, Role
 from .history import SessionSummary
 from .sessions import SessionManager
 
-__all__ = ["CLOSE_WAIT_S", "CONNECTING", "DISCARD_LABEL", "END_NOTICES", "ChatController", "ChatView"]
+__all__ = [
+    "CLOSE_WAIT_S",
+    "CONNECTING",
+    "DISCARD_LABEL",
+    "END_NOTICES",
+    "THINKING",
+    "ChatController",
+    "ChatView",
+]
 
 _LOG = logging.getLogger(__name__)
 
@@ -91,6 +99,9 @@ END_NOTICES: dict[TurnEndReason, str] = {
 
 CONNECTING = "Connecting..."
 """The status while the agent is built."""
+
+THINKING = "Thinking..."
+"""The status while a turn runs."""
 
 _CANNOT_SEND = "Cannot send yet."
 _NOT_SENT = "The message was not sent."
@@ -618,7 +629,7 @@ class ChatController:
 
     async def _run_turn(self, loop: AgentLoop, user_message: Message) -> None:
         self._waiting = ""
-        self.set_status("Thinking...")
+        self.set_status(THINKING)
         all_shown = self._render(lambda view: view.turn_started(user_message.content))
         if not all_shown:
             self.notify(_NOT_ALL_SHOWN)

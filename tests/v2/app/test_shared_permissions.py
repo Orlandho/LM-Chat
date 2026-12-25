@@ -4,8 +4,8 @@
 
 The settings file, the controller, the connection, the agent graph, the tools and the MCP server process are
 the real ones, put together as in ``kit/extension.py``. The model is scripted, ``FakeScene`` stands for the
-stage, and ``WindowGate`` for the prompt: it asks ``SessionApproval`` first, as ``KitApprovalGate`` of
-``kit/approval.py`` does. The command line has its own tests in ``tests/v2/cli``.
+stage, and ``WindowGate`` for the card: it asks ``SessionApproval`` first, as ``WindowApproval`` of
+``app/window_approval.py`` does. The command line has its own tests in ``tests/v2/cli``.
 """
 
 from __future__ import annotations

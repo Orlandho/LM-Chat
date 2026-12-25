@@ -15,6 +15,11 @@ both without Kit, where pytest covers them. The colors are in ``_theme``. Here i
     - omni.ui cannot show some text: all of it goes through ``displayable``. Any other error is
       logged and reported in a notice by the controller (``ChatController._render``).
     - While stage changes are approved for the session, a row says so and "Ask again" withdraws it.
+    - The approval of a change is asked in a card at the end of the chat (``approval.ApprovalCard``). When it
+      comes up, the window comes to the front, and what was typed stays. While it waits, the header and the
+      status say so, a new line of the chat does not push it away, and "Show it" leads back to it.
+      ``app.window_approval`` decides all of it: here is only how it is drawn, and where it is now
+      (``question_sight``).
     - In a narrow window, a ``ui.Label`` wraps. A button and a folded line cannot, so their text is cut to the
       width of the window (``_display.fitted``), again each time it changes.
 """
@@ -32,14 +37,18 @@ from ..agent.events import AgentEvent
 from ..app.chat import DISCARD_LABEL, ChatController, ChatView
 from ..app.history import SessionSummary
 from ..app.sessions import describe_session, filter_sessions
+from ..app.window_approval import Question, QuestionView, Sight, WindowApproval, status_while_asking
 from ..domain.messages import Message
 from ._display import CHARACTER_PX, displayable, fitted
 from ._plan import Canvas, Item, Shape, TranscriptPlan
 from ._theme import SETTINGS_ICON, STYLE, WINDOW_STYLE
+from .approval import ApprovalCard
 
 WINDOW_TITLE = "LM Chat"
 PROMPT_HINT = "Ask about the stage"
 NO_MODEL = "No model"
+WAITING_TITLE = "Waiting for you"
+"""In the header, in place of the name and the model, while a question is open."""
 
 _WIDTH = 480
 _MARGIN = 10
@@ -51,12 +60,14 @@ _GEAR_WIDTH = 34
 _DELETE_WIDTH = 60
 _CONFIRM_WIDTH = 66
 _CANCEL_WIDTH = 60
+_SHOW_WIDTH = 64
 _SCROLLBAR = 12
 _BUTTON_PADDING = 14
 # What is not text in a window, in each line whose text has to fit: the rest is for the text.
 _AROUND_MODEL = _MARGIN + 58 + _CHATS_WIDTH + _NEW_WIDTH + _GEAR_WIDTH + 6 * _GAP + _BUTTON_PADDING
 _AROUND_FOLD = 2 * _MARGIN + _SCROLLBAR + 28  # the arrow
 _AROUND_CHAT = 2 * _MARGIN + _SCROLLBAR + _BUTTON_PADDING
+_AROUND_CARD = 2 * _MARGIN + _SCROLLBAR
 
 
 @contextmanager
@@ -182,19 +193,25 @@ class _Fold:
 
 
 class _TranscriptCanvas(Canvas):
-    """Draws the items of the chat, in the current omni.ui container. ``width`` is for the folded lines."""
+    """Draws the items of the chat, in the current omni.ui container. ``width`` is for the folded lines.
+
+    Below them there is room for the card of a question, so that it is always the last thing, also when a
+    notice comes while it waits.
+    """
 
     def __init__(self, width: float) -> None:
-        with (
-            ui.ScrollingFrame(
-                horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
-                identifier="lm_chat_transcript_scroll",
-            ),
-            _margins(),
-        ):
+        self._scroll = ui.ScrollingFrame(
+            horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
+            identifier="lm_chat_transcript_scroll",
+        )
+        with self._scroll, _margins(), ui.VStack(height=0, spacing=10):
             self._column = ui.VStack(height=0, spacing=10, identifier="lm_chat_transcript")
+            self._card_room = ui.VStack(height=0, visible=False)
         self._width = width
         self._drawn: dict[Item, _Text | _Fold] = {}
+        self._card: ApprovalCard | None = None
+        self.card_in_sight = True
+        """Whether a line that comes above the card brings it into sight again. Not while the user reads."""
 
     def clear(self) -> None:
         """See ``Canvas.clear``."""
@@ -208,7 +225,10 @@ class _TranscriptCanvas(Canvas):
         with self._column:
             drawn = _Fold(item, self._width) if item.folds else _Text(item)
         self._drawn[item] = drawn
-        drawn.scroll_here()
+        if self._card is None:
+            drawn.scroll_here()
+        elif self.card_in_sight:
+            self._card.scroll_here(end=False)
 
     def changed(self, item: Item) -> None:
         """See ``Canvas.changed``."""
@@ -224,12 +244,46 @@ class _TranscriptCanvas(Canvas):
         """The text of each block of ``item``, as shown now."""
         return self._drawn[item].texts()
 
+    @property
+    def card(self) -> ApprovalCard | None:
+        """The card of the question that is open."""
+        return self._card
 
-class ChatWindow(ChatView):
+    def show_card(self, question: Question, approval: WindowApproval, width: float) -> None:
+        """Draw the card, ``width`` points wide, and scroll to its start."""
+        self.hide_card()
+        self._card_room.visible = True
+        with self._card_room:
+            self._card = ApprovalCard(question, approval, width)
+        self.card_in_sight = True
+        self._card.scroll_here(end=False)
+
+    def hide_card(self) -> None:
+        """Take the card away."""
+        card, self._card = self._card, None
+        if card is not None:
+            card.destroy()
+        self._card_room.visible = False
+        self._card_room.clear()
+
+    def sight(self) -> Sight:
+        """Where the card is, if the window shows the chat."""
+        if self._card is None:
+            return Sight(None)
+        below = cast(float, self._scroll.scroll_y_max - self._scroll.scroll_y)
+        room = cast(float, self._scroll.computed_height)
+        return Sight(self._card.place, below=below, height=self._card.height, room=room)
+
+
+class ChatWindow(ChatView, QuestionView):
     """The ``LM Chat`` window: header, saved chats, transcript, status, prompt, Send, Stop.
 
-    ``build_section`` draws one more section, below the saved chats (``kit.live``). ``on_settings`` is what
-    the gear does, and ``on_model`` a click on the name of the model. Without them, neither is drawn.
+    ``build_section`` draws one more section, below the saved chats (``kit.live``). ``approval`` asks the
+    user in this window. ``on_settings`` is what the gear does, and ``on_model`` a click on the name of the
+    model. Without them, neither is drawn.
+
+    Whatever takes the place of the chat in this window has to make room for it in ``show_question``, and
+    while it is there, ``question_sight`` has to say that the card cannot be seen.
     """
 
     def __init__(
@@ -237,6 +291,7 @@ class ChatWindow(ChatView):
         controller: ChatController,
         build_section: Callable[[], None] | None = None,
         *,
+        approval: WindowApproval | None = None,
         on_settings: Callable[[], None] | None = None,
         on_model: Callable[[], None] | None = None,
     ) -> None:
@@ -253,6 +308,8 @@ class ChatWindow(ChatView):
         self._session_list: ui.Frame | None = None
         self._model = ""
         self._pill: ui.Button | None = None
+        self._approval = approval
+        self._status_text = ""
         self._window = ui.Window(WINDOW_TITLE, width=_WIDTH, height=640, padding_x=0, padding_y=0)
         self._width = cast(float, self._window.width)
         self._window.frame.set_style(WINDOW_STYLE)
@@ -266,21 +323,15 @@ class ChatWindow(ChatView):
             self._canvas = _TranscriptCanvas(self._width - _AROUND_FOLD)
             self._build_discard_offer()
             self._build_approval_row()
-            with _margins():
-                self._status = ui.Label(
-                    "",
-                    name="status",
-                    height=0,
-                    word_wrap=True,
-                    hide_text_after_hash=False,
-                    identifier="lm_chat_status",
-                )
+            self._build_status()
             self._build_prompt()
         self._plan = TranscriptPlan(self._canvas)
         self._window.set_width_changed_fn(self._on_width_changed)
         self._filter_sub: int | None = self._filter.add_value_changed_fn(self._on_filter_changed)
         self._prompt_sub: int | None = self._prompt.add_value_changed_fn(self._on_prompt_changed)
         controller.bind_view(self)
+        if approval is not None:
+            approval.bind_view(self)
 
     def _build_header(
         self, on_model: Callable[[], None] | None, on_settings: Callable[[], None] | None
@@ -289,7 +340,10 @@ class ChatWindow(ChatView):
             ui.Rectangle(name="bar")
             with ui.HStack(spacing=_GAP):
                 ui.Spacer(width=_MARGIN - _GAP)
-                ui.Label("LM Chat", name="title", width=0)
+                self._title = ui.Label("LM Chat", name="title", width=0)
+                self._waiting = ui.Label(
+                    WAITING_TITLE, name="waiting", width=0, visible=False, identifier="lm_chat_waiting"
+                )
                 if on_model is not None:
                     self._pill = ui.Button(
                         "", name="pill", width=0, identifier="lm_chat_model", clicked_fn=on_model
@@ -388,6 +442,26 @@ class ChatWindow(ChatView):
             )
             ui.Spacer(width=_MARGIN - 8)
 
+    def _build_status(self) -> None:
+        with _margins(), ui.HStack(height=0, spacing=8):
+            self._status = ui.Label(
+                "",
+                name="status",
+                height=0,
+                word_wrap=True,
+                hide_text_after_hash=False,
+                identifier="lm_chat_status",
+            )
+            self._show_it = ui.Button(
+                "Show it",
+                width=_SHOW_WIDTH,
+                height=24,
+                visible=False,
+                tooltip="Go to the question",
+                identifier="lm_chat_show_question",
+                clicked_fn=self._on_show_question,
+            )
+
     def _build_prompt(self) -> None:
         with ui.ZStack(height=0):
             ui.Rectangle(name="bar")
@@ -477,6 +551,21 @@ class ChatWindow(ChatView):
         shown: bool = self._stop.visible
         return shown
 
+    def status_text(self) -> str:
+        """The status line, as shown now."""
+        text: str = self._status.text
+        return text
+
+    def question_ready(self) -> bool:
+        """True while a click on the buttons of a question counts."""
+        card = self._canvas.card
+        return card is not None and card.ready
+
+    def way_back_shown(self) -> bool:
+        """True while the window offers to go back to the question."""
+        shown: bool = self._show_it.visible
+        return shown
+
     def show(self) -> None:
         """Make the window visible and focused."""
         self._window.visible = True
@@ -485,6 +574,8 @@ class ChatWindow(ChatView):
     def destroy(self) -> None:
         """Detach from the controller and release the window."""
         self._controller.bind_view(None)
+        if self._approval is not None:
+            self._approval.bind_view(None)
         # These callbacks refer back to this object; left in place, they keep the window alive.
         if self._filter_sub is not None:
             self._filter.remove_value_changed_fn(self._filter_sub)
@@ -493,6 +584,7 @@ class ChatWindow(ChatView):
             self._prompt.remove_value_changed_fn(self._prompt_sub)
             self._prompt_sub = None
         self._plan.clear()
+        self._canvas.hide_card()
         self._canvas.clear()
         self._rows.clear()
         self._chats = None
@@ -504,7 +596,8 @@ class ChatWindow(ChatView):
 
     def set_status(self, text: str) -> None:
         """See ``ChatView.set_status``."""
-        self._status.text = displayable(text)
+        self._status_text = text
+        self._show_status()
 
     def turn_started(self, user_text: str) -> None:
         """See ``ChatView.turn_started``. The oldest turns make room for this one if there are too many."""
@@ -562,7 +655,54 @@ class ChatWindow(ChatView):
         """See ``ChatView.show_busy``."""
         self._stop.visible = busy
 
+    # QuestionView
+
+    def show_question(self, question: Question) -> None:
+        """See ``QuestionView.show_question``."""
+        if self._approval is None:
+            raise RuntimeError("a question for a window that has no gate")
+        self._canvas.show_card(question, self._approval, self._width - _AROUND_CARD)
+        self._show_waiting(True)
+        self.show()
+
+    def question_sight(self) -> Sight:
+        """See ``QuestionView.question_sight``."""
+        if not self._window.visible:  # it is, also behind another tab: this is what its close button does
+            return Sight(None, closed=True)
+        return self._canvas.sight()
+
+    def update_question(self, *, ready: bool, out_of_sight: bool) -> None:
+        """See ``QuestionView.update_question``."""
+        if self._canvas.card is not None:
+            self._canvas.card.set_ready(ready)
+        self._canvas.card_in_sight = not out_of_sight
+        self._show_it.visible = out_of_sight
+
+    def scroll_to_question(self, *, end: bool) -> None:
+        """See ``QuestionView.scroll_to_question``."""
+        if self._canvas.card is not None:
+            self._canvas.card.scroll_here(end=end)
+
+    def hide_question(self) -> None:
+        """See ``QuestionView.hide_question``."""
+        self._canvas.hide_card()
+        self._show_waiting(False)
+
     # Rendering
+
+    def _show_waiting(self, waiting: bool) -> None:
+        """Say in the header and in the status that the user has to answer, or stop saying it."""
+        self._waiting.visible = waiting
+        self._title.visible = not waiting
+        if self._pill is not None:
+            self._pill.visible = not waiting
+        self._show_it.visible = False
+        self._show_status()
+
+    def _show_status(self) -> None:
+        asking = self._canvas.card is not None
+        text = status_while_asking(self._status_text) if asking else self._status_text
+        self._status.text = displayable(text)
 
     def _fit_model(self) -> None:
         if self._pill is not None:  # its end says more than its middle: the size, or the version
@@ -637,6 +777,10 @@ class ChatWindow(ChatView):
 
     def _on_stop(self) -> None:
         self._controller.stop()
+
+    def _on_show_question(self) -> None:
+        if self._approval is not None:
+            self._approval.lead_back()
 
     def _on_chats(self) -> None:
         if self._chats is not None:

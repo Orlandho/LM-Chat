@@ -985,9 +985,9 @@ _TOOL_METHODS = {"preview", "must_ask", "run"}
 _NOT_A_TOOL = {
     ("agent.approval", "request.must_ask"),
     ("agent.tool_calling_loop", "outcome.run"),  # a ReadyCall
+    ("app.window_approval", "request.must_ask"),
     ("cli.main", "asyncio.run"),
     ("cli.main", "runner.run"),
-    ("kit.approval", "request.must_ask"),
     ("live_server.calls", "prepared.run"),  # a PreparedCall of the host, right after the call started
     ("live_server.host", "ready.run"),  # a ReadyCall
     ("live_server.protocol", "self._calls.run"),  # it asks the LiveStage of the host

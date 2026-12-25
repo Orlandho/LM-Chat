@@ -4,9 +4,9 @@
 
 The extension's ``DefaultServiceFactory`` builds the graph exactly as at startup
 (``app.compose.build_services``: real ``ToolCallingAgentLoop``, real
-``KitSceneGateway``, real ``KitPythonExecutor``, the extension's ``KitApprovalGate``),
+``KitSceneGateway``, real ``KitPythonExecutor``, the extension's ``WindowApproval``),
 with one stand-in: the provider, which replays scripted rounds and never opens a
-network connection. The approval prompt is answered programmatically, except where a test
+network connection. The question is answered programmatically, except where a test
 is about what its checkbox and its button do. ``run_python`` is off by default, so its
 tests turn on ``allow_python_in_kit``.
 
@@ -35,14 +35,16 @@ from ...domain.events import Done, FinishReason, StreamEvent, TextDelta, ToolCal
 from ...domain.messages import Message, Role, ToolCall, ToolResult
 from ...domain.tools import ToolEffect
 from ...providers.base import ChatProvider, ChatRequest, ModelInfo, ProviderConfig, ProviderKind
-from ..approval import PROMPT_TITLE
 from ..extension import DefaultServiceFactory, LMChatExtension, get_extension
 from ..scene_gateway import KitSceneGateway
+from ..window import WINDOW_TITLE
+from .test_smoke import wait_until_ready
 
 _T = TypeVar("_T")
 
-_APPROVE = f"{PROMPT_TITLE}//Frame/**/Button[*].identifier=='lm_chat_approval_approve'"
-_REMEMBER = f"{PROMPT_TITLE}//Frame/**/CheckBox[*].identifier=='lm_chat_approval_remember'"
+_APPROVE = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_approval_approve'"
+_REMEMBER = f"{WINDOW_TITLE}//Frame/**/CheckBox[*].identifier=='lm_chat_approval_remember'"
+_SUMMARY = f"{WINDOW_TITLE}//Frame/**/Label[*].identifier=='lm_chat_approval_summary'"
 _BOX = "/AcceptanceBox"
 _BALL = "/AcceptanceBall"
 _SCENE_OPS = (
@@ -155,7 +157,7 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         self._extension: LMChatExtension = extension
 
     async def tearDown(self) -> None:
-        """Leave no prompt or turn behind."""
+        """Leave no question or turn behind."""
         self._extension.approval.answer(ApprovalDecision.DENIED)
         self._extension.approval.forget_session_approvals()
         self._extension.controller.stop()
@@ -173,7 +175,7 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
     async def _run_turn(self, text: str, decision: ApprovalDecision, effect: ToolEffect, tool: str) -> None:
         turn = _require(self._extension.controller.submit(text), "turn task")
         approval = self._extension.approval
-        self.assertTrue(await _wait_until(lambda: approval.pending is not None), "no approval prompt")
+        self.assertTrue(await _wait_until(lambda: approval.pending is not None), "no question")
         pending = _require(approval.pending, "pending approval request")
         self.assertEqual((pending.tool_name, pending.effect), (tool, effect))
         approval.answer(decision)
@@ -221,7 +223,7 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         self.assertTrue(results[0].is_error)
         self.assertEqual(results[0].content, DENIED_TEXT)
 
-    async def test_the_setting_that_denies_refuses_a_change_without_a_prompt(self) -> None:
+    async def test_the_setting_that_denies_refuses_a_change_without_a_question(self) -> None:
         """``stage_changes`` ``deny-all``: nothing changes, and the model and the window say why."""
         call = ToolCall("call-refused", "apply_scene_ops", _SCENE_OPS)
         provider = ScriptedProvider([_tool_round(call), _text_round("Your settings refuse it.")])
@@ -232,7 +234,7 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         self.assertIn("(stage_changes in the settings file)", controller.status)
 
         turn = _require(controller.submit("Make a box"), "turn task")
-        await asyncio.wait_for(turn, timeout=30)  # it would time out with a prompt open
+        await asyncio.wait_for(turn, timeout=30)  # it would time out with a question open
 
         self.assertFalse(_prim_exists(_BOX))
         self.assertEqual(_undo_steps(), 0)
@@ -247,7 +249,7 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         await self._connect(provider)
 
         turn = _require(self._extension.controller.submit("Add a ball with Python"), "turn task")
-        await asyncio.wait_for(turn, timeout=30)  # it would time out with a prompt open
+        await asyncio.wait_for(turn, timeout=30)  # it would time out with a question open
 
         self.assertNotIn("run_python", {spec.name for spec in provider.requests[0].tools})
         prompt = provider.requests[0].messages[0].content
@@ -260,28 +262,26 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         self.assertFalse(_prim_exists(_BALL))
         self.assertEqual(_undo_steps(), 0)
 
-    async def _approve_after_opening_another_stage(self, call: ToolCall, effect: ToolEffect) -> None:
-        """The prompt waits, the user opens a new stage, then ticks "remember" and clicks Approve.
-
-        An EXTERNAL prompt has no checkbox, so there ``answer`` asks to remember.
-        """
+    async def _open_another_stage_while_it_asks(self, call: ToolCall, effect: ToolEffect) -> None:
+        """The question waits, the user ticks "remember" and opens a new stage. The question goes away."""
         provider = ScriptedProvider([_tool_round(call), _text_round("Another stage is open.")])
         await self._connect(provider, python=True)
-        approval = self._extension.approval
+        approval, window = self._extension.approval, self._extension.window
         turn = _require(self._extension.controller.submit("Add it"), "turn task")
-        self.assertTrue(await _wait_until(lambda: approval.pending is not None), "no approval prompt")
+        self.assertTrue(await _wait_until(lambda: approval.pending is not None), "no question")
         self.assertEqual(_require(approval.pending, "request").effect, effect)
+        await wait_until_ready(window)
+        if effect is _WRITE:
+            await ui_test.find(_REMEMBER).click()
+        else:
+            self.assertIsNone(ui_test.find(_REMEMBER))
 
         await omni.usd.get_context().new_stage_async()  # Kit closes the first one
         omni.kit.undo.clear_stack()
-        await ui_test.human_delay()
-        if effect is _WRITE:
-            await ui_test.find(_REMEMBER).click()
-            await ui_test.find(_APPROVE).click()
-        else:
-            self.assertIsNone(ui_test.find(_REMEMBER))
-            approval.answer(_APPROVED, remember=True)
         await asyncio.wait_for(turn, timeout=30)
+        self.assertIsNone(ui_test.find(_APPROVE))
+        approval.answer(_APPROVED, remember=True)  # nothing is pending
+        await ui_test.human_delay()
 
         for path in (_BOX, _BALL):
             self.assertFalse(_prim_exists(path), path)
@@ -290,17 +290,37 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         results = _results_for(provider.requests[1], call)
         self.assertEqual([(r.content, r.is_error) for r in results], [(STAGE_CHANGED_TEXT, True)])
         shown = ("tool_error", f"{call.name} failed: {STAGE_CHANGED_TEXT}")
-        self.assertIn(shown, self._extension.window.transcript())
+        self.assertIn(shown, window.transcript())
 
-    async def test_a_batch_approved_after_opening_another_stage_is_not_applied(self) -> None:
+    async def test_a_question_about_a_batch_goes_away_when_another_stage_is_opened(self) -> None:
         """apply_scene_ops: the stage that is open now stays as it was, and the window says why."""
         call = ToolCall("call-scene-switch", "apply_scene_ops", _SCENE_OPS)
-        await self._approve_after_opening_another_stage(call, _WRITE)
+        await self._open_another_stage_while_it_asks(call, _WRITE)
 
-    async def test_python_approved_after_opening_another_stage_does_not_run(self) -> None:
+    async def test_a_question_about_python_goes_away_when_another_stage_is_opened(self) -> None:
         """run_python: the same, because its code would get the stage that is open now."""
         call = ToolCall("call-python-switch", "run_python", _PYTHON)
-        await self._approve_after_opening_another_stage(call, _EXTERNAL)
+        await self._open_another_stage_while_it_asks(call, _EXTERNAL)
+
+    async def test_the_box_and_the_button_of_the_card_approve_a_real_batch(self) -> None:
+        """Both changes are on the card. One click makes them, and the box holds for the next batch."""
+        call = ToolCall("call-card", "apply_scene_ops", _SCENE_OPS)
+        again = ToolCall("call-card-2", "apply_scene_ops", _SCENE_OPS.replace(_BOX, _BALL))
+        done = _text_round("Done.")
+        await self._connect(ScriptedProvider([_tool_round(call), done, _tool_round(again), done]))
+        turn = _require(self._extension.controller.submit("Make a box"), "turn task")
+        await wait_until_ready(self._extension.window)
+        changes = [cast(str, change.widget.text) for change in ui_test.find_all(_SUMMARY)]
+        self.assertEqual(changes, [f"Create {_BOX} (Cube)", f"Set {_BOX}: translate to (1, 2, 3)"])
+        self.assertFalse(_prim_exists(_BOX))
+        await ui_test.find(_REMEMBER).click()
+        await ui_test.find(_APPROVE).click()
+        await asyncio.wait_for(turn, timeout=30)
+        self.assertTrue(_prim_exists(_BOX))
+        self.assertTrue(self._extension.approval.remembers_writes)
+        turn = _require(self._extension.controller.submit("And a ball"), "turn task")
+        await asyncio.wait_for(turn, timeout=30)  # it would time out with a question open
+        self.assertTrue(_prim_exists(_BALL))
 
     async def test_a_turn_goes_on_in_the_stage_that_its_python_opened(self) -> None:
         """The code makes a stage and the next edit lands in it, but asks in spite of the opt-in."""
@@ -313,7 +333,7 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         await self._connect(provider, python=True)
         approval = self._extension.approval
         turn = _require(self._extension.controller.submit("Make a box"), "turn task")
-        self.assertTrue(await _wait_until(lambda: approval.pending is not None), "no approval prompt")
+        self.assertTrue(await _wait_until(lambda: approval.pending is not None), "no question")
         approval.answer(_APPROVED, remember=True)
         await asyncio.wait_for(turn, timeout=30)
         self.assertTrue(approval.remembers_writes)
@@ -324,7 +344,7 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
             asked = await _wait_until(
                 lambda name=call.name: approval.pending is not None and approval.pending.tool_name == name
             )
-            self.assertTrue(asked, f"no approval prompt for {call.name}")
+            self.assertTrue(asked, f"no question about {call.name}")
             self.assertEqual(_prim_exists(_BOX), call is opening)  # the new stage is empty
             approval.answer(_APPROVED)
         await asyncio.wait_for(turn, timeout=30)
@@ -347,7 +367,7 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         await self._connect(ScriptedProvider(rounds))
         approval = self._extension.approval
         turn = _require(self._extension.controller.submit("Make a box"), "turn task")
-        self.assertTrue(await _wait_until(lambda: approval.pending is not None), "no approval prompt")
+        self.assertTrue(await _wait_until(lambda: approval.pending is not None), "no question")
         approval.answer(_APPROVED, remember=True)
         await asyncio.wait_for(turn, timeout=30)
         self.assertTrue(_prim_exists(_BOX))

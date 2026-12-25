@@ -42,6 +42,8 @@ DENY_HOVER = rgb("#625b48")
 APPROVE = rgb("#e0b355")
 APPROVE_HOVER = rgb("#ecc473")
 APPROVE_TEXT = rgb("#241c08")
+APPROVE_OFF = rgb("#a5854a")
+"""Approve while no click counts yet: right after the question came up, or moved."""
 
 SEND = rgb("#58b3c0")
 SEND_HOVER = rgb("#6fc3cf")
@@ -59,6 +61,9 @@ SETTINGS_ICON = (Path(__file__).resolve().parents[3] / "data" / "settings.svg").
 
 WINDOW_STYLE = {"Window": {"background_color": WINDOW}}
 """For the frame of a ``ui.Window``. omni.ui does not pass it on to what is inside."""
+
+ASK_WINDOW_STYLE = {"Window": {"background_color": ASK_CARD}}
+"""The same for a window that asks something."""
 
 
 def _button(name: str, background: int, over: int, text: int, **more: float) -> dict[str, dict[str, float]]:
@@ -83,6 +88,10 @@ STYLE: dict[str, dict[str, float]] = {
     "Label::untrusted": {"color": UNTRUSTED},
     "Label::notice": {"color": NOTICE},
     "Label::ask": {"color": ASK_TEXT},
+    "Label::ask_title": {"color": ASK_TEXT, "font_size": 16},
+    "Label::ask_warning": {"color": NOTICE},
+    "Label::ask_detail": {"color": TEXT, "margin_width": 8, "margin_height": 6},
+    "Label::waiting": {"color": NOTICE, "font_size": 16},
     "Rectangle::bar": {"background_color": BAR},
     "Rectangle::user": {"background_color": USER_CARD, "border_radius": 10},
     "Rectangle::ask": {"background_color": ASK_CARD, "border_radius": 10},
@@ -98,12 +107,18 @@ STYLE: dict[str, dict[str, float]] = {
     **_button("::pill", PILL, HOVER, TEXT, margin_height=4),
     **_button("::send", SEND, SEND_HOVER, SEND_TEXT),
     **_button("::deny", DENY, DENY_HOVER, ASK_TEXT),
+    "Button::deny:disabled": {"background_color": ASK_CARD},
     **_button("::approve", APPROVE, APPROVE_HOVER, APPROVE_TEXT),
+    "Button::approve:disabled": {"background_color": APPROVE_OFF},
+    "CheckBox::ask": {"background_color": ASK_TEXT, "color": APPROVE_TEXT, "border_radius": 3},
     **_button("::current_session", USER_CARD, USER_CARD, USER_TEXT),
     "CollapsableFrame": {"background_color": WINDOW, "secondary_color": WINDOW, "border_radius": 7},
     "CollapsableFrame:hovered": {"secondary_color": PILL},
     "CollapsableFrame:pressed": {"secondary_color": PILL},
     "CollapsableFrame.Header": {"color": SECONDARY, "font_size": 14},
+    "CollapsableFrame::ask": {"background_color": ASK_CARD, "secondary_color": ASK_CARD, "border_radius": 7},
+    "CollapsableFrame::ask:hovered": {"secondary_color": BAR},
+    "CollapsableFrame::ask:pressed": {"secondary_color": BAR},
     "Field": {
         "background_color": BAR,
         "color": TEXT,
@@ -116,6 +131,7 @@ STYLE: dict[str, dict[str, float]] = {
     "Field::prompt:hovered": {"background_color": TRANSPARENT},
     "Field::prompt:pressed": {"background_color": TRANSPARENT},
     "ScrollingFrame": {"background_color": WINDOW, "secondary_color": BORDER},
+    "ScrollingFrame::ask": {"background_color": BAR, "secondary_color": SECONDARY, "border_radius": 7},
     "Tooltip": {"background_color": BAR, "color": TEXT},
 }
 """For everything inside the window. The ``name`` of a widget comes after ``::``."""
