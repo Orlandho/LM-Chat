@@ -457,8 +457,8 @@ until the user turns it on.
 - The stage must be the one that was open when the change arrived. It is compared before the question and
   right before the change.
 - The question says that another AI asks, and quotes the name that the client gives itself, as not verified.
-  Hidden characters are shown as escapes, and the changes have the value of now, as in the chat. A change over 20,000
-  characters, without those values, is refused.
+  Hidden characters are shown as escapes. Each change has a row and a number of its own, with the value of now, as in the
+  chat. A change over 20,000 characters, without those values, is refused.
 - After a no, the same change is not asked again. After three questions in a row without an approval, nothing
   is asked for two minutes, so that nobody gets an Approve by asking until the user is tired.
 - `run_python` and MCP tools are not in the server at all.

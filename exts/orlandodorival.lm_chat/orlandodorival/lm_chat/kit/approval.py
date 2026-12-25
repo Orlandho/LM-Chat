@@ -20,7 +20,8 @@ An approval that is cut, or that hides a part, would be a security problem. So:
     - Approve, Deny and the box for the session are off (``enabled``) while no click counts, so what the user
       sees is what happens. ``WindowApproval`` checks each click all the same.
 
-``detail_box`` and ``arguments_fold`` are for the question about another AI too (``kit.live``).
+``detail_box``, ``changes_box`` and ``arguments_fold`` are for the question about another AI too
+(``kit.live``).
 """
 
 from __future__ import annotations
@@ -80,6 +81,26 @@ def detail_box(text: str, width: float, identifier: str) -> None:
         _text(text, "ask_detail", identifier)
 
 
+def changes_box(changes: tuple[str, ...], width: float, identifier: str) -> None:
+    """A row for each of ``changes``, whole, in a box that is ``width`` points wide."""
+    room = width - _NUMBER_WIDTH - 3 * _GAP - _SCROLLBAR
+    with _box(sum(wrapped_lines(change, room) for change in changes)), ui.HStack(height=0):
+        ui.Spacer(width=_GAP)
+        _change_rows(changes, identifier)
+        ui.Spacer(width=_GAP)
+
+
+def _change_rows(changes: tuple[str, ...], identifier: str) -> None:
+    # The number has a column of its own, so a text with many spaces cannot pass for the next change.
+    with ui.VStack(height=0, spacing=4):
+        ui.Spacer(height=2)
+        for number, change in enumerate(changes, start=1):
+            with ui.HStack(height=0, spacing=_GAP):
+                ui.Label(f"{number}.", name="ask", width=_NUMBER_WIDTH, height=0)
+                _text(change, "ask", identifier)
+        ui.Spacer(height=2)
+
+
 def arguments_fold(arguments: str) -> None:
     """The raw arguments of the call, for who wants to see them."""
     with ui.CollapsableFrame("Arguments", name="ask", collapsed=True, height=0):
@@ -119,7 +140,7 @@ class ApprovalCard:
         self._title = _text(question.title, "ask_title", "lm_chat_approval_title")
         _text(question.about, "ask", "lm_chat_approval_about")
         if question.changes:
-            self._build_changes(question.changes)
+            changes_box(question.changes, self._width, "lm_chat_approval_summary")
         else:
             detail_box(question.detail, self._width, "lm_chat_approval_summary")
         if question.reason:
@@ -157,24 +178,6 @@ class ApprovalCard:
                 clicked_fn=self._on_approve,
             )
         self._controls += (deny, self._approve)
-
-    def _build_changes(self, changes: tuple[str, ...]) -> None:
-        room = self._width - _NUMBER_WIDTH - 3 * _GAP - _SCROLLBAR
-        with _box(sum(wrapped_lines(change, room) for change in changes)), ui.HStack(height=0):
-            ui.Spacer(width=_GAP)
-            self._build_rows(changes)
-            ui.Spacer(width=_GAP)
-
-    @staticmethod
-    def _build_rows(changes: tuple[str, ...]) -> None:
-        # The number has a column of its own, so a text with many spaces cannot pass for the next change.
-        with ui.VStack(height=0, spacing=4):
-            ui.Spacer(height=2)
-            for number, change in enumerate(changes, start=1):
-                with ui.HStack(height=0, spacing=_GAP):
-                    ui.Label(f"{number}.", name="ask", width=_NUMBER_WIDTH, height=0)
-                    _text(change, "ask", "lm_chat_approval_summary")
-            ui.Spacer(height=2)
 
     @property
     def ready(self) -> bool:
