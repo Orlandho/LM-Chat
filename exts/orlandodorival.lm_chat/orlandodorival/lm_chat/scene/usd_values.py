@@ -143,6 +143,18 @@ def set_common_ops(
     return True
 
 
+def rotation_values(prim: Usd.Prim, rotate_xyz: Vec3) -> Vec3:
+    """The angles, by axis, that the rotate op of ``prim`` needs for the rotation ``rotate_xyz``."""
+    return _reorder(rotate_xyz, _AXES, _rotation_order(prim))
+
+
+def transform_attribute(prim: Usd.Prim, field: str) -> Usd.Attribute | None:
+    """The attribute that has a part of the transform, named as in ``SetTransform``. None if there is none."""
+    name = f"rotate{_rotation_order(prim)}" if field == "rotate_xyz_deg" else field
+    attribute = prim.GetAttribute(f"xformOp:{name}")
+    return attribute if attribute else None
+
+
 def check_transform_fits(
     prim: Usd.Prim, translate: Vec3 | None, rotate_xyz: Vec3 | None, scale: Vec3 | None
 ) -> None:

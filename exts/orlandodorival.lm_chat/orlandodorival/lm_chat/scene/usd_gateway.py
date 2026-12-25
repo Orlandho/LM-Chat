@@ -26,6 +26,8 @@ from pxr import Kind, Sdf, Tf, Usd, UsdGeom, UsdShade
 
 from ..domain.errors import SceneApplyError, SceneError
 from ..domain.scene import (
+    AddJoint,
+    Animate,
     ApplyResult,
     AssetAuditLimits,
     BindMaterial,
@@ -37,9 +39,13 @@ from ..domain.scene import (
     MovePrim,
     PrimDetail,
     PrimQuery,
+    ProgramTrial,
+    React,
     SceneOp,
     SceneSnapshot,
     SetAttribute,
+    SetPhysics,
+    SetScript,
     SetTransform,
     SnapshotLimits,
     ValuesBefore,
@@ -47,8 +53,10 @@ from ..domain.scene import (
 from ..domain.values import Vec3
 from .gateway import SceneGateway
 from .layer_history import Edits, LayerHistory, StageReport
+from .scene_player import try_program
 from .session_argument import error_text, without_session_argument
 from .usd_before import values_before
+from .usd_motion import motion_report, plan_motion
 from .usd_read import (
     audit_missing_assets,
     build_snapshot,
@@ -110,6 +118,10 @@ class UsdSceneGateway(SceneGateway):
         """See ``SceneGateway.values_before``."""
         return values_before(self._stage, ops, self._stage.GetRootLayer())
 
+    def try_program(self, path: str) -> ProgramTrial | None:
+        """See ``SceneGateway.try_program``. It runs in this process."""
+        return try_program(self._stage, path)
+
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
         """See ``SceneGateway.apply``.
 
@@ -140,6 +152,7 @@ class UsdSceneGateway(SceneGateway):
             listener.Revoke()
         self._history.commit(edits, report)
         stale, followers = mover.stale_layers(), mover.followers()
+        motion, warnings = motion_report(self._stage, ops)
         return ApplyResult(
             applied=len(ops),
             created_paths=existing_prims(self._stage, created),
@@ -148,6 +161,8 @@ class UsdSceneGateway(SceneGateway):
             followers=followers[:_MAX_NAMES],
             follower_count=len(followers),
             nested_default_prim=mover.nested_default_prim(),
+            motion=motion,
+            motion_warnings=warnings,
         )
 
     def _apply_checked(self, mover: PrimMover, index: int, op: SceneOp) -> str | None:
@@ -194,6 +209,10 @@ class UsdSceneGateway(SceneGateway):
             case MovePrim(path=path, new_path=target):
                 mover.move({path: target})
                 new_path = target
+            case Animate() | SetPhysics() | AddJoint() | React() | SetScript():
+                plan = plan_motion(stage, op)
+                edits.add(plan.edits)
+                new_path = plan.write()
         return new_path
 
     def _group(self, mover: PrimMover, paths: tuple[str, ...]) -> str:

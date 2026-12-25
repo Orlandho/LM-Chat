@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 import unicodedata
 from collections.abc import Mapping
@@ -41,6 +42,14 @@ def has_control_characters(path: str) -> bool:
     the prim USD used would differ.
     """
     return any(unicodedata.category(character) == "Cc" for character in path)
+
+
+def _check_name(name: str) -> None:
+    if not name:
+        raise ValueError("attribute name is required")
+    # USD ignores everything after a NUL: the user would approve another name than the one set.
+    if has_control_characters(name):
+        raise ValueError(f"control characters are not allowed in an attribute name: {name!r}")
 
 
 def _check_paths(paths: tuple[str, ...]) -> None:
@@ -98,11 +107,7 @@ class SetAttribute:
 
     def __post_init__(self) -> None:
         _check_prim_path(self.path)
-        if not self.name:
-            raise ValueError("attribute name is required")
-        # USD ignores everything after a NUL: the user would approve another name than the one set.
-        if has_control_characters(self.name):
-            raise ValueError(f"control characters are not allowed in an attribute name: {self.name!r}")
+        _check_name(self.name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,8 +144,214 @@ class MovePrim:
         _check_prim_path(self.new_path)
 
 
+TRANSFORM_FIELDS = ("translate", "rotate_xyz_deg", "scale")
+"""The parts of a local transform. ``Animate`` and ``React`` take them as a name, as that of an attribute."""
+
+MAX_KEYS = 1000
+"""The most keys of one ``Animate``."""
+
+
+@dataclass(frozen=True, slots=True)
+class Animate:
+    """Give one value of a prim keys over time, in place of the ones it has. It moves while the scene plays.
+
+    ``name`` is one of ``TRANSFORM_FIELDS`` or an attribute. ``times`` are in seconds from the start of the
+    scene, each one later than the one before, and ``values`` has the value at each of them, in the form that
+    ``SetTransform`` or ``SetAttribute`` takes. Without any, the value stops moving and keeps its first one.
+    """
+
+    path: str
+    name: str
+    times: tuple[float, ...]
+    values: tuple[AttrValue, ...]
+
+    def __post_init__(self) -> None:
+        _check_prim_path(self.path)
+        _check_name(self.name)
+        if len(self.times) != len(self.values):
+            raise ValueError(
+                f"times has {len(self.times)} items and values has {len(self.values)}: "
+                "there must be one value for each time"
+            )
+        if len(self.times) > MAX_KEYS:
+            raise ValueError(f"at most {MAX_KEYS} keys are allowed, not {len(self.times)}")
+        if any(time < 0 for time in self.times):
+            raise ValueError("times are seconds from the start of the scene, so none can be negative")
+        if any(later <= earlier for earlier, later in itertools.pairwise(self.times)):
+            raise ValueError("each time must be later than the one before")
+
+
+class PhysicsBody(StrEnum):
+    """How an object takes part in the simulation."""
+
+    DYNAMIC = "dynamic"
+    """It falls, rolls, and is pushed by the others."""
+    STATIC = "static"
+    """It stays where it is, and the others hit it: a floor, a wall, a ramp."""
+    KINEMATIC = "kinematic"
+    """It moves only as an animation or a reaction says, and pushes the others: a door, a lift."""
+    NONE = "none"
+    """No physics: the others go through it."""
+
+
+@dataclass(frozen=True, slots=True)
+class SetPhysics:
+    """Give a prim, with all the shapes inside it, a part in the simulation. None keeps the value.
+
+    ``mass`` is in kilograms. ``friction`` is 0 for ice and about 1 for rubber. ``bounce`` goes from 0, which
+    does not bounce, to 1.
+    """
+
+    path: str
+    body: PhysicsBody
+    mass: float | None = None
+    friction: float | None = None
+    bounce: float | None = None
+
+    def __post_init__(self) -> None:
+        _check_prim_path(self.path)
+        if self.mass is not None and self.mass <= 0:
+            raise ValueError("mass must be more than 0")
+        if self.mass is not None and self.body is not PhysicsBody.DYNAMIC:
+            raise ValueError(f"mass is for a dynamic body, not for a {self.body} one")
+        if self.friction is not None and self.friction < 0:
+            raise ValueError("friction must not be negative")
+        if self.bounce is not None and not 0 <= self.bounce <= 1:
+            raise ValueError("bounce must be from 0 to 1")
+        if self.body is PhysicsBody.NONE and (self.friction is not None or self.bounce is not None):
+            raise ValueError("an object without physics has no friction or bounce")
+
+
+class JointKind(StrEnum):
+    """What a joint lets its two bodies do."""
+
+    FIXED = "fixed"
+    """Nothing: they move as one."""
+    HINGE = "hinge"
+    """Turn about the axis: a door, a wheel, a pendulum."""
+    SLIDER = "slider"
+    """Slide along the axis: a drawer, a lift."""
+    BALL = "ball"
+    """Turn about any axis, around one point."""
+
+
+AXES = ("x", "y", "z")
+
+
+@dataclass(frozen=True, slots=True)
+class AddJoint:
+    """Join ``body1`` to ``body0``, or to the world, at a new prim. It takes the place of a joint there.
+
+    ``axis`` is one of the world, by default the one that points up, and ``anchor`` a point in it, by default
+    the one where ``body1`` is. The rest is
+    for a HINGE, in degrees, and for a SLIDER, in the units of the stage, and 0 is how the two are now:
+    ``lower`` and ``upper`` are how far it can go. ``motor_speed`` keeps it moving, by the second, and
+    ``motor_target`` takes it to a place and holds it there.
+    """
+
+    path: str
+    kind: JointKind
+    body1: str
+    body0: str | None = None
+    axis: str | None = None
+    anchor: Vec3 | None = None
+    lower: float | None = None
+    upper: float | None = None
+    motor_speed: float | None = None
+    motor_target: float | None = None
+
+    def __post_init__(self) -> None:
+        _check_prim_path(self.path)
+        _check_prim_path(self.body1)
+        if self.body0 is not None:
+            _check_prim_path(self.body0)
+            if self.body0 == self.body1:
+                raise ValueError("body0 and body1 must be two objects")
+        if self.axis is not None and self.axis not in AXES:
+            raise ValueError(f"axis must be one of {', '.join(AXES)}")
+        for_axis = (self.lower, self.upper, self.motor_speed, self.motor_target)
+        has_axis = self.kind in (JointKind.HINGE, JointKind.SLIDER)
+        if not has_axis and any(value is not None for value in for_axis):
+            raise ValueError(
+                f"lower, upper and a motor are for a hinge or a slider, not for a {self.kind} joint"
+            )
+        if self.lower is not None and self.upper is not None and self.lower > self.upper:
+            raise ValueError("lower must not be more than upper")
+        if self.motor_speed is not None and self.motor_target is not None:
+            raise ValueError("give the motor a speed or a target, not both")
+
+
+MAX_REACTION_SECONDS = 3600.0
+
+
+@dataclass(frozen=True, slots=True)
+class React:
+    """While the scene plays, change one value of a prim when another one comes near, and back when it leaves.
+
+    ``watch`` is the prim that comes. It is near when it is not farther than ``distance``, in the units of the
+    stage, from ``near``: another prim, or, by default, the place that ``path`` has when the scene starts.
+    ``name`` and ``value`` are as in ``Animate``. The change takes ``seconds``. A prim has one reaction for
+    each name: another one takes its place.
+    """
+
+    path: str
+    watch: str
+    distance: float
+    name: str
+    value: AttrValue
+    near: str | None = None
+    seconds: float = 1.0
+
+    def __post_init__(self) -> None:
+        _check_prim_path(self.path)
+        _check_prim_path(self.watch)
+        _check_name(self.name)
+        if self.near is not None:
+            _check_prim_path(self.near)
+        if self.watch == (self.near or self.path):
+            raise ValueError("watch must be another prim than the one that it comes near to")
+        if self.distance <= 0:
+            raise ValueError("distance must be more than 0")
+        if not 0 <= self.seconds <= MAX_REACTION_SECONDS:
+            raise ValueError(f"seconds must be from 0 to {MAX_REACTION_SECONDS:g}")
+
+
+MAX_SCRIPT_CHARS = 100_000
+
+
+@dataclass(frozen=True, slots=True)
+class SetScript:
+    """Keep a Python program in the scene, at a prim of its own. LM Chat runs it while the scene plays.
+
+    It takes the place of a program that is there already. What a program is: ``scene.scene_program``.
+    """
+
+    path: str
+    code: str
+
+    def __post_init__(self) -> None:
+        _check_prim_path(self.path)
+        if not self.code.strip():
+            raise ValueError("the code is empty")
+        if len(self.code) > MAX_SCRIPT_CHARS:
+            raise ValueError(f"the code is longer than {MAX_SCRIPT_CHARS} characters")
+        if "\0" in self.code:  # USD ends a text there: another program would run than the approved one
+            raise ValueError("the code has a NUL character")
+
+
+MotionOp: TypeAlias = Animate | SetPhysics | AddJoint | React
+"""The operations that make a scene move by itself, from data only: none of them runs code."""
+
 SceneOp: TypeAlias = (
-    CreatePrim | DeletePrims | SetTransform | SetAttribute | BindMaterial | GroupPrims | MovePrim
+    CreatePrim
+    | DeletePrims
+    | SetTransform
+    | SetAttribute
+    | BindMaterial
+    | GroupPrims
+    | MovePrim
+    | MotionOp
+    | SetScript
 )
 
 
@@ -176,6 +387,8 @@ class ApplyResult:
     they may have moved too. Both list the first ones only; the counts are the totals.
     ``nested_default_prim`` is the new path of the default prim when the batch moved it below
     another prim, where USD before 24.08 does not find it.
+    ``motion`` says what the batch left moving, one line for each prim, and ``motion_warnings`` why
+    something may not move as asked. Their paths are text from the scene.
     """
 
     applied: int
@@ -185,6 +398,36 @@ class ApplyResult:
     followers: tuple[str, ...] = ()
     follower_count: int = 0
     nested_default_prim: str | None = None
+    motion: tuple[str, ...] = ()
+    motion_warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ProgramTrial:
+    """What a program of the scene did in the second in which it was tried (``SceneGateway.try_program``).
+
+    ``fault`` is empty if nothing went wrong. ``changed`` are the paths of the properties that it changed, and
+    ``printed`` is what it printed, cut.
+    """
+
+    fault: str
+    changed: tuple[str, ...] = ()
+    printed: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class PlayReport:
+    """What happened while the scene played for ``seconds``.
+
+    ``moved`` and ``still`` have a line for each object that can move, and ``changed`` the paths of the other
+    properties that its logic changed. ``problems`` says what could not run.
+    """
+
+    seconds: float
+    moved: tuple[str, ...] = ()
+    still: tuple[str, ...] = ()
+    changed: tuple[str, ...] = ()
+    problems: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,7 +487,8 @@ class PrimDetail:
 
     ``world_bbox`` is the world-space axis-aligned bounds ``(min, max)`` of the prim
     and its descendants (default purpose, default time), or None when they are empty
-    or the gateway cannot compute them.
+    or the gateway cannot compute them. ``motion`` says what makes the prim move: its keys,
+    physics, joint, reactions or program, one line for each.
     """
 
     path: str
@@ -253,6 +497,7 @@ class PrimDetail:
     children: tuple[str, ...]
     material_binding: str | None = None
     world_bbox: tuple[Vec3, Vec3] | None = None
+    motion: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

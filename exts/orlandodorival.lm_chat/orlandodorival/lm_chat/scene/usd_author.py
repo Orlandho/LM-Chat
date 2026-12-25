@@ -1,0 +1,180 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""How an operation that makes a scene move is written: first the places, then the change (LMCHAT-140).
+
+No Kit command writes keys, physics or logic in all the versions of Kit that LM Chat runs in, so these
+operations are written with the USD API. A ``Plan`` checks the operation and says every place that it may
+change before it writes any of them. ``UsdSceneGateway`` gives the places to its ``LayerHistory``, and the
+Kit command ``LMChatAuthor`` keeps what is there (``layer_history.Parts``), so that Ctrl+Z puts it back.
+
+A plan writes to the edit target of the stage. The metadata of the stage, such as its last time code, is
+always in the root layer: USD reads it only there and in the session layer.
+
+Pure pxr: no omni imports.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from pxr import Usd, UsdGeom, UsdPhysics
+
+from ..domain.errors import PrimNotFoundError
+from ..domain.scene import AttrValue
+from ..domain.values import Vec3
+from .layer_history import Edits, Parts
+from .usd_values import from_vec3
+
+
+@dataclass(frozen=True, slots=True)
+class Plan:
+    """An operation that was checked and not written yet.
+
+    ``edits`` names the places in the edit target, by their paths on the stage. ``write`` makes the change
+    and returns the path of the prim that it created, if any. ``stage_metadata``: it may also change the
+    metadata of the root layer.
+    """
+
+    edits: Edits
+    write: Callable[[], str | None]
+    stage_metadata: bool = False
+
+
+class Authored:
+    """An operation written with its undo, for a host whose undo is a list of steps: Kit.
+
+    ``created`` is the path of the prim that it made, if any. If it cannot be written, everything is put back
+    at once, and ``fault`` says why.
+    """
+
+    def __init__(self, stage: Usd.Stage, plan: Plan) -> None:
+        target = stage.GetEditTarget()
+        self.created: str | None = None
+        self.fault = ""
+        self._kept = [Parts(target.GetLayer(), _in_layer(plan.edits, target))]
+        if plan.stage_metadata:
+            self._kept.append(Parts(stage.GetRootLayer(), Edits(), metadata=True))
+        try:
+            self.created = plan.write()
+        except Exception as error:
+            self.fault = str(error) if isinstance(error, ValueError) else f"{type(error).__name__}: {error}"
+            self.undo()
+
+    def undo(self) -> None:
+        """Put back what was there before."""
+        for parts in reversed(self._kept):
+            parts.put_back()
+
+
+def _in_layer(edits: Edits, target: Usd.EditTarget) -> Edits:
+    """``edits`` with the paths that they have in the layer. In a variant, they are others."""
+    found = Edits()
+    for path, starts in edits.prims.items():
+        found.prim(target.MapToSpecPath(path), *starts)
+    for path in edits.subtrees:
+        found.subtree(target.MapToSpecPath(path))
+    return found
+
+
+def prim_to_edit(stage: Usd.Stage, path: str) -> Usd.Prim:
+    """The prim at ``path``, which can get opinions of its own.
+
+    Raises:
+        PrimNotFoundError: it does not exist.
+        ValueError: it is inside an instance, whose content is shared.
+    """
+    prim = stage.GetPrimAtPath(path)
+    if not prim:
+        raise PrimNotFoundError(path)
+    if prim.IsInstanceProxy():
+        raise ValueError(f"{path} is inside an instance, and what is inside one cannot be changed")
+    return prim
+
+
+def simulated_body(prim: Usd.Prim) -> Usd.Prim | None:
+    """The dynamic body that ``prim`` is or belongs to: the simulation alone decides where that one is."""
+    body = rigid_body(prim)
+    return None if body is None or is_kinematic(body) else body
+
+
+def rigid_body(prim: Usd.Prim) -> Usd.Prim | None:
+    """The body, dynamic or kinematic, that ``prim`` is or belongs to."""
+    current = prim
+    while current and not current.IsPseudoRoot():
+        if current.HasAPI(UsdPhysics.RigidBodyAPI):
+            return current
+        current = current.GetParent()
+    return None
+
+
+def is_kinematic(body: Usd.Prim) -> bool:
+    """Whether a rigid body moves only as it is told."""
+    return bool(UsdPhysics.RigidBodyAPI(body).GetKinematicEnabledAttr().Get())
+
+
+def check_free_to_move(prim: Usd.Prim, name: str) -> None:
+    """Raise ValueError if the simulation would fight a change of the transform of ``prim``."""
+    body = simulated_body(prim)
+    if body is not None:
+        raise ValueError(
+            f"{body.GetPath()} is a dynamic body, so the simulation decides its {name}; "
+            "to move it this way, first use set_physics with body kinematic"
+        )
+
+
+def check_transformable(prim: Usd.Prim) -> None:
+    """Raise ValueError if ``prim`` has no translate, rotate and scale that can be set."""
+    path = prim.GetPath()
+    if not UsdGeom.Xformable(prim):
+        raise ValueError(f"{path} is not transformable (not a UsdGeom.Xformable)")
+    if not UsdGeom.XformCommonAPI(prim):
+        raise ValueError(f"{path} has an xformOp stack that XformCommonAPI cannot edit")
+
+
+def as_vec3(name: str, value: AttrValue) -> Vec3:
+    """``value`` as three numbers, which each part of a transform takes."""
+    vector = from_vec3(value) if isinstance(value, tuple) else None
+    if vector is None:
+        raise ValueError(f"{name} takes 3 numbers, such as [0, 0, 1]")
+    return vector
+
+
+LONG_ENOUGH_S = 10.0
+"""A scene that simulates or reacts lasts at least this long. A new one of Kit ends after 1.7 seconds, and
+then what falls starts again before it has landed."""
+
+
+def make_room(stage: Usd.Stage, last: float | None = None) -> None:
+    """The scene lasts at least until the time code ``last``, by default for ``LONG_ENOUGH_S``.
+
+    It never becomes shorter. One without a length gets one that starts at 0.
+    """
+    root = stage.GetRootLayer()
+    has_length = stage.HasAuthoredTimeCodeRange()
+    start = stage.GetStartTimeCode() if has_length else 0.0
+    if last is None:
+        last = start + LONG_ENOUGH_S * stage.GetTimeCodesPerSecond()
+    if not has_length:
+        root.startTimeCode = 0.0
+        root.endTimeCode = last
+    elif stage.GetEndTimeCode() < last:
+        root.endTimeCode = last
+
+
+def center_of(prim: Usd.Prim, time: Usd.TimeCode) -> Vec3 | None:
+    """The middle of what ``prim`` shows, in the world, or its origin if it shows nothing."""
+    cache = UsdGeom.BBoxCache(time, [UsdGeom.Tokens.default_, UsdGeom.Tokens.render, UsdGeom.Tokens.proxy])
+    bound = cache.ComputeWorldBound(prim).ComputeAlignedRange()
+    if not bound.IsEmpty():
+        return from_vec3(bound.GetMidpoint())
+    if not UsdGeom.Xformable(prim):
+        return None
+    return from_vec3(UsdGeom.XformCache(time).GetLocalToWorldTransform(prim).ExtractTranslation())
+
+
+def size_of(prim: Usd.Prim, time: Usd.TimeCode) -> float:
+    """The diagonal of what ``prim`` shows, in the units of the stage. 1 if it shows nothing."""
+    cache = UsdGeom.BBoxCache(time, [UsdGeom.Tokens.default_, UsdGeom.Tokens.render, UsdGeom.Tokens.proxy])
+    bound = cache.ComputeWorldBound(prim).ComputeAlignedRange()
+    return 1.0 if bound.IsEmpty() else float(bound.GetSize().GetLength())

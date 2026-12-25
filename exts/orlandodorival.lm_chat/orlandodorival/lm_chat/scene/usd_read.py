@@ -25,6 +25,8 @@ from pxr import Ar, Sdf, Usd, UsdGeom, UsdShade
 
 from ..domain.errors import PrimNotFoundError
 from ..domain.scene import (
+    AddJoint,
+    Animate,
     AssetAuditLimits,
     AssetRefKind,
     AttributeInfo,
@@ -41,9 +43,12 @@ from ..domain.scene import (
     PrimDetail,
     PrimQuery,
     PrimSummary,
+    React,
     SceneOp,
     SceneSnapshot,
     SetAttribute,
+    SetPhysics,
+    SetScript,
     SetTransform,
     SnapshotLimits,
     UncheckedAsset,
@@ -53,6 +58,7 @@ from ..domain.scene import (
 from ..domain.values import Vec3
 from .session_argument import without_session_argument
 from .usd_loops import check_move
+from .usd_motion import motion_of
 from .usd_network import NetworkPaths, is_search_path, names_host
 from .usd_values import check_transform_fits, coerce_attribute_value, from_vec3, rotation_as_xyz
 
@@ -142,6 +148,7 @@ def describe_prim(stage: Usd.Stage, path: str) -> PrimDetail:
         children=tuple(str(child.GetPath()) for child in prim.GetChildren()),
         material_binding=str(material.GetPath()) if material else None,
         world_bbox=compute_world_bbox(stage, path),
+        motion=motion_of(prim),
     )
 
 
@@ -343,7 +350,7 @@ def format_value(value: object, limit: int = VALUE_REPR_LIMIT) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def validate_op(stage: Usd.Stage, op: SceneOp) -> None:
+def validate_op(stage: Usd.Stage, op: SceneOp) -> None:  # noqa: PLR0912 - one case for each kind
     """Check that ``op`` can be applied to ``stage`` as it is now.
 
     Raises:
@@ -376,9 +383,13 @@ def validate_op(stage: Usd.Stage, op: SceneOp) -> None:
                 raise ValueError(f"{material_path} is not a UsdShade.Material")
         case MovePrim(path=path, new_path=new_path):
             _validate_move(stage, path, new_path)
+        case Animate() | SetPhysics() | AddJoint() | React() | SetScript():
+            pass  # ``usd_motion.plan_motion`` checks them, before it writes anything
 
 
-def verify_op(stage: Usd.Stage, op: SceneOp, created_path: str | None = None) -> None:
+def verify_op(  # noqa: PLR0912 - one case for each kind
+    stage: Usd.Stage, op: SceneOp, created_path: str | None = None
+) -> None:
     """Check that ``op`` had its effect. ``created_path`` is the new group path.
 
     Some Kit commands log and return instead of raising when they cannot act, so the
@@ -411,6 +422,8 @@ def verify_op(stage: Usd.Stage, op: SceneOp, created_path: str | None = None) ->
                 raise ValueError(f"{path} was not moved to {new_path}")
         case SetTransform() | SetAttribute():
             pass
+        case Animate() | SetPhysics() | AddJoint() | React() | SetScript():
+            pass  # they are written with the USD API, which raises
 
 
 def existing_prims(stage: Usd.Stage, paths: Sequence[str]) -> tuple[str, ...]:
@@ -543,6 +556,12 @@ def _op_paths(op: SceneOp) -> tuple[str, ...]:
             return (path, other)
         case CreatePrim(path=path) | SetTransform(path=path) | SetAttribute(path=path):
             return (path,)
+        case Animate(path=path) | SetPhysics(path=path) | SetScript(path=path):
+            return (path,)
+        case AddJoint(path=path, body0=body0, body1=body1):
+            return (path, body1) if body0 is None else (path, body0, body1)
+        case React(path=path, watch=watch, near=near):
+            return (path, watch) if near is None else (path, watch, near)
 
 
 def _validate_create(stage: Usd.Stage, path: str, prim_type: str) -> None:

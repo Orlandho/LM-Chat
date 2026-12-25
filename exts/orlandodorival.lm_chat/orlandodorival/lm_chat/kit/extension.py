@@ -144,7 +144,10 @@ from ..app.status import AgentStatus, ModelState
 from ..app.window_approval import WindowApproval
 from ..providers.presets import create_provider
 from ..tools.mcp import McpServerState, kill_all_now
+from ._playback import Playback
+from ._transcript import PYTHON_TOOL
 from ._window_setting import MAIN_WINDOW_EXTENSIONS, UI_EXTENSION, WINDOW_SETTING, plan_window
+from .playback import make_playback
 from .python_executor import KitPythonExecutor
 from .scene_gateway import KitSceneGateway, unregister_commands
 
@@ -193,7 +196,8 @@ class DefaultServiceFactory(ServiceFactory):
     same ones: to read them again would repeat in the log, at each try, what is wrong in the file.
     ``Connection`` looks whether the files changed, before each message, with ``in_use``.
     ``provider_factory`` replaces the HTTP adapter, which is how the Kit tests run the real loop
-    against a scripted provider. ``asks`` False: there is no window, so nobody to ask.
+    against a scripted provider. ``asks`` False: there is no window, so nobody to ask. ``playback`` plays the
+    scene, and knows which programs of it the user approved.
     """
 
     def __init__(
@@ -203,11 +207,13 @@ class DefaultServiceFactory(ServiceFactory):
         settings: AppSettings | None = None,
         provider_factory: ProviderFactory = create_provider,
         asks: bool = True,
+        playback: Playback | None = None,
     ) -> None:
         self._given = settings
         self._in_use = SettingsInUse(settings_path, asks=asks, has_gear=asks)
         self._provider_factory = provider_factory
         self._server: ModelServer | None = None
+        self._playback = playback
 
     @property
     def in_use(self) -> SettingsInUse | None:
@@ -236,6 +242,8 @@ class DefaultServiceFactory(ServiceFactory):
             activity_log=ActivityLog.TEXT,
             # Without a window a script sends the messages, and it needs all the tools for the first one.
             mcp_grace_s=None if approval is None else MCP_GRACE_S,
+            play=self._playback,
+            approve_program=None if self._playback is None else self._playback.approved.add,
         )
 
 
@@ -373,6 +381,9 @@ class LMChatExtension(omni.ext.IExt):
             self._create_window(self._approval)
         else:
             self._controller.bind_view(LogView())
+        self._playback = make_playback(
+            gate=self._approval, may_use_python=self._may_use_python, notify=self._controller.notify
+        )
         self._controller.restore_latest()
         if notice:
             self._controller.notify(notice)
@@ -398,7 +409,8 @@ class LMChatExtension(omni.ext.IExt):
         )
         _running.append(self)
         if _flag(CONNECT_ON_STARTUP_SETTING):
-            self.connect(DefaultServiceFactory(asks=self._approval is not None))
+            playback = None if self._playback is None else self._playback.playback
+            self.connect(DefaultServiceFactory(asks=self._approval is not None, playback=playback))
             self._live.start()
 
     def _create_window(self, approval: WindowApproval) -> None:
@@ -422,6 +434,11 @@ class LMChatExtension(omni.ext.IExt):
         self._live_panel = LivePanel(self._live, self._window.show_other_ais)
         self._live.bind_view(self._live_panel)
 
+    def _may_use_python(self) -> bool:
+        """Whether the settings in use let code run, so also the programs of a scene."""
+        services = self._connection.services
+        return services is not None and PYTHON_TOOL in services.tool_names
+
     def _mcp_servers(self) -> tuple[McpServerState, ...]:
         """How the MCP servers of the chat are doing now."""
         services = self._connection.services
@@ -433,6 +450,8 @@ class LMChatExtension(omni.ext.IExt):
         self._quit_sub = None
         self._pre_shutdown_sub = None
         self._stage_subs = ()
+        if self._playback is not None:
+            self._playback.close()
         self._release_services()
         if may_be_exit:
             self._close_for_exit()
@@ -503,6 +522,11 @@ class LMChatExtension(omni.ext.IExt):
     def live(self) -> LiveController:
         """The MCP server for the open stage, for other AIs."""
         return self._live
+
+    @property
+    def playback(self) -> Playback | None:
+        """What runs the logic of the scene. None where Kit has no timeline."""
+        return None if self._playback is None else self._playback.playback
 
     @property
     def live_panel(self) -> LivePanel:

@@ -156,7 +156,8 @@ class StageChanges(StrEnum):
 
 
 _STRICTEST_FIRST = (StageChanges.DENY_ALL, StageChanges.ASK, StageChanges.APPROVE_WRITES)
-_PYTHON = "run_python"
+_RUNS_PYTHON = frozenset({"run_python", "add_scene_script", "run_scene_program"})
+"""The tools that run code, and the question about a program that came with a scene."""
 
 STAGE_CHANGES_NOTES: dict[StageChanges, str] = {
     StageChanges.APPROVE_WRITES: "Stage changes run without asking (stage_changes in the settings file).",
@@ -264,7 +265,8 @@ class SessionApproval:
         """The setting that refuses ``request`` now, whatever the user would answer, or None."""
         if self._rule is StageChanges.DENY_ALL:
             return DecidedBy.SETTING_DENY_ALL
-        return DecidedBy.SETTING_PYTHON_OFF if self._python_off and request.tool_name == _PYTHON else None
+        python = request.tool_name in _RUNS_PYTHON
+        return DecidedBy.SETTING_PYTHON_OFF if self._python_off and python else None
 
     def decide(self, request: ApprovalRequest) -> ApprovalDecision | None:
         """The answer to ``request`` that needs no question, or None: the gate has to ask the user."""

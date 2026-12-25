@@ -54,7 +54,14 @@ from ..domain.tools import ToolEffect
 from ..domain.values import parse_json_object
 from ..live_server.port import Clock, SystemClock
 from ..tools._text import reveal_hidden
-from ..tools.scene_tools import describe_change, parse_scene_ops
+from ..tools.scene_ops import (
+    OP_TOOLS,
+    PLAY_TOOL,
+    RUN_PROGRAM,
+    SCRIPT_TOOL,
+    describe_change,
+    parse_scene_ops,
+)
 from .chat import THINKING
 
 _LOG = logging.getLogger(__name__)
@@ -75,8 +82,13 @@ _AFTER_ANOTHER: dict[ApprovalDecision | None, str] = {
     ApprovalDecision.APPROVED: "Another question. You approved the one before.",
     ApprovalDecision.DENIED: "Another question. You denied the one before.",
 }
-_SCENE_OPS = "apply_scene_ops"
-_PYTHON = "run_python"
+_TITLES = {
+    "run_python": "Run this Python code?",
+    SCRIPT_TOOL: "Keep this program in the scene?",
+    RUN_PROGRAM: "Run the program of this scene?",
+    PLAY_TOOL: "Play the scene?",
+}
+_NOTES = {PLAY_TOOL: "plays the scene and stops it. Then it is again as it was."}
 _EFFECT_NOTES: dict[ToolEffect, str] = {
     ToolEffect.WRITE: "changes the open stage. The whole batch is one undo step.",
     ToolEffect.EXTERNAL: (
@@ -161,11 +173,9 @@ def question_about(number: int, request: ApprovalRequest, *, approved_in_advance
     changes, deletions = _changes_in(request)
     if changes:
         title = "Approve 1 change?" if len(changes) == 1 else f"Approve {len(changes)} changes?"
-    elif write:
-        title = "Approve this change?"
     else:
-        title = "Run this Python code?" if request.tool_name == _PYTHON else "Approve this call?"
-    about = f"{request.tool_name}: {_EFFECT_NOTES[request.effect]}"
+        title = _TITLES.get(request.tool_name, "Approve this change?" if write else "Approve this call?")
+    about = f"{request.tool_name}: {_NOTES.get(request.tool_name) or _EFFECT_NOTES[request.effect]}"
     if 0 < len(deletions) < len(changes):  # they can be far down in a long list
         about = f"With deletions ({', '.join(map(str, deletions))}). {about}"
     reason = f"Look closely: {request.must_ask}." if request.must_ask else ""
@@ -190,10 +200,10 @@ def _changes_in(request: ApprovalRequest) -> tuple[tuple[str, ...], list[int]]:
     They come from the text that the tool gets, through the function with which it reads it, and the
     tool adds what there is now.
     """
-    if request.tool_name != _SCENE_OPS:
+    if request.tool_name not in OP_TOOLS:
         return (), []
     try:
-        ops = parse_scene_ops(parse_json_object(request.arguments_json))
+        ops = parse_scene_ops(parse_json_object(request.arguments_json), request.tool_name)
     except (ToolArgumentError, ValueError):  # the preview says what there is
         return (), []
     deletions = [number for number, op in enumerate(ops, start=1) if isinstance(op, DeletePrims)]

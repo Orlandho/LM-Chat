@@ -14,6 +14,7 @@ from ..domain.scene import (
     MissingAssetsReport,
     PrimDetail,
     PrimQuery,
+    ProgramTrial,
     SceneOp,
     SceneSnapshot,
     SnapshotLimits,
@@ -98,6 +99,17 @@ class SceneGateway(Protocol):
         than a wrong one. Changes nothing, opens no file, and takes a bounded time, whatever the ops are.
         """
         return ()
+
+    def try_program(self, path: str) -> ProgramTrial | None:
+        """Run the program at ``path`` for one second of the scene, and put everything back.
+
+        Only for one that the user approved, because it has every right of the process. The simulation does
+        not run meanwhile. None if this host does not run programs, as this default says.
+
+        Raises:
+            PrimNotFoundError: there is no program at ``path``.
+        """
+        return None
 
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
         """Apply ``ops`` in order, all or nothing.

@@ -89,7 +89,15 @@ class RecordingGateway(SceneGateway):
         result = self._inner.apply(ops)
         self._last = _to_object(asdict(result))
         # Rare, and not in the output schema, which allows it.
-        rare = ("stale_layers", "stale_layer_count", "followers", "follower_count", "nested_default_prim")
+        rare = (
+            "stale_layers",
+            "stale_layer_count",
+            "followers",
+            "follower_count",
+            "nested_default_prim",
+            "motion",
+            "motion_warnings",
+        )
         for name in rare:
             if not self._last[name]:
                 del self._last[name]
@@ -222,6 +230,7 @@ _DATA_SCHEMAS: dict[str, _Schema] = {
         }
     ),
     "apply_scene_ops": _object({"applied": _INTEGER, "created_paths": _STRINGS}),
+    "apply_motion_ops": _object({"applied": _INTEGER, "created_paths": _STRINGS}),
     "undo_last": _object({"undone": _BOOLEAN, "remaining_steps": _INTEGER}),
     "save_stage": _object({"path": _STRING}),
 }
