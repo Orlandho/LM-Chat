@@ -1,0 +1,91 @@
+# ===== Code 1 of 5 =====
+from pxr import UsdPhysics
+stage = omni.usd.get_stage()
+scene = UsdPhysics.PhysicsScene.GetDefaultScene(stage)
+if scene:
+    print(f"PhysicsScene exists at: {scene.GetPath()}")
+    print(f"Gravity: {scene.GetGravity()}")
+else:
+    print("No PhysicsScene found.")
+
+# ===== Code 2 of 5 =====
+import omni.usd
+from pxr import UsdPhysics
+
+stage = omni.usd.get_stage()
+# Check if PhysicsScene exists
+scene = UsdPhysics.PhysicsScene.GetDefaultScene(stage)
+if scene:
+    print(f"PhysicsScene found at: {scene.GetPath()}")
+    print(f"Gravity: {scene.GetGravity()}")
+else:
+    print("PhysicsScene NOT found.")
+
+# ===== Code 3 of 5 =====
+import omni.usd
+from pxr import UsdPhysics
+
+# In some environments, 'stage' is global. Let's try both.
+try:
+    s = omni.usd.get_stage()
+except AttributeError:
+    s = stage
+
+if s:
+    scene = UsdPhysics.PhysicsScene.GetDefaultScene(s)
+    if scene:
+        print(f"PhysicsScene found at: {scene.GetPath()}")
+        print(f"Gravity: {scene.GetGravity()}")
+    else:
+        print("PhysicsScene NOT found.")
+else:
+    print("Stage object not found.")
+
+# ===== Code 4 of 5 =====
+from pxr import UsdPhysics
+import omni.usd
+
+stage = omni.usd.get_stage()
+# Actually, let's just use the global 'stage' variable provided by the environment
+# and check if UsdPhysics is available.
+try:
+    # Trying to find the PhysicsScene prim manually
+    # The path is usually /World/PhysicsScene
+    from pxr import Usd
+    prim = Usd.GetPrimAtPath(stage, "/World/PhysicsScene")
+    if prim.IsValid():
+        print(f"Found /World/PhysicsScene")
+        # Check for gravity attribute
+        # It is often an attribute 'gravity' or 'gravity_field'
+        # In some versions it's /World/PhysicsScene/gravity
+        print("Prim is valid.")
+    else:
+        print("Prim /World/PhysicsScene is NOT valid.")
+except Exception as e:
+    print(f"Error: {e}")
+
+# ===== Code 5 of 5 =====
+from pxr import Usd
+import omni.usd
+
+try:
+    # Try to get the stage from the global variable
+    s = stage
+    if s is None:
+        # Fallback to omni.usd.get_stage() if it exists
+        import omni.usd
+        s = omni.usd.get_stage()
+    
+    if s:
+        prim = Usd.GetPrimAtPath(s, "/World/PhysicsScene")
+        if prim.IsValid():
+            print(f"Found /World/PhysicsScene")
+            # List all attributes to see which one is for gravity
+            for attr in prim.GetAttributes():
+                print(f"Attr: {attr.GetName()}")
+        else:
+            print("Prim /World/PhysicsScene NOT valid.")
+    else:
+        print("Stage object is None.")
+except Exception as e:
+    print(f"Error: {e}")

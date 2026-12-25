@@ -1,0 +1,44 @@
+#usda 1.0
+(
+    customLayerData = {
+        int refinementOverrideImplVersion = 0
+    }
+    endTimeCode = 100
+    metersPerUnit = 0.01
+    startTimeCode = 0
+    timeCodesPerSecond = 60
+    upAxis = "Y"
+)
+
+def "World"
+{
+    def Xform "Doorway"
+    {
+        def Cube "SlidingDoor"
+        {
+            float3 xformOp:rotateXYZ = (0, 0, 0)
+            float3 xformOp:scale = (3, 4, 0.1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+        }
+
+        def Cube "Frame"
+        {
+            float3 xformOp:scale = (4, 4, 0.1)
+            double3 xformOp:translate = (0, 2, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+    }
+
+    def Sphere "Visitor"
+    {
+        float3[] extent = [(-1, -1, -1), (1, 1, 1)]
+        custom bool refinementEnableOverride = 1
+        custom int refinementLevel = 2
+        float3 xformOp:rotateXYZ = (0, 0, 0)
+        float3 xformOp:scale = (0.5, 0.5, 0.5)
+        double3 xformOp:translate = (0, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+}
+
