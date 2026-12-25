@@ -84,6 +84,14 @@ SCENE_TOOLS: dict[str, ToolEffect] = {
 }
 """The effect of LM Chat's own tools, which a saved chat does not say. A test compares it with the tools."""
 
+APP_TOOLS: dict[str, ToolEffect] = {
+    "find_omniverse_functions": ToolEffect.READ,
+    "set_view": ToolEffect.READ,
+    "run_omniverse_function": ToolEffect.EXTERNAL,
+    "scene_file": ToolEffect.EXTERNAL,
+}
+"""The same for the tools about Omniverse itself (``tools.app_tools``)."""
+
 PYTHON_TOOL = "run_python"
 MCP_PREFIX = "mcp__"
 
@@ -91,7 +99,7 @@ MCP_PREFIX = "mcp__"
 def _effect_of(tool: str) -> ToolEffect | None:
     if tool == PYTHON_TOOL or tool.startswith(MCP_PREFIX):
         return ToolEffect.EXTERNAL
-    return SCENE_TOOLS.get(tool)
+    return SCENE_TOOLS.get(tool) or APP_TOOLS.get(tool)
 
 
 def user_blocks(text: str) -> tuple[Block, ...]:

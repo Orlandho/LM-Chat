@@ -25,14 +25,16 @@ import omni.kit.app
 import omni.kit.commands
 
 from ..domain.app_functions import AppFunction, FunctionDetails, FunctionKind
+from ..domain.values import JsonObject
 from ..tools.app_ports import FunctionCatalog
 from ._app_lists import (
     as_json,
     command_name,
-    command_parameters,
     first_paragraph,
     parameter_texts,
+    parameters_fault,
     setting_paths,
+    signature_of,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -46,7 +48,15 @@ def action_registry() -> Any:  # noqa: ANN401 - omni has no stubs
         return None
 
 
-def _extension_manager() -> Any:  # noqa: ANN401 - omni has no stubs
+def find_action(name: str) -> Any:  # noqa: ANN401 - omni has no stubs
+    """The action ``name``, which is that of its extension, a slash and its own. None if there is none."""
+    registry = action_registry()
+    extension, _, own_name = name.partition("/")
+    return (registry.get_action(extension, own_name) or None) if registry else None
+
+
+def extension_manager() -> Any:  # noqa: ANN401 - omni has no stubs
+    """The manager of the extensions of this app."""
     return omni.kit.app.get_app().get_extension_manager()
 
 
@@ -74,24 +84,38 @@ class KitFunctionCatalog(FunctionCatalog):
             _LOG.warning("LM Chat could not find out more about %s", function.name, exc_info=True)
             return FunctionDetails()
 
+    def fault(self, function: AppFunction, parameters: JsonObject) -> str:
+        """See ``FunctionCatalog.fault``."""
+        known = self._parameters(function)
+        return "" if known is None else parameters_fault(known, parameters)
+
+    @staticmethod
+    def _parameters(function: AppFunction) -> Mapping[str, object] | None:
+        """What an action or a command takes. None: it is of another list, or it is not there any more."""
+        if function.kind is FunctionKind.ACTION:
+            action = find_action(function.name)
+            return None if action is None else dict(action.parameters or {})
+        if function.kind is FunctionKind.COMMAND:
+            command = cast("type | None", omni.kit.commands.get_command_class(function.name))
+            return None if command is None else signature_of(command)
+        return None
+
     def _details(self, function: AppFunction) -> FunctionDetails:
         match function.kind:
             case FunctionKind.ACTION:
-                extension, _, name = function.name.partition("/")
-                action = action_registry().get_action(extension, name)
-                return FunctionDetails(parameter_texts(dict(action.parameters or {})) if action else ())
+                return FunctionDetails(parameter_texts(self._parameters(function) or {}))
             case FunctionKind.COMMAND:
                 command = cast("type | None", omni.kit.commands.get_command_class(function.name))
                 if command is None:
                     return FunctionDetails()
                 undoable = callable(cast("object", getattr(command, "undo", None)))
-                return FunctionDetails(command_parameters(command), undoable)
+                return FunctionDetails(parameter_texts(signature_of(command)), undoable)
             case FunctionKind.SETTING:
                 value = cast("object", carb.settings.get_settings().get(function.name))
                 return FunctionDetails.with_value(as_json(value), undoable=True)  # with ChangeSetting
             case FunctionKind.EXTENSION:
                 return FunctionDetails.with_value(
-                    bool(_extension_manager().is_extension_enabled(function.name)), undoable=False
+                    bool(extension_manager().is_extension_enabled(function.name)), undoable=False
                 )
 
     def _actions(self) -> Iterator[AppFunction]:
@@ -120,7 +144,7 @@ class KitFunctionCatalog(FunctionCatalog):
         return (AppFunction(FunctionKind.SETTING, path) for path in setting_paths(tree or {}))
 
     def _extensions(self) -> Iterator[AppFunction]:
-        manager = _extension_manager()
+        manager = extension_manager()
         names: set[str] = set()
         installed = cast("Sequence[Mapping[str, object]]", manager.get_extensions())
         # Of an extension with several versions, the one that is on is the one that counts.

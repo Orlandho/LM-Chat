@@ -10,9 +10,20 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 
 from orlandodorival.lm_chat.domain.app_functions import AppFunction, FunctionDetails, FunctionKind, ViewState
-from orlandodorival.lm_chat.domain.errors import PrimNotFoundError, SceneUnsupportedError
-from orlandodorival.lm_chat.domain.values import JsonValue
-from orlandodorival.lm_chat.tools.app_ports import FunctionCatalog, SceneView
+from orlandodorival.lm_chat.domain.errors import (
+    PrimNotFoundError,
+    SceneUnsupportedError,
+    ToolExecutionError,
+)
+from orlandodorival.lm_chat.domain.values import JsonObject, JsonValue
+from orlandodorival.lm_chat.tools.app_ports import (
+    FunctionCatalog,
+    FunctionRunner,
+    OpenFile,
+    RunReport,
+    SceneView,
+    StageFiles,
+)
 
 ACTIONS = (
     ("omni.kit.selection/all", "Select All", "Select all prims"),
@@ -58,6 +69,8 @@ class FakeCatalog(FunctionCatalog):
     def __init__(self) -> None:
         self.asked: list[FunctionKind] = []
         self.detailed: list[str] = []
+        self.settings = dict(SETTINGS)
+        self.enabled = {"omni.physx.bundle"}
 
     def functions(self, kind: FunctionKind) -> Iterable[AppFunction]:
         self.asked.append(kind)
@@ -67,7 +80,7 @@ class FakeCatalog(FunctionCatalog):
             case FunctionKind.COMMAND:
                 return [AppFunction(kind, name, description=text) for name, text in COMMANDS]
             case FunctionKind.SETTING:
-                return [AppFunction(kind, name) for name in SETTINGS]
+                return [AppFunction(kind, name) for name in self.settings]
             case FunctionKind.EXTENSION:
                 return [AppFunction(kind, *entry) for entry in EXTENSIONS]
 
@@ -75,13 +88,80 @@ class FakeCatalog(FunctionCatalog):
         self.detailed.append(function.name)
         match function.kind:
             case FunctionKind.ACTION:
-                return FunctionDetails(undoable=False)
+                return FunctionDetails()
             case FunctionKind.COMMAND:
                 return FunctionDetails(("path: str", "value: Any", "prev = None"), undoable=True)
             case FunctionKind.SETTING:
-                return FunctionDetails.with_value(SETTINGS[function.name], undoable=True)
+                return FunctionDetails.with_value(self.settings[function.name], undoable=True)
             case FunctionKind.EXTENSION:
-                return FunctionDetails.with_value(function.name == "omni.physx.bundle", undoable=False)
+                return FunctionDetails.with_value(function.name in self.enabled, undoable=False)
+
+    def fault(self, function: AppFunction, parameters: JsonObject) -> str:
+        unknown = sorted(set(parameters) - {"path", "value", "prev"})
+        return f"got an unexpected keyword argument '{unknown[0]}'" if unknown else ""
+
+
+class FakeRunner(FunctionRunner):
+    """Does it to ``catalog``. ``ran`` has the actions and commands, and ``fails`` makes everything fail."""
+
+    def __init__(self, catalog: FakeCatalog) -> None:
+        self.catalog = catalog
+        self.ran: list[tuple[str, JsonObject]] = []
+        self.report = RunReport()
+        self.fails = ""
+
+    def _check(self) -> None:
+        if self.fails:
+            raise ToolExecutionError(self.fails)
+
+    def run_action(self, name: str, parameters: JsonObject) -> RunReport:
+        self._check()
+        self.ran.append((name, parameters))
+        return self.report
+
+    def run_command(self, name: str, parameters: JsonObject) -> RunReport:
+        return self.run_action(name, parameters)
+
+    def change_setting(self, path: str, value: JsonValue) -> RunReport:
+        self._check()
+        self.catalog.settings[path] = value
+        return RunReport(undo_steps=True)
+
+    def turn_extension(self, name: str, *, on: bool) -> None:
+        self._check()
+        (self.catalog.enabled.add if on else self.catalog.enabled.discard)(name)
+
+
+class FakeFiles(StageFiles):
+    """The menu File. ``done`` has what was done, and ``there`` the files of the disk."""
+
+    def __init__(self, now: OpenFile | None, there: Iterable[str] = ()) -> None:
+        self.now = now
+        self.there = set(there)
+        self.done: list[str] = []
+
+    def open_file(self) -> OpenFile | None:
+        return self.now
+
+    def exists(self, path: str) -> bool:
+        return path in self.there
+
+    def new(self) -> None:
+        self.done.append("new")
+        self.now = OpenFile()
+
+    def open(self, path: str) -> None:
+        if path not in self.there:
+            raise ToolExecutionError(f"Omniverse could not open {path}. Its log says why")
+        self.done.append(f"open {path}")
+        self.now = OpenFile(path)
+
+    def save(self) -> None:
+        self.done.append("save")
+
+    def save_as(self, path: str) -> None:
+        self.done.append(f"save as {path}")
+        self.now = OpenFile(path)
 
 
 class FakeView(SceneView):

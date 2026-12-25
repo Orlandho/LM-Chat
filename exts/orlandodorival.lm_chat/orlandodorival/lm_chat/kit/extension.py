@@ -143,10 +143,15 @@ from ..app.settings_panel import SettingsController
 from ..app.status import AgentStatus, ModelState
 from ..app.window_approval import WindowApproval
 from ..providers.presets import create_provider
+from ..tools.app_tools import make_app_tools
 from ..tools.mcp import McpServerState, kill_all_now
 from ._window_setting import MAIN_WINDOW_EXTENSIONS, UI_EXTENSION, WINDOW_SETTING, plan_window
+from .function_catalog import KitFunctionCatalog
+from .function_runner import KitFunctionRunner
 from .python_executor import KitPythonExecutor
 from .scene_gateway import KitSceneGateway, unregister_commands
+from .scene_view import KitSceneView
+from .stage_files import KitStageFiles
 
 if TYPE_CHECKING:  # they import omni.ui, which an app without an interface does not have
     from .live import LivePanel
@@ -184,7 +189,7 @@ _KILL_TIMEOUT_S = 2.0
 
 
 class DefaultServiceFactory(ServiceFactory):
-    """Kit's scene gateway and Python executor plus ``app.compose.build_services``.
+    """What LM Chat uses of Kit, given to ``app.compose.build_services``.
 
     ``build_services`` offers ``run_python`` only with a gate, and unless the settings turn it off.
     ``settings`` None reads the settings file (``settings_path``, default
@@ -232,6 +237,13 @@ class DefaultServiceFactory(ServiceFactory):
             approval=approval,
             scene=KitSceneGateway(),
             executor=KitPythonExecutor(),
+            extra_tools=make_app_tools(
+                KitFunctionCatalog(),
+                KitFunctionRunner(),
+                KitSceneView(),
+                KitStageFiles(),
+                asks=approval is not None,
+            ),
             provider_factory=self._provider_factory,
             activity_log=ActivityLog.TEXT,
             # Without a window a script sends the messages, and it needs all the tools for the first one.

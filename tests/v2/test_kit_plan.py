@@ -223,6 +223,14 @@ async def test_an_answer_that_the_user_stopped_says_nothing_about_its_length() -
         ([(BLENDER, True)], "Used blender-files, 1 step"),
         ([(BLENDER, False)], "Tried to use blender-files, 1 step, 1 failed"),
         ([("run_python", True), ("run_python", True)], "Ran Python, 2 steps"),
+        (
+            [("find_omniverse_functions", True), ("run_omniverse_function", True)],
+            "Looked up what Omniverse can do, used a function of Omniverse, 2 steps",
+        ),
+        (
+            [("scene_snapshot", True), ("set_view", True), ("scene_file", False)],
+            "Read the stage, changed the view, tried to open or save a scene, 3 steps, 1 failed",
+        ),
         ([("run_python", False)], "Tried to run Python, 1 step, 1 failed"),
         (
             [(BLENDER, True), ("mcp__docs__find", False), ("run_python", True), ("apply_scene_ops", True)],

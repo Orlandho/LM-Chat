@@ -196,14 +196,24 @@ _ON_THE_STAGE = {
     ToolEffect.READ: _Words("Reading the stage", "read the stage", "read the stage"),
     ToolEffect.WRITE: _Words("Changing the stage", "changed the stage", "change the stage"),
 }
-_PYTHON = _Words("Running Python", "ran Python", "run Python")
+_BY_TOOL = {
+    PYTHON_TOOL: _Words("Running Python", "ran Python", "run Python"),
+    "find_omniverse_functions": _Words(
+        "Looking up what Omniverse can do", "looked up what Omniverse can do", "look up what Omniverse can do"
+    ),
+    "set_view": _Words("Changing the view", "changed the view", "change the view"),
+    "run_omniverse_function": _Words(
+        "Using a function of Omniverse", "used a function of Omniverse", "use a function of Omniverse"
+    ),
+    "scene_file": _Words("Opening or saving", "opened or saved a scene", "open or save a scene"),
+}
 
 
 def _words(step: Step) -> _Words:
+    if words := _BY_TOOL.get(step.tool):
+        return words
     if step.effect is not None and (words := _ON_THE_STAGE.get(step.effect)):
         return words
-    if step.tool == PYTHON_TOOL:
-        return _PYTHON
     name = _name(step)
     return _Words(f"Using {name}", f"used {name}", f"use {name}")
 

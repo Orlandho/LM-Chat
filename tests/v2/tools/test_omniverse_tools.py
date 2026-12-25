@@ -76,7 +76,7 @@ async def test_a_result_says_all_that_it_takes_to_use_it() -> None:
         "Ctrl+Z undoes it"
     )
     assert _first(await _find(query="save", kind="action", limit=1)) == (
-        '- action omni.kit.window.file/save: "File->Save" "Save the current stage". Ctrl+Z does not undo it'
+        '- action omni.kit.window.file/save: "File->Save" "Save the current stage"'
     )
 
 

@@ -15,6 +15,7 @@ from orlandodorival.lm_chat.agent.events import CUT_TEXTS, UNFINISHED_TEXT, UNSE
 from orlandodorival.lm_chat.domain import CutBy, Message, ToolCall, ToolResult
 from orlandodorival.lm_chat.kit._markdown import MAX_SEGMENTS
 from orlandodorival.lm_chat.kit._transcript import (
+    APP_TOOLS,
     CARD_WIDGETS,
     MAX_BLOCKS,
     MAX_CHARACTERS,
@@ -28,7 +29,10 @@ from orlandodorival.lm_chat.kit._transcript import (
     user_blocks,
 )
 from orlandodorival.lm_chat.scene.usd_gateway import UsdSceneGateway
+from orlandodorival.lm_chat.tools.app_tools import make_app_tools
 from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools
+
+from .tools.fake_app import FakeCatalog, FakeFiles, FakeRunner, FakeView
 
 OLDER = Block("older", OLDER_TEXT, "notice")
 YOU = Block("role", "You")
@@ -212,6 +216,12 @@ def test_a_saved_chat_says_which_answers_were_cut() -> None:
 def test_a_user_who_writes_you_starts_no_turn() -> None:
     blocks = [*user_blocks("You"), Block("role", "Assistant"), Block("assistant", "x" * (MAX_CHARACTERS + 1))]
     assert shortened(blocks) is None
+
+
+def test_the_tools_about_omniverse_have_the_effect_that_the_transcript_says() -> None:
+    catalog = FakeCatalog()
+    tools = make_app_tools(catalog, FakeRunner(catalog), FakeView(()), FakeFiles(None))
+    assert {tool.spec.name: tool.spec.effect for tool in tools} == APP_TOOLS
 
 
 def test_the_tools_of_the_scene_have_the_effect_that_the_transcript_says() -> None:

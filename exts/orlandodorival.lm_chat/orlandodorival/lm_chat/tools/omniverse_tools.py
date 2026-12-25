@@ -117,7 +117,8 @@ def _spec(name: str, description: str, schema: JsonObject) -> ToolSpec:
     return ToolSpec(name, description, json.dumps(schema, separators=(",", ":")), ToolEffect.READ)
 
 
-def _check_fields(tool: str, arguments: JsonObject, schema: JsonObject) -> None:
+def check_fields(tool: str, arguments: JsonObject, schema: JsonObject) -> None:
+    """Raise ``ToolArgumentError`` if ``arguments`` has a field that is not in ``schema``."""
     known = schema["properties"]
     unknown = sorted(set(arguments) - set(known if isinstance(known, dict) else ()))
     if unknown:
@@ -129,7 +130,8 @@ def _check_fields(tool: str, arguments: JsonObject, schema: JsonObject) -> None:
 # --------------------------------------------------------------------------- find_omniverse_functions
 
 
-def _cut(text: str, limit: int) -> str:
+def cut(text: str, limit: int) -> str:
+    """``text`` in at most ``limit`` characters, with an ellipsis if there was more."""
     return text if len(text) <= limit else f"{text[: limit - 1]}…"
 
 
@@ -137,10 +139,10 @@ def value_text(name: str, value_json: str) -> str:
     """What the setting ``name`` has, on one line. What can be a key is hidden, also inside an address."""
     if value_json.startswith('"') and value_json != '""' and _NAMES_A_SECRET.search(name.rpartition("/")[2]):
         return REDACTED
-    return _cut(one_line(redact(value_json, argument_secrets([value_json.strip('"')]))), _MAX_VALUE)
+    return cut(one_line(redact(value_json, argument_secrets([value_json.strip('"')]))), _MAX_VALUE)
 
 
-def _described(function: AppFunction) -> str:
+def described(function: AppFunction) -> str:
     """What its author says that ``function`` does."""
     title, description = " ".join(function.title.split()), " ".join(function.description.split())
     if title.casefold() == description.casefold():
@@ -157,14 +159,14 @@ def describe_function(function: AppFunction, details: FunctionDetails) -> str:
     """A line about ``function`` for the model: what it is, what it takes and whether it can be undone."""
     line = f"{function.kind.value} {one_line(function.name)}"
     if details.parameters:
-        line += f"({_cut(one_line(', '.join(details.parameters)), _MAX_PARAMETERS)})"
+        line += f"({cut(one_line(', '.join(details.parameters)), _MAX_PARAMETERS)})"
     if details.value_json is not None:
         if function.kind is FunctionKind.EXTENSION:
             line += " is on" if details.value_json == "true" else " is off"
         else:
             line += f" = {value_text(function.name, details.value_json)}"
-    if described := _described(function):
-        line += f": {described}"
+    if words := described(function):
+        line += f": {words}"
     if details.undoable is not None:
         line += ". Ctrl+Z undoes it" if details.undoable else ". Ctrl+Z does not undo it"
     return line
@@ -195,7 +197,7 @@ class FindFunctionsTool(Tool):
                 function
                 for kind in kinds
                 for function in self._catalog.functions(kind)
-                if _is_offered(function)
+                if is_offered(function)
             ),
             query,
         )
@@ -215,7 +217,7 @@ class FindFunctionsTool(Tool):
         return "\n".join(lines)
 
     def _parse(self, arguments: JsonObject) -> tuple[str, Sequence[FunctionKind], int]:
-        _check_fields(FIND_FUNCTIONS, arguments, _FIND_SCHEMA)
+        check_fields(FIND_FUNCTIONS, arguments, _FIND_SCHEMA)
         query, kind, limit = arguments.get("query"), arguments.get("kind"), arguments.get("limit")
         if not isinstance(query, str) or not query_words(query):
             raise ToolArgumentError(f"{FIND_FUNCTIONS}: 'query' must say in words what to look for")
@@ -234,7 +236,8 @@ class FindFunctionsTool(Tool):
             raise ToolArgumentError(f"{FIND_FUNCTIONS}: 'kind' must be one of {names}") from None
 
 
-def _is_offered(function: AppFunction) -> bool:
+def is_offered(function: AppFunction) -> bool:
+    """Whether the model may know that there is ``function``: nothing of LM Chat, and no file of the user."""
     if is_own(function.name):
         return False
     return function.kind is not FunctionKind.SETTING or not _NAMES_A_PLACE.search(function.name)
@@ -310,7 +313,7 @@ class SetViewTool(Tool):
         return f"The view did not move: it may frame {what} already, or there is nothing to see there.{left}"
 
     def _parse(self, arguments: JsonObject) -> tuple[str, str, tuple[str, ...]]:
-        _check_fields(SET_VIEW, arguments, _VIEW_SCHEMA)
+        check_fields(SET_VIEW, arguments, _VIEW_SCHEMA)
         action = arguments.get("action")
         if action not in (_SELECT, _FRAME, _USE_CAMERA):
             raise ToolArgumentError(f"{SET_VIEW}: 'action' must be one of {_SELECT}, {_FRAME}, {_USE_CAMERA}")

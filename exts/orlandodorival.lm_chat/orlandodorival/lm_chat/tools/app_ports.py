@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from typing import Protocol
 
 from ..domain.app_functions import AppFunction, FunctionDetails, FunctionKind, ViewState
+from ..domain.values import JsonObject, JsonValue
 
 
 class FunctionCatalog(Protocol):
@@ -19,6 +21,45 @@ class FunctionCatalog(Protocol):
 
     def details(self, function: AppFunction) -> FunctionDetails:
         """What it takes to use ``function``, one that ``functions`` gave. Never raises."""
+        ...
+
+    def fault(self, function: AppFunction, parameters: JsonObject) -> str:
+        """Why an action or a command cannot take ``parameters``. Empty if it can, or if nobody knows."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class RunReport:
+    """What came of it. ``result`` is what it returned, as text, or empty.
+
+    ``undo_steps`` is whether it left something for Ctrl+Z.
+    """
+
+    result: str = ""
+    undo_steps: bool = False
+
+
+class FunctionRunner(Protocol):
+    """Uses what is in the lists of ``FunctionCatalog``. Main thread only.
+
+    None of the methods waits: what they open or change is there when they return, or comes later by itself.
+    Each raises ``ToolExecutionError`` if it did not work, with what is left of it.
+    """
+
+    def run_action(self, name: str, parameters: JsonObject) -> RunReport:
+        """Run the action ``name``, as its menu entry or hotkey does."""
+        ...
+
+    def run_command(self, name: str, parameters: JsonObject) -> RunReport:
+        """Run the command ``name``."""
+        ...
+
+    def change_setting(self, path: str, value: JsonValue) -> RunReport:
+        """Give the setting ``path`` the ``value``."""
+        ...
+
+    def turn_extension(self, name: str, *, on: bool) -> None:
+        """Turn the extension ``name`` on or off, with the ones that it needs or that need it."""
         ...
 
 
@@ -62,4 +103,44 @@ class SceneView(Protocol):
                 change.
             PrimNotFoundError: one of ``paths`` is not there.
         """
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class OpenFile:
+    """The stage that is open. ``path`` is empty if it has no file yet, and ``unsaved`` if it has changes."""
+
+    path: str = ""
+    unsaved: bool = False
+
+
+class StageFiles(Protocol):
+    """Open and save the stage of the app. Main thread only.
+
+    None of the methods waits: the stage is there when they return. Each raises ``ToolExecutionError`` if it
+    did not work.
+    """
+
+    def open_file(self) -> OpenFile | None:
+        """The stage that is open. None: there is none."""
+        ...
+
+    def exists(self, path: str) -> bool:
+        """Whether there is a file at ``path``, one of this machine."""
+        ...
+
+    def new(self) -> None:
+        """Open an empty stage. The changes of the one that is open are lost."""
+        ...
+
+    def open(self, path: str) -> None:
+        """Open the file ``path``. The changes of the stage that is open are lost."""
+        ...
+
+    def save(self) -> None:
+        """Save the stage in its file."""
+        ...
+
+    def save_as(self, path: str) -> None:
+        """Save the stage in the file ``path``, which is its file from then on."""
         ...

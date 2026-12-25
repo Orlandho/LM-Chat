@@ -12,6 +12,7 @@ from ..domain.values import JsonValue
 
 _COMMAND_SUFFIX = "Command"
 _MAX_DEPTH = 32
+_PRECISION = 1e-6
 _COPIES = ("/rtx-defaults", "/rtx-defaults-transient")
 """What the settings of the renderer had at the start. To change them does nothing that the user sees."""
 
@@ -38,15 +39,6 @@ def parameter_texts(parameters: Mapping[str, object]) -> tuple[str, ...]:
         if getattr(parameter, "kind", None)
         not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
     )
-
-
-def command_parameters(command: type) -> tuple[str, ...]:
-    """What it takes to make a ``command``, without ``self``."""
-    try:
-        signature = inspect.signature(cast("Callable[..., object]", command))
-    except (TypeError, ValueError):
-        return ()
-    return parameter_texts(signature.parameters)
 
 
 def command_name(command: type) -> str:
@@ -83,3 +75,32 @@ def as_json(value: object) -> JsonValue:
     if isinstance(value, list | tuple):
         return [as_json(inner) for inner in cast("Iterable[object]", value)]
     return str(value)
+
+
+def parameters_fault(parameters: Mapping[str, object], given: Mapping[str, object]) -> str:
+    """Why ``given`` does not fit ``parameters``, those of a signature. Empty if it does."""
+    known = list(parameters.values())
+    if not all(isinstance(parameter, inspect.Parameter) for parameter in known):
+        return ""
+    try:
+        inspect.Signature(cast("list[inspect.Parameter]", known)).bind(**given)
+    except (TypeError, ValueError) as error:
+        return str(error)
+    return ""
+
+
+def signature_of(command: type) -> Mapping[str, object]:
+    """The parameters with which to make a ``command``. Empty, if it does not tell."""
+    try:
+        return inspect.signature(cast("Callable[..., object]", command)).parameters
+    except (TypeError, ValueError):
+        return {}
+
+
+def same_value(one: JsonValue, other: JsonValue) -> bool:
+    """Whether they are the same but for the precision with which Omniverse keeps a number."""
+    if isinstance(one, list) and isinstance(other, list):
+        return len(one) == len(other) and all(map(same_value, one, other))
+    if isinstance(one, int | float) and isinstance(other, int | float):
+        return abs(one - other) <= _PRECISION * max(1.0, abs(one), abs(other))
+    return one == other
