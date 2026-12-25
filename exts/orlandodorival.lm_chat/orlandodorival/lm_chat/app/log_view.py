@@ -75,3 +75,9 @@ class LogView(ChatView):
 
     def show_session_approval(self, active: bool) -> None:
         """See ``ChatView.show_session_approval``: without a window, nobody can give it."""
+
+    def show_model(self, description: str) -> None:
+        """See ``ChatView.show_model``: the status names it."""
+
+    def show_busy(self, busy: bool) -> None:
+        """See ``ChatView.show_busy``: the status says it."""
