@@ -36,7 +36,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Protocol
 
 from ..agent.approval import ApprovalGate, RuleApproval, StageChanges
@@ -123,6 +123,9 @@ class Services:
     turns. They have the same ``resources``, so what was there before is not closed. What needs another
     connection does not change: the provider, the model, the MCP servers and whether Python is offered
     (``app.settings_in_use`` tells which is which). None: the settings of this graph are fixed.
+
+    ``refuses_temperature`` says whether the model refused that temperature of the profile with that name,
+    since this connection was made. Such a one is not sent again, with other settings neither.
     """
 
     loop: AgentLoop
@@ -135,6 +138,7 @@ class Services:
     notice: str = ""
     unasked: bool = False
     with_settings: Callable[[AppSettings], Services] | None = None
+    refuses_temperature: Callable[[str, float], bool] = lambda _profile, _temperature: False
 
     @property
     def tool_names(self) -> tuple[str, ...]:
@@ -351,10 +355,12 @@ class _Connected:
     environ: Mapping[str, str] | None
     notice: str
     unasked: bool
+    refused_temperatures: set[float] = field(default_factory=set[float])
 
     def services(self, settings: AppSettings) -> Services:
         """See ``Services.with_settings``."""
         profile, scene, sleep, hub = settings.profile(), self.scene, self.sleep, self.hub
+        refused = self.refused_temperatures
         agent_settings = AgentSettings(
             model=self.model,
             system_prompt=self.system_prompt,
@@ -368,8 +374,16 @@ class _Connected:
         watched = record.watch_provider(self.provider)
 
         def build_loop(tools: Sequence[Tool]) -> AgentLoop:
+            is_refused = agent_settings.temperature in refused
             return ToolCallingAgentLoop(
-                watched, tools, gate, scene, agent_settings, sleep=sleep, on_call=record.on_call
+                watched,
+                tools,
+                gate,
+                scene,
+                replace(agent_settings, temperature=None) if is_refused else agent_settings,
+                sleep=sleep,
+                on_call=record.on_call,
+                on_temperature_refused=refused.add,
             )
 
         if hub is None:
@@ -390,4 +404,5 @@ class _Connected:
             notice=self.notice,
             unasked=self.unasked,
             with_settings=self.services,
+            refuses_temperature=lambda name, value: name == profile.name and value in refused,
         )

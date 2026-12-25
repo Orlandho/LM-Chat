@@ -40,10 +40,12 @@ from ..agent.events import (
     HistoryShortened,
     RetryScheduled,
     RoundStarted,
+    TemperatureLeftOut,
     ToolCallFinished,
     ToolCallStarted,
     TurnFinished,
     answer_notice,
+    left_out_text,
     retry_text,
     shortened_text,
 )
@@ -291,6 +293,8 @@ class TranscriptPlan:
             self._round_over()
         elif isinstance(event, RetryScheduled):
             self.notice(retry_text(event))
+        elif isinstance(event, TemperatureLeftOut):
+            self.notice(left_out_text(event))
         elif isinstance(event, HistoryShortened):
             self._round_over()  # what the request that did not fit had shown stays above the notice
             self.notice(shortened_text(event))

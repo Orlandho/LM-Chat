@@ -16,11 +16,12 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
+from orlandodorival.lm_chat.agent.events import CUT_TEXTS
 from orlandodorival.lm_chat.app.environment import BASE_URL_VARIABLE, PROVIDER_VARIABLE, load_settings
 from orlandodorival.lm_chat.app.panel_state import Kind, Tab, Tone
 from orlandodorival.lm_chat.app.provider_keys import ProviderKeys
 from orlandodorival.lm_chat.app.settings import KeySource, SettingsStore, default_settings
-from orlandodorival.lm_chat.domain import JsonObject
+from orlandodorival.lm_chat.domain import CutBy, JsonObject
 
 from ..live_server.support import until
 from ..providers.fake_server import FakeServer, Script
@@ -57,6 +58,43 @@ async def _checked(panel: Panel) -> str:
     await asyncio.wait_for(task, 30)
     assert panel.controller.check_task is None
     return panel.row("check").help
+
+
+# ------------------------------------------------------------------ the limits of an answer
+
+
+def test_the_text_about_a_cut_answer_names_the_row_that_changes_it(tmp_path: Path) -> None:
+    label = Panel(tmp_path).row("profile.max_output_tokens").label.partition(",")[0]
+    assert f'"{label}" on the tab Model' in CUT_TEXTS[CutBy.OUTPUT_LIMIT]
+
+
+def test_the_row_says_when_the_model_did_not_take_the_temperature(tmp_path: Path) -> None:
+    refused = {("A", 0.3)}
+    profile: JsonObject = {**A, "temperature": 0.3, "default_model": "m"}
+    fields: JsonObject = {"active_profile": "A", "profiles": [profile, {**B, "temperature": 0.3}]}
+    panel = Panel(tmp_path, fields, refuses_temperature=lambda name, value: (name, value) in refused)
+
+    def note() -> str:
+        return panel.row("profile.temperature").note
+
+    said = "The model did not take it, so it is not used."
+    assert note() == said
+    for key, value in (("temperature", "0.5"), ("default_model", "other"), ("base_url", "http://c:1/v1")):
+        panel.set(f"profile.{key}", value)
+        assert note() == ""  # nobody knows it yet
+        panel.press("discard")
+        assert note() == said
+    panel.set("profile.temperature", "")
+    assert note() == ""  # none is sent
+    panel.press("discard")
+    panel.set("profile.name", "Another name")
+    assert note() == said
+    panel.press("discard")
+    panel.set("provider", "B")
+    assert note() == ""
+    refused.clear()
+    panel.set("provider", "A")
+    assert note() == ""
 
 
 # ------------------------------------------------------------------ the list of providers

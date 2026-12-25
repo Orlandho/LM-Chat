@@ -33,6 +33,7 @@ from orlandodorival.lm_chat.domain import (
     BlockKind,
     ConfigError,
     ContentBlock,
+    CutBy,
     JsonObject,
     Message,
     ReasoningBlock,
@@ -87,6 +88,28 @@ def test_the_mark_of_a_refused_turn_is_stored_only_when_it_is_set(tmp_path: Path
 
     store.save(SESSION)
     assert not any("unsent" in m for m in _saved_messages(tmp_path / "abc-123.jsonl"))
+
+
+def test_why_an_answer_was_cut_stays_in_the_file(tmp_path: Path) -> None:
+    path, store = tmp_path / "abc-123.jsonl", HistoryStore(tmp_path)
+    asked, last = Message.user("How many?"), Message.assistant("The robot has")
+    for cut_by in reversed(CutBy):
+        cut = replace(SESSION, messages=(asked, replace(last, cut_by=cut_by)))
+        store.save(cut)
+        assert store.load("abc-123") == cut
+        assert [m.get("cut_by") for m in _saved_messages(path)][-1] == cut_by.value
+
+    text = path.read_text(encoding="utf-8")
+    for later in ('"by_the_moon"', "7", "null", '["output_limit"]'):  # of another version, or of nobody
+        path.write_text(text.replace(f'"{CutBy.OUTPUT_LIMIT.value}"', later), encoding="utf-8")
+        assert HistoryStore(tmp_path).load("abc-123").messages == (asked, last)
+
+
+def test_only_a_cut_answer_has_a_reason_in_the_file(tmp_path: Path) -> None:
+    HistoryStore(tmp_path).save(SESSION)
+    assert not any("cut_by" in m for m in _saved_messages(tmp_path / "abc-123.jsonl"))
+    with pytest.raises(ValueError, match="only ASSISTANT messages are cut"):
+        replace(Message.user("Hello"), cut_by=CutBy.OUTPUT_LIMIT)
 
 
 def test_list_is_newest_first_and_skips_bad_files(tmp_path: Path) -> None:

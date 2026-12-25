@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import ast
 import asyncio
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from pathlib import Path
 
 import pytest
 
@@ -25,13 +26,19 @@ from orlandodorival.lm_chat.agent import (
     TurnEndReason,
     TurnFinished,
 )
+from orlandodorival.lm_chat.agent.events import CUT_TEXTS
 from orlandodorival.lm_chat.app.chat import ChatController
+from orlandodorival.lm_chat.app.history import ChatSession, HistoryStore
 from orlandodorival.lm_chat.app.log_view import LogView
 from orlandodorival.lm_chat.domain import (
+    CutBy,
+    Done,
+    FinishReason,
     Message,
     ProviderErrorKind,
     ReasoningDelta,
     StreamError,
+    StreamEvent,
     TextDelta,
     ToolCall,
     ToolEffect,
@@ -142,17 +149,55 @@ def _steps(*steps: tuple[str, bool]) -> Item:
     return item
 
 
-async def _chat(*scripts: Script, tools: Sequence[FakeTool] = ()) -> tuple[Paper, ChatController]:
-    """One turn, with everything approved."""
-    paper = Paper()
+def _controller(paper: Paper, *scripts: Script, tools: Sequence[FakeTool] = ()) -> ChatController:
+    """A connected window that draws on ``paper``. Everything is approved."""
     controller = ChatController()
     controller.bind_view(PlanView(TranscriptPlan(paper)))
     settings = AgentSettings("test-model", "You are a test assistant.")
     controller.attach(ToolCallingAgentLoop(FakeProvider(*scripts), tools, FakeGate(), None, settings), "m")
+    return controller
+
+
+async def _chat(*scripts: Script, tools: Sequence[FakeTool] = ()) -> tuple[Paper, ChatController]:
+    """One turn."""
+    paper = Paper()
+    controller = _controller(paper, *scripts, tools=tools)
     turn = controller.submit("Make the table higher")
     assert turn is not None
     await asyncio.wait_for(turn, TIMEOUT_S)
     return paper, controller
+
+
+async def test_an_answer_that_was_cut_says_so_now_and_in_the_saved_chat(tmp_path: Path) -> None:
+    half = "The robot has"
+    cut = [TextDelta(half), Done(Message.assistant(half), FinishReason.LENGTH)]
+    paper, controller = await _chat(cut)
+    lines = ["card: Make the table higher", f"text: {half}", f"text: Note: {CUT_TEXTS[CutBy.OUTPUT_LIMIT]}"]
+    assert paper.lines() == lines
+
+    HistoryStore(tmp_path).save(ChatSession("a", "A", 1.0, 2.0, controller.history))
+    again = Paper()
+    TranscriptPlan(again).show_messages(HistoryStore(tmp_path).load("a").messages)
+    assert again.lines() == lines
+
+
+async def test_an_answer_that_the_user_stopped_says_nothing_about_its_length() -> None:
+    shown = asyncio.Event()
+
+    async def half_an_answer() -> AsyncIterator[StreamEvent]:
+        yield TextDelta("The robot has")
+        shown.set()
+        await asyncio.Event().wait()
+
+    paper = Paper()
+    controller = _controller(paper, half_an_answer)
+    turn = controller.submit("How many?")
+    assert turn is not None
+    await asyncio.wait_for(shown.wait(), TIMEOUT_S)
+    controller.stop()
+    await asyncio.wait([turn], timeout=TIMEOUT_S)
+    assert paper.lines() == ["card: How many?", "text: The robot has", "text: Note: Stopped by the user."]
+    assert not any(message.cut_by for message in controller.history)
 
 
 # The folded line of the steps

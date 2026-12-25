@@ -156,6 +156,7 @@ class SettingsController:
         on_saved: Callable[[], str | None] | None = None,
         waiting: Callable[[], tuple[Waiting, ...]] = tuple,
         use_waiting: Callable[[Waiting], None] | None = None,
+        refuses_temperature: Callable[[str, float], bool] | None = None,
         environ: Mapping[str, str] | None = None,
         provider_factory: Callable[[ProviderConfig], ChatProvider] = create_provider,
         clock: Clock | None = None,
@@ -173,7 +174,8 @@ class SettingsController:
 
         ``waiting`` gives what the files say and this window does not use, as of now. It is called when the
         panel opens and after each of those clicks. ``use_waiting`` uses one of them in this window, because
-        the user clicked on it.
+        the user clicked on it. ``refuses_temperature`` says whether the model of this window refused that
+        temperature of the profile with that name.
         """
         self._settings_path = settings_path
         self._live = live
@@ -182,6 +184,7 @@ class SettingsController:
         self._on_saved = on_saved
         self._find_waiting = waiting
         self._use_waiting = use_waiting
+        self._refuses_temperature = refuses_temperature
         self._waiting: tuple[Waiting, ...] = ()
         self._environ = os.environ if environ is None else environ
         self._check = CheckPanel(provider_factory, self._show)
@@ -861,7 +864,8 @@ class SettingsController:
         self._key_row(page, self._where_it_is_used(profile), settled=settled)
         self._check.add_row(page, host, self._to_check, enabled=valid)
         page.heading("answers", "Answers")
-        for key in ("temperature", "max_output_tokens", "context_window"):
+        self._row(page, _SETTING["profile.temperature"], note=self._note_about_temperature(profile))
+        for key in ("max_output_tokens", "context_window"):
             self._row(page, _SETTING[f"profile.{key}"])
         page.heading("connection", "More about this provider")
         help_text = "For the list, and for --provider in the command line."
@@ -873,6 +877,18 @@ class SettingsController:
         )
         for key in ("kind", "api_key_env", "request_timeout_s", "connect_timeout_s"):
             self._row(page, _SETTING[f"profile.{key}"])
+
+    def _note_about_temperature(self, profile: ProviderProfile) -> str:
+        """Whether the model refused the temperature on the screen, as far as this window knows.
+
+        With another server or model on the screen, nobody knows yet.
+        """
+        saved, value = self._in_file(profile.name), profile.temperature
+        if saved is None or value is None or self._refuses_temperature is None:
+            return ""
+        is_same = (saved.config, saved.default_model) == (profile.config, profile.default_model)
+        refused = is_same and self._refuses_temperature(saved.name, value)
+        return "The model did not take it, so it is not used." if refused else ""
 
     def _provider_rows(self, page: Page) -> None:
         name = self._draft.active_profile

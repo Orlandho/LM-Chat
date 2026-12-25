@@ -27,7 +27,7 @@ from .events import (
     ToolCallDelta,
     Usage,
 )
-from .messages import BlockKind, ContentBlock, Message, ReasoningBlock, Role, ToolCall, ToolResult
+from .messages import BlockKind, ContentBlock, CutBy, Message, ReasoningBlock, Role, ToolCall, ToolResult
 from .scene import (
     ApplyResult,
     AssetAuditLimits,
@@ -72,6 +72,7 @@ __all__ = [
     "ConfigError",
     "ContentBlock",
     "CreatePrim",
+    "CutBy",
     "DeletePrims",
     "Done",
     "FinishReason",

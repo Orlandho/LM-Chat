@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 
-from orlandodorival.lm_chat.agent.events import UNFINISHED_TEXT, UNSENT_TEXT
-from orlandodorival.lm_chat.domain import Message, ToolCall, ToolResult
+from orlandodorival.lm_chat.agent.events import CUT_TEXTS, UNFINISHED_TEXT, UNSENT_TEXT
+from orlandodorival.lm_chat.domain import CutBy, Message, ToolCall, ToolResult
 from orlandodorival.lm_chat.kit._transcript import (
     CARD_WIDGETS,
     MAX_BLOCKS,
@@ -145,6 +145,20 @@ def test_a_saved_chat_is_shown_as_it_was() -> None:
         ("notice", UNSENT_TEXT),
     ]
     assert saved_blocks(()) == []
+
+
+def test_a_saved_chat_says_which_answers_were_cut() -> None:
+    cut, filtered = CutBy.OUTPUT_LIMIT, CutBy.CONTENT_FILTER
+    messages = [
+        Message.user("One"),
+        replace(Message.assistant("The robot has"), cut_by=cut),
+        Message.user("Two"),
+        Message.assistant("Six."),
+        replace(Message.user("Three"), unsent=True),
+        replace(Message.assistant(""), unsent=True, cut_by=filtered),
+    ]
+    notices = [block.text for block in saved_blocks(messages) if block.kind == "notice"]
+    assert notices == [CUT_TEXTS[cut], f"{CUT_TEXTS[filtered]} {UNSENT_TEXT}"]
 
 
 def test_a_user_who_writes_you_starts_no_turn() -> None:

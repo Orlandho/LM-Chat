@@ -504,6 +504,41 @@ def test_a_retry_in_json(tmp_path: Path) -> None:
     ]
 
 
+NO_TEMPERATURE = StreamError(ProviderErrorKind.BAD_REQUEST, "Unsupported value: 'temperature'", 400)
+
+
+def _cool(run: Run) -> FakeProvider:
+    """Give the profile of ``run`` a temperature, which the model does not take."""
+    settings = json.loads(run.settings.read_text(encoding="utf-8"))
+    settings["profiles"][0]["temperature"] = 0.3
+    run.settings.write_text(json.dumps(settings), encoding="utf-8")
+    return run.provider
+
+
+def test_a_temperature_that_the_model_refuses_is_said_once(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider([NO_TEMPERATURE], text_round("One."), text_round("Two.")))
+    provider = _cool(run)
+
+    assert run("--prompt", "hi", "--prompt", "again") == EXIT_OK
+
+    assert [request.temperature for request in provider.requests] == [0.3, None, None]
+    said = "does not take the temperature of the settings"
+    assert run.err.getvalue().count(said) == 1
+    assert f'[The model "m-1" {said}, 0.3, so it is not used.]\n' in run.err.getvalue()
+    assert said not in run.out.getvalue()
+
+
+def test_a_refused_temperature_in_json(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider([NO_TEMPERATURE], text_round("Done.")))
+    model = _cool(run)
+
+    assert run("--prompt", "hi", "--json") == EXIT_OK
+
+    assert [line for line in run.json_lines() if line["type"] == "temperature_left_out"] == [
+        {"type": "temperature_left_out", "model": model.requests[0].model, "temperature": 0.3}
+    ]
+
+
 FULL = StreamError(ProviderErrorKind.CONTEXT_LENGTH, "prompt is too long", 400)
 LONG_TURN = text_round("x" * 50_000)
 
