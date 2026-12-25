@@ -75,8 +75,12 @@ than once in the file, unless every one of them says ``approve-writes``. A varia
 (``settings_file``). These three can take protection away, so they follow the rule above: anything that is
 not exactly a valid value is the protective one (``ask``, or off), with a warning, and so is a field that is
 in the file more than once, unless all of them say the same permissive value.
-``use_mcp_servers``, ``mcp_start_timeout_s``, ``save_history`` and ``file_server.save_on_exit`` take their
-default, with a warning.
+``use_mcp_servers`` is on without the field, and follows that rule too, because an MCP server is a program
+that starts: a value that is not valid is off. ``mcp_start_timeout_s``, ``save_history`` and
+``file_server.save_on_exit`` take their default, with a warning.
+
+A program that is open looks before each message whether the files changed, and ``app.settings_in_use`` says
+what it uses of the change then, and what only when it starts again.
 
 ``activity_log`` is how the log tells what the agent did (``app.activity``): ``text``, ``json`` or ``off``.
 Null, or no field, is the default of the host: ``text`` in Kit and ``off`` in the CLI. So is any other value,
@@ -132,6 +136,7 @@ from ._files import (
     decode_json_object,
     encode_json,
     ensure_private_dir,
+    file_digest,
     read_content,
     read_json_object,
     remove_stale_temp_files,
@@ -156,6 +161,8 @@ _LOG = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 SCHEMA_VERSION = 2
+KEYS_FILE = "provider_keys.json"
+"""The file of the saved keys, next to the settings file (``app.provider_keys``)."""
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 # Free on a usual computer, and below the ports that Windows, Linux and macOS give out by themselves.
 LIVE_SERVER_PORT = 28411
@@ -204,6 +211,7 @@ _PERMISSIONS = frozenset(
         "allow_python",
         "allow_writes",
         "stage_changes",
+        "use_mcp_servers",
     }
 )
 _PYTHON_FIELD = r'"allow_python_in_kit"\s*:\s*(?:true|false)'
@@ -502,11 +510,13 @@ SettingsEdit = Callable[[AppSettings], AppSettings]
 class SettingsLoad:
     """The settings of the file at one moment, and what tells that content from any other.
 
-    ``digest`` is of the bytes of the file. None: there was no file.
+    ``digest`` is of the bytes of the file. None: there was no file. ``keys_digest`` is the same for the file
+    of the saved keys next to it, which is not read here.
     """
 
     settings: AppSettings
     digest: str | None
+    keys_digest: str | None = None
 
 
 class SettingsStore:
@@ -529,24 +539,31 @@ class SettingsStore:
         return self.read().settings
 
     def read(self) -> SettingsLoad:
-        """As ``load``, for who asks later with ``changed_since`` whether the file is another one."""
+        """As ``load``, for who asks later with ``changed_since`` whether the files are others."""
+        keys = self._keys_digest()  # first: who reads the keys after this gets these, or newer ones
         content = read_content(self._path, wait_for_lock=True)  # Windows, while another program replaces it
         if content is None:
-            return SettingsLoad(default_settings(), None)
-        return SettingsLoad(_read(_decode(self._path, content)), content_digest(content))
+            return SettingsLoad(default_settings(), None, keys)
+        return SettingsLoad(_read(_decode(self._path, content)), content_digest(content), keys)
 
     def changed_since(self, load: SettingsLoad) -> bool:
-        """Whether the file has another content than when ``read`` or ``change`` gave ``load``.
+        """Whether the file, or that of the saved keys, has another content than when ``load`` was given.
 
-        It reads the file, a few kilobytes, and compares all of it: a time or a size can stay the same. So it
-        is cheap enough for each message, and too much for each frame. A file that cannot be read now counts
-        as changed, and ``read`` says what is wrong with it.
+        ``load`` is of ``read`` or ``change``. A file that cannot be read now counts as changed, and ``read``
+        says what is wrong with it.
         """
-        try:
-            content = read_content(self._path, wait_for_lock=True)
-        except ConfigError:
-            return True
-        return load.digest != (None if content is None else content_digest(content))
+        return self.digests() != (load.digest, load.keys_digest)
+
+    def digests(self) -> tuple[str | None, str | None]:
+        """What tells the settings file, and the one of the saved keys next to it, from any other content.
+
+        It reads both files, a few kilobytes, and all of them: a time or a size can stay the same. So it is
+        cheap enough for each message, and too much for each frame. See ``_files.file_digest``.
+        """
+        return file_digest(self._path), self._keys_digest()
+
+    def _keys_digest(self) -> str | None:
+        return file_digest(self._path.with_name(KEYS_FILE))
 
     def change(self, edit: SettingsEdit) -> SettingsLoad:
         """Write what ``edit`` changes of the settings into the file, and return them as they are then.
@@ -582,7 +599,8 @@ class SettingsStore:
         return self._change(edit, _ATTEMPTS)
 
     def _change(self, edit: SettingsEdit, attempts: int) -> SettingsLoad:
-        return change_file(self._path, lambda path, before: _edited(path, before, edit), attempts)
+        load = change_file(self._path, lambda path, before: _edited(path, before, edit), attempts)
+        return replace(load, keys_digest=self._keys_digest())
 
     def live_server(self) -> LiveServerSettings:
         """Only the field ``live_server`` of the file. Raises as ``load``."""
@@ -1148,6 +1166,7 @@ def _nothing_twice(pairs: list[tuple[str, JsonValue]]) -> JsonObject:
 def _new_permissions_once(pairs: list[tuple[str, JsonValue]], data: JsonObject) -> None:
     """The same for the permissions of 2.2, which count when all the repeated fields allow the same."""
     off_unless_all_allow(pairs, data, "allow_python")
+    off_unless_all_allow(pairs, data, "use_mcp_servers")
     file_server_once(pairs, data)
     rules = repeated(pairs, "stage_changes")
     if any(rule != StageChanges.APPROVE_WRITES for rule in rules):
@@ -1231,7 +1250,7 @@ def _finish(
         live_server=_live_server(data),
         stage_changes=_stage_changes(data),
         allow_python=_is_on(data, "allow_python"),
-        use_mcp_servers=_is_on(data, "use_mcp_servers", default=True),
+        use_mcp_servers=_is_on(data, "use_mcp_servers", default=True, not_valid=False),
         mcp_start_timeout_s=_start_timeout(data),
         file_server=_file_server(data),
         save_history=_is_on(data, "save_history", default=True),

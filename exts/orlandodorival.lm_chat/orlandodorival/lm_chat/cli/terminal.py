@@ -132,6 +132,8 @@ class TerminalApprovalGate(ApprovalGate):
           the option: its APPROVE_WRITES covers what the approval for the session covers in the
           window (``SessionApproval``). A WRITE call with a ``must_ask`` reason is asked about, with no
           answer "a", and refused where there is no terminal. Its DENY_ALL is that of the option.
+        - The setting can change during the session (``follow``). When it allows less than before, an
+          earlier answer "a" does not count any more either. No setting changes what the option says.
         - Any answer other than y/yes (or a/all where it is offered), and the end of the
           input, count as DENIED.
     """
@@ -163,8 +165,16 @@ class TerminalApprovalGate(ApprovalGate):
 
     @property
     def stage_changes(self) -> StageChanges:
-        """The setting given at start-up. ASK with another policy than ``ApprovalPolicy.ASK``."""
+        """The setting in use. ASK with another policy than ``ApprovalPolicy.ASK``."""
         return self._setting.rule
+
+    def follow(self, stage_changes: StageChanges) -> None:
+        """Do what the setting says from now on. It says nothing against an option (``policy``)."""
+        if self._policy is not ApprovalPolicy.ASK:
+            return
+        if self._setting.rule.allows_more_than(stage_changes):
+            self._approve_writes = False
+        self._setting.follow(stage_changes)
 
     @property
     def interactive(self) -> bool:

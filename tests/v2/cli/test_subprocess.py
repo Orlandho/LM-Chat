@@ -40,12 +40,12 @@ def _chunk(delta: dict[str, object], finish: str | None = None) -> bytes:
     return f"data: {json.dumps(payload)}\n\n".encode()
 
 
-def _tool_call_stream(call_id: str, name: str, arguments: str) -> list[bytes]:
+def tool_call_stream(call_id: str, name: str, arguments: str) -> list[bytes]:
     call = {"index": 0, "id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
     return [_chunk({"tool_calls": [call]}), _chunk({}, "tool_calls"), b"data: [DONE]\n\n"]
 
 
-def _text_stream(text: str) -> list[bytes]:
+def text_stream(text: str) -> list[bytes]:
     return [_chunk({"role": "assistant", "content": text}), _chunk({}, "stop"), b"data: [DONE]\n\n"]
 
 
@@ -102,7 +102,7 @@ class ChatServer:
 async def crate_server() -> AsyncIterator[ChatServer]:
     ops = json.dumps({"ops": [{"action": "create_prim", "path": "/World/Crate", "prim_type": "Cube"}]})
     server = ChatServer(
-        _tool_call_stream("call_1", "apply_scene_ops", ops), _text_stream("Added /World/Crate.")
+        tool_call_stream("call_1", "apply_scene_ops", ops), text_stream("Added /World/Crate.")
     )
     await server.start()
     try:
@@ -140,7 +140,7 @@ def _files(folder: Path) -> list[Path]:
     return sorted(folder.rglob("*"))
 
 
-def _environment() -> dict[str, str]:
+def cli_environment() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(EXTENSION_ROOT), os.environ.get("PYTHONPATH")]))
     env["PYTHONIOENCODING"] = "utf-8"
@@ -160,7 +160,7 @@ async def _run_cli(
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        env=_environment() if env is None else env,
+        env=cli_environment() if env is None else env,
     )
     out, err = await asyncio.wait_for(process.communicate(stdin), TIMEOUT_S)
     assert process.returncode is not None
@@ -231,7 +231,7 @@ async def test_python_m_runs_a_full_turn_with_the_native_gemini_adapter(tmp_path
 async def test_python_m_uses_the_key_saved_in_the_window(tmp_path: Path, same_server: bool) -> None:
     """The key goes to the server that it was saved for, and to no other one that the settings name."""
     key = "placeholder-saved-key-0001"
-    server = ChatServer(_text_stream("Hello."))
+    server = ChatServer(text_stream("Hello."))
     await server.start()
     url = server.base_url
     settings = tmp_path / "settings.json"
@@ -284,7 +284,7 @@ async def test_python_m_without_a_terminal_denies_the_write(tmp_path: Path, crat
     assert stage.read_text(encoding="utf-8") == original
 
 
-def _shared_settings(folder: Path, server: ChatServer, **fields: object) -> Path:
+def shared_settings(folder: Path, server: ChatServer, **fields: object) -> Path:
     """The settings file of a user who also has the window: its permissions, and an MCP server that works."""
     profile = {"name": "Local", "kind": "openai_compat", "base_url": server.base_url, "default_model": "m-1"}
     mcp = {
@@ -298,7 +298,7 @@ def _shared_settings(folder: Path, server: ChatServer, **fields: object) -> Path
     return path
 
 
-def _offered(body: dict[str, object]) -> set[str]:
+def offered_kinds(body: dict[str, object]) -> set[str]:
     """What the tools of a request are for: ``scene``, ``python`` and ``mcp``."""
     tools = cast("list[dict[str, dict[str, str]]]", body["tools"])
     names = [tool["function"]["name"] for tool in tools]
@@ -317,7 +317,7 @@ async def test_the_permissions_of_the_file_hold_in_a_real_process(
 ) -> None:
     """No option says anything, and nobody is there to ask (LMCHAT-124)."""
     stage = copy_example(tmp_path)
-    settings = _shared_settings(tmp_path, crate_server, **PERMISSIONS)
+    settings = shared_settings(tmp_path, crate_server, **PERMISSIONS)
 
     code, _out, err = await _run_cli(
         "--stage", str(stage), "--settings", str(settings), "--prompt", "Add a crate", "--save"
@@ -325,7 +325,7 @@ async def test_the_permissions_of_the_file_hold_in_a_real_process(
 
     assert code == 0, err
     assert 'def Cube "Crate"' in stage.read_text(encoding="utf-8")
-    assert _offered(crate_server.bodies[0]) == {"scene", "python"}
+    assert offered_kinds(crate_server.bodies[0]) == {"scene", "python"}
     assert not (tmp_path / "pid.starts").exists()  # the MCP server was not started
     lines = err.splitlines()
     assert "Stage changes run without asking (stage_changes in the settings file)." in lines
@@ -337,7 +337,7 @@ async def test_the_options_win_over_the_permissions_of_the_file_in_a_real_proces
 ) -> None:
     stage = copy_example(tmp_path)
     original = stage.read_text(encoding="utf-8")
-    settings = _shared_settings(tmp_path, crate_server, **PERMISSIONS)
+    settings = shared_settings(tmp_path, crate_server, **PERMISSIONS)
 
     code, _out, err = await _run_cli(
         "--stage", str(stage), "--settings", str(settings), "--prompt", "Add a crate", "--save",
@@ -347,15 +347,15 @@ async def test_the_options_win_over_the_permissions_of_the_file_in_a_real_proces
     assert code == 0, err
     assert stage.read_text(encoding="utf-8") == original
     assert "denied: stdin is not a terminal" in err
-    assert _offered(crate_server.bodies[0]) == {"scene", "mcp"}
+    assert offered_kinds(crate_server.bodies[0]) == {"scene", "mcp"}
     assert "in the settings file)." not in err
 
 
 async def test_the_time_of_the_file_to_start_an_mcp_server_holds_in_a_real_process(tmp_path: Path) -> None:
     """The server runs and never answers. With the default, this would take a minute (LMCHAT-65)."""
-    server = ChatServer(_text_stream("hi"))
+    server = ChatServer(text_stream("hi"))
     await server.start()
-    settings = _shared_settings(tmp_path, server, mcp_start_timeout_s=0.5)
+    settings = shared_settings(tmp_path, server, mcp_start_timeout_s=0.5)
     settings.write_text(settings.read_text(encoding="utf-8").replace('"modern"', '"modern+mute"'), "utf-8")
     try:
         code, _out, err = await _run_cli(
@@ -366,7 +366,7 @@ async def test_the_time_of_the_file_to_start_an_mcp_server_holds_in_a_real_proce
     assert code == 0, err
     assert "answered nothing within 0.5 s" in err
     assert "To give it more time, raise mcp_start_timeout_s in the settings" in err
-    assert _offered(server.bodies[0]) == {"scene"}
+    assert offered_kinds(server.bodies[0]) == {"scene"}
 
 
 async def test_a_container_with_no_home_and_a_read_only_disk_completes_a_turn(
@@ -375,7 +375,7 @@ async def test_a_container_with_no_home_and_a_read_only_disk_completes_a_turn(
     """Provider, address, model and key come from variables only, and no file is written."""
     stage = copy_example(tmp_path)
     key = "sk-SENTINEL-0123456789"
-    env = {name: value for name, value in _environment().items() if name.upper() not in HOME_VARIABLES}
+    env = {name: value for name, value in cli_environment().items() if name.upper() not in HOME_VARIABLES}
     env |= {
         "LM_CHAT_PROVIDER": "openai",
         "LM_CHAT_BASE_URL": crate_server.base_url,
@@ -408,7 +408,7 @@ async def test_a_container_with_no_home_and_a_read_only_disk_completes_a_turn(
 
 async def test_the_container_of_the_tests_refuses_to_write(tmp_path: Path) -> None:
     """Without this, the test above could pass although the disk of its container is not read-only."""
-    env = {name: value for name, value in _environment().items() if name.upper() not in HOME_VARIABLES}
+    env = {name: value for name, value in cli_environment().items() if name.upper() not in HOME_VARIABLES}
     probe = CONTAINER.partition("runpy.run_module")[0] + "\n".join(
         [
             "import pathlib",
@@ -450,7 +450,7 @@ async def test_a_stop_signal_ends_the_cli_and_the_servers_it_started(
 ) -> None:
     """In the middle of a turn that has changed the stage, with an MCP server that has a child process."""
     ops = {"ops": [{"action": "create_prim", "path": "/World/Crate", "prim_type": "Cube"}]}
-    server = SilentServer(_tool_call_stream("call_1", "apply_scene_ops", json.dumps(ops)))
+    server = SilentServer(tool_call_stream("call_1", "apply_scene_ops", json.dumps(ops)))
     await server.start()
     stage, settings, pid_file = copy_example(tmp_path), tmp_path / "settings.json", tmp_path / "mcp.pid"
     data = {
@@ -474,7 +474,7 @@ async def test_a_stop_signal_ends_the_cli_and_the_servers_it_started(
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
-        env=_environment(),
+        env=cli_environment(),
     )  # fmt: skip
     try:
         async with asyncio.timeout(TIMEOUT_S):

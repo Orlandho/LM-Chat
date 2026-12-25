@@ -47,7 +47,7 @@ class AgentSettings:
     """Per-loop settings. ``system_prompt`` excludes the scene snapshot.
 
     ``context_window``: how many tokens a request and its answer can have together. None: the
-    provider is asked.
+    provider is asked. ``temperature`` and ``max_output_tokens`` None: the request does not have them.
     """
 
     model: str
@@ -56,6 +56,7 @@ class AgentSettings:
     temperature: float | None = None
     snapshot_limits: SnapshotLimits = field(default_factory=SnapshotLimits)
     context_window: int | None = None
+    max_output_tokens: int | None = None
 
 
 class AgentLoop(Protocol):

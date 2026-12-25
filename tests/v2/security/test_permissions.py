@@ -296,16 +296,22 @@ def test_a_file_gives_no_more_than_each_one_of_its_fields_allows(tmp_path: Path)
 
 
 def test_no_code_that_a_model_or_a_client_reaches_changes_the_settings() -> None:
-    """Only the logic of the window does, for a click. The chat, the command line and the servers do not."""
+    """Only the logic of the window does, for a click. The chat, the command line and the servers do not.
+
+    ``app.connection`` does it in one method, ``apply_click``. ``app/test_open_window.py`` checks who names that.
+    """
     changes = {"change", "change_file", "switch_live_server"}
     callers = {
-        module.name
+        (module.name, function.name)
         for module in scan()
-        for node in ast.walk(ast.parse(module.path.read_text(encoding="utf-8")))
+        for function in ast.walk(ast.parse(module.path.read_text(encoding="utf-8")))
+        if isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef)
+        for node in ast.walk(function)
         if isinstance(node, ast.Call)
         and (node.func.attr if isinstance(node.func, ast.Attribute) else ast.unparse(node.func)) in changes
     }
-    assert f"{PACKAGE}.app.live" in callers  # the switch of the window: the rule can fail
-    assert {name.split(".")[2] for name in callers} <= {"app", "kit"}
+    names = {name for name, _function in callers}
+    assert f"{PACKAGE}.app.live" in names  # the switch of the window: the rule can fail
+    assert {name.split(".")[2] for name in names} <= {"app", "kit"}
     chat = {f"{PACKAGE}.app.{name}" for name in ("chat", "compose", "connection", "sessions")}
-    assert not callers & chat
+    assert {caller for caller in callers if caller[0] in chat} == {(f"{PACKAGE}.app.connection", "apply_click")}

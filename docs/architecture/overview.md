@@ -16,7 +16,7 @@ listed for it.
 | `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests and the CLI); `UsdFileStage` (a stage opened from a file, with checkpoints and saving); `LayerHistory` (what undo keeps of each layer). | `domain` |
 | `tools/` | `Tool` port; scene tools, `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
 | `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; `ToolExecutor`, the only code that runs a tool; UI events. | `domain`, `providers`, `scene`, `tools` |
-| `app/` | `SettingsStore` and `AppSettings`, `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), owner-only JSON files that are written atomically or only added to, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, `LogView` (the view of an app without a window: the log), `ActivityRecord` (a line of the log for each turn and each tool call), `StatusProbe` (the state of the agent, when asked), `build_services`, the Kit-free composition of the agent graph, and `LiveController` (the switch, the token and the state of the MCP server for the open stage) with its `LiveView` port. | `domain`, `providers`, `scene`, `tools`, `agent`, `live_server` |
+| `app/` | `SettingsStore` and `AppSettings`, `SettingsInUse` (what a program that is open does when they change), `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), owner-only JSON files that are written atomically or only added to, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, `LogView` (the view of an app without a window: the log), `ActivityRecord` (a line of the log for each turn and each tool call), `StatusProbe` (the state of the agent, when asked), `build_services`, the Kit-free composition of the agent graph, and `LiveController` (the switch, the token and the state of the MCP server for the open stage) with its `LiveView` port. | `domain`, `providers`, `scene`, `tools`, `agent`, `live_server` |
 | `cli/` | The command-line host: the headless `StageSession` API (`open_stage`, `open_session`), the terminal approval gate, the REPL and `--json` output, and `run_python` in the CLI process (off by default). | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
 | `mcp_server/` | The MCP server on a USD file: the scene tools with annotations and structured results, `undo_last`, `save_stage`, and the stdio command. | `domain`, `scene`, `tools`, `agent`, and of `app` only `settings_file.py` |
 | `live_server/` | An MCP server over HTTP for the stage that is open in Omniverse: the protocol, the token and the limits; the `LiveStage` port for its host; `SceneHost`, the scene tools with a `ToolExecutor` of their own; and `Questions`, the gate that asks the user about each change. | `domain`, `scene`, `tools`, `agent` |
@@ -247,6 +247,11 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    `McpHub` goes on trying to start a server that fails: when it runs, the next turn gets a new
    loop with its tools too. A failure to build
    closes what was built and shows "Not connected: …" in the window status; it is not raised.
+   The settings are read once. Before each message, `Connection` asks `SettingsInUse` (`app/settings_in_use.py`) whether
+   the files changed. Limits and lower permissions go over the same connection (`Services.with_settings`). Another model
+   or other MCP servers mean step 2 again, and the message waits for it. More permission waits for the next start, or for
+   `Connection.apply_click`, which is only for the click of the user in the settings of the window. The CLI does the same
+   with `StageSession.change_settings`, and the MCP server for a file with `FileServerInUse`.
 3. If the server of the model is not there, `Connection` tries step 2 again in the background, and
    at once when the user sends a message. The model comes before the MCP servers, so such a try is one
    request and starts no process.
@@ -269,7 +274,7 @@ MCP server, at startup. The Kit tests turn it off and call `LMChatExtension.conn
 | Scene reads and `UsdSceneGateway` on usd-core | `tests/v2/scene/` | pytest, CI |
 | Agent loop with scripted fake providers, and the tool executor | `tests/v2/agent/` | pytest, CI |
 | Scene tools, `run_python` lint, MCP against a fake stdio server | `tests/v2/tools/` | pytest, CI |
-| Settings, history, atomic files, `build_services` with a scripted provider, the logic of the chat window with a recording view, and connecting to a model that comes and goes | `tests/v2/app/` | pytest, CI |
+| Settings, also those that change while LM Chat is open, history, atomic files, `build_services` with a scripted provider, the logic of the chat window with a recording view, and connecting to a model that comes and goes | `tests/v2/app/` | pytest, CI |
 | CLI end to end: usd-core stage file, real loop, terminal approvals, undo, saving, `--json`, and `python -m` against a local HTTP server | `tests/v2/cli/` | pytest, CI |
 | MCP server through the SDK's client, in memory and as a stdio process | `tests/v2/mcp_server/` | pytest, CI |
 | MCP server for the open stage, over real sockets, and through the SDK's client; its questions, switch and token | `tests/v2/live_server/`, `tests/v2/app/test_live_settings.py` | pytest, CI |

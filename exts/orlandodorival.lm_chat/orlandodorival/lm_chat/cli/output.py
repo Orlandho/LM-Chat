@@ -42,9 +42,12 @@ script can follow a turn. Every object has a ``type``:
 - ``status``, for ``/status``: ``connection`` (``connected``, ``not_connected`` or ``unknown``), ``why``
   (what is wrong, or empty), ``model``, ``mcp_servers`` (an object: the name of each one, and whether it
   runs), ``turn_running``, ``unsaved_changes`` and ``message``, the same for a person;
-- notices: ``cancelled``, ``undo``, ``saved``, ``not_saved``, ``error``, ``info``,
-  each with a ``message`` and sometimes a ``path``. ``not_saved`` has ``changes`` too, how many
-  are lost, when the session was stopped before its end (SIGTERM, SIGHUP, a second Ctrl-C).
+- notices: ``cancelled``, ``undo``, ``saved``, ``not_saved``, ``settings``, ``not_sent``, ``error``,
+  ``info``, each with a ``message`` and sometimes a ``path``. ``not_saved`` has ``changes`` too, how many
+  are lost, when the session was stopped before its end (SIGTERM, SIGHUP, a second Ctrl-C). ``settings``
+  comes before a turn when the settings changed: what counts now, and what waits for the next start.
+  ``not_sent`` has the ``text`` of a message whose turn did not start, because the new settings gave no
+  connection or Ctrl-C ended the wait for it.
 
 Strings are escaped to ASCII, so the stream is safe on any console encoding.
 """

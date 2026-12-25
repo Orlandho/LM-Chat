@@ -18,8 +18,11 @@ the batch -> the tool result goes back to the provider -> final text.
 from __future__ import annotations
 
 import asyncio
+import json
+import tempfile
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import TypeVar, cast
 
 import omni.kit.app
@@ -239,6 +242,37 @@ class TestAgentAcceptance(omni.kit.test.AsyncTestCase):
         results = _results_for(provider.requests[1], call)
         self.assertEqual([result.content for result in results], [SETTING_DENIED_TEXT])
         await self._connect(ScriptedProvider([]))  # the next test starts with the usual settings
+
+    async def test_a_settings_file_that_changes_is_felt_at_the_next_message(self) -> None:
+        """``stage_changes`` goes from ``ask`` to ``deny-all`` in the file, without a new connection."""
+        call = ToolCall("call-changed", "apply_scene_ops", _SCENE_OPS)
+        provider = ScriptedProvider([_tool_round(call), _text_round("Your settings refuse it.")])
+        url = "http://127.0.0.1:9/v1"  # never contacted, as in ``_settings``
+        file: dict[str, object] = {
+            "schema_version": 2,
+            "active_profile": "Scripted",
+            "profiles": [{"name": "Scripted", "base_url": url, "default_model": "scripted-model"}],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "settings.json"
+            path.write_text(json.dumps({**file, "stage_changes": "ask"}), encoding="utf-8")
+            await self._extension.connect(
+                DefaultServiceFactory(path, provider_factory=lambda _config: provider)
+            )
+            controller = self._extension.controller
+            self.assertTrue(controller.connected, controller.status)
+            self.assertNotIn("stage_changes", controller.status)
+
+            path.write_text(json.dumps({**file, "stage_changes": "deny-all"}), encoding="utf-8")
+            turn = _require(controller.submit("Make a box"), "turn task")
+            await asyncio.wait_for(turn, timeout=30)  # it would time out with a prompt open
+
+            self.assertIn("(stage_changes in the settings file)", controller.status)
+            self.assertFalse(_prim_exists(_BOX))
+            results = _results_for(provider.requests[1], call)
+            self.assertEqual([result.content for result in results], [SETTING_DENIED_TEXT])
+            self.assertFalse(provider.closed)
+            await self._connect(ScriptedProvider([]))  # the next test starts with the usual settings
 
     async def test_by_default_run_python_is_not_offered_and_cannot_run(self) -> None:
         """No tool, no mention in the system prompt; a call anyway runs nothing and asks nobody."""

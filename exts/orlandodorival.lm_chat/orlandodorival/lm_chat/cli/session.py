@@ -27,6 +27,10 @@ batches it applied. Steps form a stack, one per turn. When they hold more than
 ``MAX_UNDO_BYTES``, the oldest are dropped (``dropped_undo_steps``). Files that code wrote
 to disk itself (``run_python``) are not reverted.
 
+Settings: they are fixed when the session opens. A host that follows a settings file while the session is
+open gives the changed ones to ``change_settings`` between two turns (LMCHAT-126). The stage, the conversation
+and the undo steps stay.
+
 Saving: nothing is written unless the caller asks. ``save`` writes back to the file
 the stage was opened from; ``export`` writes another file. Both write the root layer
 only: ``unsaved_sublayers`` names the other layers with edits.
@@ -37,7 +41,7 @@ from __future__ import annotations
 import asyncio
 import os
 from collections import deque
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -46,7 +50,7 @@ from typing import Protocol, runtime_checkable
 from ..agent.approval import ApprovalGate
 from ..agent.events import AgentEvent, TurnFinished
 from ..agent.loop import AgentLoop
-from ..app.compose import AsyncClosable, ProviderFactory, Sleep, build_services, close_resources
+from ..app.compose import AsyncClosable, ProviderFactory, Services, Sleep, build_services, close_resources
 from ..app.settings import AppSettings
 from ..app.status import AgentStatus, ModelState, StatusProbe
 from ..domain.errors import LMChatError
@@ -175,11 +179,16 @@ class _UndoStep:
     history_length: int
 
 
+Connect = Callable[[AppSettings, bool], Awaitable[Services]]
+"""Builds the agent of a session for the settings, with Python or without (``open_session``)."""
+
+
 class StageSession:
     """One conversation with the agent about one stage: turns, history, undo and saving.
 
     Owns ``resources`` (MCP hub, provider) and closes them in ``aclose``. Use it as an
-    async context manager, or call ``aclose`` yourself.
+    async context manager, or call ``aclose`` yourself. ``connect`` is what ``change_settings`` needs;
+    ``open_session`` gives it.
     """
 
     def __init__(
@@ -192,6 +201,8 @@ class StageSession:
         list_tool_names: Callable[[], tuple[str, ...]] = lambda: (),
         resources: Sequence[AsyncClosable] = (),
         status: StatusProbe | None = None,
+        with_settings: Callable[[AppSettings], Services] | None = None,
+        connect: Connect | None = None,
     ) -> None:
         self._loop = loop
         self._stage = stage
@@ -202,6 +213,9 @@ class StageSession:
         self._list_tool_names = list_tool_names
         self._resources = tuple(resources)
         self._status = status
+        self._with_settings = with_settings
+        self._connect = connect
+        self._connected = True
         self._running: AsyncIterator[AgentEvent] | None = None  # the turn that runs
         self._history: list[Message] = []
         self._undo: deque[_UndoStep] = deque()
@@ -231,6 +245,11 @@ class StageSession:
     def model(self) -> str:
         """The model id the agent uses."""
         return self._model
+
+    @property
+    def connected(self) -> bool:
+        """False after a ``change_settings`` that could not connect. No turn runs until one can."""
+        return self._connected
 
     @property
     def tool_names(self) -> tuple[str, ...]:
@@ -286,10 +305,47 @@ class StageSession:
         if self._closed:
             why = "the session is closed"
             return AgentStatus(ModelState.NOT_CONNECTED, why, self._model, unsaved_changes=changed)
+        if not self._connected:
+            why = "the settings changed, and there is no connection with the new ones"
+            return AgentStatus(ModelState.NOT_CONNECTED, why, self._model, unsaved_changes=changed)
         if self._status is None:
             unknown = ModelState.UNKNOWN
             return AgentStatus(unknown, model=self._model, turn_running=running, unsaved_changes=changed)
         return await self._status.ask(turn_running=running, unsaved_changes=changed)
+
+    async def change_settings(self, settings: AppSettings, *, enable_python: bool, reconnect: bool) -> None:
+        """Go on with ``settings``, between two turns. The stage, the conversation and the undo steps stay.
+
+        Without ``reconnect``, only the limits change, and nothing is closed. With it, the MCP servers and the
+        provider are closed first, and others are started, so those of two agents never run together.
+
+        Raises:
+            LMChatError: as ``open_session``. The session is not ``connected`` then, also if this is
+                cancelled: call this again, with ``reconnect``.
+        """
+        if self._connect is None:
+            raise LMChatError("this session was not made by open_session, so its settings are fixed")
+        if self._with_settings is not None and not reconnect:
+            self._use(self._with_settings(settings))
+            return
+        await self.disconnect()
+        self._use(await self._connect(settings, enable_python))
+        self._connected = True
+
+    async def disconnect(self) -> None:
+        """Close the MCP hub and the provider. No turn runs until ``change_settings`` connects again."""
+        self._connected = False
+        await close_resources(self._resources)
+        self._resources = ()  # not before: closing is idempotent, and it can be cancelled
+
+    def _use(self, services: Services) -> None:
+        self._loop = services.loop
+        self._description = services.description
+        self._model = services.model
+        self._list_tool_names = services.list_tool_names
+        self._resources = services.resources
+        self._status = services.status
+        self._with_settings = services.with_settings
 
     async def run_turn(self, text: str) -> AsyncIterator[AgentEvent]:
         """Run one turn for ``text`` and stream its events.
@@ -297,7 +353,12 @@ class StageSession:
         The undo step is recorded before the turn starts, so a cancelled turn can be
         reverted too. The history grows only when ``TurnFinished`` arrives, which for a
         cancelled turn is just before the ``CancelledError``, if at all.
+
+        Raises:
+            LMChatError: the session is not ``connected``.
         """
+        if not self._connected:
+            raise LMChatError("there is no connection with the model")
         self._undo.append(_UndoStep(self._stage.checkpoint(), len(self._history)))
         self._running = events = self._loop.run_turn(tuple(self._history), Message.user(text))
         try:
@@ -389,20 +450,24 @@ async def open_session(
         ConfigError: the active profile is missing or names no usable model.
         ProviderError: the provider could not list its models.
     """
-    extra: tuple[Tool, ...] = ()
-    if enable_python:
-        extra = (RunPythonTool(StagePythonExecutor(stage), CLI_PYTHON_HOST),)
-    services = await build_services(
-        settings,
-        approval=approval,
-        scene=stage.gateway,
-        executor=None,
-        provider_factory=provider_factory,
-        environ=environ,
-        system_prompt=system_prompt or headless_system_prompt(python=enable_python),
-        extra_tools=extra,
-        sleep=sleep,
-    )
+
+    async def connect(settings: AppSettings, enable_python: bool) -> Services:
+        extra: tuple[Tool, ...] = ()
+        if enable_python:
+            extra = (RunPythonTool(StagePythonExecutor(stage), CLI_PYTHON_HOST),)
+        return await build_services(
+            settings,
+            approval=approval,
+            scene=stage.gateway,
+            executor=None,
+            provider_factory=provider_factory,
+            environ=environ,
+            system_prompt=system_prompt or headless_system_prompt(python=enable_python),
+            extra_tools=extra,
+            sleep=sleep,
+        )
+
+    services = await connect(settings, enable_python)
     return StageSession(
         services.loop,
         stage,
@@ -411,4 +476,6 @@ async def open_session(
         list_tool_names=services.list_tool_names,
         resources=services.resources,
         status=services.status,
+        with_settings=services.with_settings,
+        connect=connect,
     )

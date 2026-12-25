@@ -23,6 +23,9 @@ model choice, ``ToolCallingAgentLoop``) is built here, in this order:
 If any step fails, whatever was already built is closed before the error propagates.
 ``Services.resources`` lists what the host must close, MCP hub first, provider last.
 
+Steps 1 to 3 are the connection, and step 4 can be done again over it: ``Services.with_settings`` gives the
+same graph with other limits and approvals, and closes and starts nothing (LMCHAT-126).
+
 ``provider_factory`` is the test seam: a test passes a factory that returns a scripted
 ``ChatProvider``, and the rest of the graph is the real one, with no network.
 """
@@ -124,6 +127,11 @@ class Services:
     asks the user: ``ChatController.attach`` gives it to the gate's ``SessionApproval``. It is ASK
     where there is no gate, because another setting decides there. ``notice`` is what the user has to
     know about this connection, if anything.
+
+    ``with_settings`` gives the services with the limits and the approvals of other settings, between two
+    turns. They have the same ``resources``, so what was there before is not closed. What needs another
+    connection does not change: the provider, the model, the MCP servers and whether Python is offered
+    (``app.settings_in_use`` tells which is which). None: the settings of this graph are fixed.
     """
 
     loop: AgentLoop
@@ -134,6 +142,7 @@ class Services:
     status: StatusProbe | None = None
     stage_changes: StageChanges = StageChanges.ASK
     notice: str = ""
+    with_settings: Callable[[AppSettings], Services] | None = None
 
     @property
     def tool_names(self) -> tuple[str, ...]:
@@ -222,15 +231,20 @@ async def build_tools(
     if not settings.use_mcp_servers or not any(server.enabled for server in settings.mcp_servers):
         return tuple(tools), None
     hub = McpHub(settings.mcp_servers)
-    hub.start_timeout_s = settings.mcp_start_timeout_s
-    # Listing the tools is part of the start. A longer limit is of no use if one page may not take longer.
-    hub.request_timeout_s = max(hub.request_timeout_s, settings.mcp_start_timeout_s / 2)
+    _limit_start(hub, settings)
     try:
         await hub.start()
     except BaseException:
         await hub.aclose()
         raise
     return tuple(tools), hub
+
+
+def _limit_start(hub: McpHub, settings: AppSettings) -> None:
+    """Give each start of a server of ``hub`` the time that ``settings`` say."""
+    hub.start_timeout_s = settings.mcp_start_timeout_s
+    # Listing the tools is part of the start. A longer limit is of no use if one page may not take longer.
+    hub.request_timeout_s = max(hub.request_timeout_s, settings.mcp_start_timeout_s / 2)
 
 
 def activity_record(
@@ -296,9 +310,6 @@ async def build_services(
             window=approval is not None,
             usual_file=not os.environ.get(SETTINGS_PATH_VARIABLE, "").strip(),
         )
-    stage_changes = StageChanges.ASK if approval is None else settings.stage_changes
-    if approval is None:
-        approval = RuleApproval(settings.approval_without_window)
     try:
         provider = provider_factory(profile.resolved_config(environ))
         resources.append(provider)
@@ -312,38 +323,80 @@ async def build_services(
         tools, hub = await build_tools(settings, scene, python, extra_tools)
         if hub is not None:
             resources.append(hub)
-        agent_settings = AgentSettings(
+        connected = _Connected(
+            provider=provider,
             model=model,
+            tools=tools,
+            hub=hub,
+            approval=approval,
+            scene=scene,
             system_prompt=system_prompt,
-            budgets=settings.budgets,
-            context_window=profile.context_window,
+            sleep=sleep,
+            activity_log=activity_log,
+            environ=environ,
+            notice=key_problem,
         )
-        record = activity_record(settings, model, activity_log, environ)
-        watched = record.watch_provider(provider)
-
-        def build_loop(tools: Sequence[Tool]) -> AgentLoop:
-            return ToolCallingAgentLoop(
-                watched, tools, approval, scene, agent_settings, sleep=sleep, on_call=record.on_call
-            )
-
-        if hub is None:
-            names = tuple(tool.spec.name for tool in tools)
-            loop, list_names = build_loop(tools), lambda: names
-        else:
-            loop = _LoopWithMcp(build_loop, tools, hub)
-            list_names = loop.tool_names
-        loop = record.watch_loop(loop)
+        return connected.services(settings)
     except BaseException:
         await close_resources(reversed(resources))
         raise
-    status = StatusProbe(provider, model, hub)
-    return Services(
-        loop,
-        description=f"{profile.name}: {model}",
-        resources=tuple(reversed(resources)),
-        list_tool_names=list_names,
-        model=model,
-        status=status,
-        stage_changes=stage_changes,
-        notice=key_problem,
-    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Connected:
+    """What a graph keeps while it is connected, and the agent loop over it for the settings of the moment.
+
+    ``Services`` hold this object, and it does not know them: a cycle would keep the provider and the approval
+    prompt in memory after closing, until the garbage collector runs.
+    """
+
+    provider: ChatProvider
+    model: str
+    tools: tuple[Tool, ...]
+    hub: McpHub | None
+    approval: ApprovalGate | None
+    scene: SceneGateway | None
+    system_prompt: str
+    sleep: Sleep
+    activity_log: ActivityLog
+    environ: Mapping[str, str] | None
+    notice: str
+
+    def services(self, settings: AppSettings) -> Services:
+        """See ``Services.with_settings``."""
+        profile, scene, sleep, hub = settings.profile(), self.scene, self.sleep, self.hub
+        agent_settings = AgentSettings(
+            model=self.model,
+            system_prompt=self.system_prompt,
+            budgets=settings.budgets,
+            temperature=profile.temperature,
+            context_window=profile.context_window,
+            max_output_tokens=profile.max_output_tokens,
+        )
+        gate = self.approval or RuleApproval(settings.approval_without_window)
+        record = activity_record(settings, self.model, self.activity_log, self.environ)
+        watched = record.watch_provider(self.provider)
+
+        def build_loop(tools: Sequence[Tool]) -> AgentLoop:
+            return ToolCallingAgentLoop(
+                watched, tools, gate, scene, agent_settings, sleep=sleep, on_call=record.on_call
+            )
+
+        if hub is None:
+            names = tuple(tool.spec.name for tool in self.tools)
+            loop, list_names = build_loop(self.tools), lambda: names
+        else:
+            _limit_start(hub, settings)
+            loop = _LoopWithMcp(build_loop, self.tools, hub)
+            list_names = loop.tool_names
+        return Services(
+            record.watch_loop(loop),
+            description=f"{profile.name}: {self.model}",
+            resources=(self.provider,) if hub is None else (hub, self.provider),
+            list_tool_names=list_names,
+            model=self.model,
+            status=StatusProbe(self.provider, self.model, hub),
+            stage_changes=StageChanges.ASK if self.approval is None else settings.stage_changes,
+            notice=self.notice,
+            with_settings=self.services,
+        )
