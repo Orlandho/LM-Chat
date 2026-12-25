@@ -373,7 +373,7 @@ def _python_on_a_terminal(
         argv,
         stdin=Terminal(typed),
         stdout=out,
-        stderr=io.StringIO(),
+        stderr=Terminal(),
         environ={},
         provider_factory=factory_for(provider),
     )
@@ -428,7 +428,7 @@ def test_sigint_while_it_connects_again_gives_the_message_back(tmp_path: Path) -
 
     last = FakeProvider(text_round("Three."))
     providers: list[ChatProvider] = [FakeProvider(changes_the_model), Slow(), last]
-    out, err = io.StringIO(), io.StringIO()
+    out, err = io.StringIO(), Terminal()
     code = main(
         ["--stage", str(copy_example(tmp_path)), "--settings", str(settings), "--json"],
         stdin=Terminal("one\ntwo\nthree\n"),

@@ -89,7 +89,7 @@ class Run:
         self.provider = provider
         self.stdin = stdin if stdin is not None else io.StringIO()
         self.out = io.StringIO()
-        self.err = io.StringIO()
+        self.err = Terminal() if isinstance(self.stdin, Terminal) else io.StringIO()
         self.code: int | None = None
 
     def __call__(self, *args: str) -> int:
@@ -126,8 +126,8 @@ def test_without_a_terminal_a_write_is_denied_and_the_file_is_untouched(tmp_path
     assert "-> apply_scene_ops" not in run.out.getvalue()  # a denied call never starts
     assert "<- apply_scene_ops error: Denied automatically" in run.out.getvalue()
     assert "[approval] apply_scene_ops (WRITE)" in run.err.getvalue()
-    assert "denied: stdin is not a terminal" in run.err.getvalue()
-    assert "stage changes: denied (stdin is not a terminal)" in run.err.getvalue()
+    assert "denied: stdin or stderr is not a terminal" in run.err.getvalue()
+    assert "stage changes: denied (stdin or stderr is not a terminal)" in run.err.getvalue()
     assert "key: none" in run.err.getvalue()
 
 
@@ -159,7 +159,7 @@ def test_the_rule_for_no_window_does_not_approve_for_the_command_line(tmp_path: 
     assert run("--prompt", "Add a crate", "--save") == EXIT_OK
 
     assert run.untouched
-    assert "denied: stdin is not a terminal" in run.err.getvalue()
+    assert "denied: stdin or stderr is not a terminal" in run.err.getvalue()
 
 
 def test_approve_writes_and_save_as_write_another_file(tmp_path: Path) -> None:
@@ -216,7 +216,7 @@ def test_a_repeat_of_a_denied_call_is_not_shown_as_a_new_decision(tmp_path: Path
     text = Run(tmp_path, FakeProvider(*repeats, text_round("Not added.")), stdin=Terminal("Add\nn\n/quit\n"))
     assert text() == EXIT_OK
     assert text.untouched
-    assert text.err.getvalue().count("Approve?") == 1
+    assert text.err.getvalue().count("Approve ") == 1
     assert text.err.getvalue().count("[denied]") == 1
     assert text.out.getvalue().count("<- apply_scene_ops error: Denied by the user") == 1
     assert text.out.getvalue().count(f"<- apply_scene_ops error: {refusal}") == 2
@@ -245,7 +245,7 @@ def test_prompts_run_in_order_and_share_the_history(tmp_path: Path) -> None:
 PRINT = json.dumps({"code": "print('ran')"})
 ON = "run_python: on (asks every call)"
 OFF = "run_python: off (--enable-run-python, or allow_python in the settings file)"
-NOBODY = "run_python: off (stdin is not a terminal, so nobody could approve the code)"
+NOBODY = "run_python: off (stdin or stderr is not a terminal, so nobody could approve the code)"
 
 
 @pytest.mark.parametrize("terminal", [True, False], ids=["terminal", "no terminal"])
@@ -309,7 +309,7 @@ def test_each_run_of_python_shows_its_code_and_asks(tmp_path: Path) -> None:
     ]
     questions = run.err.getvalue().split("[approval] run_python (EXTERNAL)")[1:]
     assert len(questions) == 3
-    assert all("print('ran')" in text and "Approve? [y]es / [N]o: " in text for text in questions)
+    assert all("print('ran')" in text and "Approve run_python? [y]es / [N]o: " in text for text in questions)
 
 
 @pytest.mark.parametrize("by", ["file", "option"])
@@ -324,7 +324,7 @@ def test_python_is_refused_with_deny_all_on_a_terminal(tmp_path: Path, by: str) 
 
     ((call_id, decision, _source),) = _decisions(run)
     assert (call_id, decision) == ("p1", "denied")
-    assert "Approve?" not in run.err.getvalue()
+    assert "Approve " not in run.err.getvalue()
     (result,) = [o for o in run.json_lines() if o["type"] == "tool_call_finished"]
     assert result["is_error"] is True
     assert "ran" not in str(result["content"]).splitlines()
@@ -392,7 +392,7 @@ def test_on_a_terminal_the_file_approves_plain_changes_and_asks_about_code(tmp_p
     assert run("--prompt", "Edit", "--save") == EXIT_OK
 
     err = run.err.getvalue()
-    assert err.count("Approve?") == 1
+    assert err.count("Approve ") == 1
     assert "but this one always asks: it sets a value that names another machine (op 1)." in err
     assert "stage changes: approved (stage_changes in the settings file)" in err
     saved = run.stage.read_text(encoding="utf-8")
@@ -406,7 +406,7 @@ def test_a_refusal_of_the_file_tells_the_model_which_setting_it_is(tmp_path: Pat
     assert run("--prompt", "Add a crate", "--save") == EXIT_OK
 
     assert run.untouched
-    assert "Approve?" not in run.err.getvalue()
+    assert "Approve " not in run.err.getvalue()
     assert "stage changes: denied (stage_changes in the settings file)" in run.err.getvalue()
     told = run.provider.requests[1].messages[-1].tool_result
     assert told is not None
@@ -422,7 +422,7 @@ def test_without_the_new_fields_the_first_lines_are_those_of_2_1_and_say_why_the
     assert [line.partition(":")[0].partition("|")[0].strip() for line in lines[:5]] == [
         *("LM-Chat CLI", "stage", "settings", "stage changes", "tools")
     ]
-    assert lines[3] == f"stage changes: denied (stdin is not a terminal) | {NOBODY}"
+    assert lines[3] == f"stage changes: denied (stdin or stderr is not a terminal) | {NOBODY}"
 
 
 def test_save_reports_edits_in_other_layers_as_not_saved(tmp_path: Path) -> None:
@@ -903,7 +903,7 @@ def test_repl_with_approval_undo_and_save(tmp_path: Path) -> None:
 
     err = run.err.getvalue()
     assert "Type a request" in err
-    assert "Approve? [y]es / [N]o / [a]ll stage changes this session: " in err
+    assert "Approve apply_scene_ops? [y]es / [N]o / [a]ll stage changes this session: " in err
     assert "Added it." in run.out.getvalue()
     assert "-> apply_scene_ops [write]" in run.out.getvalue()
     assert "<- apply_scene_ops ok:" in run.out.getvalue()

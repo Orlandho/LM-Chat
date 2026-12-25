@@ -73,7 +73,8 @@ Who enforces it:
     calls, the whole preview, in a box that scrolls. Also the tool, its effect, why it always asks if it does, and
     the raw arguments on demand. Nothing of the change is cut: texts wrap, and a long one is in a box that scrolls
     and says that there is more. The changes, the code and the arguments are in a box of another color, so that no
-    value can pass for a line of LM Chat.
+    value can pass for a line of LM Chat. For code, that box begins with what LM Chat says of it, how many lines there are
+    and the `lint` warnings. A line after the code that looks like these is of the code.
   - **Which clicks count.** A question can come up under the mouse, or move there, just when the user clicks on
     something else. So Approve, Deny and the box for the session take a click only once the card has stood in the same
     place for about half a second, and only if it is still there. Until then they are off. A click for an earlier
@@ -138,8 +139,8 @@ Who enforces it:
   - What takes protection away needs a second click, next to its risk: `approve-writes` in `stage_changes` and in
     `approval_without_window`, `allow_python` when it was off, and `allow_writes` of the MCP server for a file, whose text
     says that it holds for every AI client on any scene. More protection needs one click. One case is different:
-    **Restore this tab**, on Permissions, turns Python on, because that is how LM Chat comes. It asks once more too, but
-    its question does not name Python.
+    **Restore this tab**, on Permissions, turns Python on, because that is how LM Chat comes. Its question names Python
+    and its risk.
   - A new or changed MCP server is a program that will run, so its whole command line is shown before the second click,
     with hidden characters as escapes. So is the line of a server that is turned on or gets another name, and those of all
     of them with the switch **Use MCP servers** or **Restore this tab**: another program can have written them into the
@@ -200,7 +201,8 @@ run](#why-python-is-on-by-default-and-what-that-costs).
 - **They do not approve everything.** Each call of `run_python` and of a tool of an MCP server needs its own yes,
   always. So does a change that can run code or reach another machine, except with `--approve-writes` or the
   answer `a` in the CLI, and at an MCP server for a file that you let change it, which has nobody to ask. If nobody can
-  say yes, the call is refused, also if the input of the CLI is a pipe with a `y` in it.
+  say yes, the call is refused, also if the input of the CLI is a pipe with a `y` in it. A `y` that was typed or pasted
+  in the terminal before the question does not answer it.
 - **A program that runs gets no more.** What something else writes into the settings file gives nothing to the agent
   that runs, nor to an MCP server for a file that runs. It counts for the programs that start later.
 
@@ -273,7 +275,7 @@ word of the user when it takes protection away:
   has Python on only if that one is `true`, once. `--enable-run-python` and `--no-run-python` win for one run of the CLI, and its first lines say whether Python is
   on.
 - It is offered only where somebody can say yes: not in Omniverse without a window (`build_services` in
-  `app/compose.py`), and not in the CLI when stdin is not a terminal (`cli/main.py`). With `--enable-run-python` the CLI
+  `app/compose.py`), and not in the CLI when stdin or stderr is not a terminal (`cli/main.py`). With `--enable-run-python` the CLI
   offers it there too, and each call is denied. No MCP server of LM Chat serves it.
 - While it is off or not offered, a call to it anyway, as an old chat can suggest, is refused as an unknown tool without
   asking. The rest of this section is about Kit with it on.
@@ -283,8 +285,8 @@ word of the user when it takes protection away:
   ([above](#settings-that-change-while-lm-chat-is-open)).
 - The code runs in the Kit process, on the main thread, with every right that process
   has: files, network, subprocesses, Kit settings and extensions.
-- Its effect is EXTERNAL, so every call is confirmed. The question shows the full
-  code and, below it, the `lint` warnings. No approval is remembered. The approval for the session, `stage_changes` with
+- Its effect is EXTERNAL, so every call is confirmed. The question shows how many lines the code has, the `lint`
+  warnings and, below them, the full code. No approval is remembered. The approval for the session, `stage_changes` with
   `approve-writes` and the option `--approve-writes` do not cover it, and `deny-all` refuses it.
 - The question shows a fixed table of hidden characters (`tools/_text.py`) as `\uXXXX`
   escapes, and `lint` names the lines that hold them. The code that runs is unchanged.

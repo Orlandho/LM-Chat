@@ -196,7 +196,7 @@ async def test_python_m_runs_a_full_turn_and_saves_a_copy(tmp_path: Path, crate_
     tools = [tool["function"]["name"] for tool in first["tools"]]  # type: ignore[index, union-attr]
     assert "apply_scene_ops" in tools
     assert "run_python" not in tools  # it is on, and there is no terminal to approve it
-    assert "| run_python: off (stdin is not a terminal, so nobody could approve the code)" in err
+    assert "| run_python: off (stdin or stderr is not a terminal, so nobody could approve the code)" in err
 
 
 async def test_python_m_runs_a_full_turn_with_the_native_gemini_adapter(tmp_path: Path) -> None:
@@ -280,7 +280,7 @@ async def test_python_m_without_a_terminal_denies_the_write(tmp_path: Path, crat
     )
 
     assert code == 0, err
-    assert "denied: stdin is not a terminal" in err
+    assert "denied: stdin or stderr is not a terminal" in err
     assert "Denied automatically" in out
     assert stage.read_text(encoding="utf-8") == original
 
@@ -346,7 +346,7 @@ async def test_the_options_win_over_the_permissions_of_the_file_in_a_real_proces
 
     assert code == 0, err
     assert stage.read_text(encoding="utf-8") == original
-    assert "denied: stdin is not a terminal" in err
+    assert "denied: stdin or stderr is not a terminal" in err
     assert offered_kinds(crate_server.bodies[0]) == {"scene", "python", "mcp"}
     assert "in the settings file)" not in err
 

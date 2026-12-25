@@ -214,6 +214,18 @@ _PERMISSIONS = frozenset(
     }
 )
 _OLD_PYTHON = "allow_python_in_kit"
+_LIKE_PYTHON = frozenset(
+    {
+        "allowpython",
+        "allowpythoninkit",
+        "allowrunpython",
+        "enablepython",
+        "enablerunpython",
+        "python",
+        "runpython",
+    }
+)
+"""What a name with a mistake in it is without its signs and capitals."""
 _PYTHON_FIELD = rf'"{_OLD_PYTHON}"\s*:\s*(?:true|false)'
 _PYTHON_THEN_FIELD = re.compile(rf'({_PYTHON_FIELD})(?=\s*")')
 _VALUE_THEN_PYTHON = re.compile(rf'(?<=[\w"\]}}])(?=\s*{_PYTHON_FIELD})')
@@ -1210,9 +1222,17 @@ def _fix_python_commas(text: str) -> str:
 
 
 def _python(data: JsonObject) -> bool:
-    """``allow_python``, or the field of 2.1 for the same in a file without it. On without both."""
-    name = "allow_python" if "allow_python" in data else _OLD_PYTHON
-    return _is_on(data, name, default=True, not_valid=False)
+    """``allow_python``, or the field of 2.1 for the same in a file without it. On without both.
+
+    Who writes a no with a mistake in the name, such as ``Allow-Python``, still means no.
+    """
+    if "allow_python" in data:
+        return _is_on(data, "allow_python", not_valid=False)
+    for name, value in data.items():
+        if name != _OLD_PYTHON and value is not True and re.sub(r"[\W_]+", "", name).lower() in _LIKE_PYTHON:
+            _warn("settings: there is no field %r; it is read as 'allow_python', so Python is off", name)
+            return False
+    return _is_on(data, _OLD_PYTHON, default=True, not_valid=False)
 
 
 def _stage_changes(data: JsonObject) -> StageChanges:

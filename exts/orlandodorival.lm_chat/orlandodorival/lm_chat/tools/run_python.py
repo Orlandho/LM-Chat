@@ -245,7 +245,7 @@ import omni.kit.app
 manager = omni.kit.app.get_app().get_extension_manager()
 for e in manager.get_extensions():
     if e["name"] == "omni.physx.stageupdate":
-        manager.set_extension_enabled_immediate(e["id"], True)
+        manager.set_extension_enabled_immediate(e["id"], True)  # can download what it needs
 print(manager.is_extension_enabled("omni.physx.stageupdate"))
 """
 ANIMATION_CODE = """\
@@ -260,7 +260,7 @@ import omni.kit.app, omni.timeline
 from carb.eventdispatcher import get_eventdispatcher
 move = stage.GetPrimAtPath("/World/Ball").GetAttribute("xformOp:translate")
 def step(event):
-    if omni.timeline.get_timeline_interface().is_playing():
+    if move and omni.timeline.get_timeline_interface().is_playing():
         x, y, z = move.Get()
         move.Set((x + event["dt"], y, z))
 omni.lm_chat_step = get_eventdispatcher().observe_event(
@@ -353,20 +353,24 @@ class RunPythonTool(Tool):
         return self._spec
 
     def preview(self, arguments: JsonObject) -> str:
-        """See ``Tool.preview``. Returns the code and lint warnings.
+        """See ``Tool.preview``. Returns the lint warnings and the code.
+
+        What LM Chat says comes first and is never below the code, which can be long, or end with lines that
+        look like ours.
 
         Hidden characters (the table in ``tools/_text.py``) are shown as escapes
         (LMCHAT-20), so none of them runs unseen; the code that runs is unchanged.
         """
         code = _code_argument(arguments)
         warnings = lint(code, self._host.process)
-        parts = [self._host.preview_title, self._host.show_code(code)]
+        lines = len(code.splitlines())
+        parts = [f"{lines} line{'' if lines == 1 else 's'} of code."]
         if warnings:
             parts.append("Lint warnings (a usability check, not a safety guarantee):")
             parts.extend(f"- {w}" for w in warnings)
         else:
             parts.append("Lint: no warnings (this does not mean the code is safe).")
-        return "\n".join(parts)
+        return "\n".join((*parts, self._host.preview_title, self._host.show_code(code)))
 
     async def run(self, arguments: JsonObject) -> str:
         """See ``Tool.run``. A failing run raises ``ToolExecutionError`` with its stdout.

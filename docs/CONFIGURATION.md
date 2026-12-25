@@ -660,7 +660,7 @@ it physics, or program how it reacts while it plays. From 2.2 on it is on by def
   are there because a local model invented calls of Omniverse in a test. Physics needs NVIDIA's physics extensions,
   which not every app has. The CLI gives only the first two: they play in Omniverse, not there.
 - **It is offered only where somebody can say yes.** That is not so in Omniverse [without a
-  window](#approvals-without-a-window), nor in the CLI when stdin is not a terminal. In that case, the option
+  window](#approvals-without-a-window), nor in the CLI when stdin or stderr is not a terminal. In that case, the option
   [`--enable-run-python`](CLI.md) of the CLI offers it all the same, and then each call is denied. No
   [MCP server of LM Chat](MCP_SERVER.md) serves it.
 
@@ -711,7 +711,8 @@ always on in Omniverse. From 2.2 on:
 | `"allow_python_in_kit": true` | Python stays on, and is on in the CLI too |
 | `"allow_python_in_kit": false` | Python stays off, and is off in the CLI too, until you turn it on. You put that line there, or it came with the example that this page had before 2.2 |
 
-- Any other value of `allow_python_in_kit`, or the field twice, counts as `false`, with a warning in the log.
+- Any other value of `allow_python_in_kit`, or the field twice, counts as `false`, with a warning in the log. So does a
+  name that is almost one of the two, such as `Allow-Python`, unless its value is `true`.
 - If the file has `allow_python` too, that one decides, and `allow_python_in_kit` says nothing.
 - In versions before 2.2 the model told people to add `allow_python_in_kit` by hand, and a comma was often left out. So
   if the value is `true` or `false`, a comma that is missing before or after this field, or one too many after it, does
@@ -858,8 +859,8 @@ your log system keep them.
 
 **What is not in it.** Neither the messages, nor the content of the stage, nor the arguments and the results of the
 tools, nor any key. With `"activity_detail": true`, or `LM_CHAT_ACTIVITY_DETAIL=true`, each line also has
-`error_text`: the first 300 characters of the error. That text comes from the model's server, from an MCP server or
-from USD, and it can quote the conversation or the stage. Every key of the settings, and of the variables that they
+`error_text`: the first 300 characters of the error. That text comes from the model's server, from an MCP server, from
+USD or from Python code that failed, with what it printed, and it can quote the conversation or the stage. Every key of the settings, and of the variables that they
 name, is replaced in it by `[redacted]` ([what counts as a key](SECURITY_MODEL.md#secrets)).
 
 **How it is doing now.** You can ask for the state: `/status` in the CLI, or `await get_extension().status()` from

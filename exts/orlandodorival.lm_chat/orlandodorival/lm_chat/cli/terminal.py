@@ -5,8 +5,9 @@
 Text that comes from the model, the stage or a tool is printed through ``clean``: line
 breaks look like line breaks (Python also ends a line at a lone carriage return), and
 control, bidirectional and invisible characters are written as escapes. So the text
-cannot move the cursor, recolor the screen or fake an approval prompt, and the user
-approves exactly the code that runs. Nothing is dropped.
+cannot move the cursor or recolor the screen, and the user approves exactly the code
+that runs. Nothing is dropped. A long text can still look like the end of a question, so
+the line that asks names the tool. Only what is typed after that line answers it.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+import sys
 import threading
 from collections.abc import Callable
 from enum import StrEnum
@@ -65,6 +67,20 @@ def _resolve(future: asyncio.Future[str | None], value: str | None) -> None:
         future.set_result(value)
 
 
+def _flush(terminal: int) -> None:
+    """Drop what waits in the ``terminal``, the file descriptor of the input."""
+    if sys.platform == "win32":
+        import msvcrt  # noqa: PLC0415 - each system has only one of the two
+
+        while msvcrt.kbhit():
+            msvcrt.getwch()
+    else:
+        import termios  # noqa: PLC0415
+
+        with contextlib.suppress(termios.error):
+            termios.tcflush(terminal, termios.TCIFLUSH)
+
+
 class LineReader:
     """Reads lines from ``stream`` on a daemon thread, so waiting never blocks the event loop.
 
@@ -76,6 +92,17 @@ class LineReader:
     def __init__(self, stream: TextIO) -> None:
         self._stream = stream
         self._pending: asyncio.Future[str | None] | None = None
+
+    def forget_typed(self) -> None:
+        """Drop the lines that the user typed or pasted before now and nobody read yet.
+
+        They are no answer to a question that was not there. A stream that is not a terminal keeps its lines.
+        """
+        if self._pending is not None and self._pending.done():
+            self._pending = None
+        with contextlib.suppress(OSError, ValueError):
+            if self._stream.isatty():
+                _flush(self._stream.fileno())
 
     async def readline(self) -> str | None:
         """The next line without its line ending; None at the end of the input."""
@@ -106,7 +133,7 @@ class ApprovalPolicy(StrEnum):
     """How the CLI answers WRITE and EXTERNAL calls, as an option of the command line says it."""
 
     ASK = "ask"
-    """Ask y/N on the terminal; deny every call when stdin is not a terminal."""
+    """Ask y/N on the terminal; deny every call when stdin or stderr is not a terminal."""
     APPROVE_WRITES = "approve-writes"
     """Approve WRITE calls without asking (a session opt-in); EXTERNAL calls as with ASK."""
     DENY_ALL = "deny-all"
@@ -127,7 +154,9 @@ class TerminalApprovalGate(ApprovalGate):
         - ``ApprovalPolicy.APPROVE_WRITES``, or the answer "a", approves WRITE calls for
           the rest of the session, also those with a ``must_ask`` reason: there may be
           nobody to ask. EXTERNAL calls are never approved without asking.
-        - When stdin is not a terminal there is nobody to ask: those calls are AUTO_DENIED.
+        - When stdin or stderr is not a terminal there is nobody to ask, or nobody sees the question:
+          those calls are AUTO_DENIED.
+        - A line that was typed before the question does not answer it.
         - ``ApprovalPolicy.DENY_ALL`` answers AUTO_DENIED to every call, without asking.
         - ``stage_changes`` is that setting, and counts with ``ApprovalPolicy.ASK``. It gives less than
           the option: its APPROVE_WRITES covers what the approval for the session covers in the
@@ -223,11 +252,12 @@ class TerminalApprovalGate(ApprovalGate):
             hint = (
                 "pass --approve-writes to allow stage changes" if write else "EXTERNAL calls need a terminal"
             )
-            self._say(f"  [denied: stdin is not a terminal; {hint}]\n")
+            self._say(f"  [denied: stdin or stderr is not a terminal; {hint}]\n")
             return ApprovalDecision.AUTO_DENIED, "no_terminal"
         offers_all = write and not why
         choices = "[y]es / [N]o / [a]ll stage changes this session" if offers_all else "[y]es / [N]o"
-        self._say(f"Approve? {choices}: ")
+        self._reader.forget_typed()
+        self._say(f"Approve {short(request.tool_name)}? {choices}: ")
         line = await self._reader.readline()
         request.tell(DecidedBy.NOBODY if line is None else DecidedBy.USER)
         answer = (line or "").strip().lower()

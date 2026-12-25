@@ -57,7 +57,7 @@ EPILOG = """\
 approvals:
   Reads (such as scene_snapshot or audit_missing_assets) never ask. Each stage change
   (apply_scene_ops, WRITE) and each run_python or MCP call (EXTERNAL) shows the tool,
-  its effect and a preview, then asks y/N. When stdin is not a terminal there is nobody
+  its effect and a preview, then asks y/N. When stdin or stderr is not a terminal there is nobody
   to ask, so those calls are DENIED. --approve-writes approves stage changes without
   asking (EXTERNAL calls still need a y on a terminal); --deny-all denies every change.
   stage_changes in the settings file keeps the choice: "ask", "approve-writes" or
@@ -68,7 +68,7 @@ run_python:
   On by default on a terminal: the agent can run Python code, for what its other tools
   cannot do, such as animation. The code runs in this process (not sandboxed: your user's
   full rights). Every call shows the code and asks. --no-run-python, or allow_python false
-  in the settings file, takes it away. When stdin is not a terminal nobody can say yes, so
+  in the settings file, takes it away. When stdin or stderr is not a terminal nobody can say yes, so
   it is not offered; with --enable-run-python it is, and each call is denied.
 
 settings:

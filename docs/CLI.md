@@ -76,9 +76,10 @@ waits at most 8 s for MCP servers that are slow to start. The next line then say
 **Approvals.** READ tools run without asking. Each WRITE call (`apply_scene_ops`) and each
 EXTERNAL call (`run_python`, MCP) shows the tool, its effect and what it would do, then asks
 `y/N` (`a` approves stage changes for the rest of the session). A change of the stage is shown with the value of
-now where that is certain: `Set /World/Lamp: inputs:intensity 6500 -> 3000`. When stdin is not a
-terminal there is nobody to ask, so those calls are denied. `--approve-writes` covers WRITE
-calls only: EXTERNAL calls are never approved without a `y` typed in a terminal. Control,
+now where that is certain: `Set /World/Lamp: inputs:intensity 6500 -> 3000`. The line that asks names the
+tool, and only what you type after it counts: a line that you typed or pasted before is dropped. When stdin or
+stderr, where the question is written, is not a terminal, nobody can answer, so those calls are denied.
+`--approve-writes` covers WRITE calls only: EXTERNAL calls are never approved without a `y` typed in a terminal. Control,
 bidirectional and invisible characters in what is shown are escapes (`\u202E`).
 
 `stage_changes` of the settings file says the same for every run, unless `--ask`, `--approve-writes` or
@@ -90,17 +91,17 @@ also with `--json`: "Stage changes run without asking (stage_changes in the sett
 has the choice in `approvals`, and in `approvals_from` whether an `option` or the `settings` made it.
 
 **Python code.** For what its other tools cannot do, such as animation, the agent can run Python code. That is on by
-default from 2.2 on, when stdin is a terminal. Each run shows the code and asks `y/N`, and nothing approves it in advance:
+default from 2.2 on, when stdin and stderr are a terminal. Each run shows the code and asks `y/N`, and nothing approves it in advance:
 not the answer `a`, not `--approve-writes` and no setting. `--deny-all` refuses it. The code has your user's full rights
 ([what that means](SECURITY_MODEL.md#run_python-is-trusted-code-not-a-sandbox)).
 
 - **To turn it off,** use `--no-run-python` for one run, or `"allow_python": false` in the settings file for every run and
   for the window in Omniverse. A file with `"allow_python_in_kit": false`, the older field, has it off here too, if it
   does not have `allow_python` ([the details](CONFIGURATION.md#turn-python-off-or-on)).
-- **When stdin is not a terminal,** nobody can say yes, so it is not offered, whatever the settings say. With
+- **When stdin or stderr is not a terminal,** nobody can say yes, so it is not offered, whatever the settings say. With
   `--enable-run-python` it is, and each call is denied.
-- The first lines say how it is, after `run_python:`. For example: "on (asks every call)", or "off (stdin is not a
-  terminal, so nobody could approve the code)". With `--json`, `run_python` is in the `tools` of the first object if it is
+- The first lines say how it is, after `run_python:`. For example: "on (asks every call)", or "off (stdin or stderr
+  is not a terminal, so nobody could approve the code)". With `--json`, `run_python` is in the `tools` of the first object if it is
   offered.
 
 **Settings that change while it is open.** Before each message, also before each `--prompt`, the CLI looks whether the
@@ -174,7 +175,7 @@ you> Add a 1 m cube named Crate at (0, 0, 0.5)
   2 scene op(s), applied all or nothing as one undo step:
   1. Create /World/Crate (Cube)
   2. Set /World/Crate: translate to (0, 0, 0.5), scale to (0.5, 0.5, 0.5)
-Approve? [y]es / [N]o / [a]ll stage changes this session: y
+Approve apply_scene_ops? [y]es / [N]o / [a]ll stage changes this session: y
 -> apply_scene_ops [write] {"ops": [...]}
 <- apply_scene_ops ok: applied 2 op(s) as one undo step; created: /World/Crate
 Added /World/Crate, a 1 m cube at (0, 0, 0.5).

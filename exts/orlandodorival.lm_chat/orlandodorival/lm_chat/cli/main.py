@@ -89,6 +89,9 @@ def _tolerant(stream: TextIO) -> TextIO:
     return result
 
 
+_NO_TERMINAL = "stdin or stderr is not a terminal"
+
+
 def _is_terminal(stream: TextIO) -> bool:
     try:
         return stream.isatty()
@@ -117,7 +120,7 @@ def _approvals_text(gate: TerminalApprovalGate) -> str:
         return "approved (stage_changes in the settings file)"
     if gate.stage_changes is StageChanges.DENY_ALL:
         return "denied (stage_changes in the settings file)"
-    return "ask y/N" if gate.interactive else "denied (stdin is not a terminal)"
+    return "ask y/N" if gate.interactive else f"denied ({_NO_TERMINAL})"
 
 
 def _allowed_by_the_file(settings: AppSettings) -> list[str]:
@@ -130,7 +133,7 @@ def _python_text(settings: AppSettings, *, offered: bool) -> str:
     if offered:
         return "on (asks every call)"
     if settings.allow_python:
-        return "off (stdin is not a terminal, so nobody could approve the code)"
+        return f"off ({_NO_TERMINAL}, so nobody could approve the code)"
     return "off (--enable-run-python, or allow_python in the settings file)"
 
 
@@ -260,7 +263,7 @@ class _Runner:
         gate = TerminalApprovalGate(
             reader,
             self._err,
-            interactive=_is_terminal(self._in),
+            interactive=_is_terminal(self._in) and _is_terminal(self._err),  # where the question is written
             policy=options.approval,
             stage_changes=self._settings.stage_changes,
             on_decision=sink.approval,
