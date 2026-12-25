@@ -11,16 +11,16 @@ listed for it.
 
 | Layer | Holds | May import |
 |---|---|---|
-| `domain/` | Frozen values (`Message`, `ToolCall`, `ToolResult`, `SceneOp`s), the `StreamEvent` union, the `LMChatError` hierarchy. Standard library only. | nothing |
+| `domain/` | Frozen values (`Message`, `ToolCall`, `ToolResult`, `SceneOp`s, those that make a scene move included), the `StreamEvent` union, the `LMChatError` hierarchy. Standard library only. | nothing |
 | `providers/` | `ChatProvider` port; `OpenAICompatProvider`, `AnthropicProvider`, `GeminiProvider` (aiohttp); `LmStudio`, for its own API: what is in its memory. | `domain` |
-| `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests and the CLI); `UsdFileStage` (a stage opened from a file, with checkpoints and saving); `LayerHistory` (what undo keeps of each layer). | `domain` |
-| `tools/` | `Tool` port; scene tools, `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
+| `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests and the CLI); `UsdFileStage` (a stage opened from a file, with checkpoints and saving); `LayerHistory` (what undo keeps of each layer); what makes a scene move, and `ScenePlayer`, which runs its logic ([below](#scenes-that-move-and-react)). | `domain` |
+| `tools/` | `Tool` port; scene tools, `play_scene` with its `ScenePlay` port, `add_scene_script`, `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
 | `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; `ToolExecutor`, the only code that runs a tool; UI events. | `domain`, `providers`, `scene`, `tools` |
 | `app/` | `SettingsStore` and `AppSettings`, `SettingsInUse` (what a program that is open does when they change), `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), `chat_files` (export a chat to a file of the user and import one, for the window and the command line), owner-only JSON files that are written atomically or only added to, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, `Connection` (connects it, and follows the settings), `WindowApproval` (the question about a change: what it says, and which clicks count) with its `QuestionView` port, `LogView` (the view of an app without a window: the log), `ActivityRecord` (a line of the log for each turn and each tool call), `StatusProbe` (the state of the agent, when asked), `build_services`, the Kit-free composition of the agent graph, `LiveController` (the switch, the token and the state of the MCP server for the open stage) with its `LiveView` port, and `SettingsController` (the settings panel without its drawing: `PanelState` out, clicks in) with its `SettingsView` port. | `domain`, `providers`, `scene`, `tools`, `agent`, `live_server` |
 | `cli/` | The command-line host: the headless `StageSession` API (`open_stage`, `open_session`), the terminal approval gate, the REPL and `--json` output, and `run_python` in the CLI process (off by default). | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
 | `mcp_server/` | The MCP server on a USD file: the scene tools with annotations and structured results, `undo_last`, `save_stage`, and the stdio command. | `domain`, `scene`, `tools`, `agent`, and of `app` only `settings_file.py` |
 | `live_server/` | An MCP server over HTTP for the stage that is open in Omniverse: the protocol, the token and the limits; the `LiveStage` port for its host; `SceneHost`, the scene tools with a `ToolExecutor` of their own; and `Questions`, the gate that asks the user about each change. | `domain`, `scene`, `tools`, `agent` |
-| `kit/` | The single `IExt`, the omni.ui window, `ApprovalCard` (the question about a change), `KitSceneGateway`, `KitPythonExecutor`, `atomic_undo_group`, `LivePanel` (the questions of the server for the open stage), `SettingsPage` (the settings, in the same window as the chat), and the Kit side of start-up and shutdown. | everything except `cli` and `mcp_server` |
+| `kit/` | The single `IExt`, the omni.ui window, `ApprovalCard` (the question about a change), `KitSceneGateway`, `KitPythonExecutor`, `atomic_undo_group`, `Playback` (the logic of the scene, from Play to Stop), `LivePanel` (the questions of the server for the open stage), `SettingsPage` (the settings, in the same window as the chat), and the Kit side of start-up and shutdown. | everything except `cli` and `mcp_server` |
 
 Three more rules: only `kit/` imports `omni` or `carb`, only `scene/` imports `pxr`, and
 only `mcp_server/` imports `mcp`, the MCP Python SDK (an optional extra; `tools/mcp.py` is
@@ -42,6 +42,7 @@ flowchart TD
     subgraph KIT["kit/ (only layer that imports omni and carb)"]
         Window["ChatWindow<br/>kit/window.py, _plan.py"]
         KitScene["KitSceneGateway<br/>kit/scene_gateway.py"]
+        Play["Playback<br/>kit/_playback.py"]
         Executor["KitPythonExecutor<br/>kit/python_executor.py"]
         UndoGroup["atomic_undo_group<br/>kit/undo.py"]
     end
@@ -65,7 +66,9 @@ flowchart TD
 
     subgraph TOOLS["tools/"]
         ReadTools["READ: scene_snapshot, describe_prim, find_prims,<br/>audit_missing_assets, get_layer_stack"]
-        ApplyOps["WRITE: apply_scene_ops"]
+        ApplyOps["WRITE: apply_scene_ops, apply_motion_ops"]
+        PlayScene["WRITE: play_scene"]
+        AddScript["EXTERNAL: add_scene_script<br/>(only with run_python)"]
         RunPython["EXTERNAL: run_python<br/>(off by default)"]
         McpTools["EXTERNAL: mcp__server__tool"]
     end
@@ -73,6 +76,7 @@ flowchart TD
     LLM[("Model endpoint<br/>LM Studio, Ollama, OpenAI, Gemini, Anthropic")]
     McpServers[["MCP server subprocesses (stdio)"]]
     Stage[("Open USD stage")]
+    Timeline[["Timeline and physics engine of Kit"]]
 
     Settings -->|"profiles, MCP servers, budgets"| Compose
     Connect -->|"tries until it can"| Compose
@@ -94,10 +98,16 @@ flowchart TD
     Gate -->|"APPROVED or DENIED"| Calls
     Calls -->|"READ call, or approved call"| ReadTools
     Calls --> ApplyOps
+    Calls --> PlayScene
+    Calls --> AddScript
     Calls --> RunPython
     Calls --> McpTools
     ReadTools --> KitScene
     ApplyOps -->|"SceneOp batch"| KitScene
+    AddScript -->|"one SceneOp"| KitScene
+    PlayScene -->|"play, control"| Play
+    Play <-->|"buttons, time, where the bodies are"| Timeline
+    Play -->|"a layer of its own, gone after Stop"| Stage
     KitScene --> UndoGroup
     RunPython --> Executor
     Executor --> UndoGroup
@@ -113,6 +123,8 @@ What the diagram does not show:
   message (`SceneGateway.snapshot`, default limits in `domain/scene.py`: 200 prims,
   depth 6).
 - READ calls skip the gate. WRITE and EXTERNAL calls run only after `APPROVED`.
+- `Playback` works also when no tool is called: the user presses Play, and it runs the logic of the scene
+  ([how](#how-a-scene-plays)).
 - The MCP server for the open stage is a second way to the same `KitSceneGateway`, next to the chat and with nothing in
   common with it but the scene tools: another AI, HTTP on 127.0.0.1, `LiveServer`, `SceneHost`, a `ToolExecutor` of its own,
   and `Questions` in place of `WindowApproval`. The two meet in one place: while a turn of the chat runs, changes of
@@ -171,6 +183,100 @@ sequenceDiagram
 The same turn with a READ tool skips `preview` and the gate. With `run_python`, the tool
 calls `KitPythonExecutor`, which runs the code inside `atomic_undo_group`.
 
+## Scenes that move and react
+
+The AI makes a scene move with `apply_motion_ops`, whose operations are data: `animate`, `set_physics`, `add_joint` and
+`react`. For logic that these cannot express, `add_scene_script` keeps a Python program in the scene. With `play_scene`
+it looks at what moves. None of this has been tried in Omniverse yet ([QA matrix](../QA_MATRIX.md)).
+
+| Module | Holds |
+|---|---|
+| `domain/scene.py` | The operations `Animate`, `SetPhysics`, `AddJoint`, `React` and `SetScript`; `PlayAction` and `PlayReport` |
+| `tools/scene_ops.py` | From the arguments of a call to operations, and into the words that the user approves. For both batch tools |
+| `tools/scene_script.py`, `tools/play_scene.py` | The tools `add_scene_script` and `play_scene`, and `ScenePlay`, the port that plays the scene |
+| `scene/usd_author.py` | `Plan`: an operation that was checked, with every place that it may change. `Authored`: one that was written, with its undo |
+| `scene/usd_animation.py`, `usd_physics.py`, `usd_logic.py` | How keys, physics and joints, and reactions and programs are written and read |
+| `scene/usd_motion.py` | `plan_motion`, which picks one of those three. In words, what makes a prim move and what is missing |
+| `scene/programs.py` | `Program`, and `ApprovedPrograms`: which code may run |
+| `scene/play_inputs.py` | The keys and clicks of a step, and `Rehearsal`, which presses them when nobody is there |
+| `scene/scene_player.py` | `ScenePlayer`, which runs the logic of a scene. `Watcher`, which says what moved |
+| `scene/stage_play.py` | `StagePlay`, the `ScenePlay` without Omniverse, for the command line and the evaluations |
+| `kit/_playback.py` | `Playback`, the `ScenePlay` in Omniverse: what happens in each frame, and the question about a program that came with a file |
+| `kit/_physx.py`, `kit/_play_input.py` | Where the physics engine has the bodies, and how it is turned on; what the user presses and clicks |
+| `kit/playback.py` | The only one of these that imports `omni`: the timeline, the keyboard, the selection, and the task that calls `Playback` for each frame |
+
+The rules of the layers hold here too. `ScenePlayer` knows no Kit: its host gives it the time, the inputs and the places
+of the bodies as plain values. `scene/programs.py` and `scene/play_inputs.py` do not import `pxr`, so `kit/` can load
+them when it starts. `kit/_playback.py`, `_physx.py` and `_play_input.py` do not import `omni`, so pytest runs them with
+a timeline, an engine and a keyboard of its own. `kit/_playback.py` imports what needs `pxr` when the first scene plays.
+
+### From an operation to the stage
+
+1. `tools/scene_ops.py` reads the whole batch, and the constructor of each operation refuses what makes no sense. Each of
+   the two batch tools shows the model its own actions and takes those of the other: small models mix them up.
+2. After the approval, `SceneGateway.apply` gives each operation to `plan_motion`. It checks the operation against the stage
+   and names every place that it may change, before anything is written.
+3. The gateway keeps what is in those places, and then writes with the USD API. On a file that is `LayerHistory`. In Kit it
+   is one command, `LMChatAuthor`, whose undo puts exactly that back, in the same undo group as the rest of the batch.
+   Kit has commands of its own for some of this, but not in every version or app, and their undo leaves values behind.
+4. After the batch, `motion_report` says what moves now, one line for each prim, and why something may not move: nothing
+   holds a body that falls, or nothing brings two objects near each other. The model gets that as the result.
+
+| Operation | What is in the scene | Who plays it |
+|---|---|---|
+| `animate` | Time samples of the attribute | Any program that plays USD |
+| `set_physics`, `add_joint` | The physics schemas of OpenUSD (`UsdPhysics`), and nothing of PhysX | Any simulation that reads them. In Omniverse, `omni.physx` |
+| `react` | A `Scope` called `React_<name>` inside the object, with `lmchat:` attributes: what changes, and one trigger | LM Chat |
+| `add_scene_script` | A `Scope` with the code in `lmchat:code` | LM Chat, if the user approved that code |
+
+The two kinds of `Scope` are prims like any other: they are saved with the scene, `describe_prim` says in words what they
+do, and `delete_prims` takes them away. A scene that is too short for what moves gets a later last time code, and never an
+earlier one.
+
+### How a scene plays
+
+- **The clock is the timeline of Kit.** It does not matter whether the user or `play_scene` presses Play.
+  `PlaybackController` waits for each frame of Kit and calls `Playback.tick`. It does not use the events of the timeline,
+  because their names change between versions. While nothing plays, a frame costs one question to the timeline.
+- **At the start,** a new `ScenePlayer` reads the reactions and the programs of the stage. A scene without any gets
+  nothing more until it stops. It checks each reaction again, because nothing says that LM Chat wrote the file.
+- **What the logic changes goes to a layer of its own.** It is anonymous, below the session layer and above all the others,
+  and it is never saved. So Stop puts everything back by throwing the layer away, the file does not change, and there is
+  nothing to undo. While a program runs, the other layers of the stage are locked, so that one that writes there by
+  mistake fails and says so ([what that does not stop](../SECURITY_MODEL.md#scenes-with-logic-of-their-own)).
+- **In each frame** the player gets the time code of the timeline, the seconds since the frame before, and what the user
+  presses and clicks. The time code makes it right also after a loop, and when the user starts in the middle. First each
+  reaction decides which of its two states it goes to and takes a step. Then `update(time, dt)` of each program runs.
+- **The engine runs with the timeline, not with LM Chat.** LM Chat asks `omni.physx` where the dynamic bodies are, because
+  the engine may not write each step to USD. If the engine is off and the scene has bodies, the chat says so, and
+  `play_scene` turns it on, after a question that says it.
+- **A program that the user has not approved** since the extension started does not run. The chat asks about it, with its
+  code, the first time that the scene plays. After a yes the logic starts again, with the program.
+- **What fails is said once** for each time that the scene plays, in the chat, or to the model if `play_scene` started it. A
+  reaction or a program that fails stops, and the others go on. An error of LM Chat itself stops the logic until the
+  scene stops.
+- **`play_scene` with the action `test`** presses Play and Stop itself. A `Watcher` looks at up to 60 objects in each frame
+  and says which moved, from where to where, and which did not. A `Rehearsal` tells the logic that each key was pressed and
+  each object clicked, one after another and twice, because the user does not know when to. It sends no key to
+  Omniverse. If the scene is shorter than the look, the timeline starts again at its end.
+- **Without Omniverse,** `StagePlay` runs the same `ScenePlayer`, 30 steps for each second of the scene, one after another
+  and without a clock. There is no engine, so what only physics moves stays where it is, and the result says so.
+
+### Why LM Chat runs the logic itself
+
+The other way was to write a graph, with the reactions as nodes of `omni.graph.action` and the programs as Script Nodes of
+`omni.graph.scriptnode`. LM Chat does not, for three reasons:
+
+- The Kit SDK 110.4.2 does not include either of the two extensions, so the graph would do nothing there.
+- Omniverse asks once, in a dialog of its own, before it runs any Script Node. LM Chat does not need that dialog: it asks
+  about each program, with its code.
+- The behavior can be tested without Omniverse, in CI and with the USD of each Kit, and the model can see it in the command
+  line too.
+
+The price: without LM Chat, the reactions and the programs of a scene do nothing. A person who opens the file in an
+Omniverse without the extension sees the keys play and the bodies fall, because both are standard USD, and a door that
+stays shut.
+
 ## Rules the loop follows
 
 From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
@@ -219,6 +325,10 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
   undo group: `atomic_undo_group` opens and closes it within one synchronous call.
 - Network I/O is asynchronous (aiohttp). `run_python` and scene tools are not: a slow
   one blocks the main thread while it runs.
+- `play_scene` is the one scene tool that waits. It gives the loop back in each frame while the scene plays, so
+  the window works, and Stop in the chat ends it and stops the scene.
+- The logic of a scene runs on the main thread, in a task that wakes up once in each frame. A reaction only computes
+  a value. A program is code that somebody wrote: while its `update` runs, Omniverse stands still.
 
 ## Composition root
 
@@ -233,6 +343,8 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    are then not imported, and `build_services`
    gets no gate, so the rule of the settings answers in its place.
    With a window, `kit/menu.py` adds its entry to Omniverse's menu Window, if the app has that menu.
+   It creates `PlaybackController`, which runs the reactions of the open scene from then on, also with no model, and the
+   programs once LM Chat is connected. In an app without `omni.timeline` there is none, and the log says so.
    It also creates `LiveController`, and turns the MCP server for the open stage on if the settings say so.
    If that fails, only its tab in the settings of the window says why. With no window, other AIs can only read.
 2. `Connection` then runs `DefaultServiceFactory.build` in a task on Kit's loop. It loads the
@@ -241,7 +353,8 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    Python executor and approval gate. `build_services` creates the provider (API key:
    environment variable first, then `app/provider_keys.py`, then the settings file), the gate if it gets none (`RuleApproval`, with the
    rule of the setting `approval_without_window`), picks the model, and creates the tools (scene
-   tools, `run_python` if the setting `allow_python` or `allow_python_in_kit` is on, and the tools of every
+   tools, `play_scene` if the app has a timeline, `run_python` and with it `add_scene_script` if the setting
+   `allow_python` or `allow_python_in_kit` is on, and the tools of every
    enabled MCP server, which start here unless `use_mcp_servers` is off), the system prompt that goes with
    them and the real
    `ToolCallingAgentLoop`, with the `ActivityRecord` around it unless the settings turn it off.
@@ -266,7 +379,8 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    `app/problems.py` turns each error into a `Problem`: a sentence, the details, the tab of the settings that can
    help and what "Try again" does. `ChatController` says which ones there are now, and `kit/problems.py` draws them.
    A message that is sent again takes along what its earlier tries changed (`agent/earlier_tries.py`).
-4. When the extension is disabled it cancels the running turn, denies any open approval
+4. When the extension is disabled it stops the logic of the scene and puts back what it changed, cancels the running
+   turn, denies any open approval
    prompt and any question of another AI, closes the window, and awaits the end of the MCP server for the
    open stage, `McpHub.aclose` and `ChatProvider.aclose` in a task on Kit's loop.
 5. When Kit exits, the extension listens for Kit's pre-shutdown event. It gives the
@@ -283,8 +397,10 @@ MCP server, at startup. The Kit tests turn it off and call `LMChatExtension.conn
 | Import rules, contracts | `tests/v2/test_import_boundaries.py`, `test_import_isolation.py`, `test_contracts.py` | pytest, CI |
 | Provider adapters against local HTTP test servers | `tests/v2/providers/` | pytest, CI |
 | Scene reads and `UsdSceneGateway` on usd-core | `tests/v2/scene/` | pytest, CI |
+| Keys, physics, joints, reactions and programs: how they are written, undone and played | `tests/v2/test_motion_ops.py`, and in `tests/v2/scene/` `test_usd_author.py`, `test_usd_animation.py`, `test_usd_physics.py`, `test_usd_logic.py`, `test_usd_motion.py`, `test_usd_motion_gateway.py`, `test_scene_player.py`, `test_stage_play.py` and `test_motion_tools.py` | pytest, CI |
+| `Playback`, with a timeline, an engine and a keyboard that do what the documentation of Kit says | `tests/v2/test_kit_playback.py` | pytest, CI |
 | Agent loop with scripted fake providers, and the tool executor | `tests/v2/agent/` | pytest, CI |
-| Scene tools, `run_python` lint, MCP against a fake stdio server | `tests/v2/tools/` | pytest, CI |
+| Scene tools, `play_scene`, `add_scene_script`, `run_python` lint, MCP against a fake stdio server | `tests/v2/tools/` | pytest, CI |
 | Settings, also those that change while LM Chat is open, history, atomic files, `build_services` with a scripted provider, the logic of the chat window and of the settings panel with recording views, its questions and which clicks count, connecting to a model that comes and goes, and the cards about errors | `tests/v2/app/` | pytest, CI |
 | CLI end to end: usd-core stage file, real loop, terminal approvals, undo, saving, `--json`, and `python -m` against a local HTTP server | `tests/v2/cli/` | pytest, CI |
 | MCP server through the SDK's client, in memory and as a stdio process | `tests/v2/mcp_server/` | pytest, CI |
@@ -298,6 +414,7 @@ MCP server, at startup. The Kit tests turn it off and call `LMChatExtension.conn
 | End to end: scripted provider, real loop, `KitSceneGateway`, approval | `kit/tests/test_acceptance.py` | Kit, local |
 | `KitSceneGateway` commands, undo and rollback | `kit/tests/test_scene_gateway.py` | Kit, local |
 | Scene editing through `apply_scene_ops`, with undo | `kit/tests/test_editing.py` | Kit, local |
+| A scene that moves and reacts, with the timeline and the physics engine of Kit | `kit/tests/test_playback.py` | Kit, local, not run yet |
 | Saved chats in the window | `kit/tests/test_history.py` | Kit, local |
 | How the window looks: header, folded lines, the user's card, the card of a question, the prompt, and 320 points of width | `kit/tests/test_window.py` | Kit, local |
 | The settings page: tabs, fields, the second click, keys that do not stay behind, and a question of the chat | `kit/tests/test_settings.py` | Kit, local |
