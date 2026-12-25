@@ -157,8 +157,8 @@ async def test_what_is_applied_during_an_answer_says_what_counts_in_it(tmp_path:
 
     assert await window.send(clicked, text_round("ok")) == [DENIED_TEXT]  # the user, who was asked
     assert (panel.message, panel.state.tone) == (
-        f"{SAVED} An answer is running. Stricter stage changes and Python off count in it from now on, and "
-        "the rest from your next message.",
+        f"{SAVED} An answer is running. Of the settings of the chat, stricter stage changes and Python off "
+        "count in it from now on, and the others from your next message.",
         Tone.GOOD,
     )
     panel.set("stage_changes", "deny-all")
