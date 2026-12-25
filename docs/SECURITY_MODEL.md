@@ -22,8 +22,8 @@ Every tool declares one effect in its `ToolSpec` (`domain/tools.py`, `ToolEffect
 | Effect | Meaning | Tools | Approval |
 |---|---|---|---|
 | `READ` | Reads the stage or app state. | `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack` | Never asked. |
-| `WRITE` | Changes the open stage through `SceneGateway.apply`, as one undo step. | `apply_scene_ops` | Asked before each call. The question offers "Approve stage changes for this session (this stage and chat only)", off by default. Some changes ask even then (see the gate, below). |
-| `EXTERNAL` | May act beyond the stage: files, network, processes, Kit settings. | `run_python` (off by default), every MCP tool (`mcp__<server>__<tool>`) | Asked before every call. Never remembered. No setting approves one. |
+| `WRITE` | Changes the open stage through `SceneGateway.apply`, as one undo step. `play_scene` leaves no change, and asks all the same because Play starts what the scene brought with it. | `apply_scene_ops`, `apply_motion_ops`, `play_scene` | Asked before each call. The question offers "Approve stage changes for this session (this stage and chat only)", off by default. Some changes ask even then (see the gate, below). |
+| `EXTERNAL` | May act beyond the stage: files, network, processes, Kit settings. | `run_python` (off by default), `add_scene_script` (only where `run_python` is offered), every MCP tool (`mcp__<server>__<tool>`) | Asked before every call. Never remembered. No setting approves one. |
 
 Who enforces it:
 
@@ -48,14 +48,13 @@ Who enforces it:
     runs, with nothing in between. So if the user opens another stage (or the same file
     again) while a question waits, neither stage changes, and the window says why. The question goes away
     by itself, and an approval that comes before that changes nothing either. This covers
-    `apply_scene_ops` and `run_python` (`ToolSpec.on_stage`), not MCP tools. It lasts for the rest of the
-    turn.
-  - There is one way to another stage within a turn: approved `run_python` code that opens it, as
-    in "make a new stage and build a table". The turn goes on in the stage that is open when the
-    code ends, and its next edit asks, because an approval for the session ended with the first
-    stage. The executor does this only if nothing else ran between the start and the end of the call,
-    so a stage that the user opened while a call waited is refused. So is one opened by any other
-    tool, or by code that only schedules the opening for later.
+    LM Chat's own WRITE tools, `run_python` and `add_scene_script` (`ToolSpec.on_stage`), not MCP tools. It lasts for the
+    rest of the turn.
+  - There is one way to another stage within a turn: approved code that opens it, with `run_python` or in the try of
+    `add_scene_script`, as in "make a new stage and build a table". The turn goes on in the stage that is open when the
+    code ends, and its next edit asks, because an approval for the session ended with the first stage. The executor does
+    this only if nothing else ran between the start and the end of the call, so a stage that the user opened while a
+    call waited is refused. So is one opened by any other tool, or by code that only schedules the opening for later.
   - With a time limit (`approval_timeout_s` in the budgets; none by default), a question that nobody
     answers in time is taken back and the call is refused. The result says that nobody answered, not
     that the user said no, and the call is not remembered as denied. An answer after that changes
@@ -105,8 +104,10 @@ Who enforces it:
   - It ends when another stage is open, compared at each call, and when the user opens another
     chat, starts a new one or deletes the open one. Ticking the box in a question that was
     asked for a stage that is no longer open approves nothing in advance.
-  - It does not cover a `set_attribute` whose name or value shows that it can run code or make USD
-    contact another machine (`Tool.must_ask`; "What is not protected" lists what this misses).
+  - It covers `apply_scene_ops`, `apply_motion_ops` and `play_scene`.
+  - It does not cover a `play_scene` that has to turn on the physics engine ([why](#scenes-with-logic-of-their-own)).
+    Nor does it cover a `set_attribute`, a key of `animate` or the value of a `react` whose name or value shows that it
+    can run code or make USD contact another machine (`Tool.must_ask`; "What is not protected" lists what this misses).
     The card always says why, also without this approval. Those are:
     - a value that names another machine: a UNC path or any `scheme://` (`scene/host_names.py`);
     - a USD variable expression (it starts with a backtick), because it can stand for any path;
@@ -193,19 +194,20 @@ rights (LMCHAT-127).
   request to its MCP servers leads to the code that changes the settings. No stage is saved over the settings file or
   the file of the keys, also not through a link: the name of the file that is written must end in `.usda`,
   `.usdc` or `.usd`.
-- **They do not approve everything.** Each call of `run_python` and of a tool of an MCP server needs its own yes,
-  always. So does a change that can run code or reach another machine, except with `--approve-writes` or the
-  answer `a` in the CLI, and at an MCP server for a file that you let change it, which has nobody to ask. If nobody can
-  say yes, the call is refused, also if the input of the CLI is a pipe with a `y` in it.
+- **They do not approve everything.** Each call of `run_python`, of `add_scene_script` and of a tool of an MCP server
+  needs its own yes, always, and so does each program that comes with a scene. So does a change that can run code or
+  reach another machine, except with `--approve-writes` or the answer `a` in the CLI, and at an MCP server for a file
+  that you let change it, which has nobody to ask. If nobody can say yes, the call is refused, also if the input of the
+  CLI is a pipe with a `y` in it.
 - **A program that runs gets no more.** What something else writes into the settings file gives nothing to the agent
   that runs, nor to an MCP server for a file that runs. It counts for the programs that start later.
 
 **What this cannot prevent.** One yes, or one program with your rights, is enough for all of this:
 
-- **Python code that you approve.** It runs inside LM Chat's own process, which is Omniverse or the CLI. It can write
-  the settings file. It can also change LM Chat in memory, at once: from then on LM Chat can approve every
-  call by itself, and nothing on the screen has to show it, until you close Omniverse or the CLI. The same goes for
-  any other extension or script that runs inside Omniverse.
+- **Python code that you approve,** also a program of a scene. It runs inside LM Chat's own process, which is Omniverse
+  or the CLI. It can write the settings file. It can also change LM Chat in memory, at once: from then on LM Chat can
+  approve every call by itself, and nothing on the screen has to show it, until you close Omniverse or the CLI. The same
+  goes for any other extension or script that runs inside Omniverse.
 - **A tool of an MCP server that writes files or runs commands,** when you approve its call. It can write the settings
   file. The Omniverse, CLI or MCP server for a file that starts next has the permissions that were written there, and
   Omniverse and the CLI start the MCP servers that were added.
@@ -237,17 +239,17 @@ word of the user when it takes protection away:
 - **A click that asks or refuses more counts in the turn that runs** (`SessionApproval.allow_less`; LMCHAT-132): with
   `stage_changes` to `ask` the next change asks, with `deny-all` nothing more is approved, and both end the approval for
   the session. A stricter choice counts also if another program had written it into the file just before the click. With
-  Python off, `run_python` is refused. If the user changes their mind in the same turn, what allows more waits for the
-  next message. MCP servers are stopped before the next message: until then each call of their tools asks, or is refused
-  with `deny-all`.
+  Python off, `run_python` and `add_scene_script` are refused, and a question about a program goes away. If the user
+  changes their mind in the same turn, what allows more waits for the next message. MCP servers are stopped before the
+  next message: until then each call of their tools asks, or is refused with `deny-all`.
 - **What allows more waits,** until the program starts again: `approve-writes`, Python, an MCP server that is new or has
   another command, argument or variable, and `allow_writes`. The user is told once that it waits.
-- **There is one way without a new start:** `Connection.apply_click` and `use_waiting` (`app/connection.py`), for the click
-  of the user in the settings of that same window. The first gives only what the user changed with Apply, not what another
-  program wrote into the file before. The second gives that, one thing for each click, on the line of the settings that
-  says what it is, after its risk. No tool has the object that they belong to, and no message of an MCP client or text
-  of a model leads to them. A test reads the source and fails if another module names them. Only `run_python` code that the
-  user approved could call them, because it runs in the same process and can do anything there.
+- **There is one way without a new start:** `Connection.apply_click` and `use_waiting` (`app/connection.py`), for the
+  click of the user in the settings of that same window. The first gives only what the user changed with Apply, not what
+  another program wrote into the file before. The second gives that, one thing for each click, on the line of the
+  settings that says what it is, after its risk. No tool has the object that they belong to, and no message of an MCP
+  client or text of a model leads to them. A test reads the source and fails if another module names them. Only Python
+  code that the user approved could call them, because it runs in the same process and can do anything there.
 - **Another model, address or key counts from the next message,** and a notice names the profile, the model, the server
   and where the key comes from before anything is sent there. A saved key goes only to the server that it was saved for.
 - For the rest, a turn ends with the settings that it began with. None that allows more can count between the question
@@ -311,6 +313,83 @@ word of the user when it takes protection away:
 
 Real isolation would need a separate process with no access to the live stage. That is
 out of scope for 2.0 (ADR-006, rejected alternative 6).
+
+## Scenes with logic of their own
+
+A scene can keep reactions and programs, which run while it plays
+([how](architecture/overview.md#scenes-that-move-and-react)). A scene file can come from anybody, and LM Chat runs its logic
+whoever pressed Play: the user, the model or another extension. There is no setting that turns this off. Turn the extension
+off to play a scene without it.
+
+**Reactions run without a question,** because they are data and not code (`scene/usd_logic.py`). A reaction has a value, and
+one trigger: another object that comes near, a key, a click, or another object that reacts.
+
+- It can change where the object is, its rotation and its scale, and attributes with a number, a vector, a color, a list of
+  these, or true or false. Of the attributes with a word, it can change those for which the schema of USD has a list of
+  words, such as `visibility`, and only to one of that list.
+- It cannot change a text, the path of a file, an attribute that USD does not let change over time, such as the one that
+  chooses the code of a shader, or any attribute of a prim whose type is one of OmniGraph. So it cannot bring in code or make
+  USD contact another machine.
+- All of this is checked when the operation is written, and again each time that the scene plays. A list of words that is
+  in the file itself does not count.
+- What it changes goes to a layer that is thrown away on Stop, so neither the file nor the stage keeps it.
+- It hears only the letters, the digits, the arrows and Enter, while the scene plays, in whatever part of Omniverse the
+  user types except the window of LM Chat. It can only switch its value with them. After a click on an object that waits
+  for one, nothing is selected.
+- **What it can still do:** change numbers that something else in Omniverse reads, such as a graph that the scene has too.
+  And a file can have thousands of reactions, which make Omniverse slow until the scene stops. The chat tells at most ten
+  problems each time that the scene plays.
+
+**A program is Python with all the rights of the process,** as the code of `run_python`. It is not in a sandbox.
+
+- `add_scene_script` is EXTERNAL. It is offered only where `run_python` is, and every call asks, with the whole code and the
+  same warnings. A yes keeps the program in the scene and tries it at once, for one second of the scene. The question
+  says so.
+- The yes is for that very code, and for this session (`ApprovedPrograms` in `scene/programs.py`). LM Chat remembers the
+  SHA-256 of the code until the extension, Omniverse or the CLI closes, and writes it nowhere. So a file cannot say that its
+  program was approved. With one other character it is another program, also if another tool, another extension or the
+  user changed it. The same code counts as approved in another scene, and at another path.
+- **A program that comes with a file asks when the scene plays,** and does not run before. The question is a card of the chat
+  with the whole code. A no holds until another stage is opened. `approve-writes` does not cover it, and neither does the
+  approval for the session.
+- Nobody is asked, and no program runs, also one that was approved before, while Python is off in the settings and until LM
+  Chat is connected to a model. The same goes for a program that is not approved where there is no window or with
+  `stage_changes` `deny-all`. The chat, or the log without a window, says which program and why.
+- When the user turns Python off, a program that runs already goes on until the scene stops: press Stop. If they turn it off
+  while an answer is being written, a program that was approved before can still start until their next message.
+- The CLI runs only the programs that the user approved in that session. It never asks about one that came with the file,
+  and `play_scene` says that it did not run.
+- With the action `test` of `play_scene`, and in the try of `add_scene_script`, LM Chat tells the logic that keys were
+  pressed and objects clicked. No key and no click goes to Omniverse.
+
+**The locks are against mistakes, not against the code.** While a program runs, all that it sets on the stage goes to the
+layer that is thrown away, and the other layers of the stage cannot be edited, so code that writes there fails and says so.
+Code with all the rights of the process can do this all the same:
+
+- unlock those layers, and write to them. It then changes the scene for good, and neither Stop nor Ctrl+Z takes it back;
+- change the layer of a file that the scene references, which is not locked. That change is in memory until somebody
+  saves it;
+- write and delete files, use the network, start programs, and change the settings of Omniverse;
+- [take protections away](#who-can-take-a-protection-away), and change LM Chat itself while it runs.
+
+A program has no time limit. One whose `update` does not end freezes Omniverse. In the CLI, Ctrl-C stops it. `sys.exit()`,
+`exit()` and `quit()` end the program and not Omniverse, and a program that fails is stopped while the others go on.
+
+**`play_scene` presses the buttons Play, Pause and Stop.** Nothing that it does stays in the scene, and it still asks as a
+change does, because Play starts what the scene brought with it: keys, physics, reactions, programs that were approved, and
+whatever else runs with the timeline, such as an Action Graph or a Script Node, with the rules of Omniverse for these.
+
+- The approval for the session covers it, and so does `approve-writes`. It starts no program that the user did not approve.
+- **Turning on the physics engine always asks,** also with those two. If the scene has a dynamic body and `omni.physx`
+  is off, the question says that a yes turns it on, until Omniverse closes. That can start one more extension, the one
+  that runs the engine with the timeline. LM Chat turns on only what is on this computer. Without a window nobody can
+  approve it, so start the app with the engine on.
+- The action `test` plays for 1 to 30 seconds and stops the scene, also if the turn is stopped meanwhile. Where the scene
+  plays more slowly than the clock, it gives up after four times that, and after 90 seconds at most. With `start`, the
+  scene goes on until somebody stops it, also after the answer.
+- Its result can quote the scene. What it says about problems is on one line for each, cut, at most 20, and with hidden
+  characters and `<` as escapes. What a program prints goes to the model inside the untrusted-data envelope, as the output
+  of `run_python`.
 
 ## MCP output is untrusted data
 
@@ -403,14 +482,15 @@ not involved, so the trust model is different:
 - **Writes are off by default.** Without the option `--allow-writes`, or `allow_writes` of `file_server` in the
   settings file, the tools that change the stage are neither listed nor run. The gate of the executor refuses
   them too, whatever the list says: it approves WRITE calls with that permission, and nothing else. `run_python`
-  and other EXTERNAL tools are never served.
+  and other EXTERNAL tools, `add_scene_script` among them, are never served, and neither is `play_scene`.
 - **The setting is for every client.** With `allow_writes` on, any AI client that starts this server can change
   the stage in memory without a click in LM Chat, whatever scene it opens. The file on the disk changes only with
   `--save-to`. The option gives the same to one client only, and `--read-only` wins over the setting
   ([how to choose](MCP_SERVER.md#for-a-usd-file)).
 - **It approves every change,** also those that the window always asks about, because it has nobody to ask. So a
   client can put code into a Script Node. The server does not run it, but Omniverse can when you open the file that was
-  saved. Look at a file that an AI saved before you open it there.
+  saved. Look at a file that an AI saved before you open it there. A client can also change the code of a program that the
+  file has already. In Omniverse, LM Chat runs it only after you approved it as it is then.
 - **Only you change the setting.** The server has no code that changes the settings file: no tool and no message of a
   client reaches it, and none shows it. A refused call names only the option. The server looks at the file before each
   call. An `allow_writes` that went off counts from that call on, and one that went on waits until the server starts again.
@@ -484,7 +564,8 @@ until the user turns it on.
   chat. A change over 20,000 characters, without those values, is refused.
 - After a no, the same change is not asked again. After three questions in a row without an approval, nothing
   is asked for two minutes, so that nobody gets an Approve by asking until the user is tired.
-- `run_python` and MCP tools are not in the server at all.
+- `run_python`, `add_scene_script`, `play_scene` and MCP tools are not in the server at all. What another AI made with
+  `apply_motion_ops` runs when you press Play.
 
 **Who can reach it.**
 
@@ -522,7 +603,7 @@ Per turn, from `AgentBudgets` (`agent/loop.py`):
 | `max_tool_rounds` | 8 | Provider responses that request tools. When reached, one final request (see below), then `TOOL_BUDGET_EXHAUSTED`. |
 | `max_repairs` | 2 | Tool rounds with at least one invalid call (bad JSON, unknown tool, invalid arguments, or an answer cut by the output limit). When exceeded, one final request (see below), then `REPAIR_BUDGET_EXHAUSTED`. Failures and denials are not repairs. |
 | `max_calls_per_round` | 8 | Calls beyond it get an error result without running. |
-| `tool_timeout_s` | 120.0 | Applies to tools that await (MCP). Synchronous tools (scene tools, `run_python`) cannot be interrupted. |
+| `tool_timeout_s` | 120.0 | Applies to tools that await (MCP, and `play_scene` in Omniverse, which ends by itself after 90 s at most). Synchronous tools (the other scene tools, `run_python`, the try of `add_scene_script`) cannot be interrupted. |
 | `approval_timeout_s` | None: no limit | How long a call that needs an approval waits for the answer. Then it is refused, and the turn goes on. The CLI has no such limit. |
 
 In the final request no tool can be called, and any call in its answer is dropped. Claude still
@@ -534,9 +615,11 @@ OpenAI-compatible servers.
 Other limits:
 
 - Tool results longer than 60,000 characters are truncated (`MAX_RESULT_CHARS`).
-- `apply_scene_ops` takes at most 64 ops per batch (`MAX_OPS_PER_BATCH`), and a prim path has at most 128
-  levels (`MAX_PATH_LEVELS` in `domain/scene.py`): USD makes every prim on the way to a new one, and a path of
+- `apply_scene_ops` and `apply_motion_ops` take at most 64 ops per batch (`MAX_OPS_PER_BATCH`), and a prim path has at
+  most 128 levels (`MAX_PATH_LEVELS` in `domain/scene.py`): USD makes every prim on the way to a new one, and a path of
   tens of thousands of levels would end Omniverse.
+- `animate` takes at most 1,000 keys (`MAX_KEYS`), `set_physics` an object with at most 1,000 shapes (`MAX_SHAPES`), and
+  `add_scene_script` a program of at most 100,000 characters (`MAX_SCRIPT_CHARS`).
 - MCP (`McpHub`): 60 s in total to start a server, or `mcp_start_timeout_s` of the settings. That covers launching
   it (again, if it exits while the version is agreed), agreeing on a version and listing all its tools
   (30 s per request, or half of the setting if that is more); stopping a server that failed comes after it.
@@ -568,11 +651,13 @@ Other limits:
 
 ## Atomic apply and undo
 
-- `apply_scene_ops` validates every op when it is built (`domain/scene.py`), before
+- `apply_scene_ops` and `apply_motion_ops` validate every op when it is built (`domain/scene.py`), before
   anything touches the stage. The approval preview and the run see the same batch.
 - `KitSceneGateway.apply` (`kit/scene_gateway.py`) runs each op as Kit commands (two for
   `set_transform`, one for the others) inside `atomic_undo_group` (`kit/undo.py`). A command that returns `(False, _)`, raises, or
-  leaves no undo entry fails the batch, and an effect check runs after each op.
+  leaves no undo entry fails the batch, and an effect check runs after each op. Keys, physics, joints, reactions and
+  programs go through one command of LM Chat, `LMChatAuthor`. It keeps what is in each place before it writes there, so
+  its undo puts exactly that back.
 - On failure the group is undone and removed from the redo stack, and
   `SceneApplyError` reports the failed op and whether the rollback succeeded. If the
   rollback failed, the tool tells the model the stage may be partly changed.
@@ -580,7 +665,7 @@ Other limits:
   not run. In one that does not
   say which folders its asset resolver searches, `audit_missing_assets` and `get_layer_stack` are
   refused, because a bare path could then lead to another machine.
-- One approved batch is one undo step, and one `run_python` run is one undo step. A turn
+- One approved batch is one undo step, and so are one `run_python` run and one `add_scene_script`. A turn
   with several approved calls makes several undo steps.
 - Cancelling a turn keeps the changes already applied; they can be undone.
 - On a USD file, without Omniverse (the CLI and the MCP server), `LayerHistory`
@@ -721,6 +806,11 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
   than each one of their fields allows (`test_permissions.py`).
 - MCP server processes see neither the names nor the values of provider keys planted in
   the test's environment.
+- A scene file whose reactions name a text, a path, a part of a graph or a word that the schema does not have changes
+  nothing when it plays, and says why (`tests/v2/scene/test_usd_logic.py`). A program runs only after a yes to that very
+  code: not after a no, nor if the code is another one, nor with Python off, nor without a window
+  (`tests/v2/test_kit_playback.py` and `tests/v2/scene/test_motion_tools.py`). After Stop, every layer of the stage is
+  as it was, also with a program that chose another place to write (`tests/v2/scene/test_scene_player.py`).
 - With a different fake key in every place that can hold one, and a model's server and an MCP server that quote
   them all in their errors, no line of the log has one, at the debug level and with `activity_detail` on.
 
@@ -731,16 +821,20 @@ that come too early or for another question, and a stage or a chat turn that cha
 
 ## What is not protected
 
-- **Approved code and approved MCP calls.** Once the user approves, `run_python` and MCP
+- **Approved code and approved MCP calls.** Once the user approves, `run_python`, the programs of a scene and MCP
   servers can do anything their process can. That includes [taking protections
   away](#who-can-take-a-protection-away).
+- **A program goes on running.** The yes for `run_python` is for one run. The yes for a program is for each time that the
+  scene plays until the extension or Omniverse closes, whoever presses Play.
+- **The reactions of a scene from somebody else.** They run without a question, and cannot run code
+  ([what they can do](#scenes-with-logic-of-their-own)).
 - **What MCP servers are given.** A secret placed in a server's own `env` or `args` in
   the settings file reaches that server, and the allowlisted variables (such as `PATH`
   and the user profile paths) reach every server.
-- **Remembered WRITE approvals.** After the user opts in, `apply_scene_ops` runs without
-  asking, deletions included, until the opt-in ends. With `stage_changes` `approve-writes` in the settings file, that is
-  so in every chat and on every stage that the user opens. The changes stay undoable. What always asks
-  is told by the attribute's name and value alone. So it misses:
+- **Remembered WRITE approvals.** After the user opts in, `apply_scene_ops`, `apply_motion_ops` and `play_scene` run
+  without asking, deletions included, until the opt-in ends. With `stage_changes` `approve-writes` in the settings file,
+  that is so in every chat and on every stage that the user opens. The changes stay undoable. What always asks is told
+  by the attribute's name and value alone. So it misses:
   - code that a node reads from an attribute with another name (for example, one connected to
     `inputs:script`);
   - a Script Node that the scene already holds, with its code, where it does not run: outside any
@@ -779,9 +873,9 @@ that come too early or for another question, and a stage or a chat turn that cha
   6 by default), the conversation and tool results to the configured endpoint. With a
   cloud provider, that data leaves the machine.
 - **Denial of service by the model's code.** Synchronous tools have no timeout, and a slow
-  or endless `run_python` blocks Kit.
-- **Edits outside Kit's undo stack.** Direct USD API writes in `run_python` cannot be
-  undone or rolled back. The question warns about it, but does not detect such writes.
+  or endless `run_python` blocks Kit. So does a program of a scene, in each frame.
+- **Edits outside Kit's undo stack.** Direct USD API writes in `run_python`, and what a program does past the locks,
+  cannot be undone or rolled back. The question about `run_python` warns about it, but does not detect such writes.
 - **A program that can write the settings file.** It cannot raise a permission of an LM Chat that is open, but it can
   for the next start. And it can change the address of the profile, which counts from the next message: the conversation
   then goes to that server, with the message that was just written, and the notice is the only thing that tells the user.
