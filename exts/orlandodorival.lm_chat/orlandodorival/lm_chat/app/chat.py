@@ -461,7 +461,7 @@ class ChatController:
         self.withdraw_discard()
         if self._refused_while_busy("start a new chat"):
             return False
-        return self._leave(self._start_new, then="starts a new chat", again="Clicking New chat again")
+        return self._leave(self._start_new, then="starts a new chat", again="Clicking New again")
 
     def _start_new(self) -> bool:
         if self._sessions is not None:

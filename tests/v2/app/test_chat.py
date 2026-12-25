@@ -1272,7 +1272,7 @@ async def test_an_unsaved_turn_is_never_discarded_by_trying_again(
         )
         for _ in range(3):
             assert not controller.new_chat()
-        assert "and starts a new chat. Clicking New chat again tries" in app.view.offer
+        assert "and starts a new chat. Clicking New again tries" in app.view.offer
         assert controller.history == FAILED
         assert app.view.current == current
 
