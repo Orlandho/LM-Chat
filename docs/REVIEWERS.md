@@ -28,6 +28,7 @@ rewrite. This page is the short path through it. Package paths are relative to
 | The loop enforces budgets; every turn that is not cancelled ends with `TurnFinished`, and when the tool-round or repair budget runs out, one last request asks for an answer | `agent/tool_calling_loop.py` (module docstring, `_run_calls`, `_TurnState`) |
 | Untrusted output is enveloped and escaped | `wrap_untrusted` in `agent/untrusted.py` |
 | All-or-nothing scene batches as one undo step, with rollback | `kit/undo.py`, `kit/scene_gateway.py` (module docstrings explain Kit command quirks) |
+| LM Chat runs the logic of a scene itself: reactions are data and run without a question, and a program runs only after a yes to its exact code; Stop throws away what they changed | `scene/usd_logic.py`, `scene/scene_player.py`, `scene/programs.py`, `kit/_playback.py` |
 | `run_python` is off by default, and documented as trusted code, not a sandbox | `app/compose.py`, `tools/run_python.py`, `kit/python_executor.py` |
 | Provider streams never raise; failures become one `StreamError` | `providers/_http.py`, `providers/openai_compat.py`, `providers/anthropic.py`, `providers/gemini.py` |
 | Adapters cite the provider's documentation for what they do | docstrings of `providers/anthropic.py`, `ts/agent/src/providers/openai.ts` |
