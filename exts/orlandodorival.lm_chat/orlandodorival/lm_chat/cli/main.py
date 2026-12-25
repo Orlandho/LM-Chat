@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Entry point of the CLI: ``main(argv) -> exit code``.
 
+A command line about the saved chats (``--list-chats`` and so on) goes to ``cli.chats``. The rest is for a
+session on a stage.
+
 Order: parse the options, resolve the settings, open the stage (usd-core is imported
 only then), build the agent with ``cli.session.open_session`` (the same
 ``app.compose.build_services`` as Kit, with the usd-core scene gateway, the terminal
@@ -61,8 +64,9 @@ from ..scene.stopping import (
     stop_signals,
 )
 from ..scene.user_path import expand_user
+from .chats import run_chats
 from .console import EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE, PROMPT, Console
-from .options import PROG, CliOptions, parse_args, resolve_settings
+from .options import PROG, ChatsOptions, CliOptions, parse_args, resolve_settings
 from .output import EventSink, JsonOutput, TextOutput
 from .session import EditableStage, StageSession, open_session, open_stage
 from .terminal import ApprovalPolicy, LineReader, TerminalApprovalGate
@@ -131,6 +135,20 @@ class _LogFormatter(logging.Formatter):
 
 def _wants_record(settings: AppSettings) -> bool:
     return settings.activity_log not in (None, ActivityLog.OFF)
+
+
+@contextlib.contextmanager
+def _warnings_shown(err: TextIO) -> Generator[None]:
+    """Write the warnings and errors that the package logs on ``err``."""
+    handler = logging.StreamHandler(err)
+    handler.setFormatter(_LogFormatter(_LOG_FORMAT))
+    handler.setLevel(logging.WARNING)
+    logger = logging.getLogger(_PACKAGE_LOGGER)
+    logger.addHandler(handler)
+    try:
+        yield
+    finally:
+        logger.removeHandler(handler)
 
 
 @contextlib.contextmanager
@@ -418,6 +436,9 @@ def main(
         options = parse_args(argv, out=out, err=err)
     except SystemExit as stop:
         return _exit_status(stop)
+    if isinstance(options, ChatsOptions):
+        with _warnings_shown(err):
+            return run_chats(options, out, err)
     on_main_thread = threading.current_thread() is threading.main_thread()
     if on_main_thread:
         let_signals_stop_the_start()
@@ -428,13 +449,9 @@ def main(
     in_use, stage = prepared
     runner = _Runner(options, in_use, stage, (inp, out, err), environ=env, provider_factory=provider_factory)
 
-    handler = logging.StreamHandler(err)
-    handler.setFormatter(_LogFormatter(_LOG_FORMAT))
-    handler.setLevel(logging.WARNING)
-    package_logger = logging.getLogger(_PACKAGE_LOGGER)
-    package_logger.addHandler(handler)
     try:
         with (
+            _warnings_shown(err),
             _activity_shown(err, in_use.settings),
             handled_by(runner.on_sigint, [signal.SIGINT] if on_main_thread else []),
             handled_by(runner.on_stop_signal, stop_signals() if on_main_thread else []),
@@ -448,5 +465,3 @@ def main(
             err.write(f"\n{PROG}: {how}\n")
             err.flush()
         return code
-    finally:
-        package_logger.removeHandler(handler)

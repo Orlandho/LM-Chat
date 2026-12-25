@@ -35,7 +35,9 @@ from .helpers import write_settings
 
 
 def _parse(*argv: str) -> CliOptions:
-    return parse_args(["--stage", "s.usda", *argv], out=io.StringIO(), err=io.StringIO())
+    options = parse_args(["--stage", "s.usda", *argv], out=io.StringIO(), err=io.StringIO())
+    assert isinstance(options, CliOptions)
+    return options
 
 
 def test_defaults() -> None:
@@ -266,7 +268,10 @@ def test_options_that_contradict_each_other_are_a_usage_error(options: tuple[str
     assert stop.value.code == 2
 
 
-ONE_RUN = {"--stage", "--prompt", "--settings", "--save", "--save-as", "--overwrite", "--json", "--help"}
+ONE_RUN = {
+    *("--stage", "--prompt", "--settings", "--save", "--save-as", "--overwrite", "--json", "--help"),
+    *("--list-chats", "--export-chat", "--to", "--import-chat"),
+}
 
 
 def test_the_help_says_for_each_option_which_setting_keeps_it() -> None:
