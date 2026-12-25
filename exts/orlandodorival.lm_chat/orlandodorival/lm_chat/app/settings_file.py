@@ -8,7 +8,8 @@
 code that changes the settings.
 
 Nothing is guessed towards more permission. What is not exactly ``true`` is off, and so is a permission that
-the file has more than once, unless every one of them allows it.
+the file has more than once, unless every one of them allows it. And a server that runs never gets a
+permission that somebody writes into the file meanwhile, but loses one at once (``FileServerInUse``).
 """
 
 from __future__ import annotations
@@ -18,13 +19,21 @@ import logging
 import os
 from collections.abc import Generator
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..domain.errors import ConfigError
 from ..domain.values import JsonObject, JsonValue
 from ..scene.user_path import expand_user
-from ._files import NoHomeError, decode_json_object, read_content, user_path
+from ._files import (
+    UNREADABLE,
+    CorruptFileError,
+    NoHomeError,
+    decode_json_object,
+    file_digest,
+    read_content,
+    user_path,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -148,24 +157,109 @@ def read_file_server(named: Path | None = None) -> tuple[FileServerSettings, Pat
     missing next to ``allow_python_in_kit``. That file is not valid JSON, so here it gives no permission.
     """
     nothing = FileServerSettings(), None
-    try:
-        path = default_settings_path() if named is None else expand_user(named, ConfigError)
-    except NoHomeError:  # so there is no settings file either
-        return nothing
-    except ConfigError as error:
-        _LOG.warning("settings: %s", error)
+    path = _path_of(named)
+    if path is None:
         return nothing
     try:
-        content = read_content(path, wait_for_lock=True)  # Windows, while another program replaces it
-        if content is None:
-            if named is not None or os.environ.get(SETTINGS_PATH_VARIABLE, "").strip():
-                _LOG.warning("settings: there is no file %s; what 'file_server' can allow is off", path)
-            return nothing
-        with problems() as found:
-            settings = file_server(decode_json_object(path, content, _object_once, None))
+        settings = _file_server_at(path)
     except ConfigError:  # it is in the log already, with the path and the problem
         return nothing
+    if settings is None:
+        if named is not None or os.environ.get(SETTINGS_PATH_VARIABLE, "").strip():
+            _LOG.warning("settings: there is no file %s; what 'file_server' can allow is off", path)
+        return nothing
+    return settings, path
+
+
+def _path_of(named: Path | None) -> Path | None:
+    """The settings file. None if this user has no home folder, or the path cannot be used."""
+    try:
+        return default_settings_path() if named is None else expand_user(named, ConfigError)
+    except NoHomeError:  # so there is no settings file either
+        return None
+    except ConfigError as error:
+        _LOG.warning("settings: %s", error)
+        return None
+
+
+def _file_server_at(path: Path) -> FileServerSettings | None:
+    """``file_server`` of the file at ``path``, None if there is no file.
+
+    Raises:
+        ConfigError: the file cannot be read, or is not a JSON object. The log has it, with the path.
+    """
+    content = read_content(path, wait_for_lock=True)  # Windows, while another program replaces it
+    if content is None:
+        return None
+    with problems() as found:
+        settings = file_server(decode_json_object(path, content, _object_once, None))
     if found:
         texts = "; ".join(problem.removeprefix("settings: ") for problem in found)
         _LOG.warning("settings: %s: %s", path, texts)
-    return settings, path
+    return settings
+
+
+class FileServerInUse:
+    """``file_server`` for a server that runs, with what its command line says over it (LMCHAT-126).
+
+    The server calls ``look`` before each tool call. An ``allow_writes`` that is off by then is off from that
+    call on. One that is on by then changes nothing until the server starts again, and the log says so once:
+    an AI with a tool that writes files could have turned it on. ``save_on_exit`` gives no permission, so the
+    last value counts. While the file cannot be read, or is not valid JSON, the server goes on as it was.
+    """
+
+    def __init__(
+        self, named: Path | None = None, *, allow_writes: bool | None = None, save_on_exit: bool | None = None
+    ) -> None:
+        """Read the settings: this is the start of the server. ``named``: see ``read_file_server``.
+
+        The other two are what the command line says. None: the file says it.
+        """
+        self._allow_writes, self._save_on_exit = allow_writes, save_on_exit
+        self._file = _path_of(named)
+        self._seen = self._digest()
+        found, self.path = (FileServerSettings(), None) if self._file is None else read_file_server(named)
+        self._settings = self._with_the_options(found)
+        self._told = False  # that the file allows changes, and this server does not
+
+    @property
+    def settings(self) -> FileServerSettings:
+        """What counts now."""
+        return self._settings
+
+    def look(self) -> FileServerSettings:
+        """What counts from now on. It reads the file, and says in the log what changed."""
+        seen = self._digest()
+        if seen == self._seen or self._file is None:
+            return self._settings
+        self._seen = seen
+        try:
+            found = _file_server_at(self._file) or FileServerSettings()
+        except ConfigError as error:  # it is in the log already
+            if not isinstance(error, CorruptFileError):
+                self._seen = UNREADABLE  # so that the next look reads it again
+            _LOG.info("settings: this server goes on as it was, and reads the file again when it changes")
+            return self._settings
+        now, before = self._with_the_options(found), self._settings
+        if before.allow_writes and not now.allow_writes:
+            _LOG.info(
+                "AI clients cannot change the stage any more: allow_writes of file_server is off in %s",
+                self._file,
+            )
+        elif now.allow_writes and not before.allow_writes and not self._told:
+            _LOG.info(
+                "allow_writes of file_server is on in %s now; it counts when this server starts again",
+                self._file,
+            )
+        self._told = now.allow_writes and not before.allow_writes
+        self._settings = replace(now, allow_writes=now.allow_writes and before.allow_writes)
+        return self._settings
+
+    def _digest(self) -> str | None:
+        return None if self._file is None else file_digest(self._file)
+
+    def _with_the_options(self, found: FileServerSettings) -> FileServerSettings:
+        return FileServerSettings(
+            found.allow_writes if self._allow_writes is None else self._allow_writes,
+            found.save_on_exit if self._save_on_exit is None else self._save_on_exit,
+        )
