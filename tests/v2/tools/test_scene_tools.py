@@ -7,7 +7,8 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import replace
+from dataclasses import astuple, replace
+from typing import cast, get_args
 
 import pytest
 
@@ -40,13 +41,15 @@ from orlandodorival.lm_chat.domain import (
     UncheckedAsset,
     UncheckedReason,
 )
-from orlandodorival.lm_chat.domain.scene import MAX_PATH_LEVELS
+from orlandodorival.lm_chat.domain.scene import MAX_PATH_LEVELS, SceneOp
 from orlandodorival.lm_chat.tools.base import Tool
 from orlandodorival.lm_chat.tools.scene_tools import (
     MAX_AUDIT_RESULTS,
     MAX_FILE_TEXT,
     MAX_OPS_PER_BATCH,
     MAX_REPORTED_OPS,
+    describe_change,
+    describe_op,
     format_layer_stack,
     format_missing_assets,
     make_scene_tools,
@@ -513,6 +516,47 @@ def test_apply_preview_shows_every_op_of_the_largest_batch(scene: FakeScene) -> 
     header, *lines = _tools(scene)["apply_scene_ops"].preview({"ops": ops}).splitlines()
     assert header.startswith(f"{MAX_OPS_PER_BATCH} scene op(s)")
     assert lines == [f"{i}. create_prim /World/P{i} (Cube)" for i in range(1, MAX_OPS_PER_BATCH + 1)]
+
+
+_CHANGES: list[tuple[SceneOp, str]] = [
+    (CreatePrim("/World/Cube", "Cube"), "Create /World/Cube (Cube)"),
+    (DeletePrims(("/World/A", "/World/B")), "Delete, with everything inside: /World/A, /World/B"),
+    (
+        SetTransform("/World/A", (1000001, 0.5, 0), (0, 89.9999999, 0), (1, 1e-7, 1)),
+        "Set /World/A: translate to (1000001, 0.5, 0), rotate to (0, 89.9999999, 0) degrees, "
+        "scale to (1, 1e-07, 1)",
+    ),
+    (SetTransform("/World/A", scale=(2, 2, 2)), "Set /World/A: scale to (2, 2, 2)"),
+    (SetAttribute("/World/Lamp", "inputs:intensity", 500), "Set /World/Lamp: inputs:intensity to 500"),
+    (SetAttribute("/World/Lamp", "ui:name", "500"), "Set /World/Lamp: ui:name to '500'"),
+    (BindMaterial("/World/A", "/Looks/Wood"), "Give /World/A the material /Looks/Wood"),
+    (GroupPrims(("/World/A", "/World/B")), "Group under a new Xform: /World/A, /World/B"),
+    (MovePrim("/World/A", "/World/G/B"), "Move or rename /World/A -> /World/G/B"),
+]
+
+
+@pytest.mark.parametrize(("op", "text"), _CHANGES, ids=lambda value: type(value).__name__)
+def test_a_change_is_told_in_words_with_all_that_the_operation_has(op: SceneOp, text: str) -> None:
+    assert describe_change(op) == text
+    for value in (part for field in astuple(op) if field is not None for part in _parts(field)):
+        assert value in text
+        assert value in describe_op(op)
+
+
+def _parts(field: object) -> list[str]:
+    """A path, a name, a value or the numbers of a vector, as a person reads them."""
+    if isinstance(field, tuple):
+        return [part for item in cast("tuple[object, ...]", field) for part in _parts(item)]
+    return [str(field)]
+
+
+def test_every_kind_of_operation_is_told_in_words() -> None:
+    assert {type(op) for op, _ in _CHANGES} == set(get_args(SceneOp))
+
+
+def test_a_change_stays_on_its_line_and_shows_hidden_characters() -> None:
+    op = SetAttribute("/World/A", "ui:name", "x\n2. Create /World/B (Cube)\u202e")
+    assert describe_change(op) == "Set /World/A: ui:name to 'x\\n2. Create /World/B (Cube)\\u202e'"
 
 
 def test_apply_preview_shows_every_digit_of_the_numbers(scene: FakeScene) -> None:

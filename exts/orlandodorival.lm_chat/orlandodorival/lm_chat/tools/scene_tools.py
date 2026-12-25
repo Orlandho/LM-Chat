@@ -436,6 +436,42 @@ def _op_text(op: SceneOp) -> str:  # noqa: PLR0911 - one return per SceneOp kind
             return f"move_prim {op.path} -> {op.new_path}"
 
 
+def describe_change(op: SceneOp) -> str:
+    """What ``op`` does, in words, for the card in which the user of the chat approves it.
+
+    It has all that ``describe_op`` has. What happens comes before the paths, so a long one cannot push it out
+    of sight. An op says only the new value: the text does not name the one that it takes the place of.
+    """
+    return one_line(_change_text(op))
+
+
+def _change_text(op: SceneOp) -> str:  # noqa: PLR0911 - one return per SceneOp kind
+    match op:
+        case CreatePrim():
+            return f"Create {op.path} ({op.prim_type})"
+        case DeletePrims():
+            return f"Delete, with everything inside: {', '.join(op.paths)}"
+        case SetTransform():
+            parts = [
+                f"{label} to {_exact_vec(v)}{unit}"
+                for label, v, unit in (
+                    ("translate", op.translate, ""),
+                    ("rotate", op.rotate_xyz_deg, " degrees"),
+                    ("scale", op.scale, ""),
+                )
+                if v is not None
+            ]
+            return f"Set {op.path}: {', '.join(parts)}"
+        case SetAttribute():
+            return f"Set {op.path}: {op.name} to {op.value!r}"
+        case BindMaterial():
+            return f"Give {op.path} the material {op.material_path}"
+        case GroupPrims():
+            return f"Group under a new Xform: {', '.join(op.paths)}"
+        case MovePrim():
+            return f"Move or rename {op.path} -> {op.new_path}"
+
+
 # --------------------------------------------------------------------------- always ask
 
 # Attributes of OmniGraph's Script Node that hold its code or choose it, in lower case, and the
