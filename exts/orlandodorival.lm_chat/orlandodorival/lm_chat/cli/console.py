@@ -116,7 +116,11 @@ _CONNECTION_TEXTS = {
 def status_text(status: AgentStatus) -> str:
     """``status`` for a person, one thing on each line."""
     why = f" ({status.why})" if status.why else ""
-    servers = [f"{one_line(name)} {'runs' if runs else 'does not run'}" for name, runs in status.mcp_servers]
+    not_yet = status.mcp_servers_starting
+    servers = [
+        f"{one_line(name)} {'runs' if runs else 'is still starting' if name in not_yet else 'does not run'}"
+        for name, runs in status.mcp_servers
+    ]
     unsaved = {True: "yes", False: "no", None: "not known"}[status.unsaved_changes]
     return (
         f"Model {one_line(status.model)}: {_CONNECTION_TEXTS[status.connection]}{why}\n"

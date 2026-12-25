@@ -456,6 +456,15 @@ async def test_a_chat_goes_on_with_another_connection(app: App) -> None:
     assert Message.assistant("One.") in provider.requests[0].messages
 
 
+async def test_the_mcp_servers_that_are_starting_are_those_of_the_connection_in_use(app: App) -> None:
+    app.connect()
+    app.controller.show_mcp_starting("One is still starting.")
+    assert app.controller.status == "Ready. test-model. One is still starting."
+    app.controller.detach("Connecting...")
+    app.connect()
+    assert app.controller.status == "Ready. test-model"
+
+
 async def test_a_message_waits_for_a_connection_that_is_tried_again(app: App) -> None:
     """``app.connection`` says how to try. ``test_connection.py`` has the rest."""
 

@@ -59,6 +59,7 @@ from ..providers.presets import create_provider
 from ..scene.gateway import SceneGateway
 from ..scene.undo_limit import MAX_UNDO_BYTES, drop_oldest
 from ..tools.base import Tool
+from ..tools.mcp import McpServerState
 from ..tools.run_python import RunPythonTool
 from .python_executor import CLI_PYTHON_HOST, StagePythonExecutor
 
@@ -257,6 +258,11 @@ class StageSession:
         return self._list_tool_names()
 
     @property
+    def mcp_servers(self) -> tuple[McpServerState, ...]:
+        """How the MCP servers that are turned on are doing now. It asks nobody."""
+        return () if self._status is None else self._status.mcp_servers
+
+    @property
     def history(self) -> tuple[Message, ...]:
         """The conversation so far (no system message)."""
         return tuple(self._history)
@@ -439,12 +445,14 @@ async def open_session(
     environ: Mapping[str, str] | None = None,
     system_prompt: str | None = None,
     sleep: Sleep = asyncio.sleep,
+    mcp_grace_s: float | None = None,
 ) -> StageSession:
     """Build the agent for ``stage`` from ``settings`` and return a session.
 
     ``run_python`` is offered only with ``enable_python``; it runs in this process
     (``StagePythonExecutor``). ``provider_factory``, ``environ`` and ``sleep`` are the same
-    seams as in ``build_services``: a test passes a scripted provider and no real keys.
+    seams as in ``build_services``: a test passes a scripted provider and no real keys. ``mcp_grace_s``,
+    from there too, is for a person who waits: without it, every MCP server is ready or has failed.
 
     Raises:
         ConfigError: the active profile is missing or names no usable model.
@@ -465,6 +473,7 @@ async def open_session(
             system_prompt=system_prompt or headless_system_prompt(python=enable_python),
             extra_tools=extra,
             sleep=sleep,
+            mcp_grace_s=mcp_grace_s,
         )
 
     services = await connect(settings, enable_python)

@@ -21,7 +21,7 @@ What a card can hold
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from http import HTTPStatus
@@ -49,6 +49,7 @@ __all__ = [
     "connection_problem",
     "error_text",
     "mcp_problem",
+    "mcp_starting_text",
     "turn_problem",
 ]
 
@@ -224,20 +225,37 @@ def connection_problem(
 
 
 def mcp_problem(servers: Iterable[McpServerState]) -> Problem | None:
-    """The card for the MCP servers that failed to start. None if all of them run."""
-    down = [server for server in servers if not server.runs]
+    """The card for the MCP servers that failed to start. None if all of them run, or are still starting."""
+    down = [server for server in servers if not server.runs and not server.starting]
     if not down:
         return None
-    names = [quote_line(server.name, _MAX_NAME) for server in down[:_MAX_NAMED_SERVERS]]
-    if len(down) > len(names):
-        names.append(f"and {len(down) - len(names)} more")
+    names = _names(down)
     if len(down) == 1:
-        text = f"The MCP server {names[0]} did not start, so the AI goes on without its tools."
+        text = f"The MCP server {names} did not start, so the AI goes on without its tools."
     else:
-        listed = ", ".join(names)
-        text = f"{len(down)} MCP servers did not start, so the AI goes on without their tools: {listed}."
+        text = f"{len(down)} MCP servers did not start, so the AI goes on without their tools: {names}."
     detail = "\n".join(f"{one_line(server.name)}: {server.problem or 'it does not run'}" for server in down)
     return Problem(text, detail, Tab.MCP, Retry.CONNECTION)
+
+
+def mcp_starting_text(servers: Iterable[McpServerState]) -> str:
+    """One line for the MCP servers that are still starting, which is no problem yet. "" if there is none."""
+    starting = [server for server in servers if server.starting]
+    if not starting:
+        return ""
+    names = _names(starting)
+    if len(starting) == 1:
+        text = f"The MCP server {names} is still starting. Once it is ready"
+    else:
+        text = f"{len(starting)} MCP servers are still starting: {names}. Once one is ready"
+    return f"{text}, its tools come with your next message."
+
+
+def _names(servers: Sequence[McpServerState]) -> str:
+    names = [quote_line(server.name, _MAX_NAME) for server in servers[:_MAX_NAMED_SERVERS]]
+    if len(servers) > len(names):
+        names.append(f"and {len(servers) - len(names)} more")
+    return ", ".join(names)
 
 
 def _sentence(error: ProviderError | StreamError, server: ModelServer) -> str:

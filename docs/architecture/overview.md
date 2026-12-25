@@ -247,7 +247,9 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    The setting `stage_changes` goes with the graph to `ChatController.attach`, which gives it to the
    `SessionApproval` of the gate: it decides before the user is asked.
    `McpHub` goes on trying to start a server that fails: when it runs, the next turn gets a new
-   loop with its tools too. A failure to build
+   loop with its tools too. It is the same with one that is slow: a host where a person waits gives `build_services` a
+   limit, `mcp_grace_s`, and what is not ready by then goes on starting next to the chat. The status says so after
+   "Ready", and `Connection` hears from the hub when that start ends. A failure to build
    closes what was built and shows "Not connected: …" in the window status, and a card; it is not raised.
    The settings are read once. Before each message, `Connection` asks `SettingsInUse` (`app/settings_in_use.py`) whether
    the files changed. Limits and lower permissions go over the same connection (`Services.with_settings`). Another model

@@ -535,7 +535,10 @@ Other limits:
   (30 s per request, or half of the setting if that is more); stopping a server that failed comes after it.
   `initialize` is tried
   too when the version probe has no answer in 5 s. 600 s upper bound per call. If the start is
-  cancelled, every server is stopped. A server that failed to start is tried again after 5 s, then
+  cancelled, every server is stopped. The window, and the CLI at a terminal, wait 8 s at most for a server that is
+  not ready: it goes on starting, within the same limit. Until it is ready it offers no tool, so a call of one, for
+  example in an old chat, is refused as unknown. Closing or connecting again stops it, with the processes that it
+  started. A server that failed to start is tried again after 5 s, then
   after twice as long each time, up to every 300 s: about 16 times in the first hour, and then 12
   an hour. After 3 starts in a row that ended because that time ran out, it is not tried again. A server
   that went down is restarted by the next call of one of its tools, at most 3

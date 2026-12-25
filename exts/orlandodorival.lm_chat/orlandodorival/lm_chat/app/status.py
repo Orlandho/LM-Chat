@@ -74,7 +74,8 @@ class AgentStatus:
 
     ``why`` says what is wrong, unless the connection is CONNECTED. It comes from the server in part, is
     one line and has no keys. ``mcp_servers`` has the name of each MCP server that is turned on, and
-    whether it runs. ``unsaved_changes`` None means that nobody knows, or that no stage is open.
+    whether it runs. ``mcp_servers_starting`` names those that do not run yet and have not failed.
+    ``unsaved_changes`` None means that nobody knows, or that no stage is open.
     """
 
     connection: ModelState
@@ -83,9 +84,14 @@ class AgentStatus:
     mcp_servers: tuple[tuple[str, bool], ...] = ()
     turn_running: bool = False
     unsaved_changes: bool | None = None
+    mcp_servers_starting: tuple[str, ...] = ()
 
     def to_json(self) -> JsonObject:
-        """The same as a JSON object, with the names of the fields. ``mcp_servers`` is an object too."""
+        """The same as a JSON object, with the names of the fields. ``mcp_servers`` is an object too.
+
+        ``mcp_servers_starting`` is there only while a server is starting.
+        """
+        starting = self.mcp_servers_starting
         return {
             "connection": self.connection.value,
             "why": self.why,
@@ -93,6 +99,7 @@ class AgentStatus:
             "mcp_servers": dict(self.mcp_servers),
             "turn_running": self.turn_running,
             "unsaved_changes": self.unsaved_changes,
+            **({"mcp_servers_starting": list(starting)} if starting else {}),
         }
 
 
@@ -112,8 +119,8 @@ class StatusProbe:
         """The MCP servers that are turned on, in the order of the settings. It asks nobody."""
         return () if self._hub is None else self._hub.states
 
-    def on_late_start(self, tell: Callable[[], None]) -> None:
-        """Have ``tell`` called when an MCP server that failed at start runs at last (``McpHub``)."""
+    def on_late_start(self, tell: Callable[[bool], None]) -> None:
+        """Have ``tell`` called when an MCP server that was not ready runs, or fails (``McpHub``)."""
         if self._hub is not None:
             self._hub.on_late_start = tell
 
@@ -121,7 +128,8 @@ class StatusProbe:
         """The state now, with what the host knows. It raises nothing for a server that is down."""
         connection, why = await self._connection()
         servers = () if self._hub is None else self._hub.servers
-        return AgentStatus(connection, why, self._model, servers, turn_running, unsaved_changes)
+        starting = tuple(server.name for server in self.mcp_servers if server.starting)
+        return AgentStatus(connection, why, self._model, servers, turn_running, unsaved_changes, starting)
 
     async def unreachable(self) -> ProviderError | None:
         """Why nobody can reach the server of the model, or None if it answers, whatever it says.

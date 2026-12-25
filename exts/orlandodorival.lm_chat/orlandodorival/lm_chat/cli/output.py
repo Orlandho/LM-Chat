@@ -41,7 +41,8 @@ script can follow a turn. Every object has a ``type``:
   ``cancelled``, only if a call that can change something had started;
 - ``status``, for ``/status``: ``connection`` (``connected``, ``not_connected`` or ``unknown``), ``why``
   (what is wrong, or empty), ``model``, ``mcp_servers`` (an object: the name of each one, and whether it
-  runs), ``turn_running``, ``unsaved_changes`` and ``message``, the same for a person;
+  runs), ``turn_running``, ``unsaved_changes`` and ``message``, the same for a person. While an MCP server
+  is still starting, ``mcp_servers_starting`` has its name;
 - notices: ``cancelled``, ``undo``, ``saved``, ``not_saved``, ``settings``, ``not_sent``, ``error``,
   ``info``, each with a ``message`` and sometimes a ``path``. ``not_saved`` has ``changes`` too, how many
   are lost, when the session was stopped before its end (SIGTERM, SIGHUP, a second Ctrl-C). ``settings``

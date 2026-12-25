@@ -48,7 +48,10 @@ the proxy: see [CONFIGURATION.md](CONFIGURATION.md#environment-variables). An op
 variable. The CLI needs no home folder and no disk that can be written, except to save.
 
 **Tools.** The line `tools:` at the start (`tools` in the first object of `--json`) lists those that there are
-then. An MCP server that starts later adds its own from the next request on.
+then. An MCP server that starts later adds its own from the next message on. When you type in a terminal, the CLI
+waits at most 8 s for MCP servers that are slow to start. The next line then says which ones are still starting, and
+`/status` when they run. With `--prompt`, or when the input is no terminal, it waits for all of them, each one up to
+[`mcp_start_timeout_s`](CONFIGURATION.md#fields-from-22-on), because the first message can be the only one.
 
 **Approvals.** READ tools run without asking. Each WRITE call (`apply_scene_ops`) and each
 EXTERNAL call (`run_python`, MCP) shows the tool, its effect and what it would do, then asks

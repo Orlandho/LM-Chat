@@ -233,6 +233,7 @@ class ChatController:
         self._description = ""  # of the model in use
         self._server = ModelServer()  # the one of the model in use
         self._not_ready = ""  # what the status says in place of "Ready", with a loop: see ``unreachable``
+        self._mcp_starting = ""  # what the status says after "Ready": see ``show_mcp_starting``
         self._shown_idle = ""  # the last status between two turns, with a loop
         self._in_turn = False
         self._saving = False  # the last turn is over, and its task only waits for its save
@@ -340,11 +341,14 @@ class ChatController:
         self._show_problems()
 
     def _show_idle(self) -> None:
-        """The status when the user can send: if the model is there, and whether the settings decide alone."""
+        """The status when the user can send: if the model is there, and whether the settings decide alone.
+
+        And which MCP servers are not there yet.
+        """
         text = self._not_ready or f"Ready. {self._description}".strip()
-        note = STAGE_CHANGES_NOTES.get(self._approval.rule)
-        if note and text != CONNECTING:
-            text = f"{text.rstrip('.')}. {note}"
+        if text != CONNECTING:
+            for note in filter(None, (STAGE_CHANGES_NOTES.get(self._approval.rule), self._mcp_starting)):
+                text = f"{text.rstrip('.')}. {note}"
         if not (self._not_ready and text == self._status):
             self.set_status(text)
         self._shown_idle = text
@@ -393,6 +397,7 @@ class ChatController:
         self._description = self._not_ready = ""
         self._server_problem = problem
         self._mcp_problem = None
+        self._mcp_starting = ""
         if show:
             self.set_status(reason)
         self._show_model()
@@ -487,6 +492,11 @@ class ChatController:
             self._mcp_problem = problem
             self._show_problems()
 
+    def show_mcp_starting(self, text: str) -> None:
+        """Have the status say ``text`` after "Ready": which MCP servers are still starting. "": none."""
+        self._mcp_starting = text
+        self._refresh_idle()
+
     def _show_problems(self, *, again: bool = False) -> None:
         problems = self.problems
         if problems == self._shown_problems and not again:
@@ -551,8 +561,12 @@ class ChatController:
 
     def _approval_changed(self) -> None:
         self._show_approval()
+        self._refresh_idle()
+
+    def _refresh_idle(self) -> None:
+        """Show the status between two turns again, because what it says after "Ready" may no longer be so."""
         if self._loop is not None and self._status == self._shown_idle:
-            self._show_idle()  # what it says about the settings may no longer be so
+            self._show_idle()
 
     def _show_model(self) -> None:
         self._render(lambda view: view.show_model(self._description))
