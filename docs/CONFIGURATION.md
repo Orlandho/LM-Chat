@@ -407,7 +407,8 @@ a turn then stays in the chat as text.
 | Too many requests, a payment that is due, an error of the server itself, an answer that the model declined, a proxy, a settings file that cannot be read, or a bug of LM Chat | no button, because no setting of the window helps |
 
 "Try again" sends the same message again, and what you wrote in the prompt meanwhile stays there. On a card about the
-connection, it looks for the server at once. On the card of an MCP server, it connects again from the start, which starts
+connection, it looks for the server at once, and then sends the message that could not be sent if that is still in the
+prompt. After Stop, or in another chat, it leaves that message for you to send. On the card of an MCP server, it connects again from the start, which starts
 all your MCP servers again.
 
 If the turn changed the stage before it failed, the card says so. Those changes stay. When you try again, the
