@@ -308,6 +308,14 @@ Omniverse. `LM_CHAT_SETTINGS_PATH` and `LM_CHAT_STORAGE_PATH` say where the file
   not is stopped and skipped, with a message, and the others still work. LM Chat goes on trying to
   start it in the background, first after 5 s and then less and less often, up to once every 5 minutes.
   When it runs, the model has its tools from the next message on.
+- From 2.2 on, a server that is slow to start, such as an `npx` that has to download something, does not hold back
+  the others. The window, and the CLI when you type in a terminal, wait at most 8 s for the servers that are not ready
+  (`MCP_GRACE_S` in `app/compose.py`), and less if all are ready before. The chat then starts with the tools that
+  there are. The status of the window says which servers are still starting, and so does a line of the CLI. That is no
+  error: each one goes on, with its 60 s counted from its start, and the model has its tools from your first message
+  after it is ready. There is [a card](#when-something-goes-wrong), or a warning in the CLI, only if it fails or that
+  time is over. LM Chat waits for all of them, as before, with [`--prompt`](CLI.md), when the input of the CLI is no
+  terminal, and in Omniverse [without a window](#without-a-window): there the first message can be the only one.
 - Each try runs the server's `command` again. A server that runs but does not answer in that time is
   started 3 times in a row at most, because it may open a page to sign in each time (`npx mcp-remote`
   does). A warning then says so. Finish the sign-in, run the command once in a terminal if it has
@@ -815,6 +823,7 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
 | `why` | What is wrong, if it is not `connected`. A local server that is busy with an answer can take longer than those 5 seconds |
 | `model` | The model |
 | `mcp_servers` | The name of each MCP server that is turned on, and whether it runs |
+| `mcp_servers_starting` | From 2.2 on, the names of those that do not run yet and have not failed: they are still starting. In JSON it is there only while there are some |
 | `turn_running` | Whether a turn is running. Its chat is saved just after it ends: to wait for that too, `await` the task that `submit` returned |
 | `unsaved_changes` | Whether the stage has changes that are not saved. `None` (`null`) if no stage is open |
 
