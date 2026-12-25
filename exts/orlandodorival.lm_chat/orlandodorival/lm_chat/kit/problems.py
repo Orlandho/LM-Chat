@@ -36,6 +36,10 @@ def _text(text: str, name: str, identifier: str) -> None:
     )
 
 
+def _nothing(_problem: Problem) -> None:
+    """What "Try again" does once nobody listens."""
+
+
 class ProblemCards:
     """A card for each problem, created in the current omni.ui container. None: it takes no room.
 
@@ -70,10 +74,11 @@ class ProblemCards:
             self._last.scroll_here_y(1.0)
 
     def destroy(self) -> None:
-        """Let go of the callbacks, which refer back to this object and would keep the widgets alive."""
+        """Let go of the callbacks: those of the widgets refer to this object, and its own to the window."""
         self._problems = ()
         self._last = None
         self._frame.destroy()
+        self._try_again, self._open_settings = _nothing, None
 
     def _build(self) -> None:
         # Also with no card: a Frame has one child, and what is built takes the place of the one before.

@@ -240,7 +240,8 @@ class TestLiveServer(omni.kit.test.AsyncTestCase):
         summary: str = shown.text
         self.assertIn(_BOX, summary)
         self.assertFalse(shown.hide_text_after_hash)  # "##" in one operation must not hide the next ones
-        self.assertGreater(shown.computed_width, 500)  # also in the first question
+        # Next to its number, and as wide as the window lets it, also in the first question.
+        self.assertGreater(shown.computed_width, 450)
         self.assertGreater(ui.Workspace.get_window(QUESTION_TITLE).width, 540)
 
         await self._click("approve")

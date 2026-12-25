@@ -442,6 +442,7 @@ class LMChatExtension(omni.ext.IExt):
             self._window.destroy()
         if self._live_panel is not None:
             self._live_panel.destroy()
+        self._menu = self._window = self._live_panel = None
         unregister_commands()
         if self in _running:
             _running.remove(self)

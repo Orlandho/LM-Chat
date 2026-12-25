@@ -260,6 +260,10 @@ class _Fold:
         self._frame.destroy()
 
 
+def _copies_nothing(_text: str) -> bool:
+    return False
+
+
 class _TranscriptCanvas(Canvas):
     """Draws the items of the chat, in the current omni.ui container. ``width`` is for the folded lines.
 
@@ -322,6 +326,13 @@ class _TranscriptCanvas(Canvas):
         drawn.mark_copied(True)
         self._copied = drawn
 
+    def destroy(self) -> None:
+        """Take everything away, and let go of the callbacks, which refer to the window."""
+        self.hide_card()
+        self.problems.destroy()
+        self.clear()
+        self._copy = _copies_nothing
+
     def set_width(self, width: float) -> None:
         """Fit the folded lines in ``width``."""
         self._width = width
@@ -371,6 +382,8 @@ class ChatWindow(ChatView, QuestionView):
     the model, and the card of a problem has no "Open settings".
     """
 
+    _window: ui.Window | None  # None after ``destroy``
+
     def __init__(
         self,
         controller: ChatController,
@@ -399,7 +412,7 @@ class ChatWindow(ChatView, QuestionView):
         self._status_text = ""
         self._chats_were_open = False  # when the question came up
         self._visibility_fn: Callable[[], None] | None = None
-        self._window = ui.Window(
+        self._window = window = ui.Window(
             WINDOW_TITLE,
             width=_WIDTH,
             height=640,
@@ -408,14 +421,14 @@ class ChatWindow(ChatView, QuestionView):
             # Folded into its title bar, it would count as visible, and a question would wait unseen.
             flags=ui.WINDOW_FLAGS_NO_COLLAPSE,
         )
-        self._width = cast(float, self._window.width)
-        self._window.frame.set_style(WINDOW_STYLE)
+        self._width = cast(float, window.width)
+        window.frame.set_style(WINDOW_STYLE)
         self._settings: SettingsPage | None = None
         self._settings_frame: ui.Frame | None = None
         if settings is not None:
             self._settings = SettingsPage(settings, self._width, self.close_settings)
         on_fix = None if settings is None else self.open_settings
-        with self._window.frame, ui.ZStack(style=STYLE):
+        with window.frame, ui.ZStack(style=STYLE):
             self._chat_page = ui.VStack(spacing=6, identifier="lm_chat_page")
             with self._chat_page:
                 self._build_header()
@@ -431,8 +444,8 @@ class ChatWindow(ChatView, QuestionView):
             if self._settings is not None:  # omni.ui calls ``build`` when the frame can first be seen
                 self._settings_frame = ui.Frame(visible=False, build_fn=self._settings.build)
         self._plan = TranscriptPlan(self._canvas)
-        self._window.set_width_changed_fn(self._on_width_changed)
-        self._window.set_visibility_changed_fn(self._on_visibility_changed)
+        window.set_width_changed_fn(self._on_width_changed)
+        window.set_visibility_changed_fn(self._on_visibility_changed)
         self._filter_sub: int | None = self._filter.add_value_changed_fn(self._on_filter_changed)
         self._prompt_sub: int | None = self._prompt.add_value_changed_fn(self._on_prompt_changed)
         controller.bind_view(self)
@@ -785,18 +798,20 @@ class ChatWindow(ChatView, QuestionView):
 
     def shown(self) -> bool:
         """True unless the user closed the window. It is also true behind another tab."""
-        shown: bool = self._window.visible
+        shown: bool = self._window is not None and self._window.visible
         return shown
 
     def show(self) -> None:
         """Make the window visible and focused."""
-        self._window.visible = True
-        self._window.focus()
+        if self._window is not None:
+            self._window.visible = True
+            self._window.focus()
         self._on_visibility_changed(True)
 
     def hide(self) -> None:
         """Hide the window, as its close button does: no to an open question, and out of the settings."""
-        self._window.visible = False
+        if self._window is not None:
+            self._window.visible = False
         self._on_visibility_changed(False)
 
     def on_visibility(self, call: Callable[[], None] | None) -> None:
@@ -804,7 +819,12 @@ class ChatWindow(ChatView, QuestionView):
         self._visibility_fn = call
 
     def destroy(self) -> None:
-        """Detach from the controller and release the window."""
+        """Detach from the controller and release the window.
+
+        Omniverse goes on listing a window as open while something refers to it, also after its ``destroy``.
+        So this lets go of it at once, whoever still refers to this object. What is in the window lets go of
+        this object too: in a circle, both would stay until Python looks for circles, which can take long.
+        """
         self._controller.bind_view(None)
         if self._approval is not None:
             self._approval.bind_view(None)
@@ -816,9 +836,7 @@ class ChatWindow(ChatView, QuestionView):
             self._prompt.remove_value_changed_fn(self._prompt_sub)
             self._prompt_sub = None
         self._plan.clear()
-        self._canvas.hide_card()
-        self._canvas.problems.destroy()
-        self._canvas.clear()
+        self._canvas.destroy()
         self._rows.clear()
         if self._settings is not None:
             self._settings.destroy()
@@ -831,7 +849,9 @@ class ChatWindow(ChatView, QuestionView):
         self._import_box = None
         self._session_list = None
         self._pill = None
-        self._window.destroy()
+        window, self._window = self._window, None
+        if window is not None:
+            window.destroy()
 
     # ChatView
 

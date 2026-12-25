@@ -492,6 +492,10 @@ class _Row:
             self._releases.append(card.destroy)
 
 
+def _nothing() -> None:
+    """What "Back" does once there is no window."""
+
+
 class SettingsPage(SettingsView):
     """The page for ``controller``, in a window ``width`` points wide. ``on_back`` goes to the chat."""
 
@@ -562,6 +566,7 @@ class SettingsPage(SettingsView):
         self._foot_buttons.clear()
         self._title = self._waiting = self._tabs = self._scroll = None
         self._body = self._foot = self._message = None
+        self._on_back = _nothing
 
     # ------------------------------------------------------------------ SettingsView
 

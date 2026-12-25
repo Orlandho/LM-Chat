@@ -219,6 +219,7 @@ class ApprovalCard:
             self._remember_sub = None
         self._controls.clear()
         self._frame.clear()
+        self._approve.destroy()
 
     def _is_ticked(self) -> bool:
         ticked: bool = self._remember.get_value_as_bool()

@@ -35,6 +35,7 @@ from ...app.chat import ChatController
 from ...app.environment import load_settings
 from ...app.model_memory import Memory
 from ...app.panel_state import Tab
+from ...app.problems import Problem, Retry
 from ...app.settings import SETTINGS_PATH_VARIABLE
 from ...app.settings_panel import DOUBLE_CLICK_S, SettingsController
 from ...domain.events import Done, FinishReason, StreamEvent, TextDelta
@@ -53,6 +54,7 @@ from .test_smoke import (
     _text_round,  # pyright: ignore[reportPrivateUsage]
     _tool_round,  # pyright: ignore[reportPrivateUsage]
     _wait_until,  # pyright: ignore[reportPrivateUsage]
+    _window_visibility,  # pyright: ignore[reportPrivateUsage]
     wait_until_ready,
 )
 
@@ -522,19 +524,34 @@ class TestSettings(omni.kit.test.AsyncTestCase):
             other.destroy()
             await ui_test.human_delay(10)
 
-    async def test_a_window_with_its_settings_is_released(self) -> None:
-        """Every tab was drawn. No callback of a widget or of a model keeps the window in memory."""
+    async def test_a_window_is_gone_at_once_and_nothing_keeps_it_in_memory(self) -> None:
+        """Every tab was drawn, and the chat had a card with its buttons and a message to copy.
+
+        Python does not look for circles meanwhile, because it does so whenever it wants. Until then, a window
+        that is in one stays open, next to the one of the extension that starts again (LMCHAT-133).
+        """
+        title = "LM Chat, one that goes"
         chat = ChatController()
         settings = SettingsController(settings_path=self._file, environ={})
-        with patch.object(window_module, "WINDOW_TITLE", "LM Chat, one that goes"):
+        with patch.object(window_module, "WINDOW_TITLE", title):
             window = ChatWindow(chat, settings=settings)
+        window.turn_started("Hello")
+        window.show_problems((Problem("Nobody answered.", "The detail.", Tab.MODEL, Retry.SERVER),))
+        await ui_test.human_delay(10)
         for tab in Tab:
             window.open_settings(tab)
             await ui_test.human_delay(10)
+        self.assertIn(True, _window_visibility(title))
         settings.close()
-        window.destroy()
-        released = weakref.ref(window)
-        del window
-        await ui_test.human_delay(10)
         gc.collect()
-        self.assertIsNone(released())
+        gc.disable()
+        try:
+            window.destroy()
+            await ui_test.human_delay(10)
+            self.assertNotIn(True, _window_visibility(title))  # also while something refers to the object
+            released = weakref.ref(window)
+            del window
+            await ui_test.human_delay(10)
+            self.assertIsNone(released())
+        finally:
+            gc.enable()
