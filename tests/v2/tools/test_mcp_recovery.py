@@ -614,9 +614,11 @@ async def test_a_slow_server_that_cannot_be_used_is_a_failure_only_when_it_faile
         await hub.aclose()
 
 
-async def test_a_server_that_answers_and_has_not_listed_its_tools_is_still_starting(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("again", [False, True], ids=["the first start", "another try"])
+async def test_a_server_that_answers_does_not_run_until_it_has_listed_its_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, again: bool
 ) -> None:
+    """It can still fail, and then the user was told that it runs."""
     listing = asyncio.Event()
     list_tools = McpSession.list_tools
 
@@ -625,12 +627,17 @@ async def test_a_server_that_answers_and_has_not_listed_its_tools_is_still_start
         return await list_tools(self, timeout_s)
 
     monkeypatch.setattr(McpSession, "list_tools", note_and_list)
-    hub = _hub(Time(), _server("s", tmp_path, mode="modern+listless"))
+    config, script = _late("s", tmp_path, mode="modern+listless")
+    time = Time(stop_at=0.0 if again else inf)
+    hub = _hub(time, config if again else _server("s", tmp_path, mode="modern+listless"))
     hub.request_timeout_s = 120.0
     try:
-        assert await hub.start(GRACE_S) == ()
+        assert await hub.start(None if again else GRACE_S) == ()
+        shutil.copy(SERVER, script)
+        time.go_on.set()
         await _until(listing.is_set)
-        assert hub.states == (McpServerState("s", False, 0, starting=True),)
+        (state,) = hub.states
+        assert (state.runs, state.starting, bool(state.problem)) == (False, not again, again)
     finally:
         await hub.aclose()
     assert all(map(has_ended, map(int, _lines("s", "starts", tmp_path))))

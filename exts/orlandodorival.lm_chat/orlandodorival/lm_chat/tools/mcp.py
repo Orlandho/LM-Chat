@@ -233,6 +233,13 @@ class _Server:
             _log.info("MCP server %r is available now", self.config.name)
 
     @property
+    def is_up(self) -> bool:
+        """Whether it runs, and has listed its tools: until then its start goes on, and can still fail."""
+        if self.is_new or self.problem or self.session is None:
+            return False
+        return self.session.connection.is_running
+
+    @property
     def given_up(self) -> bool:
         """Whether it never answered in so many starts that the hub does not start it again."""
         return self.silent_starts >= self.hub.max_silent_starts
@@ -454,13 +461,7 @@ class McpHub:
     def states(self) -> tuple[McpServerState, ...]:
         """How each server is doing, in the order of the configuration."""
         return tuple(
-            McpServerState(
-                server.config.name,
-                not server.is_new and server.session is not None and server.session.connection.is_running,
-                len(server.tools),
-                server.problem,
-                server.is_new,
-            )
+            McpServerState(server.config.name, server.is_up, len(server.tools), server.problem, server.is_new)
             for server in self._servers
         )
 
@@ -535,7 +536,7 @@ class McpHub:
     def _try_later(self, server: _Server) -> None:
         """``server`` did not start: try again in the background, unless it was silent too often."""
         if not server.given_up:
-            self._go_on(asyncio.create_task(self._start_later(server)))
+            self._go_on(asyncio.ensure_future(self._start_later(server)))
 
     def _tools_of(self, server: _Server, remote_tools: Sequence[RemoteTool]) -> tuple[Tool, ...]:
         """The tools to offer, with names that no other tool of this hub has or had."""
