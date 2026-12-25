@@ -376,6 +376,30 @@ def test_a_broken_file_stays_and_the_program_goes_on(
     assert SAVED not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("twice", "text"),
+    [
+        ("keys", '{"keys": {"Other": %s}, "keys": {"Mine": %s}}'),
+        ("Other", '{"keys": {"Other": %s, "Other": %s}}'),
+    ],
+)
+def test_what_the_file_has_twice_is_not_deleted_by_a_change(
+    store: SettingsStore, keys: ProviderKeys, twice: str, text: str
+) -> None:
+    """Such as a second ``keys`` that somebody pasted: a change would write only the last one."""
+    text = text.replace("%s", json.dumps(_entry(STORED)), 1).replace("%s", json.dumps(_entry()))
+    _write(store.path, _v2())
+    _write(keys.path, text)
+    for act in (
+        lambda: keys.save(_mine(store), NEW),
+        lambda: keys.remove("Other"),
+        lambda: keys.rename("Mine", "New"),
+    ):
+        with pytest.raises(ConfigError, match=rf": '{twice}' is in {KEYS_FILE} more than once, and only"):
+            act()
+    assert keys.path.read_text(encoding="utf-8") == text
+
+
 def test_a_file_that_cannot_be_read_does_not_stop_the_program(
     store: SettingsStore, keys: ProviderKeys
 ) -> None:
