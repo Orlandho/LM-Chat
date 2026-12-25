@@ -99,7 +99,7 @@ Who enforces it:
   - It is the value when the question came up. If it changes while the question waits, nobody compares it: the
     approval is for the new value, as the line shows it.
 - **The approval for the session** (`agent/approval.py`, `SessionApproval`). While it is
-  active, the window shows "Stage changes are approved for this session." with an "Ask again"
+  active, the window shows "Stage changes run without asking." with an "Ask again"
   button that withdraws it.
   - It ends when another stage is open, compared at each call, and when the user opens another
     chat, starts a new one or deletes the open one. Ticking the box in a question that was
