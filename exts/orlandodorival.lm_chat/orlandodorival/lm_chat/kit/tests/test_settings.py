@@ -29,6 +29,7 @@ from omni import ui
 from omni.kit import ui_test
 
 from ...agent.approval import ApprovalDecision, StageChanges
+from ...agent.tool_executor import SETTING_DENIED_TEXT
 from ...app.chat import ChatController
 from ...app.environment import load_settings
 from ...app.panel_state import Tab
@@ -40,7 +41,7 @@ from ...domain.tools import ToolEffect
 from ...providers.base import ChatRequest
 from .. import window as window_module
 from .._settings_plan import identifier
-from ..extension import LMChatExtension, get_extension
+from ..extension import DefaultServiceFactory, LMChatExtension, get_extension
 from ..window import WINDOW_TITLE, ChatWindow
 from .test_smoke import (
     FakeServiceFactory,
@@ -394,6 +395,29 @@ class TestSettings(omni.kit.test.AsyncTestCase):
         self.assertFalse(ui_test.find(in_settings("Label", "waiting")).widget.visible)
         self.assertEqual(field_text("profile.default_model"), "another-model")
         self.assertEqual(field_text("key"), "")  # this time it was the user who left
+
+    async def test_who_refuses_changes_in_the_settings_is_not_asked_any_more(self) -> None:
+        """The change that waits is refused at once, and its card is gone when the user comes back."""
+        op = {"action": "create_prim", "path": "/RefusedBox", "prim_type": "Cube"}
+        call = ToolCall("c1", "apply_scene_ops", json.dumps({"ops": [op]}))
+        provider = ScriptedProvider([_tool_round(call), _text_round("Not made.")])
+        extension = self._extension
+        await extension.connect(DefaultServiceFactory(provider_factory=lambda _config: provider))
+        try:
+            turn = _require(extension.controller.submit("Make a box"), "turn")
+            self.assertTrue(await _wait_until(lambda: extension.approval.pending is not None))
+            await self._open(Tab.PERMISSIONS)
+            await click_in_settings("CheckBox", "stage_changes", "deny-all")
+            await press("apply")
+            self.assertIn("An answer is running.", text_in_settings("message"))
+            await asyncio.wait_for(turn, timeout=10)
+            results = [message.tool_result for message in provider.requests[1].messages]
+            self.assertEqual([result.content for result in results if result], [SETTING_DENIED_TEXT])
+            self.assertFalse(ui_test.find(in_settings("Label", "waiting")).widget.visible)
+            await press("back")
+            self.assertIsNone(ui_test.find(_APPROVE))
+        finally:  # the settings file of this one goes away with its folder
+            await extension.connect(FakeServiceFactory(ScriptedProvider()))
 
     async def test_a_window_with_its_settings_is_released(self) -> None:
         """Every tab was drawn. No callback of a widget or of a model keeps the window in memory."""

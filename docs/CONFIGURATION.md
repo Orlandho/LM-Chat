@@ -220,9 +220,11 @@ there, except [what belongs to one run](#not-in-the-panel). The logic is in `app
   has, and never writes the value of a variable.
 - **Restore this tab** brings back how LM Chat comes, after a second click. Your keys, your chats, the providers that
   you added and your MCP servers stay. You still have to press Apply.
-- What you apply counts at once in this window, or from your next message while an answer runs. Other programs of LM
-  Chat that are open notice it, [with their own rules](#changing-the-settings-while-lm-chat-is-open): what allows more
-  waits there until they start again. **Let another AI connect** and its port count at once in the Omniverse where you
+- What you apply counts at once in this window, or from your next message while an answer runs. A choice of **Permissions**
+  that asks you about the changes or refuses them, and Python off, count in that answer too: the next change asks, or is
+  refused, and a question that is open goes away if its call is refused now. The panel says so when you press Apply. Other
+  programs of LM Chat that are open notice what you apply,
+  [with their own rules](#changing-the-settings-while-lm-chat-is-open): what allows more waits there until they start again. **Let another AI connect** and its port count at once in the Omniverse where you
   change them. If another Omniverse changed that switch, **Turn it on here** or **Turn it off here** does the same in
   this one.
 - **What the file allows and this window does not use yet** has a line, "Not in this window yet", below its setting, with
@@ -564,7 +566,8 @@ next message, except **Keep my chats** (`save_history`).
   it again.
 - An MCP server whose `command`, `args` or `env` changed is another program. The old one is stopped, and the new one waits
   until you open LM Chat again, or allow it in the panel.
-- An answer that is being written ends with the settings that it began with.
+- An answer that is being written ends with the settings that it began with. Only what you take away in the panel of its
+  window, as [said above](#the-settings-panel), counts in it.
 - An option of the CLI, and a [variable](#environment-variables), still win over the file.
 - If the file is not valid JSON at that moment, for example because you are in the middle of an edit, or if it cannot be
   read, the chat goes on with the settings that it had. LM Chat says so once, and looks again at the next message. If the
@@ -640,7 +643,8 @@ says so.
 Then turn the LM Chat extension off and on in **Window > Extensions**, or restart Kit.
 
 - To turn it off again, untick it in the panel and press **Apply**, or set the field to `false` or remove it. That counts
-  from your next message, without a restart: the model does not have Python any more
+  from your next message, without a restart: the model does not have Python any more. In the panel it counts at once: an
+  answer that runs gets no more Python
   ([why turning it on in the file waits](#changing-the-settings-while-lm-chat-is-open)).
 - Only `true`, without quotes, turns it on. With any other value, or if the field is in the file twice,
   it stays off, and the Kit log has a warning unless the value is `false`.
@@ -774,6 +778,7 @@ your log system keep them.
 | `user` | The user answered the question |
 | `session` | The user had approved the changes of the stage for the session |
 | `setting:approve-writes`, `setting:deny-all` | [`stage_changes`](#stage-changes-without-asking) of the settings file, in the window or in the CLI |
+| `setting:python-off` | You turned Python off in the settings of the window while the answer was running |
 | `rule:deny-all`, `rule:approve-writes` | [The rule for no window](#approvals-without-a-window) |
 | `option:--deny-all`, `option:--approve-writes` | The option of the CLI |
 | `no_terminal` | The CLI had no terminal to ask in |

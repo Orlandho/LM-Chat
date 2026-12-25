@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from orlandodorival.lm_chat.agent import StageChanges
-from orlandodorival.lm_chat.agent.tool_executor import DENIED_TEXT
+from orlandodorival.lm_chat.agent.tool_executor import DENIED_TEXT, SETTING_DENIED_TEXT
 from orlandodorival.lm_chat.app._panel_servers import SERVER_RISK
 from orlandodorival.lm_chat.app._panel_settings import APPROVE_RISK, PYTHON_RISK
 from orlandodorival.lm_chat.app.connection import Connection
@@ -140,6 +140,30 @@ async def test_what_is_used_during_an_answer_is_gone_from_the_panel_and_counts_a
     panel.controller.leave()
     panel.controller.open()
     assert len(panel.waiting) == 1  # it waits again, because the user took it back
+    await window.close()
+
+
+async def test_what_is_applied_during_an_answer_says_what_counts_in_it(tmp_path: Path) -> None:
+    window = await OpenWindow(tmp_path, {"stage_changes": "approve-writes"}).open()
+    panel = WindowPanel(window)
+    panel.controller.open()
+    panel.go(Tab.PERMISSIONS).set("stage_changes", "ask")
+
+    async def clicked() -> AsyncIterator[StreamEvent]:
+        panel.press("apply")
+        for event in tool_round(("c2", "apply_scene_ops", json.dumps({"ops": [EDIT]}))):
+            yield event
+
+    assert await window.send(clicked, text_round("ok")) == [DENIED_TEXT]  # the user, who was asked
+    assert (panel.message, panel.state.tone) == (
+        f"{SAVED} An answer is running. Stricter stage changes and Python off count in it from now on, and "
+        "the rest from your next message.",
+        Tone.GOOD,
+    )
+    panel.set("stage_changes", "deny-all")
+    panel.press("apply")
+    assert panel.message == SAVED
+    assert await window.results(EDIT) == [SETTING_DENIED_TEXT]
     await window.close()
 
 

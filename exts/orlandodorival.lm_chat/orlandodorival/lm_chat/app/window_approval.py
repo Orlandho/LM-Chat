@@ -14,6 +14,9 @@ What it says (``question_about``)
     (``Tool.must_ask``), and the raw arguments. Only WRITE questions offer to approve the changes for the
     session, and none does once they are (``agent.approval.SessionApproval``, which is asked first).
 
+    A question that follows another one in the same turn comes up in its place, and looks as if the click had
+    done nothing. So its first line says that it is another one, and how the user answered the one before.
+
 Which clicks count
     - The card comes up by itself, in a window in which the user may be about to click on something else. And
       it can move under the mouse: a line comes above it, one is folded, the window changes its size. So a
@@ -29,7 +32,8 @@ Which clicks count
 
 When a question goes away without an answer
     The turn was stopped, the time to answer ran out (``ToolExecutor``), the extension is closing, or, for a
-    call that acts on the stage, another stage is open. Then the call does not run.
+    call that acts on the stage, another stage is open. Or the user went to the settings of this window, and
+    one of them refuses the call now (``SessionApproval.refused_by``). Then the call does not run.
 
 One question at a time, in the order in which they came. A look costs a few numbers, and there are none while
 no question is open.
@@ -67,6 +71,10 @@ _EDGE = 16.0  # what comes after the buttons in the card: if more is out of sigh
 _A_LINE = 20.0
 _SAME_PLACE = 1.0
 
+_AFTER_ANOTHER: dict[ApprovalDecision | None, str] = {
+    ApprovalDecision.APPROVED: "Another question. You approved the one before.",
+    ApprovalDecision.DENIED: "Another question. You denied the one before.",
+}
 _SCENE_OPS = "apply_scene_ops"
 _PYTHON = "run_python"
 _EFFECT_NOTES: dict[ToolEffect, str] = {
@@ -82,6 +90,8 @@ _EFFECT_NOTES: dict[ToolEffect, str] = {
 class Question:
     """What the card shows about one call. In every text, hidden characters are escapes already.
 
+    ``before`` goes above the rest: that this is not the question that the user has just answered. It is empty
+    if there was none in this turn.
     ``changes`` has a line for each change, in the order in which they are made: ``reason`` names them by
     their number, from 1. If it is empty, ``detail`` has the preview of the tool. ``reason`` is why this call
     always asks, or empty. ``offers_session`` tells whether to offer the box that approves the changes for
@@ -89,6 +99,7 @@ class Question:
     """
 
     number: int
+    before: str
     title: str
     about: str
     changes: tuple[str, ...]
@@ -162,6 +173,7 @@ def question_about(number: int, request: ApprovalRequest, *, approved_in_advance
         reason = f"Stage changes are approved in advance, but this one always asks: {request.must_ask}."
     return Question(
         number,
+        _AFTER_ANOTHER.get(request.last_answer, ""),
         title,
         about,
         changes,
@@ -314,8 +326,9 @@ class WindowApproval(ApprovalGate):
                 decision = await self._answer_to(shown)
             finally:
                 self._put_away()
-            if decision is None:
-                request.tell(DecidedBy.NOBODY)
+            refused_by = self._session.refused_by(request)
+            if decision is None or refused_by is not None:
+                request.tell(refused_by or DecidedBy.NOBODY)
                 return ApprovalDecision.AUTO_DENIED
             # ``close`` denies what is open: the user did not.
             request.tell(DecidedBy.NOBODY if self._closed else DecidedBy.USER)
@@ -365,8 +378,9 @@ class WindowApproval(ApprovalGate):
         return shown.answer.result()
 
     def _look(self, shown: _Open) -> None:
-        view = self._view
-        if view is None or (shown.request.on_stage and shown.stage != self._session.stage_key()):
+        view, request = self._view, shown.request
+        is_elsewhere = request.on_stage and shown.stage != self._session.stage_key()
+        if view is None or is_elsewhere or self._session.refused_by(request) is not None:
             shown.set(None)
             return
         sight = view.question_sight()

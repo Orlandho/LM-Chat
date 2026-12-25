@@ -16,12 +16,18 @@ import logging
 import sys
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalGate, StageChanges
-from orlandodorival.lm_chat.agent.tool_executor import AUTO_DENIED_TEXT, DENIED_TEXT, SETTING_DENIED_TEXT
+from orlandodorival.lm_chat.agent.tool_executor import (
+    AUTO_DENIED_TEXT,
+    DENIED_TEXT,
+    PYTHON_OFF_TEXT,
+    SETTING_DENIED_TEXT,
+)
 from orlandodorival.lm_chat.app.compose import Services, build_services
 from orlandodorival.lm_chat.app.provider_keys import ProviderKeys
 from orlandodorival.lm_chat.app.settings import ActivityLog, AppSettings, SettingsStore
@@ -628,6 +634,85 @@ async def test_a_click_during_a_turn_counts_from_the_next_message(tmp_path: Path
     assert await window.send(clicked, text_round("ok")) == [DENIED_TEXT]
     assert (await window.results(EDIT))[0].startswith("applied 1 op(s)")
     assert len(window.gate.asked) == 1
+    await window.close()
+
+
+def _then(events: Script, *actions: Callable[[], object]) -> Script:
+    """``events``, right after ``actions`` of the user, while the turn runs."""
+    assert not callable(events)
+
+    async def clicked() -> AsyncIterator[StreamEvent]:
+        for action in actions:
+            action()
+        for event in events:
+            yield event
+
+    return clicked
+
+
+ASK, REFUSE, APPROVE = StageChanges.ASK, StageChanges.DENY_ALL, StageChanges.APPROVE_WRITES
+
+
+@pytest.mark.parametrize(
+    ("clicks", "in_the_turn", "next_message"),
+    [
+        ((ASK,), DENIED_TEXT, DENIED_TEXT),
+        ((REFUSE,), SETTING_DENIED_TEXT, SETTING_DENIED_TEXT),
+        ((ASK, APPROVE), DENIED_TEXT, "applied 1 op(s)"),
+        ((REFUSE, ASK), SETTING_DENIED_TEXT, DENIED_TEXT),
+        ((REFUSE, APPROVE), SETTING_DENIED_TEXT, "applied 1 op(s)"),
+    ],
+)
+async def test_a_click_that_asks_or_refuses_counts_in_the_turn_that_runs(
+    tmp_path: Path, clicks: tuple[StageChanges, ...], in_the_turn: str, next_message: str
+) -> None:
+    """The user, who is asked, says no. What allows more waits for the next message, as always."""
+    window = await OpenWindow(tmp_path, {"stage_changes": "approve-writes"}).open()
+    actions = [partial(window.connection.apply_click, _edit(stage_changes=rule)) for rule in clicks]
+    first, second = await window.send(calls(EDIT), _then(calls(EDIT), *actions), text_round("ok"))
+    assert first.startswith("applied 1 op(s)")
+    assert (second, window.view.approved) == (in_the_turn, False)
+    assert len(window.gate.asked) == (in_the_turn == DENIED_TEXT)
+    assert window.view.statuses[-1] == (READY if in_the_turn == DENIED_TEXT else REFUSES)
+    (third,) = await window.results(EDIT)
+    assert third.startswith(next_message)
+    assert window.model.connected == [URL]  # nothing was started again for it
+    await window.close()
+
+
+async def test_a_click_in_a_turn_ends_the_approval_for_the_session_only_if_it_is_about_that(
+    tmp_path: Path,
+) -> None:
+    window = await OpenWindow(tmp_path).open()
+    window.approval.remember(window.scene.stage_key())  # the box of the prompt
+    apply_click = window.connection.apply_click
+    other = partial(apply_click, _edit(mcp_start_timeout_s=9.0))
+    # Another program: that waits here, and "ask" is one of the choices again.
+    approves = partial(window.write, stage_changes="approve-writes")
+    asks = partial(apply_click, _edit(stage_changes=ASK))
+    rounds = _then(calls(EDIT), other), _then(calls(EDIT), approves, asks), text_round("ok")
+    results = await window.send(*rounds)
+    assert [result.startswith("applied 1 op(s)") for result in results] == [True, False]
+    assert await window.results(EDIT) == [DENIED_TEXT]
+    await window.close()
+
+
+@pytest.mark.parametrize("again", [False, True])
+async def test_python_that_a_click_turned_off_is_refused_in_the_turn_that_runs(
+    tmp_path: Path, again: bool
+) -> None:
+    window = await OpenWindow(tmp_path, {"allow_python": True, "allow_python_in_kit": True}).open()
+    window.gate.answer = ApprovalDecision.APPROVED
+    apply_click = window.connection.apply_click
+    actions = [partial(apply_click, _edit(allow_python=False, allow_python_in_kit=False))]
+    if again:
+        actions.append(partial(apply_click, _edit(allow_python=True)))
+    one_field = _then(CODE, partial(apply_click, _edit(allow_python=False)))  # Kit has it by the other one
+    first, second = await window.send(one_field, _then(CODE, *actions), text_round("ok"))
+    assert "ran print(1)" in first
+    assert (second, window.gate.asked) == (PYTHON_OFF_TEXT, ["run_python"])
+    (third,) = await window.send(CODE, text_round("ok"))
+    assert ("ran print(1)" in third, "run_python" in window.offered) == (again, again)
     await window.close()
 
 

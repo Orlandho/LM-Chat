@@ -74,7 +74,7 @@ are approved for the session, and ``ask_again`` withdraws it. Showing another ch
 The setting ``stage_changes`` comes with the connection (``attach``) and holds for every chat. While it
 approves or refuses without asking, the status says so whenever the user can send. ``ask_again`` withdraws
 that approval too, until the host starts again or the user chooses it again in the settings of this window
-(``approve_again``).
+(``approve_again``). What they take away there counts at once, also in the turn that runs (``allow_less``).
 """
 
 from __future__ import annotations
@@ -249,7 +249,7 @@ class ChatController:
         self._approval = SessionApproval() if approval is None else approval
         self._approval.on_change = self._approval_changed
         self._closed = False
-        self.before_message: Callable[[], None] | None = None
+        self.before_message: Callable[[], object] | None = None
         """What ``submit`` calls before a message, while no turn runs. ``app.connection`` sets it."""
         self.on_ask_again: Callable[[], None] | None = None
         """Called when the user wants to be asked again. ``app.connection`` sets it."""
@@ -541,6 +541,10 @@ class ChatController:
         ``SessionApproval.choose_again``, also for who may call it: only ``app.connection`` does.
         """
         self._approval.choose_again()
+
+    def allow_less(self, rule: StageChanges | None, *, python_off: bool) -> None:
+        """The user took something away in the settings of this window. See ``SessionApproval.allow_less``."""
+        self._approval.allow_less(rule, python_off=python_off)
 
     def _show_approval(self) -> None:
         self._render(lambda view: view.show_session_approval(self._approval.active))

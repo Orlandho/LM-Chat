@@ -90,15 +90,18 @@ class NotAsked(Enum):
 class Question:
     """What to show about one change. Every text is ready to show, with hidden characters as escapes.
 
-    ``who`` says how the other AI calls itself, and that it is not verified. ``summary`` is
-    ``ApprovalRequest.text``, with the same lines as the card of the chat, and ``arguments`` the call as it
-    came. ``warning`` is ``Tool.must_ask``, and ``before`` why the last question went away. Both can be empty.
+    ``who`` says how the other AI calls itself, and that it is not verified. ``changes`` has the same lines as
+    the card of the chat, one for each change, and then ``summary`` is what goes above them: how many there
+    are, and which ones delete. If it is empty, ``summary`` is the whole preview. ``arguments`` is the call as
+    it came. ``warning`` is ``Tool.must_ask``, and ``before`` why the last question went away. Both can be
+    empty.
     """
 
     number: int
     who: str
     tool_name: str
     summary: str
+    changes: tuple[str, ...]
     arguments: str
     warning: str
     before: str
@@ -332,11 +335,13 @@ class Questions(ApprovalGate):
 
 
 def _question(number: int, request: ApprovalRequest, call: LiveCall, before: str) -> Question:
+    changes = request.changes()
     return Question(
         number,
         f"It calls itself {name_of(call.client)}. LM Chat cannot check that: any program can use any name.",
         request.tool_name,
-        request.text(),
+        request.summary.partition("\n")[0] if changes else request.summary,
+        changes,
         reveal_hidden(json.dumps(call.arguments, indent=2, ensure_ascii=False)),
         f"Look closely: {request.must_ask}." if request.must_ask else "",
         f"The question before this one went away. {before}" if before else "",

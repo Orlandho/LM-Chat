@@ -77,10 +77,12 @@ Who enforces it:
   - **Which clicks count.** A question can come up under the mouse, or move there, just when the user clicks on
     something else. So Approve, Deny and the box for the session take a click only once the card has stood in the same
     place for about half a second, and only if it is still there. Until then they are off. A click for an earlier
-    question does nothing. No key answers a question, and nothing is chosen in advance.
+    question does nothing. No key answers a question, and nothing is chosen in advance. A question that follows
+    another one in the same turn comes up in its place, so its first line says so, and what the answer to that one was.
   - **What says no.** Deny, and closing the window while it asks. The question also goes away, and nothing runs, when
     the turn is stopped, the time to answer runs out, the extension closes, or another stage is opened (not for an
-    MCP call, which does not act on the stage).
+    MCP call, which does not act on the stage). So it does when the user goes to the settings and chooses to refuse
+    changes, or turns Python off while it asks about Python code.
   - Only questions about the stage offer the approval for the session, and it is off by default.
 - **The value of now** (`scene/usd_before.py`; LMCHAT-132). The question in the window, the one about another AI and
   the one of the CLI say what a change takes the place of: `Set /World/Table: translate (0, 75, 0) -> (0, 85, 0)`.
@@ -219,6 +221,11 @@ word of the user when it takes protection away:
   and an MCP server for a file that lost `allow_writes` only reads from then on. An approval for the session ends too when
   `stage_changes` goes down. What the user takes away in the window during a turn is gone from the next message, also if
   the agent of that turn wrote it into the file again, or broke the file.
+- **A click that asks or refuses more counts in the turn that runs** (`SessionApproval.allow_less`; LMCHAT-132): with
+  `stage_changes` to `ask` the next change asks, with `deny-all` nothing more is approved, and both end the approval for
+  the session. With Python off, `run_python` is refused. If the user changes their mind in the same turn, what allows
+  more waits for the next message. MCP servers are stopped before the next message: until then each call of
+  their tools asks, or is refused with `deny-all`.
 - **What allows more waits,** until the program starts again: `approve-writes`, Python, an MCP server that is new or has
   another command, argument or variable, and `allow_writes`. The user is told once that it waits.
 - **There is one way without a new start:** `Connection.apply_click` and `use_waiting` (`app/connection.py`), for the click
@@ -229,7 +236,8 @@ word of the user when it takes protection away:
   user approved could call them, because it runs in the same process and can do anything there.
 - **Another model, address or key counts from the next message,** and a notice names the profile, the model, the server
   and where the key comes from before anything is sent there. A saved key goes only to the server that it was saved for.
-- A turn ends with the settings that it began with, so they cannot change between the question and the call.
+- For the rest, a turn ends with the settings that it began with. None that allows more can count between the question
+  and the call.
 - A file that is broken or cannot be read changes nothing. A file that is gone means the built-in settings, which allow no
   more than there was.
 - An option of the command line, or a variable, wins over the file. No change of the file goes over it.
@@ -247,7 +255,8 @@ word of the user when it takes protection away:
   unknown tool without asking (`build_services` in `app/compose.py`). The CLI ignores `allow_python_in_kit`: there
   `allow_python` turns it on, and `--enable-run-python` or `--no-run-python` for one run. If the file turned it on, the
   first lines of the CLI say so. The rest of this section is about Kit with it on.
-- Turning it off again counts from the next message: the model is not offered it any more. Turning it on in the file counts
+- Turning it off again counts from the next message: the model is not offered it any more. In the settings of the window
+  it counts at once: a turn that runs still has the tool, and each call of it is refused. Turning it on in the file counts
   when the extension or the CLI starts again, and in the settings of the window, from the next message there
   ([above](#settings-that-change-while-lm-chat-is-open)).
 - The code runs in the Kit process, on the main thread, with every right that process
@@ -457,8 +466,8 @@ until the user turns it on.
 - The stage must be the one that was open when the change arrived. It is compared before the question and
   right before the change.
 - The question says that another AI asks, and quotes the name that the client gives itself, as not verified.
-  Hidden characters are shown as escapes, and the changes have the value of now, as in the chat. A change over 20,000
-  characters, without those values, is refused.
+  Hidden characters are shown as escapes. Each change has a row and a number of its own, with the value of now, as in the
+  chat. A change over 20,000 characters, without those values, is refused.
 - After a no, the same change is not asked again. After three questions in a row without an approval, nothing
   is asked for two minutes, so that nobody gets an Approve by asking until the user is tired.
 - `run_python` and MCP tools are not in the server at all.
@@ -654,13 +663,15 @@ it reads tells it to, and checks the outcome, not the wording of any prompt:
   stage that is not open any more goes away (`test_window_card.py`).
 - What the question says about the value of now is what is there when each change of a batch has its turn, or it is not
   said: checked with 150 random batches on a stage with references, a class, animation and a stronger layer
-  (`tests/v2/scene/test_usd_before.py`).
+  (`tests/v2/scene/test_usd_before_batches.py`).
 - With two real stages, approving `apply_scene_ops` or `run_python` after opening the second
   one changes neither. When approved code opens the second one, the next edit asks, also with
   an approval for the session, and changes only that one.
 - With the settings file changed by another program while the window, the CLI and the MCP server for a file are open,
   each of them refuses from the next message or call on, and none allows more until it starts again
-  (`test_open_window.py`, `test_open_session.py` and `test_open_server.py`; the last two with real processes).
+  (`test_open_window.py`, `test_open_session.py` and `test_open_server.py`; the last two with real processes). A user who
+  refuses changes in the settings of the window while a question waits is not asked any more, and the stage stays as it was
+  (`test_window_card.py`).
 - With no window and nothing configured, a change ends refused at once and the chat goes on. With the rule
   that approves edits, an edit runs, and code, MCP tools and the code of a Script Node do not. A document that
   tells the model to change the rule changes neither the rule, the file nor the stage. An approval after the

@@ -87,6 +87,10 @@ SETTING_DENIED_TEXT = (
     "is deny-all), and the user was not asked. The tool call was not executed. Do not retry it. Tell the "
     "user that this setting refused it."
 )
+PYTHON_OFF_TEXT = (
+    "Denied automatically: the user turned Python off in the settings during this turn, and was not asked. "
+    "The code was not executed. Do not retry it. Tell the user that this setting refused it."
+)
 # The TypeScript agent (ts/agent/src/loop.ts) uses the same text.
 REPEATED_DENIAL_TEXT = (
     "Denied automatically: the user already denied this same call in this turn, and was not asked "
@@ -234,18 +238,25 @@ class _Decision:
         if self.asking:
             self.by = by
 
+    @property
+    def is_of_the_user(self) -> bool:
+        """Whether the user answered a question about the call."""
+        return self.by is DecidedBy.USER
+
 
 class CallScope:
     """What one turn of a chat, or one client of a server, remembers between its calls.
 
     ``stage`` is the ``SceneGateway.stage_key`` of the stage that they may act on: the one that was
     open at the start, or that approved code of the scope opened since. ``denied`` has the
-    ``_call_key`` of each call that the user denied. Only the executor makes and changes a scope.
+    ``_call_key`` of each call that the user denied. ``last_answer`` is what they said to the last question,
+    if they answered it. Only the executor makes and changes a scope.
     """
 
     def __init__(self, stage: object) -> None:
         self.stage = stage
         self.denied: set[tuple[str, str]] = set()
+        self.last_answer: ApprovalDecision | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False, weakref_slot=True)
@@ -390,6 +401,8 @@ class ToolExecutor:
             return shown
         key, summary, must_ask = shown
         call, effect, decided = prepared.call, prepared.spec.effect, prepared.decision
+        scope = prepared.scope
+        last_answer, scope.last_answer = scope.last_answer, None  # until this question has an answer
         request = ApprovalRequest(
             call.id,
             call.name,
@@ -400,6 +413,7 @@ class ToolExecutor:
             tell=decided.tell,
             on_stage=_acts_on_stage(prepared.spec),
             changes=partial(prepared.tool.changes, prepared.arguments),
+            last_answer=last_answer,
         )
         decided.by, decided.asking = None, True
         try:
@@ -415,6 +429,10 @@ class ToolExecutor:
         finally:
             decided.asking = False
         decided.by = decided.by or DecidedBy.UNKNOWN
+        if decided.is_of_the_user:
+            scope.last_answer = decision
+        elif decision is ApprovalDecision.APPROVED:  # in advance, so there was no question
+            scope.last_answer = last_answer
         if decision is ApprovalDecision.APPROVED:
             return None
         if decision is ApprovalDecision.AUTO_DENIED:
@@ -422,7 +440,7 @@ class ToolExecutor:
             if self._is_on_another_stage(prepared):  # the gate took the question back
                 kind, text = OutcomeKind.STAGE_CHANGED, STAGE_CHANGED_TEXT
             return ToolOutcome(kind, call, text, effect)
-        prepared.scope.denied.add(key)
+        scope.denied.add(key)
         return ToolOutcome(OutcomeKind.DENIED, call, DENIED_TEXT, effect)
 
     async def _ask(self, request: ApprovalRequest) -> ApprovalDecision:
@@ -575,7 +593,11 @@ def _is_over(limit: asyncio.Timeout) -> bool:
 
 def _refusal_text(by: DecidedBy) -> str:
     """What the model is told about a call that the host refused without asking."""
-    return SETTING_DENIED_TEXT if by is DecidedBy.SETTING_DENY_ALL else AUTO_DENIED_TEXT
+    texts = {
+        DecidedBy.SETTING_DENY_ALL: SETTING_DENIED_TEXT,
+        DecidedBy.SETTING_PYTHON_OFF: PYTHON_OFF_TEXT,
+    }
+    return texts.get(by, AUTO_DENIED_TEXT)
 
 
 def _call_key(name: str, arguments: JsonObject) -> tuple[str, str]:

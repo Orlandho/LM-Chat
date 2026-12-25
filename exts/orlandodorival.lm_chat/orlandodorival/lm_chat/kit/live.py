@@ -28,7 +28,7 @@ from ..app.live import LiveController, LiveState, LiveView
 from ..live_server.questions import Question
 from ._display import displayable
 from ._theme import ASK_WINDOW_STYLE, STYLE
-from .approval import arguments_fold, detail_box
+from .approval import arguments_fold, changes_box, detail_box
 
 QUESTION_TITLE = "LM Chat: another AI asks"
 NOTICE_TITLE = "LM Chat: about another AI"
@@ -150,7 +150,17 @@ class LivePanel(LiveView):
                 height=0,
                 identifier="lm_chat_live_question_warning",
             )
-        detail_box(question.summary, _CONTENT_WIDTH, "lm_chat_live_question_summary")
+        if question.changes:
+            ui.Label(
+                displayable(question.summary),
+                name="ask",
+                word_wrap=True,
+                hide_text_after_hash=False,
+                height=0,
+            )
+            changes_box(question.changes, _CONTENT_WIDTH, "lm_chat_live_question_summary")
+        else:
+            detail_box(question.summary, _CONTENT_WIDTH, "lm_chat_live_question_summary")
         arguments_fold(question.arguments)
         self._progress = ui.Label(
             "", name="ask", hide_text_after_hash=False, height=0, identifier="lm_chat_live_question_progress"

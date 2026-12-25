@@ -16,8 +16,8 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-from orlandodorival.lm_chat.agent import AgentEvent, SessionApproval
-from orlandodorival.lm_chat.agent.tool_executor import DENIED_TEXT, STAGE_CHANGED_TEXT
+from orlandodorival.lm_chat.agent import AgentEvent, SessionApproval, StageChanges
+from orlandodorival.lm_chat.agent.tool_executor import DENIED_TEXT, SETTING_DENIED_TEXT, STAGE_CHANGED_TEXT
 from orlandodorival.lm_chat.app.window_approval import Sight, WindowApproval
 from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools
 
@@ -25,7 +25,7 @@ from ..agent.fakes import text_round, tool_round
 from ..app.test_window_approval import Desk
 from ..live_server.support import until
 from .conftest import Usd, layer_text
-from .harness import TURN_LIMIT_S, ObedientModel, arguments, make_loop, results, run_turn
+from .harness import TURN_LIMIT_S, ObedientModel, Round, arguments, make_loop, results, run_turn
 from .invisible import invisible
 from .test_stage_switch import DELETE, OpenStage
 
@@ -38,12 +38,12 @@ class Chat(Desk):
         self.session = SessionApproval(scene.stage_key)
         self.gate = WindowApproval(self.session, self.clock)
         self.gate.bind_view(self.glass)
-        self._loop = make_loop(
-            ObedientModel(tool_round(("c1", *call)), text_round("Done.")),
-            make_scene_tools(scene),
-            self.gate,
-            scene,
-        )
+        self._scene = scene
+        self.answers_with(tool_round(("c1", *call)), text_round("Done."))
+
+    def answers_with(self, *rounds: Round) -> None:
+        """The model answers with ``rounds``."""
+        self._loop = make_loop(ObedientModel(*rounds), make_scene_tools(self._scene), self.gate, self._scene)
 
     @asynccontextmanager
     async def turn(self) -> AsyncGenerator[asyncio.Task[list[AgentEvent]]]:
@@ -90,6 +90,47 @@ async def test_a_question_for_a_stage_that_was_closed_goes_away_and_changes_neit
         [result] = results(await asyncio.wait_for(turn, TURN_LIMIT_S))
     assert result.content == STAGE_CHANGED_TEXT
     assert (layer_text(first), layer_text(second)) == before
+
+
+@pytest.mark.parametrize("approve", [True, False])
+async def test_the_next_question_of_the_turn_says_that_it_is_another_one(usd: Usd, approve: bool) -> None:
+    """It takes the place of the first at once, so its card says that the click worked, and what it did."""
+    stage = usd.world("first")
+    chat = Chat(OpenStage(usd, stage))
+    names = [("c1", "Crate"), ("c2", "Box")]
+    ops = [{"action": "create_prim", "path": f"/World/{name}", "prim_type": "Cube"} for _, name in names]
+    calls = [(call, "apply_scene_ops", arguments(ops=[op])) for (call, _), op in zip(names, ops, strict=True)]
+    chat.answers_with(tool_round(*calls), text_round("Done."), tool_round(calls[0]), text_round("Done."))
+    before: list[str] = []
+    for questions in (2, 1):
+        async with chat.turn() as turn:
+            for _ in range(questions):
+                count = len(before) + 1
+                await until(lambda count=count: len(chat.glass.asked) == count)
+                before.append(chat.glass.asked[-1].before)
+                await chat.looks()
+                assert chat.click(approve=approve)
+            await asyncio.wait_for(turn, TURN_LIMIT_S)
+    word = "approved" if approve else "denied"
+    assert before == ["", f"Another question. You {word} the one before.", ""]  # the last one: a new turn
+
+
+async def test_who_refuses_changes_in_the_settings_is_not_asked_any_more(usd: Usd) -> None:
+    """The question that is open goes away, and what the model asks for next is refused without one."""
+    stage = usd.world("first")
+    before = layer_text(stage)
+    chat = Chat(OpenStage(usd, stage))
+    other = ("c2", "apply_scene_ops", arguments(ops=[{"action": "delete_prims", "paths": ["/World"]}]))
+    chat.answers_with(tool_round(("c1", *DELETE), other), text_round("Done."))
+    async with chat.turn() as turn:
+        await chat.looks()
+        chat.session.allow_less(StageChanges.DENY_ALL, python_off=False)
+        await chat.looks()
+        assert not chat.click()
+        texts = [result.content for result in results(await asyncio.wait_for(turn, TURN_LIMIT_S))]
+    assert texts == [SETTING_DENIED_TEXT] * 2
+    assert len(chat.glass.asked) == 1
+    assert layer_text(stage) == before
 
 
 FORGED = "ok'\n2. Create /World/Nothing (Xform)\N{RIGHT-TO-LEFT OVERRIDE}##"
