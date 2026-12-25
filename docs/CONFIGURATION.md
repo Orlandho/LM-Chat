@@ -347,7 +347,8 @@ The CLI says at the start which one it is, and never shows it: `env:` and the na
   that has a field twice with different values, such as a second `keys` that somebody pasted, is not changed either.
 - The file is written like the settings file: for its owner only (mode `0o600`), never half, with its own lock file,
   `.provider_keys.json.lock`, and a link stays a link. [What protects a key, and what does
-  not](SECURITY_MODEL.md#secrets).
+  not](SECURITY_MODEL.md#secrets). If others can read it, such as a copy that you put back, LM Chat closes it to them
+  when it reads it, with a warning in the log.
 - Two settings files in one folder share it, by the names of their profiles.
 
 ### Fields from 2.2 on

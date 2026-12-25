@@ -314,6 +314,20 @@ def test_the_file_is_next_to_the_settings_and_only_for_its_user(tmp_path: Path) 
         assert stat.S_IMODE(file.parent.stat().st_mode) == 0o700
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such permissions")
+def test_a_file_that_others_can_read_is_closed_to_them_when_it_is_read(
+    store: SettingsStore, keys: ProviderKeys, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Such as one that was copied back from somewhere."""
+    _write(store.path, _v2())
+    _write(keys.path, {"keys": {"Mine": _entry()}})
+    keys.path.chmod(0o644)
+    assert _key_of(store) == _key_of(store) == SAVED
+    assert stat.S_IMODE(keys.path.stat().st_mode) == 0o600
+    assert caplog.text.count("other users of this computer could read") == 1
+    assert SAVED not in caplog.text
+
+
 def test_the_usual_file_and_the_one_of_the_variable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert ProviderKeys().path == Path.home() / ".omni_lm_chat" / KEYS_FILE
     monkeypatch.setenv("LM_CHAT_SETTINGS_PATH", str(tmp_path / "other" / "s.json"))

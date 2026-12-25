@@ -41,6 +41,7 @@ No error, log line or ``repr`` of this module has a key.
 from __future__ import annotations
 
 import contextlib
+import logging
 from collections.abc import Callable, Generator
 from dataclasses import replace
 from pathlib import Path
@@ -48,9 +49,18 @@ from pathlib import Path
 from ..domain.errors import ConfigError
 from ..domain.values import JsonObject, JsonValue
 from ..providers.base import server_origin
-from ._files import ObjectPairsHook, corrupt_file, decode_json_object, encode_json, read_content
+from ._files import (
+    ObjectPairsHook,
+    corrupt_file,
+    decode_json_object,
+    encode_json,
+    read_content,
+    was_open_to_others,
+)
 from .settings import KEYS_FILE as KEYS_FILE  # noqa: PLC0414 - this module is about that file
 from .settings import AppSettings, ProviderProfile, SavedKey, SettingsStore, change_file
+
+_LOG = logging.getLogger(__name__)
 
 _KEYS, _KEY, _SERVER = "keys", "key", "server"
 
@@ -73,7 +83,7 @@ class ProviderKeys:
         return self._path
 
     def add_to(self, settings: AppSettings) -> AppSettings:
-        """``settings`` with ``saved_key`` in each profile that has one, for a host. The file is only read.
+        """``settings`` with ``saved_key`` in each profile that has one, for a host. No key is written.
 
         It raises nothing. If the file cannot be read, the log says so, and ``KeyStatus.problem`` of each
         profile that has no other key tells the user what to do.
@@ -156,8 +166,13 @@ class ProviderKeys:
             self._change(renamed)
 
     def _read(self, make_object: ObjectPairsHook | None = None) -> JsonObject:
-        """The object of the file, or an empty one if there is no file. Raises ConfigError."""
+        """The object of the file, or an empty one if there is no file. Raises ConfigError.
+
+        One that others can read, such as a copy that was put back, is only for its user again.
+        """
         content = read_content(self._path, wait_for_lock=True)
+        if content is not None and was_open_to_others(self._path):
+            _LOG.warning("other users of this computer could read %s, which has your API keys", self._path)
         return {} if content is None else decode_json_object(self._path, content, make_object, None)
 
     def _change(self, edit: Callable[[JsonObject], JsonObject]) -> None:
