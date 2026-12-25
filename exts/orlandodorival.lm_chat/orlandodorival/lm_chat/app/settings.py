@@ -143,7 +143,7 @@ from ._files import (
     replace_if_unchanged,
 )
 from ._lock import lock_file
-from ._settings_merge import OPTIONAL_PROFILE_FIELDS, PROFILE_CHANGES, merge
+from ._settings_merge import OPTIONAL_PROFILE_FIELDS, PROFILE_CHANGES, blank_key, merge
 from .settings_file import SETTINGS_PATH_VARIABLE as SETTINGS_PATH_VARIABLE  # noqa: PLC0414 - for the hosts
 from .settings_file import (
     FileServerSettings,
@@ -601,6 +601,23 @@ class SettingsStore:
     def _change(self, edit: SettingsEdit, attempts: int) -> SettingsLoad:
         load = change_file(self._path, lambda path, before: _edited(path, before, edit), attempts)
         return replace(load, keys_digest=self._keys_digest())
+
+    def old_key(self, name: str, *, blank: bool) -> bool:
+        """Whether the file has an ``api_key`` for the profile ``name``, which is taken out if ``blank``.
+
+        Also where ``load`` does not look (``_settings_merge.blank_key``). Raises as ``change``.
+        """
+
+        def blanked(path: Path, before: bytes | None) -> tuple[bool, bytes | None]:
+            with _problems():  # the log has them since the settings were loaded
+                once = _nothing_twice if blank else _permissions_once
+                data = {} if before is None else decode_json_object(path, before, once, _fix_python_commas)
+            found = blank_key(data, name)
+            return found, encode_json(data, indent=2) if found else None
+
+        if blank:
+            return change_file(self._path, blanked)
+        return blanked(self._path, read_content(self._path, wait_for_lock=True))[0]
 
     def live_server(self) -> LiveServerSettings:
         """Only the field ``live_server`` of the file. Raises as ``load``."""

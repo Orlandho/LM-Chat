@@ -112,11 +112,11 @@ class ProviderKeys:
                 raise ConfigError("it is empty, or has a line break or a hidden character; copy it again")
             if not server:
                 raise ConfigError("the address of its server is not valid")
-            has_old_key = self._is_in_the_settings(name)
+            has_old_key = self._settings.old_key(name, blank=False)
             self._change(with_the_key)
         if has_old_key:
             with _told(f"the new key of {name!r} is saved, but the old one is still in the settings file"):
-                self._blank_in_the_settings(name)
+                self._settings.old_key(name, blank=True)
 
     def remove(self, name: str) -> None:
         """Take the key of the profile ``name`` out of both files. The profile may be gone already.
@@ -128,9 +128,9 @@ class ProviderKeys:
         nothing_done = f"the key of {name!r} was not removed"
         with _told(nothing_done):
             is_saved = name in _keys_of(self._path, self._read(_nothing_twice))
-            has_old_key = self._is_in_the_settings(name)
+            has_old_key = self._settings.old_key(name, blank=False)
             if has_old_key:
-                self._blank_in_the_settings(name)
+                self._settings.old_key(name, blank=True)
         if is_saved:
             half_done = f"the key of {name!r} is out of the settings file, but one is still in {KEYS_FILE}"
             with _told(half_done if has_old_key else nothing_done):
@@ -172,22 +172,6 @@ class ProviderKeys:
             return None, encode_json({**data, _KEYS: changed}, indent=2)
 
         change_file(self._path, edited)
-
-    def _is_in_the_settings(self, name: str) -> bool:
-        """Whether the settings file has a key for the profile ``name``. Raises ConfigError."""
-        return any(p.name == name and p.config.api_key for p in self._settings.load().profiles)
-
-    def _blank_in_the_settings(self, name: str) -> None:
-        """Take ``api_key`` out of the profile ``name`` there, also from the fields of version 1."""
-
-        def blanked(settings: AppSettings) -> AppSettings:
-            profiles = (
-                replace(p, config=replace(p.config, api_key="")) if p.name == name else p
-                for p in settings.profiles
-            )
-            return replace(settings, profiles=tuple(profiles))
-
-        self._settings.change(blanked)
 
 
 @contextlib.contextmanager

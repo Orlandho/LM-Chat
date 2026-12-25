@@ -337,7 +337,8 @@ The CLI says at the start which one it is, and never shows it: `env:` and the na
 - A variable and `api_key` go to the address of the profile, whatever it is, as before. So look at the address and at
   `api_key_env` of the settings that you paste.
 - When you save or remove a key, `api_key` of that profile goes empty in the settings file, so that a key that you
-  removed is gone. That is also so in the fields of version 1. So an LM Chat before 2.2 that uses the same settings
+  removed is gone. That is also so where LM Chat does not look: in the fields of version 1, in a second profile of that
+  name, and in `profile_changes` when the file has its own `profiles`. So an LM Chat before 2.2 that uses the same settings
   file does not have that key any more: it does not know `provider_keys.json`.
 - If only one of the two files could be written, the message says what is left and where. A new key is saved before the
   old one goes, so none is lost.
