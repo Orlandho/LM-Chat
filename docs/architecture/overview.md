@@ -12,11 +12,11 @@ listed for it.
 | Layer | Holds | May import |
 |---|---|---|
 | `domain/` | Frozen values (`Message`, `ToolCall`, `ToolResult`, `SceneOp`s), the `StreamEvent` union, the `LMChatError` hierarchy. Standard library only. | nothing |
-| `providers/` | `ChatProvider` port; `OpenAICompatProvider`, `AnthropicProvider`, `GeminiProvider` (aiohttp). | `domain` |
+| `providers/` | `ChatProvider` port; `OpenAICompatProvider`, `AnthropicProvider`, `GeminiProvider` (aiohttp); `LmStudio`, for its own API: what is in its memory. | `domain` |
 | `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests and the CLI); `UsdFileStage` (a stage opened from a file, with checkpoints and saving); `LayerHistory` (what undo keeps of each layer). | `domain` |
 | `tools/` | `Tool` port; scene tools, `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
 | `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; `ToolExecutor`, the only code that runs a tool; UI events. | `domain`, `providers`, `scene`, `tools` |
-| `app/` | `SettingsStore` and `AppSettings`, `SettingsInUse` (what a program that is open does when they change), `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), owner-only JSON files that are written atomically or only added to, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, `Connection` (connects it, and follows the settings), `WindowApproval` (the question about a change: what it says, and which clicks count) with its `QuestionView` port, `LogView` (the view of an app without a window: the log), `ActivityRecord` (a line of the log for each turn and each tool call), `StatusProbe` (the state of the agent, when asked), `build_services`, the Kit-free composition of the agent graph, `LiveController` (the switch, the token and the state of the MCP server for the open stage) with its `LiveView` port, and `SettingsController` (the settings panel without its drawing: `PanelState` out, clicks in) with its `SettingsView` port. | `domain`, `providers`, `scene`, `tools`, `agent`, `live_server` |
+| `app/` | `SettingsStore` and `AppSettings`, `SettingsInUse` (what a program that is open does when they change), `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), `chat_files` (export a chat to a file of the user and import one, for the window and the command line), owner-only JSON files that are written atomically or only added to, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, `Connection` (connects it, and follows the settings), `WindowApproval` (the question about a change: what it says, and which clicks count) with its `QuestionView` port, `LogView` (the view of an app without a window: the log), `ActivityRecord` (a line of the log for each turn and each tool call), `StatusProbe` (the state of the agent, when asked), `build_services`, the Kit-free composition of the agent graph, `LiveController` (the switch, the token and the state of the MCP server for the open stage) with its `LiveView` port, and `SettingsController` (the settings panel without its drawing: `PanelState` out, clicks in) with its `SettingsView` port. | `domain`, `providers`, `scene`, `tools`, `agent`, `live_server` |
 | `cli/` | The command-line host: the headless `StageSession` API (`open_stage`, `open_session`), the terminal approval gate, the REPL and `--json` output, and `run_python` in the CLI process (off by default). | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
 | `mcp_server/` | The MCP server on a USD file: the scene tools with annotations and structured results, `undo_last`, `save_stage`, and the stdio command. | `domain`, `scene`, `tools`, `agent`, and of `app` only `settings_file.py` |
 | `live_server/` | An MCP server over HTTP for the stage that is open in Omniverse: the protocol, the token and the limits; the `LiveStage` port for its host; `SceneHost`, the scene tools with a `ToolExecutor` of their own; and `Questions`, the gate that asks the user about each change. | `domain`, `scene`, `tools`, `agent` |
@@ -229,9 +229,10 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    window, so the window shows even if the agent cannot start. In an app without an interface
    it creates only the controller, with `LogView`: `kit/_window_setting.py` decides, from the
    setting `/exts/orlandodorival.lm_chat/window` and what the app has. The modules that import
-   `omni.ui` (`kit/window.py`, `kit/settings.py`, `kit/approval.py`, `kit/problems.py`, `kit/live.py`) are then not
-   imported, and `build_services`
+   `omni.ui` (`kit/window.py`, `kit/settings.py`, `kit/approval.py`, `kit/problems.py`, `kit/menu.py`, `kit/live.py`)
+   are then not imported, and `build_services`
    gets no gate, so the rule of the settings answers in its place.
+   With a window, `kit/menu.py` adds its entry to Omniverse's menu Window, if the app has that menu.
    It also creates `LiveController`, and turns the MCP server for the open stage on if the settings say so.
    If that fails, only its tab in the settings of the window says why. With no window, other AIs can only read.
 2. `Connection` then runs `DefaultServiceFactory.build` in a task on Kit's loop. It loads the
@@ -247,7 +248,9 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    The setting `stage_changes` goes with the graph to `ChatController.attach`, which gives it to the
    `SessionApproval` of the gate: it decides before the user is asked.
    `McpHub` goes on trying to start a server that fails: when it runs, the next turn gets a new
-   loop with its tools too. A failure to build
+   loop with its tools too. It is the same with one that is slow: a host where a person waits gives `build_services` a
+   limit, `mcp_grace_s`, and what is not ready by then goes on starting next to the chat. The status says so after
+   "Ready", and `Connection` hears from the hub when that start ends. A failure to build
    closes what was built and shows "Not connected: …" in the window status, and a card; it is not raised.
    The settings are read once. Before each message, `Connection` asks `SettingsInUse` (`app/settings_in_use.py`) whether
    the files changed. Limits and lower permissions go over the same connection (`Services.with_settings`). Another model

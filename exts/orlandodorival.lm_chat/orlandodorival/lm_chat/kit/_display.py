@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""Text for omni.ui widgets. No Kit import, so pytest covers it.
+"""Text for omni.ui widgets, and for the clipboard. No Kit import, so pytest covers it.
 
 A ``ui.Label`` can wrap its text. A button and the header of a ``ui.CollapsableFrame`` cannot, and what does
 not fit in them would be cut without a word, so theirs goes through ``fitted``.
@@ -16,10 +16,13 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from ..tools._text import replace_lone_surrogates
+
 CHARACTER_PX = 7.0
 """How wide a character is, in omni.ui's points, at its usual font size of 14. Most are narrower."""
 
 _SURROGATE = re.compile("[\ud800-\udfff]")
+_CONTROL = re.compile("[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|\r(?!\n)")  # all but the tab and the line breaks
 _CUT = "..."
 
 
@@ -35,6 +38,18 @@ def displayable(text: str) -> str:
         return text
     joined = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
     return _SURROGATE.sub(lambda match: f"\\u{ord(match.group()):04x}", joined)
+
+
+def copyable(text: str) -> str:
+    """``text`` for the clipboard: that of the message, and not how the window shows it.
+
+    So nothing is added, the line breaks stay, and a character that cannot be seen is still itself: emoji and
+    some languages need them. Two things become U+FFFD, the sign for a character that is lost: a lone
+    surrogate, which has no UTF-8 form, and a control character. No message needs one, the window does not
+    show it, and a zero ends the text there. In a terminal, an escape can end the paste, so that what follows
+    it runs, and so does what follows a carriage return without a line feed.
+    """
+    return _CONTROL.sub("\ufffd", replace_lone_surrogates(text))
 
 
 def _characters(text: str) -> int:

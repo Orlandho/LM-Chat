@@ -8,6 +8,7 @@ into items, which a ``Canvas`` draws, in Kit ``window._TranscriptCanvas``. An ``
 - ``CARD``: what the user sent.
 - ``TEXT``: an answer, an error or a notice, which starts with "Note:". The headings "You" and "Assistant" are
   blocks that no item draws: the card says it.
+  What the user sent and the answers have a small button that copies their text (``Item.message``).
 - ``STEPS``: the tool calls and results that follow each other, in one folded line, such as "Read the stage, 2
   steps". The words come from what the tools can do and from how each call ended (``_did``). They are the same
   while a turn runs and when its chat is opened again.
@@ -40,10 +41,12 @@ from ..agent.events import (
     HistoryShortened,
     RetryScheduled,
     RoundStarted,
+    TemperatureLeftOut,
     ToolCallFinished,
     ToolCallStarted,
     TurnFinished,
     answer_notice,
+    left_out_text,
     retry_text,
     shortened_text,
 )
@@ -53,6 +56,7 @@ from ..domain.messages import Message
 from ..domain.tools import ToolEffect
 from ._display import CHARACTER_PX, fitted
 from ._transcript import (
+    ANSWER_WIDGETS,
     CARD_WIDGETS,
     MCP_PREFIX,
     PYTHON_TOOL,
@@ -115,9 +119,17 @@ class Item:
         return self.lead + self.blocks[-1].text
 
     @property
+    def message(self) -> str | None:
+        """The text that "Copy" copies: all of the message, as received up to now. None: it has no button."""
+        block = self.blocks[-1] if self.blocks else None
+        return block.text if block is not None and block.kind in ("user", "assistant") else None
+
+    @property
     def widgets(self) -> int:
         """How many omni.ui widgets the window makes for it, folded."""
-        return CARD_WIDGETS if self.shape is Shape.CARD else 1
+        if self.shape is Shape.CARD:
+            return CARD_WIDGETS
+        return 1 if self.message is None else ANSWER_WIDGETS
 
     def title(self, width: float) -> str:
         """The folded line, in ``width`` points. How many steps there were, and failed, is never cut."""
@@ -291,6 +303,8 @@ class TranscriptPlan:
             self._round_over()
         elif isinstance(event, RetryScheduled):
             self.notice(retry_text(event))
+        elif isinstance(event, TemperatureLeftOut):
+            self.notice(left_out_text(event))
         elif isinstance(event, HistoryShortened):
             self._round_over()  # what the request that did not fit had shown stays above the notice
             self.notice(shortened_text(event))

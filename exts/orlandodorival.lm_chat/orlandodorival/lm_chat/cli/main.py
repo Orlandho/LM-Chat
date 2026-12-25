@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Entry point of the CLI: ``main(argv) -> exit code``.
 
+A command line about the saved chats (``--list-chats`` and so on) goes to ``cli.chats``. The rest is for a
+session on a stage.
+
 Order: parse the options, resolve the settings, open the stage (usd-core is imported
 only then), build the agent with ``cli.session.open_session`` (the same
 ``app.compose.build_services`` as Kit, with the usd-core scene gateway, the terminal
@@ -24,6 +27,10 @@ what the agent did (``app.activity``) goes to stderr too, and only when it is as
 
 Settings that change while the session is open (LMCHAT-126): before each message the runner looks at the
 settings file, with ``app.settings_in_use``, which has the rules. The options of this run stay above the file.
+
+MCP servers that are slow to start (LMCHAT-65): a person at a terminal waits ``MCP_GRACE_S`` for them at most,
+and is told which ones are still starting. With ``--prompt``, or without a terminal, the first message can be
+the only one, so it waits for every server, as long as each may take.
 """
 
 from __future__ import annotations
@@ -45,8 +52,9 @@ from urllib.parse import urljoin
 
 from ..agent.approval import STAGE_CHANGES_NOTES, StageChanges
 from ..app.activity import ACTIVITY_LOGGER
-from ..app.compose import ProviderFactory
+from ..app.compose import MCP_GRACE_S, ProviderFactory
 from ..app.environment import BASE_URL_VARIABLE, NoHomeError, variable
+from ..app.problems import mcp_starting_text
 from ..app.settings import ActivityLog, AppSettings
 from ..app.settings_in_use import SettingsInUse
 from ..domain.errors import ConfigError, LMChatError, SceneUnavailableError
@@ -61,8 +69,9 @@ from ..scene.stopping import (
     stop_signals,
 )
 from ..scene.user_path import expand_user
+from .chats import run_chats
 from .console import EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE, PROMPT, Console
-from .options import PROG, CliOptions, parse_args, resolve_settings
+from .options import PROG, ChatsOptions, CliOptions, parse_args, resolve_settings
 from .output import EventSink, JsonOutput, TextOutput
 from .session import EditableStage, StageSession, open_session, open_stage
 from .terminal import ApprovalPolicy, LineReader, TerminalApprovalGate
@@ -131,6 +140,20 @@ class _LogFormatter(logging.Formatter):
 
 def _wants_record(settings: AppSettings) -> bool:
     return settings.activity_log not in (None, ActivityLog.OFF)
+
+
+@contextlib.contextmanager
+def _warnings_shown(err: TextIO) -> Generator[None]:
+    """Write the warnings and errors that the package logs on ``err``."""
+    handler = logging.StreamHandler(err)
+    handler.setFormatter(_LogFormatter(_LOG_FORMAT))
+    handler.setLevel(logging.WARNING)
+    logger = logging.getLogger(_PACKAGE_LOGGER)
+    logger.addHandler(handler)
+    try:
+        yield
+    finally:
+        logger.removeHandler(handler)
 
 
 @contextlib.contextmanager
@@ -246,6 +269,7 @@ class _Runner:
                 enable_python=self._settings.allow_python,
                 provider_factory=self._provider_factory,
                 environ=self._environ,
+                mcp_grace_s=MCP_GRACE_S if gate.interactive and not options.prompts else None,
             )
         except LMChatError as error:
             sink.notice("error", f"{PROG}: error: could not start the agent: {error}")
@@ -299,6 +323,8 @@ class _Runner:
         settings = self._in_use.settings
         gate.follow(settings.stage_changes)
         await session.change_settings(settings, enable_python=settings.allow_python, reconnect=reconnect)
+        if reconnect and (starting := _starting(session)):
+            sink.notice("settings", starting)
 
     def _banner(self, session: StageSession, gate: TerminalApprovalGate, sink: EventSink) -> None:
         profile = self._settings.profile()
@@ -311,6 +337,8 @@ class _Runner:
             *_allowed_by_the_file(self._options, self._settings),
             f"tools: {', '.join(session.tool_names)}",
         ]
+        if starting := _starting(session):
+            lines.append(starting)
         if variable(BASE_URL_VARIABLE, self._environ) == profile.config.base_url:
             # The key goes there too, so the user sees where. Only the server: the path can hold a key.
             server = redact_url(urljoin(profile.config.base_url, "/")).removesuffix("/")
@@ -332,6 +360,12 @@ class _Runner:
                     "interactive": gate.interactive,
                 }
             )
+
+
+def _starting(session: StageSession) -> str:
+    """One line about the MCP servers that are still starting, if any."""
+    text = mcp_starting_text(session.mcp_servers)
+    return f"{text} /status says which MCP servers run." if text else ""
 
 
 def _settings_text(options: CliOptions) -> str:
@@ -418,6 +452,9 @@ def main(
         options = parse_args(argv, out=out, err=err)
     except SystemExit as stop:
         return _exit_status(stop)
+    if isinstance(options, ChatsOptions):
+        with _warnings_shown(err):
+            return run_chats(options, out, err)
     on_main_thread = threading.current_thread() is threading.main_thread()
     if on_main_thread:
         let_signals_stop_the_start()
@@ -428,13 +465,9 @@ def main(
     in_use, stage = prepared
     runner = _Runner(options, in_use, stage, (inp, out, err), environ=env, provider_factory=provider_factory)
 
-    handler = logging.StreamHandler(err)
-    handler.setFormatter(_LogFormatter(_LOG_FORMAT))
-    handler.setLevel(logging.WARNING)
-    package_logger = logging.getLogger(_PACKAGE_LOGGER)
-    package_logger.addHandler(handler)
     try:
         with (
+            _warnings_shown(err),
             _activity_shown(err, in_use.settings),
             handled_by(runner.on_sigint, [signal.SIGINT] if on_main_thread else []),
             handled_by(runner.on_stop_signal, stop_signals() if on_main_thread else []),
@@ -448,5 +481,3 @@ def main(
             err.write(f"\n{PROG}: {how}\n")
             err.flush()
         return code
-    finally:
-        package_logger.removeHandler(handler)

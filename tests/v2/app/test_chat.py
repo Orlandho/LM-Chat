@@ -456,6 +456,15 @@ async def test_a_chat_goes_on_with_another_connection(app: App) -> None:
     assert Message.assistant("One.") in provider.requests[0].messages
 
 
+async def test_the_mcp_servers_that_are_starting_are_those_of_the_connection_in_use(app: App) -> None:
+    app.connect()
+    app.controller.show_mcp_starting("One is still starting.")
+    assert app.controller.status == "Ready. test-model. One is still starting."
+    app.controller.detach("Connecting...")
+    app.connect()
+    assert app.controller.status == "Ready. test-model"
+
+
 async def test_a_message_waits_for_a_connection_that_is_tried_again(app: App) -> None:
     """``app.connection`` says how to try. ``test_connection.py`` has the rest."""
 
@@ -1128,7 +1137,7 @@ def test_refresh_lists_what_changed_in_the_folder(app: App, monkeypatch: pytest.
     assert app.view.listed == ()
     other = app.manager()
     other.record(SAVED)
-    (app.folder / "broken.json").write_text("{ not json", encoding="utf-8")
+    (app.folder / f"{'d' * 32}.json").write_text("{ not json", encoding="utf-8")
     app.controller.refresh_sessions()
     assert app.view.listed == (other.current.id,)
     (notice,) = app.view.notices()
@@ -1148,7 +1157,7 @@ def test_refresh_lists_what_changed_in_the_folder(app: App, monkeypatch: pytest.
 
 def test_a_damaged_file_does_not_stop_the_start(app: App) -> None:
     app.sessions.record(SAVED)
-    (app.folder / "broken.json").write_text("{ not json", encoding="utf-8")
+    (app.folder / f"{'d' * 32}.json").write_text("{ not json", encoding="utf-8")
     app.restart()
     assert app.controller.history == SAVED
     (moved,) = (app.folder / QUARANTINE_DIR).glob("*.json")

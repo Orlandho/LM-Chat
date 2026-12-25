@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalGate, StageChanges
+from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalGate, StageChanges, TemperatureLeftOut
 from orlandodorival.lm_chat.agent.tool_executor import (
     AUTO_DENIED_TEXT,
     DENIED_TEXT,
@@ -346,12 +346,63 @@ async def test_a_model_that_takes_no_temperature_answers_all_the_same(
     window.provider_factory = create_provider
     await window.open()
     window.write(profiles=_profile(kind=kind, base_url=server.base_url, temperature=0.3))
+    assert not window.connection.refuses_temperature("P", 0.3)
     await window.turn()
     assert window.controller.history[-1].content == "Hello."
     sent = len(server.requests)
     await window.turn()
     assert window.controller.history[-1].content == "Hello."
     assert len(server.requests) == sent + 1  # it does not try again
+    refused = window.connection.refuses_temperature
+    assert [refused("P", 0.3), refused("P", 0.5), refused("Q", 0.3)] == [True, False, False]
+
+    limits = {"kind": kind, "base_url": server.base_url, "max_output_tokens": 77}
+    window.write(profiles=_profile(**limits, temperature=0.3))
+    await window.turn()
+    assert len(server.requests) == sent + 2  # nor with another limit
+    window.write(profiles=_profile(**limits, temperature=0.5))
+    await window.turn()
+    another = server.requests[sent + 2]
+    assert '"temperature": 0.5' in json.dumps(another.body)
+    told = [event for event in window.view.events() if isinstance(event, TemperatureLeftOut)]
+    assert told == [TemperatureLeftOut("m-1", 0.3), TemperatureLeftOut("m-1", 0.5)]
+    window.write(profiles=_profile(**limits, default_model="m-2", temperature=0.5))
+    window.connection.follow_settings()  # as after Apply
+    assert not refused("P", 0.5)  # another model may take it
+    await window.close()
+
+
+LIMITS: dict[str, dict[str, object]] = {
+    "openai_compat": {"temperature": 0.3, "max_tokens": 77},
+    "gemini": {"generationConfig": {"temperature": 0.3, "maxOutputTokens": 77}},
+    "anthropic": {"max_tokens": 77},  # its API takes no temperature
+}
+
+
+@pytest.mark.parametrize("kind", LIMITS)
+async def test_the_limits_of_the_settings_are_in_what_really_goes_out(
+    tmp_path: Path, servers: tuple[FakeServer, FakeServer], kind: str
+) -> None:
+    """From the settings file to the bytes for each kind of server. Without them, the request has neither."""
+    server, _other = servers
+    window = OpenWindow(tmp_path)
+    window.start["profiles"] = _profile(kind=kind, base_url=server.base_url)
+    window.write()
+    window.provider_factory = create_provider
+    await window.open()
+    await window.turn()  # the server knows no such path: only what is asked matters here
+    window.write(
+        profiles=_profile(kind=kind, base_url=server.base_url, temperature=0.3, max_output_tokens=77)
+    )
+    await window.turn()
+    before, after = (request.body for request in server.requests if request.method == "POST")
+    assert before is not None
+    assert after is not None
+    names = LIMITS[kind].keys() | {"temperature"}
+    assert {name: after[name] for name in names if name in after} == LIMITS[kind]
+    usual = {"max_tokens": before.get("max_tokens")} if kind == "anthropic" else {}  # which it always needs
+    assert {name: before[name] for name in names if name in before} == usual
+    assert usual != LIMITS[kind]
     await window.close()
 
 

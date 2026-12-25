@@ -62,7 +62,11 @@ Saved chats (``app.sessions.SessionManager``, when chat history is on):
       offers "Discard and continue", a separate button, for that one action. Clicking
       the original control again only tries to save again, and any other action
       withdraws the offer. Nothing unsaved is dropped without that button.
-    - Opening, deleting and starting a chat are refused while a turn is running.
+    - Opening, deleting, starting, exporting and importing a chat are refused while a turn is running.
+    - ``export_chat`` writes what is on the screen, whether it is saved or not, to a file for the user, and
+      ``import_chat`` saves the chat of such a file as a new one and opens it (``app.chat_files``).
+    - The start shows the newest chat at once. When there are many that it has to read, the older ones come
+      into the list a moment later (``_list_the_rest``).
     - Storage problems (a corrupt file moved to quarantine, a failed save) become
       notices in the transcript; they never raise into the view's callbacks. Neither does a chat
       that the view cannot show: the error is logged and reported in a notice
@@ -84,6 +88,7 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from functools import partial
+from pathlib import Path
 from typing import Protocol
 
 from ..agent.approval import STAGE_CHANGES_NOTES, SessionApproval, StageChanges
@@ -93,6 +98,7 @@ from ..agent.loop import AgentLoop
 from ..domain.errors import ConfigError
 from ..domain.events import StreamError
 from ..domain.messages import Message, Role
+from .chat_files import show_folder, too_large_to_import
 from .history import SessionSummary
 from .problems import END_NOTICES, ModelServer, Problem, Retry, bug_problem, turn_problem
 from .sessions import SessionManager
@@ -102,6 +108,8 @@ __all__ = [
     "CONNECTING",
     "DISCARD_LABEL",
     "END_NOTICES",
+    "EXPORT_NOTE",
+    "IMPORT_NOTE",
     "THINKING",
     "ChatController",
     "ChatView",
@@ -121,6 +129,14 @@ CONNECTING = "Connecting..."
 
 THINKING = "Thinking..."
 """The status while a turn runs."""
+
+EXPORT_NOTE = "It has all that you and the scene said in this chat, and none of the keys of your settings."
+"""What an exported file has: the user may be about to send it to somebody."""
+
+IMPORT_NOTE = (
+    "This chat was imported. The model gets all of it with your next message. What it says that was done or "
+    "approved is only its history."
+)
 
 _CANNOT_SEND = "Cannot send yet."
 _NOT_SENT = "The message was not sent."
@@ -233,6 +249,7 @@ class ChatController:
         self._description = ""  # of the model in use
         self._server = ModelServer()  # the one of the model in use
         self._not_ready = ""  # what the status says in place of "Ready", with a loop: see ``unreachable``
+        self._mcp_starting = ""  # what the status says after "Ready": see ``show_mcp_starting``
         self._shown_idle = ""  # the last status between two turns, with a loop
         self._in_turn = False
         self._saving = False  # the last turn is over, and its task only waits for its save
@@ -245,6 +262,7 @@ class ChatController:
         self._mcp_problem: Problem | None = None
         self._shown_problems: tuple[Problem, ...] = ()
         self._sessions = sessions
+        self._listing: asyncio.Task[None] | None = None  # reads the older chats after the start
         self._refused: Callable[[], bool] | None = None  # what ``discard_and_continue`` would do
         self._approval = SessionApproval() if approval is None else approval
         self._approval.on_change = self._approval_changed
@@ -340,11 +358,14 @@ class ChatController:
         self._show_problems()
 
     def _show_idle(self) -> None:
-        """The status when the user can send: if the model is there, and whether the settings decide alone."""
+        """The status when the user can send: if the model is there, and whether the settings decide alone.
+
+        And which MCP servers are not there yet.
+        """
         text = self._not_ready or f"Ready. {self._description}".strip()
-        note = STAGE_CHANGES_NOTES.get(self._approval.rule)
-        if note and text != CONNECTING:
-            text = f"{text.rstrip('.')}. {note}"
+        if text != CONNECTING:
+            for note in filter(None, (STAGE_CHANGES_NOTES.get(self._approval.rule), self._mcp_starting)):
+                text = f"{text.rstrip('.')}. {note}"
         if not (self._not_ready and text == self._status):
             self.set_status(text)
         self._shown_idle = text
@@ -393,6 +414,7 @@ class ChatController:
         self._description = self._not_ready = ""
         self._server_problem = problem
         self._mcp_problem = None
+        self._mcp_starting = ""
         if show:
             self.set_status(reason)
         self._show_model()
@@ -487,6 +509,11 @@ class ChatController:
             self._mcp_problem = problem
             self._show_problems()
 
+    def show_mcp_starting(self, text: str) -> None:
+        """Have the status say ``text`` after "Ready": which MCP servers are still starting. "": none."""
+        self._mcp_starting = text
+        self._refresh_idle()
+
     def _show_problems(self, *, again: bool = False) -> None:
         problems = self.problems
         if problems == self._shown_problems and not again:
@@ -551,8 +578,12 @@ class ChatController:
 
     def _approval_changed(self) -> None:
         self._show_approval()
+        self._refresh_idle()
+
+    def _refresh_idle(self) -> None:
+        """Show the status between two turns again, because what it says after "Ready" may no longer be so."""
         if self._loop is not None and self._status == self._shown_idle:
-            self._show_idle()  # what it says about the settings may no longer be so
+            self._show_idle()
 
     def _show_model(self) -> None:
         self._render(lambda view: view.show_model(self._description))
@@ -572,6 +603,8 @@ class ChatController:
         self._loop = self._connect_now = None  # nothing can be sent any more
         self.before_message = self.on_ask_again = self.after_turn = self.on_try_again = None
         self.stop()
+        if self._listing is not None:
+            self._listing.cancel()
         self._save_at_exit()
         return running
 
@@ -612,14 +645,26 @@ class ChatController:
         self._replace_history(self._sessions.current.messages)
         if notice:
             self.notify(notice)
+        if self._sessions.incomplete:
+            self._listing = asyncio.ensure_future(self._list_the_rest(self._sessions))
+
+    async def _list_the_rest(self, sessions: SessionManager) -> None:
+        """List the older chats that the start had no time to read, while the user goes on."""
+        await sessions.read_rest_async()
+        if not self._closed:
+            self._refresh(sessions)
 
     def refresh_sessions(self) -> None:
         """Re-read the saved sessions from disk and list them again."""
         self.withdraw_discard()
-        if self._sessions is None:
-            return
+        if self._listing is not None and not self._listing.done():
+            return  # a thread reads them now, and then they are listed
+        if self._sessions is not None:
+            self._refresh(self._sessions)
+
+    def _refresh(self, sessions: SessionManager) -> None:
         try:
-            notice = self._sessions.refresh()
+            notice = sessions.refresh()
         except ConfigError as exc:
             notice = f"Chat history could not be read: {exc}"
         self._show_sessions()
@@ -704,6 +749,46 @@ class ChatController:
         else:
             self._show_sessions()
         return True
+
+    def export_chat(self) -> Path | None:
+        """Write the chat on screen to a file for the user, and say where. None when refused or it failed."""
+        self.withdraw_discard()
+        if self._sessions is None or self._refused_while_busy("export this chat"):
+            return None
+        try:
+            path = self._sessions.export_current(self._history)
+        except ConfigError as exc:
+            self.notify(f"The chat was not exported: {exc}.")
+            return None
+        large = " It is too large to import it again." if too_large_to_import(path) else ""
+        self._show_notice(f"This chat is now also in {path}. {EXPORT_NOTE}{large}")
+        return path
+
+    def import_chat(self, typed: str) -> bool:
+        """Save the chat of the exported file at the path ``typed`` as a new one, and open it.
+
+        False when refused or it failed. If the chat on screen cannot be saved, the new one is just listed.
+        """
+        self.withdraw_discard()
+        if self._sessions is None or self._refused_while_busy("import a chat"):
+            return False
+        try:
+            session = self._sessions.import_file(typed)
+        except ConfigError as exc:
+            self.notify(f"No chat was imported. {exc}.")
+            return False
+        self._show_sessions()
+        if self.open_session(session.id):
+            self.notify(IMPORT_NOTE)
+        return True
+
+    def show_exports(self) -> None:
+        """Open the folder of the exported chats in the file manager of the computer."""
+        if self._sessions is None:
+            return
+        folder = self._sessions.store.exports_directory
+        if not show_folder(folder):
+            self.notify(f"The folder could not be opened from here: {folder}")
 
     def _refused_while_busy(self, action: str) -> bool:
         if not self.busy:

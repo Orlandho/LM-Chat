@@ -305,7 +305,11 @@ Limits of the design:
    `--enable omni.kit.uiapp --enable omni.ui`. If the SDK does not have `omni.kit.uiapp`, Kit downloads it
    from NVIDIA's extension registry, so the first start needs internet access.
 3. The **LM Chat** window opens and connects to the provider in
-   [your settings](docs/CONFIGURATION.md), LM Studio by default.
+   [your settings](docs/CONFIGURATION.md), LM Studio by default. If you close it, **Window > LM Chat** opens it
+   again.
+
+**Chats** has the saved chats. There, **Export this chat** writes the open one to a file, and **Import a chat** adds
+the chat of such a file, also from another computer: [how](docs/CONFIGURATION.md#export-and-import-a-chat).
 
 The CLI and the MCP server also run from the ZIP, on Python 3.11 to 3.14 with `usd-core` and, for the CLI,
 `aiohttp` or, for the server, `mcp`. Set `PYTHONPATH` to the inner folder, `orlandodorival.lm_chat`.

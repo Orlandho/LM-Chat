@@ -34,7 +34,8 @@ A model that is not there yet (LMCHAT-105)
     ask first: its first message goes out at once, and tells.
 
 What is wrong is told in a card too (``app.problems``): why there is no connection, and which MCP servers did
-not start. "Try again" on it comes back to ``_try_again``.
+not start. "Try again" on it comes back to ``_try_again``. A server that is still starting is no problem yet:
+the status says it after "Ready", until that start ends (LMCHAT-65).
 
 Settings that change while the window is open (LMCHAT-126)
     ``ServiceFactory.in_use`` has the settings that a graph is built with, if they are those of the user.
@@ -60,7 +61,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import replace
 from typing import Any, Protocol
 
@@ -71,7 +72,7 @@ from ..tools._text import reveal_hidden
 from .activity import flat_line
 from .chat import CONNECTING, ChatController
 from .compose import NoModelsError, Services, Sleep, close_resources
-from .problems import ModelServer, Retry, connection_problem, mcp_problem
+from .problems import ModelServer, Retry, connection_problem, mcp_problem, mcp_starting_text
 from .settings import AppSettings, SettingsEdit, SettingsLoad, SettingsStore
 from .settings_in_use import SettingsChange, SettingsInUse, Waiting
 from .status import is_unreachable, never_got_there
@@ -132,7 +133,9 @@ def _waiting_can_help(error: LMChatError) -> bool:
 class Connection:
     """The agent graph in use, and the tries to build one. One at a time.
 
-    ``approval`` is the gate that every graph gets. ``sleep`` waits between the tries.
+    ``approval`` is the gate that every graph gets. ``sleep`` waits between the tries. ``on_mcp_servers`` is
+    called when a graph is there, and when an MCP server of it that was not ready runs or has failed: for a
+    host that shows how they are doing.
     """
 
     def __init__(
@@ -157,6 +160,7 @@ class Connection:
         self._heard = 0  # how many times a turn got an answer
         self._clicked_in_turn = False  # so the approvals may not be those of ``in_use``
         self._closing: asyncio.Task[None] | None = None
+        self.on_mcp_servers: Callable[[], None] | None = None
         controller.before_message = self.follow_settings
         controller.on_ask_again = self._ask_again
         controller.after_turn = self._after_turn
@@ -198,6 +202,7 @@ class Connection:
             turn = self._controller.close()
             self._cancel_tries()
             services, self._services = self._services, None
+            self.on_mcp_servers = None  # who set it may hold this object
             # The releases of replaced graphs are awaited, not cancelled.
             self._closing = asyncio.ensure_future(_release((turn, *self._running), services))
         return self._closing
@@ -246,12 +251,15 @@ class Connection:
         if (in_use := factory.in_use) is not None and services.with_settings is not None:
             # A change that needs no other connection can have come while this try ran, also "Ask again".
             services = services.with_settings(in_use.settings)
+        if services.status is not None:  # before "Ready", which says it too
+            self._controller.show_mcp_starting(mcp_starting_text(services.status.mcp_servers))
         self._use(services)
         if services.notice:
             self._controller.notify(services.notice)
         if services.status is not None:
             self._controller.show_mcp_problem(mcp_problem(services.status.mcp_servers))
             services.status.on_late_start(self._mcp_server_started)
+        self._tell_mcp_servers()
         self._follow()  # also for a message that waits: its turn has not begun
         if services.unasked and self._counts(number):
             await self._ask_before_ready(number)
@@ -277,11 +285,17 @@ class Connection:
     def _server(self) -> ModelServer:
         return (None if self._factory is None else self._factory.server) or ModelServer()
 
-    def _mcp_server_started(self) -> None:
-        """One that did not start runs at last."""
+    def _mcp_server_started(self, runs: bool) -> None:
+        """One that was not ready when the graph was built runs at last, or its first start failed."""
         status = None if self._services is None else self._services.status
         if status is not None:
-            self._controller.show_mcp_problem(mcp_problem(status.mcp_servers), is_news=False)
+            self._controller.show_mcp_starting(mcp_starting_text(status.mcp_servers))
+            self._controller.show_mcp_problem(mcp_problem(status.mcp_servers), is_news=not runs)
+            self._tell_mcp_servers()
+
+    def _tell_mcp_servers(self) -> None:
+        if self.on_mcp_servers is not None:
+            self.on_mcp_servers()
 
     async def _ask(self, number: int) -> None:
         """Ask the server of the model in use whether it is there, for the ``connect`` of this ``number``."""
@@ -389,6 +403,10 @@ class Connection:
             self._reason = ""  # so that the status says it again if it is the same one
             self._controller.set_status(CONNECTING)
             self._next_try(self._factory)
+
+    def refuses_temperature(self, profile: str, temperature: float) -> bool:
+        """Whether the model in use refused that ``temperature`` of the profile with that name."""
+        return self._services is not None and self._services.refuses_temperature(profile, temperature)
 
     # Settings that change
 

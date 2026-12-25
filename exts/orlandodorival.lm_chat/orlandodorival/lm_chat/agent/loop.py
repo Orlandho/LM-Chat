@@ -94,6 +94,8 @@ class AgentLoop(Protocol):
         9. A request that would be over a limit goes without the text of old tool results, and with
            the oldest turns as an outline if that is not enough. HistoryShortened says so when
            more is left out than before. A call never goes without its result.
+        10. A request that the model refuses because of its temperature is sent again without it, after
+           TemperatureLeftOut, and so is every later one.
     """
 
     def run_turn(self, history: Sequence[Message], user_message: Message) -> AsyncIterator[AgentEvent]:

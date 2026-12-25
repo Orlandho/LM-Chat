@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import importlib
 import json
 import shutil
 import tempfile
@@ -18,7 +19,7 @@ import weakref
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import omni.kit.app
 import omni.kit.test
@@ -37,9 +38,10 @@ from ...domain.messages import Message, ToolCall
 from ...domain.tools import ToolEffect
 from ...providers.base import ChatRequest
 from ...tools.base import Tool
+from .. import _clipboard
 from .. import window as window_module
 from ..approval import SCROLLS_TEXT
-from ..window import NO_MODEL, ChatWindow
+from ..window import NO_MODEL, NOT_COPIED, ChatWindow
 from .test_settings import seen_widgets
 from .test_smoke import (
     FakeServiceFactory,
@@ -64,6 +66,7 @@ def _path(kind: str, identifier: str) -> str:
 _FOLD = _path("CollapsableFrame", "lm_chat_fold")
 _PROMPT = _path("StringField", "lm_chat_prompt")
 _APPROVE = _path("Button", "lm_chat_approval_approve")
+_COPY = _path("Button", "lm_chat_copy")
 _SHOW_IT = _path("Button", "lm_chat_show_question")
 _OTHER = "LM Chat test, the window in front"
 
@@ -268,6 +271,63 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         self.assertAlmostEqual(card.computed_height, text.computed_height, delta=2)
         self.assertAlmostEqual(answer.screen_position_x, column.screen_position_x, delta=2)
 
+    async def test_copy_takes_the_whole_text_of_one_message(self) -> None:
+        """Only after a click. A small button says which one was copied last, until its text goes on."""
+        answer = "Two steps:\n\n    1. Raise it ## 10 cm\n    2. Save."
+        copied: list[str] = []
+
+        def copy(text: str) -> bool:
+            copied.append(text)
+            return True
+
+        with patch.object(_clipboard, "copy", copy):
+            await self._connect(ScriptedProvider([_text_round(answer)]))
+            await self._chat(_LONG)
+            await self._resize(_NARROW)
+            self.assertEqual(copied, [])
+            card, below = (found.widget for found in ui_test.find_all(_COPY))
+            (text,) = (rectangle for rectangle in _widgets("Rectangle") if rectangle.name == "user")
+            self.assertLessEqual(card.screen_position_x + card.computed_width, text.screen_position_x + 1)
+            (label,) = (label for label in _widgets("Label") if label.text == answer)
+            bottom = label.screen_position_y + label.computed_height
+            self.assertGreaterEqual(below.screen_position_y, bottom - 1)
+
+            for place, message in ((1, answer), (0, _LONG), (1, answer)):
+                button, other = (below, card) if place else (card, below)
+                button.scroll_here_y(0.5)
+                await ui_test.human_delay(10)
+                await ui_test.find_all(_COPY)[place].click()
+                await ui_test.human_delay(10)
+                self.assertEqual(copied[-1], message)
+                self.assertEqual((button.checked, button.tooltip), (True, "Copied"))
+                self.assertEqual((other.checked, other.tooltip), (False, "Copy"))
+        self.assertEqual(len(copied), 3)
+        self.assertEqual([kind for kind, _ in self._window.transcript()][-1], "assistant")
+
+    async def test_the_clipboard_of_the_computer_gets_the_text(self) -> None:
+        """The real one. What the user had in it is there again after the test."""
+        text = "Two lines,\n\tcaf\u00e9 \U0001f600."
+        name = "omni.kit.clipboard"
+        omni.kit.app.get_app().get_extension_manager().set_extension_enabled_immediate(name, True)
+        clipboard = importlib.import_module(name)
+        before = clipboard.paste()
+        try:
+            self.assertTrue(_clipboard.copy(text))
+            await ui_test.human_delay()
+            self.assertEqual(clipboard.paste().replace("\r\n", "\n"), text)
+        finally:
+            clipboard.copy(before or "")
+
+    async def test_the_user_is_told_when_nothing_was_copied(self) -> None:
+        """The note comes after the click, which is inside the container that gets it."""
+        await self._connect(ScriptedProvider([_text_round("Raised.")]))
+        await self._chat("Raise it")
+        with patch.object(_clipboard, "copy", Mock(return_value=False)):
+            await ui_test.find_all(_COPY)[-1].click()
+            await ui_test.human_delay(10)
+        self.assertEqual(self._window.transcript()[-1], ("notice", NOT_COPIED))
+        self.assertEqual([found.widget.checked for found in ui_test.find_all(_COPY)], [False, False])
+
     async def test_nothing_is_cut_in_a_narrow_window(self) -> None:
         """Everything that the window can show at once, 320 points wide."""
         call = ToolCall("c1", "apply_scene_ops", "{}")
@@ -285,6 +345,21 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         await ui_test.find(_path("Button", f"lm_chat_delete_{chat}")).click()
         await ui_test.human_delay(10)
         self.assertIsNotNone(ui_test.find(_path("Button", f"lm_chat_confirm_delete_{chat}")))
+        self._assert_nothing_is_cut()
+
+    async def test_export_and_import_fit_in_a_narrow_window(self) -> None:
+        """The path of the export, the hint, the field and the buttons, 320 points wide."""
+        await self._connect(ScriptedProvider([_text_round("Done.")]))
+        await self._chat(_LONG)
+        await self._resize(_NARROW)
+        for button in ("lm_chat_chats", "lm_chat_export", "lm_chat_import"):
+            await ui_test.find(_path("Button", button)).click()
+            await ui_test.human_delay(10)
+        self.assertTrue(self._window.import_shown())
+        self.assertNotEqual(self._window.exported_path(), "")
+        self.assertGreater(
+            ui_test.find(_path("StringField", "lm_chat_import_path")).widget.computed_width, 100
+        )
         self._assert_nothing_is_cut()
 
     async def test_a_question_is_whole_in_a_narrow_window(self) -> None:

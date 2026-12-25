@@ -153,11 +153,22 @@ def test_a_button_looks_different_while_no_click_counts() -> None:
         assert _color(f"{button}:disabled", "background_color") != _color(button, "background_color")
 
 
-def test_the_gear_is_a_white_drawing_in_the_folder_that_the_extension_ships() -> None:
+def test_the_mark_of_what_was_copied_is_another_color_and_both_can_be_seen() -> None:
+    images = [_color(f"Button.Image::copy{state}", "color") for state in ("", ":checked")]
+    assert len(set(images)) == 2
+    for background in (
+        _color("Button::copy", "background_color"),
+        _color("Button::copy:hovered", "background_color"),
+    ):
+        assert all(_contrast(image, background) >= 3 for image in images)  # WCAG 2.2, for a drawing
+
+
+@pytest.mark.parametrize(("path", "name"), [(theme.SETTINGS_ICON, "settings"), (theme.COPY_ICON, "copy")])
+def test_an_icon_is_a_white_drawing_in_the_folder_that_the_extension_ships(path: str, name: str) -> None:
     """Kit reads it from ``data/``, which is in the ZIP, and not in the Python package."""
-    icon = Path(theme.SETTINGS_ICON)
-    assert icon == (EXT_ROOT / "data" / "settings.svg").resolve()
-    assert "\\" not in theme.SETTINGS_ICON
+    icon = Path(path)
+    assert icon == (EXT_ROOT / "data" / f"{name}.svg").resolve()
+    assert "\\" not in path
     drawing = ElementTree.fromstring(icon.read_text(encoding="utf-8"))  # noqa: S314 - our own file
     assert drawing.tag == "{http://www.w3.org/2000/svg}svg"
     assert (drawing.get("stroke"), drawing.get("fill")) == ("#ffffff", "none")

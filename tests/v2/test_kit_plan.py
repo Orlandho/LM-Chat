@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import ast
 import asyncio
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from pathlib import Path
 
 import pytest
 
@@ -25,13 +26,19 @@ from orlandodorival.lm_chat.agent import (
     TurnEndReason,
     TurnFinished,
 )
+from orlandodorival.lm_chat.agent.events import CUT_TEXTS
 from orlandodorival.lm_chat.app.chat import ChatController
+from orlandodorival.lm_chat.app.history import ChatSession, HistoryStore
 from orlandodorival.lm_chat.app.log_view import LogView
 from orlandodorival.lm_chat.domain import (
+    CutBy,
+    Done,
+    FinishReason,
     Message,
     ProviderErrorKind,
     ReasoningDelta,
     StreamError,
+    StreamEvent,
     TextDelta,
     ToolCall,
     ToolEffect,
@@ -142,17 +149,55 @@ def _steps(*steps: tuple[str, bool]) -> Item:
     return item
 
 
-async def _chat(*scripts: Script, tools: Sequence[FakeTool] = ()) -> tuple[Paper, ChatController]:
-    """One turn, with everything approved."""
-    paper = Paper()
+def _controller(paper: Paper, *scripts: Script, tools: Sequence[FakeTool] = ()) -> ChatController:
+    """A connected window that draws on ``paper``. Everything is approved."""
     controller = ChatController()
     controller.bind_view(PlanView(TranscriptPlan(paper)))
     settings = AgentSettings("test-model", "You are a test assistant.")
     controller.attach(ToolCallingAgentLoop(FakeProvider(*scripts), tools, FakeGate(), None, settings), "m")
+    return controller
+
+
+async def _chat(*scripts: Script, tools: Sequence[FakeTool] = ()) -> tuple[Paper, ChatController]:
+    """One turn."""
+    paper = Paper()
+    controller = _controller(paper, *scripts, tools=tools)
     turn = controller.submit("Make the table higher")
     assert turn is not None
     await asyncio.wait_for(turn, TIMEOUT_S)
     return paper, controller
+
+
+async def test_an_answer_that_was_cut_says_so_now_and_in_the_saved_chat(tmp_path: Path) -> None:
+    half = "The robot has"
+    cut = [TextDelta(half), Done(Message.assistant(half), FinishReason.LENGTH)]
+    paper, controller = await _chat(cut)
+    lines = ["card: Make the table higher", f"text: {half}", f"text: Note: {CUT_TEXTS[CutBy.OUTPUT_LIMIT]}"]
+    assert paper.lines() == lines
+
+    HistoryStore(tmp_path).save(ChatSession("a", "A", 1.0, 2.0, controller.history))
+    again = Paper()
+    TranscriptPlan(again).show_messages(HistoryStore(tmp_path).load("a").messages)
+    assert again.lines() == lines
+
+
+async def test_an_answer_that_the_user_stopped_says_nothing_about_its_length() -> None:
+    shown = asyncio.Event()
+
+    async def half_an_answer() -> AsyncIterator[StreamEvent]:
+        yield TextDelta("The robot has")
+        shown.set()
+        await asyncio.Event().wait()
+
+    paper = Paper()
+    controller = _controller(paper, half_an_answer)
+    turn = controller.submit("How many?")
+    assert turn is not None
+    await asyncio.wait_for(shown.wait(), TIMEOUT_S)
+    controller.stop()
+    await asyncio.wait([turn], timeout=TIMEOUT_S)
+    assert paper.lines() == ["card: How many?", "text: The robot has", "text: Note: Stopped by the user."]
+    assert not any(message.cut_by for message in controller.history)
 
 
 # The folded line of the steps
@@ -467,9 +512,9 @@ def _labels(blocks: Sequence[Block]) -> int:
 
 def test_a_chat_with_tool_calls_has_fewer_widgets_than_before() -> None:
     chat = _turn(3) * (MAX_BLOCKS // 10)
-    assert (_labels(chat), _widgets(chat)) == (320, 192)
-    assert _widgets(_turn(1)) == _labels(_turn(1)) == 6
-    assert _widgets(_turn(20)) == 6  # one line, however many calls: before, 44
+    assert (_labels(chat), _widgets(chat)) == (320, 288)
+    assert (_labels(_turn(1)), _widgets(_turn(1))) == (6, 9)
+    assert _widgets(_turn(20)) == 9  # one line, however many calls: before, 44
     assert _widgets(_turn(0, "x" * 100_000)) == _widgets(_turn(0))  # nor does the length count
 
 
@@ -487,6 +532,27 @@ def test_the_window_never_has_more_widgets_than_before(turn: list[Block]) -> Non
         most = max(most, _widgets(shown))
         shown += turn
     assert most <= MAX_WIDGETS == 400
+
+
+def test_what_copy_takes_is_the_whole_text_of_a_message_and_no_other_line_has_it() -> None:
+    long = "First line.\n\n    second = 'half \ud83d'\r\n\tthird\u200b " * 2_000
+    messages = [
+        Message.user("  Look\n"),
+        Message.assistant("I look.", tool_calls=(_call("find_prims"),)),
+        Message.tool(_result("find_prims")),
+        Message.assistant(long),
+        Message.user("Never answered"),
+    ]
+    copied = [(item.shape, item.message) for item in items_of(saved_blocks(messages))]
+    assert copied == [
+        (Shape.CARD, "  Look\n"),
+        (Shape.TEXT, "I look."),
+        (Shape.STEPS, None),
+        (Shape.TEXT, long),
+        (Shape.CARD, "Never answered"),
+        (Shape.TEXT, None),  # the notice that the turn did not finish
+    ]
+    assert Item(Shape.TEXT).message is None
 
 
 def test_a_chat_that_got_too_long_is_drawn_again_from_its_newest_turns() -> None:
@@ -532,6 +598,9 @@ def test_the_window_makes_as_many_widgets_as_the_plan_counts() -> None:
             made[f"{owner.name}.{method.name}"] = len(widgets)
     label = made["_Text._draw_label"]
     assert made["_Text.__init__"] == 0
-    assert Item(Shape.TEXT).widgets == label == 1
-    assert Item(Shape.CARD).widgets == made["_Text._draw_card"] + label == 4
+    copy = made["_Text._draw_copy"]
+    card, answer = items_of([*user_blocks("Hi"), *answer_blocks("Hello")])
+    assert Item(Shape.TEXT).widgets == label == copy == 1
+    assert card.widgets == made["_Text._draw_card"] + label + copy == 5
+    assert answer.widgets == made["_Text._draw_answer"] + label + copy == 3
     assert Item(Shape.STEPS).widgets == Item(Shape.THOUGHT).widgets == made["_Fold.__init__"] == 1

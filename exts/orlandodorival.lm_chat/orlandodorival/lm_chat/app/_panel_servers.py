@@ -71,6 +71,8 @@ def add_server_list(
 def _how_it_is(state: McpServerState | None) -> str:
     if state is None:
         return "Not started"
+    if state.starting:
+        return "Still starting"
     if not state.runs:
         return "Not running. The log says why"
     return "Running, 1 tool" if state.tools == 1 else f"Running, {state.tools} tools"

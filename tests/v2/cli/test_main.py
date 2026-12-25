@@ -14,6 +14,7 @@ import io
 import json
 import logging
 import signal
+import sys
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
@@ -21,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from orlandodorival.lm_chat.agent import CutBy, HistoryShortened
-from orlandodorival.lm_chat.agent.events import CUT_TEXTS, UNSENT_TEXT, shortened_text
+from orlandodorival.lm_chat.agent.events import CUT_TEXTS, LONGEST_ANSWER, UNSENT_TEXT, shortened_text
 from orlandodorival.lm_chat.app.activity import ACTIVITY_LOGGER
 from orlandodorival.lm_chat.cli import main as cli_main
 from orlandodorival.lm_chat.cli.console import (
@@ -46,8 +47,10 @@ from orlandodorival.lm_chat.domain import (
     TextDelta,
 )
 from orlandodorival.lm_chat.providers import ChatProvider, ModelInfo, ProviderConfig
+from orlandodorival.lm_chat.tools.mcp import kill_all_now
 
 from ..agent.fakes import FakeProvider, Script, error_round, text_round, tool_round
+from ..tools.test_mcp import SERVER as MCP_SERVER
 from .helpers import (
     CRATE,
     CREATE_CRATE,
@@ -504,6 +507,41 @@ def test_a_retry_in_json(tmp_path: Path) -> None:
     ]
 
 
+NO_TEMPERATURE = StreamError(ProviderErrorKind.BAD_REQUEST, "Unsupported value: 'temperature'", 400)
+
+
+def _cool(run: Run) -> FakeProvider:
+    """Give the profile of ``run`` a temperature, which the model does not take."""
+    settings = json.loads(run.settings.read_text(encoding="utf-8"))
+    settings["profiles"][0]["temperature"] = 0.3
+    run.settings.write_text(json.dumps(settings), encoding="utf-8")
+    return run.provider
+
+
+def test_a_temperature_that_the_model_refuses_is_said_once(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider([NO_TEMPERATURE], text_round("One."), text_round("Two.")))
+    provider = _cool(run)
+
+    assert run("--prompt", "hi", "--prompt", "again") == EXIT_OK
+
+    assert [request.temperature for request in provider.requests] == [0.3, None, None]
+    said = "does not take the temperature of the settings"
+    assert run.err.getvalue().count(said) == 1
+    assert f'[The model "m-1" {said}, 0.3, so it is not used.]\n' in run.err.getvalue()
+    assert said not in run.out.getvalue()
+
+
+def test_a_refused_temperature_in_json(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider([NO_TEMPERATURE], text_round("Done.")))
+    model = _cool(run)
+
+    assert run("--prompt", "hi", "--json") == EXIT_OK
+
+    assert [line for line in run.json_lines() if line["type"] == "temperature_left_out"] == [
+        {"type": "temperature_left_out", "model": model.requests[0].model, "temperature": 0.3}
+    ]
+
+
 FULL = StreamError(ProviderErrorKind.CONTEXT_LENGTH, "prompt is too long", 400)
 LONG_TURN = text_round("x" * 50_000)
 
@@ -548,6 +586,14 @@ def test_a_cut_answer_in_json(tmp_path: Path) -> None:
 
     finished = next(line for line in run.json_lines() if line["type"] == "turn_finished")
     assert (finished["answer"], finished["cut_by"]) == ("The robot", "output_limit")
+
+
+def test_a_limit_that_leaves_no_room_for_an_answer_says_where_to_change_it(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider([StreamError(ProviderErrorKind.OUTPUT_LIMIT, "no text came")]))
+
+    assert run("--prompt", "hi") == EXIT_ERROR
+
+    assert f"[You can change that limit with {LONGEST_ANSWER}.]\n" in run.err.getvalue()
 
 
 def test_a_declined_turn_says_that_it_is_not_sent_again(tmp_path: Path) -> None:
@@ -1436,3 +1482,79 @@ def test_status_says_how_the_agent_is_doing(tmp_path: Path, output: tuple[str, .
         return
     shown = "Model m-1: not connected (cannot reach\\u001b[2J it)\nMCP servers: none\nChanges not saved: "
     assert [text[:3] for text in run.err.getvalue().split(shown)[1:]] == ["no\n", "yes"]
+
+
+# MCP servers that are slow to start (LMCHAT-65) --------------------------------------------------
+
+
+STARTING = (
+    'The MCP server "slow" is still starting. Once it is ready, its tools come with your next message. '
+    "/status says which MCP servers run."
+)
+
+
+def _with_mcp_server(run: Run, tmp_path: Path, model: str = "m-1") -> None:
+    server = {
+        "name": "slow",
+        "command": sys.executable,
+        "args": ["-I", MCP_SERVER, "modern", str(tmp_path / "pid")],
+    }
+    write_settings(run.settings, model, mcp_servers=[server])
+
+
+def _wait_for_no_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whoever is not to wait for a server that is not ready does not wait at all."""
+    monkeypatch.setattr(cli_main, "MCP_GRACE_S", 0.0)
+
+
+@pytest.mark.parametrize("output", [(), ("--json",)], ids=["text", "json"])
+def test_a_person_at_a_terminal_does_not_wait_for_a_slow_mcp_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: tuple[str, ...]
+) -> None:
+    """The server never gets ready here. The second message comes after another model in the settings."""
+    _wait_for_no_server(monkeypatch)
+    (tmp_path / "pid.hold").touch()
+
+    async def another_model() -> AsyncIterator[StreamEvent]:
+        _with_mcp_server(run, tmp_path, "m-2")
+        for event in text_round("One."):
+            yield event
+
+    provider = FakeProvider(another_model, text_round("Two."))
+    run = Run(tmp_path, provider, stdin=Terminal("/status\nHi\nHi\n/quit\n"))
+    _with_mcp_server(run, tmp_path)
+
+    assert run(*output) == EXIT_OK
+
+    assert [request.model for request in provider.requests] == ["m-1", "m-2"]
+    assert not any("mcp__" in name for request in (0, 1) for name in offered_tools(provider, request))
+    lines = run.err.getvalue().splitlines()
+    assert lines[lines.index(STARTING) - 1].startswith("tools: ")
+    if output:
+        (status,) = (line for line in run.json_lines() if line["type"] == "status")
+        assert (status["mcp_servers"], status["mcp_servers_starting"]) == ({"slow": False}, ["slow"])
+        notices = [line["message"] for line in run.json_lines() if line["type"] == "settings"]
+        assert notices[-1] == STARTING
+    else:
+        assert "MCP servers: slow is still starting" in lines
+        assert lines.count(STARTING) == 2  # also with the connection to the other model
+    assert "skipped" not in run.err.getvalue()  # nothing failed
+    assert kill_all_now() == 0
+
+
+@pytest.mark.parametrize(
+    ("options", "stdin"),
+    [(("--prompt", "Hi"), Terminal), ((), io.StringIO)],
+    ids=["--prompt", "no terminal"],
+)
+def test_a_script_waits_for_every_mcp_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: tuple[str, ...], stdin: type[io.StringIO]
+) -> None:
+    """Its first message can be the only one."""
+    _wait_for_no_server(monkeypatch)
+    provider = FakeProvider(text_round("Hello."))
+    run = Run(tmp_path, provider, stdin=stdin("Hi\n"))
+    _with_mcp_server(run, tmp_path)
+    assert run(*options) == EXIT_OK
+    assert "mcp__slow__echo" in offered_tools(provider)
+    assert "still starting" not in run.err.getvalue()

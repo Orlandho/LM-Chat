@@ -79,7 +79,8 @@ Who enforces it:
     place for about half a second, and only if it is still there. Until then they are off. A click for an earlier
     question does nothing. No key answers a question, and nothing is chosen in advance. A question that follows
     another one in the same turn comes up in its place, so its first line says so, and what the answer to that one was.
-  - **What says no.** Deny, and closing the window while it asks. The question also goes away, and nothing runs, when
+  - **What says no.** Deny, and closing the window while it asks, also with its entry in Omniverse's menu Window
+    (`kit/menu.py`, LMCHAT-137). The question also goes away, and nothing runs, when
     the turn is stopped, the time to answer runs out, the extension closes, or another stage is opened (not for an
     MCP call, which does not act on the stage). So it does when the user goes to the settings and chooses to refuse
     changes, or turns Python off while it asks about Python code.
@@ -159,6 +160,12 @@ Who enforces it:
   - "Test" and "Find models" contact only the server that the button names, only after a click, and only for its list of
     models (`app/model_check.py`). With an address whose server cannot be named, both are off. They send it the key on
     the screen. What the server says is not in the answer, because it could quote a part of the key.
+  - If that list says that the server is LM Studio, they also ask it which models it has in its memory
+    (`app/model_memory.py`), at the same address and with the same key. "See what is loaded" asks only that, and is there
+    without a test only for the usual address of LM Studio. "Free memory" is the one thing in the panel that changes
+    something in the server of a model: it takes one model out of its memory, after a second click that says that another
+    program could be using it. Only these clicks reach that code: no tool, no text of a model and no MCP message does.
+    The name of a model comes from the server, so it is in quotes and on one line in each sentence.
   - Another server in the address of a built-in cloud service makes a new profile, so the key of that service, and its
     variable, do not go there.
 - **The rule where there is nobody to ask** (`agent/approval.py`, `RuleApproval`; LMCHAT-103). A host
@@ -535,7 +542,10 @@ Other limits:
   (30 s per request, or half of the setting if that is more); stopping a server that failed comes after it.
   `initialize` is tried
   too when the version probe has no answer in 5 s. 600 s upper bound per call. If the start is
-  cancelled, every server is stopped. A server that failed to start is tried again after 5 s, then
+  cancelled, every server is stopped. The window, and the CLI at a terminal, wait 8 s at most for a server that is
+  not ready: it goes on starting, within the same limit. Until it is ready it offers no tool, so a call of one, for
+  example in an old chat, is refused as unknown. Closing or connecting again stops it, with the processes that it
+  started. A server that failed to start is tried again after 5 s, then
   after twice as long each time, up to every 300 s: about 16 times in the first hour, and then 12
   an hour. After 3 starts in a row that ended because that time ran out, it is not tried again. A server
   that went down is restarted by the next call of one of its tools, at most 3
@@ -581,6 +591,26 @@ Other limits:
   those cases the step keeps the whole layer. So do the scene operations after a `run_python`,
   because its code can have left a listener that edits the stage. If a layer cannot be put back
   exactly, the undo fails with an error.
+
+## Imported chats
+
+An exported chat can come from somebody else, so what it says is input from outside (`app/chat_files.py`, LMCHAT-57):
+
+- LM Chat reads one regular file of up to 10 MB, with up to 50,000 messages and tool calls, 5,000 in one turn. Anything
+  else is refused, and the saved chats stay as they were.
+- The window does not look at a path that names another computer, such as `\\server\share\chat.json`. Somebody else can
+  have written the path that you paste, and Windows may send your credentials (NTLM) to that computer. `--import-chat`
+  of the command line takes it.
+- No path in the file is used. The chat gets a new id, so it cannot take the place of another one.
+- What it says that was done or approved is only its history. An approval for the session ends when the chat opens, and
+  each change is asked as in any chat. With `stage_changes` `approve-writes`, plain changes are made without asking here
+  too.
+- The model gets all of it with the next message, and it can hold instructions to the model, written as if the user had
+  said them or as the result of a tool. The mark "Untrusted output" is only there if the file has it. So import only the
+  chats of people that you trust.
+
+An exported file has no key of the settings, because no saved chat has one. It has what the user typed and what the
+scene and the tools said.
 
 ## Secrets
 
@@ -636,8 +666,8 @@ Other limits:
   through a proxy. The user and the password of a proxy go only to the proxy, and they are in no error,
   log or `repr`; an error page of the proxy is redacted. `~/.netrc` is not read, because aiohttp would send
   a password from it to the model server.
-- The settings file, `provider_keys.json`, the chat session files and the index of their titles, `index.cache`,
-  have mode `0o600` in a `0o700` directory (`app/_files.py`). They are written atomically, except that a save
+- The settings file, `provider_keys.json`, the chat session files, those that you export and the index of their titles,
+  `index.cache`, have mode `0o600` in a `0o700` directory (`app/_files.py`). They are written atomically, except that a save
   adds a line at the end of its chat. Two processes that share the folder never use the same temporary file. On
   Windows these modes are best effort; the files live in the user's profile.
 - **Keys in a file are plain text,** in `provider_keys.json` and in the settings file. The permissions of the file keep

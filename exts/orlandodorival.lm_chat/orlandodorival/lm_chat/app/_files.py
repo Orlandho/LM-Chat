@@ -49,7 +49,8 @@ FILE_MODE = 0o600
 STALE_TEMP_AGE_S = 60.0  # a write takes milliseconds: an older temporary file was abandoned
 TAIL_BYTES = 4096  # how much of the end of a file ``FileEnd`` holds
 # The names write_atomic uses. Up to 2.0.1 they had no random part, and up to 2.0.2 all were ``.json``.
-_TEMP_NAME = re.compile(r"\..+\.(?:json|jsonl|cache)\.\d+(?:\.[0-9a-f]{32})?\.tmp")
+_TEMP_NAME = re.compile(r"\..+\.(?:json|jsonl|cache)\.\d+\.[0-9a-f]{32}\.tmp")
+_OLD_TEMP_NAME = re.compile(r"\..+\.json\.\d+\.tmp")
 
 
 class CorruptFileError(ConfigError):
@@ -374,19 +375,21 @@ def was_open_to_others(path: Path) -> bool:
         return False
 
 
-def remove_stale_temp_files(directory: Path) -> int:
+def remove_stale_temp_files(directory: Path, old_names: re.Pattern[str] = _OLD_TEMP_NAME) -> int:
     """Delete temporary files that interrupted writes left in ``directory``; return how many.
 
     Only files named as ``write_atomic`` names them, and older than
     ``STALE_TEMP_AGE_S``: a younger one can be a write of another process. A file that
-    cannot be deleted is left for the next time.
+    cannot be deleted is left for the next time. ``old_names``: which names of up to 2.0.1 count. Other
+    programs can use names like those, so who shares a folder with them has to be more exact.
     """
     removed = 0
     limit = time.time() - STALE_TEMP_AGE_S
     with contextlib.suppress(OSError):
         for path in list(directory.glob(".*.tmp")):
             with contextlib.suppress(OSError):
-                if _TEMP_NAME.fullmatch(path.name) and path.is_file() and path.stat().st_mtime < limit:
+                ours = _TEMP_NAME.fullmatch(path.name) or old_names.fullmatch(path.name)
+                if ours and path.is_file() and path.stat().st_mtime < limit:
                     path.unlink()
                     removed += 1
     return removed

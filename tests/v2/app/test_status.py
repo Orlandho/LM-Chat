@@ -159,6 +159,14 @@ async def test_each_mcp_server_runs_or_not(tmp_path: Path) -> None:
         assert status.mcp_servers == (("notes", False), ("bad", False))
 
 
+def test_an_mcp_server_that_is_still_starting_has_a_name_of_its_own_in_json() -> None:
+    """It does not run, so a program that knows only ``mcp_servers`` is told no lie (LMCHAT-65)."""
+    servers = (("fast", True), ("slow", False))
+    status = AgentStatus(ModelState.CONNECTED, mcp_servers=servers, mcp_servers_starting=("slow",)).to_json()
+    assert status["mcp_servers"] == {"fast": True, "slow": False}
+    assert status["mcp_servers_starting"] == ["slow"]
+
+
 def test_the_names_of_the_state_in_json_do_not_change() -> None:
     assert AgentStatus(ModelState.UNKNOWN).to_json() == {
         "connection": "unknown",

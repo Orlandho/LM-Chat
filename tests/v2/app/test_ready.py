@@ -24,20 +24,23 @@ from pathlib import Path
 import pytest
 
 from orlandodorival.lm_chat.agent import ApprovalGate, StageChanges
+from orlandodorival.lm_chat.agent.approval import STAGE_CHANGES_NOTES
+from orlandodorival.lm_chat.app.chat import THINKING
 from orlandodorival.lm_chat.app.compose import ProviderFactory, Services, build_services, close_resources
 from orlandodorival.lm_chat.app.connection import Connection, ServiceFactory
-from orlandodorival.lm_chat.app.panel_state import Tab
+from orlandodorival.lm_chat.app.panel_state import Kind, Tab
 from orlandodorival.lm_chat.app.problems import ModelServer, Problem, Retry
 from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
+from orlandodorival.lm_chat.app.settings_panel import SettingsController
 from orlandodorival.lm_chat.app.status import ModelState, StatusProbe
 from orlandodorival.lm_chat.domain import Message, ProviderError, ProviderErrorKind, StreamError, StreamEvent
 from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.providers.presets import create_provider
-from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig
+from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig, McpServerState, kill_all_now
 
 from ..agent.fakes import FakeGate, text_round
 from ..providers.fake_server import FakeServer, Script, nobody
-from ..tools.test_mcp import SERVER
+from ..tools.test_mcp import SERVER, has_ended
 from .test_chat import Hang, RecordingView
 from .test_connection import (
     DOWN,
@@ -68,11 +71,13 @@ class Named(ServiceFactory):
         api_key: str = "",
         servers: Sequence[McpServerConfig] = (),
         stage_changes: StageChanges = StageChanges.ASK,
+        mcp_grace_s: float | None = None,
     ) -> None:
         config = ProviderConfig(ProviderKind.OPENAI_COMPAT, base_url, api_key)
         self.profile = ProviderProfile("P", config, model)
         self._settings = AppSettings((self.profile,), "P", tuple(servers), stage_changes=stage_changes)
         self._provider_factory = provider_factory
+        self._mcp_grace_s = mcp_grace_s
 
     @property
     def server(self) -> ModelServer:
@@ -80,7 +85,12 @@ class Named(ServiceFactory):
 
     async def build(self, approval: ApprovalGate | None) -> Services:
         return await build_services(
-            self._settings, approval=approval, scene=None, provider_factory=self._provider_factory, environ={}
+            self._settings,
+            approval=approval,
+            scene=None,
+            provider_factory=self._provider_factory,
+            environ={},
+            mcp_grace_s=self._mcp_grace_s,
         )
 
 
@@ -561,6 +571,130 @@ async def test_the_card_goes_when_the_server_starts_late(
     await _until(lambda: not host.view.problems)
     assert all(state.runs and not state.problem for state in services.status.mcp_servers)
     await host.close()
+
+
+# MCP servers that are slow to start (LMCHAT-65). The window waits for none of them here: ``mcp_grace_s=0``.
+
+
+STARTING = 'The MCP server "slow" is still starting. Once it is ready, its tools come with your next message.'
+
+
+def _slow(tmp_path: Path, mode: str = "modern") -> tuple[McpServerConfig, Path]:
+    """A server that runs and does not answer, for as long as a file is there."""
+    config = McpServerConfig("slow", sys.executable, ("-I", SERVER, mode, str(tmp_path / "pid")))
+    hold = tmp_path / "pid.hold"
+    hold.touch()
+    return config, hold
+
+
+@pytest.mark.parametrize("rule", [StageChanges.ASK, StageChanges.APPROVE_WRITES], ids=lambda rule: rule.value)
+async def test_a_slow_mcp_server_holds_nothing_back_and_the_status_says_it(
+    tmp_path: Path, rule: StageChanges
+) -> None:
+    config, hold = _slow(tmp_path)
+    host, model = Host(stop_at=inf), Model(text_round("Hello."), text_round("Hello."))
+    await _connect(host, Named(model.client, servers=[config], stage_changes=rule, mcp_grace_s=0.0))
+    note = f". {STAGE_CHANGES_NOTES[rule]}" if rule in STAGE_CHANGES_NOTES else ""
+    ready = f"{READY}{note}"
+    waiting = f"{ready.rstrip('.')}. {STARTING}"
+    assert host.view.statuses[1:] == ["Connecting...", waiting]
+    assert host.view.problems == ()  # it is no error
+    await host.chat("Hi")
+    assert host.controller.status == waiting
+    hold.unlink()
+    await _until(lambda: host.controller.status != waiting)
+    assert host.controller.status == ready
+    await host.chat("Hi")
+    assert [len(request.tools) for request in model.requests] == [0, 6]
+    assert host.view.problems == ()
+    await host.close()
+
+
+@pytest.mark.parametrize("in_a_turn", [False, True])
+async def test_a_slow_mcp_server_that_fails_is_a_card_when_it_fails(tmp_path: Path, in_a_turn: bool) -> None:
+    """Also after a message: it is news then."""
+    config, hold = _slow(tmp_path, "modern-future")
+    missing = McpServerConfig("missing", str(tmp_path / "no-such-program"))
+    hang = Hang()
+    host, model = Host(stop_at=inf), Model(text_round("Hello."), hang)
+    await _connect(host, Named(model.client, servers=[missing, config], mcp_grace_s=0.0))
+    services = host.connection.services
+    assert services is not None
+    assert services.status is not None
+    status = services.status
+    await _until(lambda: not status.mcp_servers[0].starting)
+    assert _card(host.view).text.startswith('The MCP server "missing" did not start')
+    await host.chat("Hi")
+    assert host.view.problems == ()
+    assert host.controller.status.endswith(STARTING)
+
+    if in_a_turn:
+        host.send("Hi")
+        await asyncio.wait_for(hang.reached.wait(), TIMEOUT_S)
+    hold.unlink()
+    await _until(lambda: not status.mcp_servers[1].starting)
+    if in_a_turn:
+        assert (host.controller.status, host.view.problems) == (THINKING, ())
+        host.controller.stop()
+        await _until(lambda: not host.controller.busy)
+    else:
+        assert host.controller.status == READY
+    card = _card(host.view)
+    assert card.text.startswith("2 MCP servers did not start")
+    assert "supports none of" in card.detail
+    await host.close()
+
+
+async def test_the_settings_that_are_open_say_when_a_slow_mcp_server_is_ready(tmp_path: Path) -> None:
+    config, hold = _slow(tmp_path)
+    host, model = Host(stop_at=inf), Model()
+
+    def servers() -> tuple[McpServerState, ...]:
+        services = host.connection.services
+        return () if services is None or services.status is None else services.status.mcp_servers
+
+    def shown() -> str:
+        (row,) = (row for row in panel.state.rows if row.kind is Kind.ITEM)
+        return row.help
+
+    entry = {"name": config.name, "command": config.command, "args": [*config.args]}
+    file = tmp_path / "settings.json"
+    file.write_text(json.dumps({"mcp_servers": [entry]}), encoding="utf-8")
+    panel = SettingsController(settings_path=file, mcp_servers=servers, environ={})
+    host.connection.on_mcp_servers = panel.mcp_servers_changed  # as ``kit/extension.py``
+    panel.open()
+    panel.choose_tab(Tab.MCP)
+    assert shown() == "Not started"
+    await _connect(host, Named(model.client, servers=[config], mcp_grace_s=0.0))
+    assert shown() == "Still starting"
+    hold.unlink()
+    await _until(lambda: shown() != "Still starting")
+    assert shown() == "Running, 6 tools"
+    await host.close()
+    assert host.connection.on_mcp_servers is None  # else the two would hold each other
+
+
+async def test_another_connection_ends_a_server_that_is_still_starting(tmp_path: Path) -> None:
+    config, _hold = _slow(tmp_path)
+    others = asyncio.all_tasks()
+    host, model = Host(stop_at=inf), Model()
+
+    def pids() -> list[int]:
+        starts = tmp_path / "pid.starts"
+        return [int(line) for line in starts.read_text(encoding="utf-8").split()] if starts.exists() else []
+
+    for number in (1, 2):
+        before = pids()
+        await _connect(host, Named(model.client, servers=[config], mcp_grace_s=0.0))
+        assert all(map(has_ended, before))
+        assert host.controller.status == f"{READY}. {STARTING}"
+        await _until(lambda number=number: len(pids()) == number)
+    await _connect(host, Named(model.client))
+    assert host.controller.status == READY
+    assert all(map(has_ended, pids()))
+    await host.close()
+    assert kill_all_now() == 0
+    await _until(lambda: asyncio.all_tasks() == others)
 
 
 # The real adapter

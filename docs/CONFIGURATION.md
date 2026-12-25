@@ -64,8 +64,9 @@ no live OpenAI call has succeeded yet.
   (`providers/_replay.py`). With Claude, a refusal or a full context window in the middle of a tool call
   ends the turn with an error instead.
 - If the output limit, a content filter or the end of the model's context window cuts the final answer,
-  a notice below it says which one. The notice is not saved: when you open the chat again, the answer is
-  there without it.
+  a notice below it says which one. For the output limit it also says where to change it: **Longest answer**, on
+  the tab Model of the settings, or `max_output_tokens` in the file. The saved chat keeps the reason (`cut_by`), so
+  the notice is there again when you open it. Version 2.1 opens such a chat too, without the notice.
 - An OpenAI-compatible server says the same for its output limit and for a full context window. When an
   answer ends that way, LM Chat asks the server for the context that the model has, and names the window
   if the tokens of the request and the answer reach it. LM Studio 0.4 or later tells it (`/api/v1/models`),
@@ -143,7 +144,7 @@ The window and the CLI read the same variables, so a server or a container needs
 | `LM_CHAT_APPROVAL_WITHOUT_WINDOW` | What is approved where there is [no window to ask in](#approvals-without-a-window): `deny-all` or `approve-writes` | The CLI ignores it, and has `--ask`, `--approve-writes` and `--deny-all` |
 | `LM_CHAT_ACTIVITY_LOG` | [The record of what the agent did](#what-the-agent-did): `text`, `json` or `off` | `--activity-log` |
 | `LM_CHAT_ACTIVITY_DETAIL` | `true` adds the texts of errors to that record | none |
-| `LM_CHAT_STORAGE_PATH` | The folder of the saved chats, instead of `~/.lm_chat/sessions`. The CLI saves no chats | none |
+| `LM_CHAT_STORAGE_PATH` | The folder of the saved chats, instead of `~/.lm_chat/sessions`. The CLI saves no chats, but it can [list, export and import](CLI.md) those | none |
 | `OPENAI_API_KEY` and the others of the table above, or those in `api_key_env` | API keys | none |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | The [proxy](#proxy) for the connection to the model | none |
 
@@ -234,7 +235,7 @@ there, except [what belongs to one run](#not-in-the-panel). The logic is in `app
 
 | Tab | What it has |
 |---|---|
-| Model | The provider in use, with **Add** and **Remove**, its address, its model and its key. **Test** and **Find models**. Temperature, the longest answer and the context window. The name of the provider, the protocol, the variable with the key and two time limits |
+| Model | The provider in use, with **Add** and **Remove**, its address, its model and its key. **Test** and **Find models**. [What LM Studio has in its memory](#the-memory-of-lm-studio), and **Free memory**. Temperature, the longest answer and the context window. The name of the provider, the protocol, the variable with the key and two time limits |
 | Permissions | What happens [when the AI wants to change the stage](#stage-changes-without-asking), [Python](#python-code-in-kit), and what is approved [with no window open](#approvals-without-a-window) |
 | MCP | The MCP servers that LM Chat uses: which of them run, on or off, add, change and remove, and one switch for all of them. [Other AIs on the open stage](MCP_SERVER.md#for-the-stage-open-in-omniverse): the switch, the port, how it is doing, the token and the lines to paste. [Other AIs on a saved file](MCP_SERVER.md#for-a-usd-file): whether they can change it, whether it is saved at the end, and the lines to paste |
 | Limits | The limits of a turn (`budgets`), and how long an MCP server can take to start |
@@ -249,7 +250,8 @@ there, except [what belongs to one run](#not-in-the-panel). The logic is in `app
   go with it. The address of LM Studio and of Ollama changes in place.
 - **Save key** and **Remove key** act at once. The panel never shows a key again, and forgets one that you typed and did
   not save when you choose another provider, go back to the chat or close the window. [Where a key is](#api-keys).
-- **Test** and **Find models** ask the server for its list of models, and nothing else, so they cost nothing. They use
+- **Test** and **Find models** ask the server for its list of models, so they cost nothing. If the list says that the
+  server is LM Studio, they also ask it what it has in its memory. They ask for nothing else. They use
   the address and the key on the screen, also before you save them. The button names the server. The answer says which
   of these it is: nobody answers, the key is refused, the model is not in the list, the server gives no list (it may
   still work), or everything is right.
@@ -260,6 +262,20 @@ there, except [what belongs to one run](#not-in-the-panel). The logic is in `app
   its line again, and those of all of them when you turn on **Use MCP servers**: another program can have changed them.
 - The values of variables are not shown, not even the old ones: type a new value to replace one. Arguments are shown, so
   put a key into a variable and not into an argument.
+
+### The memory of LM Studio
+
+A model takes much of the memory of the graphics card, which the scene needs too. On the tab Model:
+
+- **See what is loaded** asks LM Studio which models it has in its memory. The button is there when the provider is at
+  the usual address of LM Studio, `localhost:1234`. At another address the row comes after **Test** or **Find
+  models**, if the server says that it is LM Studio. Other servers have no such row and are not asked.
+- **Free memory**, next to each model, takes it out of the memory after a second click. Another program could be using
+  it. LM Studio loads it again when a message needs it, which can take a while, unless you turned off there that
+  models load by themselves.
+- It needs LM Studio 0.4.0 or later (`GET /api/v1/models` and `POST /api/v1/models/unload` of
+  [its own API](https://lmstudio.ai/docs/developer/rest)). The panel says so if yours is older.
+- What was loaded is as of the last click. The panel forgets it when you go back to the chat.
 
 ### Not in the panel
 
@@ -308,6 +324,14 @@ Omniverse. `LM_CHAT_SETTINGS_PATH` and `LM_CHAT_STORAGE_PATH` say where the file
   not is stopped and skipped, with a message, and the others still work. LM Chat goes on trying to
   start it in the background, first after 5 s and then less and less often, up to once every 5 minutes.
   When it runs, the model has its tools from the next message on.
+- From 2.2 on, a server that is slow to start, such as an `npx` that has to download something, does not hold back
+  the others. The window, and the CLI when you type in a terminal, wait at most 8 s for the servers that are not ready
+  (`MCP_GRACE_S` in `app/compose.py`), and less if all are ready before. The chat then starts with the tools that
+  there are. The status of the window says which servers are still starting, and so does a line of the CLI. That is no
+  error: each one goes on, with its 60 s counted from its start, and the model has its tools from your first message
+  after it is ready. There is [a card](#when-something-goes-wrong), or a warning in the CLI, only if it fails or that
+  time is over. LM Chat waits for all of them, as before, with [`--prompt`](CLI.md), when the input of the CLI is no
+  terminal, and in Omniverse [without a window](#without-a-window): there the first message can be the only one.
 - Each try runs the server's `command` again. A server that runs but does not answer in that time is
   started 3 times in a row at most, because it may open a page to sign in each time (`npx mcp-remote`
   does). A warning then says so. Finish the sign-in, run the command once in a terminal if it has
@@ -346,7 +370,8 @@ Omniverse. `LM_CHAT_SETTINGS_PATH` and `LM_CHAT_STORAGE_PATH` say where the file
   hold messages only, never API keys or headers. If a chat cannot be saved after a turn, the
   turn stays as it ended and a notice says why. A session file that is not valid JSON
   (v1 files too), or a file of 2.0 or later that is not a valid session, is moved unchanged to
-  `quarantine/` in that folder, and the window names it. Set
+  `quarantine/` in that folder, and the window names it. If LM Chat did not give the file its name, the file
+  stays where it is. [Other programs can have files in that folder](#saved-chats-in-the-kit-window). Set
   `/exts/orlandodorival.lm_chat/saveHistory` to false, or [`save_history`](#fields-from-22-on) in the settings
   file, to keep chats in memory only. Chats are saved only if both say so. The files that are there stay.
 - `repr` hides secrets: `ProviderConfig` leaves out `api_key` and `extra_headers`, and
@@ -474,7 +499,7 @@ All of them are optional. Without them, a file means what it meant in 2.1. A com
 | `file_server` | `{"allow_writes": false, "save_on_exit": false}` | For the [MCP server for a USD file](MCP_SERVER.md): whether an AI can change the scene, and whether it is saved at the end if the server has a file to save to. With `allow_writes`, every AI client that starts that server can change the scene in memory without a click in LM Chat ([the options and the risk](MCP_SERVER.md#for-a-usd-file)) |
 | `save_history` | `true` | `false` saves no chats of the window. So does `false` in Kit's own setting `/exts/orlandodorival.lm_chat/saveHistory`: one of the two is enough |
 | `profile_changes` | none | What is different from the built-in profiles, by name, see below |
-| `temperature`, in a profile | not sent | A number from 0 to 2 for each request to the model. Claude does not get it, because its API takes none. If another model refuses it, LM Chat asks again without it, and the log says so |
+| `temperature`, in a profile | not sent | A number from 0 to 2 for each request to the model. Claude does not get it, because its API takes none. If another model refuses it, LM Chat asks again without it, and does not send that value again while it is connected. A note in the chat, or a line of the CLI, says so once, and so does the setting on the tab Model |
 | `max_output_tokens`, in a profile | not sent | The most tokens of an answer, a whole number above 0 |
 
 - `stage_changes`, `allow_python` and `allow_writes` can take protection away. A value that is not exactly one of
@@ -521,7 +546,7 @@ there in full.
 - **Approve** and **Deny** are off for about half a second when the card comes up, and again each time it moves, so
   that a click for something else does not answer. No key answers.
 - If another question comes right after your answer, the first line of its card says so, and what you answered before.
-- Closing the window says no. **Stop** ends the turn, and its question with it.
+- Closing the window says no, also with **Window > LM Chat**. **Stop** ends the turn, and its question with it.
 
 ### Stage changes without asking
 
@@ -817,6 +842,7 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
 | `why` | What is wrong, if it is not `connected`. A local server that is busy with an answer can take longer than those 5 seconds |
 | `model` | The model |
 | `mcp_servers` | The name of each MCP server that is turned on, and whether it runs |
+| `mcp_servers_starting` | From 2.2 on, the names of those that do not run yet and have not failed: they are still starting. In JSON it is there only while there are some |
 | `turn_running` | Whether a turn is running. Its chat is saved just after it ends: to wait for that too, `await` the task that `submit` returned |
 | `unsaved_changes` | Whether the stage has changes that are not saved. `None` (`null`) if no stage is open |
 
@@ -827,14 +853,21 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
 - At the top, the name of the model and the gear open [the settings](#the-settings-panel), **Chats** shows and hides
   the [saved chats](#saved-chats-in-the-kit-window), and **New** starts an empty one. **Stop** is next to **Send**, only
   while something runs.
-- If you close the window, an answer that runs goes on, and a question about a change opens the window again. To open it
-  yourself, turn the LM Chat extension off and on in **Window > Extensions**.
+- If you close the window, an answer that runs goes on, and a question about a change opens the window again. From 2.2 on,
+  you open it yourself with **LM Chat** in Omniverse's menu **Window**. The entry has a mark while the window is open, and
+  another click closes it, which is the same as its close button. An app can lack that menu: there, the window comes back
+  when the LM Chat extension or the app starts again.
 - What the model did with its tools is one folded line, such as "Read the stage, 2 steps", "Changed the stage, 3
   steps" or "Used blender-files, 1 step", with the name of the MCP server. ", 1 failed" counts the calls that
   did not work, those that you denied included. Click the line to see each call and its result, and what came
   from outside, which is marked as such. While a call runs, the line says so.
 - The reasoning of a model that shows it is a folded line too: "Thinking...", then "Thought for 12 s". It is
   there while the chat is open. A chat that you open again does not show it.
+- The small button next to what you sent, and below each answer, copies the whole text of that message, with its line
+  breaks. It is the text as the model or you wrote it: a character that the window can only show as a code, or not at
+  all, is copied as itself. Only control characters are not, because a terminal can take them for keys: each one becomes
+  a "�". The button of what you copied last has another color. Nothing else goes into the clipboard. While an
+  answer is being written, you get what is there so far.
 - The window can be 320 points wide. Text wraps, and what is on a button or in a folded line is shortened with
   "...". Of a folded line, the number of steps always stays.
 - What each line says, and what is drawn, is in `kit/_plan.py`, and the colors are in `kit/_theme.py`. There is
@@ -847,12 +880,18 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
   messages that it added. So a save takes as long in a long chat as in a short one. If Kit or the
   computer stops in the middle of a save, that turn is lost and the rest of the chat is whole.
 - The save after a turn runs next to Omniverse, not in its way: you can send the next message at once. What
-  needs the saved chats (open, new, delete, Refresh) and closing Kit wait for it first, which takes
+  needs the saved chats (open, new, delete, Refresh, export, import) and closing Kit wait for it first, which takes
   milliseconds. If the disk does not answer, closing gives up on that save after two seconds, and the last
   turn may be lost.
 - `index.cache`, in the same folder, has the title, the date and the number of messages of each chat, so
   that a start does not read them all. It is safe to delete: the next start reads the chats and writes
-  it again.
+  it again. When that takes more than a moment, as with hundreds of long chats, the window opens with the
+  newest ones, and the others come into the list while you work.
+- The folder can have files of other programs, and also the settings of LM Chat. They are not listed, moved or
+  deleted. A file is a chat if it says so: it has `messages`, and `schema_version` or the `session_id` of 1.x.
+- You can edit a chat file by hand, with no LM Chat open. If a tool call has no result there, a request to the
+  model says so in its place, and the file stays as you wrote it. A message whose text is not text, such as a
+  list, makes the file a damaged one, so that nothing of it is lost.
 - Chats of 2.0, in `<id>.json` files, open as before, and LM Chat does not change those files. When you go
   on with one, the whole chat goes to a new `.jsonl` file, whose name starts with the old one, and the list
   shows only that one. If you go back to 2.0.2, you find the chat as 2.0.2 left it, without what you added
@@ -887,3 +926,25 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
   the end of a turn, at turn 50 and at turn 500. 2.0.2 took 8 ms and 52 ms, and the window waited for it. The
   whole turn, without the time of the model, took 1.1 to 1.4 times as long at turn 500 as at turn 50; what
   still grows is the building of the request. The memory of the process grew by 2%.
+
+### Export and import a chat
+
+- **Export this chat,** below the list of **Chats**, writes the open chat to a new file in the folder `exports`, next
+  to the saved chats. It has what the window shows, also a turn that is not saved yet. The whole path is in a notice,
+  and in a field from which you can copy it. **Open folder** opens that folder in the file manager.
+- The file has all that you, the model, the scene and the tools said in the chat, and none of the keys of your settings.
+  Look at it before you send it to somebody.
+- **Import a chat** asks for the path of such a file. You can paste it with the quotes that Windows puts around it. A
+  name without a folder is a file in `exports`. A path on another computer (`\\server\share`) is not taken: copy the
+  file to this one first. The chat is added as a new one and opens. None is replaced, also if you import the same
+  file twice.
+- The model gets all of an imported chat with your next message, so
+  [import only those of people that you trust](SECURITY_MODEL.md#imported-chats). What the chat says was approved gives
+  no permission.
+- An exported file can be imported, and so can a `.json` chat file of 1.x or 2.0, up to 10 MB and 50,000 messages and
+  tool calls, 5,000 in one turn. Of any other file, a notice says in one sentence why not, and nothing changes. An
+  export of more than 10 MB says so. A `.jsonl` file of the saved chats needs no import: copy it to their folder and
+  click **Refresh**.
+- Neither is done while a turn runs. The [command line](CLI.md) has `--list-chats`, `--export-chat` and `--import-chat`
+  for the same chats.
+- There is no file dialog: those of Kit are extensions of their own, and an app may not have them.

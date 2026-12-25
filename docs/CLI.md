@@ -42,13 +42,36 @@ window in Omniverse too. The main options:
 | `--json` | One JSON object per event on stdout (format in `cli/output.py`). | none |
 | `--activity-log text`, `json` or `off` | [One line on stderr for each turn and each tool call](CONFIGURATION.md#what-the-agent-did): the time, the tokens, who approved and how it ended, without keys or texts of the chat. By default there is none, unless the settings file or `LM_CHAT_ACTIVITY_LOG` asks for it. What goes to stdout does not change. | `activity_log` |
 
+**Saved chats.** A session here is not saved as a chat. These options work on the
+[chats that the window saves](CONFIGURATION.md#saved-chats-in-the-kit-window), without a stage, a model or settings:
+
+| Option | Effect |
+|---|---|
+| `--list-chats` | One line for each chat, the newest first: its id, title, date and number of messages. |
+| `--export-chat ID --to FILE` | Write that chat to a file. An existing file is replaced only with `--overwrite`. |
+| `--import-chat FILE` | Add the chat of an exported file as a new one, with a new id. It never replaces a chat. |
+
+```bash
+python -m orlandodorival.lm_chat.cli --list-chats
+python -m orlandodorival.lm_chat.cli --export-chat <id> --to table.json
+python -m orlandodorival.lm_chat.cli --import-chat table.json
+```
+
+The file has all that the user and the scene said in the chat, and none of the keys of the settings: look at it before
+you send it to somebody. [What can be imported](CONFIGURATION.md#export-and-import-a-chat). With `--json`, each chat is
+one object of the type `chat`, `chat_exported` or `chat_imported`. The chats are in `~/.lm_chat/sessions`, or in the
+folder of `LM_CHAT_STORAGE_PATH`. Omniverse can be open: click **Refresh** there to see an imported chat.
+
 **Servers and containers.** `LM_CHAT_PROVIDER`, `LM_CHAT_BASE_URL`, `LM_CHAT_MODEL` and
 `LM_CHAT_SETTINGS_PATH` replace the settings file, and `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` name
 the proxy: see [CONFIGURATION.md](CONFIGURATION.md#environment-variables). An option wins over its
 variable. The CLI needs no home folder and no disk that can be written, except to save.
 
 **Tools.** The line `tools:` at the start (`tools` in the first object of `--json`) lists those that there are
-then. An MCP server that starts later adds its own from the next request on.
+then. An MCP server that starts later adds its own from the next message on. When you type in a terminal, the CLI
+waits at most 8 s for MCP servers that are slow to start. The next line then says which ones are still starting, and
+`/status` when they run. With `--prompt`, or when the input is no terminal, it waits for all of them, each one up to
+[`mcp_start_timeout_s`](CONFIGURATION.md#fields-from-22-on), because the first message can be the only one.
 
 **Approvals.** READ tools run without asking. Each WRITE call (`apply_scene_ops`) and each
 EXTERNAL call (`run_python`, MCP) shows the tool, its effect and what it would do, then asks
@@ -99,7 +122,9 @@ the object `not_saved`.
 
 **Notices.** A line in brackets says when an answer is incomplete and why (output limit, content
 filter, context window), when the conversation did not fit the model and was sent again shortened, when
-it got long and older content is left out, and when the model declined a turn, which is then not sent again. The details are in
+it got long and older content is left out, and when the model declined a turn, which is then not sent again. Another
+one says, once, that the model does not take the `temperature` of the settings, which is then not used; with `--json` it
+is the object `temperature_left_out`, with `model` and `temperature`. The details are in
 [CONFIGURATION.md](CONFIGURATION.md). With `--json`, the first is `cut_by` in `turn_finished`, the
 second is the object `history_shortened`, and the third is the error kind `refusal`. The `error` of
 `history_shortened` is null when no request failed: an earlier answer had filled the window, or the
@@ -114,7 +139,7 @@ and that turn is not sent again either.
 | Code | Meaning |
 |---|---|
 | 0 | Ok. A chat that ends with `/quit` gives 0 even if a turn in it failed. |
-| 1 | Runtime error, or a save that failed. |
+| 1 | Runtime error, a save that failed, or a saved chat that could not be exported or imported. |
 | 2 | Usage error. |
 | 3 | Incomplete: a `--prompt` turn used up its tool round or repair budget, even if the model then answered, or ended with a tool call written as text instead of an answer. The changes you approved are still saved when `--save` or `--save-as` is given. |
 | 130 | Interrupted. |

@@ -16,6 +16,8 @@ script can follow a turn. Every object has a ``type``:
 - ``round_started``: ``index``, ``final_synthesis``;
 - ``retry_scheduled``: ``retry``, ``max_retries``, ``delay_s`` and ``error`` (as in
   ``turn_finished``): the request failed before any output and is sent again after the wait;
+- ``temperature_left_out``: ``model`` and ``temperature``: the model does not take the temperature of the
+  settings, so the request is sent again without it, and so are the later ones;
 - ``history_shortened``: ``step`` and ``error`` (as above): the request did not fit the
   model's context window and is sent again with the earlier turns as an outline (``step`` 1),
   or also with long tool results of this turn cut (2). The later requests of the turn too.
@@ -41,7 +43,8 @@ script can follow a turn. Every object has a ``type``:
   ``cancelled``, only if a call that can change something had started;
 - ``status``, for ``/status``: ``connection`` (``connected``, ``not_connected`` or ``unknown``), ``why``
   (what is wrong, or empty), ``model``, ``mcp_servers`` (an object: the name of each one, and whether it
-  runs), ``turn_running``, ``unsaved_changes`` and ``message``, the same for a person;
+  runs), ``turn_running``, ``unsaved_changes`` and ``message``, the same for a person. While an MCP server
+  is still starting, ``mcp_servers_starting`` has its name;
 - notices: ``cancelled``, ``undo``, ``saved``, ``not_saved``, ``settings``, ``not_sent``, ``error``,
   ``info``, each with a ``message`` and sometimes a ``path``. ``not_saved`` has ``changes`` too, how many
   are lost, when the session was stopped before its end (SIGTERM, SIGHUP, a second Ctrl-C). ``settings``
@@ -59,18 +62,22 @@ from typing import Protocol, TextIO
 
 from ..agent.approval import ApprovalDecision, ApprovalRequest
 from ..agent.events import (
+    LONGEST_ANSWER,
     AgentEvent,
     HistoryShortened,
     RetryScheduled,
     RoundStarted,
+    TemperatureLeftOut,
     ToolCallFinished,
     ToolCallStarted,
     TurnEndReason,
     TurnFinished,
     answer_notice,
+    left_out_text,
     retry_text,
     shortened_text,
 )
+from ..domain.errors import ProviderErrorKind
 from ..domain.events import ReasoningDelta, StreamError, TextDelta
 from ..domain.messages import ToolResult
 from ..domain.values import JsonObject, JsonValue
@@ -135,6 +142,8 @@ class TextOutput(EventSink):
                 self._line("[budget reached: asking for a final answer without tools]")
             case RetryScheduled():
                 self.notice("retry", f"[{retry_text(event)}]")
+            case TemperatureLeftOut():
+                self.notice("temperature", f"[{left_out_text(event)}]")
             case HistoryShortened():
                 self.notice("shortened", f"[{shortened_text(event)}]")
             case TurnFinished():
@@ -161,6 +170,8 @@ class TextOutput(EventSink):
             self._line(note)
         if event.error is not None:
             self._err.write(f"[provider error ({event.error.kind.value}): {clean(event.error.message)}]\n")
+            if event.error.kind is ProviderErrorKind.OUTPUT_LIMIT:
+                self._err.write(f"[You can change that limit with {LONGEST_ANSWER}.]\n")
             self._err.flush()
 
     def _write(self, text: str) -> None:
@@ -211,6 +222,8 @@ def event_json(event: AgentEvent) -> JsonObject:
                 "delay_s": delay_s,
                 "error": _error_json(error),
             }
+        case TemperatureLeftOut(model=model, temperature=temperature):
+            payload = {"type": "temperature_left_out", "model": model, "temperature": temperature}
         case HistoryShortened(step=step, error=error, results=results, turns=turns):
             payload = {
                 "type": "history_shortened",

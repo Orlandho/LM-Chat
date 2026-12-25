@@ -14,6 +14,9 @@ both without Kit, where pytest covers them. The colors are in ``_theme``. Here i
     - "Chats" shows and hides the past sessions, newest first, with a title filter, Refresh, Open and Delete
       (two clicks: Delete, then Confirm). "New" starts an empty session. None of them runs while a turn is
       running.
+    - Below that list, "Export this chat" writes the open one to a file, and shows its path in a field from
+      which it can be copied. "Import a chat" asks for the path of such a file. There is no file dialog:
+      ``app.chat_files`` says why.
     - omni.ui cannot show some text: all of it goes through ``displayable``. Any other error is
       logged and reported in a notice by the controller (``ChatController._render``).
     - While stage changes are approved for the session or by the settings, a row says that they run without
@@ -25,16 +28,19 @@ both without Kit, where pytest covers them. The colors are in ``_theme``. Here i
       decides all of it: here is only how it is drawn, and where it is now (``question_sight``).
     - What went wrong is told in a card at the end of the chat, above that question (``problems``). "Open
       settings" on it goes to the tab with what can help. It is not there in a window without settings.
+    - "Copy" next to what the user sent, and below each answer, puts that text into the clipboard
+      (``_clipboard``), and nothing else does. The last one that was copied is marked.
     - In a narrow window, a ``ui.Label`` wraps. A button and a folded line cannot, so their text is cut to the
       width of the window (``_display.fitted``), again each time it changes.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from functools import partial
-from typing import cast
+from typing import Any, cast
 
 from omni import ui
 
@@ -47,9 +53,10 @@ from ..app.sessions import describe_session, filter_sessions
 from ..app.settings_panel import SettingsController
 from ..app.window_approval import Question, QuestionView, Sight, WindowApproval, status_while_asking
 from ..domain.messages import Message
+from . import _clipboard
 from ._display import CHARACTER_PX, displayable, fitted
 from ._plan import Canvas, Item, Shape, TranscriptPlan
-from ._theme import SETTINGS_ICON, STYLE, WINDOW_STYLE
+from ._theme import COPY_ICON, SETTINGS_ICON, STYLE, WINDOW_STYLE
 from .approval import ApprovalCard
 from .problems import ProblemCards
 from .settings import WAITING_TITLE, SettingsPage
@@ -58,17 +65,26 @@ WINDOW_TITLE = "LM Chat"
 PROMPT_HINT = "Ask about the stage"
 NO_MODEL = "No model"
 OTHER_AIS_ON = "Other AIs: on"
+IMPORT_HINT = (
+    "Paste the path of the exported file. The model gets all that is in it, so import only the chats of "
+    "people that you trust."
+)
+NOT_COPIED = "LM Chat could not copy this: the clipboard of this app does not work. The log says why."
 
 _WIDTH = 480
 _MARGIN = 10
 _GAP = 4
-_CARD_WIDTH = 85  # percent of the transcript, for what the user sent
+_CARD_WIDTH = 85  # percent of the transcript, for what the user sent. In a window of 320 points, 40 are left
+_COPY_SIZE = 24
 _CHATS_WIDTH = 50
 _NEW_WIDTH = 42
 _GEAR_WIDTH = 34
 _DELETE_WIDTH = 60
 _CONFIRM_WIDTH = 66
 _CANCEL_WIDTH = 60
+_EXPORT_WIDTH = 128
+_IMPORT_WIDTH = 106
+_FOLDER_WIDTH = 92
 _SHOW_WIDTH = 64
 _OTHER_AIS_WIDTH = 106
 _SCROLLBAR = 12
@@ -90,22 +106,47 @@ def _margins() -> Generator[None]:
 
 
 class _Text:
-    """A message or a notice of the transcript, created in the current omni.ui container."""
+    """A message or a notice of the transcript, created in the current omni.ui container.
 
-    def __init__(self, item: Item) -> None:
+    ``on_copy`` is called when the user presses "Copy", which a message has and a notice has not.
+    """
+
+    def __init__(self, item: Item, on_copy: Callable[[_Text], None]) -> None:
         self._item = item
+        self._on_copy = on_copy
+        self._copy: Any = None  # the button
         if item.shape is Shape.CARD:
             self._draw_card()
+        elif item.message is not None:
+            self._draw_answer()
         else:
             self._draw_label(item.blocks[-1].style)
 
     def _draw_card(self) -> None:
-        with (
-            ui.Stack(ui.Direction.RIGHT_TO_LEFT, height=0),
-            ui.ZStack(width=ui.Percent(_CARD_WIDTH), height=0),
-        ):
-            ui.Rectangle(name="user")
-            self._draw_label("user")
+        with ui.Stack(ui.Direction.RIGHT_TO_LEFT, height=0, spacing=_GAP):
+            with ui.ZStack(width=ui.Percent(_CARD_WIDTH), height=0):
+                ui.Rectangle(name="user")
+                self._draw_label("user")
+            self._draw_copy()
+
+    def _draw_answer(self) -> None:
+        with ui.VStack(height=0, spacing=2):
+            self._draw_label(self._item.blocks[-1].style)
+            self._draw_copy()  # below, where the user is after reading a long one
+
+    def _draw_copy(self) -> None:
+        self._copy = ui.Button(
+            "",
+            name="copy",
+            width=_COPY_SIZE,
+            height=_COPY_SIZE,
+            image_url=COPY_ICON,
+            image_width=14,
+            image_height=14,
+            tooltip="Copy",
+            identifier="lm_chat_copy",
+            clicked_fn=partial(self._on_copy, self),
+        )
 
     def _draw_label(self, name: str) -> None:
         self._label = ui.Label(
@@ -116,6 +157,17 @@ class _Text:
             height=0,
         )
 
+    @property
+    def message(self) -> str:
+        """What "Copy" copies: the text of the message, and not what the label shows of it."""
+        return self._item.message or ""
+
+    def mark_copied(self, copied: bool) -> None:
+        """Say on the button that this is what was copied last, or stop saying it."""
+        if self._copy is not None:
+            self._copy.checked = copied
+            self._copy.tooltip = "Copied" if copied else "Copy"
+
     def texts(self) -> list[str]:
         """The text of each block. The last one is what the label shows now."""
         shown: str = self._label.text
@@ -124,17 +176,23 @@ class _Text:
 
     def scroll_here(self) -> None:
         """Bring its end into view."""
-        self._label.scroll_here_y(1.0)
+        in_card = self._item.shape is Shape.CARD
+        (self._label if self._copy is None or in_card else self._copy).scroll_here_y(1.0)
 
     def set_width(self, width: float) -> None:
         """Nothing to do: the label wraps."""
 
     def changed(self) -> None:
-        """Show the text that the item has now."""
+        """Show the text that the item has now. It is not the one that was copied any more."""
         self._label.text = displayable(self._item.text)
+        if self._copy is not None and self._copy.checked:
+            self.mark_copied(False)
 
     def destroy(self) -> None:
-        """Nothing to do: it has no callbacks."""
+        """Let go of the callback, which refers back to this object and would keep the widget alive."""
+        button, self._copy = self._copy, None
+        if button is not None:
+            button.destroy()
 
 
 class _Fold:
@@ -205,6 +263,8 @@ class _Fold:
 class _TranscriptCanvas(Canvas):
     """Draws the items of the chat, in the current omni.ui container. ``width`` is for the folded lines.
 
+    ``copy`` puts a text into the clipboard, and says whether it could.
+
     Below them there is room for the cards about problems, and for the card of a question, so that it is
     always the last thing, also when a notice comes while it waits.
     """
@@ -214,7 +274,10 @@ class _TranscriptCanvas(Canvas):
         width: float,
         try_again: Callable[[Problem], None],
         on_fix: Callable[[Tab], None] | None,
+        copy: Callable[[str], bool],
     ) -> None:
+        self._copy = copy
+        self._copied: _Text | None = None
         self._scroll = ui.ScrollingFrame(
             horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
             identifier="lm_chat_transcript_scroll",
@@ -235,11 +298,12 @@ class _TranscriptCanvas(Canvas):
         for drawn in self._drawn.values():
             drawn.destroy()
         self._drawn.clear()
+        self._copied = None
 
     def add(self, item: Item) -> None:
         """See ``Canvas.add``."""
         with self._column:
-            drawn = _Fold(item, self._width) if item.folds else _Text(item)
+            drawn = _Fold(item, self._width) if item.folds else _Text(item, self._on_copy)
         self._drawn[item] = drawn
         if self._card is None:
             (self.problems if self.problems.shown else drawn).scroll_here()
@@ -249,6 +313,14 @@ class _TranscriptCanvas(Canvas):
     def changed(self, item: Item) -> None:
         """See ``Canvas.changed``."""
         self._drawn[item].changed()
+
+    def _on_copy(self, drawn: _Text) -> None:
+        if not self._copy(drawn.message):
+            return
+        if self._copied is not None:
+            self._copied.mark_copied(False)
+        drawn.mark_copied(True)
+        self._copied = drawn
 
     def set_width(self, width: float) -> None:
         """Fit the folded lines in ``width``."""
@@ -316,12 +388,17 @@ class ChatWindow(ChatView, QuestionView):
         self._shown: tuple[SessionSummary, ...] = ()
         self._rows: list[tuple[ui.Button, str, float]] = []  # each with its whole text, and what is around it
         self._chats: ui.VStack | None = None
+        self._export_row: ui.HStack | None = None  # with the path of the last export
+        self._import_box: ui.VStack | None = None
+        self._exported = ui.SimpleStringModel("")
+        self._to_import = ui.SimpleStringModel("")
         self._session_list: ui.Frame | None = None
         self._model = ""
         self._pill: ui.Button | None = None
         self._approval = approval
         self._status_text = ""
         self._chats_were_open = False  # when the question came up
+        self._visibility_fn: Callable[[], None] | None = None
         self._window = ui.Window(
             WINDOW_TITLE,
             width=_WIDTH,
@@ -344,7 +421,9 @@ class ChatWindow(ChatView, QuestionView):
                 self._build_header()
                 if controller.sessions is not None:
                     self._build_saved_chats()
-                self._canvas = _TranscriptCanvas(self._width - _AROUND_FOLD, self._on_try_again, on_fix)
+                self._canvas = _TranscriptCanvas(
+                    self._width - _AROUND_FOLD, self._on_try_again, on_fix, self._on_copy
+                )
                 self._build_discard_offer()
                 self._build_approval_row()
                 self._build_status()
@@ -439,6 +518,54 @@ class ChatWindow(ChatView, QuestionView):
                 # A Frame rebuilds on the next layout: the rows can be replaced from a click on one of them,
                 # which clearing a container inside its own event cannot do.
                 self._session_list = ui.Frame(height=0, build_fn=self._build_session_rows)
+            with ui.HStack(height=0, spacing=_GAP):
+                ui.Button(
+                    "Export this chat",
+                    width=_EXPORT_WIDTH,
+                    tooltip="Write the open chat to a file, to keep it or to open it on another computer",
+                    identifier="lm_chat_export",
+                    clicked_fn=self._on_export,
+                )
+                ui.Button(
+                    "Import a chat",
+                    width=_IMPORT_WIDTH,
+                    tooltip="Add the chat of an exported file",
+                    identifier="lm_chat_import",
+                    clicked_fn=self._on_import,
+                )
+                ui.Spacer()
+            self._build_export_row()
+            self._build_import_box()
+
+    def _build_export_row(self) -> None:
+        self._export_row = row = ui.HStack(height=0, spacing=_GAP, visible=False)
+        with row:
+            ui.StringField(
+                self._exported,
+                read_only=True,
+                tooltip="Where the exported chat is. Select the path to copy it",
+                identifier="lm_chat_exported",
+            )
+            ui.Button(
+                "Open folder",
+                width=_FOLDER_WIDTH,
+                identifier="lm_chat_open_folder",
+                clicked_fn=self._controller.show_exports,
+            )
+
+    def _build_import_box(self) -> None:
+        self._import_box = box = ui.VStack(height=0, spacing=_GAP, visible=False)
+        with box:
+            ui.Label(IMPORT_HINT, name="notice", word_wrap=True, height=0)
+            with ui.HStack(height=0, spacing=_GAP):
+                ui.StringField(self._to_import, identifier="lm_chat_import_path")
+                ui.Button(
+                    "Import",
+                    width=_CONFIRM_WIDTH,
+                    identifier="lm_chat_import_file",
+                    clicked_fn=self._on_import_file,
+                )
+                ui.Button("Cancel", width=_CANCEL_WIDTH, clicked_fn=self._on_import)
 
     def _build_discard_offer(self) -> None:
         # Below the transcript, which gives up the room.
@@ -579,6 +706,25 @@ class ChatWindow(ChatView, QuestionView):
         shown: bool = self._chats is not None and self._chats.visible
         return shown
 
+    def exported_path(self) -> str:
+        """The path that the window shows after an export; empty when it shows none."""
+        text: str = self._exported.get_value_as_string()
+        return text if self._export_row is not None and self._export_row.visible else ""
+
+    def import_shown(self) -> bool:
+        """True while the window asks for the file to import."""
+        shown: bool = self._import_box is not None and self._import_box.visible
+        return shown
+
+    def import_path(self) -> str:
+        """Text in the field for the file to import."""
+        text: str = self._to_import.get_value_as_string()
+        return text
+
+    def set_import_path(self, text: str) -> None:
+        """Replace the text in the field for the file to import."""
+        self._to_import.set_value(text)
+
     def listed_sessions(self) -> tuple[str, ...]:
         """Ids of the saved sessions the list shows now, in order."""
         return self._listed
@@ -637,10 +783,25 @@ class ChatWindow(ChatView, QuestionView):
         """Say whether other AIs can reach the open stage: a server that is on must be seen."""
         self._other_ais.visible = on
 
+    def shown(self) -> bool:
+        """True unless the user closed the window. It is also true behind another tab."""
+        shown: bool = self._window.visible
+        return shown
+
     def show(self) -> None:
         """Make the window visible and focused."""
         self._window.visible = True
         self._window.focus()
+        self._on_visibility_changed(True)
+
+    def hide(self) -> None:
+        """Hide the window, as its close button does: no to an open question, and out of the settings."""
+        self._window.visible = False
+        self._on_visibility_changed(False)
+
+    def on_visibility(self, call: Callable[[], None] | None) -> None:
+        """Run ``call`` whenever the window is shown or hidden, also when it already was. None: nothing."""
+        self._visibility_fn = call
 
     def destroy(self) -> None:
         """Detach from the controller and release the window."""
@@ -666,6 +827,8 @@ class ChatWindow(ChatView, QuestionView):
             self._settings_frame.destroy()
             self._settings_frame = None
         self._chats = None
+        self._export_row = None
+        self._import_box = None
         self._session_list = None
         self._pill = None
         self._window.destroy()
@@ -750,7 +913,7 @@ class ChatWindow(ChatView, QuestionView):
 
     def question_sight(self) -> Sight:
         """See ``QuestionView.question_sight``."""
-        if not self._window.visible:  # it is, also behind another tab: this is what its close button does
+        if not self.shown():  # this is what its close button does
             return Sight(None, closed=True)
         return Sight(None) if self.settings_shown() else self._canvas.sight()
 
@@ -873,11 +1036,14 @@ class ChatWindow(ChatView, QuestionView):
     def _on_visibility_changed(self, visible: bool) -> None:
         """The user closed the window: they left the settings, so no key and no token stays there.
 
-        Nor a key that was typed before a question of the chat took their place.
+        Nor a key that was typed before a question of the chat took their place. ``show`` and ``hide`` call
+        this too, because omni.ui does not always do it when code changes the window. Twice does no harm.
         """
         if not visible and self._settings is not None:
             self._settings.leave()
             self._turn_to_settings(False)
+        if self._visibility_fn is not None:
+            self._visibility_fn()
 
     def _on_prompt_changed(self, _model: object) -> None:
         self._hint.visible = not self.prompt_text()
@@ -895,6 +1061,12 @@ class ChatWindow(ChatView, QuestionView):
         if left != typed:
             self.set_prompt_text(left)
 
+    def _on_copy(self, text: str) -> bool:
+        copied = _clipboard.copy(text)
+        if not copied:  # after the click: its button is in the container that gets the notice
+            asyncio.get_event_loop().call_soon(self.show_notice, NOT_COPIED)
+        return copied
+
     def _on_show_question(self) -> None:
         if self._approval is not None:
             self._approval.lead_back()
@@ -902,6 +1074,25 @@ class ChatWindow(ChatView, QuestionView):
     def _on_chats(self) -> None:
         if self._chats is not None:
             self._chats.visible = not self._chats.visible
+
+    def _on_export(self) -> None:
+        path = self._controller.export_chat()
+        if self._export_row is not None:
+            self._exported.set_value(displayable("" if path is None else str(path)))
+            self._export_row.visible = path is not None
+
+    def _on_import(self) -> None:
+        self._controller.withdraw_discard()
+        self._ask_for_a_file(not self.import_shown())
+
+    def _on_import_file(self) -> None:
+        if self._controller.import_chat(self.import_path()):
+            self._ask_for_a_file(False)
+
+    def _ask_for_a_file(self, ask: bool) -> None:
+        self._to_import.set_value("")
+        if self._import_box is not None:
+            self._import_box.visible = ask
 
     def _on_new_chat(self) -> None:
         self._controller.new_chat()

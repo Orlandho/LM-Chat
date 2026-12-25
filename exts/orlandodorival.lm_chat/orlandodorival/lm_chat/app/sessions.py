@@ -10,8 +10,8 @@ Rules:
     - The host calls everything from one thread. ``record`` adds what is new to one file
       after a turn; ``refresh`` and ``restore_latest`` read the session files that changed since
       the last time, at startup or when the user asks; ``summaries`` reads nothing.
-    - Only ``record_after_turn_async`` uses another thread (AGENTS.md 2.2). What to save is
-      decided at once, on the thread of the host: a ``ChatSession``, which nobody changes. A
+    - Only ``record_after_turn_async`` and ``read_rest_async`` use another thread (AGENTS.md 2.2). What to
+      save is decided at once, on the thread of the host: a ``ChatSession``, which nobody changes. A
       thread only writes it (``_Save``). Saves are done one at a time and in order, and every
       method that reads or writes files first waits for the one that is under way
       (``finish_save``), so it never goes on from an old state.
@@ -20,7 +20,11 @@ Rules:
       file.
     - A bad file never stops the host. A corrupt file is moved to the quarantine folder
       (``HistoryStore.quarantine``) and reported in a notice; a file that cannot be read
-      for another reason is skipped and reported, and left where it is.
+      for another reason is skipped and reported, and left where it is. So is a corrupt one whose name
+      LM Chat did not give. A file of another program is left alone, and nothing is said.
+    - The start does not wait for a long list: ``restore_latest`` reads for ``START_SCAN_S`` seconds at
+      most, the newest chats first. If some are left (``incomplete``), the host shows what there is and
+      calls ``read_rest_async``, which reads them in a thread, and then ``refresh``.
     - A v1 file is never written: continuing its chat saves a copy (``record``).
     - One host per history folder at a time. A second one restores the same newest chat. No save
       replaces what another host wrote: who saves second goes on in a file of its own, and
@@ -48,28 +52,43 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 from ..domain.errors import ConfigError
 from ..domain.messages import Message, Role
+from .chat_files import export_to_folder, import_chat, typed_path
 from .history import (
     DEFAULT_TITLE,
     ChatSession,
     CorruptFileError,
     HistoryStore,
     NotReplaced,
+    SessionScan,
     SessionSummary,
     generate_title,
     goes_on_in,
+    is_own_file,
     new_session_id,
 )
 from .settings import SettingsStore
 
-__all__ = ["Clock", "SessionManager", "describe_session", "filter_sessions", "open_saved_chats"]
+__all__ = [
+    "START_SCAN_S",
+    "Clock",
+    "SessionManager",
+    "describe_session",
+    "filter_sessions",
+    "open_saved_chats",
+]
 
 _LOG = logging.getLogger(__name__)
 
 Clock = Callable[[], float]
+
+START_SCAN_S = 0.1
+"""How long a start reads chats that the index of the list does not know. After an update from 2.0 that is all
+of them, and hundreds of long chats can take seconds."""
 
 
 def filter_sessions(summaries: Iterable[SessionSummary], query: str) -> tuple[SessionSummary, ...]:
@@ -167,6 +186,7 @@ class SessionManager:
         self._current = self._fresh()
         self._save: _Save | None = None  # the last one that a thread does, until its result is taken
         self._split: str | None = None  # what ``take_split_notice`` returns
+        self._incomplete = False
 
     @property
     def store(self) -> HistoryStore:
@@ -186,6 +206,11 @@ class SessionManager:
         """
         stored = self._current.stored
         return 0 if stored is None else len(stored.messages)
+
+    @property
+    def incomplete(self) -> bool:
+        """Whether the list lacks chats that there was no time to read at the start (``read_rest_async``)."""
+        return self._incomplete
 
     def summaries(self, query: str = "") -> tuple[SessionSummary, ...]:
         """Saved sessions, newest first, from the index (no disk access); see ``filter_sessions``."""
@@ -251,8 +276,23 @@ class SessionManager:
             ConfigError: the history directory exists but cannot be listed; the index
                 is unchanged.
         """
+        return self._list(self._store.scan)
+
+    async def read_rest_async(self) -> None:
+        """Read, in a thread, the chats that ``restore_latest`` left. Then ``refresh`` does not wait for them.
+
+        The thread changes nothing here: it only notes them in the index of the folder.
+        """
+        try:
+            await asyncio.to_thread(self._store.scan)
+        except (ConfigError, RuntimeError) as exc:  # the folder is gone, or the event loop is closing
+            _LOG.warning("history: the older chats were not read: %s", exc)
+
+    def _list(self, look: Callable[[], SessionScan]) -> str | None:
+        """``refresh`` with what ``look`` finds."""
         self.finish_save()
-        scan = self._store.scan()
+        scan = look()
+        self._incomplete = scan.unread > 0
         moved: list[Path] = []
         skipped = list(scan.unreadable)
         for name in scan.corrupt:
@@ -277,12 +317,13 @@ class SessionManager:
         """At startup: refresh, then make the newest saved session current (none: a new one).
 
         Temporary files that interrupted writes left behind are deleted first. Returns a
-        notice for the user, or None. Never raises for a bad file or directory.
+        notice for the user, or None. Never raises for a bad file or directory. The list can lack
+        older chats (``incomplete``).
         """
         if removed := self._store.remove_stale_temp_files():
             _LOG.info("history: %d abandoned temporary file(s) deleted", removed)
         try:
-            notice = self.refresh()
+            notice = self._list(partial(self._store.scan, START_SCAN_S))
         except ConfigError as exc:
             _LOG.warning("history: cannot read the saved chats: %s", exc)
             self._current = self._fresh()
@@ -315,6 +356,8 @@ class SessionManager:
             self._index.pop(session_id, None)
             raise ConfigError("That chat no longer exists.") from None
         except CorruptFileError as exc:
+            if not is_own_file(exc.file_name):  # it may be of anybody, and stays where it is
+                raise ConfigError(f"That chat could not be opened: {exc}") from None
             self._index.pop(Path(exc.file_name).stem, None)
             _LOG.warning("history: %s is not a valid session: %s", session_id, exc)
             raise ConfigError(self._quarantine_note(exc.file_name)) from None
@@ -354,6 +397,33 @@ class SessionManager:
         self._current = self._fresh()
         self._split = None
         return True
+
+    def export_current(self, messages: Sequence[Message]) -> Path:
+        """Write the current session, with ``messages``, to a new file for the user. Returns its path.
+
+        They can be more than what is saved: a turn that a provider error ended is on the screen too.
+
+        Raises:
+            ConfigError: there are no messages, or the file could not be written.
+        """
+        self.finish_save()
+        session = self._current
+        if tuple(messages) != session.messages:
+            session = self._with(messages)
+        return export_to_folder(session, self._store.exports_directory)
+
+    def import_file(self, typed: str) -> ChatSession:
+        """Save the chat of an exported file as a new one, which is then in the list. The current one stays.
+
+        ``typed``: what the user wrote as its path (``app.chat_files.typed_path``).
+
+        Raises:
+            ConfigError: nothing was imported; the message says why.
+        """
+        self.finish_save()
+        session = import_chat(self._store, typed_path(typed, self._store.exports_directory))
+        self._index[session.id] = _summary(session)
+        return session
 
     def record(self, messages: Sequence[Message]) -> None:
         """Set the messages of the current session and save it.

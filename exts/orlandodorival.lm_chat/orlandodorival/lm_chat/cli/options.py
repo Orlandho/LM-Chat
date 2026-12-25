@@ -15,6 +15,9 @@ What takes protection away can be in the file too: ``stage_changes``, ``allow_py
 ``--with-mcp`` and ``--no-mcp``. ``resolve_settings`` gives what holds for this run. The option
 ``--approve-writes`` approves more than the file can (``TerminalApprovalGate``), so the options for
 approvals are not turned into the setting: with one of them, the setting is ASK and says nothing.
+
+A run has one of four things to do: a session on a stage (``CliOptions``), or list, export or import the
+chats that the window saves (``ChatsOptions``, LMCHAT-57), which needs no stage, model or settings.
 """
 
 from __future__ import annotations
@@ -32,7 +35,16 @@ from .terminal import ApprovalPolicy
 if TYPE_CHECKING:
     from _typeshed import SupportsWrite
 
-__all__ = ["EPILOG", "PROG", "CliOptions", "build_parser", "parse_args", "profile_key", "resolve_settings"]
+__all__ = [
+    "EPILOG",
+    "PROG",
+    "ChatsOptions",
+    "CliOptions",
+    "build_parser",
+    "parse_args",
+    "profile_key",
+    "resolve_settings",
+]
 
 PROG = "lmchat"
 
@@ -93,13 +105,22 @@ saving:
   Nothing is saved at the end if a --prompt turn failed, if Ctrl-C ended the session,
   or if a cancelled turn left changes that were not undone.
 
+saved chats (those of the window in Omniverse; a session here is not saved as one):
+  --list-chats shows them, with their ids. --export-chat ID --to FILE writes one to a file,
+  to keep it or to open it on another computer, and --import-chat FILE adds the chat of
+  such a file as a new one. The file has all that the user and the scene said in the chat,
+  and none of the keys of the settings, so look at it before you send it to somebody. The
+  model gets all of an imported chat, so import only those of people that you trust. An
+  existing FILE is replaced only with --overwrite. The chats are in ~/.lm_chat/sessions, or
+  in the folder of LM_CHAT_STORAGE_PATH.
+
 REPL commands:
   /undo, /save [FILE], /status, /help, /quit. Ctrl-C cancels the running turn (code that
   run_python is running is stopped and rolled back first); at the prompt it ends the
   session without saving. /undo does not revert files that run_python wrote.
 
 exit codes:
-  0 ok, 1 runtime error (provider, network, save), 2 usage error (bad option, settings
+  0 ok, 1 runtime error (provider, network, save, a saved chat), 2 usage error (bad option, settings
   or stage file), 3 incomplete (a --prompt turn used up its tool round or repair budget,
   even if the model then answered, or ended with a tool call written as text instead of
   an answer; --save and --save-as still write the approved changes), 130 interrupted,
@@ -149,6 +170,18 @@ class CliOptions:
         return self.settings if self.settings is not None else default_settings_path()
 
 
+@dataclass(frozen=True, slots=True)
+class ChatsOptions:
+    """The command line of a run that only works with the saved chats. With no field, it lists them."""
+
+    export_id: str | None = None
+    to: Path | None = None
+    """Where to write the chat ``export_id``; None only without it."""
+    import_file: Path | None = None
+    overwrite: bool = False
+    json: bool = False
+
+
 class _Parser(argparse.ArgumentParser):
     """``ArgumentParser`` that writes to the given streams instead of ``sys.stdout``/``sys.stderr``."""
 
@@ -195,7 +228,16 @@ def _positive_int(text: str) -> int:
 def build_parser(out: TextIO, err: TextIO) -> argparse.ArgumentParser:
     """The argument parser; help goes to ``out``, usage errors to ``err``."""
     parser = _Parser(out, err)
-    parser.add_argument("--stage", required=True, type=Path, metavar="FILE", help="USD file to open")
+    task = parser.add_mutually_exclusive_group()  # one of them is needed: ``parse_args``
+    task.add_argument("--stage", type=Path, metavar="FILE", help="USD file to open")
+    task.add_argument(
+        "--list-chats", action="store_true", help="list the saved chats of the window, the newest first"
+    )
+    task.add_argument("--export-chat", metavar="ID", help="write this saved chat to the file of --to")
+    task.add_argument(
+        "--import-chat", type=Path, metavar="FILE", help="add the chat of an exported file as a new one"
+    )
+    parser.add_argument("--to", type=Path, metavar="FILE", help="the file that --export-chat writes")
     parser.add_argument(
         "--prompt",
         action="append",
@@ -278,7 +320,7 @@ def build_parser(out: TextIO, err: TextIO) -> argparse.ArgumentParser:
     )
     save.add_argument("--save-as", type=Path, metavar="FILE", help="write the stage to FILE at the end")
     parser.add_argument(
-        "--overwrite", action="store_true", help="let --save-as and /save FILE replace an existing file"
+        "--overwrite", action="store_true", help="let --save-as, /save FILE and --to replace an existing file"
     )
     parser.add_argument("--json", action="store_true", help="print one JSON object per event on stdout")
     parser.add_argument(
@@ -290,7 +332,7 @@ def build_parser(out: TextIO, err: TextIO) -> argparse.ArgumentParser:
     return parser
 
 
-def parse_args(argv: Sequence[str] | None, *, out: TextIO, err: TextIO) -> CliOptions:
+def parse_args(argv: Sequence[str] | None, *, out: TextIO, err: TextIO) -> CliOptions | ChatsOptions:
     """Parse ``argv`` (default: ``sys.argv[1:]``).
 
     Raises:
@@ -299,6 +341,25 @@ def parse_args(argv: Sequence[str] | None, *, out: TextIO, err: TextIO) -> CliOp
     parser = build_parser(out, err)
     namespace = parser.parse_args(argv)
     prompts: list[str] = namespace.prompt
+    if (namespace.to is None) != (namespace.export_chat is None):
+        parser.error("--export-chat and --to go together: the chat, and the file to write")
+    if namespace.stage is None:
+        if not (namespace.list_chats or namespace.export_chat or namespace.import_chat):
+            parser.error("the following arguments are required: --stage")
+        for option, given in (
+            ("--prompt", prompts),
+            ("--save", namespace.save),
+            ("--save-as", namespace.save_as),
+        ):
+            if given:
+                parser.error(f"{option} needs --stage")
+        return ChatsOptions(
+            export_id=namespace.export_chat,
+            to=namespace.to,
+            import_file=namespace.import_chat,
+            overwrite=namespace.overwrite,
+            json=namespace.json,
+        )
     if any(not prompt.strip() for prompt in prompts):
         parser.error("--prompt: the text is empty")
     if namespace.approve_writes:
