@@ -76,8 +76,7 @@ class ProblemCards:
         self._frame.destroy()
 
     def _build(self) -> None:
-        if not self._problems:
-            return
+        # Also with no card: a Frame has one child, and what is built takes the place of the one before.
         with ui.VStack(height=0, spacing=10):
             for problem in self._problems:
                 self._build_card(problem)
