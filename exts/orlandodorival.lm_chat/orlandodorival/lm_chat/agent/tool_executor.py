@@ -79,6 +79,12 @@ AUTO_DENIED_TEXT = (
     "Denied automatically: this session does not allow the call, and the user was not asked. "
     "The tool call was not executed. Do not retry it."
 )
+# The setting is the user's own answer to every such call, so the model can say what refused it.
+SETTING_DENIED_TEXT = (
+    "Denied automatically: the user's settings refuse every call that needs an approval (stage_changes "
+    "is deny-all), and the user was not asked. The tool call was not executed. Do not retry it. Tell the "
+    "user that this setting refused it."
+)
 # The TypeScript agent (ts/agent/src/loop.ts) uses the same text.
 REPEATED_DENIAL_TEXT = (
     "Denied automatically: the user already denied this same call in this turn, and was not asked "
@@ -404,7 +410,7 @@ class ToolExecutor:
         if decision is ApprovalDecision.APPROVED:
             return None
         if decision is ApprovalDecision.AUTO_DENIED:
-            return ToolOutcome(OutcomeKind.AUTO_DENIED, call, AUTO_DENIED_TEXT, effect)
+            return ToolOutcome(OutcomeKind.AUTO_DENIED, call, _refusal_text(decided.by), effect)
         prepared.scope.denied.add(key)
         return ToolOutcome(OutcomeKind.DENIED, call, DENIED_TEXT, effect)
 
@@ -549,6 +555,11 @@ def _is_over(limit: asyncio.Timeout) -> bool:
     """Whether the time of ``limit`` ran out: it fired, or it would have if the event loop had been free."""
     end = limit.when()
     return limit.expired() or (end is not None and asyncio.get_running_loop().time() >= end)
+
+
+def _refusal_text(by: DecidedBy) -> str:
+    """What the model is told about a call that the host refused without asking."""
+    return SETTING_DENIED_TEXT if by is DecidedBy.SETTING_DENY_ALL else AUTO_DENIED_TEXT
 
 
 def _call_key(name: str, arguments: JsonObject) -> tuple[str, str]:

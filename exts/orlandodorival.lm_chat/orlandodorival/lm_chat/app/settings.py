@@ -60,20 +60,21 @@ are for the requests to the model, and follow the same rule: without them, nothi
 ``allow_python_in_kit`` offers ``run_python`` in Kit. Only the JSON value ``true`` turns it
 on. It is off when it is missing, so also with a file written before 2.0.1, with any other
 value, and when the file has it more than once. It is read from a v1 file too, because the
-model tells the user to add it to the file they have. The CLI ignores it: its own switch is
-``--enable-run-python``. Models often leave out the comma that goes with it, and the file is then
-not valid JSON. ``load`` reads such a file as if the comma were right, next to this field only.
+model tells the user to add it to the file they have. The CLI ignores it: there, ``allow_python`` or
+``--enable-run-python`` offers Python. Models often leave out the comma that goes with it, and the file is
+then not valid JSON. ``load`` reads such a file as if the comma were right, next to this field only.
 
 ``approval_without_window`` is what a host with nobody to ask answers: ``deny-all`` or ``approve-writes``
 (``agent.approval.ApprovalRule``). Anything else is ``deny-all``, with a warning, and so is the field more
 than once in the file, unless every one of them says ``approve-writes``. A variable goes over it
-(``app.environment``). The CLI ignores it: its own switches are ``--approve-writes`` and ``--deny-all``.
+(``app.environment``). The CLI ignores it: ``stage_changes`` and its options decide there.
 
 ``stage_changes`` is what happens with a change of the stage where there is somebody to ask
-(``StageChanges``). ``allow_python`` offers ``run_python`` everywhere, and ``file_server.allow_writes`` lets
-the MCP server for a file change it. These three can take protection away, so they follow the rule above:
-anything that is not exactly a valid value is the protective one (``ask``, or off), with a warning, and so
-is a field that is in the file more than once, unless all of them say the same permissive value.
+(``agent.approval.StageChanges``). ``allow_python`` offers ``run_python`` everywhere, and
+``file_server.allow_writes`` lets the MCP server for a file change it. These three can take protection
+away, so they follow the rule above: anything that is not exactly a valid value is the protective one
+(``ask``, or off), with a warning, and so is a field that is in the file more than once, unless all of them
+say the same permissive value.
 ``use_mcp_servers``, ``mcp_start_timeout_s``, ``save_history`` and ``file_server.save_on_exit`` take their
 default, with a warning.
 
@@ -118,7 +119,7 @@ from pathlib import Path
 from typing import cast
 from urllib.parse import urlsplit
 
-from ..agent.approval import ApprovalRule
+from ..agent.approval import ApprovalRule, StageChanges
 from ..agent.loop import AgentBudgets
 from ..domain.errors import ConfigError
 from ..domain.values import JsonObject, JsonValue
@@ -221,17 +222,6 @@ class ActivityLog(StrEnum):
     OFF = "off"
     TEXT = "text"
     JSON = "json"
-
-
-class StageChanges(StrEnum):
-    """What happens with a change of the stage where there is somebody to ask."""
-
-    ASK = "ask"
-    """Each change waits for the user."""
-    APPROVE_WRITES = "approve-writes"
-    """What "for this session" covers in the window runs without a question. The rest still asks."""
-    DENY_ALL = "deny-all"
-    """Every change is refused: the agent only reads."""
 
 
 @dataclass(frozen=True, slots=True)
