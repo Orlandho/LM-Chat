@@ -71,9 +71,10 @@ def test_a_reaction_is_read_as_it_was_written(
     assert written.created == f"{DOOR}/React_{name.replace(':', '_')}"
     (reaction,), faults = found(usd, stage)
     assert faults == []
-    assert (reaction.name, reaction.distance, reaction.seconds) == (name, 2.5, 0.5)
+    near = reaction.trigger
+    assert (reaction.name, near.distance, reaction.seconds) == (name, 2.5, 0.5)
     assert reaction.value == type(reaction.value)(kept)
-    assert [str(prim.GetPath()) for prim in (reaction.target, reaction.watch, reaction.near)] == [
+    assert [str(prim.GetPath()) for prim in (reaction.target, near.watch, near.near)] == [
         DOOR,
         BALL,
         DOOR,
@@ -84,7 +85,7 @@ def test_another_reaction_for_the_same_name_takes_its_place(usd: UsdApi, stage: 
     author(usd, stage, React(DOOR, BALL, 2, "size", 4, near="/World"), React(DOOR, BALL, 9, "size", 8))
     author(usd, stage, React(DOOR, BALL, 1, "translate", (0, 1, 0)))
     reactions, _ = found(usd, stage)
-    assert [(one.name, one.distance, str(one.near.GetPath())) for one in reactions] == [
+    assert [(one.name, one.trigger.distance, str(one.trigger.near.GetPath())) for one in reactions] == [
         ("size", 9, DOOR),
         ("translate", 1, DOOR),
     ]
@@ -97,7 +98,7 @@ def test_a_reaction_follows_what_it_points_to_into_a_scene_that_references_it(
     house = usd.Usd.Stage.CreateInMemory()
     house.DefinePrim("/House/Hall", "Xform").GetReferences().AddReference(stage.GetRootLayer().identifier)
     (reaction,), _ = found(usd, house)
-    assert str(reaction.watch.GetPath()) == "/House/Hall/Ball"
+    assert str(reaction.trigger.watch.GetPath()) == "/House/Hall/Ball"
 
 
 @pytest.mark.parametrize(
@@ -142,7 +143,7 @@ def test_an_object_can_react_to_its_own_place(usd: UsdApi, stage: Stage) -> None
     """The ball grows when it comes near the door."""
     author(usd, stage, React(BALL, BALL, 1, "radius", 2, near=DOOR))
     (reaction,), _ = found(usd, stage)
-    assert reaction.watch == reaction.target != reaction.near
+    assert reaction.trigger.watch == reaction.target != reaction.trigger.near
 
 
 def test_what_is_inside_an_instance_can_be_watched_and_not_changed(usd: UsdApi, stage: Stage) -> None:
@@ -152,9 +153,56 @@ def test_what_is_inside_an_instance_can_be_watched_and_not_changed(usd: UsdApi, 
     copy.SetInstanceable(True)
     author(usd, stage, React(DOOR, "/World/Copy/Hand", 1, "size", 3))
     (reaction,), faults = found(usd, stage)
-    assert (str(reaction.watch.GetPath()), faults) == ("/World/Copy/Hand", [])
+    assert (str(reaction.trigger.watch.GetPath()), faults) == ("/World/Copy/Hand", [])
     with pytest.raises(ValueError, match="/World/Copy/Hand is inside an instance"):
         plan(usd, stage, React("/World/Copy/Hand", BALL, 1, "size", 3))
+
+
+def test_a_key_a_click_and_another_reaction_are_triggers_too(usd: UsdApi, stage: Stage) -> None:
+    author(
+        usd,
+        stage,
+        React(DOOR, None, None, "translate", (0, 3, 0), key="E"),
+        React(BALL, None, None, "radius", 2, click=DOOR),
+        React("/World", None, None, "visibility", "invisible", follow=DOOR),
+    )
+    reactions, faults = found(usd, stage)
+    assert faults == []
+    triggers = {str(one.target.GetPath()): one.trigger for one in reactions}
+    door = stage.GetPrimAtPath(DOOR)
+    logic = usd.logic
+    assert triggers == {DOOR: logic.Key("E"), BALL: logic.Click(door), "/World": logic.Follow(door)}
+    said = {usd.motion.motion_of(one.prim)[0].partition(", ")[0] for one in reactions}
+    assert said == {
+        "reaction: each time the user presses E",
+        f"reaction: each time the user clicks {DOOR}",
+        f"reaction: while the reaction of {DOOR} is on",
+    }
+
+
+def test_another_trigger_leaves_nothing_of_the_one_before(usd: UsdApi, stage: Stage) -> None:
+    first = author(usd, stage, React(DOOR, BALL, 2, "size", 4, near="/World"))
+    second = author(usd, stage, React(DOOR, None, None, "size", 4, key="E"))
+    (reaction,), _ = found(usd, stage)
+    assert reaction.trigger == usd.logic.Key("E")
+    assert (first.created, second.created) == (f"{DOOR}/React_size", None)  # the second one is not new
+    assert not reaction.prim.HasRelationship("lmchat:watch")
+    assert not reaction.prim.HasAttribute("lmchat:distance")
+
+
+@pytest.mark.parametrize(
+    ("op", "reason"),
+    [
+        (React(BALL, None, None, "radius", 2, follow=DOOR), f"{DOOR} has no reaction that {BALL} could"),
+        (React(BALL, None, None, "radius", 2, click="/World/Looks"), "/World/Looks is not an object with a"),
+    ],
+)
+def test_a_trigger_that_can_never_happen_is_refused(
+    usd: UsdApi, stage: Stage, op: React, reason: str
+) -> None:
+    stage.DefinePrim("/World/Looks", "Scope")
+    with pytest.raises(ValueError, match=reason):
+        plan(usd, stage, op)
 
 
 # ------------------------------------------------------------------------------------ a hostile file
@@ -291,6 +339,19 @@ def test_a_reaction_with_a_part_missing_or_of_another_type_is_not_complete(
     assert refusal(usd, stage, path) == "it is not complete"
 
 
+@pytest.mark.parametrize("key", ["", "e", "SPACE", "E\n", 5])
+def test_a_reaction_to_a_key_that_nobody_can_press_cannot_run(usd: UsdApi, stage: Stage, key: object) -> None:
+    author(usd, stage, React(DOOR, None, None, "size", 4, key="E"))
+    prim = stage.GetPrimAtPath(f"{DOOR}/React_size")
+    if isinstance(key, str):
+        prim.GetAttribute("lmchat:key").Set(key)
+    else:
+        prim.RemoveProperty("lmchat:key")
+        prim.CreateAttribute("lmchat:key", usd.Sdf.ValueTypeNames.Int).Set(key)
+    said = refusal(usd, stage, f"{DOOR}/React_size")
+    assert said == f"it waits for a key that LM Chat does not know: {key!r}"
+
+
 def test_a_reaction_whose_object_is_gone_says_which(usd: UsdApi, stage: Stage) -> None:
     author(usd, stage, React(DOOR, BALL, 1, "size", 4, near="/World"))
     path = f"{DOOR}/React_size"
@@ -381,10 +442,12 @@ def test_logic_is_said_in_words(usd: UsdApi, stage: Stage) -> None:
 
     assert said("/World/P") == ("program: 2 line(s) of Python that LM Chat runs while the scene plays",)
     assert said(f"{DOOR}/React_size") == (
-        f"reaction: while {BALL} is within 2 of its first place, {DOOR} changes its size in 0.5 s",
+        f"reaction: while {BALL} is within 2 of its first place, size of {DOOR} goes from 1.0 to 4.0 in "
+        "0.5 s, and back",
     )
     assert said(f"{DOOR}/React_translate") == (
-        f"reaction: while {BALL} is within 2 of /World, {DOOR} changes its translate in 1 s",
+        f"reaction: while {BALL} is within 2 of /World, translate of {DOOR} goes from (0, 0, 0) to "
+        "(0, 1, 0) in 1 s, and back",
     )
     assert said(DOOR) == (
         f"reacts: see {DOOR}/React_size",

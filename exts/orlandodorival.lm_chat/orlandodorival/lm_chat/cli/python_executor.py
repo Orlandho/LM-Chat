@@ -125,7 +125,7 @@ class StagePythonExecutor(CodeExecutor):
         """See ``CodeExecutor.execute``. A failed run is rolled back."""
         start = time.perf_counter()
         try:
-            compiled = compile(code, _FILENAME, "exec")
+            compiled = compile(code, _FILENAME, "exec", dont_inherit=True)
         except SyntaxError as exc:
             error = "".join(traceback.format_exception_only(type(exc), exc)).rstrip()
             return ExecutionOutcome("", error, time.perf_counter() - start)

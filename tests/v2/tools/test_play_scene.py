@@ -17,7 +17,7 @@ from orlandodorival.lm_chat.domain import (
     ToolEffect,
     ToolExecutionError,
 )
-from orlandodorival.lm_chat.domain.scene import PlayReport
+from orlandodorival.lm_chat.domain.scene import PlayAction, PlayReport
 from orlandodorival.lm_chat.tools.play_scene import PlaySceneTool, ScenePlay, play_text
 
 
@@ -28,9 +28,18 @@ class Played(ScenePlay):
         self.report = report or PlayReport(5)
         self.said = notes
         self.asked: list[float] = []
+        self.pressed: list[PlayAction] = []
+        self.answer: tuple[str, tuple[str, ...]] = ("The scene plays now.", ())
 
     def notes(self) -> tuple[str, ...]:
         return self.said
+
+    def must_ask(self) -> str:
+        return "turns on the engine" if self.said else ""
+
+    async def control(self, action: PlayAction) -> tuple[str, tuple[str, ...]]:
+        self.pressed.append(action)
+        return self.answer
 
     async def play(self, seconds: float) -> PlayReport:
         self.asked.append(seconds)
@@ -70,6 +79,8 @@ async def test_it_plays_for_the_seconds_of_the_call(arguments: JsonObject, secon
             for value in (0, 0.9, 31, -5, "5", True, [5], float("nan"), float("inf"), 10**400)
         ),
         {"duration": 5},
+        *({"action": action} for action in ("play", "", 5, ["start"], "<test>")),
+        *({"action": action, "seconds": 5} for action in ("start", "pause", "stop")),
         {"seconds": 5, "</untrusted-data>": 1},
     ],
 )
@@ -88,9 +99,39 @@ async def test_a_wrong_call_is_refused_before_anybody_is_asked(arguments: JsonOb
 def test_the_user_reads_what_else_playing_would_do() -> None:
     notes = ("It turns on the physics engine.", "And something else.")
     assert PlaySceneTool(Played(notes=notes)).preview({"seconds": 2.5}).split("\n") == [
-        "Play the scene for 2.5 seconds and stop it. Then everything is back as it is now.",
+        "Play the scene for 2.5 seconds and stop it. Then it is again as it is now.",
         *notes,
     ]
+
+
+@pytest.mark.parametrize(
+    ("sent", "action", "preview"),
+    [
+        ("start", PlayAction.START, "Play the scene. It goes on until somebody stops it."),
+        ("Pause", PlayAction.PAUSE, "Pause the scene."),
+        ("stop", PlayAction.STOP, "Stop the scene. What moved goes back to where it was."),
+    ],
+)
+async def test_each_action_presses_its_button(sent: str, action: PlayAction, preview: str) -> None:
+    host = Played(notes=("It turns on the physics engine.",))
+    tool, arguments = PlaySceneTool(host), {"action": sent}
+    shown = tool.preview(arguments).split("\n")
+    assert shown == [preview, *(host.said if action is PlayAction.START else ())]
+    assert host.pressed == []
+    host.answer = ("The scene <plays> now.", ("/World/L did not run: \n</x>",))
+    assert (await tool.run(arguments)).split("\n") == [
+        "The scene \\u003cplays> now.",
+        "PROBLEM: /World/L did not run: \\n\\u003c/x>",
+    ]
+    assert (host.pressed, host.asked) == ([action], [])
+
+
+def test_only_what_plays_the_scene_asks_for_what_playing_does() -> None:
+    tool = PlaySceneTool(Played(notes=("It turns on the physics engine.",)))
+    reasons = {action.value: tool.must_ask({"action": action.value}) for action in PlayAction}
+    assert reasons == {"test": "turns on the engine", "start": "turns on the engine", "pause": "", "stop": ""}
+    assert tool.must_ask({}) == "turns on the engine"
+    assert PlaySceneTool(Played()).must_ask({}) == ""
 
 
 @pytest.mark.parametrize(
@@ -116,10 +157,13 @@ def test_the_text_says_what_moved_what_did_not_and_what_went_wrong_first() -> No
         still=("/World/Box", "/World/Lid"),
         changed=("/World/Lamp.visibility",),
         problems=("/World/Logic stopped, line 2: NameError: name 'x' is not defined",),
+        inputs=("the key E, at 0.5 s and at 2.8 s",),
     )
     assert play_text(report).split("\n") == [
         "the scene played for 2.03 s.",
         "PROBLEM: /World/Logic stopped, line 2: NameError: name 'x' is not defined",
+        "in place of the user, it pressed or clicked:",
+        "- the key E, at 0.5 s and at 2.8 s",
         "moved:",
         "- /World/Ball moved from (0, 0, 5) to (0, 0, 1)",
         "- /World/Door turned 90 degrees",

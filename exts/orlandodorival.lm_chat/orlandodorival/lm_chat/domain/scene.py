@@ -290,36 +290,60 @@ class AddJoint:
 
 
 MAX_REACTION_SECONDS = 3600.0
+_NAMED_KEYS = ("UP", "DOWN", "LEFT", "RIGHT", "ENTER")
+REACTION_KEYS = (*"ABCDEFGHIJKLMNOPQRSTUVWXYZ", *"0123456789", *_NAMED_KEYS)
+"""The keys that a scene can listen to. Not the space bar, which plays and pauses the scene in Omniverse."""
 
 
 @dataclass(frozen=True, slots=True)
 class React:
-    """While the scene plays, change one value of a prim when another one comes near, and back when it leaves.
+    """While the scene plays, a prim has two states: as it is, and with ``value`` for ``name``.
 
-    ``watch`` is the prim that comes. It is near when it is not farther than ``distance``, in the units of the
-    stage, from ``near``: another prim, or, by default, the place that ``path`` has when the scene starts.
-    ``name`` and ``value`` are as in ``Animate``. The change takes ``seconds``. A prim has one reaction for
-    each name: another one takes its place.
+    ``name`` and ``value`` are as in ``Animate``, and the change takes ``seconds``, there and back. One of
+    these says which of the two states it has:
+
+    - ``watch`` with ``distance``: the second one while the prim ``watch`` is near. It is near when it is not
+      farther than ``distance``, in the units of the stage, from ``near``: another prim, or, by default, the
+      place that ``path`` has when the scene starts;
+    - ``key``: each press of that key of the keyboard (``REACTION_KEYS``) goes to the other state;
+    - ``click``: each click of the user on that prim does;
+    - ``follow``: the state that the reactions of that prim have, so one thing leads to another.
+
+    A prim has one reaction for each name: another one takes its place.
     """
 
     path: str
-    watch: str
-    distance: float
+    watch: str | None
+    distance: float | None
     name: str
     value: AttrValue
     near: str | None = None
     seconds: float = 1.0
+    key: str | None = None
+    click: str | None = None
+    follow: str | None = None
 
     def __post_init__(self) -> None:
         _check_prim_path(self.path)
-        _check_prim_path(self.watch)
         _check_name(self.name)
-        if self.near is not None:
-            _check_prim_path(self.near)
-        if self.watch == (self.near or self.path):
-            raise ValueError("watch must be another prim than the one that it comes near to")
-        if self.distance <= 0:
-            raise ValueError("distance must be more than 0")
+        for other in (self.watch, self.near, self.click, self.follow):
+            if other is not None:
+                _check_prim_path(other)
+        if sum(one is not None for one in (self.watch, self.key, self.click, self.follow)) != 1:
+            raise ValueError("say one of: watch with distance, key, click or follow")
+        if self.watch is not None:
+            if self.distance is None:
+                raise ValueError("watch needs a distance: how near is near")
+            if self.distance <= 0:
+                raise ValueError("distance must be more than 0")
+            if self.watch == (self.near or self.path):
+                raise ValueError("watch must be another prim than the one that it comes near to")
+        elif self.distance is not None or self.near is not None:
+            raise ValueError("distance and near go with watch")
+        if self.key is not None and self.key not in REACTION_KEYS:
+            raise ValueError(f"key must be a letter, a digit or one of {', '.join(_NAMED_KEYS)}")
+        if self.follow == self.path:
+            raise ValueError("follow must be another prim, which has a reaction of its own")
         if not 0 <= self.seconds <= MAX_REACTION_SECONDS:
             raise ValueError(f"seconds must be from 0 to {MAX_REACTION_SECONDS:g}")
 
@@ -415,12 +439,22 @@ class ProgramTrial:
     """What a program of the scene did in the second in which it was tried (``SceneGateway.try_program``).
 
     ``fault`` is empty if nothing went wrong. ``changed`` are the paths of the properties that it changed, and
-    ``printed`` is what it printed, cut.
+    ``printed`` is what it printed, cut. ``inputs``: see ``PlayReport``.
     """
 
     fault: str
     changed: tuple[str, ...] = ()
     printed: str = ""
+    inputs: tuple[str, ...] = ()
+
+
+class PlayAction(StrEnum):
+    """What the buttons of the timeline do. ``TEST`` is Play, a look at what moves, and Stop."""
+
+    TEST = "test"
+    START = "start"
+    PAUSE = "pause"
+    STOP = "stop"
 
 
 @dataclass(frozen=True, slots=True)
@@ -428,7 +462,8 @@ class PlayReport:
     """What happened while the scene played for ``seconds``.
 
     ``moved`` and ``still`` have a line for each object that can move, and ``changed`` the paths of the other
-    properties that its logic changed. ``problems`` says what could not run.
+    properties that its logic changed. ``problems`` says what could not run. ``inputs`` has a line for each
+    key that was pressed and each object that was clicked in place of the user, to see what that does.
     """
 
     seconds: float
@@ -436,6 +471,7 @@ class PlayReport:
     still: tuple[str, ...] = ()
     changed: tuple[str, ...] = ()
     problems: tuple[str, ...] = ()
+    inputs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

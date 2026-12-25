@@ -195,6 +195,7 @@ def test_the_example_of_the_description_is_a_valid_call() -> None:
     assert ops == (
         SetPhysics("/World/Ball", PhysicsBody.DYNAMIC),
         SetPhysics("/World/Floor", PhysicsBody.STATIC),
+        Animate("/World/Fan", "rotate_xyz_deg", (0, 4), ((0, 0, 0), (0, 0, 360))),
     )
 
 
@@ -205,6 +206,9 @@ FINITE = "expected a finite number, got"
 A_KEY = "must be an object with only 'time', in seconds, and 'value'"
 BODIES = "'body' must be one of dynamic, static, kinematic, none"
 AXES = "'axis' must be one of x, y, z"
+
+
+PRESS: JsonObject = {"action": "react", "path": "/World/Door", "name": "size", "value": 2, "key": "e"}
 
 
 def keyed(*keys: JsonValue) -> JsonObject:
@@ -272,11 +276,18 @@ def keyed(*keys: JsonValue) -> JsonObject:
         ),
         (
             {"action": "react", "path": "/D", "when": "/B"},
-            "accepts path, watch, distance, name, value, near?, seconds?; "
-            "missing watch, distance, name, value; unknown when",
+            "accepts path, name, value, watch?, distance?, near?, key?, click?, follow?, seconds?; "
+            "missing name, value; unknown when",
         ),
         ({**REACT, "distance": 0}, "distance must be more than 0"),
-        ({**REACT, "distance": None}, f"'distance': {FINITE} null"),
+        ({**REACT, "distance": None}, "watch needs a distance: how near is near"),
+        ({**REACT, "distance": "2"}, f"'distance': {FINITE} \"2\""),
+        ({**REACT, "key": "E"}, "say one of: watch with distance, key, click or follow"),
+        ({**PRESS, "key": ""}, "say one of: watch with distance, key, click or follow"),
+        ({**PRESS, "key": "SPACE"}, "key must be a letter, a digit or one of UP, DOWN, LEFT, RIGHT, ENTER"),
+        ({**PRESS, "key": 5}, "'key' must be a string"),
+        ({**PRESS, "distance": 5}, "distance and near go with watch"),
+        ({**PRESS, "key": None, "click": "Door"}, "not an absolute prim path: 'Door'"),
         ({**REACT, "value": {"x": 1}}, VALUE),
         (
             {**REACT, "watch": "/World/Door"},
@@ -289,6 +300,18 @@ def keyed(*keys: JsonValue) -> JsonObject:
 def test_the_fault_of_each_action_says_what_to_send(sent: JsonObject, text: str) -> None:
     colon = "" if text.startswith("accepts") else ":"
     assert fault(sent) == f"ops[0] ({sent['action']}){colon} {text}."
+
+
+def test_a_reaction_takes_a_key_a_click_or_another_reaction() -> None:
+    """A small model fills in the fields that it does not need with "" or null."""
+    more: JsonObject = {"watch": "", "near": None, "click": "", "follow": None, "distance": None}
+    (press,) = parse_scene_ops({"ops": [{**PRESS, **more, "seconds": 0}]}, MOTION_TOOL)
+    assert press == React("/World/Door", None, None, "size", 2, seconds=0, key="E")
+    others: list[JsonValue] = [{**PRESS, "key": None, name: "/World/Button"} for name in ("click", "follow")]
+    assert parse_scene_ops({"ops": others}, MOTION_TOOL) == (
+        React("/World/Door", None, None, "size", 2, click="/World/Button"),
+        React("/World/Door", None, None, "size", 2, follow="/World/Button"),
+    )
 
 
 @pytest.mark.parametrize("number", [float("inf"), float("-inf"), float("nan"), 10**400])
@@ -571,6 +594,9 @@ ANOTHER: dict[str, object] = {
     "value": (0, 0, 3.0000001),
     "near": "/World/Other",
     "seconds": 1.0000001,
+    "key": "F",
+    "click": "/World/Other",
+    "follow": "/World/Other",
 }
 FULL: list[SceneOp] = [
     Animate("/World/Ball", "translate", (0, 1.25), ((0, 0, 1), (0, 0, 2))),
@@ -579,7 +605,13 @@ FULL: list[SceneOp] = [
     AddJoint("/World/Glue", JointKind.FIXED, "/World/Door"),
     React("/World/Door", "/World/Ball", 2.5, "translate", (0, 0, 3), "/World/Mat"),
     React("/World/Door", "/World/Ball", 2.5, "translate", (0, 0, 3)),
+    React("/World/Door", None, None, "translate", (0, 0, 3), key="E"),
+    React("/World/Door", None, None, "translate", (0, 0, 3), click="/World/Button"),
+    React("/World/Door", None, None, "translate", (0, 0, 3), follow="/World/Button"),
 ]
+
+
+_TRIGGERS = {"watch", "distance", "near", "key", "click", "follow"}
 
 
 @pytest.mark.parametrize("op", FULL, ids=lambda op: type(op).__name__)
@@ -589,6 +621,8 @@ def test_no_field_of_an_operation_can_change_without_a_word_to_the_user(op: Scen
     for field in fields(op):
         if isinstance(op, AddJoint) and op.kind is JointKind.FIXED and field.name in limits:
             continue  # it cannot have them
+        if isinstance(op, React) and field.name in _TRIGGERS and getattr(op, field.name) is None:
+            continue  # it has another trigger
         other = replace(op, **{field.name: ANOTHER[field.name]})  # pyright: ignore[reportArgumentType]
         assert describe_op(other) != describe_op(op), field.name
         assert describe_change(other) != describe_change(op), field.name

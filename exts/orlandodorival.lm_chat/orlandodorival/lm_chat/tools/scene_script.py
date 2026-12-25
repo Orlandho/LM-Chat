@@ -57,8 +57,10 @@ _DESCRIPTION = (
     "It must define update(time, dt), called for each step with the seconds since the start and since the "
     "last step. Global scene: scene.position(path) and scene.distance(path, path) in the world, "
     "scene.get(path, name) and scene.set(path, name, value), where name is translate, rotate_xyz_deg, scale "
-    "or an attribute. Globals also: stage, omni. Stop puts everything back. The same path replaces the "
-    "program. Example: def update(time, dt):\n"
+    "or an attribute; scene.pressed('E') while the user holds that key; scene.clicked(path) in the step of a "
+    "click; scene.state, a dict that all programs share. Globals also: stage, and omni in Omniverse. Stop "
+    "puts everything back. The same path replaces the program. Example:\n"
+    "def update(time, dt):\n"
     "    near = scene.distance('/World/Ball', '/World/Button') < 2\n"
     "    scene.set('/World/Door', 'translate', (0, 3, 0) if near else (0, 0, 0))"
 )
@@ -127,7 +129,7 @@ def program_preview(path: str, code: str, process: str = "Kit", *, is_new: bool 
 
     ``is_new``: it is not in the scene yet, and a yes also tries it at once.
     """
-    warnings = lint(code, process)
+    warnings = lint(code, process, keeps_state=True)
     when = "is tried for one second now, and it runs" if is_new else "runs"
     parts = [
         f"A program of the scene, at {json_escaped(path)}. It {when} each time the scene plays, with the "
@@ -158,6 +160,9 @@ def _kept_text(op: SetScript, result: ApplyResult) -> str:
 
 def _result_text(op: SetScript, result: ApplyResult, trial: ProgramTrial | None) -> str:
     lines = [_kept_text(op, result)]
+    if trial is not None and trial.inputs:
+        done = ", ".join(line.partition(",")[0] for line in trial.inputs[:_MAX_SHOWN_PATHS])
+        lines.append(f"In place of the user, the try pressed or clicked {json_escaped(done)}.")
     if trial is None:
         lines.append("It was not tried: it runs in Omniverse, while the scene plays.")
     elif trial.fault:

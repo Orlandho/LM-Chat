@@ -74,7 +74,7 @@ from ..app.settings import AppSettings
 from ..app.status import AgentStatus, ModelState, StatusProbe
 from ..domain.errors import LMChatError, ToolExecutionError
 from ..domain.messages import Message, Role
-from ..domain.scene import PlayReport
+from ..domain.scene import PlayAction, PlayReport
 from ..providers.presets import create_provider
 from ..scene.gateway import SceneGateway
 from ..scene.programs import ApprovedPrograms
@@ -482,6 +482,14 @@ class _StoppablePlay(ScenePlay):
         """See ``ScenePlay.notes``."""
         return self._play.notes()
 
+    def must_ask(self) -> str:
+        """See ``ScenePlay.must_ask``."""
+        return self._play.must_ask()
+
+    async def control(self, action: PlayAction) -> tuple[str, tuple[str, ...]]:
+        """See ``ScenePlay.control``."""
+        return await self._play.control(action)
+
     async def play(self, seconds: float) -> PlayReport:
         """See ``ScenePlay.play``."""
         with _ctrl_c_stops_programs():
@@ -536,7 +544,11 @@ async def open_session(
             sleep=sleep,
             mcp_grace_s=mcp_grace_s,
             # With Python off no program runs, also one that was approved before.
-            play=_StoppablePlay(StagePlay(lambda: stage.usd_stage, approved if enable_python else None)),
+            play=_StoppablePlay(
+                StagePlay(lambda: stage.usd_stage, approved)
+                if enable_python
+                else StagePlay(lambda: stage.usd_stage, why_not_approved="Python is off in this session")
+            ),
         )
 
     services = await connect(settings, enable_python)

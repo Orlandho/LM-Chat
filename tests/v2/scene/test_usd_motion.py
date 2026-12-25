@@ -121,6 +121,7 @@ def test_keys_are_said_in_seconds_and_not_all_of_them(usd: UsdApi, stage: Stage)
 
 def test_the_report_has_one_line_for_each_prim_as_it_is_in_the_end(usd: UsdApi, stage: Stage) -> None:
     program = SetScript("/World/P", "def update(time, dt): pass")
+    usd.UsdGeom.XformCommonAPI(stage.GetPrimAtPath(BALL)).SetTranslate((9, 0, 0))
     lines, warnings = report(
         usd,
         stage,
@@ -138,8 +139,8 @@ def test_the_report_has_one_line_for_each_prim_as_it_is_in_the_end(usd: UsdApi, 
         f"{FLOOR}: physics: static, it collides and does not move",
         f"{BALL}: physics: dynamic body, 1 shape(s) collide, mass 2 kg",
         f"{DOOR}: animated: xformOp:translate, 2 keys from 0 to 1 s",
-        f"{DOOR}/React_size: reaction: while {BALL} is within 2 of its first place, {DOOR} changes its size "
-        "in 1 s",
+        f"{DOOR}/React_size: reaction: while {BALL} is within 2 of its first place, size of {DOOR} goes "
+        "from 2.0 to 4.0 in 1 s, and back",
         f"/World/J: joint: fixed between the world and {BALL}",
         "/World/P: program: 1 line(s) of Python that LM Chat runs while the scene plays",
     )
@@ -228,3 +229,60 @@ def test_nothing_is_said_of_a_value_that_an_operation_before_may_have_changed(
     assert lines(size, op, radius)[0::2] == [before, f"Set {BALL}: radius 1 -> 5"]
     assert lines(op, size)[1] == after
     assert usd.before.values_before(stage, [op], stage.GetRootLayer(), lambda: 0.0) == ({},)
+
+
+# ------------------------------------------------------------------------------------ a reaction that waits
+
+
+def place(usd: UsdApi, stage: Stage, path: str, x: float) -> None:
+    usd.UsdGeom.XformCommonAPI(stage.GetPrimAtPath(path)).SetTranslate((x, 0, 0))
+
+
+def test_a_reaction_to_something_that_nothing_moves_says_so_until_something_does(
+    usd: UsdApi, stage: Stage
+) -> None:
+    place(usd, stage, BALL, 10)
+    react = React(DOOR, BALL, 2, "translate", (0, 3, 0))
+    why = f"nothing moves {BALL} yet, so it does not come near: animate it or make it dynamic"
+    assert report(usd, stage, react)[1] == (f"{DOOR}/React_translate: {why}",)
+    walks = Animate(BALL, "translate", (0, 1), ((10, 0, 0), (0, 0, 0)))
+    assert report(usd, stage, walks, react)[1] == ()
+
+
+@pytest.mark.parametrize(
+    "mover",
+    [
+        Animate("/World", "translate", (0, 1), UP),  # what it is in
+        Animate(DOOR, "translate", (0, 1), UP),  # the other one
+        SetScript("/World/P", "def update(time, dt): pass"),  # anything
+        React(BALL, None, None, "translate", (0, 3, 0), key="E"),
+    ],
+    ids=lambda op: f"{type(op).__name__} {op.path}",
+)
+def test_whatever_can_bring_them_together_is_enough(
+    usd: UsdApi, stage: Stage, mover: MotionOp | SetScript
+) -> None:
+    place(usd, stage, BALL, 10)
+    assert report(usd, stage, mover, React(DOOR, BALL, 2, "size", 4))[1] == ()
+
+
+def test_a_reaction_that_is_near_from_the_start_says_so(usd: UsdApi, stage: Stage) -> None:
+    place(usd, stage, BALL, 1.5)
+    _, (warning,) = report(usd, stage, React(DOOR, BALL, 2, "translate", (0, 3, 0)))
+    assert warning.startswith(f"{DOOR}/React_translate: {BALL} is only 1.5 from {DOOR} at the start")
+
+
+def test_solid_objects_never_come_nearer_than_they_touch(usd: UsdApi, stage: Stage) -> None:
+    """The ball has a radius of 1 and the door is a cube of 2, so they stop when they are 2 apart."""
+    place(usd, stage, BALL, 10)
+    react = React(DOOR, BALL, 1.5, "size", 4)
+    solid = (SetPhysics(BALL, DYNAMIC), SetPhysics(DOOR, STATIC))
+    _, (warning,) = report(usd, stage, *solid, react)
+    assert "collide when their middles are 2 apart, so they never come within 1.5" in warning
+    assert report(usd, stage, React(DOOR, BALL, 2, "size", 4))[1] == ()
+    author(usd, stage, SetPhysics(DOOR, NONE))
+    assert report(usd, stage, react)[1] == ()  # the ball goes through it
+
+
+def test_a_key_needs_nothing_to_move(usd: UsdApi, stage: Stage) -> None:
+    assert report(usd, stage, React(DOOR, None, None, "size", 4, key="E"))[1] == ()

@@ -14,8 +14,8 @@ away. A value that the session layer itself holds stays as it is, and a reaction
 A program is Python that defines ``update(time, dt)``: it is called for each step, with the seconds since the
 start and since the step before. ``start()`` and ``stop()`` are optional. It has these names:
 
-- ``scene``: see ``SceneForPrograms``, with where things are, also while the simulation moves them, and the
-  way to change them;
+- ``scene``: see ``SceneForPrograms``, with where things are, also while the simulation moves them, the way to
+  change them, and what the user presses and clicks;
 - ``stage``: the open ``Usd.Stage``. What it changes there goes to the same layer;
 - what the host adds, such as ``omni`` in Kit.
 
@@ -38,32 +38,33 @@ import numbers
 import sys
 import time
 import traceback
-from collections.abc import Callable, Generator, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping, Set
 from dataclasses import dataclass
 from typing import Any, NoReturn, TypeAlias, cast
 
 from pxr import Gf, Sdf, Usd, UsdGeom, Vt
 
 from ..domain.errors import PrimNotFoundError, SceneError
-from ..domain.scene import TRANSFORM_FIELDS, AttrValue, ProgramTrial
+from ..domain.scene import REACTION_KEYS, TRANSFORM_FIELDS, AttrValue, ProgramTrial
 from ..domain.values import Vec3
+from .play_inputs import NOTHING, Awaited, PlayInputs, Rehearsal
 from .programs import Program
 from .usd_animation import TRANSFORM_PREFIX, has_keys, keyed_attributes, moves_by_keys
 from .usd_author import as_vec3, center_of, reason_of, simulated_body, size_of
-from .usd_logic import Reaction, programs_in, reactions_in
+from .usd_logic import Click, Follow, Key, Near, Reaction, programs_in, reactions_in
 from .usd_motion import moving_prims
 from .usd_values import (
+    TRANSFORM_AT_REST,
     coerce_attribute_value,
     from_vec3,
-    rotation_as_xyz,
     set_common_ops,
     transform_attribute,
+    transform_value,
 )
 
 _LOGGER = logging.getLogger(__name__)
 _LAYER_NAME = "lmchat-play"
 _PARTS = {"translate": "translate", "rotate_xyz_deg": "rotate_xyz", "scale": "scale"}
-_AT_REST: dict[str, Vec3] = {"translate": (0, 0, 0), "rotate_xyz_deg": (0, 0, 0), "scale": (1, 1, 1)}
 _QUATERNIONS = (Gf.Quatd, Gf.Quatf, Gf.Quath)
 _MAX_PRINTED = 4_000
 TRY_STEPS = 60
@@ -210,12 +211,21 @@ def _moving_parts(prim: Usd.Prim) -> list[Usd.Prim]:
 class SceneForPrograms:
     """What a program calls ``scene``. Paths are those of the stage, and positions are in the world.
 
-    ``name`` is ``translate``, ``rotate_xyz_deg`` or ``scale``, which are local, or an attribute.
+    ``name`` is ``translate``, ``rotate_xyz_deg`` or ``scale``, which are local, or an attribute. ``state`` is
+    a dict that all the programs of the scene share while it plays, for what one tells another.
     """
 
-    def __init__(self, stage: Usd.Stage, places: _Places) -> None:
+    def __init__(self, stage: Usd.Stage, places: _Places, inputs: Callable[[], PlayInputs]) -> None:
         self._stage = stage
         self._places = places
+        self._inputs = inputs
+        self._awaited: dict[Awaited, None] = {}
+        self.state: dict[str, Any] = {}
+
+    @property
+    def awaited(self) -> Mapping[Awaited, None]:
+        """What the programs asked for so far: which keys and which clicks."""
+        return self._awaited
 
     def position(self, path: str) -> Vec3:
         """The middle of the object now, also while the simulation moves it."""
@@ -225,11 +235,25 @@ class SceneForPrograms:
         """How far apart the middles of two objects are."""
         return math.dist(self.position(first), self.position(second))
 
+    def pressed(self, key: str) -> bool:
+        """Whether the user holds a key down: a letter, a digit, UP, DOWN, LEFT, RIGHT or ENTER."""
+        name = str(key).upper()
+        if name not in REACTION_KEYS:
+            raise ValueError(f"no key is called {key!r}: use one of {', '.join(REACTION_KEYS)}")
+        self._awaited[Awaited(name, is_key=True)] = None
+        return name in self._inputs().held
+
+    def clicked(self, path: str) -> bool:
+        """Whether the user clicked the object, or a part of it, in this very step."""
+        prim = self._prim(path)
+        self._awaited[Awaited(str(prim.GetPath()), is_key=False)] = None
+        return _is_clicked(prim, self._inputs())
+
     def get(self, path: str, name: str) -> Any:  # noqa: ANN401 - whatever the attribute has
         """The value of now, with a vector as a tuple."""
         prim = self._prim(path)
         if name in TRANSFORM_FIELDS:
-            return _transform_part(prim, name, self._places.time)
+            return transform_value(prim, name, self._places.time)
         attribute = prim.GetAttribute(name)
         if not attribute:
             raise ValueError(f"attribute not found: {path}.{name}")
@@ -253,6 +277,10 @@ class SceneForPrograms:
         if not prim:
             raise PrimNotFoundError(path)
         return prim
+
+
+def _is_clicked(prim: Usd.Prim, inputs: PlayInputs) -> bool:
+    return any(Sdf.Path(path).HasPrefix(prim.GetPath()) for path in inputs.clicked)
 
 
 def _plain(value: Any) -> AttrValue:  # noqa: ANN401 - whatever a program gives
@@ -290,25 +318,40 @@ _VECTORS = tuple(getattr(Gf, f"Vec{size}{kind}") for size in (2, 3, 4) for kind 
 class _Reacting:
     """A reaction while the scene plays. ``done`` goes from 0, at rest, to 1, all of the change.
 
-    ``near`` is a place, or the object whose place counts. ``rest`` is read each time that the change starts,
-    because keys can have moved the value since. One that has keys gets them back in the end.
+    ``is_on`` is the state that it goes to. ``near`` is a place, or the object whose place counts, for the
+    trigger ``Near``. ``rest`` is read each time that the change starts, because keys can have moved the value
+    since. One that has keys gets them back in the end.
     """
 
     reaction: Reaction
     path: str  # of the reaction, also when its prim is gone
-    near: Vec3 | Usd.Prim
+    near: Vec3 | Usd.Prim | None = None
+    is_on: bool = False
     rest: object = None
     has_keys: bool = False
     seen: bool = False  # what it changes shows on the stage
     done: float = 0.0
     written: float = 0.0
 
+    def decide(self, places: _Places, inputs: PlayInputs, before: PlayInputs, on: Set[Sdf.Path]) -> None:
+        """Which state it goes to. ``on`` are the objects that have a reaction that is on."""
+        match self.reaction.trigger:
+            case Near(watch, prim, distance):
+                near = self.near if isinstance(self.near, tuple) else places.center(prim)
+                self.is_on = math.dist(places.center(watch), near) <= distance
+            case Key(name):
+                if name in inputs.held and name not in before.held:
+                    self.is_on = not self.is_on
+            case Click(prim):
+                if _is_clicked(prim, inputs):
+                    self.is_on = not self.is_on
+            case Follow(prim):
+                self.is_on = prim.GetPath() in on
+
     def step(self, places: _Places, dt: float) -> None:
         reaction = self.reaction
-        near = self.near if isinstance(self.near, tuple) else places.center(self.near)
-        is_near = math.dist(places.center(reaction.watch), near) <= reaction.distance
         change = dt / reaction.seconds if reaction.seconds else 1.0
-        self.done = min(1.0, self.done + change) if is_near else max(0.0, self.done - change)
+        self.done = min(1.0, self.done + change) if self.is_on else max(0.0, self.done - change)
         if self.done == self.written:
             return
         if not self.written:
@@ -321,7 +364,7 @@ class _Reacting:
         attribute = _attribute_of(target, name)
         self.has_keys = attribute is not None and attribute.ValueMightBeTimeVarying()
         if name in TRANSFORM_FIELDS:
-            self.rest = Gf.Vec3d(*_transform_part(target, name, moment))
+            self.rest = Gf.Vec3d(*transform_value(target, name, moment))
         else:
             self.rest = attribute.Get(moment) if attribute is not None else None
 
@@ -334,7 +377,7 @@ class _Reacting:
         # Slow at both ends, as a door that somebody opens.
         value = _between(self.rest, self.reaction.value, self.done * self.done * (3 - 2 * self.done))
         if name in TRANSFORM_FIELDS:
-            _set_transform_part(target, name, from_vec3(value) or _AT_REST[name])
+            _set_transform_part(target, name, from_vec3(value) or TRANSFORM_AT_REST[name])
         elif attribute is not None:
             attribute.Set(value)
         if not self.seen:
@@ -381,15 +424,6 @@ def _between(rest: object, value: object, part: float) -> object:  # noqa: PLR09
     return first * (1 - part) + second * part
 
 
-def _transform_part(prim: Usd.Prim, name: str, moment: Usd.TimeCode) -> Vec3:
-    attribute = transform_attribute(prim, name)
-    value = attribute.Get(moment) if attribute is not None else None
-    if value is None:
-        return _AT_REST[name]
-    angles = rotation_as_xyz(prim, str(attribute.GetName()), value) if attribute is not None else None
-    return angles or from_vec3(value) or _AT_REST[name]
-
-
 def _set_transform_part(prim: Usd.Prim, name: str, value: Vec3) -> None:
     if not set_common_ops(prim, **{_PARTS[name]: value}):
         raise ValueError(f"could not set the {name} of {prim.GetPath()}")
@@ -430,6 +464,11 @@ class _Running:
             self._calls[name] = found, _what_it_takes(found)
         if "update" not in self._calls:
             raise ValueError("a program must define update(time, dt), which LM Chat calls for each step")
+
+    def forget(self) -> None:
+        """Let go of the stage: what the program defined holds it, in a circle, until Python looks for one."""
+        self._calls.clear()
+        self._names.clear()
 
     def call(self, name: str, *arguments: float) -> None:
         """Call one of its functions, if it has it, with the ones of ``arguments`` that it takes."""
@@ -531,13 +570,16 @@ class ScenePlayer:
         self._begun: list[_Running] = []  # with those that failed since
         self._layer: Sdf.Layer | None = None
         self._time = 0.0
+        self._inputs = NOTHING
         self.problems: list[str] = []
         reactions, faults = reactions_in(stage) if reacts else ([], [])
         self.problems.extend(faults)
+        self._awaited: dict[Awaited, None] = {}
         for reaction in reactions:
             self._reacting.append(self._prepare(reaction))
         self.not_approved: list[Program] = []
-        known = {"scene": SceneForPrograms(stage, self._places), "stage": stage, **(names or {})}
+        self._scene = SceneForPrograms(stage, self._places, lambda: self._inputs)
+        known = {"scene": self._scene, "stage": stage, **(names or {})}
         for program in programs_in(stage):
             if may_run(program):
                 self._running.append(_Running(program, known))
@@ -549,13 +591,24 @@ class ScenePlayer:
         """Whether there is something to do in each step."""
         return bool(self._reacting or self._running)
 
+    @property
+    def awaited(self) -> tuple[Awaited, ...]:
+        """What the logic waits for the user to do. A program says it when it asks, so this can grow."""
+        return tuple({**self._awaited, **self._scene.awaited})
+
     def _prepare(self, reaction: Reaction) -> _Reacting:
-        near, watch = reaction.near, reaction.watch
-        # The place that the target has now, or that of an object that can move too. A group that holds what
-        # comes near, such as a room, would move with it.
-        stays = near == reaction.target or watch.GetPath().HasPrefix(near.GetPath())
-        place = self._places.center(near) if stays else near
-        return _Reacting(reaction, str(reaction.prim.GetPath()), place)
+        reacting = _Reacting(reaction, str(reaction.prim.GetPath()))
+        if isinstance(reaction.trigger, Near):
+            near, watch = reaction.trigger.near, reaction.trigger.watch
+            # The place that the target has now, or that of an object that can move too. A group that holds
+            # what comes near, such as a room, would move with it.
+            stays = near == reaction.target or watch.GetPath().HasPrefix(near.GetPath())
+            reacting.near = self._places.center(near) if stays else near
+        elif isinstance(reaction.trigger, Key):
+            self._awaited[Awaited(reaction.trigger.name, is_key=True)] = None
+        elif isinstance(reaction.trigger, Click):
+            self._awaited[Awaited(str(reaction.trigger.prim.GetPath()), is_key=False)] = None
+        return reacting
 
     def start(self) -> None:
         """The scene starts to play."""
@@ -568,15 +621,22 @@ class ScenePlayer:
                 running.begin()
         self._collect_faults()
 
-    def step(self, dt: float, time_code: float | None = None) -> None:
-        """``dt`` seconds went by. ``time_code`` is where the stage is now, if the host has a timeline."""
+    def step(self, dt: float, time_code: float | None = None, inputs: PlayInputs = NOTHING) -> None:
+        """``dt`` seconds went by, in which the user did ``inputs``.
+
+        ``time_code`` is where the stage is now, if the host has a timeline.
+        """
         self._time += dt
+        before, self._inputs = self._inputs, inputs
         if time_code is None:
             time_code = self._stage.GetStartTimeCode() + self._time * self._stage.GetTimeCodesPerSecond()
         self._places.time = Usd.TimeCode(time_code)
         with self._editing():
+            targets = [one.reaction.target for one in self._reacting if one.is_on]
+            on = {target.GetPath() for target in targets if target}
             for reacting in list(self._reacting):
                 try:
+                    reacting.decide(self._places, inputs, before, on)
                     reacting.step(self._places, dt)
                 except Exception as error:
                     self._reacting.remove(reacting)
@@ -597,6 +657,8 @@ class ScenePlayer:
                     running.call("stop")
             self._collect_faults()
         finally:
+            for running in self._begun:
+                running.forget()
             self._layer = None
             layer.Clear()  # first, so that taking it away composes nothing again
             paths = self._stage.GetSessionLayer().subLayerPaths
@@ -657,8 +719,7 @@ class ScenePlayer:
 
 
 def _why_it_stopped(reacting: _Reacting, error: Exception) -> str:
-    reaction = reacting.reaction
-    if not (reaction.target and reaction.watch and reaction.near):
+    if not reacting.reaction.is_whole:
         return "an object that it needs is gone"
     return reason_of(error)
 
@@ -676,12 +737,13 @@ def try_program(
     if not any(program.path == path for program in programs_in(stage)):
         raise PrimNotFoundError(path)
     player = ScenePlayer(stage, may_run=lambda program: program.path == path, names=names, reacts=False)
+    user = Rehearsal(TRY_STEPS * TRY_DT)
     steps = 0
     try:
         player.start()
         begun = clock()
         while steps < TRY_STEPS and not player.problems and clock() - begun <= TRY_BUDGET_S:
-            player.step(TRY_DT)
+            player.step(TRY_DT, inputs=user.at(steps * TRY_DT, player.awaited))
             steps += 1
         faults = list(player.problems)
         if not faults and steps < TRY_STEPS / 2:
@@ -693,7 +755,7 @@ def try_program(
     finally:
         player.stop()
     faults.extend(fault for fault in player.problems if fault not in faults)  # those of its stop()
-    return ProgramTrial("; ".join(faults), changed, printed)
+    return ProgramTrial("; ".join(faults), changed, printed, user.described())
 
 
 # --------------------------------------------------------------------------- what moved
@@ -742,9 +804,12 @@ class Watcher:
     other values that have keys are looked at too: a lamp that only changes its color does work.
     """
 
-    def __init__(self, stage: Usd.Stage, pose_of: PoseOf = _nowhere) -> None:
+    def __init__(self, stage: Usd.Stage, pose_of: PoseOf = _nowhere, time_code: float | None = None) -> None:
+        """``time_code``: where the stage is, if it plays already."""
         self._stage = stage
         self._places = _Places(stage, pose_of)
+        if time_code is not None:
+            self._places.time = Usd.TimeCode(time_code)
         self._seen: dict[Sdf.Path, _Seen] = {}
         self._left_out: set[Sdf.Path] = set()
         self._first_poses: dict[Sdf.Path, Gf.Matrix4d] = {}

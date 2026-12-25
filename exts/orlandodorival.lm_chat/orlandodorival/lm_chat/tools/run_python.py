@@ -152,7 +152,7 @@ def _call_warning(name: str) -> str | None:
     return None
 
 
-def lint(code: str, process: str = "Kit") -> tuple[str, ...]:
+def lint(code: str, process: str = "Kit", *, keeps_state: bool = False) -> tuple[str, ...]:
     """Return warnings about ``code`` (syntax errors, risky calls) for the dialog.
 
     A usability aid, not a security control: an empty result does not mean the code
@@ -160,13 +160,14 @@ def lint(code: str, process: str = "Kit") -> tuple[str, ...]:
     first ``MAX_HIDDEN_LINES``, and how many more there are. A warning about a line starts
     with ``line N:``, with lines counted as Python counts them (a lone carriage return
     ends a line). Hidden characters in the warnings are shown as escapes. ``process``
-    names the process the code runs in.
+    names the process the code runs in. ``keeps_state``: what the code remembers is still there when it is
+    called again, as in a program of the scene.
     """
-    warnings = (*_risk_warnings(code, process), *_hidden_char_warnings(code))
+    warnings = (*_risk_warnings(code, process, keeps_state=keeps_state), *_hidden_char_warnings(code))
     return tuple(dict.fromkeys(map(reveal_hidden, warnings)))
 
 
-def _risk_warnings(code: str, process: str) -> list[str]:
+def _risk_warnings(code: str, process: str, *, keeps_state: bool) -> list[str]:
     """Warnings about the syntax tree of ``code``, or its syntax error."""
     warnings: list[str] = []
     try:
@@ -190,7 +191,7 @@ def _risk_warnings(code: str, process: str) -> list[str]:
             message = "async code does not run here: the code runs synchronously"
         elif isinstance(node, ast.While) and _is_constant_true(node.test) and not _has_break(node):
             message = "'while True' without 'break' blocks {process}'s main thread forever"
-        elif isinstance(node, ast.Global | ast.Nonlocal):
+        elif isinstance(node, ast.Global | ast.Nonlocal) and not keeps_state:
             message = "global state persists only for this run"
         if message:
             warnings.append(f"line {line}: {message.replace('{process}', process)}")

@@ -49,11 +49,12 @@ from typing import Protocol
 
 from ..agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest, DecidedBy, SessionApproval
 from ..domain.errors import ToolArgumentError
-from ..domain.scene import DeletePrims
+from ..domain.scene import DeletePrims, PlayAction
 from ..domain.tools import ToolEffect
 from ..domain.values import parse_json_object
 from ..live_server.port import Clock, SystemClock
 from ..tools._text import reveal_hidden
+from ..tools.play_scene import play_action
 from ..tools.scene_ops import (
     OP_TOOLS,
     PLAY_TOOL,
@@ -88,7 +89,8 @@ _TITLES = {
     RUN_PROGRAM: "Run the program of this scene?",
     PLAY_TOOL: "Play the scene?",
 }
-_NOTES = {PLAY_TOOL: "plays the scene and stops it. Then it is again as it was."}
+_PLAY_TITLES = {PlayAction.PAUSE: "Pause the scene?", PlayAction.STOP: "Stop the scene?"}
+_NOTES = {PLAY_TOOL: "uses the buttons of the timeline. It changes nothing in the file of the scene."}
 _EFFECT_NOTES: dict[ToolEffect, str] = {
     ToolEffect.WRITE: "changes the open stage. The whole batch is one undo step.",
     ToolEffect.EXTERNAL: (
@@ -174,7 +176,7 @@ def question_about(number: int, request: ApprovalRequest, *, approved_in_advance
     if changes:
         title = "Approve 1 change?" if len(changes) == 1 else f"Approve {len(changes)} changes?"
     else:
-        title = _TITLES.get(request.tool_name, "Approve this change?" if write else "Approve this call?")
+        title = _title_of(request) or ("Approve this change?" if write else "Approve this call?")
     about = f"{request.tool_name}: {_NOTES.get(request.tool_name) or _EFFECT_NOTES[request.effect]}"
     if 0 < len(deletions) < len(changes):  # they can be far down in a long list
         about = f"With deletions ({', '.join(map(str, deletions))}). {about}"
@@ -192,6 +194,17 @@ def question_about(number: int, request: ApprovalRequest, *, approved_in_advance
         reveal_hidden(_indented(request.arguments_json)),
         offers_session=write and not approved_in_advance,
     )
+
+
+def _title_of(request: ApprovalRequest) -> str:
+    """The title for a tool that has one of its own, or empty."""
+    title = _TITLES.get(request.tool_name, "")
+    if request.tool_name != PLAY_TOOL:
+        return title
+    try:
+        return _PLAY_TITLES.get(play_action(parse_json_object(request.arguments_json)), title)
+    except (ToolArgumentError, ValueError):
+        return title
 
 
 def _changes_in(request: ApprovalRequest) -> tuple[tuple[str, ...], list[int]]:

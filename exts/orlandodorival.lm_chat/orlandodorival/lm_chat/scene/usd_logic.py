@@ -5,7 +5,9 @@
 It is saved with the scene, and ``scene.scene_player`` runs it while the scene plays. Each piece is a prim
 of its own, so it shows in the list of prims, and to delete it is to delete that prim:
 
-- a reaction is a ``Scope`` with the name ``React_<name>``, inside the object that reacts. It has data only;
+- a reaction is a ``Scope`` with the name ``React_<name>``, inside the object that reacts. It has data only:
+  what it changes, and one trigger, which is another object that comes near, a key, a click, or another object
+  that reacts;
 - a program is a ``Scope`` with Python code. The player runs it only if the user approved that very code.
 
 ``lmchat:logic`` says which of the two a prim is. What a reaction points to are relationships, so a prim that
@@ -21,37 +23,74 @@ Pure pxr: no omni imports.
 
 from __future__ import annotations
 
+import math
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from functools import partial
+from typing import TypeAlias
 
 from pxr import Sdf, Usd, UsdGeom
 
 from ..domain.errors import PrimNotFoundError
-from ..domain.scene import TRANSFORM_FIELDS, React, SetScript
+from ..domain.scene import REACTION_KEYS, TRANSFORM_FIELDS, React, SetScript
 from .layer_history import Edits
 from .programs import Program
 from .usd_author import (
     Plan,
     as_vec3,
+    center_of,
     check_free_to_move,
     check_transformable,
     make_room,
     note_parents,
     prim_to_edit,
 )
-from .usd_values import check_transform_fits, coerce_attribute_value
+from .usd_values import check_transform_fits, coerce_attribute_value, transform_value
 
 LOGIC = "lmchat:logic"
 _REACTION, _SCRIPT = "reaction", "program"
 _PREFIX = "lmchat:"
 _CODE = "lmchat:code"
-_WATCH, _NEAR = "lmchat:watch", "lmchat:near"
-_NAME, _VALUE = "lmchat:name", "lmchat:value"
-_DISTANCE, _SECONDS = "lmchat:distance", "lmchat:seconds"
+_WATCH, _NEAR, _DISTANCE = "lmchat:watch", "lmchat:near", "lmchat:distance"
+_KEY, _CLICK, _FOLLOW = "lmchat:key", "lmchat:click", "lmchat:follow"
+_NAME, _VALUE, _SECONDS = "lmchat:name", "lmchat:value", "lmchat:seconds"
 _NOT_A_NAME = re.compile(r"[^A-Za-z0-9_]+")
 _NUMBERS = frozenset({"bool", "int", "uint", "int64", "uint64", "uchar", "half", "float", "double"})
 _PARTS = {"translate": "translate", "rotate_xyz_deg": "rotate_xyz", "scale": "scale"}
+
+
+@dataclass(frozen=True, slots=True)
+class Near:
+    """The trigger "while ``watch`` is within ``distance`` of ``near``"."""
+
+    watch: Usd.Prim
+    near: Usd.Prim
+    distance: float
+
+
+@dataclass(frozen=True, slots=True)
+class Key:
+    """The trigger "each press of a key", one of ``REACTION_KEYS``."""
+
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class Click:
+    """The trigger "each click on ``prim``"."""
+
+    prim: Usd.Prim
+
+
+@dataclass(frozen=True, slots=True)
+class Follow:
+    """The trigger "while a reaction of ``prim`` is on"."""
+
+    prim: Usd.Prim
+
+
+Trigger: TypeAlias = Near | Key | Click | Follow
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,12 +99,25 @@ class Reaction:
 
     prim: Usd.Prim
     target: Usd.Prim
-    watch: Usd.Prim
-    near: Usd.Prim
+    trigger: Trigger
     name: str
     value: object
-    distance: float
     seconds: float
+
+    @property
+    def is_whole(self) -> bool:
+        """Whether nothing that it needs is gone. A program can take a prim away."""
+        return bool(self.target) and all(map(bool, _prims_of(self.trigger)))
+
+
+def _prims_of(trigger: Trigger) -> tuple[Usd.Prim, ...]:
+    match trigger:
+        case Near():
+            return trigger.watch, trigger.near
+        case Click() | Follow():
+            return (trigger.prim,)
+        case Key():
+            return ()
 
 
 # --------------------------------------------------------------------------- React
@@ -81,18 +133,10 @@ def plan_reaction(stage: Usd.Stage, op: React) -> Plan:
 
     Raises:
         PrimNotFoundError: one of its prims does not exist.
-        ValueError: that value cannot react, or the prims cannot be near each other.
+        ValueError: that value cannot react, or its trigger can never happen.
     """
     target = prim_to_edit(stage, op.path)
-    watch = _prim_to_watch(stage, op.watch)
-    near = _prim_to_watch(stage, op.near) if op.near is not None else target
-    if op.near is None and not UsdGeom.Xformable(target):  # a material, for example
-        raise ValueError(f"{op.path} has no place in the scene: say in near which object counts")
-    for prim in (watch, near):
-        if not UsdGeom.Xformable(prim):
-            raise ValueError(f"{prim.GetPath()} is not an object with a place in the scene")
-    if near == target and watch.GetPath().HasPrefix(target.GetPath()):
-        raise ValueError(f"{op.watch} is part of {op.path}, so it is always near")
+    write_trigger = _plan_trigger(stage, op, target)
     type_name = _check_can_react(target, op.name)
     if op.name in TRANSFORM_FIELDS:
         vector = as_vec3(op.name, op.value)
@@ -106,24 +150,60 @@ def plan_reaction(stage: Usd.Stage, op: React) -> Plan:
     edits.subtree(path)
     note_parents(edits, stage, path)
 
-    def write() -> str:
+    def write() -> str | None:
+        is_new = not stage.GetPrimAtPath(path)
         prim = _new_logic_prim(stage, path, _REACTION)
-        prim.CreateRelationship(_WATCH, custom=True).SetTargets([watch.GetPath()])
-        if op.near is not None:
-            prim.CreateRelationship(_NEAR, custom=True).SetTargets([near.GetPath()])
+        write_trigger(prim)
         types = Sdf.ValueTypeNames
-        for name, kind, held in (
-            (_DISTANCE, types.Double, op.distance),
-            (_NAME, types.String, op.name),
-            (_VALUE, type_name, value),
-            (_SECONDS, types.Double, op.seconds),
-        ):
-            if not prim.CreateAttribute(name, kind, custom=True).Set(held):
-                raise ValueError(f"could not set {path}.{name}")
+        _hold(prim, _NAME, types.String, op.name)
+        _hold(prim, _VALUE, type_name, value)
+        _hold(prim, _SECONDS, types.Double, op.seconds)
         make_room(stage)
-        return path
+        return path if is_new else None
 
     return Plan(edits, write, stage_metadata=True)
+
+
+def _plan_trigger(stage: Usd.Stage, op: React, target: Usd.Prim) -> Callable[[Usd.Prim], None]:
+    """Check what starts the reaction ``op``. Returns what writes it to the prim of the reaction."""
+    if op.key is not None:
+        return partial(_hold, name=_KEY, kind=Sdf.ValueTypeNames.String, value=op.key)
+    if op.click is not None or op.follow is not None:
+        name, path = (_CLICK, op.click) if op.click is not None else (_FOLLOW, op.follow or "")
+        other = _object_at(stage, path)
+        if name == _FOLLOW and not any(_kind_of(child) == _REACTION for child in other.GetChildren()):
+            raise ValueError(f"{path} has no reaction that {op.path} could follow: give it one first")
+        return partial(_point_to, name=name, other=other)
+    watch = _object_at(stage, op.watch or "")
+    near = _object_at(stage, op.near) if op.near is not None else target
+    if not UsdGeom.Xformable(near):  # a material, for example
+        raise ValueError(f"{op.path} has no place in the scene: say in near which object counts")
+    if near == target and watch.GetPath().HasPrefix(target.GetPath()):
+        raise ValueError(f"{op.watch} is part of {op.path}, so it is always near")
+
+    def write(prim: Usd.Prim) -> None:
+        _point_to(prim, _WATCH, watch)
+        if op.near is not None:
+            _point_to(prim, _NEAR, near)
+        _hold(prim, _DISTANCE, Sdf.ValueTypeNames.Double, op.distance)
+
+    return write
+
+
+def _hold(prim: Usd.Prim, name: str, kind: Sdf.ValueTypeName, value: object) -> None:
+    if not prim.CreateAttribute(name, kind, custom=True).Set(value):
+        raise ValueError(f"could not set {prim.GetPath()}.{name}")
+
+
+def _point_to(prim: Usd.Prim, name: str, other: Usd.Prim) -> None:
+    prim.CreateRelationship(name, custom=True).SetTargets([other.GetPath()])
+
+
+def _object_at(stage: Usd.Stage, path: str) -> Usd.Prim:
+    prim = _prim_to_watch(stage, path)
+    if not UsdGeom.Xformable(prim):
+        raise ValueError(f"{path} is not an object with a place in the scene")
+    return prim
 
 
 def _prim_to_watch(stage: Usd.Stage, path: str) -> Usd.Prim:
@@ -184,19 +264,34 @@ def reactions_in(stage: Usd.Stage) -> tuple[list[Reaction], list[str]]:
 
 
 def _read_reaction(prim: Usd.Prim) -> Reaction:
-    target, watch = prim.GetParent(), _target_of(prim, _WATCH)
-    near = _target_of(prim, _NEAR) if prim.HasRelationship(_NEAR) else target
-    name, value = prim.GetAttribute(_NAME).Get(), prim.GetAttribute(_VALUE).Get()
-    distance, seconds = prim.GetAttribute(_DISTANCE).Get(), prim.GetAttribute(_SECONDS).Get()
-    numbers = isinstance(distance, float) and isinstance(seconds, float)
-    if not isinstance(name, str) or value is None or not numbers:
+    target, trigger = prim.GetParent(), _read_trigger(prim)
+    name, value, seconds = (prim.GetAttribute(one).Get() for one in (_NAME, _VALUE, _SECONDS))
+    if not isinstance(name, str) or value is None or not isinstance(seconds, float):
         raise ValueError("it is not complete")
     type_name = _check_can_react(target, name)
     if prim.GetAttribute(_VALUE).GetTypeName() != type_name:
         raise ValueError(f"its value is not a {type_name}, as {target.GetPath()}.{name} is")
     if str(type_name) == "token" and value not in _allowed_tokens(target, name):
         raise ValueError(f"{target.GetPath()}.{name} does not take {value!r}")
-    return Reaction(prim, target, watch, near, name, value, distance, max(0.0, seconds))
+    return Reaction(prim, target, trigger, name, value, max(0.0, seconds))
+
+
+def _read_trigger(prim: Usd.Prim) -> Trigger:
+    if prim.HasAttribute(_KEY):
+        key = prim.GetAttribute(_KEY).Get()
+        if key not in REACTION_KEYS:
+            raise ValueError(f"it waits for a key that LM Chat does not know: {key!r}")
+        return Key(str(key))
+    if prim.HasRelationship(_CLICK):
+        return Click(_target_of(prim, _CLICK))
+    if prim.HasRelationship(_FOLLOW):
+        return Follow(_target_of(prim, _FOLLOW))
+    watch = _target_of(prim, _WATCH)
+    near = _target_of(prim, _NEAR) if prim.HasRelationship(_NEAR) else prim.GetParent()
+    distance = prim.GetAttribute(_DISTANCE).Get()
+    if not isinstance(distance, float):
+        raise ValueError("it is not complete")
+    return Near(watch, near, distance)
 
 
 def _target_of(prim: Usd.Prim, name: str) -> Usd.Prim:
@@ -221,14 +316,15 @@ def plan_script(stage: Usd.Stage, op: SetScript) -> Plan:
     edits.subtree(op.path)
     note_parents(edits, stage, op.path)
 
-    def write() -> str:
+    def write() -> str | None:
+        is_new = not stage.GetPrimAtPath(op.path)
         prim = _new_logic_prim(stage, op.path, _SCRIPT)
         if not prim.CreateAttribute(_CODE, Sdf.ValueTypeNames.String, custom=True).Set(op.code):
             raise ValueError(f"could not set the code of {op.path}")
         if prim.GetAttribute(_CODE).Get() != op.code:
             raise ValueError(f"USD does not keep the code of {op.path} as it is")
         make_room(stage)
-        return op.path
+        return op.path if is_new else None
 
     return Plan(edits, write, stage_metadata=True)
 
@@ -288,8 +384,65 @@ def logic_of(prim: Usd.Prim) -> str:
         found = _read_reaction(prim)
     except ValueError as error:
         return f"reaction: it cannot run, {error}"
-    place = found.near.GetPath() if found.near != found.target else "its first place"
     return (
-        f"reaction: while {found.watch.GetPath()} is within {found.distance:g} of {place}, "
-        f"{found.target.GetPath()} changes its {found.name} in {found.seconds:g} s"
+        f"reaction: {_when(found)}, {found.name} of {found.target.GetPath()} goes{_way(found)} in "
+        f"{found.seconds:g} s, and back"
+    )
+
+
+def _when(reaction: Reaction) -> str:
+    match reaction.trigger:
+        case Near(watch, near, distance):
+            place = near.GetPath() if near != reaction.target else "its first place"
+            return f"while {watch.GetPath()} is within {distance:g} of {place}"
+        case Key(name):
+            return f"each time the user presses {name}"
+        case Click(prim):
+            return f"each time the user clicks {prim.GetPath()}"
+        case Follow(prim):
+            return f"while the reaction of {prim.GetPath()} is on"
+
+
+def _way(reaction: Reaction) -> str:
+    """From where to where the value goes. A model that sends how far, and not where to, can see it here."""
+    rest = value_at_rest(reaction.target, reaction.name)
+    start = f" from {_in_short(rest)}" if rest is not None else ""
+    return f"{start} to {_in_short(reaction.value)}"
+
+
+def _in_short(value: object) -> str:
+    text = " ".join(str(value).split())
+    return text if len(text) <= _MAX_VALUE else f"{text[:_MAX_VALUE]}..."
+
+
+_MAX_VALUE = 60
+
+
+def value_at_rest(target: Usd.Prim, name: str) -> object:
+    """The value that a reaction changes, as the scene has it at its start."""
+    start = Usd.TimeCode(target.GetStage().GetStartTimeCode())
+    if name not in TRANSFORM_FIELDS:
+        return target.GetAttribute(name).Get(start)
+    return transform_value(target, name, start)
+
+
+def reaction_at(prim: Usd.Prim) -> Reaction | None:
+    """The reaction that ``prim`` is. None if it is another thing, or one that cannot run."""
+    if _kind_of(prim) != _REACTION:
+        return None
+    try:
+        return _read_reaction(prim)
+    except ValueError:
+        return None
+
+
+def too_near(trigger: Near) -> str:
+    """Why ``trigger`` happens as soon as the scene starts, or empty."""
+    moment = Usd.TimeCode(trigger.watch.GetStage().GetStartTimeCode())
+    here, there = center_of(trigger.watch, moment), center_of(trigger.near, moment)
+    if here is None or there is None or math.dist(here, there) > trigger.distance:
+        return ""
+    return (
+        f"{trigger.watch.GetPath()} is only {math.dist(here, there):.3g} from {trigger.near.GetPath()} at "
+        "the start, so it is near from the beginning: use a smaller distance, or move one of them away"
     )

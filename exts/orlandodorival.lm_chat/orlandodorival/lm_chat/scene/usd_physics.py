@@ -37,6 +37,7 @@ from .layer_history import Edits
 from .usd_animation import moves_by_keys
 from .usd_author import (
     Plan,
+    half_thickness,
     is_kinematic,
     make_room,
     note_parents,
@@ -446,6 +447,19 @@ def _joint_text(prim: Usd.Prim) -> str:
         else:
             text += f", motor speed {drive.GetTargetVelocityAttr().Get():g} per second"
     return text
+
+
+def meet_at(first: Usd.Prim, second: Usd.Prim) -> float:
+    """How near the middles of two solid objects can come at least. 0 if one of them goes through the other.
+
+    It is a cautious guess: they can stop farther apart, and not nearer.
+    """
+    solid = [
+        any(part.HasAPI(UsdPhysics.CollisionAPI) for part in Usd.PrimRange(one)) for one in (first, second)
+    ]
+    if not all(solid):
+        return 0.0
+    return sum(half_thickness(one) for one in (first, second))
 
 
 def nothing_holds(stage: Usd.Stage, bodies: Iterable[Usd.Prim]) -> bool:

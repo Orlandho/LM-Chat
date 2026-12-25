@@ -175,6 +175,24 @@ def transform_attribute(prim: Usd.Prim, field: str) -> Usd.Attribute | None:
     return attribute if attribute else None
 
 
+TRANSFORM_AT_REST: dict[str, Vec3] = {
+    "translate": (0, 0, 0),
+    "rotate_xyz_deg": (0, 0, 0),
+    "scale": (1, 1, 1),
+}
+
+
+def transform_value(prim: Usd.Prim, field: str, time: Usd.TimeCode) -> Vec3:
+    """A part of the transform at ``time``, as ``SetTransform`` takes it."""
+    attribute = transform_attribute(prim, field)
+    value = attribute.Get(time) if attribute is not None else None
+    if attribute is None or value is None:
+        return TRANSFORM_AT_REST[field]
+    return (
+        rotation_as_xyz(prim, str(attribute.GetName()), value) or from_vec3(value) or TRANSFORM_AT_REST[field]
+    )
+
+
 def check_transform_fits(
     prim: Usd.Prim, translate: Vec3 | None, rotate_xyz: Vec3 | None, scale: Vec3 | None
 ) -> None:

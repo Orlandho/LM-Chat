@@ -37,6 +37,7 @@ from orlandodorival.lm_chat.domain.scene import (
     Animate,
     MotionOp,
     PhysicsBody,
+    PlayAction,
     PlayReport,
     React,
     SetPhysics,
@@ -44,6 +45,7 @@ from orlandodorival.lm_chat.domain.scene import (
 )
 from orlandodorival.lm_chat.domain.tools import ToolEffect
 from orlandodorival.lm_chat.kit._physx import PhysxSimulation
+from orlandodorival.lm_chat.kit._play_input import Keyboard, Selection, UserInput
 from orlandodorival.lm_chat.kit._playback import (
     ENGINE_NAME,
     MAX_TOLD,
@@ -53,6 +55,7 @@ from orlandodorival.lm_chat.kit._playback import (
     Simulation,
     Timeline,
 )
+from orlandodorival.lm_chat.scene.play_inputs import NOTHING, Awaited, PlayInputs
 from orlandodorival.lm_chat.scene.scene_player import PoseOf
 from orlandodorival.lm_chat.scene.usd_author import Authored
 from orlandodorival.lm_chat.tools.play_scene import PlaySceneTool
@@ -215,6 +218,38 @@ class FakePhysics(Simulation):
             self.ball = max(FLOOR, self.ball - self._speed * dt)
 
 
+class FakeKeyboard(Keyboard):
+    """``down`` are the keys that the user holds. ``writes``: in the window of LM Chat."""
+
+    def __init__(self) -> None:
+        self.down: set[str] = set()
+        self.writes = False
+        self.fails = False
+        self.asked = 0
+
+    def is_down(self, key: str) -> bool:
+        self.asked += 1
+        if self.fails:
+            raise RuntimeError("no keyboard")
+        return key in self.down
+
+    def is_writing(self) -> bool:
+        return self.writes
+
+
+class FakeSelection(Selection):
+    """What is selected. A click selects one prim."""
+
+    def __init__(self) -> None:
+        self.selected: list[str] = []
+
+    def paths(self) -> Sequence[str]:
+        return list(self.selected)
+
+    def clear(self) -> None:
+        self.selected = []
+
+
 class Asked(ApprovalGate):
     """A user who answers when the test says so. The settings answer first, as in the window."""
 
@@ -259,6 +294,7 @@ class Omniverse:
         self.frames = 0
         self.at: dict[int, Callable[[], object]] = {}
         self.open_stage_fails = False
+        self.keyboard, self.selection = FakeKeyboard(), FakeSelection()
         self.playback = self.make_playback(self.gate)
 
     def make_playback(self, gate: ApprovalGate | None) -> Playback:
@@ -270,6 +306,7 @@ class Omniverse:
             gate=gate,
             no_python=lambda: self.no_python,
             notify=self.chat.append,
+            inputs=UserInput(lambda: self.keyboard, lambda: self.selection),
             clock=lambda: self.clock,
         )
         return self.playback
@@ -327,6 +364,11 @@ class Omniverse:
     async def play(self, seconds: float) -> PlayReport:
         async with asyncio.timeout(PATIENCE):
             return await self.playback.play(seconds)
+
+    async def press(self, action: PlayAction) -> tuple[str, tuple[str, ...]]:
+        """The model presses a button of the timeline."""
+        async with asyncio.timeout(PATIENCE):
+            return await self.playback.control(action)
 
 
 def errors(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -1109,3 +1151,176 @@ def test_an_engine_that_is_turned_off_is_not_asked_and_one_that_fails_is_said_on
         assert simulation.pose_of(ball) is None
         assert not simulation.is_running()
     assert len(errors(caplog)) == 1
+
+
+# --------------------------------------------------------------------------- the keys and the clicks
+
+SWITCH = React(DOOR, None, None, "translate", (0, 3, 0), seconds=0, key="E")
+BUTTON = React(DOOR, None, None, "translate", (0, 3, 0), seconds=0, click=PERSON)
+
+
+def test_a_key_opens_the_door_and_closes_it() -> None:
+    kit = Omniverse(SWITCH)
+    kit.press_play()
+    heights: list[float] = []
+    for down in ({"E"}, {"E"}, set[str](), {"E"}, set[str]()):
+        kit.keyboard.down = down
+        kit.run(0.2)
+        heights.append(kit.height(DOOR))
+    assert heights == [3, 3, 3, 0, 0]
+
+
+def test_what_the_user_writes_in_the_chat_is_no_key_of_the_scene() -> None:
+    kit = Omniverse(SWITCH)
+    kit.press_play()
+    kit.keyboard.down, kit.keyboard.writes = {"E"}, True
+    kit.run(0.2)
+    assert kit.height(DOOR) == 0
+
+
+def test_a_click_can_come_again_and_the_selection_from_before_is_none() -> None:
+    kit = Omniverse(BUTTON)
+    kit.selection.selected = [PERSON]
+    kit.press_play()
+    kit.run(0.2)
+    assert (kit.height(DOOR), kit.selection.selected) == (0, [PERSON])
+    kit.selection.selected = [BALL]
+    kit.run(0.2)
+    assert (kit.height(DOOR), kit.selection.selected) == (0, [BALL])  # nothing waits for a click on it
+    heights: list[float] = []
+    for _ in range(3):
+        kit.selection.selected = [PERSON]
+        kit.run(0.2)
+        heights.append(kit.height(DOOR))
+        assert kit.selection.selected == []
+    assert heights == [3, 0, 3]
+
+
+def test_a_scene_that_waits_for_nothing_does_not_ask_for_the_keys() -> None:
+    kit = Omniverse(WALK, OPEN)
+    kit.press_play()
+    kit.run(1)
+    assert kit.keyboard.asked == 0
+
+
+def test_a_kit_without_a_keyboard_says_it_once_and_the_rest_goes_on(caplog: pytest.LogCaptureFixture) -> None:
+    kit = Omniverse(WALK, OPEN, React(BALL, None, None, "visibility", "invisible", key="E"))
+    kit.keyboard.fails = True
+    kit.press_play()
+    kit.run(3)
+    assert kit.height(DOOR) == 3
+    assert [record.getMessage() for record in caplog.records] == [
+        "LM Chat: the scenes hear no keys and no clicks in this Kit"
+    ]
+    assert kit.chat == []
+
+
+def test_only_the_keys_that_a_scene_knows_are_asked_for() -> None:
+    keyboard = FakeKeyboard()
+    keyboard.down = {"E", "F"}
+    user = UserInput(lambda: keyboard, FakeSelection)
+    assert user.now([Awaited("E", is_key=True), Awaited("SPACE", is_key=True)]) == PlayInputs(frozenset("E"))
+    assert keyboard.asked == 1
+    assert user.now([]) == NOTHING
+
+
+async def test_play_scene_presses_the_keys_itself_and_the_user_cannot_disturb() -> None:
+    kit = Omniverse(SWITCH)
+    kit.keyboard.down = {"E"}
+    report = await kit.play(5)
+    assert report.moved == (f"{DOOR} moved 3 away from (0, 0, 0) and came back",)
+    (line,) = report.inputs
+    assert line.startswith("the key E, at 0.5")
+    assert kit.keyboard.asked == 0
+
+
+async def test_play_scene_only_looks_at_a_scene_that_the_user_plays() -> None:
+    kit = Omniverse(SWITCH)
+    kit.press_play()
+    report = await kit.play(2)
+    assert (report.inputs, report.moved, report.still) == ((), (), (DOOR,))
+    assert kit.keyboard.asked > 0
+
+
+async def test_a_look_at_a_scene_that_plays_begins_with_the_places_of_now() -> None:
+    kit = Omniverse(WALK)
+    kit.press_play()
+    kit.run(2.5)  # it is at the door
+    report = await kit.play(1)
+    assert (report.moved, report.still) == ((), (PERSON,))
+
+
+# --------------------------------------------------------------------------- the buttons
+
+
+async def test_start_pause_and_stop_are_the_buttons_of_the_timeline() -> None:
+    kit = Omniverse(WALK, OPEN)
+    before = content(kit.now)
+    said, problems = await kit.press(PlayAction.START)
+    assert said == (
+        "The scene plays now. It goes on until the user or the action stop stops it. Stop it before you "
+        "change the scene."
+    )
+    assert (problems, kit.timeline.does) == ((), PlayState.PLAYING)
+    kit.run(3)
+    assert kit.height(DOOR) == 3
+
+    assert (await kit.press(PlayAction.PAUSE))[0].startswith("The scene is paused.")
+    assert (await kit.press(PlayAction.PAUSE))[0].startswith("The scene is paused.")
+    paused = kit.timeline.time
+    kit.run(1)
+    assert (kit.timeline.time, kit.height(DOOR)) == (paused, 3)
+    await kit.press(PlayAction.START)
+    assert kit.timeline.time > paused
+
+    said, _ = await kit.press(PlayAction.STOP)
+    assert said == "The scene is stopped, and everything is back at its start."
+    assert kit.timeline.does is PlayState.STOPPED
+    assert content(kit.now) == before
+
+
+async def test_a_button_that_changes_nothing_says_so() -> None:
+    kit = Omniverse(WALK)
+    assert (await kit.press(PlayAction.PAUSE))[0] == "The scene does not play, so there is nothing to pause."
+    assert (await kit.press(PlayAction.STOP))[0].startswith("The scene is stopped")
+    await kit.press(PlayAction.START)
+    assert (await kit.press(PlayAction.START))[0].startswith("The scene plays already.")
+    kit.open(None)
+    with pytest.raises(SceneUnavailableError):
+        await kit.press(PlayAction.START)
+
+
+async def test_start_turns_the_engine_on_and_says_what_the_scene_waits_for() -> None:
+    kit = Omniverse(FALL, SWITCH, BUTTON, LIFT, engine=Engine.OFF)
+    kit.no_python = PYTHON_OFF
+    assert kit.playback.must_ask().startswith("turns on the physics engine of this Omniverse")
+    said, problems = await kit.press(PlayAction.START)
+    assert said.endswith(f"It waits for the user: a click on {PERSON}.")
+    assert problems == (f"{LOGIC} did not run: {PYTHON_OFF}",)
+    assert (kit.physics.turned_on, kit.chat) == (1, [])
+    assert kit.playback.must_ask() == ""
+
+
+@pytest.mark.parametrize(
+    ("ops", "engine"), [((WALK,), Engine.OFF), ((FALL,), Engine.ON), ((FALL,), Engine.MISSING)]
+)
+def test_nothing_more_is_asked_when_no_engine_has_to_start(ops: tuple[Moving, ...], engine: Engine) -> None:
+    assert Omniverse(*ops, engine=engine).playback.must_ask() == ""
+
+
+async def test_a_timeline_that_does_not_obey_is_told() -> None:
+    kit = Omniverse(WALK)
+    kit.timeline.play = lambda: None  # pyright: ignore[reportAttributeAccessIssue]
+    assert await kit.press(PlayAction.START) == ("The timeline of Omniverse did not do it.", ())
+
+
+async def test_a_problem_of_a_scene_that_the_model_starts_goes_to_the_model() -> None:
+    broken = SetScript(LOGIC, "def update(time, dt): nothing")
+    kit = Omniverse(broken)
+    kit.playback.approved.add(broken.code)
+    _, problems = await kit.press(PlayAction.START)
+    assert problems == (f"{LOGIC} stopped, line 1: NameError: name 'nothing' is not defined",)
+    kit.run(1)
+    assert kit.chat == []
+    _, again = await kit.press(PlayAction.START)
+    assert again == problems

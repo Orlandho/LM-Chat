@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, cast
 
 import omni
@@ -22,7 +22,9 @@ import omni.kit.app
 import omni.usd
 
 from ..agent.approval import ApprovalGate
+from ..domain.scene import REACTION_KEYS
 from ._physx import ExtensionManager, PhysxInterface, PhysxSimulation
+from ._play_input import Keyboard, Selection, UserInput
 from ._playback import ENGINE_NAME, Playback, PlayState, Timeline
 from .scene_gateway import KitSceneGateway
 
@@ -49,6 +51,10 @@ class KitTimeline(Timeline):
         """See ``Timeline.play``."""
         self._timeline.play()
 
+    def pause(self) -> None:
+        """See ``Timeline.pause``."""
+        self._timeline.pause()
+
     def stop(self) -> None:
         """See ``Timeline.stop``."""
         self._timeline.stop()
@@ -72,6 +78,49 @@ class KitTimeline(Timeline):
 
 def _nothing() -> None:
     """There is nothing to put back."""
+
+
+class KitKeyboard(Keyboard):
+    """The keyboard of the main window (``carb.input``)."""
+
+    def __init__(self) -> None:
+        from .window import WINDOW_TITLE  # noqa: PLC0415 - the extension also loads without omni.ui
+
+        self._own_window = WINDOW_TITLE
+        window = importlib.import_module("omni.appwindow").get_default_app_window()
+        module: Any = importlib.import_module("carb.input")
+        self._keyboard: Any = window.get_keyboard()
+        self._input: Any = module.acquire_input_interface()
+        self._keys = {key: getattr(module.KeyboardInput, _KIT_KEYS.get(key, key)) for key in REACTION_KEYS}
+        self._workspace: Any = importlib.import_module("omni.ui").Workspace
+
+    def is_down(self, key: str) -> bool:
+        """See ``Keyboard.is_down``."""
+        return bool(self._input.get_keyboard_value(self._keyboard, self._keys[key]))
+
+    def is_writing(self) -> bool:
+        """See ``Keyboard.is_writing``."""
+        window = self._workspace.get_window(self._own_window)
+        return bool(window is not None and window.visible and window.focused)
+
+
+_KIT_KEYS = {digit: f"KEY_{digit}" for digit in "0123456789"}
+"""How Kit calls the keys that have another name there."""
+
+
+class KitSelection(Selection):
+    """The selection of the open stage."""
+
+    def paths(self) -> Sequence[str]:
+        """See ``Selection.paths``."""
+        return cast("Sequence[str]", self._now().get_selected_prim_paths())
+
+    def clear(self) -> None:
+        """See ``Selection.clear``."""
+        self._now().clear_selected_prim_paths()
+
+    def _now(self) -> Any:  # noqa: ANN401 - Kit has no types
+        return omni.usd.get_context().get_selection()
 
 
 def physx_simulation() -> PhysxSimulation:
@@ -102,6 +151,7 @@ class PlaybackController:
             no_python=no_python,
             notify=notify,
             names={"omni": omni},
+            inputs=UserInput(KitKeyboard, KitSelection),
         )
         self._task: asyncio.Task[None] | None = asyncio.ensure_future(self._run())
 

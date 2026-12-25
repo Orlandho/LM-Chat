@@ -276,8 +276,25 @@ def test_playing_the_scene_says_that_nothing_stays_changed(in_advance: bool) -> 
     request = ApprovalRequest("c4", "play_scene", WRITE, preview, "{}", on_stage=True)
     question = question_about(1, request, approved_in_advance=in_advance)
     assert (question.title, question.changes, question.detail) == ("Play the scene?", (), preview)
-    assert question.about == "play_scene: plays the scene and stops it. Then it is again as it was."
+    about = "play_scene: uses the buttons of the timeline. It changes nothing in the file of the scene."
+    assert question.about == about
     assert question.offers_session is not in_advance
+
+
+@pytest.mark.parametrize(
+    ("arguments", "title"),
+    [
+        ('{"action": "test"}', "Play the scene?"),
+        ('{"action": "start"}', "Play the scene?"),
+        ('{"action": "pause"}', "Pause the scene?"),
+        ('{"action": "stop"}', "Stop the scene?"),
+        ('{"action": "fly"}', "Play the scene?"),
+        ("{", "Play the scene?"),
+    ],
+)
+def test_the_title_names_the_button_that_is_pressed(arguments: str, title: str) -> None:
+    request = ApprovalRequest("c6", "play_scene", WRITE, "", arguments, on_stage=True)
+    assert question_about(1, request, approved_in_advance=False).title == title
 
 
 @pytest.mark.parametrize(

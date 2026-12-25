@@ -26,6 +26,7 @@ from orlandodorival.lm_chat.domain.scene import (
     SetScript,
 )
 from orlandodorival.lm_chat.domain.values import Vec3
+from orlandodorival.lm_chat.scene.play_inputs import Awaited, PlayInputs, Rehearsal
 from orlandodorival.lm_chat.scene.programs import Program
 
 from .conftest import UsdApi
@@ -71,6 +72,16 @@ class Play:
     def steps(self, number: int = 1) -> None:
         for _ in range(number):
             self.player.step(DT)
+
+    def press(self, *keys: str) -> float:
+        """One step in which the user holds ``keys``. Returns how high the door is then."""
+        self.player.step(DT, inputs=PlayInputs(frozenset(keys)))
+        return self.door[1]
+
+    def click(self, *paths: str) -> float:
+        """One step in which the user clicks ``paths``. Returns how high the door is then."""
+        self.player.step(DT, inputs=PlayInputs(clicked=paths))
+        return self.door[1]
 
     def value(self, path: str) -> Any:  # noqa: ANN401
         """The value that the stage has now, which is what Omniverse draws."""
@@ -366,6 +377,139 @@ def test_an_object_that_appears_from_nothing_has_a_place(usd: UsdApi, stage: Sta
     play.steps(2)
     assert play.player.printed() == "(10.0, 0.0, 0.0)\n" * 2
     assert play.door == UP
+
+
+def test_a_key_switches_with_each_press_and_not_while_it_is_down(usd: UsdApi, stage: Stage) -> None:
+    play = Play(usd, stage, React(DOOR, None, None, "translate", UP, seconds=0, key="E"))
+    assert [str(one) for one in play.player.awaited] == ["the key E"]
+    heights = [play.press("E"), play.press("E"), play.press(), play.press("X"), play.press("E", "X")]
+    assert heights == [3, 3, 3, 3, 0]
+    play.player.stop()
+    assert layer_texts(stage) == play.before
+
+
+def test_a_click_on_the_object_or_a_part_of_it_switches(usd: UsdApi, stage: Stage) -> None:
+    stage.DefinePrim("/World/Button/Cap", "Cube")
+    stage.DefinePrim("/World/Button", "Xform")
+    stage.DefinePrim("/World/Button2", "Cube")
+    usd.UsdGeom.Cube(stage.GetPrimAtPath(DOOR)).AddTranslateOp().Set(usd.Gf.Vec3d(0))
+    play = Play(usd, stage, React(DOOR, None, None, "translate", UP, seconds=0, click="/World/Button"))
+    assert [str(one) for one in play.player.awaited] == ["a click on /World/Button"]
+    clicks = [
+        play.click("/World/Button2"),
+        play.click("/World"),
+        play.click("/World/Button/Cap"),
+        play.click(),
+        play.click("/World/Button"),
+    ]
+    assert clicks == [0, 0, 3, 3, 0]
+
+
+def test_one_change_leads_to_another_and_back(usd: UsdApi, stage: Stage) -> None:
+    """A key opens the door, the ball grows while it is open, and the world hides while the ball is big."""
+    play = Play(
+        usd,
+        stage,
+        React(DOOR, None, None, "translate", UP, seconds=0, key="E"),
+        React(BALL, None, None, "radius", 5, seconds=0, follow=DOOR),
+        React("/World", None, None, "visibility", "invisible", seconds=0, follow=BALL),
+    )
+
+    def state() -> tuple[float, float, str]:
+        return play.door[1], play.value(f"{BALL}.radius"), play.value("/World.visibility")
+
+    play.press("E")
+    play.steps(2)
+    assert state() == (3, 5, "invisible")
+    play.press("E")
+    play.steps(2)
+    assert state() == (0, 1, "inherited")
+
+
+def test_two_reactions_that_follow_each_other_rest(usd: UsdApi, stage: Stage) -> None:
+    author(usd, stage, React(DOOR, BALL, 0.5, "size", 4, seconds=0))
+    author(usd, stage, React(BALL, None, None, "radius", 5, seconds=0, follow=DOOR))
+    play = Play(usd, stage, React(DOOR, None, None, "size", 4, seconds=0, follow=BALL))
+    play.steps(5)
+    assert (play.value(f"{DOOR}.size"), play.value(f"{BALL}.radius")) == (2, 1)
+
+
+def test_a_program_knows_what_the_user_presses_and_clicks(usd: UsdApi, stage: Stage) -> None:
+    code = f"""
+def update(time, dt):
+    if scene.pressed('up'):
+        scene.state['height'] = scene.state.get('height', 0) + 1
+    if scene.clicked('{BALL}'):
+        scene.state['height'] = 0
+    scene.set('{DOOR}', 'translate', (0, scene.state.get('height', 0), 0))
+"""
+    play = Play(usd, stage, code)
+    assert [play.press("UP"), play.press("UP"), play.press(), play.click(BALL)] == [1, 2, 2, 0]
+    assert play.player.problems == []
+    assert [str(one) for one in play.player.awaited] == ["the key UP", f"a click on {BALL}"]
+
+
+def test_programs_share_a_state_until_the_scene_stops(usd: UsdApi, stage: Stage) -> None:
+    author(usd, stage, SetScript("/World/A", "def update(time, dt): scene.state['open'] = True"))
+    sets = f"def update(time, dt): scene.set('{DOOR}', 'translate', (0, len(scene.state), 0))"
+    play = Play(usd, stage, SetScript("/World/B", sets))
+    play.steps()
+    assert play.door == (0, 1, 0)
+
+
+def test_a_key_that_does_not_exist_is_a_fault_of_the_program(usd: UsdApi, stage: Stage) -> None:
+    play = run(usd, stage, "def update(time, dt): scene.pressed('space')")
+    assert "ValueError: no key is called 'space': use one of A, B" in play.player.problems[0]
+
+
+# ------------------------------------------------------------------------------------ in place of the user
+
+
+def pressed(user: Rehearsal, seconds: float, awaited: list[Awaited]) -> list[tuple[float, str]]:
+    """What ``user`` does, each with the moment at which it begins. The steps are of 0.1 s."""
+    found: list[tuple[float, str]] = []
+    held: frozenset[str] = frozenset()
+    for step in range(round(seconds * 10) + 1):
+        inputs = user.at(step / 10, awaited)
+        assert len(inputs.held) + len(inputs.clicked) <= 1
+        found.extend((step / 10, name) for name in (*(inputs.held - held), *inputs.clicked))
+        held = inputs.held
+    return found
+
+
+def test_the_rehearsal_does_each_thing_twice_and_never_two_at_once() -> None:
+    awaited = [Awaited("LEFT", is_key=True), Awaited("RIGHT", is_key=True), Awaited("/World/B", is_key=False)]
+    user = Rehearsal(10)
+    done = pressed(user, 10, awaited)
+    assert [name for _, name in done] == ["LEFT", "RIGHT", "/World/B"] * 2
+    assert done[0][0] == 1
+    assert done[3][0] == 5.5
+    assert user.described()[0] == "the key LEFT, at 1 s and at 5.5 s"
+
+
+@pytest.mark.parametrize("seconds", [1, 5, 30])
+def test_a_rehearsal_has_time_for_all_the_keys(seconds: float) -> None:
+    awaited = [Awaited(key, is_key=True) for key in "WASD"]
+    steps = [Rehearsal(seconds)]
+    held: list[str] = []
+    for step in range(round(seconds * 60)):
+        inputs = steps[0].at(step / 60, awaited)
+        held.extend(inputs.held)
+    assert {key: held.count(key) > 3 for key in "WASD"} == dict.fromkeys("WASD", True)
+
+
+def test_a_rehearsal_of_nothing_does_nothing() -> None:
+    user = Rehearsal(5)
+    assert pressed(user, 5, []) == []
+    assert user.described() == ()
+
+
+def test_the_try_of_a_program_presses_what_it_waits_for(usd: UsdApi, stage: Stage) -> None:
+    code = f"def update(time, dt):\n    if scene.pressed('E'): scene.set('{DOOR}', 'translate', (0, 1, 0))"
+    author(usd, stage, SetScript(PROGRAM, code))
+    trial = usd.player.try_program(stage, PROGRAM)
+    assert (trial.fault, trial.changed) == ("", (f"{DOOR}.xformOp:translate", f"{DOOR}.xformOpOrder"))
+    assert trial.inputs == ("the key E, at 0.1 s and at 0.55 s",)
 
 
 # ------------------------------------------------------------------------------------ programs

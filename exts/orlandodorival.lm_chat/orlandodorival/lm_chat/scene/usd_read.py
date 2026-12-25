@@ -560,8 +560,9 @@ def _op_paths(op: SceneOp) -> tuple[str, ...]:
             return (path,)
         case AddJoint(path=path, body0=body0, body1=body1):
             return (path, body1) if body0 is None else (path, body0, body1)
-        case React(path=path, watch=watch, near=near):
-            return (path, watch) if near is None else (path, watch, near)
+        case React():
+            others = (op.watch, op.near, op.click, op.follow)
+            return (op.path, *(other for other in others if other is not None))
 
 
 def _validate_create(stage: Usd.Stage, path: str, prim_type: str) -> None:

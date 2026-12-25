@@ -73,6 +73,7 @@ _TOOLS = {
     "audit_missing_assets",
     "get_layer_stack",
     "apply_scene_ops",
+    "apply_motion_ops",
 }
 
 

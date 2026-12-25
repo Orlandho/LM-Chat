@@ -180,7 +180,7 @@ def as_vec3(name: str, value: AttrValue) -> Vec3:
 
 LONG_ENOUGH_S = 10.0
 """A scene that simulates or reacts lasts at least this long. A new one of Kit ends after 1.7 seconds, and
-then what falls starts again before it has landed."""
+then its keys start again before anything has happened. Physics goes on through that, until Stop."""
 
 
 def make_room(stage: Usd.Stage, last: float | None = None) -> None:
@@ -215,6 +215,12 @@ def size_of(prim: Usd.Prim, time: Usd.TimeCode) -> float:
     """The diagonal of the shapes of ``prim``, in the units of the stage. 1 if it has none."""
     bound = _bound_of(prim, time)
     return 1.0 if bound.IsEmpty() else float(bound.GetSize().GetLength())
+
+
+def half_thickness(prim: Usd.Prim) -> float:
+    """From the middle of ``prim`` to its nearest side, at the start of the scene. 0 if it has no shape."""
+    bound = _bound_of(prim, Usd.TimeCode(prim.GetStage().GetStartTimeCode()))
+    return 0.0 if bound.IsEmpty() else min(bound.GetSize()) / 2
 
 
 def _bound_of(prim: Usd.Prim, time: Usd.TimeCode) -> Gf.Range3d:

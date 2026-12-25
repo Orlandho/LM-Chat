@@ -59,6 +59,7 @@ from ._transcript import (
     ANSWER_WIDGETS,
     CARD_WIDGETS,
     MCP_PREFIX,
+    PLAY_TOOL,
     PYTHON_TOOL,
     Block,
     Step,
@@ -182,9 +183,12 @@ _ON_THE_STAGE = {
     ToolEffect.WRITE: _Words("Changing the stage", "changed the stage", "change the stage"),
 }
 _PYTHON = _Words("Running Python", "ran Python", "run Python")
+_PLAY = _Words("Playing the scene", "played the scene", "play the scene")
 
 
 def _words(step: Step) -> _Words:
+    if step.tool == PLAY_TOOL:
+        return _PLAY
     if step.effect is not None and (words := _ON_THE_STAGE.get(step.effect)):
         return words
     if step.tool == PYTHON_TOOL:

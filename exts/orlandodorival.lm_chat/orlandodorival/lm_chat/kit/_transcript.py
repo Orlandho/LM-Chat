@@ -85,6 +85,8 @@ SCENE_TOOLS: dict[str, ToolEffect] = {
 """The effect of LM Chat's own tools, which a saved chat does not say. A test compares it with the tools."""
 
 PYTHON_TOOL = "run_python"
+PLAY_TOOL = "play_scene"
+"""It changes nothing that stays, and is WRITE for the question."""
 MCP_PREFIX = "mcp__"
 
 

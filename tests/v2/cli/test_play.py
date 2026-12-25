@@ -164,7 +164,7 @@ async def test_a_program_that_was_approved_plays_only_while_python_is_on(tmp_pat
         await session.change_settings(scripted_settings(), enable_python=False, reconnect=True)
         assert "add_scene_script" not in session.tool_names
         (played,) = await ask(session)
-        assert f"PROBLEM: {LOGIC} did not run: the user has not approved its code" in played.content
+        assert f"PROBLEM: {LOGIC} did not run: Python is off in this session" in played.content
 
         await session.change_settings(scripted_settings(), enable_python=True, reconnect=True)
         (played,) = await ask(session)
@@ -215,10 +215,9 @@ def test_a_session_that_only_played_has_nothing_to_save(tmp_path: Path) -> None:
 
     assert run("--prompt", "Play it", "--save") == EXIT_OK
 
-    assert (
-        "  Play the scene for 1 seconds and stop it. Then everything is back as it is now."
-        in run.err.getvalue()
-    )
+    said = run.err.getvalue()
+    assert "  Play the scene for 1 seconds and stop it. Then it is again as it is now." in said
+    assert "(WRITE): plays the scene and stops it; the stage is as before afterwards" in said
     assert "No unsaved changes" in run.err.getvalue()
     assert run.untouched
 

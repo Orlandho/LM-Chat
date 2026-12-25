@@ -14,10 +14,12 @@ from typing import Any
 
 import pytest
 
+from orlandodorival.lm_chat.domain import SceneUnsupportedError
 from orlandodorival.lm_chat.domain.scene import (
     Animate,
     MotionOp,
     PhysicsBody,
+    PlayAction,
     PlayReport,
     React,
     SetPhysics,
@@ -295,3 +297,19 @@ def test_the_first_center_is_the_one_of_the_pose(usd: UsdApi, stage: Stage) -> N
     pose = usd.player.rigid_pose((1, 2, 3), (0, 0, math.sqrt(0.5), math.sqrt(0.5)))
     turned: Vec3 = tuple(pose.Transform(usd.Gf.Vec3d(1, 0, 0)))
     assert turned == pytest.approx((1, 3, 3))
+
+
+async def test_the_buttons_say_that_nobody_sees_a_scene_play_here(usd: UsdApi, stage: Stage) -> None:
+    host = usd.play.StagePlay(lambda: stage)
+    assert (host.notes(), host.must_ask()) == ((), "")
+    for action in (PlayAction.START, PlayAction.PAUSE, PlayAction.STOP):
+        with pytest.raises(SceneUnsupportedError, match=f"{action} works only in Omniverse. The action test"):
+            await host.control(action)
+
+
+async def test_what_waits_for_a_key_shows_what_the_key_does(usd: UsdApi, stage: Stage) -> None:
+    author(usd, stage, React(CUBE, None, None, "translate", (1, 5, 3), seconds=0.5, key="E"))
+    report = await usd.play.StagePlay(lambda: stage).play(5)
+    assert report.inputs == ("the key E, at 0.5 s and at 2.8 s",)
+    assert report.moved == (f"{CUBE} moved 3 away from (1, 2, 3) and came back",)
+    assert report.problems == ()

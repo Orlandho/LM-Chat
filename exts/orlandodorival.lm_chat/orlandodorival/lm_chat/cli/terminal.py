@@ -29,6 +29,7 @@ from ..agent.approval import (
 )
 from ..domain.tools import ToolEffect
 from ..tools._text import reveal_hidden
+from ..tools.scene_ops import PLAY_TOOL
 
 _EMOJI_JOINERS = re.compile("([\u200d\ufe0e\ufe0f])")
 _SHORT_LIMIT = 160
@@ -37,6 +38,7 @@ _EFFECT_NOTES: dict[ToolEffect, str] = {
     ToolEffect.WRITE: "changes the stage in memory; the file is written only when you save",
     ToolEffect.EXTERNAL: "acts outside the stage (run_python or an MCP server); its output is untrusted",
 }
+_NOTES = {PLAY_TOOL: "plays the scene and stops it; the stage is as before afterwards"}
 
 
 def clean(text: str, *, emoji: bool = False) -> str:
@@ -241,7 +243,8 @@ class TerminalApprovalGate(ApprovalGate):
 
     def _show(self, request: ApprovalRequest) -> None:
         effect = request.effect
-        lines = [f"\n[approval] {clean(request.tool_name)} ({effect.value.upper()}): {_EFFECT_NOTES[effect]}"]
+        note = _NOTES.get(request.tool_name) or _EFFECT_NOTES[effect]
+        lines = [f"\n[approval] {clean(request.tool_name)} ({effect.value.upper()}): {note}"]
         lines.extend(f"  {line}" for line in clean(request.text()).split("\n"))
         self._say("\n".join(lines) + "\n")
 

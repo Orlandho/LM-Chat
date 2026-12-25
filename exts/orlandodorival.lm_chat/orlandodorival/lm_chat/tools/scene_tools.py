@@ -210,6 +210,9 @@ _MOTION_SCHEMA: JsonObject = {
                     "distance": {"type": "number"},
                     "value": _VALUE_SCHEMA,
                     "near": {"type": "string", "description": "Path of another prim to come near to."},
+                    "key": {"type": "string", "description": "A letter, a digit or an arrow such as UP."},
+                    "click": {"type": "string", "description": "Path of the prim to click."},
+                    "follow": {"type": "string", "description": "Path of another prim that reacts."},
                     "seconds": {"type": "number"},
                     "joint": {"type": "string", "enum": [kind.value for kind in JointKind]},
                     "body0": {"type": "string", "description": "Path. Without it: the world."},
@@ -230,19 +233,24 @@ _MOTION_SCHEMA: JsonObject = {
 }
 
 _MOTION_DESCRIPTION = (
-    "Make prims that exist move, fall, collide and react to each other when the user presses Play. One batch "
-    "of typed operations, all or nothing, one undo step, approved by the user. Operations: "
+    "Make prims that exist move, fall, collide and react while the scene plays. One batch of typed "
+    "operations, all or nothing, one undo step, approved by the user. Operations: "
     "set_physics {path, body, mass?, friction?, bounce?}: body dynamic falls and is pushed, static holds "
-    "others (every floor, wall and ramp needs it), kinematic is moved by animate or react and pushes others; "
-    "gravity is added by itself. "
+    "others (every floor, wall and ramp needs it), kinematic is moved by animate or react and pushes others, "
+    "none takes physics off; gravity is added by itself. "
     f"animate {{path, {ATTRIBUTE}, keys: [{{time, value}}]}}: {ATTRIBUTE} is translate, rotate_xyz_deg, "
     "scale or an attribute, time is in seconds. "
-    f"react {{path, watch, distance, {ATTRIBUTE}, value, near?, seconds?}}: while the prim watch is within "
-    f"distance, {ATTRIBUTE} of path goes to value, and goes back when it leaves. "
+    f"react {{path, {ATTRIBUTE}, value, seconds?, and one trigger}}: {ATTRIBUTE} of path goes to value, and "
+    "back later. value is where it ends, not how far: a door at [5,0,0] that rises 3 goes to [5,0,3]. "
+    "Triggers: watch with distance (while the prim watch is that near to path, or to near), key (each press "
+    "of that key, such as E), click (each click on that prim), follow (while that prim has reacted). "
     "add_joint {path, joint, body1, body0?, axis?, anchor?, lower?, upper?, motor_speed? or motor_target?}: "
-    "joint is fixed, hinge, slider or ball, anchor is a point in the world, a hinge is in degrees. "
+    "joint is fixed, hinge, slider or ball; body1 is dynamic already; anchor is the point in the world that "
+    "it turns about, for a door its edge; limits and motor count from how it is now, a hinge in degrees. "
     'Example: {"ops":[{"action":"set_physics","path":"/World/Ball","body":"dynamic"},'
-    '{"action":"set_physics","path":"/World/Floor","body":"static"}]}'
+    '{"action":"set_physics","path":"/World/Floor","body":"static"},'
+    '{"action":"animate","path":"/World/Fan","name":"rotate_xyz_deg",'
+    '"keys":[{"time":0,"value":[0,0,0]},{"time":4,"value":[0,0,360]}]}]}'
 )
 
 _APPLY_DESCRIPTION = (
@@ -523,7 +531,7 @@ class _DescribePrimTool(_SceneTool):
     _SPEC = _spec(
         "describe_prim",
         "Return the type, authored attributes, children, material binding and world-space "
-        "bounding box (min/max) of one prim.",
+        "bounding box (min/max) of one prim, and what makes it move: physics, joints, keys, reactions.",
         _DESCRIBE_SCHEMA,
         ToolEffect.READ,
     )

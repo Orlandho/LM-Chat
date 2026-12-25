@@ -210,13 +210,24 @@ def _motion_text(op: Animate | SetPhysics | AddJoint | React | SetScript) -> str
         case AddJoint():
             return _joint_text(op)
         case React():
-            place = op.near if op.near is not None else "its first place"
             return (
-                f"make {op.path} react: while {op.watch} is within {_digits(op.distance)} of {place}, its "
-                f"{op.name} goes to {_shown(op.value)} in {_digits(op.seconds)} s, and then back"
+                f"make {op.path} react: {_when(op)}, its {op.name} goes to {_shown(op.value)} in "
+                f"{_digits(op.seconds)} s, and then back"
             )
         case SetScript():
             return f"keep a program of {len(op.code.splitlines())} line(s) at {op.path}"
+
+
+def _when(op: React) -> str:
+    """What starts and ends the change of a reaction."""
+    if op.key is not None:
+        return f"with each press of the key {op.key}"
+    if op.click is not None:
+        return f"with each click on {op.click}"
+    if op.follow is not None:
+        return f"while {op.follow} has changed too"
+    place = op.near if op.near is not None else "its first place"
+    return f"while {op.watch} is within {_digits(op.distance or 0.0)} of {place}"
 
 
 _BODY_TEXT = {
@@ -522,15 +533,19 @@ def _add_joint(obj: JsonObject, where: str) -> AddJoint:
 
 
 def _react(obj: JsonObject, where: str) -> React:
-    seconds = _opt_number(obj, "seconds", where)
+    # A small model fills in the fields that it does not need with "".
+    seconds, key = _opt_number(obj, "seconds", where), opt_str(obj, "key", where) or None
     return React(
         req_str(obj, "path", where),
-        watch=req_str(obj, "watch", where),
-        distance=_req_number(obj, "distance", where),
+        watch=opt_str(obj, "watch", where) or None,
+        distance=_opt_number(obj, "distance", where),
         name=req_str(obj, ATTRIBUTE, where),
         value=_attr_value(obj, where),
         near=opt_str(obj, "near", where) or None,
-        **({} if seconds is None else {"seconds": seconds}),
+        seconds=1.0 if seconds is None else seconds,
+        key=None if key is None else key.upper(),
+        click=opt_str(obj, "click", where) or None,
+        follow=opt_str(obj, "follow", where) or None,
     )
 
 
@@ -549,7 +564,10 @@ _OP_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("path", "joint", "body1"),
         ("body0", "axis", "anchor", "lower", "upper", "motor_speed", "motor_target"),
     ),
-    "react": (("path", "watch", "distance", ATTRIBUTE, "value"), ("near", "seconds")),
+    "react": (
+        ("path", ATTRIBUTE, "value"),
+        ("watch", "distance", "near", "key", "click", "follow", "seconds"),
+    ),
 }
 
 _OP_BUILDERS: dict[str, Callable[[JsonObject, str], SceneOp]] = {

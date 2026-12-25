@@ -13,13 +13,32 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from pxr import Usd, UsdPhysics
+from pxr import Sdf, Usd, UsdPhysics
 
-from ..domain.scene import AddJoint, Animate, MotionOp, React, SceneOp, SetPhysics, SetScript
+from ..domain.scene import (
+    TRANSFORM_FIELDS,
+    AddJoint,
+    Animate,
+    MotionOp,
+    React,
+    SceneOp,
+    SetPhysics,
+    SetScript,
+)
 from .usd_animation import has_keys, keyed_attributes, moves_by_keys, plan_animation
 from .usd_author import Plan, is_kinematic, simulated_body
-from .usd_logic import logic_of, plan_reaction, plan_script, reaction_path
-from .usd_physics import nothing_holds, physics_of, plan_joint, plan_physics
+from .usd_logic import (
+    Near,
+    logic_of,
+    plan_reaction,
+    plan_script,
+    programs_in,
+    reaction_at,
+    reaction_path,
+    reactions_in,
+    too_near,
+)
+from .usd_physics import meet_at, nothing_holds, physics_of, plan_joint, plan_physics
 
 _MAX_KEYED = 4  # attributes of one prim that ``motion_of`` names
 
@@ -80,6 +99,7 @@ def motion_report(stage: Usd.Stage, ops: Sequence[SceneOp]) -> tuple[tuple[str, 
     """What a batch that was applied left ready, one line for each prim, and why something may not move."""
     ready: dict[str, str] = {}
     fall: list[Usd.Prim] = []
+    meetings: dict[str, Near] = {}
     for op in ops:
         path = _result_path(op)
         prim = stage.GetPrimAtPath(path) if path else None
@@ -93,13 +113,54 @@ def motion_report(stage: Usd.Stage, ops: Sequence[SceneOp]) -> tuple[tuple[str, 
         ready[path] = "; ".join(lines) if lines else "it does not move by itself now"
         if isinstance(op, SetPhysics) and simulated_body(prim) == prim:  # a later operation can change it
             fall.append(prim)
+        reaction = reaction_at(prim) if isinstance(op, React) else None
+        if reaction is not None and isinstance(reaction.trigger, Near):
+            meetings[path] = reaction.trigger
     warnings: list[str] = []
     if fall and nothing_holds(stage, fall):
         warnings.append(
             "nothing holds the dynamic bodies, so they fall forever: give the floor set_physics with body "
             "static"
         )
+    movers = _what_moves(stage) if meetings else None
+    for path, trigger in meetings.items():
+        others = None if movers is None else [mover for by, mover in movers if by != path]
+        warnings.extend(f"{path}: {why}" for why in _why_not_near(trigger, others))
     return tuple(f"{path}: {text}" for path, text in ready.items()), tuple(warnings)
+
+
+def _what_moves(stage: Usd.Stage) -> list[tuple[str, Sdf.Path]] | None:
+    """What moves while the scene plays, each with the path of the reaction that moves it, or "".
+
+    None: a program can move anything.
+    """
+    if programs_in(stage):
+        return None
+    reactions, _ = reactions_in(stage)
+    react = [
+        (str(reaction.prim.GetPath()), reaction.target.GetPath())
+        for reaction in reactions
+        if reaction.name in TRANSFORM_FIELDS
+    ]
+    return [("", prim.GetPath()) for prim in moving_prims(stage)] + react
+
+
+def _why_not_near(trigger: Near, movers: Sequence[Sdf.Path] | None) -> list[str]:
+    """Why ``trigger`` may never happen, or happens at once. A small model does not work it out."""
+    if text := too_near(trigger):
+        return [text]
+    watch, near = trigger.watch.GetPath(), trigger.near.GetPath()
+    if movers is not None and not any(
+        one.HasPrefix(mover) or mover.HasPrefix(one) for one in (watch, near) for mover in movers
+    ):
+        return [f"nothing moves {watch} yet, so it does not come near: animate it or make it dynamic"]
+    touching = meet_at(trigger.watch, trigger.near)
+    if trigger.distance < touching:
+        return [
+            f"{watch} and {near} collide when their middles are {touching:.3g} apart, so they never come "
+            f"within {trigger.distance:g}: use a larger distance"
+        ]
+    return []
 
 
 def _result_path(op: SceneOp) -> str:
