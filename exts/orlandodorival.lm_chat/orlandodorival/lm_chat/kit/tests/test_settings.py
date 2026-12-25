@@ -141,9 +141,11 @@ def is_ticked(*names: str) -> bool:
 
 
 def seen_widgets(widget: Any) -> Iterator[Any]:  # noqa: ANN401 - omni has no stubs
-    """``widget`` and all that is in it, without what is hidden."""
+    """``widget`` and all that is in it, without what is hidden or folded: that has no size yet."""
     if widget is not None and widget.visible:
         yield widget
+        if isinstance(widget, ui.CollapsableFrame) and widget.collapsed:
+            return
         for child in cast("list[Any]", ui.Inspector.get_children(widget)):
             yield from seen_widgets(child)
 
