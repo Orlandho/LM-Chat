@@ -241,12 +241,13 @@ This page is about version 2. The releases up to v1.2.0 are the old v1 code.
 
 Not done yet:
 
-- The ZIP of 2.1.0, built from that code, opens in clean Kit SDKs 107.3.7 and 110.4.2, without a visible window
+- A ZIP built from the code of 2.1.0 opens in clean Kit SDKs 107.3.7 and 110.4.2, without a visible window
   ([QA matrix](docs/QA_MATRIX.md)). It has not been tried in a full Kit app such as USD Composer.
 - The [live runs](#live-runs) are few: they show that a path works, not how often. The
   [evaluation](#evaluation-results) has three runs per scenario and model.
-- What is new in 2.1.0 was tried in Omniverse on Windows with clicks and keys sent by a script, not by a person
-  ([what was tried](docs/QA_MATRIX.md)). Codex has used the server for the open stage only outside Omniverse.
+- Most of what is new in 2.1.0 was tried in Omniverse on Windows, with clicks and keys sent by a script, not by a
+  person ([what was tried](docs/QA_MATRIX.md)). The rest was not, for example an MCP server that goes down and
+  comes back. Codex has used the server for the open stage only outside Omniverse.
 - LM Chat has not run in Omniverse on Linux. The command line and the MCP server for a USD file run on Linux, but they
   do not use Omniverse.
 - The MCP server for a USD file was tried with Claude Code on Windows: a read, an edit and its undo. Codex and Claude
