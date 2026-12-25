@@ -15,6 +15,7 @@ Pure pxr: no omni imports.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -24,6 +25,7 @@ from ..domain.errors import PrimNotFoundError
 from ..domain.scene import AttrValue
 from ..domain.values import Vec3
 from .layer_history import Edits, Parts
+from .session_argument import error_text
 from .usd_values import from_vec3
 
 
@@ -58,13 +60,28 @@ class Authored:
         try:
             self.created = plan.write()
         except Exception as error:
-            self.fault = str(error) if isinstance(error, ValueError) else f"{type(error).__name__}: {error}"
-            self.undo()
+            self.undo()  # first: nothing about the reason may stand in its way
+            self.fault = reason_of(error)
 
     def undo(self) -> None:
         """Put back what was there before."""
         for parts in reversed(self._kept):
             parts.put_back()
+
+
+# How USD writes an error: with the function and the line of its own source before the message.
+_FROM_USD = re.compile(
+    r"Error in '[^\n]*' at line \d+ in file [^\n]*? : '(.*?)'\s*(?=Error in '|\Z)", re.DOTALL
+)
+
+
+def reason_of(error: Exception) -> str:
+    """Why something failed, for the model and the user, without the places in the source of USD."""
+    text = error_text(error)
+    if isinstance(error, ValueError):  # our own, with all that is to say
+        return text
+    messages = _FROM_USD.findall(text)
+    return f"USD says: {'; '.join(messages)}" if messages else f"{type(error).__name__}: {text}"
 
 
 def _in_layer(edits: Edits, target: Usd.EditTarget) -> Edits:

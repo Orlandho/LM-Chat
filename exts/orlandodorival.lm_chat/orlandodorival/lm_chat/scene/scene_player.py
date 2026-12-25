@@ -7,8 +7,9 @@ the same player runs in Omniverse, where the timeline and the simulation move th
 
 What it changes goes to a layer of its own that is never saved, below the session layer and above all the
 others. So Stop puts everything back as it was, whatever a program did to the stage, the file does not change,
-and there is nothing to undo. USD composes nothing again when an empty layer is added there or taken away. A
-value that the session layer itself holds stays as it is, and a reaction that it stops says so.
+and there is nothing to undo. While a program runs, the other layers of the scene are locked, so one that
+chooses to write there fails and says so. USD composes nothing again when an empty layer is added or taken
+away. A value that the session layer itself holds stays as it is, and a reaction that it stops says so.
 
 A program is Python that defines ``update(time, dt)``: it is called for each step, with the seconds since the
 start and since the step before. ``start()`` and ``stop()`` are optional. It has these names:
@@ -47,9 +48,8 @@ from ..domain.errors import PrimNotFoundError, SceneError
 from ..domain.scene import TRANSFORM_FIELDS, AttrValue, ProgramTrial
 from ..domain.values import Vec3
 from .programs import Program
-from .session_argument import error_text
 from .usd_animation import TRANSFORM_PREFIX, has_keys, keyed_attributes, moves_by_keys
-from .usd_author import as_vec3, center_of, simulated_body, size_of
+from .usd_author import as_vec3, center_of, reason_of, simulated_body, size_of
 from .usd_logic import Reaction, programs_in, reactions_in
 from .usd_motion import moving_prims
 from .usd_values import (
@@ -496,9 +496,10 @@ def _fault_text(program: Program, error: Exception | SystemExit) -> str:
     if isinstance(error, SyntaxError) and error.lineno and error.filename == name:
         lines = [error.lineno]
     where = f"line {lines[-1]}: " if lines else ""
-    text = str(error) if isinstance(error, SystemExit) else error_text(error)
-    message = error.msg if isinstance(error, SyntaxError) else text
-    return f"{where}{type(error).__name__}: {message}".removesuffix(": ")
+    if isinstance(error, SystemExit | ValueError | SyntaxError):
+        message = error.msg if isinstance(error, SyntaxError) else str(error)
+        return f"{where}{type(error).__name__}: {message}".removesuffix(": ")
+    return where + reason_of(error).removesuffix(": ")
 
 
 # --------------------------------------------------------------------------- the player
@@ -563,7 +564,7 @@ class ScenePlayer:
         self._layer = layer
         self._begun = list(self._running)
         for running in self._running:
-            with self._editing():  # for each one: a program can choose another edit target
+            with self._for_a_program():
                 running.begin()
         self._collect_faults()
 
@@ -581,7 +582,7 @@ class ScenePlayer:
                     self._reacting.remove(reacting)
                     self.problems.append(f"{reacting.path} stopped, {_why_it_stopped(reacting, error)}")
         for running in self._running:
-            with self._editing():
+            with self._for_a_program():
                 running.call("update", self._time, dt)
         self._collect_faults()
 
@@ -592,7 +593,7 @@ class ScenePlayer:
             return
         try:
             for running in self._running:
-                with self._editing():
+                with self._for_a_program():
                     running.call("stop")
             self._collect_faults()
         finally:
@@ -634,8 +635,22 @@ class ScenePlayer:
             yield
         self._attach(layer)
 
+    @contextlib.contextmanager
+    def _for_a_program(self) -> Generator[None]:
+        """``_editing`` for one program, which can choose another edit target. The other layers are locked."""
+        others = [layer for layer in self._stage.GetLayerStack() if layer != self._layer]
+        locked = [layer for layer in others if layer.permissionToEdit]
+        with self._editing():
+            for layer in locked:
+                layer.SetPermissionToEdit(False)
+            try:
+                yield
+            finally:
+                for layer in locked:
+                    layer.SetPermissionToEdit(True)
+
     def _attach(self, layer: Sdf.Layer) -> None:
-        """Put the layer on the stage, also when a program or another extension emptied the session layer."""
+        """Put the layer on the stage, also when another extension emptied the session layer meanwhile."""
         paths = self._stage.GetSessionLayer().subLayerPaths
         if layer.identifier not in paths:
             paths.insert(0, layer.identifier)
@@ -645,8 +660,7 @@ def _why_it_stopped(reacting: _Reacting, error: Exception) -> str:
     reaction = reacting.reaction
     if not (reaction.target and reaction.watch and reaction.near):
         return "an object that it needs is gone"
-    kind = "" if isinstance(error, ValueError) else f"{type(error).__name__}: "
-    return kind + error_text(error)
+    return reason_of(error)
 
 
 # --------------------------------------------------------------------------- a try

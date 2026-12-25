@@ -569,31 +569,47 @@ def test_the_time_of_the_host_counts_when_it_says_it(usd: UsdApi, stage: Stage) 
 
 # ------------------------------------------------------------------------------------ Stop
 
-REMOVE = "stage.RemovePrim('/World/Door')"
-MISCHIEF: dict[str, str] = {
-    "sets values": f"scene.set('{DOOR}', 'size', 9); scene.set('{DOOR}', 'translate', (1, 2, 3))",
-    "makes and deletes prims": f"stage.DefinePrim('/World/New/Deep', 'Cube'); {REMOVE}",
-    "turns a prim off": f"stage.GetPrimAtPath('{DOOR}').SetActive(False)",
-    "writes keys": f"stage.GetPrimAtPath('{DOOR}').GetAttribute('size').Set(4.0, 10)",
-    "edits half and fails": f"scene.set('{DOOR}', 'size', 9); 1 / 0",
-    "exits": f"scene.set('{DOOR}', 'size', 9); exit()",
-    "chooses another edit target": "stage.SetEditTarget(stage.GetRootLayer())",
+EDITS_THE_FILE = {
+    "at the root layer": "stage.SetEditTarget(stage.GetRootLayer()); scene.set(DOOR, 'size', 9)",
+    "through its specs": "stage.GetRootLayer().GetPrimAtPath(DOOR).typeName = 'Sphere'",
+    "by emptying a layer": "stage.GetRootLayer().Clear()",
+    "in the session layer": "stage.GetSessionLayer().Clear()",
+    "by taking the layer of the player away": "del stage.GetSessionLayer().subLayerPaths[0]",
+    "how long the scene is": "stage.SetEditTarget(stage.GetRootLayer()); stage.SetEndTimeCode(3)",
+}
+MISCHIEF = {
+    "sets values": "scene.set(DOOR, 'size', 9); scene.set(DOOR, 'translate', (1, 2, 3))",
+    "makes and deletes prims": "stage.DefinePrim('/World/New/Deep', 'Cube'); stage.RemovePrim(DOOR)",
+    "turns a prim off": "stage.GetPrimAtPath(DOOR).SetActive(False)",
+    "writes keys": "stage.GetPrimAtPath(DOOR).GetAttribute('size').Set(4.0, 10)",
     "references a file": "stage.DefinePrim('/World/R').GetReferences().AddReference('no_such_file.usda')",
-    "empties the session layer": "stage.GetSessionLayer().Clear()",
-    "takes the layer away": "del stage.GetSessionLayer().subLayerPaths[0]",
+    "chooses another edit target": "stage.SetEditTarget(stage.GetRootLayer())",
+}
+FAILS = {
+    "edits half and fails": "scene.set(DOOR, 'size', 9); 1 / 0",
+    "exits": "scene.set(DOOR, 'size', 9); exit()",
 }
 
 
-@pytest.mark.parametrize("name", MISCHIEF)
-def test_stop_leaves_every_layer_as_it_was(usd: UsdApi, stage: Stage, name: str) -> None:
+@pytest.mark.parametrize(
+    ("line", "fails"),
+    [
+        *((line, False) for line in MISCHIEF.values()),
+        *((line, True) for line in (*FAILS.values(), *EDITS_THE_FILE.values())),
+    ],
+    ids=[*MISCHIEF, *FAILS, *EDITS_THE_FILE],
+)
+def test_stop_leaves_every_layer_as_it_was(usd: UsdApi, stage: Stage, line: str, fails: bool) -> None:
     author(usd, stage, React(BALL, DOOR, 20, "radius", 3), SetScript("/World/Z", _MOVES))
-    mine = usd.Sdf.Layer.CreateAnonymous("mine")
-    if "layer" not in name:  # what a program takes out of the session layer itself is gone
-        stage.GetSessionLayer().documentation = "of the user"
-        stage.GetSessionLayer().subLayerPaths.append(mine.identifier)
-    play = Play(usd, stage, f"def start(): {MISCHIEF[name]}\ndef update(time, dt): {MISCHIEF[name]}")
+    session, mine = stage.GetSessionLayer(), usd.Sdf.Layer.CreateAnonymous("mine")
+    session.documentation = "of the user"
+    session.subLayerPaths.append(mine.identifier)
+    mine.SetPermissionToEdit(False)
+    play = Play(usd, stage, f"DOOR = '{DOOR}'\ndef start(): {line}\ndef update(time, dt): {line}")
     target = stage.GetEditTarget()
     play.steps(4)
+    assert len(play.player.problems) == fails
+    # The others go on.
     assert play.value(f"{BALL}.radius") == 3
     assert play.value(f"{BALL}.xformOp:translate") == (1, 0, 0)
     play.player.stop()
@@ -601,7 +617,24 @@ def test_stop_leaves_every_layer_as_it_was(usd: UsdApi, stage: Stage, name: str)
     assert layer_texts(stage) == play.before
     assert stage.GetEditTarget() == target
     assert prims_of(stage) == play.prims
-    assert stage.GetRootLayer().dirty == play.dirty
+    root = stage.GetRootLayer()
+    assert (root.dirty, root.permissionToEdit) == (play.dirty, True)
+    assert (session.permissionToEdit, mine.permissionToEdit) == (True, False)
+
+
+def test_a_program_that_writes_to_the_file_is_told_that_it_cannot(usd: UsdApi, stage: Stage) -> None:
+    play = run(usd, stage, "def update(time, dt):\n    stage.GetRootLayer().Clear()")
+    assert play.player.problems == [f"{PROGRAM} stopped, line 2: USD says: Clear: Permission denied."]
+
+
+def test_the_logic_goes_on_when_somebody_empties_the_session_layer(usd: UsdApi, stage: Stage) -> None:
+    play = Play(usd, stage, React(DOOR, BALL, 20, "size", 3))
+    play.steps()
+    stage.GetSessionLayer().Clear()
+    play.steps(4)
+    assert play.value(f"{DOOR}.size") == 3
+    play.player.stop()
+    assert layer_texts(stage) == play.before
 
 
 _MOVES = f"def update(time, dt): scene.set('{BALL}', 'translate', (time, 0, 0))"

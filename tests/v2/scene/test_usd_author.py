@@ -407,6 +407,35 @@ def test_what_usd_raises_is_a_fault_and_leaves_nothing_behind(usd: UsdApi) -> No
     assert fault  # USD writes UTF-8, and this is no character
 
 
+def test_what_usd_says_is_told_without_its_source(usd: UsdApi) -> None:
+    stage = in_the_root(usd)
+    stage.GetPrimAtPath(ROBOT).SetInstanceable(True)
+    fault = fault_of(usd, stage, SetScript("/World/Robot/Shape/Program", CODE))
+    reason = "authoring to an instance proxy is not allowed."
+    assert fault == f"USD says: Cannot create prim at path </World/Robot/Shape/Program>; {reason}"
+
+
+class CutError(RuntimeError):
+    """USD can cut its message in the middle of a letter."""
+
+    def __str__(self) -> str:
+        return b"no \xc3".decode()
+
+
+def test_a_reason_that_cannot_be_read_does_not_stop_the_undo(usd: UsdApi) -> None:
+    stage = in_the_root(usd)
+    before = layer_texts(stage)
+    plan = usd.motion.plan_motion(stage, SetScript("/World/New", CODE))
+
+    def write() -> str:
+        plan.write()
+        raise CutError
+
+    written = usd.author.Authored(stage, usd.author.Plan(plan.edits, write, stage_metadata=True))
+    assert written.fault == "CutError: no \N{REPLACEMENT CHARACTER}"
+    assert layer_texts(stage) == before
+
+
 def test_a_prim_that_is_not_there_is_named_before_anything_changes(usd: UsdApi) -> None:
     stage = in_the_root(usd)
     before = layer_texts(stage)
