@@ -11,9 +11,19 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
+from ..tools._text import quote_line
 from .panel_state import Button, Kind, Question, Row
 
 OnEdit = Callable[[str | bool], None]
+_NAME_CHARS = 80
+
+
+def quoted(name: str) -> str:
+    """``name`` of the settings file inside a sentence: in quotes and on one line.
+
+    Any program can have written it, so it must not look like a sentence of LM Chat.
+    """
+    return quote_line(name, _NAME_CHARS)
 
 
 @dataclass(frozen=True, slots=True)

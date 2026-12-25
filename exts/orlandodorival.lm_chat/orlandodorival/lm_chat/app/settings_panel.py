@@ -47,10 +47,11 @@ from typing import Protocol
 from ..domain.errors import ConfigError
 from ..providers.base import ChatProvider, ProviderConfig
 from ..providers.presets import create_provider
+from ..tools._text import one_line
 from ..tools.mcp import McpServerConfig, McpServerState
 from ._panel_check import CheckPanel
 from ._panel_live import add_live_setup, add_live_status
-from ._panel_page import Asked, Page
+from ._panel_page import Asked, Page, quoted
 from ._panel_profiles import (
     PRESETS,
     as_it_comes,
@@ -306,7 +307,11 @@ class SettingsController:
         return self._load.settings
 
     def _read(self) -> None:
-        """Read both files, and bring what the user changed onto what the settings file has now."""
+        """Read both files, and bring what the user changed onto what the settings file has now.
+
+        A click that waits for a second one is forgotten: it was about what the panel showed until now.
+        """
+        self._asked = None
         seen = self._where_a_key_goes()
         try:
             store = SettingsStore(self._settings_path)
@@ -343,7 +348,7 @@ class SettingsController:
                 had = f" You had: {setting.words(value)}."
             self._notes[path] = f"{_CHANGED}{had}"
         if conflicts:
-            labels = dict.fromkeys(f'"{_label(path)}"' for path in conflicts)
+            labels = dict.fromkeys(map(_label, conflicts))
             self._complain(
                 f"Nothing was saved: another program changed {', '.join(labels)} meanwhile. You see what the "
                 "file has now. Change it again if you want, and press Apply."
@@ -806,7 +811,9 @@ class SettingsController:
         name = self._draft.active_profile
         note = ""
         if self._in_file(name) is not None and self._in_file(profile.name) is None:
-            note = f"Apply saves this as a new provider, {profile.name}. The usual one stays as it is."
+            note = (
+                f"Apply saves this as a new provider, {quoted(profile.name)}. The usual one stays as it is."
+            )
         host = host_of(profile.config.base_url)
         # Without a server that can be named, nothing is sent: the button could not say where to.
         valid = "profile.base_url" not in self._problems and bool(server_of(profile))
@@ -832,7 +839,7 @@ class SettingsController:
     def _provider_rows(self, page: Page) -> None:
         name = self._draft.active_profile
         by_variable = self._origins.get(name, name) == self._in_use.active_profile
-        gone = f"{name} goes out of the list when you press Apply, and its saved key too."
+        gone = f"{quoted(name)} goes out of the list when you press Apply, and its saved key too."
         remove = page.button(
             "provider.remove",
             "Remove",
@@ -855,7 +862,7 @@ class SettingsController:
             "" if self._is_in_use(name) else "Apply puts it in use.",
             name,
             self._base.active_profile,
-            tuple(Option(profile.name, profile.name) for profile in self._draft.profiles),
+            tuple(Option(profile.name, one_line(profile.name)) for profile in self._draft.profiles),
             note=" ".join(filter(None, notes)),
             buttons=(add, remove),
         )
@@ -934,7 +941,7 @@ class SettingsController:
         ]
         if form.old is not None:
             name = form.old.name
-            gone = f"{name} goes out of the settings when you press Apply."
+            gone = f"{quoted(name)} goes out of the settings when you press Apply."
             asked = Asked("server.done", gone, "Remove it", partial(self._remove_server, name))
             buttons.insert(0, page.button("server.remove", "Remove server", partial(self._ask, asked)))
         page.add(Row("server.done", Kind.NOTE, buttons=tuple(buttons)))
@@ -969,8 +976,8 @@ def _setting_at(path: FieldPath) -> Setting | None:
 
 
 def _label(path: FieldPath) -> str:
-    """What the user calls what is at ``path``."""
+    """What the user calls what is at ``path``, in quotes."""
     setting = _setting_at(path)
     if setting is not None:
-        return setting.label
-    return "Provider" if path == ("active_profile",) else path[1]
+        return f'"{setting.label}"'
+    return '"Provider"' if path == ("active_profile",) else quoted(path[1])

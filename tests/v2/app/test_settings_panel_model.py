@@ -153,7 +153,7 @@ def test_another_server_for_a_cloud_service_is_a_new_provider(tmp_path: Path, ow
     panel.set("profile.default_model", "m")
     panel.set("profile.base_url", "https://gw.example:8443/v1")
     name = "OpenAI (gw.example:8443)"
-    assert f"a new provider, {name}." in panel.row("profile.base_url").note
+    assert f'a new provider, "{name}".' in panel.row("profile.base_url").note
     assert panel.row("key").help.startswith("No key.")  # none of OpenAI goes there
 
     assert panel.apply() == SAVED

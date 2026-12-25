@@ -16,7 +16,7 @@ from functools import partial
 
 from ..tools._text import one_line
 from ..tools.mcp import McpServerConfig, McpServerState
-from ._panel_page import Page
+from ._panel_page import Page, quoted
 from .panel_state import Kind, Row
 from .settings import AppSettings
 
@@ -56,7 +56,7 @@ def add_server_list(
         else:
             text = _how_it_is(states.get(server.name))
         page.add(Row(key, Kind.ITEM, one_line(server.name), text, note=note, buttons=(edit,)))
-    texts = [f"{name}: {note}" for name, note in notes.items() if name not in names]
+    texts = [f"{quoted(name)}: {note}" for name, note in notes.items() if name not in names]
     if saved.skipped_mcp_servers:
         texts.append("The file has servers that LM Chat cannot use. The tab General says why.")
     add = page.button("server.new", "Add server", partial(open_form, None))
@@ -94,7 +94,7 @@ class ServerForm:
 
     def add_rows(self, page: Page) -> None:
         """Put the fields into ``page``."""
-        page.heading("server", f"MCP server {self.old.name}" if self.old else "New MCP server")
+        page.heading("server", f"MCP server {quoted(self.old.name)}" if self.old else "New MCP server")
         self._field(page, Row(_NAME, Kind.TEXT, "Name"))
         page.add(Row("server.enabled", Kind.SWITCH, "Turned on", value=self._enabled), self._switch)
         self._field(
@@ -119,7 +119,7 @@ class ServerForm:
                 Row(
                     f"server.env:{name}",
                     Kind.ITEM,
-                    name,
+                    one_line(name),
                     "It has a value, not shown here.",
                     buttons=(remove,),
                 )
