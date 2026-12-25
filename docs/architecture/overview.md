@@ -292,7 +292,7 @@ MCP server, at startup. The Kit tests turn it off and call `LMChatExtension.conn
 | Prompt injection and approval bypass, with a scripted model that obeys every injected instruction | `tests/v2/security/` | pytest, CI |
 | Evaluation harness, with scripted models | `tests/v2/evals/` | pytest, CI |
 | When there is a window | `tests/v2/test_kit_window_setting.py` | pytest, CI |
-| What the window draws of a chat, its folded lines and how many widgets they take; where the tabs and the buttons of the settings go; its colors | `tests/v2/test_kit_transcript.py`, `test_kit_plan.py`, `test_kit_settings_plan.py`, `test_kit_display.py`, `test_kit_theme.py` | pytest, CI |
+| What the window draws of a chat, its answers without their Markdown, its folded lines and how many widgets they take; where the tabs and the buttons of the settings go; its colors | `tests/v2/test_kit_transcript.py`, `test_kit_markdown.py`, `test_kit_plan.py`, `test_kit_settings_plan.py`, `test_kit_display.py`, `test_kit_theme.py` | pytest, CI |
 | Extension, window and approval card (real loop; scripted provider and recording tools) | `kit/tests/test_smoke.py` | Kit, local |
 | The extension without its window | `kit/tests/test_no_window.py` | Kit, local |
 | End to end: scripted provider, real loop, `KitSceneGateway`, approval | `kit/tests/test_acceptance.py` | Kit, local |

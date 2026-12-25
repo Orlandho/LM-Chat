@@ -46,6 +46,7 @@ from orlandodorival.lm_chat.domain import (
     ToolResult,
 )
 from orlandodorival.lm_chat.kit._display import CHARACTER_PX
+from orlandodorival.lm_chat.kit._markdown import Look, Segment
 from orlandodorival.lm_chat.kit._plan import Canvas, Item, Shape, TranscriptPlan, items_of
 from orlandodorival.lm_chat.kit._theme import STYLE
 from orlandodorival.lm_chat.kit._transcript import (
@@ -512,16 +513,22 @@ def _labels(blocks: Sequence[Block]) -> int:
 
 def test_a_chat_with_tool_calls_has_fewer_widgets_than_before() -> None:
     chat = _turn(3) * (MAX_BLOCKS // 10)
-    assert (_labels(chat), _widgets(chat)) == (320, 288)
-    assert (_labels(_turn(1)), _widgets(_turn(1))) == (6, 9)
-    assert _widgets(_turn(20)) == 9  # one line, however many calls: before, 44
+    assert (_labels(chat), _widgets(chat)) == (320, 320)
+    assert (_labels(_turn(1)), _widgets(_turn(1))) == (6, 10)
+    assert _widgets(_turn(20)) == 10  # one line, however many calls: before, 44
     assert _widgets(_turn(0, "x" * 100_000)) == _widgets(_turn(0))  # nor does the length count
 
 
 @pytest.mark.parametrize(
     "turn",
-    [_turn(0), _turn(1), _turn(3), [*user_blocks("Stop"), Block("notice", "Stopped by the user.", "notice")]],
-    ids=["short answers", "one call", "three calls", "stopped"],
+    [
+        _turn(0),
+        _turn(1),
+        _turn(3),
+        _turn(1, "# Look\n```\nx\n```\n" * 100),
+        [*user_blocks("Stop"), Block("notice", "Stopped by the user.", "notice")],
+    ],
+    ids=["short answers", "one call", "three calls", "headings and code", "stopped"],
 )
 def test_the_window_never_has_more_widgets_than_before(turn: list[Block]) -> None:
     """The limit until 2.1 was 400 blocks, and so 400 widgets."""
@@ -555,11 +562,26 @@ def test_what_copy_takes_is_the_whole_text_of_a_message_and_no_other_line_has_it
     assert Item(Shape.TEXT).message is None
 
 
+def test_only_an_answer_loses_its_markdown() -> None:
+    """What the user wrote, a result, an error and a notice are shown as they are. "Copy" takes what came."""
+    marks = "**Lamp** is `on`"
+    blocks = [*user_blocks(marks), *answer_blocks(marks)]
+    blocks += [Block("notice", marks, "notice"), Block("error", marks, "error")]
+    card, answer, notice, error = items_of(blocks)
+    assert answer.segments == (Segment(Look.TEXT, "Lamp is on"),)
+    assert (answer.text, answer.message, card.message) == (marks, marks, marks)
+    assert [item.segments for item in (card, notice, error)] == [
+        (Segment(Look.TEXT, text),) for text in (marks, f"Note: {marks}", marks)
+    ]
+    (steps,) = items_of(result_blocks(_result("find_prims", marks)))
+    assert steps.blocks[-1].text.endswith(marks)
+
+
 def test_a_chat_that_got_too_long_is_drawn_again_from_its_newest_turns() -> None:
     clock = Clock()
     paper = Paper()
     plan = TranscriptPlan(paper, clock)
-    turns = MAX_BLOCKS // 5 + 1
+    turns = MAX_WIDGETS // 10 + 1  # a turn takes ten
     for number in range(turns + 1):
         plan.turn_started(f"Turn {number}")
         plan.show_event(RoundStarted(0))
@@ -602,5 +624,10 @@ def test_the_window_makes_as_many_widgets_as_the_plan_counts() -> None:
     card, answer = items_of([*user_blocks("Hi"), *answer_blocks("Hello")])
     assert Item(Shape.TEXT).widgets == label == copy == 1
     assert card.widgets == made["_Text._draw_card"] + label + copy == 5
-    assert answer.widgets == made["_Text._draw_answer"] + label + copy == 3
+    assert answer.widgets == made["_Text._draw_answer"] + label + copy == 4
+    (formatted,) = items_of(answer_blocks("# Look\n```\nx\n```"))
+    code = made["_Text._draw_code"] + label
+    assert [segment.look for segment in formatted.segments] == [Look.HEADING, Look.CODE]
+    assert formatted.widgets == made["_Text._draw_answer"] + label + code + copy == 7
+    assert made["_Text._show_answer"] == made["_Text._add_segments"] == 0
     assert Item(Shape.STEPS).widgets == Item(Shape.THOUGHT).widgets == made["_Fold.__init__"] == 1

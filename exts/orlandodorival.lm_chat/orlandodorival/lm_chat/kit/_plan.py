@@ -7,7 +7,8 @@ into items, which a ``Canvas`` draws, in Kit ``window._TranscriptCanvas``. An ``
 
 - ``CARD``: what the user sent.
 - ``TEXT``: an answer, an error or a notice, which starts with "Note:". The headings "You" and "Assistant" are
-  blocks that no item draws: the card says it.
+  blocks that no item draws: the card says it. An answer is drawn without its Markdown, in segments
+  (``Item.segments``, ``_markdown``). All the rest is drawn as it is.
   What the user sent and the answers have a small button that copies their text (``Item.message``).
 - ``STEPS``: the tool calls and results that follow each other, in one folded line, such as "Read the stage, 2
   steps". The words come from what the tools can do and from how each call ended (``_did``). They are the same
@@ -55,14 +56,15 @@ from ..domain.events import ReasoningDelta, TextDelta
 from ..domain.messages import Message
 from ..domain.tools import ToolEffect
 from ._display import CHARACTER_PX, fitted
+from ._markdown import Look, Segment, segments
 from ._transcript import (
-    ANSWER_WIDGETS,
     CARD_WIDGETS,
     MCP_PREFIX,
     PYTHON_TOOL,
     Block,
     Step,
     answer_blocks,
+    answer_widgets,
     call_block,
     result_blocks,
     saved_blocks,
@@ -119,6 +121,12 @@ class Item:
         return self.lead + self.blocks[-1].text
 
     @property
+    def segments(self) -> tuple[Segment, ...]:
+        """What is drawn of its text. Only an answer can have more than one, or look different from it."""
+        is_answer = self.blocks[-1].kind == "assistant"
+        return segments(self.blocks[-1].text) if is_answer else (Segment(Look.TEXT, self.text),)
+
+    @property
     def message(self) -> str | None:
         """The text that "Copy" copies: all of the message, as received up to now. None: it has no button."""
         block = self.blocks[-1] if self.blocks else None
@@ -129,7 +137,7 @@ class Item:
         """How many omni.ui widgets the window makes for it, folded."""
         if self.shape is Shape.CARD:
             return CARD_WIDGETS
-        return 1 if self.message is None else ANSWER_WIDGETS
+        return 1 if self.message is None else answer_widgets(self.message)
 
     def title(self, width: float) -> str:
         """The folded line, in ``width`` points. How many steps there were, and failed, is never cut."""

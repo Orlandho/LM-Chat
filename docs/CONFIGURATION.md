@@ -863,6 +863,10 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
   from outside, which is marked as such. While a call runs, the line says so.
 - The reasoning of a model that shows it is a folded line too: "Thinking...", then "Thought for 12 s". It is
   there while the chat is open. A chat that you open again does not show it.
+- Models write their answers in Markdown. The window takes its signs away: headings are larger, code is in a dark box,
+  and a link shows its address after its text. It has one weight of letters, so bold words look like the others. An
+  asterisk that is not such a sign stays, as in `*.usd`, but `*Light*` outside of code is read as one. What you wrote,
+  errors, results of tools and questions about a change are always shown as they are.
 - The small button next to what you sent, and below each answer, copies the whole text of that message, with its line
   breaks. It is the text as the model or you wrote it: a character that the window can only show as a code, or not at
   all, is copied as itself. Only control characters are not, because a terminal can take them for keys: each one becomes
@@ -870,8 +874,8 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
   answer is being written, you get what is there so far.
 - The window can be 320 points wide. Text wraps, and what is on a button or in a folded line is shortened with
   "...". Of a folded line, the number of steps always stays.
-- What each line says, and what is drawn, is in `kit/_plan.py`, and the colors are in `kit/_theme.py`. There is
-  no setting for them.
+- What each line says, and what is drawn, is in `kit/_plan.py`, how an answer is read in `kit/_markdown.py`, and the
+  colors are in `kit/_theme.py`. There is no setting for them.
 
 ## Saved chats in the Kit window
 
@@ -919,7 +923,7 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
 - Of a long chat, the window shows only the newest turns, and its first line says so. When there are more than
   320 blocks of text (headings, messages, reasoning, tool calls and results), 400 widgets of `omni.ui` or
   400,000 characters, the oldest turns go until half of that is left: about 16 turns with three tool calls each,
-  or 40 short questions and answers. The chat itself stays complete: its file and what the model gets do not
+  or 22 short questions and answers. The chat itself stays complete: its file and what the model gets do not
   change. The limits are in `kit/_transcript.py`; there is no setting.
 - `scripts/measure_turns.py` runs a chat of 500 turns without Omniverse, with a simulated model and the real
   chat logic, tools, stage and files. On a Linux container with 4 cores, the chat was on the disk 1 ms after

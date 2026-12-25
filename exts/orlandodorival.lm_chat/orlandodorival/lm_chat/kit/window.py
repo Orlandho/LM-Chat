@@ -28,7 +28,9 @@ both without Kit, where pytest covers them. The colors are in ``_theme``. Here i
       decides all of it: here is only how it is drawn, and where it is now (``question_sight``).
     - What went wrong is told in a card at the end of the chat, above that question (``problems``). "Open
       settings" on it goes to the tab with what can help. It is not there in a window without settings.
-    - "Copy" next to what the user sent, and below each answer, puts that text into the clipboard
+    - An answer is drawn without its Markdown: paragraphs, headings, and code in a dark box (``_markdown``).
+      While it comes, its labels stay and get the new text.
+    - "Copy" next to what the user sent, and below each answer, puts that text into the clipboard as it came
       (``_clipboard``), and nothing else does. The last one that was copied is marked.
     - In a narrow window, a ``ui.Label`` wraps. A button and a folded line cannot, so their text is cut to the
       width of the window (``_display.fitted``), again each time it changes.
@@ -55,6 +57,7 @@ from ..app.window_approval import Question, QuestionView, Sight, WindowApproval,
 from ..domain.messages import Message
 from . import _clipboard
 from ._display import CHARACTER_PX, displayable, fitted
+from ._markdown import Look, Segment, kept
 from ._plan import Canvas, Item, Shape, TranscriptPlan
 from ._theme import COPY_ICON, SETTINGS_ICON, STYLE, WINDOW_STYLE
 from .approval import ApprovalCard
@@ -105,6 +108,11 @@ def _margins() -> Generator[None]:
         ui.Spacer(width=_MARGIN)
 
 
+def _style_of(segment: Segment, text: str) -> str:
+    """The name of the style of its label. ``text`` is that of a paragraph."""
+    return text if segment.look is Look.TEXT else segment.look.value
+
+
 class _Text:
     """A message or a notice of the transcript, created in the current omni.ui container.
 
@@ -115,24 +123,28 @@ class _Text:
         self._item = item
         self._on_copy = on_copy
         self._copy: Any = None  # the button
+        self._labels: list[Any] = []
+        self._answer: Any = None  # the container of the labels of an answer
+        self._shown: tuple[Segment, ...] = ()  # what they show, one each
         if item.shape is Shape.CARD:
             self._draw_card()
         elif item.message is not None:
             self._draw_answer()
         else:
-            self._draw_label(item.blocks[-1].style)
+            self._add_segments(item.segments, item.blocks[-1].style)
 
     def _draw_card(self) -> None:
         with ui.Stack(ui.Direction.RIGHT_TO_LEFT, height=0, spacing=_GAP):
             with ui.ZStack(width=ui.Percent(_CARD_WIDTH), height=0):
                 ui.Rectangle(name="user")
-                self._draw_label("user")
+                self._add_segments(self._item.segments, "user")
             self._draw_copy()
 
     def _draw_answer(self) -> None:
         with ui.VStack(height=0, spacing=2):
-            self._draw_label(self._item.blocks[-1].style)
+            self._answer = ui.VStack(height=0, spacing=8)
             self._draw_copy()  # below, where the user is after reading a long one
+        self._show_answer()
 
     def _draw_copy(self) -> None:
         self._copy = ui.Button(
@@ -148,14 +160,37 @@ class _Text:
             clicked_fn=partial(self._on_copy, self),
         )
 
-    def _draw_label(self, name: str) -> None:
-        self._label = ui.Label(
-            displayable(self._item.text),
-            name=name,
-            word_wrap=True,
-            hide_text_after_hash=False,
-            height=0,
-        )
+    def _show_answer(self) -> None:
+        """Show the segments of the answer as it is now, in the labels that are there if they can."""
+        now = self._item.segments
+        stay = kept(self._shown, now)
+        if stay < len(self._labels):
+            self._answer.clear()
+            self._labels.clear()
+        style = self._item.blocks[-1].style
+        for label, old, new in zip(self._labels, self._shown, now, strict=False):
+            if new.look is not old.look:
+                label.name = _style_of(new, style)
+            if new.text != old.text:
+                label.text = displayable(new.text)
+        if stay < len(now):
+            with self._answer:
+                self._add_segments(now[stay:], style)
+        self._shown = now
+
+    def _add_segments(self, segments: Sequence[Segment], name: str) -> None:
+        """Draw ``segments`` in the current container. ``name`` is the style of their paragraphs."""
+        for segment in segments:
+            draw = self._draw_code if segment.look is Look.CODE else self._draw_label
+            self._labels.append(draw(segment.text, _style_of(segment, name)))
+
+    def _draw_code(self, text: str, name: str) -> Any:  # noqa: ANN401 - omni has no stubs
+        with ui.ZStack(height=0):
+            ui.Rectangle(name="code")
+            return self._draw_label(text, name)
+
+    def _draw_label(self, text: str, name: str) -> Any:  # noqa: ANN401 - omni has no stubs
+        return ui.Label(displayable(text), name=name, word_wrap=True, hide_text_after_hash=False, height=0)
 
     @property
     def message(self) -> str:
@@ -169,22 +204,22 @@ class _Text:
             self._copy.tooltip = "Copied" if copied else "Copy"
 
     def texts(self) -> list[str]:
-        """The text of each block. The last one is what the label shows now."""
-        shown: str = self._label.text
+        """The text of each block. The last one is what the labels show now."""
+        shown = "\n\n".join(str(label.text) for label in self._labels)
         headings = [displayable(block.text) for block in self._item.blocks[:-1]]
         return [*headings, shown.removeprefix(self._item.lead)]
 
     def scroll_here(self) -> None:
         """Bring its end into view."""
         in_card = self._item.shape is Shape.CARD
-        (self._label if self._copy is None or in_card else self._copy).scroll_here_y(1.0)
+        (self._labels[-1] if self._copy is None or in_card else self._copy).scroll_here_y(1.0)
 
     def set_width(self, width: float) -> None:
-        """Nothing to do: the label wraps."""
+        """Nothing to do: the labels wrap."""
 
     def changed(self) -> None:
         """Show the text that the item has now. It is not the one that was copied any more."""
-        self._label.text = displayable(self._item.text)
+        self._show_answer()
         if self._copy is not None and self._copy.checked:
             self.mark_copied(False)
 
