@@ -281,8 +281,9 @@ too, and lower case wins.
   restart the CLI. That switch writes its own field and keeps the content of the others.
 - When LM Chat changes the settings file, it writes only the fields that change. Everything else stays: fields that
   it does not know, entries that it could not read and the order. A file that is not valid JSON is left as it is, and
-  the error names the line and the column. If the settings file is a link, the file that it leads to is written, and
-  the link stays.
+  the error names the line and the column. So is a file that has a field twice with different values, such as a second
+  `mcp_servers`, because only one of them could stay: the error names the field. If the settings file is a link, the
+  file that it leads to is written, and the link stays.
 - Two programs of LM Chat that change the settings file at the same time wait for each other, with a lock file next
   to it, `.settings.json.lock`. It is there only for that moment; on Windows it stays, empty. After half a second,
   the change is not made, and you can try again. On a disk without locks, such as some network drives, there is no
@@ -342,7 +343,10 @@ All of them are optional. Without them, a file means what it meant in 2.1. A com
   list.
 - It counts only while the file has no `profiles` that can be used: those are all the profiles that there are. LM Chat
   itself writes a change of a profile to the one that counts.
-- A version before 2.2 does not know the field, and uses the built-in profiles without the changes.
+- A version before 2.2 does not know the field, and uses the built-in profiles without the changes, so with their
+  usual addresses. If you use such a version with the same file, give your own server a name of its own instead of
+  changing the address of a built-in profile: the old version then falls back to LM Studio, and sends nothing to
+  the usual address.
 
 ## Approvals without a window
 

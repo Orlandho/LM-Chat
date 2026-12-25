@@ -262,6 +262,42 @@ def test_a_permission_that_is_twice_in_the_file_stays_off(store: SettingsStore) 
     assert _written(store) == {"allow_python": False, "schema_version": 2, "save_history": False}
 
 
+@pytest.mark.parametrize(
+    ("fields", "twice"),
+    [
+        (
+            f'"mcp_servers": [{{"name": "a", "command": "c", "args": ["{KEY}"]}}], "mcp_servers": []',
+            "mcp_servers",
+        ),
+        (
+            f'"profiles": [{{"name": "a", "base_url": "http://a/v1", "api_key": "{KEY}", "api_key": ""}}]',
+            "api_key",
+        ),
+    ],
+)
+def test_a_file_that_has_something_twice_is_left_to_the_user(
+    store: SettingsStore, fields: str, twice: str
+) -> None:
+    """JSON gives the last one. Writing that back would delete the first one, with its key."""
+    text = f'{{"schema_version": 2, {fields}}}'
+    _write(store, text)
+    store.load()
+    for change in (
+        lambda: store.change(_field(save_history=False)),
+        lambda: store.switch_live_server(on=True),
+    ):
+        with pytest.raises(ConfigError, match=f"'{twice}' is in the file more than once") as error:
+            change()
+        assert KEY not in str(error.value)
+    assert store.path.read_text(encoding="utf-8") == text
+
+
+def test_a_field_that_is_twice_with_the_same_value_loses_nothing(store: SettingsStore) -> None:
+    _write(store, '{"later": [1], "later": [1], "limit": NaN}')
+    store.change(_field(save_history=False))
+    assert list(_written(store)) == ["later", "limit", "save_history"]
+
+
 def test_what_is_deep_in_a_field_that_is_not_known_stays(store: SettingsStore) -> None:
     deep: JsonValue = []
     for _level in range(500):

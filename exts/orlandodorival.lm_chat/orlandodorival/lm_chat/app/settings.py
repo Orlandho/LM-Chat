@@ -181,6 +181,17 @@ _NOT_ABOUT_PROFILES = frozenset(
         "activity_detail",
     }
 )
+# ``_permissions_once`` says what counts if one of these is in the file more than once.
+_PERMISSIONS = frozenset(
+    {
+        "allow_python_in_kit",
+        "activity_detail",
+        "approval_without_window",
+        "allow_python",
+        "allow_writes",
+        "stage_changes",
+    }
+)
 _PYTHON_FIELD = r'"allow_python_in_kit"\s*:\s*(?:true|false)'
 _PYTHON_THEN_FIELD = re.compile(rf'({_PYTHON_FIELD})(?=\s*")')
 _VALUE_THEN_PYTHON = re.compile(rf'(?<=[\w"\]}}])(?=\s*{_PYTHON_FIELD})')
@@ -483,7 +494,8 @@ class SettingsStore:
 
         Only the fields that are different are written; everything else of the file stays (see the module
         docstring). If nothing is different, the file is not touched. With no file, one is made with only the
-        change. The order of the profiles, and ``skipped_mcp_servers``, cannot be changed.
+        change. A file that has a field more than once is left to the user (``_nothing_twice``). The order of
+        the profiles, and ``skipped_mcp_servers``, cannot be changed.
 
         Other programs of LM Chat wait for each other (``_lock``). If another program changes the file
         meanwhile, it is read again and ``edit`` runs again, a few times. If the path is a link, the file that
@@ -640,7 +652,9 @@ def _edited(path: Path, before: bytes | None, edit: SettingsEdit) -> tuple[Setti
         ConfigError: see ``SettingsStore.change``.
     """
     with _problems() as known:  # the log has them since the settings were loaded
-        data: JsonObject = {"schema_version": SCHEMA_VERSION} if before is None else _decode(path, before)
+        data: JsonObject = {"schema_version": SCHEMA_VERSION}
+        if before is not None:
+            data = decode_json_object(path, before, _nothing_twice, _fix_python_commas)
         old = _read(data)
     try:
         new = edit(old)
@@ -1042,6 +1056,26 @@ def _permissions_once(pairs: list[tuple[str, JsonValue]]) -> JsonObject:
         data["approval_without_window"] = ApprovalRule.DENY_ALL.value
     _new_permissions_once(pairs, data)
     return data
+
+
+def _nothing_twice(pairs: list[tuple[str, JsonValue]]) -> JsonObject:
+    """As ``_permissions_once``, for a file that will be written again.
+
+    An object has each field once. So all but the last of a field that is in the file more than once, such as
+    a second ``mcp_servers`` that somebody pasted, would go, with the keys in it. Only the user can say what
+    to do with them. A permission has nothing to lose, and what ``_permissions_once`` makes of it is written.
+
+    Raises:
+        ConfigError: there is such a field. The message names it, without a value.
+    """
+    last = dict(pairs)
+    for name, value in pairs:
+        if value is not last[name] and value != last[name] and name not in _PERMISSIONS:
+            raise ConfigError(
+                f"the settings were not changed: {name!r} is in the file more than once, and only the last "
+                "one counts; put them together, or take one out"
+            )
+    return _permissions_once(pairs)
 
 
 def _new_permissions_once(pairs: list[tuple[str, JsonValue]], data: JsonObject) -> None:
