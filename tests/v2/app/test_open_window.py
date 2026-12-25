@@ -61,6 +61,9 @@ class Model:
         self.scripts: list[Script] = []
         self.requests: list[tuple[str, ChatRequest]] = []
         self.down: set[str] = set()  # the addresses that nobody can reach
+        self.asked = asyncio.Event()  # for the list of the models
+        self.answers = asyncio.Event()  # that question
+        self.answers.set()
         self.connected: list[str] = []
 
     def client(self, config: ProviderConfig) -> ChatProvider:
@@ -74,6 +77,8 @@ class Client(FakeProvider):
         self._model, self._url = model, url
 
     async def list_models(self) -> tuple[ModelInfo, ...]:
+        self._model.asked.set()
+        await self._model.answers.wait()
         if self._url in self._model.down:
             raise ProviderError(ProviderErrorKind.NETWORK, f"cannot reach {self._url}", retryable=True)
         return (ModelInfo("first"),)
@@ -316,6 +321,57 @@ async def test_refusing_also_ends_the_approval_for_the_session(tmp_path: Path) -
     assert await window.results(EDIT) == [SETTING_DENIED_TEXT]
     window.write(stage_changes="ask")
     assert await window.results(EDIT) == [SETTING_DENIED_TEXT]  # that allows more, so it waits
+    await window.close()
+
+
+@pytest.mark.parametrize("retry", [False, True])
+async def test_what_comes_while_the_window_connects_counts_for_the_first_message(
+    tmp_path: Path, retry: bool
+) -> None:
+    """The try that runs has begun with the settings of before, and the user was told the new ones."""
+    model = _profile(default_model="")
+    window = OpenWindow(tmp_path, {"stage_changes": "approve-writes", "profiles": model})
+    window.model.answers.clear()
+    if retry:  # the server was down at the start, and does not answer the message either
+        window.model.answers.set()
+        window.model.down.add(URL)
+        await asyncio.wait_for(window.connection.connect(window), TIMEOUT_S)
+        window.model.down.clear()
+        window.model.answers.clear()
+        window.model.asked.clear()
+        first = window.controller.submit("Go")
+        await asyncio.wait_for(window.model.asked.wait(), TIMEOUT_S)
+        window.controller.stop()
+        assert first is not None
+        await asyncio.wait([first])
+    connecting = window.connection.connect(window) if not retry else None
+    await asyncio.wait_for(window.model.asked.wait(), TIMEOUT_S)
+    window.write(stage_changes="deny-all", profiles=model)
+    window.connection.follow_settings()
+    assert window.new_notices() == [
+        "Stage changes, Python code and MCP tools are refused (stage_changes in the settings file)."
+    ]
+    window.model.answers.set()
+    if connecting is not None:
+        await asyncio.wait_for(connecting, TIMEOUT_S)
+    assert await window.results(EDIT) == [SETTING_DENIED_TEXT]
+    await window.close()
+
+
+async def test_ask_again_while_the_window_connects_counts_for_the_message_that_waits(tmp_path: Path) -> None:
+    window = await OpenWindow(tmp_path, {"stage_changes": "approve-writes"}).open()
+    window.model.answers.clear()
+    window.write(stage_changes="approve-writes", profiles=_profile(default_model=""))
+    window.model.scripts = [calls(EDIT), text_round("ok")]
+    turn = window.controller.submit("Go")
+    assert turn is not None
+    await asyncio.wait_for(window.model.asked.wait(), TIMEOUT_S)
+    window.controller.ask_again()
+    window.connection.apply_click(_edit(mcp_start_timeout_s=9.0))  # a click about something else
+    window.model.answers.set()
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    assert [m.tool_result.content for m in window.controller.history if m.tool_result] == [DENIED_TEXT]
+    assert not window.view.approved
     await window.close()
 
 

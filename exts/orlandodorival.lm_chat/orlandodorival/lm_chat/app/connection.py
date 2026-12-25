@@ -204,6 +204,9 @@ class Connection:
         self._end_retries()
         if self._reasons:
             _LOG.info("LM-Chat is connected now: %s", flat_line(services.description))
+        if (in_use := factory.in_use) is not None and services.with_settings is not None:
+            # A change that needs no other connection can have come while this try ran, also "Ask again".
+            services = services.with_settings(in_use.settings)
         self._use(services)
         if services.notice:
             self._controller.notify(services.notice)
