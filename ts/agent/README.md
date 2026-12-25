@@ -111,7 +111,8 @@ node ts/agent/dist/bin.js --provider gemini `
 
 The result is `cell-edited.usda` in the system's temporary folder, with a cube at
 `/World/Crate`; the example is not changed.
-Without `--allow-writes` and `--save-to`, the server offers only its read tools.
+Without `--allow-writes` and `--save-to`, the server offers only its read tools, unless your LM Chat settings
+allow changes.
 
 To use a cloud model, set a real key and remove `GOOGLE_GEMINI_BASE_URL`. So far this has
 worked with [Claude](#claude) and [Gemini](#gemini); no OpenAI call has succeeded yet.

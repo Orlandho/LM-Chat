@@ -51,7 +51,7 @@ The extension stays a single Kit extension with one Python package,
 | `agent` | The `AgentLoop` port and its implementation, the `ToolExecutor`, the `ApprovalGate` port, UI events. | `domain`, `providers`, `scene`, `tools` |
 | `app` | Settings and history stores, the logic of the chat window (`ChatController`: sending, Stop, saving and changing chats; here since LMCHAT-88), the Kit-free composition of the agent graph (`build_services`), and the switch, token and state of the server for the open stage (`LiveController`). Never imports `omni`, `carb` or `pxr`. Added in #163. | `domain`, `providers`, `scene`, `tools`, `agent`, `live_server` |
 | `cli` | A second host of `build_services`: the agent on a USD file with usd-core, a terminal approval gate, and a headless session API for scripts. Never imports `omni` or `carb`; reaches `pxr` only through `scene`. `kit` does not import it. Added in LMCHAT-37. | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
-| `mcp_server` | Serves the scene tools on a USD file to MCP clients, over stdio. No model and no agent loop. The only layer that uses the MCP Python SDK, an optional extra; Kit does not load it, so the SDK's conflict with Kit's packages does not apply. Added in LMCHAT-40. | `domain`, `scene`, `tools`, `agent` (the tool executor and the untrusted-data envelope) |
+| `mcp_server` | Serves the scene tools on a USD file to MCP clients, over stdio. No model and no agent loop. The only layer that uses the MCP Python SDK, an optional extra; Kit does not load it, so the SDK's conflict with Kit's packages does not apply. Added in LMCHAT-40. | `domain`, `scene`, `tools`, `agent` (the tool executor and the untrusted-data envelope), and one module of `app`, `settings_file`, only from its `main` ([why](#the-settings-of-the-mcp-server-for-a-file)) |
 | `live_server` | Serves the scene tools on the stage that is open in Omniverse to MCP clients of the same computer, over HTTP. Runs inside Kit, so it is written on aiohttp, without the SDK, but it does not know Kit. Its own host asks the user about each change, with a gate that has nothing to do with that of the chat. Added in LMCHAT-81. | `domain`, `scene` (the port), `tools`, `agent` (the tool executor, the approval port and the untrusted-data envelope) |
 | `kit` | The single `IExt` and Kit-side wiring, the omni.ui window, Kit adapters. Until #163 it also held the settings and history stores, and until LMCHAT-88 the logic of the window. | everything except `cli` and `mcp_server` |
 
@@ -184,7 +184,8 @@ pytest covers it.
   lists no model. A turn is never repeated.
 - The provider and the model come before the MCP servers in `build_services`, so a try that fails costs one
   request. The settings are read once for each connection, not at each try: a file that is being edited would
-  end the tries, and its warnings would be logged each time.
+  end the tries, and its warnings would be logged each time. Since LMCHAT-126 a message of the user also looks whether
+  they changed (see "Settings that change", below).
 - `ChatController.submit` takes a message while there is no connection, if it is tried again and again. It
   asks for a try at once. A message that cannot be sent goes back to the view, so its text is never lost.
 - One graph at a time: the next one is built only when every older one has closed.
@@ -209,6 +210,38 @@ Since LMCHAT-104 the extension also runs in a Kit app without an interface.
 - Without a window the approval gate is None: `build_services` puts in its place the rule that the user chose
   in the settings, which refuses every change by default. `LogView` is the `ChatView`.
 
+### The settings of the MCP server for a file
+
+Amended on 2026-12-24 (LMCHAT-125). From 2.2 on, one settings file holds for every program, so the MCP server for a
+file takes from it whether clients may change the stage, and whether it saves at the end. An option wins.
+
+- `mcp_server` still may not import `app`, with one exception: `mcp_server/main.py` imports `app/settings_file.py`.
+  That module knows where the file is and what counts as a permission in it, and reads the group `file_server`.
+  `app/settings.py` takes the same rules from it, so the two cannot come to differ.
+- `SettingsStore` was not an option. It would bring profiles, keys and the code that changes the file into a
+  process that answers to other AIs. Now that process has none of them, and a test checks it on the source.
+- `mcp_server/server.py`, which answers the clients, imports nothing of `app`. It gets the permission as an argument,
+  as before, so no message reaches the settings.
+- What is not right gives no permission, and is never an error: the client would only see that the server does not
+  start. The server is read-only then, and stderr has one warning.
+
+### Settings that change
+
+Added on 2026-12-25 (LMCHAT-126). Every program reads one settings file, so one that is open has to notice when another
+changes it.
+
+- **It looks before a message or a call, and only then.** Watching the file would need a thread or a timer in each program,
+  and would change settings in the middle of a turn. The look compares a digest of the two small files, because on some
+  systems two writes can have the same time and size.
+- **What allows less counts at once, what allows more waits** for a new start or for a click in the same window. A program
+  cannot know who wrote the file, and an approved call of the model can write files. So the file is enough to lose a
+  permission and not enough to gain one.
+- `app/settings_in_use.py` holds the rule as a comparison of two `AppSettings`, without files or Kit, and a table with every
+  field. The hosts only do what it says: show the notices, change the limits or connect again. The MCP server for a file has
+  its own small form in `app/settings_file.py`, because it may not import the rest of `app`.
+- A changed MCP server is a server that goes and one that comes. To go on with the old command until the next start was the
+  alternative: then a server that the user corrected, because it was wrong, would go on running.
+
 ### Security model
 
 1. **Typed tools are the main path.** Scene changes go through `SceneOp` batches.
@@ -216,7 +249,8 @@ Since LMCHAT-104 the extension also runs in a Kit app without an interface.
    nothing as one undo step.
 2. **Every tool declares an effect**, and `ToolExecutor` enforces it, in the agent loop and in the
    MCP server alike. The approval gate only asks the user. That of the MCP server cannot ask, so it
-   approves `WRITE` calls with `--allow-writes`, and nothing else.
+   approves `WRITE` calls with `--allow-writes` or, since LMCHAT-125, with that permission in the settings
+   file, and nothing else.
    - `READ`: never asks for approval.
    - `WRITE`: asks for approval. The gate may remember a per-session opt-in. Since LMCHAT-83
      the opt-in is for one stage and one chat, the window shows it and withdraws it with one
@@ -242,7 +276,8 @@ Since LMCHAT-104 the extension also runs in a Kit app without an interface.
      what Ctrl+Z does not undo.
    - It is off unless the user turns it on: in Kit with `allow_python_in_kit` in the
      settings file (since 2.0.1; it was always on in 2.0.0), in the CLI with
-     `--enable-run-python`. While it is off, the system prompt does not name it.
+     `--enable-run-python`, and in both with `allow_python` in the settings file (since
+     2.2). While it is off, the system prompt does not name it.
    - The lint is a usability aid, not a security control. There is no import
      allowlist.
    - Real isolation would need a separate process that we can kill and that has no

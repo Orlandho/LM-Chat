@@ -16,7 +16,8 @@ both, and a server or a container needs no file:
     LM_CHAT_ACTIVITY_DETAIL true adds the texts of errors to that
 
 Order: a command-line option, then the variable, then the file, then the built-in default. An empty
-or blank variable counts as not set. API keys have their own variables (``app.settings``).
+or blank variable counts as not set. API keys have their own variables (``app.settings``), then come the keys
+saved in the window (``app.provider_keys``), which ``load_settings`` adds, then those of the settings file.
 
 ``LM_CHAT_BASE_URL`` and ``LM_CHAT_MODEL`` belong to the profile that the environment and the file
 choose. When ``--provider`` chooses another one they are left out, with a warning: the address would
@@ -29,11 +30,11 @@ those of the activity log: with a value that is not valid, the first is the defa
 second is off, with a warning, whatever the file says.
 
 ``LM_CHAT_BASE_URL`` also takes the key of its profile to that address. That is what a gateway needs,
-and it is the user's decision; the CLI shows the address at the start. No message shows a value
-that can hold a password.
+and it is the user's decision; the CLI shows the address at the start. A key saved in the window does not
+go along: it is only for the server that it was saved for. No message shows a value that can hold a password.
 
-The result builds the agent and is never written: ``SettingsStore.save`` would put into the user's
-file what holds only for this process.
+The result builds the agent and is never written: what holds only for this process has no place in the
+user's file. ``SettingsStore.change`` starts from the file for that reason.
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ from urllib.parse import urlsplit
 
 from ..domain.errors import ConfigError
 from ._files import NoHomeError
+from .provider_keys import ProviderKeys
 from .settings import (
     SETTINGS_PATH_VARIABLE,
     AppSettings,
@@ -211,7 +213,10 @@ def apply_environment(
 def load_settings(
     path: Path | None = None, environ: Mapping[str, str] | None = None, *, provider: str | None = None
 ) -> AppSettings:
-    """The settings file with the environment over it. Nothing is written.
+    """The settings file with the environment over it, and the saved keys. Nothing is written.
+
+    A warning in the log says so when the key that was saved for the active profile cannot be used, and no
+    other one is there (``KeyStatus.problem``).
 
     ``path``: the file that the host was given, else ``default_settings_path``. A user with no
     home folder has no such file: the built-in settings are used, with a warning in the log.
@@ -226,13 +231,16 @@ def load_settings(
         _LOG.warning(
             "settings: %s: no settings file was looked for, and the built-in settings are used", error
         )
-        loaded = default_settings()
-    else:
-        loaded = store.load()
-        if path is None and variable(SETTINGS_PATH_VARIABLE, os.environ) and not store.path.is_file():
-            _LOG.warning(
-                "settings: %s names a file that does not exist, and the built-in settings are used: %s",
-                SETTINGS_PATH_VARIABLE,
-                store.path,
-            )
-    return apply_environment(loaded, environ, provider=provider)
+        return apply_environment(default_settings(), environ, provider=provider)
+    loaded = store.load()
+    if path is None and variable(SETTINGS_PATH_VARIABLE, os.environ) and not store.path.is_file():
+        _LOG.warning(
+            "settings: %s names a file that does not exist, and the built-in settings are used: %s",
+            SETTINGS_PATH_VARIABLE,
+            store.path,
+        )
+    # Last, because ``provider`` can bring a built-in profile that the file does not have.
+    settings = ProviderKeys(store).add_to(apply_environment(loaded, environ, provider=provider))
+    if problem := settings.profile().key_status(environ).problem:
+        _LOG.warning("settings: %s", problem)
+    return settings

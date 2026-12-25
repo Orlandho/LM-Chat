@@ -70,6 +70,8 @@ _MAX_TOOL_PAGES = 50
 # How long the probe's answer may follow a refused initialize. The server is up by then.
 _REFUSED_GRACE_S = 5.0
 _FAILED_GRACE_S = 0.5  # for each step of stopping a server that did not start
+MORE_TIME = "To give it more time, raise mcp_start_timeout_s in the settings"
+"""The end of the error of a server that did not start in time."""
 
 
 class McpStartTimeout(McpError):
@@ -331,12 +333,12 @@ def _modern_version(name: str, probe: asyncio.Future[JsonObject]) -> str | None:
 def _start_timeout(name: str, limit_s: float, *, answered: bool) -> McpStartTimeout:
     if answered:
         return McpStartTimeout(
-            f"MCP server {name!r} started, but did not answer initialize within {limit_s:g} s"
+            f"MCP server {name!r} started, but did not answer initialize within {limit_s:g} s. {MORE_TIME}"
         )
     return McpStartTimeout(
         f"MCP server {name!r} is running but answered nothing within {limit_s:g} s. If this is its "
         "first start, it may still be downloading or installing: run its command once in a "
-        "terminal, then try again"
+        f"terminal, then try again. {MORE_TIME}"
     )
 
 

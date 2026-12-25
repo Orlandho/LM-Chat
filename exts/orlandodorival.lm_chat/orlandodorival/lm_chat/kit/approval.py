@@ -11,7 +11,9 @@ Rules (see ``agent.approval.ApprovalGate``):
       which is off by default. EXTERNAL approvals are never remembered.
     - ``agent.approval.SessionApproval`` holds that opt-in and its rules: it ends with the
       stage and with the chat, and a request with a ``must_ask`` reason still asks. Its
-      prompt says why, and does not offer again what the user already chose.
+      prompt says why, and does not offer again what the user already chose. It also has the
+      setting ``stage_changes``, which can approve the same calls in every chat, or refuse every
+      call that needs an approval without a prompt.
     - Closing the prompt, cancelling the waiting turn, or shutting the gate down counts
       as DENIED.
     - Requests are shown one at a time, in arrival order.
@@ -186,7 +188,7 @@ class KitApprovalGate(ApprovalGate):
 
     @property
     def remembers_writes(self) -> bool:
-        """True when the user opted in to approve WRITE calls for this session, on the open stage."""
+        """True when WRITE calls run without a prompt on the open stage: the user, or the settings, say so."""
         return self._session.active
 
     @property
@@ -229,9 +231,8 @@ class KitApprovalGate(ApprovalGate):
             if self._closed:
                 request.tell(DecidedBy.NOBODY)
                 return ApprovalDecision.DENIED
-            if self._session.covers(request):
-                request.tell(DecidedBy.SESSION)
-                return ApprovalDecision.APPROVED
+            if (decided := self._session.decide(request)) is not None:
+                return decided
             future: asyncio.Future[ApprovalDecision] = asyncio.get_running_loop().create_future()
             prompt = _Prompt(request, future, stage=stage, opted_in=self._session.active)
             self._prompt = prompt

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import shutil
 import sys
@@ -29,6 +30,7 @@ from orlandodorival.lm_chat.app.compose import (
     NoModelsError,
     Services,
     build_services,
+    build_tools,
     close_resources,
     kit_system_prompt,
 )
@@ -38,6 +40,7 @@ from orlandodorival.lm_chat.app.settings import (
     SettingsStore,
     default_settings,
     default_settings_path,
+    to_json,
 )
 from orlandodorival.lm_chat.domain import ConfigError, Message, StreamEvent, ToolCall, ToolResult
 from orlandodorival.lm_chat.providers import ChatProvider, ProviderConfig, ProviderKind
@@ -132,6 +135,23 @@ async def test_the_context_window_of_the_profile_reaches_the_loop() -> None:
         assert ("[LM-Chat]" in provider.requests[0].messages[1].content) is outlined
 
 
+async def test_the_limits_of_the_profile_reach_the_request() -> None:
+    settings = _settings()
+    limited = replace(settings.profile(), temperature=0.0, max_output_tokens=77)
+    for profile, expected in ((settings.profile(), (None, None)), (limited, (0.0, 77))):
+        provider = FakeProvider(text_round("ok"))
+        services = await build_services(
+            replace(settings, profiles=(profile,)),
+            approval=FakeGate(),
+            scene=None,
+            provider_factory=Recorder(provider),
+            environ={},
+        )
+        await _run(services, "hello")
+        (request,) = provider.requests
+        assert (request.temperature, request.max_output_tokens) == expected
+
+
 def test_the_kit_prompt_with_python_is_the_one_of_2_0_0() -> None:
     assert kit_system_prompt(python=True) == SYSTEM_PROMPT
     assert SYSTEM_PROMPT == (
@@ -206,12 +226,11 @@ def test_what_the_kit_prompt_quotes_turns_python_on_when_it_is_typed_as_it_is(be
 
     store = SettingsStore()
     old = default_settings() if before == "no file" else _settings()
+    store.path.parent.mkdir()
     if before == "no file":
-        store.path.parent.mkdir()
         text = whole_file
     else:
-        store.save(old)
-        text = store.path.read_text(encoding="utf-8")
+        text = json.dumps(to_json(old), indent=2)
         assert text.count('"allow_python_in_kit": false') == 1
         if before == "no field":  # as 2.0.0 wrote it
             text = re.sub(r',\s+"allow_python_in_kit": false', "", text)
@@ -347,6 +366,51 @@ async def test_mcp_servers_start_and_are_closed_first(tmp_path: Path) -> None:
     finally:
         for resource in services.resources:
             await resource.aclose()
+
+
+@pytest.mark.parametrize(
+    ("seconds", "limits"), [(60.0, (60.0, 30.0)), (10.0, (10.0, 30.0)), (200.0, (200.0, 100.0))]
+)
+async def test_the_time_to_start_a_server_leaves_time_for_its_list_of_tools(
+    tmp_path: Path, seconds: float, limits: tuple[float, float]
+) -> None:
+    """Without the setting, both are what they were in 2.1."""
+    server = McpServerConfig("fake", sys.executable, ("-I", MCP_SERVER, "modern", str(tmp_path / "pid")))
+    settings = replace(_settings(servers=(server,)), mcp_start_timeout_s=seconds)
+    _tools, hub = await build_tools(settings, None, None)
+    assert hub is not None
+    await hub.aclose()
+    assert (hub.start_timeout_s, hub.request_timeout_s) == limits
+
+
+async def test_other_limits_and_approvals_keep_the_connection(tmp_path: Path) -> None:
+    server = McpServerConfig("fake", sys.executable, ("-I", MCP_SERVER, "modern", str(tmp_path / "pid")))
+    settings, scene = _settings(servers=(server,)), FakeScene()
+    model = FakeProvider(EDIT, text_round("ok"), EDIT, text_round("ok"))
+    provider = Recorder(model)
+    first = await build_services(settings, approval=None, scene=scene, provider_factory=provider)
+    try:
+        assert first.with_settings is not None
+        changed = replace(
+            settings,
+            budgets=AgentBudgets(max_tool_rounds=1),
+            mcp_start_timeout_s=70.0,
+            approval_without_window=ApprovalRule.APPROVE_WRITES,
+        )
+        second = first.with_settings(changed)
+        assert second.resources == first.resources
+        assert second.list_tool_names() == first.list_tool_names()
+        hub = second.resources[0]
+        assert isinstance(hub, McpHub)
+        assert hub.start_timeout_s == 70.0
+        for services, applied in ((first, 0), (second, 1)):
+            await asyncio.wait_for(_run(services, "Delete the cube"), 10)
+            assert len(scene.applied) == applied
+        offered = [bool(request.tools) for request in model.requests]
+        assert offered == [True, True, True, False]  # the only round of the second is over
+        assert len(provider.configs) == 1
+    finally:
+        await close_resources(first.resources)
 
 
 async def test_a_model_that_is_not_there_costs_no_mcp_server(tmp_path: Path) -> None:

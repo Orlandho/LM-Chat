@@ -4,9 +4,9 @@
 
 File: ``$LM_CHAT_SETTINGS_PATH`` when set, else ``~/.omni_lm_chat/settings.json``, the same
 file as v1 (``default_settings_path``). ``SettingsStore.load`` reads the v1 format and the
-v2 format; ``save`` always writes v2 (``SCHEMA_VERSION``), atomically and owner-only
-(``_files``). A host gets its settings from ``app.environment``, which puts the environment
-variables for provider, address and model over the file.
+v2 format, and ``SettingsStore.change`` writes one change into the file. A host gets its settings
+from ``app.environment``, which puts the environment variables for provider, address and model over
+the file.
 
 v2 format::
 
@@ -14,38 +14,73 @@ v2 format::
      "active_profile": "LM Studio",
      "profiles": [{"name", "kind", "base_url", "api_key", "api_key_env": [...],
                    "default_model", "request_timeout_s", "connect_timeout_s",
-                   "context_window"}],
+                   "context_window", "temperature", "max_output_tokens"}],
      "live_server": {"enabled": false, "port": 28411},
      "mcp_servers": [{"name", "command", "args": [...], "env": {...}, "enabled"}],
+     "use_mcp_servers": true,
+     "mcp_start_timeout_s": 60,
      "budgets": {"max_tool_rounds", "max_repairs", "max_calls_per_round", "tool_timeout_s",
                  "approval_timeout_s"},
-     "allow_python_in_kit": false,
+     "stage_changes": "ask",
      "approval_without_window": "deny-all",
+     "allow_python": false,
+     "allow_python_in_kit": false,
+     "file_server": {"allow_writes": false, "save_on_exit": false},
+     "save_history": true,
      "activity_log": null,
      "activity_detail": false}
 
 Tolerant load: unknown fields are ignored; a profile, server or budget entry that is
 not valid is skipped with a warning that names the entry, never a value; a file from a
 newer schema is read for the fields this version knows. A missing file gives
-``default_settings()``. A file that is not a JSON object raises ``ConfigError``. ``save``
-writes a skipped server back as it was.
+``default_settings()``. A file that is not a JSON object raises ``ConfigError``.
+
+``profile_changes`` changes the built-in profiles without a copy of them (LMCHAT-122). It counts while the
+file has no ``profiles`` that can be used, and is an object with one field for each profile, by name::
+
+    "profile_changes": {"LM Studio": {"default_model": "qwen"},
+                        "My server": {"kind": "openai_compat", "base_url": "http://gpu:8000/v1"},
+                        "Ollama": null}
+
+A built-in profile gets the fields that are there and keeps the others, as this version of LM Chat has
+them. Another name is one more profile, with the fields that ``profiles`` has. Null takes a profile out. A
+version before 2.2 does not know the field, and uses the built-in profiles as they are.
+
+Changes. ``SettingsStore.change`` gets a function from the settings to the settings, and writes only the
+fields that are different then (``_settings_merge``). The rest of the file stays as it is, also what LM Chat
+does not know or could not read. A v1 file stays one until a profile or the active profile changes: then it
+gets the fields of v2 for all profiles, and keeps those of v1 for the programs that read them.
 
 ``context_window`` is how many tokens a request and its answer can have together with the model
 of the profile, for a server that does not tell it, or tells it wrong. It wins over what the
 server says. It is optional and written only if it is set. A value that is not a whole number above
-0 is left out with a warning, and the profile stays.
+0 is left out with a warning, and the profile stays. ``temperature``, from 0 to 2, and ``max_output_tokens``
+are for the requests to the model, and follow the same rule: without them, nothing is sent.
 
 ``allow_python_in_kit`` offers ``run_python`` in Kit. Only the JSON value ``true`` turns it
 on. It is off when it is missing, so also with a file written before 2.0.1, with any other
 value, and when the file has it more than once. It is read from a v1 file too, because the
-model tells the user to add it to the file they have. The CLI ignores it: its own switch is
-``--enable-run-python``. Models often leave out the comma that goes with it, and the file is then
-not valid JSON. ``load`` reads such a file as if the comma were right, next to this field only.
+model tells the user to add it to the file they have. The CLI ignores it: there, ``allow_python`` or
+``--enable-run-python`` offers Python. Models often leave out the comma that goes with it, and the file is
+then not valid JSON. ``load`` reads such a file as if the comma were right, next to this field only.
 
 ``approval_without_window`` is what a host with nobody to ask answers: ``deny-all`` or ``approve-writes``
 (``agent.approval.ApprovalRule``). Anything else is ``deny-all``, with a warning, and so is the field more
 than once in the file, unless every one of them says ``approve-writes``. A variable goes over it
-(``app.environment``). The CLI ignores it: its own switches are ``--approve-writes`` and ``--deny-all``.
+(``app.environment``). The CLI ignores it: ``stage_changes`` and its options decide there.
+
+``stage_changes`` is what happens with a change of the stage where there is somebody to ask
+(``agent.approval.StageChanges``). ``allow_python`` offers ``run_python`` everywhere, and
+``file_server.allow_writes`` lets the MCP server for a file change it; that server reads only this group
+(``settings_file``). These three can take protection away, so they follow the rule above: anything that is
+not exactly a valid value is the protective one (``ask``, or off), with a warning, and so is a field that is
+in the file more than once, unless all of them say the same permissive value.
+``use_mcp_servers`` is on without the field, and follows that rule too, because an MCP server is a program
+that starts: a value that is not valid is off. ``mcp_start_timeout_s``, ``save_history`` and
+``file_server.save_on_exit`` take their default, with a warning.
+
+A program that is open looks before each message whether the files changed, and ``app.settings_in_use`` says
+what it uses of the change then, and what only when it starts again.
 
 ``activity_log`` is how the log tells what the agent did (``app.activity``): ``text``, ``json`` or ``off``.
 Null, or no field, is the default of the host: ``text`` in Kit and ``off`` in the CLI. So is any other value,
@@ -53,9 +88,11 @@ with a warning. ``activity_detail`` adds the texts of errors to it, and is on on
 ``allow_python_in_kit``. Variables go over both.
 
 API keys: ``ProviderProfile.resolved_config`` takes the first non-empty environment
-variable named in ``api_key_env``, then the key stored in the file. ``save`` writes
-only the stored key, never a value read from the environment. No key is logged, and
-``repr`` of a profile shows no key (``ProviderConfig.__repr__``).
+variable named in ``api_key_env``, then the key that the user saved in the window, then ``api_key`` of this
+file. The saved keys are in a file of their own (``app.provider_keys``). ``SettingsStore`` does not read it,
+``app.environment`` does, and nothing here writes them or a value of the environment. A saved key is only for
+the server that it was saved for. No key is logged, and ``repr`` of a profile shows no key
+(``ProviderConfig.__repr__``, ``SavedKey``).
 
 ``live_server`` is the MCP server for the stage that is open in Omniverse (``app.live``): whether it starts
 with the extension, and its port. It is off unless ``enabled`` is the JSON value ``true``. The switch in the
@@ -76,40 +113,62 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 import re
-from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import cast
+from typing import TypeVar, cast
 from urllib.parse import urlsplit
 
-from ..agent.approval import ApprovalRule
+from ..agent.approval import ApprovalRule, StageChanges
 from ..agent.loop import AgentBudgets
 from ..domain.errors import ConfigError
 from ..domain.values import JsonObject, JsonValue
-from ..providers.base import ProviderConfig, ProviderKind
+from ..providers.base import ProviderConfig, ProviderKind, server_origin
 from ..tools.mcp import McpServerConfig
 from ._files import (
     FileEnd,
     NotReplaced,
+    content_digest,
     decode_json_object,
     encode_json,
+    ensure_private_dir,
+    file_digest,
     read_content,
     read_json_object,
+    remove_stale_temp_files,
     replace_if_unchanged,
-    user_path,
-    write_json_atomic,
 )
+from ._lock import lock_file
+from ._settings_merge import OPTIONAL_PROFILE_FIELDS, PROFILE_CHANGES, blank_key, merge
+from .settings_file import SETTINGS_PATH_VARIABLE as SETTINGS_PATH_VARIABLE  # noqa: PLC0414 - for the hosts
+from .settings_file import (
+    FileServerSettings,
+    default_settings_path,
+    file_server_once,
+    off_unless_all_allow,
+    repeated,
+)
+from .settings_file import file_server as _file_server
+from .settings_file import is_on as _is_on
+from .settings_file import problems as _problems
+from .settings_file import warn as _warn
 
 _LOG = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 SCHEMA_VERSION = 2
-SETTINGS_PATH_VARIABLE = "LM_CHAT_SETTINGS_PATH"
+KEYS_FILE = "provider_keys.json"
+"""The file of the saved keys, next to the settings file (``app.provider_keys``)."""
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 # Free on a usual computer, and below the ports that Windows, Linux and macOS give out by themselves.
 LIVE_SERVER_PORT = 28411
+MCP_START_TIMEOUT_S = 60.0
+MAX_TEMPERATURE = 2.0
+_ATTEMPTS = 5  # to change a file that programs without our lock change at the same time
 
 # v1 shipped these as factory defaults; none is a real model id.
 _V1_PLACEHOLDER_MODELS = frozenset(
@@ -127,13 +186,32 @@ _NOT_ABOUT_PROFILES = frozenset(
     {
         "schema_version",
         "active_profile",
+        PROFILE_CHANGES,
         "live_server",
         "mcp_servers",
+        "use_mcp_servers",
+        "mcp_start_timeout_s",
         "budgets",
-        "allow_python_in_kit",
+        "stage_changes",
         "approval_without_window",
+        "allow_python",
+        "allow_python_in_kit",
+        "file_server",
+        "save_history",
         "activity_log",
         "activity_detail",
+    }
+)
+# ``_permissions_once`` says what counts if one of these is in the file more than once.
+_PERMISSIONS = frozenset(
+    {
+        "allow_python_in_kit",
+        "activity_detail",
+        "approval_without_window",
+        "allow_python",
+        "allow_writes",
+        "stage_changes",
+        "use_mcp_servers",
     }
 )
 _PYTHON_FIELD = r'"allow_python_in_kit"\s*:\s*(?:true|false)'
@@ -161,14 +239,6 @@ _V1_ALIASES = {
 }
 
 
-def default_settings_path() -> Path:
-    """``$LM_CHAT_SETTINGS_PATH`` when set, else ``~/.omni_lm_chat/settings.json``, the file v1 used too.
-
-    Raises: as ``user_path``.
-    """
-    return user_path(SETTINGS_PATH_VARIABLE, ".omni_lm_chat", "settings.json")
-
-
 class ActivityLog(StrEnum):
     """How the log tells what the agent did (``app.activity``)."""
 
@@ -178,12 +248,53 @@ class ActivityLog(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class SavedKey:
+    """What the file of the saved keys has for a profile (``app.provider_keys``). ``repr`` hides the key.
+
+    ``server`` is the origin of the only server that gets it (``server_origin``). ``problem`` is a text for
+    the user: why there is no ``key``, although there is the file or an entry for the profile.
+    """
+
+    key: str = field(default="", repr=False)
+    server: str = ""
+    problem: str = ""
+
+
+class KeySource(StrEnum):
+    """Where the key that a profile uses comes from. The first one that has a key wins."""
+
+    VARIABLE = "variable"
+    """A variable of the environment. Saving or removing a key changes nothing while it is set."""
+    SAVED = "saved"
+    """The file of the saved keys (``app.provider_keys``)."""
+    SETTINGS_FILE = "settings file"
+    """``api_key`` in the settings file."""
+    NONE = "none"
+
+
+@dataclass(frozen=True, slots=True)
+class KeyStatus:
+    """What the user can be told about the key of a profile. It never has the key, nor a part of it."""
+
+    source: KeySource
+    text: str
+    """Where the key comes from, in a few words to show, such as "From the variable OPENAI_API_KEY"."""
+    stored: bool
+    """One of the two files has a key for the profile, used or not, so there is one to remove. It is also true
+    if the file of the saved keys cannot be read: nobody knows then."""
+    problem: str = ""
+    """Why no key is sent although one was saved, and what to do. Empty if there is nothing to say."""
+
+
+@dataclass(frozen=True, slots=True)
 class ProviderProfile:
     """A named provider endpoint and its preferred model.
 
     ``config.api_key`` is the key stored in the settings file. ``api_key_env`` names
-    environment variables checked first, in order, by ``resolved_config``. ``context_window``
-    None: the provider is asked (see the module docstring).
+    environment variables checked first, in order, by ``resolved_config``. ``saved_key`` is the one of the
+    other file, which only the settings of a host have (``app.environment``). ``context_window``
+    None: the provider is asked (see the module docstring). ``temperature`` and ``max_output_tokens``
+    None: the request does not have them.
     """
 
     name: str
@@ -191,29 +302,82 @@ class ProviderProfile:
     default_model: str = ""
     api_key_env: tuple[str, ...] = ()
     context_window: int | None = None
+    temperature: float | None = None
+    max_output_tokens: int | None = None
+    saved_key: SavedKey | None = None
 
     def __post_init__(self) -> None:
         if not self.name.strip():
             raise ValueError("a profile needs a name")
         if self.context_window is not None and self.context_window <= 0:
             raise ValueError("context_window must be above 0")
+        if self.temperature is not None and not 0 <= self.temperature <= MAX_TEMPERATURE:
+            raise ValueError(f"temperature must be from 0 to {MAX_TEMPERATURE:g}")
+        if self.max_output_tokens is not None and self.max_output_tokens <= 0:
+            raise ValueError("max_output_tokens must be above 0")
 
     def resolved_config(self, environ: Mapping[str, str] | None = None) -> ProviderConfig:
-        """The config to connect with: the first non-empty ``api_key_env`` variable, else the stored key."""
-        env = os.environ if environ is None else environ
-        for variable in self.api_key_env:
-            value = env.get(variable, "").strip()
-            if value:
-                return replace(self.config, api_key=value)
-        return self.config
+        """The config to connect with: the key is the first of ``KeySource`` that there is.
+
+        A saved key counts only if ``config.base_url`` is still at the server that it was saved for.
+        """
+        _source, key, _variable = self._key(environ)
+        return replace(self.config, api_key=key)
 
     def key_source(self, environ: Mapping[str, str] | None = None) -> str:
-        """Where the key comes from, for display: ``env:<NAME>``, ``file`` or ``none``. Never the key."""
+        """Where the key comes from, in one word: ``env:<NAME>``, ``saved``, ``file`` or ``none``."""
+        source, _key, variable = self._key(environ)
+        return {
+            KeySource.VARIABLE: f"env:{variable}",
+            KeySource.SAVED: "saved",
+            KeySource.SETTINGS_FILE: "file",
+            KeySource.NONE: "none",
+        }[source]
+
+    def key_status(self, environ: Mapping[str, str] | None = None) -> KeyStatus:
+        """What the user can be told about the key. Never the key."""
+        source, _key, variable = self._key(environ)
+        saved = self.saved_key
+        text = {
+            KeySource.VARIABLE: f"From the variable {variable}",
+            KeySource.SAVED: f"Saved for {shown_server(saved.server) if saved else ''}",
+            KeySource.SETTINGS_FILE: "From the settings file",
+            KeySource.NONE: "No key",
+        }[source]
+        problem = ""
+        if source is KeySource.NONE and saved is not None:
+            # Only the server: the rest of the address can hold a key.
+            server = shown_server(server_origin(self.config.base_url)) or "an address that is not valid"
+            problem = saved.problem or (
+                f"The saved key of {self.name!r} is for {shown_server(saved.server)}, so it is not sent to "
+                f"{server}; save the key again if it is for this server."
+            )
+        return KeyStatus(source, text, saved is not None or bool(self.config.api_key), problem)
+
+    def _key(self, environ: Mapping[str, str] | None) -> tuple[KeySource, str, str]:
+        """Where the key comes from, the key, and the name of its variable if it comes from one."""
         env = os.environ if environ is None else environ
         for variable in self.api_key_env:
-            if env.get(variable, "").strip():
-                return f"env:{variable}"
-        return "file" if self.config.api_key else "none"
+            if value := env.get(variable, "").strip():
+                return KeySource.VARIABLE, value, variable
+        saved = self.saved_key
+        if saved is not None and saved.key and saved.server == server_origin(self.config.base_url):
+            return KeySource.SAVED, saved.key, ""
+        if self.config.api_key:
+            return KeySource.SETTINGS_FILE, self.config.api_key, ""
+        return KeySource.NONE, "", ""
+
+
+def shown_server(server: str) -> str:
+    """``server``, an origin, to show it: what is not ASCII in it is as browsers write it, ``xn--...``.
+
+    Two letters can look the same, and the user has to see that a server is not the one of the key.
+    """
+    return re.sub(
+        r"[^./:]+",
+        lambda name: name[0] if name[0].isascii() else f"xn--{name[0].encode('punycode').decode()}",
+        server,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,11 +393,15 @@ class AppSettings:
     """Everything the composition root needs to build the object graph.
 
     ``skipped_mcp_servers`` is what ``load`` could not use of ``mcp_servers``, as it was in
-    the file, so that ``save`` does not lose it. It is not in ``repr``: an ``env`` in it may
-    hold a secret. ``allow_python_in_kit`` is off unless the user turned it on.
+    the file. It is not in ``repr``: an ``env`` in it may hold a secret.
+    ``allow_python_in_kit`` is off unless the user turned it on.
     ``approval_without_window`` decides where there is nobody to ask (``agent.approval.RuleApproval``):
-    it refuses every change unless the user chose otherwise. ``activity_log`` None is the default of the
-    host.
+    it refuses every change unless the user chose otherwise. ``stage_changes`` decides where there is
+    somebody. ``allow_python`` offers ``run_python`` in every host, ``allow_python_in_kit`` only in Kit.
+    ``activity_log`` None is the default of the host.
+
+    ``with_profile`` and the methods after it give changed settings, as ``dataclasses.replace`` does. They
+    write nothing: ``SettingsStore.change`` does.
     """
 
     profiles: tuple[ProviderProfile, ...]
@@ -246,6 +414,16 @@ class AppSettings:
     approval_without_window: ApprovalRule = ApprovalRule.DENY_ALL
     activity_log: ActivityLog | None = None
     activity_detail: bool = False
+    stage_changes: StageChanges = StageChanges.ASK
+    allow_python: bool = False
+    use_mcp_servers: bool = True
+    mcp_start_timeout_s: float = MCP_START_TIMEOUT_S
+    file_server: FileServerSettings = field(default_factory=FileServerSettings)
+    save_history: bool = True
+
+    def __post_init__(self) -> None:
+        if not 0 < self.mcp_start_timeout_s < math.inf:
+            raise ValueError("mcp_start_timeout_s must be a number of seconds above 0")
 
     def profile(self, name: str | None = None) -> ProviderProfile:
         """The profile ``name`` (default: the active one).
@@ -258,6 +436,40 @@ class AppSettings:
             if profile.name == wanted:
                 return profile
         raise ConfigError(f"provider profile {wanted!r} is not defined")
+
+    def with_profile(self, profile: ProviderProfile) -> AppSettings:
+        """These settings with ``profile`` in the place of the one with its name, or as one more."""
+        profiles = tuple(profile if old.name == profile.name else old for old in self.profiles)
+        return replace(self, profiles=profiles if profile in profiles else (*profiles, profile))
+
+    def without_profile(self, name: str) -> AppSettings:
+        """These settings without the profile ``name``.
+
+        Raises:
+            ConfigError: no profile has that name, or it is the active one: another has to be active first.
+        """
+        gone = self.profile(name)
+        if name == self.active_profile:
+            raise ConfigError(f"provider profile {name!r} is in use; choose another one first")
+        return replace(self, profiles=tuple(profile for profile in self.profiles if profile is not gone))
+
+    def with_mcp_server(self, server: McpServerConfig) -> AppSettings:
+        """These settings with ``server`` in the place of the first one with its name, or as one more."""
+        servers = list(self.mcp_servers)
+        place = next((at for at, old in enumerate(servers) if old.name == server.name), len(servers))
+        servers[place : place + 1] = [server]
+        return replace(self, mcp_servers=tuple(servers))
+
+    def without_mcp_server(self, name: str) -> AppSettings:
+        """These settings without the MCP servers called ``name``.
+
+        Raises:
+            ConfigError: none has that name.
+        """
+        servers = tuple(server for server in self.mcp_servers if server.name != name)
+        if servers == self.mcp_servers:
+            raise ConfigError(f"MCP server {name!r} is not defined")
+        return replace(self, mcp_servers=servers)
 
 
 def default_settings() -> AppSettings:
@@ -290,8 +502,25 @@ def default_settings() -> AppSettings:
     return AppSettings(profiles, active_profile="LM Studio")
 
 
+SettingsEdit = Callable[[AppSettings], AppSettings]
+"""From the settings of the file to the changed ones (``SettingsStore.change``)."""
+
+
+@dataclass(frozen=True, slots=True)
+class SettingsLoad:
+    """The settings of the file at one moment, and what tells that content from any other.
+
+    ``digest`` is of the bytes of the file. None: there was no file. ``keys_digest`` is the same for the file
+    of the saved keys next to it, which is not read here.
+    """
+
+    settings: AppSettings
+    digest: str | None
+    keys_digest: str | None = None
+
+
 class SettingsStore:
-    """Reads and writes ``AppSettings`` as JSON at ``path``."""
+    """Reads and changes the settings file at ``path``. It keeps nothing: each call reads the file."""
 
     def __init__(self, path: Path | None = None) -> None:
         self._path = default_settings_path() if path is None else path
@@ -307,60 +536,148 @@ class SettingsStore:
         Raises:
             ConfigError: the file exists but cannot be read or is not a JSON object.
         """
-        data = read_json_object(self._path, object_pairs_hook=_permissions_once, repair=_fix_python_commas)
-        if data is None:
-            return default_settings()
-        version = data.get("schema_version")
-        if version is None and ("providers" in data or "default_provider" in data):
-            return replace(_from_v1(data), live_server=_live_server(data))
-        if version is None:
-            pass  # a small file by hand, such as the one that the model tells the user to make
-        elif not isinstance(version, int) or isinstance(version, bool):
-            _LOG.warning("settings: no valid schema_version; reading as version %d", SCHEMA_VERSION)
-        elif version > SCHEMA_VERSION:
-            _LOG.warning(
-                "settings: schema_version %d is newer than %d; unknown fields are ignored",
-                version,
-                SCHEMA_VERSION,
-            )
-        return replace(_from_v2(data), live_server=_live_server(data))
+        return self.read().settings
+
+    def read(self) -> SettingsLoad:
+        """As ``load``, for who asks later with ``changed_since`` whether the files are others."""
+        keys = self._keys_digest()  # first: who reads the keys after this gets these, or newer ones
+        content = read_content(self._path, wait_for_lock=True)  # Windows, while another program replaces it
+        if content is None:
+            return SettingsLoad(default_settings(), None, keys)
+        return SettingsLoad(_read(_decode(self._path, content)), content_digest(content), keys)
+
+    def changed_since(self, load: SettingsLoad) -> bool:
+        """Whether the file, or that of the saved keys, has another content than when ``load`` was given.
+
+        ``load`` is of ``read`` or ``change``. A file that cannot be read now counts as changed, and ``read``
+        says what is wrong with it.
+        """
+        return self.digests() != (load.digest, load.keys_digest)
+
+    def digests(self) -> tuple[str | None, str | None]:
+        """What tells the settings file, and the one of the saved keys next to it, from any other content.
+
+        It reads both files, a few kilobytes, and all of them: a time or a size can stay the same. So it is
+        cheap enough for each message, and too much for each frame. See ``_files.file_digest``.
+        """
+        return file_digest(self._path), self._keys_digest()
+
+    def _keys_digest(self) -> str | None:
+        return file_digest(self._path.with_name(KEYS_FILE))
+
+    def change(self, edit: SettingsEdit) -> SettingsLoad:
+        """Write what ``edit`` changes of the settings into the file, and return them as they are then.
+
+        For example, one field, the model of a profile, one limit, and one MCP server less::
+
+            store.change(lambda s: replace(s, stage_changes=StageChanges.ASK))
+            store.change(lambda s: s.with_profile(replace(s.profile("Ollama"), default_model="qwen")))
+            store.change(lambda s: replace(s, budgets=replace(s.budgets, max_tool_rounds=12)))
+            store.change(lambda s: s.without_mcp_server("files"))
+
+        ``edit`` gets the settings that the file has at that moment, and must build on them: settings that the
+        host keeps can be old, and have the environment variables in them (``app.environment``), which would
+        then be written. It can run more than once, so it does nothing else. An error that it raises goes on
+        to the caller, a ValueError as a ConfigError with its text, and nothing is written.
+
+        Only the fields that are different are written; everything else of the file stays (see the module
+        docstring). If nothing is different, the file is not touched. With no file, one is made with only the
+        change. A file that has a field more than once is left to the user (``_nothing_twice``). The order of
+        the profiles, and ``skipped_mcp_servers``, cannot be changed.
+
+        Other programs of LM Chat wait for each other (``_lock``). If another program changes the file
+        meanwhile, it is read again and ``edit`` runs again, a few times. If the path is a link, the file that
+        it leads to is written, and the link stays. This can take half a second in the worst case.
+
+        Only what the user does in the settings may call this with less protection, never a tool or a message
+        of a model or of an MCP client.
+
+        Raises:
+            ConfigError: the settings would not be valid, the file is not one that ``load`` can read, or it
+                could not be written. The file is as it was, and the message is for the user.
+        """
+        return self._change(edit, _ATTEMPTS)
+
+    def _change(self, edit: SettingsEdit, attempts: int) -> SettingsLoad:
+        load = change_file(self._path, lambda path, before: _edited(path, before, edit), attempts)
+        return replace(load, keys_digest=self._keys_digest())
+
+    def old_key(self, name: str, *, blank: bool) -> bool:
+        """Whether the file has an ``api_key`` for the profile ``name``, which is taken out if ``blank``.
+
+        Also where ``load`` does not look (``_settings_merge.blank_key``). Raises as ``change``.
+        """
+
+        def blanked(path: Path, before: bytes | None) -> tuple[bool, bytes | None]:
+            with _problems():  # the log has them since the settings were loaded
+                once = _nothing_twice if blank else _permissions_once
+                data = {} if before is None else decode_json_object(path, before, once, _fix_python_commas)
+            found = blank_key(data, name)
+            return found, encode_json(data, indent=2) if found else None
+
+        if blank:
+            return change_file(self._path, blanked)
+        return blanked(self._path, read_content(self._path, wait_for_lock=True))[0]
 
     def live_server(self) -> LiveServerSettings:
         """Only the field ``live_server`` of the file. Raises as ``load``."""
         return _live_server(read_json_object(self._path, repair=_fix_python_commas) or {})
 
+    def save_history(self) -> bool:
+        """Only the field ``save_history`` of the file. Raises as ``load``.
+
+        The window needs it before it connects. ``load`` puts in the log what is wrong with the file.
+        """
+        content = read_content(self._path, wait_for_lock=True)
+        with _problems():
+            data = {} if content is None else _decode(self._path, content)
+            return _is_on(data, "save_history", default=True)
+
     def switch_live_server(self, *, on: bool) -> LiveServerSettings:
         """Write ``live_server.enabled`` into the file and return the field. The rest of the file stays.
 
-        The content stays, also what this version does not know: only the layout of the text can change. A
-        file that another program changes meanwhile is left alone. If the path is a link, the file that it
-        leads to is written, and the link stays.
+        As ``change``, but it does not try again if another program changes the file meanwhile: that is an
+        error, and the window says that the choice was not saved.
 
         Raises:
             ConfigError: the file is not one that ``load`` can read, or it could not be written.
         """
-        path = _without_link(self._path)
-        before = read_content(path)  # once: a second read could meet another file, or none
-        data: JsonObject = {"schema_version": SCHEMA_VERSION}
-        if before is not None:
-            data = decode_json_object(path, before, _permissions_once, _fix_python_commas)
-        live = replace(_live_server(data), enabled=on)
-        old = data.get("live_server")
-        kept = old if isinstance(old, dict) else {}
-        data["live_server"] = {**kept, "enabled": live.enabled, "port": live.port}
-        # All of the file, not only its end: another program can change any part, and keep the size.
-        end = None if before is None else FileEnd(len(before), before)
-        if isinstance(replace_if_unchanged(path, encode_json(data, indent=2), end), NotReplaced):
-            raise ConfigError(f"{path.name} is in use or was changed by another program; try again")
-        return live
 
-    def save(self, settings: AppSettings) -> None:
-        """Write settings atomically (temp file, then replace) in the v2 format.
+        def switched(settings: AppSettings) -> AppSettings:
+            return replace(settings, live_server=replace(settings.live_server, enabled=on))
 
-        Raises:
-            ConfigError: the file could not be written; the previous file is unchanged.
-        """
-        write_json_atomic(self._path, to_json(settings))
+        return self._change(switched, 1).settings.live_server
+
+
+def change_file(
+    path: Path, edited: Callable[[Path, bytes | None], tuple[_T, bytes | None]], attempts: int = _ATTEMPTS
+) -> _T:
+    """Change the file at ``path`` as ``SettingsStore.change`` says, and return the first value of ``edited``.
+
+    ``edited`` gets the file that is written, which is another one if ``path`` is a link, and its content now,
+    None if there is no file. The second value that it gives is the new content, or None to write nothing.
+
+    Raises:
+        ConfigError: the file could not be written, and is as it was. Or what ``edited`` raises.
+    """
+    path = _without_link(path)
+    ensure_private_dir(path.parent)
+    had_file = False
+    with lock_file(path):
+        remove_stale_temp_files(path.parent)  # who died in the middle of a write left a copy, keys included
+        for _attempt in range(attempts):
+            before = read_content(path, wait_for_lock=True)
+            if before is None and had_file:
+                break  # moved away, maybe to write a new one: ours would have only this change
+            had_file = before is not None
+            result, content = edited(path, before)
+            if content is None:
+                return result
+            # All of the file, not only its end: another program can change any part, and keep the size.
+            end = None if before is None else FileEnd(len(before), before)
+            if not isinstance(replace_if_unchanged(path, content, end), NotReplaced):
+                return result
+    raise ConfigError(f"{path.name} is in use or was changed by another program; try again")
 
 
 def to_json(settings: AppSettings) -> JsonObject:
@@ -369,22 +686,11 @@ def to_json(settings: AppSettings) -> JsonObject:
     return {
         "schema_version": SCHEMA_VERSION,
         "active_profile": settings.active_profile,
-        "profiles": [
-            {
-                "name": p.name,
-                "kind": p.config.kind.value,
-                "base_url": p.config.base_url,
-                "api_key": p.config.api_key,
-                "api_key_env": list(p.api_key_env),
-                "default_model": p.default_model,
-                "request_timeout_s": p.config.request_timeout_s,
-                "connect_timeout_s": p.config.connect_timeout_s,
-                **({} if p.context_window is None else {"context_window": p.context_window}),
-            }
-            for p in settings.profiles
-        ],
+        "profiles": [_profile_json(profile) for profile in settings.profiles],
         "live_server": {"enabled": settings.live_server.enabled, "port": settings.live_server.port},
         "mcp_servers": _servers_json(settings),
+        "use_mcp_servers": settings.use_mcp_servers,
+        "mcp_start_timeout_s": settings.mcp_start_timeout_s,
         "budgets": {
             "max_tool_rounds": budgets.max_tool_rounds,
             "max_repairs": budgets.max_repairs,
@@ -392,11 +698,37 @@ def to_json(settings: AppSettings) -> JsonObject:
             "tool_timeout_s": budgets.tool_timeout_s,
             "approval_timeout_s": budgets.approval_timeout_s,
         },
-        "allow_python_in_kit": settings.allow_python_in_kit,
+        "stage_changes": settings.stage_changes.value,
         "approval_without_window": settings.approval_without_window.value,
+        "allow_python": settings.allow_python,
+        "allow_python_in_kit": settings.allow_python_in_kit,
+        "file_server": {
+            "allow_writes": settings.file_server.allow_writes,
+            "save_on_exit": settings.file_server.save_on_exit,
+        },
+        "save_history": settings.save_history,
         "activity_log": None if settings.activity_log is None else settings.activity_log.value,
         "activity_detail": settings.activity_detail,
     }
+
+
+def _profile_json(profile: ProviderProfile) -> JsonObject:
+    config = profile.config
+    data: JsonObject = {
+        "name": profile.name,
+        "kind": config.kind.value,
+        "base_url": config.base_url,
+        "api_key": config.api_key,
+        "api_key_env": list(profile.api_key_env),
+        "default_model": profile.default_model,
+        "request_timeout_s": config.request_timeout_s,
+        "connect_timeout_s": config.connect_timeout_s,
+    }
+    for name in OPTIONAL_PROFILE_FIELDS:
+        value: float | None = getattr(profile, name)
+        if value is not None:
+            data[name] = value
+    return data
 
 
 def _servers_json(settings: AppSettings) -> JsonValue:
@@ -438,7 +770,127 @@ def _without_link(path: Path) -> Path:
     raise ConfigError(f"{path.name} is a link to a folder that is not there")
 
 
+# --- changing ----------------------------------------------------------------------
+
+
+def _edited(path: Path, before: bytes | None, edit: SettingsEdit) -> tuple[SettingsLoad, bytes | None]:
+    """What ``edit`` makes of the settings file with the content ``before``, and its new content.
+
+    The new content is None if nothing is different. It is read back before anybody writes it, so what the
+    file could not say, or ``load`` would not take, is an error here.
+
+    Raises:
+        ConfigError: see ``SettingsStore.change``.
+    """
+    with _problems() as known:  # the log has them since the settings were loaded
+        data: JsonObject = {"schema_version": SCHEMA_VERSION}
+        if before is not None:
+            data = decode_json_object(path, before, _nothing_twice, _fix_python_commas)
+        old = _read(data)
+    try:
+        new = edit(old)
+        new.profile()
+        if _comparable(new) == _comparable(old):
+            return SettingsLoad(old, None if before is None else content_digest(before)), None
+        _merge_change(data, old, new)
+        content = encode_json(data, indent=2)
+    except ValueError as error:
+        raise ConfigError(f"{path.name} was not changed: {error}") from None
+    with _problems() as found:
+        written = _read(_decode(path, content))
+    wanted, got = _comparable(new), _comparable(written)
+    if wanted != got:
+        new_problems = [problem.removeprefix("settings: ") for problem in found if problem not in known]
+        names = [f"'{f.name}'" for f in fields(wanted) if getattr(wanted, f.name) != getattr(got, f.name)]
+        reason = "; ".join(new_problems) or (
+            f"it cannot keep {', '.join(names)} as given; look for a space at the start or the end of a text"
+        )
+        raise ConfigError(f"{path.name} was not changed: {reason}")
+    return SettingsLoad(written, content_digest(content)), content
+
+
+def _comparable(settings: AppSettings) -> AppSettings:
+    """``settings`` without what a change does not write.
+
+    That is the order of the profiles, the keys of the other file, and what was skipped.
+    """
+    without_keys = (replace(profile, saved_key=None) for profile in settings.profiles)
+    profiles = tuple(sorted(without_keys, key=lambda profile: profile.name))
+    return replace(settings, profiles=profiles, skipped_mcp_servers=None)
+
+
+def _merge_change(data: JsonObject, old: AppSettings, new: AppSettings) -> None:
+    """Make ``data``, the object of the file, say ``new`` where ``new`` differs from ``old``."""
+    if _is_v1(data) and (new.profiles, new.active_profile) != (old.profiles, old.active_profile):
+        _add_v2(data, old)
+    before, after, builtin = (
+        to_json(replace(settings, skipped_mcp_servers=None)) for settings in (old, new, default_settings())
+    )
+    merge(data, before, after, builtin=builtin, profile_name=_profile_name, server_name=_server_name)
+    with _problems():  # a file can name a profile that it does not have: one that is added must not take over
+        if _read(data).active_profile != new.active_profile:
+            data["active_profile"] = new.active_profile
+
+
+def _add_v2(data: JsonObject, settings: AppSettings) -> None:
+    """Make a v2 file of a v1 one that says ``settings``. The fields of v1 stay for who reads them."""
+    if data.get("profiles"):  # never read until now, and they would be from now on
+        raise ValueError(
+            "it has 'profiles' next to the 'providers' of version 1, and only those are used; "
+            "take one of the two out"
+        )
+    data["schema_version"] = SCHEMA_VERSION
+    data["active_profile"] = settings.active_profile
+    with _problems():
+        if _v1_profiles(data):  # else the built-in ones are in use, and stay so
+            data["profiles"] = to_json(settings)["profiles"]
+
+
+def _profile_name(entry: JsonValue) -> str | None:
+    """The name of an entry of ``profiles``, or None if ``load`` skips it."""
+    with _problems():
+        try:
+            return _profile_v2(entry).name
+        except ValueError:
+            return None
+
+
+def _server_name(entry: JsonValue) -> str | None:
+    """The name of an entry of ``mcp_servers``, or None if ``load`` skips it."""
+    try:
+        return _mcp_server(entry).name
+    except ValueError:
+        return None
+
+
 # --- parsing helpers -------------------------------------------------------------
+
+
+def _decode(path: Path, content: bytes) -> JsonObject:
+    """The JSON object of the settings file. Raises as ``decode_json_object``."""
+    return decode_json_object(path, content, _permissions_once, _fix_python_commas)
+
+
+def _is_v1(data: JsonObject) -> bool:
+    return data.get("schema_version") is None and ("providers" in data or "default_provider" in data)
+
+
+def _read(data: JsonObject) -> AppSettings:
+    """The settings that the object of the file says, in either format."""
+    if _is_v1(data):
+        return _from_v1(data)
+    version = data.get("schema_version")
+    if version is None:
+        pass  # a small file by hand, such as the one that the model tells the user to make
+    elif not isinstance(version, int) or isinstance(version, bool):
+        _warn("settings: no valid schema_version; reading as version %d", SCHEMA_VERSION)
+    elif version > SCHEMA_VERSION:
+        _warn(
+            "settings: schema_version %d is newer than %d; unknown fields are ignored",
+            version,
+            SCHEMA_VERSION,
+        )
+    return _from_v2(data)
 
 
 def _str(value: JsonValue, default: str = "") -> str:
@@ -453,7 +905,7 @@ def _seconds(profile: JsonObject, field: str, default: float) -> float:
     if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
         with contextlib.suppress(OverflowError):  # an integer can be too large for a float
             return float(value)
-    _LOG.warning(
+    _warn(
         "settings: '%s' of a provider profile must be a number above 0, without quotes; %g is used",
         field,
         default,
@@ -492,22 +944,68 @@ def _profile_v2(raw: JsonValue) -> ProviderProfile:
         config,
         default_model=_str(raw.get("default_model")),
         api_key_env=_str_tuple(raw.get("api_key_env")),
-        context_window=_context_window(raw),
+        context_window=_whole_number(raw, "context_window"),
+        temperature=_temperature(raw),
+        max_output_tokens=_whole_number(raw, "max_output_tokens"),
     )
 
 
-def _context_window(profile: JsonObject) -> int | None:
-    """``context_window`` of ``profile``, if it is there and valid."""
-    value = profile.get("context_window")
+def _whole_number(profile: JsonObject, field: str) -> int | None:
+    """``field`` of ``profile``, a number of tokens, if it is there and valid."""
+    value = profile.get(field)
     if value is None:
         return None
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
-    _LOG.warning(
-        "settings: 'context_window' of profile %r skipped: it must be a whole number above 0, without quotes",
+    _warn(
+        "settings: '%s' of profile %r skipped: it must be a whole number above 0, without quotes",
+        field,
         _str(profile.get("name")),
     )
     return None
+
+
+def _temperature(profile: JsonObject) -> float | None:
+    """``temperature`` of ``profile``, if it is there and valid."""
+    value = profile.get("temperature")
+    if value is None:
+        return None
+    if isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value <= MAX_TEMPERATURE:
+        return float(value)
+    _warn(
+        "settings: 'temperature' of profile %r skipped: it must be a number from 0 to %g, without quotes",
+        _str(profile.get("name")),
+        MAX_TEMPERATURE,
+    )
+    return None
+
+
+def _changed_builtin_profiles(data: JsonObject) -> tuple[ProviderProfile, ...]:
+    """The built-in profiles with ``profile_changes`` of the file (see the module docstring)."""
+    usual = default_settings().profiles
+    changes = data.get(PROFILE_CHANGES)
+    if changes is None:
+        return usual
+    if not isinstance(changes, dict):
+        _warn("settings: '%s' skipped: it must be an object with a field for each profile", PROFILE_CHANGES)
+        return usual
+    todo: JsonObject = {profile.name: {} for profile in usual}
+    todo.update({name.strip(): change for name, change in changes.items()})
+    builtin = {profile.name: _profile_json(profile) for profile in usual}
+    entries: list[tuple[str, ProviderProfile | Exception]] = []
+    for name, change in todo.items():
+        if change is None:
+            continue
+        try:
+            if not isinstance(change, dict):
+                raise ValueError("a provider profile must be an object")
+            entries.append((repr(name), _profile_v2({**builtin.get(name, {}), **change, "name": name})))
+        except ValueError as exc:
+            entries.append((repr(name), exc))
+    profiles = _collect_profiles(entries)
+    if not profiles:
+        _warn("settings: '%s' leaves no provider profile; using the default profiles", PROFILE_CHANGES)
+    return profiles or usual
 
 
 def _mcp_server(raw: JsonValue) -> McpServerConfig:
@@ -537,6 +1035,19 @@ def _mcp_server(raw: JsonValue) -> McpServerConfig:
     return McpServerConfig(name, command, tuple(cast("list[str]", args)), tuple(pairs), enabled)
 
 
+def _start_timeout(data: JsonObject) -> float:
+    """``mcp_start_timeout_s``: how long an MCP server has to start."""
+    value = data.get("mcp_start_timeout_s", MCP_START_TIMEOUT_S)
+    if isinstance(value, int | float) and not isinstance(value, bool) and 0 < value < math.inf:
+        with contextlib.suppress(OverflowError):  # an integer can be too large for a float
+            return float(value)
+    _warn(
+        "settings: 'mcp_start_timeout_s' must be a number of seconds above 0, without quotes; %g is used",
+        MCP_START_TIMEOUT_S,
+    )
+    return MCP_START_TIMEOUT_S
+
+
 def _live_server(data: JsonObject) -> LiveServerSettings:
     """``live_server``. What is not right is off, or the usual port: nothing is guessed.
 
@@ -546,14 +1057,14 @@ def _live_server(data: JsonObject) -> LiveServerSettings:
     if value is None:
         return LiveServerSettings()
     if not isinstance(value, dict):
-        _LOG.warning("settings: 'live_server' is not an object; the MCP server for the open stage stays off")
+        _warn("settings: 'live_server' is not an object; the MCP server for the open stage stays off")
         return LiveServerSettings()
     enabled, port = value.get("enabled", False), value.get("port", LIVE_SERVER_PORT)
     if not isinstance(enabled, bool):
-        _LOG.warning("settings: 'enabled' of 'live_server' must be true or false, without quotes; it is off")
+        _warn("settings: 'enabled' of 'live_server' must be true or false, without quotes; it is off")
         enabled = False
     if isinstance(port, bool) or not isinstance(port, int):
-        _LOG.warning("settings: 'port' of 'live_server' must be a whole number; %d is used", LIVE_SERVER_PORT)
+        _warn("settings: 'port' of 'live_server' must be a whole number; %d is used", LIVE_SERVER_PORT)
         port = LIVE_SERVER_PORT
     return LiveServerSettings(enabled, port)
 
@@ -562,7 +1073,7 @@ def _budgets(value: JsonValue) -> AgentBudgets:
     if value is None:
         return AgentBudgets()
     if not isinstance(value, dict):
-        _LOG.warning("settings: 'budgets' is not an object; using the defaults")
+        _warn("settings: 'budgets' is not an object; using the defaults")
         return AgentBudgets()
     defaults = AgentBudgets()
     ints = {
@@ -578,7 +1089,7 @@ def _budgets(value: JsonValue) -> AgentBudgets:
         or isinstance(timeout, bool)
         or isinstance(to_answer, bool)
     ):
-        _LOG.warning("settings: 'budgets' has a value of the wrong type; using the defaults")
+        _warn("settings: 'budgets' has a value of the wrong type; using the defaults")
         return defaults
     try:
         return AgentBudgets(
@@ -589,7 +1100,7 @@ def _budgets(value: JsonValue) -> AgentBudgets:
             approval_timeout_s=None if to_answer is None else float(to_answer),
         )
     except (ValueError, OverflowError) as exc:  # an integer can be too large for a float
-        _LOG.warning("settings: 'budgets' is not valid (%s); using the defaults", exc)
+        _warn("settings: 'budgets' is not valid (%s); using the defaults", exc)
         return defaults
 
 
@@ -598,9 +1109,9 @@ def _collect_profiles(entries: list[tuple[str, ProviderProfile | Exception]]) ->
     names: set[str] = set()
     for label, result in entries:
         if isinstance(result, Exception):
-            _LOG.warning("settings: provider profile %s skipped: %s", label, result)
+            _warn("settings: provider profile %s skipped: %s", label, result)
         elif result.name in names:
-            _LOG.warning("settings: duplicate provider profile %r skipped", result.name)
+            _warn("settings: duplicate provider profile %r skipped", result.name)
         else:
             names.add(result.name)
             profiles.append(result)
@@ -612,7 +1123,7 @@ def _collect_servers(raw: JsonValue) -> tuple[tuple[McpServerConfig, ...], JsonV
     if raw is None:
         return (), None
     if not isinstance(raw, list):
-        _LOG.warning("settings: 'mcp_servers' skipped: it must be a list of servers, each with its 'name'")
+        _warn("settings: 'mcp_servers' skipped: it must be a list of servers, each with its 'name'")
         return (), raw
     servers: list[McpServerConfig] = []
     skipped: list[JsonValue] = []
@@ -622,7 +1133,7 @@ def _collect_servers(raw: JsonValue) -> tuple[tuple[McpServerConfig, ...], JsonV
         except ValueError as exc:
             name = _str(entry.get("name")) if isinstance(entry, dict) else ""
             label = f"#{number} {name!r}" if name else f"#{number}"
-            _LOG.warning("settings: MCP server %s skipped: %s", label, exc)
+            _warn("settings: MCP server %s skipped: %s", label, exc)
             skipped.append(entry)
     return tuple(servers), skipped or None
 
@@ -636,16 +1147,49 @@ def _permissions_once(pairs: list[tuple[str, JsonValue]]) -> JsonObject:
     data = dict(pairs)
     for name in ("allow_python_in_kit", "activity_detail"):
         if [key for key, _value in pairs].count(name) > 1:
-            _LOG.warning("settings: '%s' is in the file more than once; it stays off", name)
+            _warn("settings: '%s' is in the file more than once; it stays off", name)
             data[name] = False
     rules = [value for key, value in pairs if key == "approval_without_window"]
     if len(rules) > 1 and any(rule != ApprovalRule.APPROVE_WRITES for rule in rules):
-        _LOG.warning(
+        _warn(
             "settings: 'approval_without_window' is in the file more than once; "
             "without a window, 'deny-all' is used"
         )
         data["approval_without_window"] = ApprovalRule.DENY_ALL.value
+    _new_permissions_once(pairs, data)
     return data
+
+
+def _nothing_twice(pairs: list[tuple[str, JsonValue]]) -> JsonObject:
+    """As ``_permissions_once``, for a file that will be written again.
+
+    An object has each field once. So all but the last of a field that is in the file more than once, such as
+    a second ``mcp_servers`` that somebody pasted, would go, with the keys in it. Only the user can say what
+    to do with them. A permission has nothing to lose, and what ``_permissions_once`` makes of it is written.
+
+    Raises:
+        ConfigError: there is such a field. The message names it, without a value.
+    """
+    last = dict(pairs)
+    for name, value in pairs:
+        if value is not last[name] and value != last[name] and name not in _PERMISSIONS:
+            raise ConfigError(
+                f"the settings were not changed: {name!r} is in the file more than once, and only the last "
+                "one counts; put them together, or take one out"
+            )
+    return _permissions_once(pairs)
+
+
+def _new_permissions_once(pairs: list[tuple[str, JsonValue]], data: JsonObject) -> None:
+    """The same for the permissions of 2.2, which count when all the repeated fields allow the same."""
+    off_unless_all_allow(pairs, data, "allow_python")
+    off_unless_all_allow(pairs, data, "use_mcp_servers")
+    file_server_once(pairs, data)
+    rules = repeated(pairs, "stage_changes")
+    if any(rule != StageChanges.APPROVE_WRITES for rule in rules):
+        rule = StageChanges.DENY_ALL if StageChanges.DENY_ALL in rules else StageChanges.ASK
+        _warn("settings: 'stage_changes' is in the file more than once; '%s' is used", rule.value)
+        data["stage_changes"] = rule.value
 
 
 def _fix_python_commas(text: str) -> str:
@@ -658,17 +1202,17 @@ def _fix_python_commas(text: str) -> str:
     fixed = _VALUE_THEN_PYTHON.sub(",", fixed)
     fixed = _PYTHON_THEN_EXTRA.sub(r"\1", fixed)
     if fixed != text:
-        _LOG.warning("settings: the comma next to 'allow_python_in_kit' is missing or not needed; correct it")
+        _warn("settings: the comma next to 'allow_python_in_kit' is missing or not needed; correct it")
     return fixed
 
 
-def _is_on(data: JsonObject, name: str) -> bool:
-    """The field ``name``: on only for the JSON value ``true``. Nothing is guessed from another type."""
-    value = data.get(name, False)
-    if not isinstance(value, bool):
-        _LOG.warning("settings: '%s' must be true or false, without quotes; it stays off", name)
-        return False
-    return value
+def _stage_changes(data: JsonObject) -> StageChanges:
+    """``stage_changes``. As in ``approval_rule``, nothing is guessed: what is not valid asks."""
+    value = data.get("stage_changes", StageChanges.ASK.value)
+    if isinstance(value, str) and value in {rule.value for rule in StageChanges}:
+        return StageChanges(value)
+    _warn("settings: 'stage_changes' must be 'ask', 'approve-writes' or 'deny-all'; 'ask' is used")
+    return StageChanges.ASK
 
 
 def approval_rule(value: JsonValue, name: str) -> ApprovalRule:
@@ -678,9 +1222,7 @@ def approval_rule(value: JsonValue, name: str) -> ApprovalRule:
     """
     if isinstance(value, str) and value in {rule.value for rule in ApprovalRule}:
         return ApprovalRule(value)
-    _LOG.warning(
-        "settings: %s must be 'deny-all' or 'approve-writes'; without a window, 'deny-all' is used", name
-    )
+    _warn("settings: %s must be 'deny-all' or 'approve-writes'; without a window, 'deny-all' is used", name)
     return ApprovalRule.DENY_ALL
 
 
@@ -690,7 +1232,7 @@ def activity_log(value: JsonValue, name: str) -> ActivityLog | None:
         return None
     if isinstance(value, str) and value in {style.value for style in ActivityLog}:
         return ActivityLog(value)
-    _LOG.warning("settings: %s must be 'text', 'json' or 'off'; the default is used", name)
+    _warn("settings: %s must be 'text', 'json' or 'off'; the default is used", name)
     return None
 
 
@@ -699,14 +1241,14 @@ def _finish(
 ) -> AppSettings:
     if not profiles:
         if data.keys() - _NOT_ABOUT_PROFILES:  # else the user did not try to add one
-            _LOG.warning("settings: no valid provider profile; using the default profiles")
-        defaults = default_settings()
-        profiles, fallback = defaults.profiles, defaults.active_profile
-    else:
-        fallback = profiles[0].name
+            _warn("settings: no valid provider profile; using the default profiles")
+        profiles = _changed_builtin_profiles(data)
+    elif data.get(PROFILE_CHANGES) is not None:
+        _warn("settings: '%s' is not used, because the file has its own profiles", PROFILE_CHANGES)
+    fallback = profiles[0].name
     if active not in {p.name for p in profiles}:
         if active:
-            _LOG.warning("settings: active profile %r is not defined; using %r", active, fallback)
+            _warn("settings: active profile %r is not defined; using %r", active, fallback)
         active = fallback
     servers, skipped = _collect_servers(data.get("mcp_servers"))
     rule = approval_rule(
@@ -722,6 +1264,13 @@ def _finish(
         approval_without_window=rule,
         activity_log=activity_log(data.get("activity_log"), "'activity_log'"),
         activity_detail=_is_on(data, "activity_detail"),
+        live_server=_live_server(data),
+        stage_changes=_stage_changes(data),
+        allow_python=_is_on(data, "allow_python"),
+        use_mcp_servers=_is_on(data, "use_mcp_servers", default=True, not_valid=False),
+        mcp_start_timeout_s=_start_timeout(data),
+        file_server=_file_server(data),
+        save_history=_is_on(data, "save_history", default=True),
     )
 
 
@@ -787,8 +1336,7 @@ def _v1_active(value: str, names: set[str]) -> str:
     return alias if alias is not None else value
 
 
-def _from_v1(data: JsonObject) -> AppSettings:
-    _LOG.info("settings: reading the v1 format; it is saved as version %d on the next save", SCHEMA_VERSION)
+def _v1_profiles(data: JsonObject) -> tuple[ProviderProfile, ...]:
     providers = data.get("providers")
     entries: list[tuple[str, ProviderProfile | Exception]] = []
     if isinstance(providers, dict):
@@ -802,6 +1350,11 @@ def _from_v1(data: JsonObject) -> AppSettings:
                 entries.append((repr(name), _v1_profile(name, cast("JsonObject", raw))))
             except ValueError as exc:
                 entries.append((repr(name), exc))
-    profiles = _collect_profiles(entries)
+    return _collect_profiles(entries)
+
+
+def _from_v1(data: JsonObject) -> AppSettings:
+    _LOG.info("settings: reading the v1 format")
+    profiles = _v1_profiles(data)
     active = _v1_active(_str(data.get("default_provider")), {p.name for p in profiles})
     return _finish(profiles, active, data, _budgets(data.get("budgets")))

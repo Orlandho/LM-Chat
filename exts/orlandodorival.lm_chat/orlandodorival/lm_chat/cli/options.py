@@ -8,6 +8,13 @@ environment). ``--provider`` picks a profile by name, ignoring case and punctuat
 with a few aliases (``claude`` for Anthropic, ``google`` for Gemini, and the v1 profile
 names); a name the file does not define falls back to the built-in profile of that
 name. ``--model``, ``--max-rounds``, ``--no-mcp`` and ``--activity-log`` then adjust the result.
+
+What takes protection away can be in the file too: ``stage_changes``, ``allow_python`` and
+``use_mcp_servers``. For each one there is an option in both directions, which wins over the file:
+``--ask``, ``--approve-writes`` and ``--deny-all``; ``--enable-run-python`` and ``--no-run-python``;
+``--with-mcp`` and ``--no-mcp``. ``resolve_settings`` gives what holds for this run. The option
+``--approve-writes`` approves more than the file can (``TerminalApprovalGate``), so the options for
+approvals are not turned into the setting: with one of them, the setting is ASK and says nothing.
 """
 
 from __future__ import annotations
@@ -19,7 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn, TextIO
 
 from ..app.environment import load_settings, profile_key
-from ..app.settings import ActivityLog, AppSettings, default_settings_path
+from ..app.settings import ActivityLog, AppSettings, StageChanges, default_settings_path
 from .terminal import ApprovalPolicy
 
 if TYPE_CHECKING:
@@ -41,18 +48,27 @@ approvals:
   its effect and a preview, then asks y/N. When stdin is not a terminal there is nobody
   to ask, so those calls are DENIED. --approve-writes approves stage changes without
   asking (EXTERNAL calls still need a y on a terminal); --deny-all denies every change.
+  stage_changes in the settings file keeps the choice: "ask", "approve-writes" or
+  "deny-all". There, "approve-writes" approves less than the option: a change that can
+  run code or contact another machine still asks, and is DENIED without a terminal.
 
 run_python:
-  Off by default: without Kit there is no Kit process to run it in. --enable-run-python
-  offers it with this process as the host (not sandboxed: your user's full rights).
-  Every call still asks, and is denied when stdin is not a terminal.
+  Off by default: without Kit there is no Kit process to run it in. --enable-run-python,
+  or allow_python in the settings file, offers it with this process as the host (not
+  sandboxed: your user's full rights). Every call still asks, and is denied when stdin is
+  not a terminal.
+
+settings:
+  An option holds for this run and wins over the settings file. (setting: NAME) after an
+  option is the field of that file that keeps the choice, also for the window in
+  Omniverse. The other options belong to one run, and no setting keeps them.
 
 providers (--provider):
   lm_studio (http://localhost:1234/v1), ollama, openai, anthropic, gemini (native API),
   gemini_openai, nvidia, or a profile of the settings file (which wins when it has the
   same name). Keys come from the environment (OPENAI_API_KEY,
-  ANTHROPIC_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY, NVIDIA_API_KEY) or the file.
-  Keys are never printed.
+  ANTHROPIC_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY, NVIDIA_API_KEY), from those saved
+  in the window, or from the file. Keys are never printed.
 
 environment (for a server or a container; an option wins, then the variable, then the file):
   LM_CHAT_SETTINGS_PATH  the settings file, as --settings
@@ -98,22 +114,31 @@ example:
 
 @dataclass(frozen=True, slots=True)
 class CliOptions:
-    """Parsed command line."""
+    """Parsed command line. None, and ``approval`` ASK without ``ask``: the settings say it."""
 
     stage: Path
     prompts: tuple[str, ...] = ()
     provider: str | None = None
     model: str | None = None
     settings: Path | None = None
-    no_mcp: bool = False
+    no_mcp: bool | None = None
+    """True for ``--no-mcp``, False for ``--with-mcp``."""
     max_rounds: int | None = None
     approval: ApprovalPolicy = ApprovalPolicy.ASK
-    enable_python: bool = False
+    ask: bool = False
+    """``--ask`` was given: ``approval`` is ASK whatever the settings say."""
+    enable_python: bool | None = None
+    """True for ``--enable-run-python``, False for ``--no-run-python``."""
     save: bool = False
     save_as: Path | None = None
     overwrite: bool = False
     json: bool = False
     activity_log: ActivityLog | None = None
+
+    @property
+    def says_approval(self) -> bool:
+        """Whether an option says how stage changes are approved, so that the settings do not."""
+        return self.ask or self.approval is not ApprovalPolicy.ASK
 
     @property
     def settings_path(self) -> Path:
@@ -178,9 +203,15 @@ def build_parser(out: TextIO, err: TextIO) -> argparse.ArgumentParser:
         metavar="TEXT",
         help="run a turn with TEXT and exit instead of starting the REPL (repeat for more turns)",
     )
-    parser.add_argument("--provider", metavar="NAME", help="provider profile (default: the settings file's)")
     parser.add_argument(
-        "--model", metavar="ID", help="model id (default: the profile's, else the first listed)"
+        "--provider",
+        metavar="NAME",
+        help="provider profile (setting: active_profile)",
+    )
+    parser.add_argument(
+        "--model",
+        metavar="ID",
+        help="model id; without one, the first that the server lists (setting: default_model of the profile)",
     )
     parser.add_argument(
         "--settings",
@@ -189,26 +220,57 @@ def build_parser(out: TextIO, err: TextIO) -> argparse.ArgumentParser:
         help="LM-Chat settings file (default: $LM_CHAT_SETTINGS_PATH, else "
         "~/.omni_lm_chat/settings.json, as in Kit)",
     )
-    parser.add_argument("--no-mcp", action="store_true", help="do not start the MCP servers of the settings")
+    mcp = parser.add_mutually_exclusive_group()
+    mcp.add_argument(
+        "--no-mcp",
+        action="store_true",
+        default=None,
+        help="do not start the MCP servers of the settings (setting: use_mcp_servers)",
+    )
+    mcp.add_argument(
+        "--with-mcp",
+        dest="no_mcp",
+        action="store_false",
+        default=None,
+        help="start them, whatever that setting says; one with enabled false stays off "
+        "(setting: use_mcp_servers)",
+    )
     parser.add_argument(
         "--max-rounds",
         type=_positive_int,
         metavar="N",
-        help="tool rounds per turn (default: max_tool_rounds of the settings, else 8)",
+        help="tool rounds per turn, 8 by default (setting: max_tool_rounds in budgets)",
     )
     approvals = parser.add_mutually_exclusive_group()
     approvals.add_argument(
-        "--approve-writes",
+        "--ask",
         action="store_true",
-        help="approve every stage change (WRITE) without asking; EXTERNAL calls still ask",
+        help="ask about every stage change (WRITE) and EXTERNAL call, as by default (setting: stage_changes)",
     )
     approvals.add_argument(
-        "--deny-all", action="store_true", help="deny every stage change and EXTERNAL call without asking"
+        "--approve-writes",
+        action="store_true",
+        help="approve every stage change (WRITE) without asking; EXTERNAL calls still ask "
+        "(setting: stage_changes, which approves less)",
     )
-    parser.add_argument(
+    approvals.add_argument(
+        "--deny-all",
+        action="store_true",
+        help="deny every stage change and EXTERNAL call without asking (setting: stage_changes)",
+    )
+    python = parser.add_mutually_exclusive_group()
+    python.add_argument(
         "--enable-run-python",
         action="store_true",
-        help="offer run_python, run in this process (not sandboxed); every call asks",
+        default=None,
+        help="offer run_python, run in this process (not sandboxed); every call asks (setting: allow_python)",
+    )
+    python.add_argument(
+        "--no-run-python",
+        dest="enable_run_python",
+        action="store_false",
+        default=None,
+        help="do not offer run_python, as by default (setting: allow_python)",
     )
     save = parser.add_mutually_exclusive_group()
     save.add_argument(
@@ -222,7 +284,8 @@ def build_parser(out: TextIO, err: TextIO) -> argparse.ArgumentParser:
     parser.add_argument(
         "--activity-log",
         choices=[style.value for style in ActivityLog],
-        help="write a line on stderr for each turn and each tool call (default: the settings', else off)",
+        help="write a line on stderr for each turn and each tool call; off by default "
+        "(setting: activity_log)",
     )
     return parser
 
@@ -253,6 +316,7 @@ def parse_args(argv: Sequence[str] | None, *, out: TextIO, err: TextIO) -> CliOp
         no_mcp=namespace.no_mcp,
         max_rounds=namespace.max_rounds,
         approval=approval,
+        ask=namespace.ask,
         enable_python=namespace.enable_run_python,
         save=namespace.save,
         save_as=namespace.save_as,
@@ -265,6 +329,9 @@ def parse_args(argv: Sequence[str] | None, *, out: TextIO, err: TextIO) -> CliOp
 def resolve_settings(options: CliOptions, environ: Mapping[str, str] | None = None) -> AppSettings:
     """The settings to build the agent from: file, environment, then the options over both.
 
+    ``stage_changes`` is ASK if an option says how to approve (``CliOptions.says_approval``), and
+    ``allow_python`` is whether this run offers ``run_python``.
+
     Raises:
         ConfigError: the settings file cannot be read, a variable is not valid, or no profile
             has the name asked for.
@@ -276,16 +343,21 @@ def resolve_settings(options: CliOptions, environ: Mapping[str, str] | None = No
         chosen = replace(profile, default_model=options.model)
         profiles = tuple(chosen if p is profile else p for p in profiles)
     # The gate reads lines, and it cannot take a question back: a line typed after a time limit would
-    # answer the next question. And ``approval_without_window`` is left out, because the options decide.
+    # answer the next question. And ``approval_without_window`` is left out: it is for Kit, and here the
+    # options and ``stage_changes`` decide. So is ``allow_python_in_kit``.
     budgets = replace(base.budgets, approval_timeout_s=None)
     if options.max_rounds is not None:
         budgets = replace(budgets, max_tool_rounds=options.max_rounds)
-    servers = () if options.no_mcp else base.mcp_servers
+    use_mcp = base.use_mcp_servers if options.no_mcp is None else not options.no_mcp
     return AppSettings(
         profiles,
         profile.name,
-        servers,
+        base.mcp_servers if use_mcp else (),
         budgets,
         activity_log=options.activity_log or base.activity_log,
         activity_detail=base.activity_detail,
+        stage_changes=StageChanges.ASK if options.says_approval else base.stage_changes,
+        allow_python=base.allow_python if options.enable_python is None else options.enable_python,
+        use_mcp_servers=use_mcp,
+        mcp_start_timeout_s=base.mcp_start_timeout_s,
     )

@@ -373,6 +373,30 @@ async def test_a_view_that_fails_changes_nothing_for_the_others(
     assert "could not update the section" in caplog.text
 
 
+@pytest.mark.parametrize("stage_changes", ["ask", "approve-writes", "deny-all"])
+async def test_no_setting_of_the_chat_answers_for_the_user(kit: Kit, stage_changes: str) -> None:
+    """Each change of another AI is a question and a click, whatever the file says (LMCHAT-124)."""
+    permissions = {
+        "stage_changes": stage_changes,
+        "approval_without_window": "approve-writes",
+        "allow_python": True,
+        "file_server": {"allow_writes": True},
+    }
+    live_server = {"enabled": True, "port": 0}
+    kit.settings.write_text(
+        json.dumps({"schema_version": 2, "live_server": live_server, **permissions}), "utf-8"
+    )
+    kit.live.start()
+    await kit.settled()
+    lid: JsonObject = {"ops": [CREATE_LID]}
+    for count, (arguments, approve) in enumerate([(MAKE_CRATE, False), (lid, True)], start=1):
+        call = modern(kit.port, "tools/call", {"name": "apply_scene_ops", "arguments": arguments})
+        asking = asyncio.create_task(kit.ask(call.replace(TOKEN.encode(), kit.token.encode(), 1)))
+        await kit.user.answers(approve=approve, count=count)
+        assert ((await asking).text == DENIED_TEXT) is not approve
+    assert kit.stages.crates() == [False, False]
+
+
 async def test_without_a_view_others_read_and_every_change_is_refused(kit: Kit) -> None:
     kit.live.bind_view(None)
     kit.live.switch(on=True)

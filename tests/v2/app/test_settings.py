@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""``app.settings``: v1 and v2 formats, tolerant load, env-first keys, private atomic writes.
+"""``app.settings``: v1 and v2 formats, tolerant load, env-first keys.
+
+What a change writes is in ``test_settings_change.py``.
 
 Keys in these tests are placeholders, never real credentials.
 """
@@ -9,9 +11,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import stat
-import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -138,17 +137,6 @@ def test_v1_url_that_cannot_be_parsed_is_not_logged(
     assert PLACEHOLDER not in caplog.text
 
 
-def test_v1_file_is_rewritten_as_v2_on_save(tmp_path: Path) -> None:
-    path = tmp_path / "settings.json"
-    _write(path, V1_FILE)
-    store = SettingsStore(path)
-    store.save(store.load())
-    data = json.loads(path.read_text(encoding="utf-8"))
-    assert data["schema_version"] == SCHEMA_VERSION
-    assert "providers" not in data
-    assert store.load() == SettingsStore(path).load()
-
-
 def _sample() -> AppSettings:
     profile = ProviderProfile(
         "Cloud",
@@ -163,9 +151,9 @@ def _sample() -> AppSettings:
 
 
 def test_v2_round_trip(tmp_path: Path) -> None:
-    store = SettingsStore(tmp_path / "dir" / "settings.json")
-    store.save(_sample())
-    assert store.load() == _sample()
+    path = tmp_path / "dir" / "settings.json"
+    _write(path, to_json(_sample()))
+    assert SettingsStore(path).load() == _sample()
 
 
 def test_the_context_window_of_a_profile_is_read_and_written_back(tmp_path: Path) -> None:
@@ -173,7 +161,7 @@ def test_the_context_window_of_a_profile_is_read_and_written_back(tmp_path: Path
     sample = _sample()
     first, second = sample.profiles
     with_window = replace(sample, profiles=(first, replace(second, context_window=8192)))
-    SettingsStore(path).save(with_window)
+    _write(path, to_json(with_window))
     data = json.loads(path.read_text(encoding="utf-8"))
     assert [profile.get("context_window", "not there") for profile in data["profiles"]] == ["not there", 8192]
     assert SettingsStore(path).load() == with_window
@@ -184,7 +172,7 @@ def test_a_context_window_that_is_not_valid_is_left_out_with_a_warning(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, value: object
 ) -> None:
     path = tmp_path / "settings.json"
-    SettingsStore(path).save(_sample())
+    _write(path, to_json(_sample()))
     data = json.loads(path.read_text(encoding="utf-8"))
     data["profiles"][1]["context_window"] = value
     _write(path, data)
@@ -198,9 +186,9 @@ def test_a_context_window_that_is_not_valid_is_left_out_with_a_warning(
 
 
 def test_default_settings_round_trip_every_provider_kind(tmp_path: Path) -> None:
-    store = SettingsStore(tmp_path / "settings.json")
-    store.save(default_settings())
-    assert store.load() == default_settings()
+    path = tmp_path / "settings.json"
+    _write(path, to_json(default_settings()))
+    assert SettingsStore(path).load() == default_settings()
 
 
 @pytest.mark.parametrize(
@@ -362,7 +350,7 @@ def test_a_comma_is_not_put_inside_a_text_that_quotes_the_field(tmp_path: Path) 
 def test_python_in_kit_round_trip(tmp_path: Path, allowed: bool) -> None:
     store = SettingsStore(tmp_path / "settings.json")
     settings = replace(_sample(), allow_python_in_kit=allowed)
-    store.save(settings)
+    _write(store.path, to_json(settings))
     assert json.loads(store.path.read_text(encoding="utf-8"))["allow_python_in_kit"] is allowed
     assert store.load() == settings
 
@@ -496,7 +484,7 @@ def test_the_texts_of_errors_stay_out_unless_the_file_says_true_once(
 def test_the_activity_log_round_trip(tmp_path: Path, style: ActivityLog | None, detail: bool) -> None:
     store = SettingsStore(tmp_path / "settings.json")
     settings = replace(_sample(), activity_log=style, activity_detail=detail)
-    store.save(settings)
+    _write(store.path, to_json(settings))
     assert store.load() == settings
 
 
@@ -509,7 +497,7 @@ def test_the_rule_and_the_limit_to_answer_round_trip(
     settings = replace(
         _sample(), approval_without_window=rule, budgets=AgentBudgets(approval_timeout_s=limit)
     )
-    store.save(settings)
+    _write(store.path, to_json(settings))
     written = json.loads(store.path.read_text(encoding="utf-8"))
     assert written["approval_without_window"] == rule.value
     assert written["budgets"]["approval_timeout_s"] == limit
@@ -576,39 +564,8 @@ def test_gemini_profiles_fall_back_to_google_api_key(name: str, kind: ProviderKi
     assert gemini.key_source({}) == "none"
 
 
-def test_save_never_writes_the_env_value(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LMCHAT_TEST_KEY", ENV_PLACEHOLDER)
-    path = tmp_path / "settings.json"
-    SettingsStore(path).save(_sample())
-    assert ENV_PLACEHOLDER not in path.read_text(encoding="utf-8")
-
-
 def test_repr_shows_no_key() -> None:
     assert PLACEHOLDER not in repr(_sample())
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
-def test_file_and_directory_are_private(tmp_path: Path) -> None:
-    path = tmp_path / "new" / "settings.json"
-    SettingsStore(path).save(_sample())
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
-
-
-def test_failed_write_keeps_the_old_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    path = tmp_path / "conf" / "settings.json"
-    store = SettingsStore(path)
-    store.save(_sample())
-    before = path.read_bytes()
-
-    def failing_replace(_src: object, _dst: object) -> None:
-        raise OSError(28, "No space left on device")
-
-    monkeypatch.setattr(os, "replace", failing_replace)
-    with pytest.raises(ConfigError, match="cannot write"):
-        store.save(default_settings())
-    assert path.read_bytes() == before
-    assert [p.name for p in path.parent.iterdir()] == ["settings.json"]  # temp file removed
 
 
 @pytest.mark.parametrize("content", ["{not json", "[1, 2]", '"text"'])
@@ -696,11 +653,9 @@ def test_malformed_mcp_server_is_skipped_and_kept(
     assert PLACEHOLDER not in repr(settings)
     assert path.read_bytes() == before
 
-    SettingsStore(path).save(settings)
+    SettingsStore(path).change(lambda now: now.with_mcp_server(McpServerConfig("plain", "other")))
     saved = json.loads(path.read_text(encoding="utf-8"))["mcp_servers"]
-    assert [server["name"] for server in saved[:2]] == ["good", "plain"]
-    assert saved[2:] == [bad]  # not lost, and not changed
-    assert SettingsStore(path).load() == settings
+    assert saved == [good, bad, {**plain, "command": "other"}]  # not lost, and not changed
 
 
 @pytest.mark.parametrize(
@@ -718,12 +673,11 @@ def test_mcp_servers_that_are_not_a_list_are_skipped_and_kept(
     assert PLACEHOLDER not in caplog.text
     assert PLACEHOLDER not in repr(settings)
 
-    SettingsStore(path).save(settings)
+    SettingsStore(path).change(lambda now: replace(now, save_history=False))
     assert json.loads(path.read_text(encoding="utf-8"))["mcp_servers"] == servers
-    with_new = replace(settings, mcp_servers=(McpServerConfig("new", "c"),))
-    SettingsStore(path).save(with_new)
+    SettingsStore(path).change(lambda now: now.with_mcp_server(McpServerConfig("new", "c")))
     saved = json.loads(path.read_text(encoding="utf-8"))["mcp_servers"]
-    assert (saved[0]["name"], saved[1]) == ("new", servers)
+    assert (saved[0], saved[1]["name"]) == (servers, "new")
 
 
 def test_no_valid_profile_falls_back_to_defaults(tmp_path: Path) -> None:

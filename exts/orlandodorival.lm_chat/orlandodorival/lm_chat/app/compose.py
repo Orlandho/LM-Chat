@@ -7,20 +7,24 @@ stage for a CLI), an ``ApprovalGate`` (a dialog, a terminal prompt, or None for 
 ``CodeExecutor`` for ``run_python``. Everything else (provider, scene tools, MCP hub,
 model choice, ``ToolCallingAgentLoop``) is built here, in this order:
 
-    1. provider from the active profile (API key: environment first, then the file);
+    1. provider from the active profile (API key: ``ProviderProfile.resolved_config``);
     2. model: the profile's ``default_model``, else the first model the provider lists. Before the
        MCP servers, so that a model that is not there yet costs one request and starts no process:
        ``app.connection`` tries again and again;
     3. tools: typed scene tools, ``run_python`` when an executor is given and the setting
-       ``allow_python_in_kit`` is on, the host's ``extra_tools``, then the tools of every
-       enabled MCP server (``McpHub.start``, awaited here, so a host that runs
-       ``build_services`` in a task never blocks on server start-up);
+       ``allow_python`` or ``allow_python_in_kit`` is on, the host's ``extra_tools``, then the
+       tools of every enabled MCP server (``McpHub.start``, awaited here, so a host that runs
+       ``build_services`` in a task never blocks on server start-up). With ``use_mcp_servers`` off
+       no server starts, and each one has ``mcp_start_timeout_s`` to start;
     4. the loop. With MCP servers it is a ``_LoopWithMcp``, because one that starts late brings
        its tools then. The record of what the agent does (``app.activity``), if there is one, goes
        around it.
 
 If any step fails, whatever was already built is closed before the error propagates.
 ``Services.resources`` lists what the host must close, MCP hub first, provider last.
+
+Steps 1 to 3 are the connection, and step 4 can be done again over it: ``Services.with_settings`` gives the
+same graph with other limits and approvals, and closes and starts nothing (LMCHAT-126).
 
 ``provider_factory`` is the test seam: a test passes a factory that returns a scripted
 ``ChatProvider``, and the rest of the graph is the real one, with no network.
@@ -35,11 +39,11 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mappin
 from dataclasses import dataclass
 from typing import Protocol
 
-from ..agent.approval import ApprovalGate, RuleApproval
+from ..agent.approval import ApprovalGate, RuleApproval, StageChanges
 from ..agent.events import AgentEvent
 from ..agent.loop import AgentLoop, AgentSettings
 from ..agent.tool_calling_loop import ToolCallingAgentLoop
-from ..domain.errors import ConfigError
+from ..domain.errors import ConfigError, ProviderError, ProviderErrorKind
 from ..domain.messages import Message
 from ..providers.base import ChatProvider, ProviderConfig
 from ..providers.presets import create_provider
@@ -62,6 +66,8 @@ def kit_system_prompt(*, python: bool, window: bool = True, usual_file: bool = T
     says how the user can turn it on (``app.settings``, which also explains the file). What the
     user has to type is in backticks, braces and comma included: a file that is not valid JSON
     does not connect. A model may still drop the comma; ``SettingsStore.load`` allows for that.
+    The field is ``allow_python_in_kit``, which gives no more than what is asked for here:
+    ``allow_python`` would turn Python on in the command line too.
 
     Without a ``window``, turning it on does not help, because nobody can approve the code.
     ``usual_file`` False: a variable names the settings file, so the prompt names that variable.
@@ -117,7 +123,15 @@ class Services:
     ``resources`` are closed in order when the graph is replaced or the host shuts
     down (MCP hub first, provider last). ``list_tool_names`` gives ``tool_names``, and
     ``model`` is the model id the loop uses. ``status`` finds out how the model and the MCP
-    servers are doing, when it is asked.
+    servers are doing, when it is asked. ``stage_changes`` is that setting, for the host whose gate
+    asks the user: ``ChatController.attach`` gives it to the gate's ``SessionApproval``. It is ASK
+    where there is no gate, because another setting decides there. ``notice`` is what the user has to
+    know about this connection, if anything.
+
+    ``with_settings`` gives the services with the limits and the approvals of other settings, between two
+    turns. They have the same ``resources``, so what was there before is not closed. What needs another
+    connection does not change: the provider, the model, the MCP servers and whether Python is offered
+    (``app.settings_in_use`` tells which is which). None: the settings of this graph are fixed.
     """
 
     loop: AgentLoop
@@ -126,6 +140,9 @@ class Services:
     list_tool_names: Callable[[], tuple[str, ...]] = lambda: ()
     model: str = ""
     status: StatusProbe | None = None
+    stage_changes: StageChanges = StageChanges.ASK
+    notice: str = ""
+    with_settings: Callable[[AppSettings], Services] | None = None
 
     @property
     def tool_names(self) -> tuple[str, ...]:
@@ -211,15 +228,23 @@ async def build_tools(
     if executor is not None:
         tools.append(RunPythonTool(executor))
     tools.extend(extra_tools)
-    if not any(server.enabled for server in settings.mcp_servers):
+    if not settings.use_mcp_servers or not any(server.enabled for server in settings.mcp_servers):
         return tuple(tools), None
     hub = McpHub(settings.mcp_servers)
+    _limit_start(hub, settings)
     try:
         await hub.start()
     except BaseException:
         await hub.aclose()
         raise
     return tuple(tools), hub
+
+
+def _limit_start(hub: McpHub, settings: AppSettings) -> None:
+    """Give each start of a server of ``hub`` the time that ``settings`` say."""
+    hub.start_timeout_s = settings.mcp_start_timeout_s
+    # Listing the tools is part of the start. A longer limit is of no use if one page may not take longer.
+    hub.request_timeout_s = max(hub.request_timeout_s, settings.mcp_start_timeout_s / 2)
 
 
 def activity_record(
@@ -260,9 +285,11 @@ async def build_services(
     """Build the agent graph from ``settings`` (see the module docstring for the order).
 
     ``approval`` None says that there is nobody to ask: ``settings.approval_without_window`` decides,
-    and it is read here, once. With a gate, that setting does nothing.
-    ``executor`` is Kit's. It is used only when ``settings.allow_python_in_kit`` is on:
-    the check is here, and not in the host, so that tests without Kit cover it.
+    and it is read here, once. With a gate, that setting does nothing: the gate decides, with
+    ``Services.stage_changes``.
+    ``executor`` is Kit's. It is used only when ``settings.allow_python`` or
+    ``settings.allow_python_in_kit`` is on: the check is here, and not in the host, so that tests
+    without Kit cover it.
     ``system_prompt`` None is ``kit_system_prompt`` for the tools offered. ``extra_tools``
     are host-specific tools offered after the scene tools and ``run_python`` (the CLI passes
     its own ``run_python`` this way). ``sleep`` waits before the agent retries a request.
@@ -270,49 +297,106 @@ async def build_services(
 
     Raises:
         ConfigError: the active profile is missing or names no usable model.
-        ProviderError: the provider could not list its models.
+        ProviderError: the provider could not list its models. If it wants a key, the message also says
+            why a saved one was not sent.
     """
     profile = settings.profile()
+    key_problem = profile.key_status(environ).problem
     resources: list[AsyncClosable] = []
-    python = executor if settings.allow_python_in_kit else None
+    python = executor if settings.allow_python or settings.allow_python_in_kit else None
     if system_prompt is None:
         system_prompt = kit_system_prompt(
             python=python is not None,
             window=approval is not None,
             usual_file=not os.environ.get(SETTINGS_PATH_VARIABLE, "").strip(),
         )
-    if approval is None:
-        approval = RuleApproval(settings.approval_without_window)
     try:
         provider = provider_factory(profile.resolved_config(environ))
         resources.append(provider)
-        model = await choose_model(provider, profile)
+        try:
+            model = await choose_model(provider, profile)
+        except ProviderError as error:
+            if not key_problem or error.kind is not ProviderErrorKind.AUTH:
+                raise
+            text = f"{error.message.rstrip('.')}. {key_problem}"
+            raise ProviderError(error.kind, text, status=error.status, retryable=error.retryable) from error
         tools, hub = await build_tools(settings, scene, python, extra_tools)
         if hub is not None:
             resources.append(hub)
-        agent_settings = AgentSettings(
+        connected = _Connected(
+            provider=provider,
             model=model,
+            tools=tools,
+            hub=hub,
+            approval=approval,
+            scene=scene,
             system_prompt=system_prompt,
-            budgets=settings.budgets,
-            context_window=profile.context_window,
+            sleep=sleep,
+            activity_log=activity_log,
+            environ=environ,
+            notice=key_problem,
         )
-        record = activity_record(settings, model, activity_log, environ)
-        watched = record.watch_provider(provider)
-
-        def build_loop(tools: Sequence[Tool]) -> AgentLoop:
-            return ToolCallingAgentLoop(
-                watched, tools, approval, scene, agent_settings, sleep=sleep, on_call=record.on_call
-            )
-
-        if hub is None:
-            names = tuple(tool.spec.name for tool in tools)
-            loop, list_names = build_loop(tools), lambda: names
-        else:
-            loop = _LoopWithMcp(build_loop, tools, hub)
-            list_names = loop.tool_names
-        loop = record.watch_loop(loop)
+        return connected.services(settings)
     except BaseException:
         await close_resources(reversed(resources))
         raise
-    status = StatusProbe(provider, model, hub)
-    return Services(loop, f"{profile.name}: {model}", tuple(reversed(resources)), list_names, model, status)
+
+
+@dataclass(frozen=True, slots=True)
+class _Connected:
+    """What a graph keeps while it is connected, and the agent loop over it for the settings of the moment.
+
+    ``Services`` hold this object, and it does not know them: a cycle would keep the provider and the approval
+    prompt in memory after closing, until the garbage collector runs.
+    """
+
+    provider: ChatProvider
+    model: str
+    tools: tuple[Tool, ...]
+    hub: McpHub | None
+    approval: ApprovalGate | None
+    scene: SceneGateway | None
+    system_prompt: str
+    sleep: Sleep
+    activity_log: ActivityLog
+    environ: Mapping[str, str] | None
+    notice: str
+
+    def services(self, settings: AppSettings) -> Services:
+        """See ``Services.with_settings``."""
+        profile, scene, sleep, hub = settings.profile(), self.scene, self.sleep, self.hub
+        agent_settings = AgentSettings(
+            model=self.model,
+            system_prompt=self.system_prompt,
+            budgets=settings.budgets,
+            temperature=profile.temperature,
+            context_window=profile.context_window,
+            max_output_tokens=profile.max_output_tokens,
+        )
+        gate = self.approval or RuleApproval(settings.approval_without_window)
+        record = activity_record(settings, self.model, self.activity_log, self.environ)
+        watched = record.watch_provider(self.provider)
+
+        def build_loop(tools: Sequence[Tool]) -> AgentLoop:
+            return ToolCallingAgentLoop(
+                watched, tools, gate, scene, agent_settings, sleep=sleep, on_call=record.on_call
+            )
+
+        if hub is None:
+            names = tuple(tool.spec.name for tool in self.tools)
+            loop, list_names = build_loop(self.tools), lambda: names
+        else:
+            _limit_start(hub, settings)
+            loop = _LoopWithMcp(build_loop, self.tools, hub)
+            list_names = loop.tool_names
+        return Services(
+            record.watch_loop(loop),
+            description=f"{profile.name}: {self.model}",
+            resources=(self.provider,) if hub is None else (hub, self.provider),
+            list_tool_names=list_names,
+            model=self.model,
+            status=StatusProbe(self.provider, self.model, hub),
+            stage_changes=StageChanges.ASK if self.approval is None else settings.stage_changes,
+            notice=self.notice,
+            with_settings=self.services,
+        )

@@ -35,6 +35,7 @@ from ...agent.approval import (
     ApprovalRequest,
     RuleApproval,
     SessionApproval,
+    StageChanges,
 )
 from ...agent.events import (
     CUT_TEXTS,
@@ -613,6 +614,21 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
         self.assertEqual(await gate.request(request), ApprovalDecision.APPROVED)
         gate.close()
         self.assertEqual(await gate.request(request), ApprovalDecision.DENIED)
+
+    async def test_the_setting_answers_without_a_prompt(self) -> None:
+        """``stage_changes``: ``approve-writes`` for a plain edit, and ``deny-all`` for every call."""
+        session = SessionApproval()
+        gate = KitApprovalGate(session)
+        edit = ApprovalRequest("call-10", "apply_scene_ops", ToolEffect.WRITE, "1 scene op", "{}")
+        code = ApprovalRequest("call-11", "run_python", ToolEffect.EXTERNAL, "print(1)", "{}")
+        session.follow(StageChanges.APPROVE_WRITES)
+        decision = await asyncio.wait_for(gate.request(edit), timeout=10)
+        self.assertEqual(decision, ApprovalDecision.APPROVED)
+        session.follow(StageChanges.DENY_ALL)
+        for request in (edit, code):
+            decision = await asyncio.wait_for(gate.request(request), timeout=10)
+            self.assertEqual(decision, ApprovalDecision.AUTO_DENIED)
+        gate.close()
 
     async def test_closing_the_prompt_denies_the_call(self) -> None:
         """Closing the prompt window counts as DENIED and the tool never runs."""

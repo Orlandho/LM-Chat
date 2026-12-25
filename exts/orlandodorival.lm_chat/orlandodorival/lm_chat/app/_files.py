@@ -121,6 +121,23 @@ def content_digest(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
+UNREADABLE = "unreadable"
+"""What ``file_digest`` gives for a file that is there and cannot be read now. No digest is like it."""
+
+
+def file_digest(path: Path) -> str | None:
+    """The digest of what ``path`` holds now, None if there is no file, or ``UNREADABLE``.
+
+    For who asks often whether a file changed: it logs nothing. Who reads the file next says what is wrong.
+    """
+    try:
+        return content_digest(retry_while_locked(path.read_bytes))
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return UNREADABLE
+
+
 def _reason(action: str, path: Path, exc: OSError) -> str:
     reason = exc.strerror or str(exc)
     _LOG.warning("cannot %s %s: %s", action, path, reason)
@@ -334,6 +351,27 @@ def _take_back(path: Path, line: bytes, end: FileEnd) -> None:
         left = handle.read()
         if left and line.startswith(left):
             handle.truncate(end.size)
+
+
+def was_open_to_others(path: Path) -> bool:
+    """Whether the permissions let other users read or write the file, where they mean something.
+
+    If the file is of this user, it is closed to the others again. In Windows the folder of the user's
+    profile says who can. Some file systems keep no permissions, such as one of Windows in WSL: there every
+    file looks open, and a new one would too.
+    """
+    if sys.platform == "win32":
+        return False
+    try:
+        found = path.stat()
+        if not found.st_mode & 0o077:
+            return False
+        if found.st_uid != os.geteuid():
+            return True
+        path.chmod(FILE_MODE)
+        return not path.stat().st_mode & 0o077
+    except OSError:
+        return False
 
 
 def remove_stale_temp_files(directory: Path) -> int:

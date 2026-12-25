@@ -22,6 +22,14 @@ A model that is not there yet (LMCHAT-105)
     Each reason why there is no connection is a warning once, not at every try, and the status changes
     only when the reason does. Then one line says that it is connected.
 
+Settings that change while the window is open (LMCHAT-126)
+    ``ServiceFactory.in_use`` has the settings that a graph is built with, if they are those of the user.
+    Before each message, ``Connection`` asks it what changed in the files, tells the user, and uses it: with
+    the same connection for limits and approvals, and with a new one for another model or other MCP servers.
+    The message then waits for that connection. ``app.settings_in_use`` has the rules: what allows more waits
+    for the next start, or for ``apply_click`` and ``use_waiting``. Those two are what the settings panel of
+    this window calls, and the only way to more permission while the window is open.
+
 Closing
     ``close`` and a new ``connect`` cancel the try that runs and the next ones. A graph that is half
     built then closes what it has (``build_services``), and the next graph is built only when that one and
@@ -43,6 +51,8 @@ from ..domain.errors import LMChatError, ProviderError
 from .activity import flat_line
 from .chat import CONNECTING, ChatController
 from .compose import NoModelsError, Services, Sleep, close_resources
+from .settings import SettingsEdit, SettingsLoad, SettingsStore
+from .settings_in_use import SettingsInUse, Waiting
 
 __all__ = ["RETRY_WAIT_MAX_S", "RETRY_WAIT_S", "Connection", "ServiceFactory"]
 
@@ -57,6 +67,11 @@ _MAX_REASONS = 5  # an error text can hold a time or a request number: each one 
 
 class ServiceFactory(Protocol):
     """Builds the agent graph around the host's approval gate."""
+
+    @property
+    def in_use(self) -> SettingsInUse | None:
+        """The settings of the user that ``build`` takes, which can change later. None: they are fixed."""
+        return None
 
     async def build(self, approval: ApprovalGate | None) -> Services:
         """Build every service. On failure, release what was built and raise.
@@ -107,6 +122,8 @@ class Connection:
         self._reasons: set[str] = set()  # why there is no connection, as logged since the last one
         self._reason = ""  # that of the last try
         self._closing: asyncio.Task[None] | None = None
+        controller.before_message = self.follow_settings
+        controller.on_ask_again = self._ask_again
 
     @property
     def services(self) -> Services | None:
@@ -185,10 +202,19 @@ class Connection:
             await close_resources(services.resources)
             return
         self._end_retries()
-        self._services = services
         if self._reasons:
             _LOG.info("LM-Chat is connected now: %s", flat_line(services.description))
-        self._controller.attach(services.loop, services.description)
+        if (in_use := factory.in_use) is not None and services.with_settings is not None:
+            # A change that needs no other connection can have come while this try ran, also "Ask again".
+            services = services.with_settings(in_use.settings)
+        self._use(services)
+        if services.notice:
+            self._controller.notify(services.notice)
+        self._follow()  # also for a message that waits: its turn has not begun
+
+    def _use(self, services: Services) -> None:
+        self._services = services
+        self._controller.attach(services.loop, services.description, services.stage_changes)
 
     def _counts(self, number: int) -> bool:
         """Whether the result of a try for that ``connect`` is still wanted."""
@@ -226,6 +252,101 @@ class Connection:
         if self._try is None or self._try.done():
             self._try = self._start(self._build(self._factory, self._number))
         await asyncio.shield(self._try)
+
+    # Settings that change
+
+    @property
+    def _in_use(self) -> SettingsInUse | None:
+        return None if self._factory is None or self._closing is not None else self._factory.in_use
+
+    def follow_settings(self) -> None:
+        """Look whether the settings changed, tell the user, and use it as ``app.settings_in_use`` says.
+
+        This happens before each message. The settings panel can also call it, when it opens or saved a key,
+        so that ``waiting`` and the connection are those of now. It gives no permission. Nothing happens while
+        a turn runs: a turn ends with the settings that it began with.
+        """
+        if not self._controller.busy:
+            self._follow()
+
+    def _follow(self) -> None:
+        """As ``follow_settings``, for who knows that no turn runs."""
+        in_use = self._in_use
+        if in_use is None or (change := in_use.look()) is None:
+            return
+        for text in change.notices:
+            self._controller.notify(text)
+        services = self._services
+        if change.reconnect:
+            self._connect_again()
+        elif change.changed and services is not None and services.with_settings is not None:
+            self._use(services.with_settings(in_use.settings))
+        # Without services, the next try to connect builds with them.
+
+    def _connect_again(self) -> None:
+        """``connect`` with the same factory. A message that is sent now waits for the first try."""
+        if self._factory is not None:
+            self.connect(self._factory)
+            self._controller.not_connected(CONNECTING, self._first_try)
+
+    async def _first_try(self) -> None:
+        if self._try is not None:
+            await asyncio.shield(self._try)
+
+    def _ask_again(self) -> None:
+        if (in_use := self._in_use) is not None:
+            in_use.ask_again()
+
+    @property
+    def waiting(self) -> tuple[Waiting, ...]:
+        """What the settings files say and this window does not use, for the settings panel to show.
+
+        Each one has a sentence for the user. ``use_waiting`` takes one of them, unless its ``with_click`` is
+        False. It is as of the last look (``follow_settings``).
+        """
+        return () if (in_use := self._in_use) is None else in_use.waiting
+
+    def apply_click(self, edit: SettingsEdit) -> SettingsLoad:
+        """Write what the user applied in the settings panel of this window, and use all of it here.
+
+        It takes the place of ``SettingsStore.change``: the same ``edit``, result and errors. What ``edit``
+        allows more then counts in this window without a new start: ``stage_changes``, also after "Ask again",
+        Python, an MCP server. That is all that the click gives, exactly as it is in ``edit``. What another
+        program wrote into the file is not given by it, and still waits (``waiting``). Nor does an ``edit``
+        that changes nothing in the file give anything: ``use_waiting`` is for what is there already.
+
+        It counts at once, or from the next message if a turn runs. ``save_history`` counts from the next
+        start, and a notice says so. Other programs that are open follow the rule for a change of the file.
+
+        **Who may call it:** the settings panel, from the click of the user on Apply, after the second click
+        for what takes protection away. Nothing else: no tool, no MCP message, no text of a model, no timer
+        and no start. It is a way to more permission, so a caller that a model can reach would let the model
+        approve its own calls. No tool gets this object, and a test checks who names this method.
+
+        Raises:
+            ConfigError: nothing was written, and nothing changed. The message is for the user.
+        """
+        in_use = self._in_use
+        if in_use is None:  # nothing here uses the file, so there is nothing to allow
+            return SettingsStore().change(edit)
+        load = in_use.apply_click(edit)
+        self._clicked()
+        return load
+
+    def use_waiting(self, waiting: Waiting) -> None:
+        """Use one thing of ``waiting`` in this window, because the user clicked on it.
+
+        For a permission that is in the file already, so that there is nothing to write: somebody edited the
+        file by hand, another program changed it, or the user pressed "Ask again" here. The rules of
+        ``apply_click`` count, also about who may call it.
+        """
+        if (in_use := self._in_use) is not None:
+            in_use.use_waiting(waiting)
+            self._clicked()
+
+    def _clicked(self) -> None:
+        self._controller.approve_again()
+        self.follow_settings()  # or before the next message, if a turn runs
 
     def _end_retries(self) -> None:
         """No more tries: the last one connected, or failed in a way that waiting cannot change."""
