@@ -298,7 +298,7 @@ def test_a_file_gives_no_more_than_each_one_of_its_fields_allows(tmp_path: Path)
 def test_no_code_that_a_model_or_a_client_reaches_changes_the_settings() -> None:
     """Only the logic of the window does, for a click. The chat, the command line and the servers do not.
 
-    ``app.connection`` has one method for it, ``apply_click``. A test in ``test_open_window`` checks who names it.
+    ``app.connection`` has one method for it, ``apply_click``. ``test_open_window`` checks who names that.
     """
     changes = {"change", "change_file", "switch_live_server"}
     callers = {
