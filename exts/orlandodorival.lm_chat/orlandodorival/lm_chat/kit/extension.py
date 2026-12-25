@@ -412,6 +412,7 @@ class LMChatExtension(omni.ext.IExt):
             use_waiting=self._connection.use_waiting,
             refuses_temperature=self._connection.refuses_temperature,
         )
+        self._connection.on_mcp_servers = self._settings.mcp_servers_changed
         self._window = ChatWindow(self._controller, approval=approval, settings=self._settings)
         self._live_panel = LivePanel(self._live, self._window.show_other_ais)
         self._live.bind_view(self._live_panel)
