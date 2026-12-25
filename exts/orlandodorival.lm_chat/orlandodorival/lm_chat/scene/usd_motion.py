@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from pxr import Usd, UsdPhysics
 
 from ..domain.scene import AddJoint, Animate, MotionOp, React, SceneOp, SetPhysics, SetScript
-from .usd_animation import keyed_attributes, moves_by_keys, plan_animation
+from .usd_animation import has_keys, keyed_attributes, moves_by_keys, plan_animation
 from .usd_author import Plan, is_kinematic, simulated_body
 from .usd_logic import logic_of, plan_reaction, plan_script, reaction_path
 from .usd_physics import nothing_holds, physics_of, plan_joint, plan_physics
@@ -63,7 +63,12 @@ def motion_of(prim: Usd.Prim) -> tuple[str, ...]:
 
 def moving_prims(stage: Usd.Stage) -> list[Usd.Prim]:
     """The bodies of the scene that are not static, and the prims with keys for their transform."""
-    return [prim for prim in stage.Traverse() if prim.HasAPI(UsdPhysics.RigidBodyAPI) or moves_by_keys(prim)]
+    keys = has_keys(stage)
+    return [
+        prim
+        for prim in stage.Traverse()
+        if prim.HasAPI(UsdPhysics.RigidBodyAPI) or (keys and moves_by_keys(prim))
+    ]
 
 
 def needs_physics(stage: Usd.Stage) -> bool:

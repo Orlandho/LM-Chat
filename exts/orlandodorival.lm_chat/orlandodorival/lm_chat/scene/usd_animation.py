@@ -150,6 +150,11 @@ def keyed_attributes(prim: Usd.Prim) -> list[tuple[Usd.Attribute, list[float]]]:
     return found
 
 
+def has_keys(stage: Usd.Stage) -> bool:
+    """Whether anything in the scene has keys. To ask each prim of a large scene takes much longer."""
+    return any(layer.ListAllTimeSamples() for layer in stage.GetUsedLayers())
+
+
 def moves_by_keys(prim: Usd.Prim) -> bool:
     """Whether keys move ``prim`` itself: its translate, its rotation or its scale."""
     return bool(prim.IsA(UsdGeom.Xformable)) and UsdGeom.Xformable(prim).TransformMightBeTimeVarying()

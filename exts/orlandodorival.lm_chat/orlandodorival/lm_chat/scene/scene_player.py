@@ -37,7 +37,7 @@ import numbers
 import sys
 import time
 import traceback
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, NoReturn, TypeAlias, cast
 
@@ -48,7 +48,7 @@ from ..domain.scene import TRANSFORM_FIELDS, AttrValue, ProgramTrial
 from ..domain.values import Vec3
 from .programs import Program
 from .session_argument import error_text
-from .usd_animation import TRANSFORM_PREFIX, moves_by_keys
+from .usd_animation import TRANSFORM_PREFIX, has_keys, keyed_attributes, moves_by_keys
 from .usd_author import as_vec3, center_of, simulated_body, size_of
 from .usd_logic import Reaction, programs_in, reactions_in
 from .usd_motion import moving_prims
@@ -710,11 +710,22 @@ class _Seen:
     most_scaled: float = 0.0
 
 
+@dataclass(slots=True)
+class _Keyed:
+    """An attribute with keys that is not a part of a transform: a color, a size, a light."""
+
+    attribute: Usd.Attribute
+    path: str  # also when its prim is gone
+    first: object
+    changed: bool = False
+
+
 class Watcher:
     """Looks at the objects that can move, from the start of the scene, and says which ones did.
 
     They are the bodies, what has keys for its transform, and what reacts. What a program moves is only known
-    once it did (``_moved_by_logic``), so for a scene with one the first place of every object is kept.
+    once it did (``_moved_by_logic``), so for a scene with one the first place of every object is kept. The
+    other values that have keys are looked at too: a lamp that only changes its color does work.
     """
 
     def __init__(self, stage: Usd.Stage, pose_of: PoseOf = _nowhere) -> None:
@@ -726,6 +737,8 @@ class Watcher:
         reactions, _ = reactions_in(stage)
         for prim in (*moving_prims(stage), *(reaction.target for reaction in reactions)):
             self._note(prim)
+        others = itertools.islice(_other_keys(stage), MAX_WATCHED)
+        self._keyed = [_Keyed(one, str(one.GetPath()), one.Get(self._places.time)) for one in others]
         self._has_programs = bool(programs_in(stage))
         if self._has_programs:
             cache = UsdGeom.XformCache(self._places.time)
@@ -761,6 +774,9 @@ class Watcher:
             for path in _moved_by_logic(self._stage):
                 if path not in self._seen and (prim := self._stage.GetPrimAtPath(path)):
                     self._note(prim)
+        for keyed in self._keyed:
+            if not keyed.changed and keyed.attribute:
+                keyed.changed = keyed.attribute.Get(places.time) != keyed.first
         for path, seen in self._seen.items():
             if not seen.prim:  # a program can take a prim away and bring it back
                 seen.prim = self._stage.GetPrimAtPath(path)
@@ -775,8 +791,8 @@ class Watcher:
             seen.most_scaled = max(seen.most_scaled, math.dist(seen.first_scale, seen.last_scale))
 
     def report(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """The lines of what moved, and the paths of what did not."""
-        moved: list[str] = []
+        """The lines of what moved or changed by its keys, and the paths of what did not move."""
+        moved = [f"{keyed.path} changed with its keys" for keyed in self._keyed if keyed.changed]
         still: list[str] = []
         for path, seen in self._seen.items():
             parts = [part for part in (_move_text(seen), _turn_text(seen), _scale_text(seen)) if part]
@@ -825,6 +841,16 @@ def _angle(first: Gf.Rotation, second: Gf.Rotation) -> float:
     """How many degrees apart two rotations are, from 0 to 180."""
     angle = abs(float((first.GetInverse() * second).GetAngle())) % 360
     return min(angle, 360 - angle)
+
+
+def _other_keys(stage: Usd.Stage) -> Iterator[Usd.Attribute]:
+    """The attributes with keys that are not a part of a transform."""
+    if not has_keys(stage):
+        return
+    for prim in stage.Traverse():
+        for attribute, _ in keyed_attributes(prim):
+            if not str(attribute.GetName()).startswith(TRANSFORM_PREFIX):
+                yield attribute
 
 
 def _moved_by_logic(stage: Usd.Stage) -> list[Sdf.Path]:

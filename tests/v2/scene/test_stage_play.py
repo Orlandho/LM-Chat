@@ -129,6 +129,15 @@ def tremor(seconds: float) -> float:
     return 0.1 * (seconds % 2)
 
 
+def test_what_only_changes_its_color_or_its_size_works_too(usd: UsdApi, stage: Stage) -> None:
+    color = Animate(BALL, "primvars:displayColor", (0, 1), ((1, 0, 0), (0, 1, 0)))
+    size = Animate(CUBE, "size", (0, 1, 2), (2, 5, 2))
+    same = Animate(BALL, "radius", (0, 1), (1, 1))
+    report = play(usd, stage, 2, color, size, same)
+    paths = (f"{CUBE}.size", f"{BALL}.primvars:displayColor")
+    assert report == PlayReport(2, tuple(f"{path} changed with its keys" for path in paths))
+
+
 @pytest.mark.parametrize(
     ("degrees", "line"),
     [

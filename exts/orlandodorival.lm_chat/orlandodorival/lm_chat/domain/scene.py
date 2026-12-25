@@ -331,7 +331,7 @@ MAX_SCRIPT_CHARS = 100_000
 class SetScript:
     """Keep a Python program in the scene, at a prim of its own. LM Chat runs it while the scene plays.
 
-    It takes the place of a program that is there already. What a program is: ``scene.scene_program``.
+    It takes the place of a program that is there already. What a program is: ``scene.scene_player``.
     """
 
     path: str
