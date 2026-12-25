@@ -26,6 +26,7 @@ from orlandodorival.lm_chat.domain import (
     SceneOp,
     SceneSnapshot,
     SnapshotLimits,
+    ValuesBefore,
 )
 from orlandodorival.lm_chat.scene.gateway import SceneGateway
 
@@ -79,6 +80,9 @@ class FakeScene(SceneGateway):
         self.audit_limits: list[AssetAuditLimits] = []
         self.missing_assets = MISSING_ASSETS
         self.fail_with: SceneError | None = None
+        self.before: tuple[ValuesBefore, ...] = ()
+        self.before_fails: Exception | None = None
+        self.read_before: list[tuple[SceneOp, ...]] = []
 
     def _maybe_fail(self) -> None:
         if self.fail_with is not None:
@@ -116,6 +120,12 @@ class FakeScene(SceneGateway):
     def layer_stack(self) -> LayerStackReport:
         self._maybe_fail()
         return LAYER_STACK
+
+    def values_before(self, ops: Sequence[SceneOp]) -> tuple[ValuesBefore, ...]:
+        self.read_before.append(tuple(ops))
+        if self.before_fails is not None:
+            raise self.before_fails
+        return self.before
 
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
         self._maybe_fail()

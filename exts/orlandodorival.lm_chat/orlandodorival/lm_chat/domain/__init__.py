@@ -27,7 +27,7 @@ from .events import (
     ToolCallDelta,
     Usage,
 )
-from .messages import BlockKind, ContentBlock, Message, ReasoningBlock, Role, ToolCall, ToolResult
+from .messages import BlockKind, ContentBlock, CutBy, Message, ReasoningBlock, Role, ToolCall, ToolResult
 from .scene import (
     ApplyResult,
     AssetAuditLimits,
@@ -44,6 +44,7 @@ from .scene import (
     MissingAsset,
     MissingAssetsReport,
     MovePrim,
+    OldValue,
     PrimDetail,
     PrimQuery,
     PrimSummary,
@@ -54,6 +55,7 @@ from .scene import (
     SnapshotLimits,
     UncheckedAsset,
     UncheckedReason,
+    ValuesBefore,
 )
 from .tools import ToolChoice, ToolChoiceMode, ToolEffect, ToolSpec
 from .values import JsonObject, JsonValue, Vec3, parse_json_object
@@ -70,6 +72,7 @@ __all__ = [
     "ConfigError",
     "ContentBlock",
     "CreatePrim",
+    "CutBy",
     "DeletePrims",
     "Done",
     "FinishReason",
@@ -83,6 +86,7 @@ __all__ = [
     "MissingAsset",
     "MissingAssetsReport",
     "MovePrim",
+    "OldValue",
     "PrimDetail",
     "PrimNotFoundError",
     "PrimQuery",
@@ -118,6 +122,7 @@ __all__ = [
     "UncheckedAsset",
     "UncheckedReason",
     "Usage",
+    "ValuesBefore",
     "Vec3",
     "parse_json_object",
 ]

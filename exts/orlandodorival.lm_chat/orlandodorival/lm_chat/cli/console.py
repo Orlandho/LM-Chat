@@ -20,13 +20,16 @@ either, for the same reason: ``report_unsaved`` says how many changes are lost.
 An existing file other than the stage file is replaced only with ``--overwrite`` (the
 option, or ``/save --overwrite FILE``), or when this session wrote it and nothing else
 has changed it since.
+
+Before each message the console calls ``before_turn``, with which ``cli.main`` looks whether the settings
+changed (LMCHAT-126). If it raises, the message is not sent, and the object ``not_sent`` of ``--json`` has it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from enum import Enum
 from pathlib import Path
 from typing import Any, TextIO, TypeVar
@@ -44,6 +47,7 @@ from .session import StageSession
 from .terminal import LineReader
 
 T = TypeVar("T")
+BeforeTurn = Callable[[], Coroutine[Any, Any, None]]
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -112,7 +116,11 @@ _CONNECTION_TEXTS = {
 def status_text(status: AgentStatus) -> str:
     """``status`` for a person, one thing on each line."""
     why = f" ({status.why})" if status.why else ""
-    servers = [f"{one_line(name)} {'runs' if runs else 'does not run'}" for name, runs in status.mcp_servers]
+    not_yet = status.mcp_servers_starting
+    servers = [
+        f"{one_line(name)} {'runs' if runs else 'is still starting' if name in not_yet else 'does not run'}"
+        for name, runs in status.mcp_servers
+    ]
     unsaved = {True: "yes", False: "no", None: "not known"}[status.unsaved_changes]
     return (
         f"Model {one_line(status.model)}: {_CONNECTION_TEXTS[status.connection]}{why}\n"
@@ -135,6 +143,7 @@ class Console:
         save_as: Path | None = None,
         overwrite: bool = False,
         prompt: str = PROMPT,
+        before_turn: BeforeTurn | None = None,
     ) -> None:
         self._session = session
         self._reader = reader
@@ -144,6 +153,7 @@ class Console:
         self._save_as = save_as
         self._overwrite = overwrite
         self._prompt_text = prompt
+        self._before_turn = before_turn
         self._written: dict[Path, tuple[int, int]] = {}  # files this session exported, with their stamps
         self._exported: tuple[str, Path] | None = None  # the content last exported, and where
         self._current: asyncio.Future[Any] | None = None
@@ -191,6 +201,8 @@ class Console:
 
     async def turn(self, text: str) -> TurnOutcome:
         """Run one turn for ``text``; the sink prints it as it goes."""
+        if self._before_turn is not None and (outcome := await self._not_started(self._before_turn, text)):
+            return outcome
         self._marks.append(_Mark.NEUTRAL)
         self._before_turns.append(self._unsaved.made)
         try:
@@ -211,6 +223,19 @@ class Console:
         if finished.no_answer or finished.reason is not TurnEndReason.COMPLETED:
             return TurnOutcome.INCOMPLETE
         return TurnOutcome.ANSWERED
+
+    async def _not_started(self, before_turn: BeforeTurn, text: str) -> TurnOutcome | None:
+        """Call ``before_turn``. None: the turn for ``text`` can start. Else how it ended."""
+        try:
+            await self._guarded(before_turn())
+        except _Interrupted:
+            self._sink.notice("not_sent", "[the message was not sent]", text=text)
+            return TurnOutcome.INTERRUPTED
+        except LMChatError as error:
+            message = f"lmchat: error: {str(error).rstrip('.')}. The message was not sent; send it again."
+            self._sink.notice("not_sent", message, text=text)
+            return TurnOutcome.FAILED
+        return None
 
     def _handle(self, event: AgentEvent) -> None:
         """Count the calls that changed the stage, and pass every event on."""

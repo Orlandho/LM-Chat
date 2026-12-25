@@ -183,7 +183,7 @@ async def test_a_port_that_is_taken_is_told_and_can_be_tried_again(
         await kit.settled()
         assert kit.view.state.on
         assert kit.view.state.status.startswith("Not running. The MCP server cannot use port ")
-        assert '"port" in "live_server"' in kit.view.state.status
+        assert "press the gear, and open the tab MCP" in kit.view.state.status
         assert "is not running" in caplog.text
     kit.live.switch(on=False)
     kit.live.switch(on=True)
@@ -371,6 +371,43 @@ async def test_a_view_that_fails_changes_nothing_for_the_others(
     await kit.settled()
     assert (await kit.ask(kit.request())).status == 200
     assert "could not update the section" in caplog.text
+
+
+@pytest.mark.parametrize("stage_changes", ["ask", "approve-writes", "deny-all"])
+async def test_no_setting_of_the_chat_answers_for_the_user(kit: Kit, stage_changes: str) -> None:
+    """Each change of another AI is a question and a click, whatever the file says (LMCHAT-124)."""
+    permissions = {
+        "stage_changes": stage_changes,
+        "approval_without_window": "approve-writes",
+        "allow_python": True,
+        "file_server": {"allow_writes": True},
+    }
+    live_server = {"enabled": True, "port": 0}
+    kit.settings.write_text(
+        json.dumps({"schema_version": 2, "live_server": live_server, **permissions}), "utf-8"
+    )
+    kit.live.start()
+    await kit.settled()
+    lid: JsonObject = {"ops": [CREATE_LID]}
+    for count, (arguments, approve) in enumerate([(MAKE_CRATE, False), (lid, True)], start=1):
+        call = modern(kit.port, "tools/call", {"name": "apply_scene_ops", "arguments": arguments})
+        asking = asyncio.create_task(kit.ask(call.replace(TOKEN.encode(), kit.token.encode(), 1)))
+        await kit.user.answers(approve=approve, count=count)
+        assert ((await asking).text == DENIED_TEXT) is not approve
+    assert kit.stages.crates() == [False, False]
+
+
+async def test_without_a_window_a_port_that_is_taken_sends_the_user_to_the_file(kit: Kit) -> None:
+    """There is no gear to press."""
+    kit.live.bind_view(None)
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        kit.write(enabled=True, port=other.getsockname()[1])
+        kit.live.start()
+        await kit.settled()
+    assert '"port" in "live_server"' in kit.live.state.status
+    assert "gear" not in kit.live.state.status
 
 
 async def test_without_a_view_others_read_and_every_change_is_refused(kit: Kit) -> None:

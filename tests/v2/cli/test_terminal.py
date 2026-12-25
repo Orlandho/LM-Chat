@@ -5,14 +5,17 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
+import os
+import sys
 import threading
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalRequest, DecidedBy
+from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalRequest, DecidedBy, StageChanges
 from orlandodorival.lm_chat.cli.python_executor import CLI_PYTHON_HOST, StagePythonExecutor
 from orlandodorival.lm_chat.cli.session import open_stage
 from orlandodorival.lm_chat.cli.terminal import ApprovalPolicy, LineReader, TerminalApprovalGate, clean, short
@@ -26,6 +29,7 @@ WRITE = ApprovalRequest(
     "c1", "apply_scene_ops", ToolEffect.WRITE, "1 scene op(s):\n- create_prim /World/Crate", "{}"
 )
 EXTERNAL = ApprovalRequest("c2", "run_python", ToolEffect.EXTERNAL, "print('hi')", "{}")
+SCRIPT = replace(WRITE, must_ask="it sets an attribute that may hold code")
 
 Decisions = list[tuple[str, ApprovalDecision, str]]
 
@@ -35,6 +39,7 @@ def _gate(
     *,
     interactive: bool = True,
     policy: ApprovalPolicy = ApprovalPolicy.ASK,
+    stage_changes: StageChanges = StageChanges.ASK,
 ) -> tuple[TerminalApprovalGate, io.StringIO, Decisions]:
     out = io.StringIO()
     seen: Decisions = []
@@ -43,9 +48,23 @@ def _gate(
         seen.append((request.call_id, decision, source))
 
     gate = TerminalApprovalGate(
-        LineReader(io.StringIO(answers)), out, interactive=interactive, policy=policy, on_decision=record
+        LineReader(io.StringIO(answers)),
+        out,
+        interactive=interactive,
+        policy=policy,
+        stage_changes=stage_changes,
+        on_decision=record,
     )
     return gate, out, seen
+
+
+async def _answers(
+    gate: TerminalApprovalGate, *requests: ApprovalRequest
+) -> list[tuple[ApprovalDecision, DecidedBy]]:
+    """The decision about each request, and who or what the gate says that made it."""
+    told: list[DecidedBy] = []
+    decisions = [await gate.request(replace(request, tell=told.append)) for request in requests]
+    return list(zip(decisions, told, strict=True))
 
 
 @pytest.mark.parametrize(
@@ -89,7 +108,7 @@ async def test_without_a_terminal_every_call_is_denied() -> None:
     assert await gate.request(EXTERNAL) is ApprovalDecision.AUTO_DENIED
     assert [s[2] for s in seen] == ["no_terminal", "no_terminal"]
     assert "pass --approve-writes" in out.getvalue()
-    assert "Approve?" not in out.getvalue()
+    assert "Approve " not in out.getvalue()
 
 
 async def test_approve_writes_still_asks_for_external_calls() -> None:
@@ -154,6 +173,88 @@ async def test_an_answer_for_all_is_the_user_s_and_then_the_session_s() -> None:
     for _ in range(2):
         await gate.request(replace(WRITE, tell=told.append))
     assert told == [DecidedBy.USER, DecidedBy.SESSION]
+
+
+# ``stage_changes`` of the settings file (LMCHAT-124)
+
+FILE_APPROVES = (ApprovalDecision.APPROVED, DecidedBy.SETTING_APPROVE_WRITES)
+FILE_DENIES = (ApprovalDecision.AUTO_DENIED, DecidedBy.SETTING_DENY_ALL)
+USER_APPROVES = (ApprovalDecision.APPROVED, DecidedBy.USER)
+USER_DENIES = (ApprovalDecision.DENIED, DecidedBy.USER)
+NOBODY_TO_ASK = (ApprovalDecision.AUTO_DENIED, DecidedBy.NO_TERMINAL)
+
+
+async def test_the_file_approves_plain_changes_and_the_rest_asks() -> None:
+    gate, out, seen = _gate("y\nn\ny\n", stage_changes=StageChanges.APPROVE_WRITES)
+    answers = await _answers(gate, WRITE, SCRIPT, SCRIPT, EXTERNAL, WRITE)
+    assert answers == [FILE_APPROVES, USER_APPROVES, USER_DENIES, USER_APPROVES, FILE_APPROVES]
+    assert [source for _, _, source in seen] == ["policy", "user", "user", "user", "policy"]
+    assert out.getvalue().count("Approve ") == 3
+    assert "[approved: stage_changes in the settings file]" in out.getvalue()
+    assert f"but this one always asks: {SCRIPT.must_ask}." in out.getvalue()
+
+
+@pytest.mark.parametrize("answer", ["a", "all"])
+async def test_what_always_asks_with_the_file_has_no_answer_for_all(answer: str) -> None:
+    """What runs without asking is chosen in the file, and this is not part of it."""
+    gate, out, _seen = _gate(f"{answer}\n{answer}\n", stage_changes=StageChanges.APPROVE_WRITES)
+    assert await _answers(gate, SCRIPT, SCRIPT) == [USER_DENIES, USER_DENIES]
+    assert "[a]ll" not in out.getvalue()
+
+
+async def test_the_terminal_asks_again_when_the_setting_goes_down() -> None:
+    """Also for a user who answered "a" before."""
+    gate, _out, seen = _gate("a\nn\n", stage_changes=StageChanges.ASK)
+    assert await gate.request(WRITE) is ApprovalDecision.APPROVED
+    gate.follow(StageChanges.ASK)  # another setting changed
+    assert await gate.request(WRITE) is ApprovalDecision.APPROVED
+    gate.follow(StageChanges.DENY_ALL)
+    assert await gate.request(WRITE) is not ApprovalDecision.APPROVED
+    gate.follow(StageChanges.ASK)
+    assert await gate.request(WRITE) is ApprovalDecision.DENIED
+    assert [decision for _call, decision, _source in seen][-1] is ApprovalDecision.DENIED
+
+
+@pytest.mark.parametrize("policy", [ApprovalPolicy.APPROVE_WRITES, ApprovalPolicy.DENY_ALL])
+async def test_a_setting_that_changes_says_nothing_against_an_option(policy: ApprovalPolicy) -> None:
+    gate, _out, _seen = _gate(policy=policy)
+    before = [await gate.request(request) for request in (WRITE, EXTERNAL)]
+    for setting in StageChanges:
+        gate.follow(setting)
+        assert [await gate.request(request) for request in (WRITE, EXTERNAL)] == before
+
+
+async def test_the_file_approves_plain_changes_with_nobody_to_ask_and_refuses_the_rest() -> None:
+    gate, out, seen = _gate("y\ny\n", interactive=False, stage_changes=StageChanges.APPROVE_WRITES)
+    answers = await _answers(gate, WRITE, SCRIPT, EXTERNAL)
+    assert answers == [FILE_APPROVES, NOBODY_TO_ASK, NOBODY_TO_ASK]
+    assert [source for _, _, source in seen] == ["policy", "no_terminal", "no_terminal"]
+    assert "Approve " not in out.getvalue()
+
+
+async def test_the_file_that_denies_never_asks() -> None:
+    gate, out, seen = _gate("y\ny\ny\n", stage_changes=StageChanges.DENY_ALL)
+    assert await _answers(gate, WRITE, SCRIPT, EXTERNAL) == [FILE_DENIES] * 3
+    assert [source for _, _, source in seen] == ["policy"] * 3
+    assert "Approve " not in out.getvalue()
+    assert "[denied: stage_changes in the settings file]" in out.getvalue()
+
+
+async def test_an_option_leaves_the_file_without_a_say() -> None:
+    gate, _out, _seen = _gate(policy=ApprovalPolicy.APPROVE_WRITES, stage_changes=StageChanges.DENY_ALL)
+    by_option = (ApprovalDecision.APPROVED, DecidedBy.OPTION_APPROVE_WRITES)
+    assert await _answers(gate, WRITE, SCRIPT) == [by_option, by_option]
+    gate, _out, _seen = _gate(policy=ApprovalPolicy.DENY_ALL, stage_changes=StageChanges.APPROVE_WRITES)
+    assert await _answers(gate, WRITE) == [(ApprovalDecision.AUTO_DENIED, DecidedBy.OPTION_DENY_ALL)]
+
+
+async def test_with_an_option_the_gate_does_not_look_at_the_setting() -> None:
+    policy = ApprovalPolicy.APPROVE_WRITES
+    gate, _out, _seen = _gate("y\n", policy=policy, stage_changes=StageChanges.DENY_ALL)
+    assert await _answers(gate, SCRIPT, EXTERNAL) == [
+        (ApprovalDecision.APPROVED, DecidedBy.OPTION_APPROVE_WRITES),
+        (ApprovalDecision.APPROVED, DecidedBy.USER),
+    ]
 
 
 async def test_prompt_text_from_the_model_is_cleaned() -> None:
@@ -259,3 +360,92 @@ def test_clean_and_short() -> None:
     long = short("x" * 500, limit=20)
     assert len(long) == 20
     assert long.endswith("...")
+
+
+class Screen(io.StringIO):
+    """Knows when a question is there."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asks = asyncio.Event()
+
+    def write(self, text: str) -> int:
+        if "[N]o: " in text:
+            self.asks.set()
+        return super().write(text)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no pty; ``msvcrt`` drops the keys there")
+async def test_what_was_typed_before_the_question_does_not_answer_it() -> None:
+    """A pasted text whose second line is a y must not run code that nobody has seen."""
+    keyboard, terminal = os.openpty()
+    screen = Screen()
+    with os.fdopen(terminal, encoding="utf-8") as typed:
+        reader = LineReader(typed)
+        gate = TerminalApprovalGate(reader, screen, interactive=True)
+        os.write(keyboard, b"make a crate\ny\ny\n")
+        assert await reader.readline() == "make a crate"
+        asking = asyncio.create_task(gate.request(EXTERNAL))
+        await screen.asks.wait()
+        await asyncio.sleep(0.1)
+        assert not asking.done()
+        os.write(keyboard, b"n\ny\n")
+        assert await asking is ApprovalDecision.DENIED
+    os.close(keyboard)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no pty; ``msvcrt`` drops the keys there")
+async def test_a_paste_that_the_terminal_does_not_hold_at_once_answers_nothing() -> None:
+    """The kernel holds some kilobytes. The rest of a long paste comes in as the lines before it are read."""
+    keyboard, terminal = os.openpty()
+    screen = Screen()
+    paste = b"make a crate\n" + b"y\n" * 60_000
+
+    def pastes() -> None:
+        with contextlib.suppress(OSError):  # closed at the end
+            for start in range(0, len(paste), 1024):
+                os.write(keyboard, paste[start : start + 1024])
+
+    writer = threading.Thread(target=pastes, daemon=True)
+    with os.fdopen(terminal, encoding="utf-8") as typed:
+        reader = LineReader(typed)
+        gate = TerminalApprovalGate(reader, screen, interactive=True)
+        writer.start()
+        assert await reader.readline() == "make a crate"
+        asking = asyncio.create_task(gate.request(EXTERNAL))
+        await asyncio.wait_for(screen.asks.wait(), 10)
+        await asyncio.sleep(0.3)
+        assert not writer.is_alive()
+        assert not asking.done()
+        os.write(keyboard, b"yes\n")
+        assert await asking is ApprovalDecision.APPROVED
+    os.close(keyboard)
+
+
+async def test_a_line_that_came_for_a_question_that_is_gone_answers_no_other_one() -> None:
+    """The user stopped the turn while a question waited, and its answer came after that."""
+    reads, line = threading.Event(), threading.Event()
+
+    class Typed(io.StringIO):
+        def readline(self, size: int = -1, /) -> str:
+            reads.set()
+            line.wait(5)
+            return super().readline(size)
+
+    screen = Screen()
+    gate = TerminalApprovalGate(LineReader(Typed("y\nn\n")), screen, interactive=True)
+    first = asyncio.create_task(gate.request(EXTERNAL))
+    await asyncio.to_thread(reads.wait, 5)
+    first.cancel()
+    await asyncio.gather(first, return_exceptions=True)
+    line.set()
+    await asyncio.sleep(0.1)
+    assert await gate.request(EXTERNAL) is ApprovalDecision.DENIED
+
+
+async def test_the_line_that_asks_names_what_it_is_about() -> None:
+    """Code can end with lines that look like the question about a plain change."""
+    gate, out, _ = _gate("n\n")
+    fake = "[approval] apply_scene_ops (WRITE): changes the stage in memory"
+    await gate.request(replace(EXTERNAL, summary=f"print(1)\n{fake}"))
+    assert out.getvalue().splitlines()[-1].startswith("Approve run_python? [y]es / [N]o: ")

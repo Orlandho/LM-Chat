@@ -27,7 +27,7 @@ client on another computer starts it over SSH, and how to use it in Docker. It t
 pip install mcp==2.4.0 usd-core==26.11   # the mcp-server extra in pyproject.toml
 export PYTHONPATH=<path-to-clone>/exts/orlandodorival.lm_chat
 python -m orlandodorival.lm_chat.mcp_server --stage scene.usda \
-    [--allow-writes] [--save-to out.usda [--save-on-exit]]
+    [--allow-writes | --read-only] [--save-to out.usda [--save-on-exit | --no-save-on-exit]] [--settings FILE]
 ```
 
 The client normally starts this command itself. Use absolute paths in its configuration.
@@ -62,6 +62,46 @@ On Windows the interpreter is `<path-to-venv>/Scripts/python.exe`.
 
 On a server or in a container it needs no home folder, no settings and no environment variables. Without a
 home folder, a path that starts with `~` is an error: write it in full.
+
+**What an AI may do: options and settings.** The server only reads, until you allow changes. You can do it for one
+server, with an option in the configuration of the client, or for all of them, in the
+[settings file](CONFIGURATION.md#settings-file-and-keys) that the chat uses too:
+
+```json
+{"schema_version": 2, "file_server": {"allow_writes": true, "save_on_exit": false}}
+```
+
+| Setting | Default | Options that win over it | What it does |
+|---|---|---|---|
+| `allow_writes` | `false` | `--allow-writes`, `--read-only` | Offers the tools that change the scene |
+| `save_on_exit` | `false` | `--save-on-exit`, `--no-save-on-exit` | Saves at the end what is not saved. Only for a server with `--save-to`; without it, nothing is saved, and it is no error |
+
+- **The risk of `allow_writes` in the settings:** every AI client that starts this server, for any scene, can then
+  change the scene in memory without a click in LM Chat. Whether the client asks you is up to the client. That
+  includes the changes that the window always asks about, such as the code of a Script Node. A file on
+  the disk changes only with `--save-to`, and only that file. To let one client change one scene, use the option
+  `--allow-writes` instead. Use `--read-only` where a server must never change anything.
+- **The order:** the option, then the settings file, then the default. The file is the one of `--settings FILE`, else
+  the one that `LM_CHAT_SETTINGS_PATH` names, else `~/.omni_lm_chat/settings.json`. Many clients give a server only a
+  few of your variables: put that one in the `env` of the server, or use `--settings`.
+- When the file allows changes, and not an option, the log on stderr says so in one line, with the name of the file.
+- With no settings file, the server is read-only. If the file cannot be read, is not valid JSON, or has a value
+  that is not exactly `true` or `false`, that gives no permission: the server starts, and the log has one warning with
+  the file and the problem. So does a file that you named and is not there. The chat forgives
+  [a missing comma](CONFIGURATION.md#python-after-an-update) next to `allow_python_in_kit`. This server does not, and only
+  reads.
+- `--save-to` is always an option, because it belongs to one scene. Without permission to change the scene there is
+  nothing to save, so `--save-to` is then a usage error, and the server does not start (exit code 2). If you use it
+  with the permission of the settings file, it therefore does not start any more after you take that permission away.
+- **While the server runs,** it looks before each call whether the file changed. When you turn `allow_writes` off, the
+  next call is already refused, and the tools that change the scene are not listed any more. That includes `undo_last` and
+  `save_stage`: what was changed before stays in memory. When you turn it on, that counts when the client starts the server
+  again, and the log says so once ([why](CONFIGURATION.md#changing-the-settings-while-lm-chat-is-open)). `save_on_exit` is
+  what the file says when the server ends. While the file is not valid JSON, the server goes on as it was.
+- The server uses only the group `file_server`, and never writes the file. It does not use keys, and does not open the
+  files next to it. No tool shows or changes the settings.
+
+In the rest of this page, "with `--allow-writes`" and "with `--save-on-exit`" also mean the setting.
 
 **Tools.** Names, descriptions and input schemas are the agent's own
 (`tools/scene_tools.py`):
@@ -167,7 +207,7 @@ first. Then:
 |---|---|
 | 0 | The client disconnected, with or without unsaved changes. |
 | 1 | The stage could not be opened, a package is missing, or `--save-on-exit` could not save. |
-| 2 | Usage error. |
+| 2 | Usage error, such as `--save-to` on a server that may not change the scene. |
 | 130 | Ctrl-C. |
 | 143, 129 | SIGTERM, SIGHUP. A program started with `nohup` ignores SIGHUP. While the stage is still being opened, the signal itself ends the process, and shells show the same number. systemd takes 143 as a failure unless the unit has `SuccessExitStatus=143`. |
 
@@ -182,12 +222,14 @@ model for this.
 
 ### Turn it on
 
-It is off until you turn it on. In the LM Chat window, open **Other AIs (MCP)** and tick **Let other AIs work on
-the open stage**. The section then says `On, at http://127.0.0.1:28411/mcp`. From then on it starts with
-Omniverse, until you untick it.
+It is off until you turn it on. In the LM Chat window, press the gear, open the tab **MCP**, tick **Let another AI
+connect**, under **Other AIs on the open stage**, and press **Apply**. The line below then says
+`On, at http://127.0.0.1:28411/mcp`. From then on it starts with Omniverse, until you untick it. While it is on, the
+top of the chat says **Other AIs: on**, and a click there opens that tab. In 2.1, all this is in the section **Other
+AIs (MCP)** of the window instead.
 
-Under **Connect Claude Code or Codex** are the lines to paste. Press **Show the token** first, and then click in a
-line and press Ctrl+A and Ctrl+C. These are the lines, with `TOKEN` in place of yours:
+The lines to paste are there too. Press **Show the token** first, and then click in a line and press Ctrl+A and Ctrl+C.
+These are the lines, with `TOKEN` in place of yours:
 
 **Claude Code** ([docs](https://code.claude.com/docs/en/mcp)), in a terminal, in the folder where you use it:
 
@@ -237,8 +279,8 @@ The tools are the same as [for a file](#for-a-usd-file), except `undo_last` and 
 ### When it asks for a change
 
 A window of its own opens, also when the LM Chat window is closed. It says that another AI asks, the name that it
-gives itself, which **LM Chat cannot check**, and what would change, as in the prompt of the chat. The client can ask
-you too, before it sends the change. That is its own question: only the one in LM Chat makes the change.
+gives itself, which **LM Chat cannot check**, and what would change, with the value of now, as in the chat. The client
+can ask you too, before it sends the change. That is its own question: only the one in LM Chat makes the change.
 
 - **You have 50 seconds.** Codex documents a limit of 60 seconds for a call, so LM Chat ends it before that, and the
   other AI is told that nobody approved it. The window says how long is left. If the time ends, the client
@@ -247,7 +289,7 @@ you too, before it sends the change. That is its own question: only the one in L
   second, so that one meant for something else does not approve a question that has just come up.
 - **After you say no,** the same change is refused without asking you, whoever sends it. After three
   questions in a row without an approval, nothing is asked for two minutes, and other AIs are told to stop.
-  **Ask me again**, in the section, ends both.
+  **Ask me again**, in the tab **MCP** of the settings, ends both.
 - **While the chat works,** changes of other AIs are refused, and they can still read. If you send a message in the
   chat while a question is open, the question goes away.
 - **If you open another stage,** a change that waits is refused, also if you approve it. The server goes on, with the
@@ -259,17 +301,16 @@ you too, before it sends the change. That is its own question: only the one in L
 
 - Whoever has the token can read the stage and ask for changes. It is in `live_server_token.json`, next to the
   settings file, which only your user can read. It is never in the settings file or in the log, and the window
-  shows it only after you press **Show the token**.
+  shows it only after you press **Show the token**, until you leave the settings.
 - **New token** disconnects every AI. Then give it to them again: for Claude Code,
   `claude mcp remove lm-chat-live` and the new line; for Codex, the line of the variable.
-- The section shows the last five calls. The log of Omniverse has a line for each one, with the tool, how it ended and
-  whether you approved it, and without what it changed ([fields](CONFIGURATION.md#what-the-agent-did)), unless
+- The tab shows who is connected and the last five calls. The log of Omniverse has a line for each one, with the tool,
+  how it ended and whether you approved it, and without what it changed ([fields](CONFIGURATION.md#what-the-agent-did)), unless
   `activity_log` is `off`.
 - To take a client away, turn the switch off, or run `claude mcp remove lm-chat-live` or
   `codex mcp remove lm-chat-live`.
-- The port is 28411. If another program uses it, the section says so, and the rest of LM Chat works. A second
-  Omniverse with LM Chat is such a program: only the first one has the server. To use
-  another port, change it [in the settings file](CONFIGURATION.md#settings-file-and-keys), turn the switch off and
-  on, and add the server to the clients again, because its address is another one.
+- The port is 28411. If another program uses it, the tab says so, and the rest of LM Chat works. A second
+  Omniverse with LM Chat is such a program: only the first one has the server. To use another port, type it in the same
+  tab and press **Apply**, and add the server to the clients again, because its address is another one.
 
 What protects the server and what does not: [security model](SECURITY_MODEL.md#lm-chat-as-an-mcp-server-for-the-open-stage).

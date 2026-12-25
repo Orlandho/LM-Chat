@@ -218,7 +218,7 @@ def _hidden_char_warnings(code: str) -> list[str]:
             names += f" and {len(found) - _MAX_HIDDEN_NAMES} more"
         warnings.append(
             f"line {number}: hidden characters {names}: the code may not run as it looks; "
-            "they are shown as escapes above"
+            "they are shown as escapes below"
         )
     if more:
         warnings.append(f"and {more} more line(s) with hidden characters")
@@ -231,6 +231,44 @@ def _is_constant_true(node: ast.expr) -> bool:
 
 def _has_break(loop: ast.While) -> bool:
     return any(isinstance(node, ast.Break | ast.Return | ast.Raise) for node in ast.walk(loop))
+
+
+PHYSICS_CODE = """\
+from pxr import UsdPhysics
+UsdPhysics.Scene.Define(stage, "/World/PhysicsScene")
+for path in ("/World/Floor", "/World/Ball"):  # all that is hit
+    UsdPhysics.CollisionAPI.Apply(stage.GetPrimAtPath(path))
+UsdPhysics.RigidBodyAPI.Apply(stage.GetPrimAtPath("/World/Ball"))  # what falls
+"""
+PHYSX_CODE = """\
+import omni.kit.app
+manager = omni.kit.app.get_app().get_extension_manager()
+for e in manager.get_extensions():
+    if e["name"] == "omni.physx.stageupdate":
+        manager.set_extension_enabled_immediate(e["id"], True)  # can download what it needs
+print(manager.is_extension_enabled("omni.physx.stageupdate"))
+"""
+ANIMATION_CODE = """\
+stage.SetTimeCodesPerSecond(24)
+stage.SetEndTimeCode(48)
+turn = stage.GetPrimAtPath("/World/Door").GetAttribute("xformOp:rotateXYZ")
+turn.Set((0, 0, 0), 0)
+turn.Set((0, 90, 0), 48)
+"""
+FRAME_CODE = """\
+import omni.kit.app, omni.timeline
+from carb.eventdispatcher import get_eventdispatcher
+move = stage.GetPrimAtPath("/World/Ball").GetAttribute("xformOp:translate")
+def step(event):
+    if move and omni.timeline.get_timeline_interface().is_playing():
+        x, y, z = move.Get()
+        move.Set((x + event["dt"], y, z))
+omni.lm_chat_step = get_eventdispatcher().observe_event(
+    event_name=omni.kit.app.GLOBAL_EVENT_UPDATE, on_event=step)
+"""
+"""Examples for the model, which invents calls of Omniverse without them (LMCHAT-138). They are short because
+each request has them, and complete because the tests run them: in Kit all, with usd-core those of USD alone.
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,7 +294,12 @@ KIT_HOST = PythonHost(
     description="Run Python inside the NVIDIA Omniverse Kit process, with the full rights of that process "
     "(it is not sandboxed). The user reviews and approves the exact code before every run. "
     "Globals: omni, stage. Output is what the code prints. Prefer apply_scene_ops for scene "
-    "edits; use this only for what the typed tools cannot do.",
+    "edits; use this only for what the typed tools cannot do. Examples that work here, with your own paths."
+    "\nAnimation, which runs on Play. A prim that got a transform from apply_scene_ops has "
+    f"xformOp:translate, xformOp:rotateXYZ and xformOp:scale:\n{ANIMATION_CODE}Physics:\n{PHYSICS_CODE}"
+    "It moves things on Play only if this prints True; else say that physics is missing:\n"
+    f"{PHYSX_CODE}Code on each frame, to react to something. It ends if omni.lm_chat_step is set to None:\n"
+    f"{FRAME_CODE}",
     code_help="Python source. Globals: omni, stage (the open Usd.Stage or None). print() output is returned.",
     preview_title="Ctrl+Z does not undo changes that this code makes with the USD API (pxr) directly, "
     "nor changes to files, settings or the network.\n"
@@ -310,20 +353,24 @@ class RunPythonTool(Tool):
         return self._spec
 
     def preview(self, arguments: JsonObject) -> str:
-        """See ``Tool.preview``. Returns the code and lint warnings.
+        """See ``Tool.preview``. Returns the lint warnings and the code.
+
+        What LM Chat says comes first and is never below the code, which can be long, or end with lines that
+        look like ours.
 
         Hidden characters (the table in ``tools/_text.py``) are shown as escapes
         (LMCHAT-20), so none of them runs unseen; the code that runs is unchanged.
         """
         code = _code_argument(arguments)
         warnings = lint(code, self._host.process)
-        parts = [self._host.preview_title, self._host.show_code(code)]
+        lines = len(_PYTHON_LINE.findall(code))
+        parts = [f"{lines} line{'' if lines == 1 else 's'} of code."]
         if warnings:
             parts.append("Lint warnings (a usability check, not a safety guarantee):")
             parts.extend(f"- {w}" for w in warnings)
         else:
             parts.append("Lint: no warnings (this does not mean the code is safe).")
-        return "\n".join(parts)
+        return "\n".join((*parts, self._host.preview_title, self._host.show_code(code)))
 
     async def run(self, arguments: JsonObject) -> str:
         """See ``Tool.run``. A failing run raises ``ToolExecutionError`` with its stdout.

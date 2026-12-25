@@ -104,6 +104,14 @@ class ContentBlock:
             raise ValueError("only TEXT blocks carry text")
 
 
+class CutBy(StrEnum):
+    """What ended the last answer of a turn before the model had finished it."""
+
+    OUTPUT_LIMIT = "output_limit"
+    CONTENT_FILTER = "content_filter"
+    CONTEXT_WINDOW = "context_window"
+
+
 @dataclass(frozen=True, slots=True)
 class Message:
     """One conversation message.
@@ -111,7 +119,7 @@ class Message:
     Invariants:
         - TOOL messages carry ``tool_result`` and empty ``content``; no other role
           carries ``tool_result``.
-        - Only ASSISTANT messages carry ``tool_calls``, ``reasoning`` or ``blocks``.
+        - Only ASSISTANT messages carry ``tool_calls``, ``reasoning``, ``blocks`` or ``cut_by``.
         - ``blocks`` is empty, or lists every reasoning block and every tool call
           exactly once, and its TEXT segments join to ``content``.
 
@@ -122,6 +130,9 @@ class Message:
     ``unsent``: the message stays in the chat for the reader, and no request carries it. All
     messages of a turn that the model refused, or that a content filter left without text, have
     it, because such a turn, sent again, can make the model refuse the next ones too.
+
+    ``cut_by``: the message is the last answer of its turn, and that ended it too soon. It is for the reader
+    of a saved chat. No request carries it.
     """
 
     role: Role
@@ -131,6 +142,7 @@ class Message:
     reasoning: tuple[ReasoningBlock, ...] = ()
     blocks: tuple[ContentBlock, ...] = ()
     unsent: bool = False
+    cut_by: CutBy | None = None
 
     def __post_init__(self) -> None:
         if self.role == Role.TOOL:
@@ -140,6 +152,8 @@ class Message:
             raise ValueError("only TOOL messages carry tool_result")
         if self.role != Role.ASSISTANT and (self.tool_calls or self.reasoning or self.blocks):
             raise ValueError("only ASSISTANT messages carry tool_calls, reasoning or blocks")
+        if self.role != Role.ASSISTANT and self.cut_by is not None:
+            raise ValueError("only ASSISTANT messages are cut")
         if self.blocks:
             self._check_blocks()
 

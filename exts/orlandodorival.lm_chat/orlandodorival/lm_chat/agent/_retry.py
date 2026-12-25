@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""When a failed provider request is sent again, and after what wait.
+"""When a failed provider request is sent again, after what wait, and when with less in it.
 
 Only an answer of the server that says "not now" is retried: a rate limit, an overload or
 another temporary server error. A lost connection or a timeout on this side is not: the
@@ -31,3 +31,11 @@ def retry_delay(error: StreamError, retry: int) -> float | None:
     if error.retry_after_s is None:
         return RETRY_DELAYS_S[retry - 1]
     return error.retry_after_s if error.retry_after_s <= MAX_RETRY_WAIT_S else None
+
+
+def refuses_temperature(error: StreamError) -> bool:
+    """Whether a request with a temperature may be accepted without it: many models that think take none.
+
+    No API has a code for that. OpenAI's text is "Unsupported value: 'temperature' does not support ...".
+    """
+    return error.kind is ProviderErrorKind.BAD_REQUEST and "temperature" in error.message.lower()

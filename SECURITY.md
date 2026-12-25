@@ -35,19 +35,19 @@ vulnerability:
 - an approval prompt hides or changes part of what will run, in a way that those pages do not mention;
 - LM Chat writes the API key of a provider to a log, a saved chat or an error message, or gives it to an MCP
   server that you did not give it to;
-- LM Chat's own MCP server changes its input file, changes a file other than the one in `--save-to`, or
-  changes the scene without `--allow-writes`.
+- LM Chat's own MCP server for a file changes its input file, changes a file other than the one in `--save-to`, or
+  changes the scene when neither `--allow-writes` nor your settings file allows it.
 
 These are known limits, not vulnerabilities:
 
 - code that you approve in `run_python` has all the rights of its process, and it is not a sandbox. It can read
   your API keys, and what it prints goes into the chat;
 - text in a scene can steer the model. LM Chat does not ask before it reads the scene. It asks before each
-  change, unless you chose to approve changes in advance;
+  change, unless you chose to approve changes in advance, and always before it runs Python code;
 - when LM Chat is the MCP server, asking you before a call is the job of the MCP client;
 - the TypeScript agent runs a tool without asking if its MCP server says that the tool only reads;
-- a key in the settings file is plain text, and a key inside a base URL can show up in an error. Use an
-  environment variable;
+- a key in the settings file or in `provider_keys.json` is plain text, which every program of your user can read, and a
+  key inside a base URL can show up in an error. Use an environment variable;
 - approval prompts show lookalike letters and unusual spaces as they are;
 - the rest of [What is not protected](https://github.com/Orlandho/LM-Chat/blob/main/docs/SECURITY_MODEL.md#what-is-not-protected).
 

@@ -16,6 +16,7 @@ from ..domain.tools import ToolChoice, ToolChoiceMode, ToolSpec
 
 ASSUMED_WINDOW = 32_000
 """Tokens. A model with less refuses what is too long for it, and the request then goes shorter."""
+_USUAL_PORTS = {"http": 80, "https": 443}
 
 
 class ProviderKind(StrEnum):
@@ -42,6 +43,24 @@ def redact_url(url: str) -> str:
         host = f"[{host}]"  # IPv6 literal
     netloc = f"{host}:{port}" if port else host
     return f"{parts.scheme}://{netloc}{parts.path}"
+
+
+def server_origin(url: str) -> str:
+    """The server of an http(s) ``url`` as ``scheme://host[:port]``, without the usual port; "" if not valid.
+
+    Two addresses with the same origin reach the same server, which is what a saved key is bound to. So a host
+    with a character that another reader of the address could take for its end counts as not valid.
+    """
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
+        return ""
+    if parts.scheme not in _USUAL_PORTS or not host or not all(c.isalnum() or c in "-._:" for c in host):
+        return ""
+    if ":" in host:
+        host = f"[{host}]"  # IPv6 literal
+    return f"{parts.scheme}://{host}" + ("" if port in (None, _USUAL_PORTS[parts.scheme]) else f":{port}")
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -78,11 +97,12 @@ class ProviderConfig:
 
 @dataclass(frozen=True, slots=True)
 class ModelInfo:
-    """One entry of the provider model catalog."""
+    """One entry of the provider model catalog. ``in_lm_studio``: it says that the server is LM Studio."""
 
     id: str
     display_name: str | None = None
     context_length: int | None = None
+    in_lm_studio: bool = False
 
 
 @dataclass(frozen=True, slots=True)

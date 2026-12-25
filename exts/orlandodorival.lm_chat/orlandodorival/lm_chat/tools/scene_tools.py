@@ -23,6 +23,7 @@ Owner: work piece (c), agent and tools.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from collections.abc import Callable, Sequence
@@ -30,6 +31,7 @@ from collections.abc import Callable, Sequence
 from ..domain.errors import (
     PrimNotFoundError,
     SceneApplyError,
+    SceneError,
     SceneUnavailableError,
     SceneUnsupportedError,
     ToolArgumentError,
@@ -48,6 +50,7 @@ from ..domain.scene import (
     MissingAsset,
     MissingAssetsReport,
     MovePrim,
+    OldValue,
     PrimDetail,
     PrimQuery,
     SceneOp,
@@ -57,6 +60,7 @@ from ..domain.scene import (
     SnapshotLimits,
     UncheckedAsset,
     UncheckedReason,
+    ValuesBefore,
 )
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject, JsonValue, Vec3
@@ -64,6 +68,8 @@ from ..scene.gateway import SceneGateway
 from ..scene.host_names import names_host
 from ._text import one_line, quote_line, reveal_hidden
 from .base import Tool
+
+_LOG = logging.getLogger(__name__)
 
 MAX_OPS_PER_BATCH = 64
 MAX_REPORTED_OPS = 8
@@ -434,6 +440,91 @@ def _op_text(op: SceneOp) -> str:  # noqa: PLR0911 - one return per SceneOp kind
             return "group_prims " + ", ".join(op.paths)
         case MovePrim():
             return f"move_prim {op.path} -> {op.new_path}"
+
+
+# In ASCII, and not U+2192. Nobody has seen yet whether Omniverse's font has that one, and what a font lacks
+# is drawn as "?". And between two texts in Hebrew or Arabic, a terminal that writes them from right to left
+# turns this arrow around too, but not that one, which would point from the new value to the old one.
+_BECOMES = "->"
+
+
+def describe_change(op: SceneOp, before: ValuesBefore | None = None) -> str:
+    """What ``op`` does, in words, for the question in which the user approves it.
+
+    It has all that ``describe_op`` has. What happens comes before the paths, so a long one cannot push it out
+    of sight. ``before`` is what the op takes the place of (``SceneGateway.values_before``), as far as that is
+    known. Only that can be cut, and then it says so: the new values are whole.
+    """
+    return one_line(_change_text(op, before or {}))
+
+
+def _change_text(op: SceneOp, before: ValuesBefore) -> str:  # noqa: PLR0911 - one return per SceneOp kind
+    match op:
+        case CreatePrim():
+            return f"Create {op.path} ({op.prim_type})"
+        case DeletePrims():
+            return f"Delete, with everything inside: {', '.join(op.paths)}"
+        case SetTransform():
+            parts = [
+                _replaced(label, before.get(field), _shown(v) + unit)
+                for label, field, v, unit in (
+                    ("translate", "translate", op.translate, ""),
+                    ("rotate", "rotate_xyz_deg", op.rotate_xyz_deg, " degrees"),
+                    ("scale", "scale", op.scale, ""),
+                )
+                if v is not None
+            ]
+            return f"Set {op.path}: {', '.join(parts)}{_what_is_missing(before)}"
+        case SetAttribute():
+            change = _replaced(op.name, before.get("value"), _shown(op.value))
+            return f"Set {op.path}: {change}{_what_is_missing(before)}"
+        case BindMaterial():
+            material = before.get("material_path")
+            if material is not None and isinstance(material.value, str):
+                old = f"{material.value}{_cut_note(material)}"
+                return f"Set {op.path}: material {old} {_BECOMES} {op.material_path}"
+            own = " (it has none of its own now)" if material is not None else ""
+            return f"Give {op.path} the material {op.material_path}{own}{_what_is_missing(before)}"
+        case GroupPrims():
+            return f"Group under a new Xform: {', '.join(op.paths)}"
+        case MovePrim():
+            return f"Move or rename {op.path} {_BECOMES} {op.new_path}{_what_is_missing(before)}"
+
+
+def _replaced(label: str, old: OldValue | None, new: str) -> str:
+    """``label`` with the value of now, if it is known, and the new one."""
+    if old is None:
+        return f"{label} to {new}"
+    if old.value is None:
+        return f"{label} to {new} (no value now)"
+    return f"{label} {_shown(old.value, old)} {_BECOMES} {new}"
+
+
+def _shown(value: AttrValue, cut: OldValue | None = None) -> str:
+    """``value`` with every digit. A text is in quotes, so nothing in it passes for what comes after them."""
+    if isinstance(value, str):
+        return repr(value) + (_cut_note(cut) if cut else "")
+    if not isinstance(value, tuple):
+        return _digits(value)
+    if not value:
+        return "(empty)"
+    more = f", ... {cut.length} numbers in all" if cut and cut.length else ""
+    return f"({', '.join(map(_digits, value))}{more})"
+
+
+def _cut_note(old: OldValue) -> str:
+    return f"... (cut: {old.length} characters in all)" if old.length else ""
+
+
+def _digits(number: float) -> str:
+    """Every digit of ``number``, which can be True or False."""
+    return repr(number).removesuffix(".0")
+
+
+def _what_is_missing(before: ValuesBefore) -> str:
+    if "path" in before:
+        return " (there is no such prim now)"
+    return " (there is no such attribute now)" if "name" in before else ""
 
 
 # --------------------------------------------------------------------------- always ask
@@ -859,6 +950,20 @@ class _ApplySceneOpsTool(_SceneTool):
         lines = [f"{len(ops)} scene op(s){named}, applied all or nothing as one undo step:"]
         lines.extend(f"{i + 1}. {describe_op(op)}" for i, op in enumerate(ops))
         return "\n".join(lines)
+
+    def changes(self, arguments: JsonObject) -> tuple[str, ...]:
+        """See ``Tool.changes``. A value that cannot be read is left out: the change is what counts."""
+        ops = parse_scene_ops(arguments)
+        before: Sequence[ValuesBefore] = ()
+        try:
+            before = self._scene.values_before(ops)
+        except SceneError:  # no stage is open, for example: running it will say so
+            pass
+        except Exception:
+            _LOG.warning("could not read the values that a change replaces", exc_info=True)
+        if len(before) != len(ops):  # the gateway cannot tell
+            return tuple(map(describe_change, ops))
+        return tuple(map(describe_change, ops, before))
 
     def must_ask(self, arguments: JsonObject) -> str:
         """See ``Tool.must_ask``. Names the ops by their number in ``preview``."""

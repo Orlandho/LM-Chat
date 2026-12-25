@@ -15,11 +15,12 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 
-from ..agent.events import AgentEvent, TurnFinished, answer_notice
+from ..agent.events import AgentEvent, TemperatureLeftOut, TurnFinished, answer_notice, left_out_text
 from ..domain.messages import Message
 from .activity import flat_line
 from .chat import END_NOTICES, ChatView
 from .history import SessionSummary
+from .problems import Problem, error_text
 
 _LOG = logging.getLogger(__name__)
 
@@ -36,7 +37,7 @@ class LogView(ChatView):
         """See ``ChatView.set_status``."""
         _log(logging.INFO, text)
 
-    def turn_started(self, user_text: str) -> None:
+    def turn_started(self, user_text: str, *, again: bool = False) -> None:
         """See ``ChatView.turn_started``: the status says it."""
 
     def message_not_sent(self, user_text: str, reason: str) -> None:
@@ -44,11 +45,13 @@ class LogView(ChatView):
         _log(logging.WARNING, f"A message was not sent. {reason}")
 
     def show_event(self, event: AgentEvent) -> None:
-        """See ``ChatView.show_event``: only what went wrong, at the end of the turn."""
+        """See ``ChatView.show_event``: a setting that is not used, and what went wrong with the turn."""
+        if isinstance(event, TemperatureLeftOut):
+            _log(logging.WARNING, left_out_text(event))
         if not isinstance(event, TurnFinished):
             return
         if event.error is not None:
-            _log(logging.WARNING, f"Provider error ({event.error.kind.value}): {event.error.message}")
+            _log(logging.WARNING, error_text(event.error))
         for notice in (answer_notice(event), END_NOTICES.get(event.reason)):
             if notice:
                 _log(logging.WARNING, notice)
@@ -75,3 +78,12 @@ class LogView(ChatView):
 
     def show_session_approval(self, active: bool) -> None:
         """See ``ChatView.show_session_approval``: without a window, nobody can give it."""
+
+    def show_model(self, description: str) -> None:
+        """See ``ChatView.show_model``: the status names it."""
+
+    def show_busy(self, busy: bool) -> None:
+        """See ``ChatView.show_busy``: the status says it."""
+
+    def show_problems(self, problems: Sequence[Problem]) -> None:
+        """See ``ChatView.show_problems``: the status, the turn and the MCP hub said it in the log."""

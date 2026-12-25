@@ -39,6 +39,7 @@ from orlandodorival.lm_chat.app.history import (
     SessionSummary,
     default_history_dir,
 )
+from orlandodorival.lm_chat.app.problems import Problem
 from orlandodorival.lm_chat.app.sessions import SessionManager
 from orlandodorival.lm_chat.domain import (
     ConfigError,
@@ -70,11 +71,15 @@ class RecordingView(ChatView):
         self.statuses: list[str] = []
         self.ready = asyncio.Event()  # the status says that the user can send
         self.transcript: list[tuple[str, object]] = []
+        self.again: list[bool] = []  # for each turn, whether it is that of the last message once more
         self.returned: list[tuple[str, str]] = []  # the messages that were not sent, and why
         self.listed: tuple[str, ...] = ()
         self.current = ""
         self.offer = ""
         self.approved: bool | None = None
+        self.model: str | None = None
+        self.busy: list[bool] = []  # each change
+        self.problems: tuple[Problem, ...] = ()  # the cards that are there now
 
     def _check(self, name: str) -> None:
         if name in self.broken:
@@ -94,9 +99,10 @@ class RecordingView(ChatView):
         else:
             self.ready.clear()
 
-    def turn_started(self, user_text: str) -> None:
+    def turn_started(self, user_text: str, *, again: bool = False) -> None:
         self._check("turn_started")
         self.transcript.append(("user", user_text))
+        self.again.append(again)
 
     def message_not_sent(self, user_text: str, reason: str) -> None:
         self._check("message_not_sent")
@@ -135,6 +141,19 @@ class RecordingView(ChatView):
     def show_session_approval(self, active: bool) -> None:
         self._check("show_session_approval")
         self.approved = active
+
+    def show_model(self, description: str) -> None:
+        self._check("show_model")
+        self.model = description
+
+    def show_busy(self, busy: bool) -> None:
+        self._check("show_busy")
+        if self.busy[-1:] != [busy]:
+            self.busy.append(busy)
+
+    def show_problems(self, problems: Sequence[Problem]) -> None:
+        self._check("show_problems")
+        self.problems = tuple(problems)
 
 
 class Gate(ApprovalGate):
@@ -367,6 +386,48 @@ async def test_a_turn_reaches_the_view_the_history_and_the_next_request(app: App
     assert len(app.controller.history) == 4
 
 
+async def test_the_view_offers_stop_only_while_something_runs(app: App) -> None:
+    """From the click on Send to the end of the turn, whatever ends it. The save after it does not count."""
+    store, turn = await app.hold_a_save(text_round("Next."))
+    view = app.view
+    assert view.busy == [False, True, False]
+    assert not turn.done()  # it is being saved
+    store.gate.set()
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    assert view.busy == [False, True, False]
+
+    turn = await app.change_and_hang()
+    assert view.busy[3:] == [True]
+    app.controller.stop()
+    assert app.controller.busy
+    await _cancelled(turn)
+    assert view.busy[3:] == [True, False]
+    app.connect(error_round("Down."))
+    await app.chat("Again")
+    assert view.busy[5:] == [True, False]
+
+    async def never() -> None:
+        await asyncio.Event().wait()
+
+    app.controller.not_connected("Off", never)
+    turn = app.send("Are you there?")  # it waits for the connection
+    assert view.busy[7:] == [True]
+    app.controller.stop()
+    await _cancelled(turn)
+    assert view.busy[7:] == [True, False]
+
+
+def test_the_view_names_the_model_in_use(app: App) -> None:
+    assert app.view.model == ""
+    app.connect()
+    assert app.view.model == "test-model"
+    late = RecordingView()
+    app.controller.bind_view(late)
+    assert late.model == "test-model"
+    app.controller.detach("Not connected.")
+    assert late.model == ""
+
+
 async def test_what_cannot_be_sent_starts_no_turn(app: App) -> None:
     controller = app.controller
     assert not controller.connected
@@ -395,6 +456,15 @@ async def test_a_chat_goes_on_with_another_connection(app: App) -> None:
     provider = app.connect(text_round("Two."))
     await app.chat("Go on")
     assert Message.assistant("One.") in provider.requests[0].messages
+
+
+async def test_the_mcp_servers_that_are_starting_are_those_of_the_connection_in_use(app: App) -> None:
+    app.connect()
+    app.controller.show_mcp_starting("One is still starting.")
+    assert app.controller.status == "Ready. test-model. One is still starting."
+    app.controller.detach("Connecting...")
+    app.connect()
+    assert app.controller.status == "Ready. test-model"
 
 
 async def test_a_message_waits_for_a_connection_that_is_tried_again(app: App) -> None:
@@ -1069,7 +1139,7 @@ def test_refresh_lists_what_changed_in_the_folder(app: App, monkeypatch: pytest.
     assert app.view.listed == ()
     other = app.manager()
     other.record(SAVED)
-    (app.folder / "broken.json").write_text("{ not json", encoding="utf-8")
+    (app.folder / f"{'d' * 32}.json").write_text("{ not json", encoding="utf-8")
     app.controller.refresh_sessions()
     assert app.view.listed == (other.current.id,)
     (notice,) = app.view.notices()
@@ -1089,7 +1159,7 @@ def test_refresh_lists_what_changed_in_the_folder(app: App, monkeypatch: pytest.
 
 def test_a_damaged_file_does_not_stop_the_start(app: App) -> None:
     app.sessions.record(SAVED)
-    (app.folder / "broken.json").write_text("{ not json", encoding="utf-8")
+    (app.folder / f"{'d' * 32}.json").write_text("{ not json", encoding="utf-8")
     app.restart()
     assert app.controller.history == SAVED
     (moved,) = (app.folder / QUARANTINE_DIR).glob("*.json")
@@ -1219,7 +1289,7 @@ async def test_an_unsaved_turn_is_never_discarded_by_trying_again(
         )
         for _ in range(3):
             assert not controller.new_chat()
-        assert "and starts a new chat. Clicking New chat again tries" in app.view.offer
+        assert "and starts a new chat. Clicking New again tries" in app.view.offer
         assert controller.history == FAILED
         assert app.view.current == current
 

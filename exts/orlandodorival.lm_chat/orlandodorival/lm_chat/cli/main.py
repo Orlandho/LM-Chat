@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Entry point of the CLI: ``main(argv) -> exit code``.
 
+A command line about the saved chats (``--list-chats`` and so on) goes to ``cli.chats``. The rest is for a
+session on a stage.
+
 Order: parse the options, resolve the settings, open the stage (usd-core is imported
 only then), build the agent with ``cli.session.open_session`` (the same
 ``app.compose.build_services`` as Kit, with the usd-core scene gateway, the terminal
@@ -19,8 +22,15 @@ signal's number. A session that is already closing goes on to its own end.
 
 Output: the conversation goes to stdout (text, or JSON lines with ``--json``); the
 banner, approval prompts and errors go to stderr. No API key is ever printed: the
-banner shows where a key comes from (``env:NAME``, ``file`` or ``none``), never its value. The record of
+banner shows where a key comes from (``ProviderProfile.key_source``), never its value. The record of
 what the agent did (``app.activity``) goes to stderr too, and only when it is asked for.
+
+Settings that change while the session is open (LMCHAT-126): before each message the runner looks at the
+settings file, with ``app.settings_in_use``, which has the rules. The options of this run stay above the file.
+
+MCP servers that are slow to start (LMCHAT-65): a person at a terminal waits ``MCP_GRACE_S`` for them at most,
+and is told which ones are still starting. With ``--prompt``, or without a terminal, the first message can be
+the only one, so it waits for every server, as long as each may take.
 """
 
 from __future__ import annotations
@@ -34,15 +44,19 @@ import signal
 import sys
 import threading
 from collections.abc import Generator, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from types import FrameType
 from typing import Any, TextIO
 from urllib.parse import urljoin
 
+from ..agent.approval import STAGE_CHANGES_NOTES, StageChanges
 from ..app.activity import ACTIVITY_LOGGER
-from ..app.compose import ProviderFactory
+from ..app.compose import MCP_GRACE_S, ProviderFactory
 from ..app.environment import BASE_URL_VARIABLE, NoHomeError, variable
+from ..app.problems import mcp_starting_text
 from ..app.settings import ActivityLog, AppSettings
+from ..app.settings_in_use import SettingsInUse
 from ..domain.errors import ConfigError, LMChatError, SceneUnavailableError
 from ..providers.base import redact_url
 from ..providers.presets import create_provider
@@ -55,8 +69,9 @@ from ..scene.stopping import (
     stop_signals,
 )
 from ..scene.user_path import expand_user
+from .chats import run_chats
 from .console import EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE, PROMPT, Console
-from .options import PROG, CliOptions, parse_args, resolve_settings
+from .options import PROG, ChatsOptions, CliOptions, parse_args, resolve_settings
 from .output import EventSink, JsonOutput, TextOutput
 from .session import EditableStage, StageSession, open_session, open_stage
 from .terminal import ApprovalPolicy, LineReader, TerminalApprovalGate
@@ -74,9 +89,29 @@ def _tolerant(stream: TextIO) -> TextIO:
     return result
 
 
+_NO_TERMINAL = "stdin or stderr is not a terminal"
+
+
 def _is_terminal(stream: TextIO) -> bool:
     try:
         return stream.isatty()
+    except (OSError, ValueError):
+        return False
+
+
+def _is_screen(stream: TextIO) -> bool:
+    """Whether somebody sees what is written. Windows calls ``NUL`` a terminal too, but it has no size."""
+    if sys.platform == "win32" and _is_file(stream):
+        try:
+            os.get_terminal_size(stream.fileno())
+        except (OSError, ValueError):
+            return False
+    return _is_terminal(stream)
+
+
+def _is_file(stream: TextIO) -> bool:
+    try:
+        return stream.fileno() >= 0
     except (OSError, ValueError):
         return False
 
@@ -98,7 +133,25 @@ def _approvals_text(gate: TerminalApprovalGate) -> str:
         return "approved (--approve-writes)"
     if gate.policy is ApprovalPolicy.DENY_ALL:
         return "denied (--deny-all)"
-    return "ask y/N" if gate.interactive else "denied (stdin is not a terminal)"
+    if gate.stage_changes is StageChanges.APPROVE_WRITES:
+        return "approved (stage_changes in the settings file)"
+    if gate.stage_changes is StageChanges.DENY_ALL:
+        return "denied (stage_changes in the settings file)"
+    return "ask y/N" if gate.interactive else f"denied ({_NO_TERMINAL})"
+
+
+def _allowed_by_the_file(settings: AppSettings) -> list[str]:
+    """One line for what the settings file takes of the protection, and no option of this run."""
+    approves = settings.stage_changes is StageChanges.APPROVE_WRITES
+    return [STAGE_CHANGES_NOTES[settings.stage_changes]] if approves else []
+
+
+def _python_text(settings: AppSettings, *, offered: bool) -> str:
+    if offered:
+        return "on (asks every call)"
+    if settings.allow_python:
+        return f"off ({_NO_TERMINAL}, so nobody could approve the code)"
+    return "off (--enable-run-python, or allow_python in the settings file)"
 
 
 class _LogFormatter(logging.Formatter):
@@ -111,6 +164,20 @@ class _LogFormatter(logging.Formatter):
 
 def _wants_record(settings: AppSettings) -> bool:
     return settings.activity_log not in (None, ActivityLog.OFF)
+
+
+@contextlib.contextmanager
+def _warnings_shown(err: TextIO) -> Generator[None]:
+    """Write the warnings and errors that the package logs on ``err``."""
+    handler = logging.StreamHandler(err)
+    handler.setFormatter(_LogFormatter(_LOG_FORMAT))
+    handler.setLevel(logging.WARNING)
+    logger = logging.getLogger(_PACKAGE_LOGGER)
+    logger.addHandler(handler)
+    try:
+        yield
+    finally:
+        logger.removeHandler(handler)
 
 
 @contextlib.contextmanager
@@ -144,7 +211,7 @@ class _Runner:
     def __init__(
         self,
         options: CliOptions,
-        settings: AppSettings,
+        in_use: SettingsInUse,
         stage: EditableStage,
         streams: tuple[TextIO, TextIO, TextIO],
         *,
@@ -152,7 +219,8 @@ class _Runner:
         provider_factory: ProviderFactory,
     ) -> None:
         self._options = options
-        self._settings = settings
+        self._in_use = in_use
+        self._settings = in_use.settings  # those of the start
         self._stage = stage
         self._in, self._out, self._err = streams
         self._environ = environ
@@ -212,8 +280,9 @@ class _Runner:
         gate = TerminalApprovalGate(
             reader,
             self._err,
-            interactive=_is_terminal(self._in),
+            interactive=_is_terminal(self._in) and _is_screen(self._err),  # where the question is written
             policy=options.approval,
+            stage_changes=self._settings.stage_changes,
             on_decision=sink.approval,
         )
         try:
@@ -221,9 +290,10 @@ class _Runner:
                 self._stage,
                 self._settings,
                 approval=gate,
-                enable_python=options.enable_python,
+                enable_python=self._offers_python(self._settings, gate),
                 provider_factory=self._provider_factory,
                 environ=self._environ,
+                mcp_grace_s=MCP_GRACE_S if gate.interactive and not options.prompts else None,
             )
         except LMChatError as error:
             sink.notice("error", f"{PROG}: error: could not start the agent: {error}")
@@ -239,6 +309,7 @@ class _Runner:
             save_as=options.save_as,
             overwrite=options.overwrite,
             prompt=PROMPT + ends,
+            before_turn=partial(self._follow_settings, session, gate, sink),
         )
         self._console = console
         try:
@@ -257,16 +328,46 @@ class _Runner:
             self._closing = True
             await session.aclose()
 
+    async def _follow_settings(
+        self, session: StageSession, gate: TerminalApprovalGate, sink: EventSink
+    ) -> None:
+        """Tell the user what changed in the settings, and use it for the next turn.
+
+        Raises:
+            LMChatError: there is no connection with the new settings.
+        """
+        change = self._in_use.look()
+        for text in () if change is None else change.notices:
+            sink.notice("settings", text)
+        reconnect = not session.connected or (change is not None and change.reconnect)
+        if not reconnect and (change is None or not change.changed):
+            return
+        if reconnect:
+            await session.disconnect()  # also if there are no settings to connect with
+        settings = self._in_use.settings
+        gate.follow(settings.stage_changes)
+        python = self._offers_python(settings, gate)
+        await session.change_settings(settings, enable_python=python, reconnect=reconnect)
+        if reconnect and (starting := _starting(session)):
+            sink.notice("settings", starting)
+
+    def _offers_python(self, settings: AppSettings, gate: TerminalApprovalGate) -> bool:
+        """Whether the model is offered ``run_python``: by the setting, only where somebody can say yes."""
+        return settings.allow_python and (gate.interactive or self._options.enable_python is True)
+
     def _banner(self, session: StageSession, gate: TerminalApprovalGate, sink: EventSink) -> None:
         profile = self._settings.profile()
-        python = "on (asks every call)" if self._options.enable_python else "off (--enable-run-python)"
+        python = _python_text(self._settings, offered=self._offers_python(self._settings, gate))
         lines = [
             f"LM-Chat CLI | {session.description} | key: {profile.key_source(self._environ)}",
             f"stage: {self._stage.path} (in memory; written only when you save)",
             f"settings: {_settings_text(self._options)}",
             f"stage changes: {_approvals_text(gate)} | run_python: {python}",
+            *_allowed_by_the_file(self._settings),
             f"tools: {', '.join(session.tool_names)}",
         ]
+        if starting := _starting(session):
+            lines.append(starting)
         if variable(BASE_URL_VARIABLE, self._environ) == profile.config.base_url:
             # The key goes there too, so the user sees where. Only the server: the path can hold a key.
             server = redact_url(urljoin(profile.config.base_url, "/")).removesuffix("/")
@@ -283,10 +384,17 @@ class _Runner:
                     "agent": session.description,
                     "model": session.model,
                     "tools": list(session.tool_names),
-                    "approvals": gate.policy.value,
+                    "approvals": (gate.policy if self._options.says_approval else gate.stage_changes).value,
+                    "approvals_from": "option" if self._options.says_approval else "settings",
                     "interactive": gate.interactive,
                 }
             )
+
+
+def _starting(session: StageSession) -> str:
+    """One line about the MCP servers that are still starting, if any."""
+    text = mcp_starting_text(session.mcp_servers)
+    return f"{text} /status says which MCP servers run." if text else ""
 
 
 def _settings_text(options: CliOptions) -> str:
@@ -325,10 +433,11 @@ def _target_problem(target: Path, options: CliOptions) -> str | None:
 
 def _prepare(
     options: CliOptions, environ: Mapping[str, str], err: TextIO
-) -> tuple[AppSettings, EditableStage] | int:
+) -> tuple[SettingsInUse, EditableStage] | int:
     """Settings and the open stage, or the exit code of the problem (already reported)."""
+    in_use = SettingsInUse(options.settings, lambda: resolve_settings(options, environ), environ=environ)
     try:
-        settings = resolve_settings(options, environ)
+        _ = in_use.settings  # reads them
     except ConfigError as error:
         _error(err, str(error))
         return EXIT_USAGE
@@ -347,7 +456,7 @@ def _prepare(
     except SceneUnavailableError as error:
         _error(err, f"--stage: {error}")
         return EXIT_USAGE
-    return settings, stage
+    return in_use, stage
 
 
 def main(
@@ -372,6 +481,9 @@ def main(
         options = parse_args(argv, out=out, err=err)
     except SystemExit as stop:
         return _exit_status(stop)
+    if isinstance(options, ChatsOptions):
+        with _warnings_shown(err):
+            return run_chats(options, out, err)
     on_main_thread = threading.current_thread() is threading.main_thread()
     if on_main_thread:
         let_signals_stop_the_start()
@@ -379,19 +491,13 @@ def main(
     prepared = _prepare(options, env, err)
     if isinstance(prepared, int):
         return prepared
-    settings, stage = prepared
-    runner = _Runner(
-        options, settings, stage, (inp, out, err), environ=env, provider_factory=provider_factory
-    )
+    in_use, stage = prepared
+    runner = _Runner(options, in_use, stage, (inp, out, err), environ=env, provider_factory=provider_factory)
 
-    handler = logging.StreamHandler(err)
-    handler.setFormatter(_LogFormatter(_LOG_FORMAT))
-    handler.setLevel(logging.WARNING)
-    package_logger = logging.getLogger(_PACKAGE_LOGGER)
-    package_logger.addHandler(handler)
     try:
         with (
-            _activity_shown(err, settings),
+            _warnings_shown(err),
+            _activity_shown(err, in_use.settings),
             handled_by(runner.on_sigint, [signal.SIGINT] if on_main_thread else []),
             handled_by(runner.on_stop_signal, stop_signals() if on_main_thread else []),
         ):
@@ -404,5 +510,3 @@ def main(
             err.write(f"\n{PROG}: {how}\n")
             err.flush()
         return code
-    finally:
-        package_logger.removeHandler(handler)

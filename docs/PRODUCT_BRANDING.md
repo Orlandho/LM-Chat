@@ -11,7 +11,7 @@ The names and identifiers that LM-Chat 2.0 uses, and where each one is defined.
 | Kit entry module | `orlandodorival.lm_chat.kit.extension` | `[[python.module]]` in `extension.toml` |
 | `IExt` class | `LMChatExtension` (the only one) | `kit/extension.py` |
 | Window title | LM Chat | `WINDOW_TITLE` in `kit/window.py` |
-| Approval prompt title | LM Chat: approve tool call | `PROMPT_TITLE` in `kit/approval.py` |
+| Title of the question about another AI | LM Chat: another AI asks | `QUESTION_TITLE` in `kit/live.py` |
 | Icon and preview | `data/icon.png`, `data/preview.png` | `extension.toml` |
 | Page and changelog in the Extensions window | `README.md` and `docs/CHANGELOG.md` of the extension folder, not the repository's | `extension.toml` |
 | Release archives | `orlandodorival.lm_chat-vX.Y.Z.zip`, top folder `orlandodorival.lm_chat`, and one per platform for NVIDIA's community registry | `scripts/package_extension.py` |

@@ -85,9 +85,12 @@ def test_an_app_without_an_interface_can_load_the_extension() -> None:
         data = tomllib.load(handle)
     optional = {name for name, options in data["dependencies"].items() if options.get("optional")}
     interface = {"omni.ui", "omni.kit.uiapp", "omni.kit.mainwindow"}
+    interface |= {"omni.kit.menu.utils", "omni.kit.actions.core"}  # an app with a window can lack them too
     assert optional == interface | {"omni.client"}
     (with_window,) = (test for test in data["test"] if test.get("name") != "startup")
     assert "omni.kit.uiapp" in with_window["dependencies"]
+    # With it, no Kit test would start where Kit has no copy of that menu. The test of it asks for it itself.
+    assert "omni.kit.menu.utils" not in with_window["dependencies"]
 
 
 def test_every_kit_test_process_runs_without_a_window() -> None:

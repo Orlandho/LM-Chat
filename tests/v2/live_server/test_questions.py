@@ -138,6 +138,17 @@ async def test_a_click_from_the_time_that_omniverse_stood_still_does_not_count(d
         assert (await task)[0] is APPROVED
 
 
+async def test_nor_does_it_when_omniverse_stood_still_after_the_first_tick(desk: Desk) -> None:
+    """The second tick comes with the clicks of that time. Where every tick is late, the third one counts."""
+    async with desk.asking():
+        question = await desk.user.sees()
+        await desk.user.reads(1)
+        for counts in (False, True):
+            desk.clock.advance(6)
+            await turns()
+            assert desk.questions.answer(question.number, approve=False) is counts
+
+
 async def test_a_double_click_does_not_reach_the_question_that_follows(desk: Desk) -> None:
     async with desk.asking() as first, desk.asking() as second:
         question = await desk.user.sees()

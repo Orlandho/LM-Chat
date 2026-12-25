@@ -1,25 +1,30 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""What approves without asking: the opt-in for the session (LMCHAT-83), and a rule (LMCHAT-103)."""
+"""What decides without asking: the opt-in for the session (LMCHAT-83), a rule where there is nobody to ask
+(LMCHAT-103), and the setting ``stage_changes`` where there is somebody (LMCHAT-124)."""
 
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
 from orlandodorival.lm_chat.agent import (
+    STAGE_CHANGES_NOTES,
     AgentSettings,
     ApprovalDecision,
     ApprovalGate,
     ApprovalRequest,
     ApprovalRule,
+    DecidedBy,
     RuleApproval,
     SessionApproval,
+    StageChanges,
     ToolCallFinished,
     ToolCallingAgentLoop,
 )
-from orlandodorival.lm_chat.agent.tool_executor import AUTO_DENIED_TEXT, DENIED_TEXT
+from orlandodorival.lm_chat.agent.tool_executor import AUTO_DENIED_TEXT, DENIED_TEXT, SETTING_DENIED_TEXT
 from orlandodorival.lm_chat.domain import JsonObject, Message, ToolEffect
 from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools
 
@@ -141,6 +146,173 @@ async def test_the_rule_for_edits_approves_what_the_opt_in_covers_and_nothing_el
     assert decision is (ApprovalDecision.APPROVED if covered else ApprovalDecision.AUTO_DENIED)
 
 
+# The setting, where there is somebody to ask ---------------------------------------------------
+
+ALL_REQUESTS = [EDIT, CODE, MCP_CALL, EDIT_OF_CODE]
+
+
+def _decided(approval: SessionApproval, request: ApprovalRequest) -> tuple[ApprovalDecision | None, str]:
+    """What is decided about ``request`` without asking, and who is told to have decided it."""
+    told: list[DecidedBy] = []
+    decision = approval.decide(replace(request, tell=told.append))
+    assert len(told) == (decision is not None)  # the gate says it when the user is asked
+    return decision, "".join(told)
+
+
+@pytest.mark.parametrize("request_", ALL_REQUESTS, ids=lambda r: r.call_id)
+def test_without_the_setting_only_the_opt_in_decides(host: Host, request_: ApprovalRequest) -> None:
+    assert host.approval.rule is StageChanges.ASK
+    assert _decided(host.approval, request_) == (None, "")
+    host.approval.remember(host.stage)
+    covered = (ApprovalDecision.APPROVED, "session")
+    assert _decided(host.approval, request_) == (covered if request_ is EDIT else (None, ""))
+
+
+@pytest.mark.parametrize("request_", ALL_REQUESTS, ids=lambda r: r.call_id)
+def test_the_setting_approves_what_the_opt_in_covers_and_nothing_else(
+    host: Host, opted_in: Host, request_: ApprovalRequest
+) -> None:
+    covered = opted_in.approval.covers(request_)
+    other = Host()
+    other.approval.follow(StageChanges.APPROVE_WRITES)
+    assert other.approval.covers(request_) is covered is (request_ is EDIT)
+    expected = (ApprovalDecision.APPROVED, "setting:approve-writes") if covered else (None, "")
+    assert _decided(other.approval, request_) == expected
+    assert other.approval.why_ask(request_) == ("it sets code" if request_ is EDIT_OF_CODE else "")
+    assert Host().approval.why_ask(request_) == ""  # it asks as any other does
+
+
+def test_the_setting_holds_for_every_stage_and_chat(host: Host) -> None:
+    host.approval.follow(StageChanges.APPROVE_WRITES)
+    host.approval.end_session()  # another chat
+    for stage in (2, None, 1):
+        host.stage = stage
+        host.approval.check_stage()
+        assert host.approval.active
+    assert host.redrawn == [True]
+
+
+@pytest.mark.parametrize("request_", ALL_REQUESTS, ids=lambda r: r.call_id)
+def test_the_setting_that_denies_refuses_everything_also_what_the_user_had_approved(
+    opted_in: Host, request_: ApprovalRequest
+) -> None:
+    approval = opted_in.approval
+    approval.follow(StageChanges.DENY_ALL)
+    assert not approval.active
+    assert not approval.covers(request_)
+    assert _decided(approval, request_) == (ApprovalDecision.AUTO_DENIED, "setting:deny-all")
+    approval.forget()  # to be asked again is not to be allowed again
+    assert _decided(approval, request_)[0] is ApprovalDecision.AUTO_DENIED
+    approval.follow(StageChanges.ASK)
+    assert _decided(approval, request_) == (None, "")  # the opt-in does not come back
+
+
+def test_an_approval_for_the_session_ends_for_good_when_the_setting_denies(opted_in: Host) -> None:
+    opted_in.approval.follow(StageChanges.DENY_ALL)
+    opted_in.approval.follow(StageChanges.ASK)
+    assert not opted_in.approval.active
+    assert _decided(opted_in.approval, EDIT) == (None, "")
+
+
+def test_who_wants_to_be_asked_again_is_asked_until_the_next_start(host: Host) -> None:
+    host.approval.follow(StageChanges.APPROVE_WRITES)
+    host.approval.forget()
+    assert (host.approval.rule, host.approval.active) == (StageChanges.ASK, False)
+    host.approval.follow(StageChanges.APPROVE_WRITES)  # it connects again
+    assert (host.approval.rule, host.approval.active) == (StageChanges.ASK, False)
+    assert _decided(host.approval, EDIT) == (None, "")
+    host.approval.remember(host.stage)  # the box of the prompt still works
+    assert _decided(host.approval, EDIT) == (ApprovalDecision.APPROVED, "session")
+    host.approval.follow(StageChanges.DENY_ALL)  # what takes away always counts
+    assert _decided(host.approval, EDIT) == (ApprovalDecision.AUTO_DENIED, "setting:deny-all")
+
+
+def test_who_chooses_it_again_with_a_click_is_not_asked_any_more(host: Host) -> None:
+    host.approval.follow(StageChanges.APPROVE_WRITES)
+    host.approval.forget()
+    host.approval.choose_again()
+    assert _decided(host.approval, EDIT) == (None, "")  # by itself it approves nothing
+    host.approval.follow(StageChanges.ASK)
+    assert _decided(host.approval, EDIT) == (None, "")
+    host.approval.follow(StageChanges.APPROVE_WRITES)
+    assert _decided(host.approval, EDIT) == (ApprovalDecision.APPROVED, "setting:approve-writes")
+    host.approval.forget()  # and this counts again
+    host.approval.follow(StageChanges.APPROVE_WRITES)
+    assert _decided(host.approval, EDIT) == (None, "")
+
+
+def test_a_setting_that_allows_less_ends_the_opt_in_and_another_one_does_not(opted_in: Host) -> None:
+    approval = opted_in.approval
+    approval.follow(StageChanges.ASK)  # as before: the settings changed somewhere else
+    assert _decided(approval, EDIT) == (ApprovalDecision.APPROVED, "session")
+    approval.follow(StageChanges.APPROVE_WRITES)
+    approval.follow(StageChanges.ASK)
+    assert _decided(approval, EDIT) == (None, "")
+
+
+def test_a_click_that_asks_more_counts_at_once_and_one_that_asks_less_waits(host: Host) -> None:
+    approval = host.approval
+    approval.follow(StageChanges.APPROVE_WRITES)
+    approval.allow_less(StageChanges.ASK, chosen=True, python_off=False)
+    assert _decided(approval, EDIT) == (None, "")
+    approval.remember(host.stage)  # the box of the next question: it is later than the click
+    assert _decided(approval, EDIT) == (ApprovalDecision.APPROVED, "session")
+    approval.allow_less(StageChanges.ASK, chosen=True, python_off=False)
+    assert _decided(approval, EDIT) == (None, "")
+    approval.remember(host.stage)
+    approval.allow_less(StageChanges.ASK, chosen=False, python_off=False)  # a click on something else
+    assert _decided(approval, EDIT) == (ApprovalDecision.APPROVED, "session")
+    approval.allow_less(StageChanges.DENY_ALL, chosen=True, python_off=False)
+    for rule in (StageChanges.ASK, StageChanges.APPROVE_WRITES):
+        approval.allow_less(rule, chosen=True, python_off=False)
+        assert _decided(approval, EDIT) == (ApprovalDecision.AUTO_DENIED, "setting:deny-all")
+    assert host.redrawn[-1] is False
+
+
+@pytest.mark.parametrize("rule", [StageChanges.ASK, StageChanges.DENY_ALL])
+def test_a_stricter_rule_counts_at_a_click_also_if_another_program_wrote_it(
+    host: Host, rule: StageChanges
+) -> None:
+    host.approval.follow(StageChanges.APPROVE_WRITES)
+    host.approval.allow_less(rule, chosen=False, python_off=False)
+    assert host.approval.rule is rule
+
+
+def test_python_that_the_user_turned_off_is_refused_until_the_settings_are_used_again(host: Host) -> None:
+    approval = host.approval
+    approval.follow(StageChanges.APPROVE_WRITES)
+    approval.allow_less(StageChanges.APPROVE_WRITES, chosen=False, python_off=True)
+    refused = (ApprovalDecision.AUTO_DENIED, "setting:python-off")
+    assert _decided(approval, CODE) == refused
+    assert _decided(approval, EDIT) == (ApprovalDecision.APPROVED, "setting:approve-writes")
+    assert _decided(approval, MCP_CALL) == (None, "")
+    approval.allow_less(StageChanges.ASK, chosen=True, python_off=False)  # the user turned it on again
+    assert _decided(approval, CODE) == refused
+    approval.follow(StageChanges.ASK)
+    assert _decided(approval, CODE) == (None, "")
+
+
+def test_the_rules_have_an_order() -> None:
+    deny, ask, approve = StageChanges.DENY_ALL, StageChanges.ASK, StageChanges.APPROVE_WRITES
+    more = {(one, other) for one in StageChanges for other in StageChanges if one.allows_more_than(other)}
+    assert more == {(approve, ask), (approve, deny), (ask, deny)}
+
+
+def test_the_window_hears_of_each_change_of_the_setting_once(host: Host) -> None:
+    host.approval.follow(StageChanges.ASK)
+    assert host.redrawn == []
+    for _ in range(2):
+        host.approval.follow(StageChanges.APPROVE_WRITES)
+    host.approval.forget()
+    host.approval.forget()
+    assert host.redrawn == [True, False]
+
+
+def test_only_what_decides_without_the_user_has_a_note() -> None:
+    assert set(StageChanges) - set(STAGE_CHANGES_NOTES) == {StageChanges.ASK}
+    assert all("stage_changes in the settings file" in note for note in STAGE_CHANGES_NOTES.values())
+
+
 # With the loop and the real tool --------------------------------------------------------------
 
 
@@ -200,6 +372,39 @@ async def test_the_rule_for_edits_refuses_hosts_and_code(arguments: JsonObject, 
     (result,) = [e.result for e in events if isinstance(e, ToolCallFinished)]
     assert len(scene.applied) == int(not refused)
     assert (result.content == AUTO_DENIED_TEXT) is refused
+
+
+class SettingsGate(ApprovalGate):
+    """As the gate of a window: the setting first, then the user, who says no."""
+
+    def __init__(self, rule: StageChanges) -> None:
+        self.approval = SessionApproval()
+        self.approval.follow(rule)
+        self.asked: list[ApprovalRequest] = []
+
+    async def request(self, request: ApprovalRequest) -> ApprovalDecision:
+        decided = self.approval.decide(request)
+        if decided is None:
+            self.asked.append(request)
+        return decided or ApprovalDecision.DENIED
+
+
+@pytest.mark.parametrize(("arguments", "asks"), EDITS)
+@pytest.mark.parametrize("rule", StageChanges)
+async def test_the_setting_with_the_real_edits(rule: StageChanges, arguments: JsonObject, asks: bool) -> None:
+    scene, gate = FakeScene(), SettingsGate(rule)
+    provider = FakeProvider(tool_round(("c1", "apply_scene_ops", json.dumps(arguments))), text_round("ok"))
+    loop = ToolCallingAgentLoop(provider, make_scene_tools(scene), gate, scene, AgentSettings("m", "p"))
+    events = [event async for event in loop.run_turn((), Message.user("go"))]
+    (result,) = [e.result for e in events if isinstance(e, ToolCallFinished)]
+    asked = rule is StageChanges.ASK or (rule is StageChanges.APPROVE_WRITES and asks)
+    applied = rule is StageChanges.APPROVE_WRITES and not asks
+    assert (len(gate.asked), len(scene.applied)) == (int(asked), int(applied))
+    if rule is StageChanges.DENY_ALL:
+        assert (result.content, result.is_error) == (SETTING_DENIED_TEXT, True)
+        assert "stage_changes is deny-all" in result.content  # what the model can tell the user
+    else:
+        assert (result.content == DENIED_TEXT) is asked
 
 
 async def test_a_call_whose_reason_cannot_be_told_does_not_run() -> None:

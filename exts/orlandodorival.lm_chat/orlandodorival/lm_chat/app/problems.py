@@ -1,0 +1,302 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
+# SPDX-License-Identifier: Apache-2.0
+"""What went wrong, in one plain sentence, and what can be done about it (LMCHAT-133). Kit-free.
+
+A ``Problem`` is what a card of the chat window shows: a turn that failed, no connection, or an MCP server
+that did not start. This module makes them, and ``app.chat.ChatController`` says which ones there are now.
+Whoever draws them has nothing to decide.
+
+``FIXES`` says which tab of the settings can help for each kind of error of the model's server, and
+``FIXES_OF_CONFIG`` for each kind of error of the configuration. ``None``: no setting helps, so the card does
+not send the user there.
+
+What a card can hold
+    The sentence names the host of the server or the model, and nothing else that the server said. The model
+    is in quotes, because without one in the profile its name comes from the server. Of the address it has
+    the host and the port only (``model_check.host_of``), because the rest can hold a key. ``detail``
+    has the whole text of the error, which can come from the server. The keys and the values of the headers
+    that the request had are out of it already (``providers._http``), and those of an MCP server too
+    (``tools.mcp``).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from enum import Enum
+from http import HTTPStatus
+from types import MappingProxyType
+
+from ..agent.earlier_tries import EarlierTries
+from ..agent.events import TurnEndReason, TurnFinished
+from ..domain.errors import ConfigError, ProviderError, ProviderErrorKind
+from ..domain.events import StreamError
+from ..tools._text import one_line, quote_line, reveal_hidden
+from ..tools.mcp import McpServerState
+from .compose import NoModelsError
+from .model_check import host_of, is_about_the_proxy, no_way_text
+from .panel_state import Tab
+from .settings import NoProfileError, ProviderProfile
+
+__all__ = [
+    "END_NOTICES",
+    "FIXES",
+    "FIXES_OF_CONFIG",
+    "ModelServer",
+    "Problem",
+    "Retry",
+    "bug_problem",
+    "connection_problem",
+    "error_text",
+    "mcp_problem",
+    "mcp_starting_text",
+    "turn_problem",
+]
+
+_MAX_NAME = 80
+_MAX_NAMED_SERVERS = 5
+
+
+class Retry(Enum):
+    """What "Try again" does."""
+
+    NOTHING = "nothing"
+    """There is no such button."""
+    MESSAGE = "message"
+    """Send the message of the turn that failed again."""
+    SERVER = "server"
+    """Look for the server of the model again, and then send the message that could not be sent, if any."""
+    CONNECTION = "connection"
+    """Connect again from the start, which starts the MCP servers too."""
+
+
+@dataclass(frozen=True, slots=True)
+class Problem:
+    """What a card shows. ``text`` is one sentence, and ``detail`` goes folded below it.
+
+    ``note`` is what else the user has to know before they try again, or empty. ``fix`` is the tab of the
+    settings with what can help, if a setting can.
+    """
+
+    text: str
+    detail: str = field(repr=False)
+    fix: Tab | None
+    retry: Retry
+    note: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ModelServer:
+    """Whom an error is about: the host of a server, and the model there. "" is not known."""
+
+    host: str = ""
+    model: str = ""
+    has_key: bool = False
+
+    @classmethod
+    def of(cls, profile: ProviderProfile, environ: Mapping[str, str] | None = None) -> ModelServer:
+        """The server of ``profile``. Without a name, the model is the first that the server lists."""
+        config = profile.resolved_config(environ)
+        has_key = bool(config.api_key or config.extra_headers)  # a header can have it too
+        return cls(host_of(config.base_url), profile.default_model, has_key)
+
+
+_KINDS = ProviderErrorKind
+
+FIXES: Mapping[ProviderErrorKind, Tab | None] = MappingProxyType(
+    {
+        _KINDS.REFUSAL: None,
+        _KINDS.OUTPUT_LIMIT: Tab.MODEL,  # the longest answer
+        _KINDS.AUTH: Tab.MODEL,
+        _KINDS.NOT_FOUND: Tab.MODEL,
+        _KINDS.BAD_REQUEST: Tab.MODEL,  # another model, or another temperature
+        _KINDS.CONTEXT_LENGTH: Tab.MODEL,  # the context window, or another model
+        _KINDS.RATE_LIMIT: None,
+        _KINDS.SERVER: None,
+        _KINDS.NETWORK: Tab.MODEL,
+        _KINDS.TIMEOUT: Tab.MODEL,  # the address, and how long to wait
+        _KINDS.PROTOCOL: Tab.MODEL,
+        _KINDS.UNKNOWN: Tab.MODEL,  # an address that leads elsewhere, or a key that cannot be sent
+    }
+)
+"""Which tab can help with each kind of error of a model's server. ``_fix`` has the two exceptions."""
+
+FIXES_OF_CONFIG: Mapping[type[ConfigError], Tab | None] = MappingProxyType(
+    {
+        NoModelsError: Tab.MODEL,
+        NoProfileError: Tab.MODEL,
+        # A file that is no JSON, or a variable with a wrong value: the panel can change neither.
+        ConfigError: None,
+    }
+)
+"""The same for an error of the configuration, before there is a connection."""
+
+# {Host} and {Model} start a sentence.
+_SENTENCES: Mapping[ProviderErrorKind, str] = MappingProxyType(
+    {
+        _KINDS.REFUSAL: "{Model} declined to answer, or a content filter of {host} did.",
+        _KINDS.OUTPUT_LIMIT: "{Model} reached the limit for one answer before it said anything.",
+        _KINDS.AUTH: "{Host} refused the key.",
+        _KINDS.NOT_FOUND: "{Host} did not find {model}: look at its name, and at the address of the server.",
+        _KINDS.BAD_REQUEST: "{Host} did not accept the request for {model}.",
+        _KINDS.CONTEXT_LENGTH: "This conversation is too long for {model}: a new chat has more room.",
+        _KINDS.RATE_LIMIT: "{Host} takes no more requests now: wait a moment, or look at your limits there.",
+        _KINDS.SERVER: "{Host} answered with an error of its own.",
+        _KINDS.NETWORK: "Nobody answered at {host}: look at the address, and whether the server runs.",
+        _KINDS.TIMEOUT: "{Host} did not answer in time.",
+        _KINDS.PROTOCOL: "{Host} sent something that is no answer of a model: look at the address.",
+        _KINDS.UNKNOWN: "The request to {host} failed.",
+    }
+)
+_NO_KEY = "{Host} wants a key, and there is none."
+_NO_MONEY = "{Host} wants a payment before it answers."
+_REDIRECT = "{Host} sent the request on to another address, so look at the one in the settings."
+_NO_MODELS = "{Host} answered, but it has no model: load one there first."
+
+END_NOTICES: Mapping[TurnEndReason, str] = MappingProxyType(
+    {
+        TurnEndReason.TOOL_BUDGET_EXHAUSTED: "Stopped calling tools: the tool round limit was reached.",
+        TurnEndReason.REPAIR_BUDGET_EXHAUSTED: "Stopped calling tools: too many invalid tool calls.",
+    }
+)
+"""What a host shows when a budget ended the turn. In a card, it is the detail."""
+_BUDGETS: Mapping[TurnEndReason, str] = MappingProxyType(
+    {
+        TurnEndReason.TOOL_BUDGET_EXHAUSTED: "{Model} used all the steps that one question can have.",
+        TurnEndReason.REPAIR_BUDGET_EXHAUSTED: "{Model} called its tools wrongly too many times.",
+    }
+)
+_BUDGET_NOTE = (
+    "It had to answer with what it knew by then, and what it changed stays. The limit is in the settings, "
+    "and a new message goes on from here."
+)
+
+_CHANGED = (
+    "This turn had already {what} before the error: that stays, and if you try again, the AI is told not to "
+    "do it twice."
+)
+_KEEPS_TRYING = "LM Chat keeps trying by itself."
+
+
+def turn_problem(end: TurnFinished, server: ModelServer, tries: EarlierTries) -> Problem | None:
+    """The card for a turn that ended like ``end``. None if it ended well, or the user stopped it.
+
+    ``tries`` heard this turn, and the earlier ones for the same message.
+    A limit is no error: the turn has an answer, and its changes are made. So the same message is not offered
+    again, which would ask for those changes once more.
+    """
+    if end.reason in _BUDGETS:
+        text = _filled(_BUDGETS[end.reason], server)
+        return Problem(text, END_NOTICES[end.reason], Tab.LIMITS, Retry.NOTHING, _BUDGET_NOTE)
+    error = end.error
+    if error is None:
+        return None
+    note = _changed_note(tries)
+    return Problem(_sentence(error, server), error_text(error), _fix(error), Retry.MESSAGE, note)
+
+
+def error_text(error: StreamError) -> str:
+    """The whole of ``error``: a few words of ours, and those of the server with what is hidden in them."""
+    return f"Provider error ({error.kind.value}): {reveal_hidden(error.message)}"
+
+
+def bug_problem(detail: str, tries: EarlierTries) -> Problem:
+    """The card for a turn that a bug of LM Chat ended."""
+    return Problem("LM Chat could not finish this turn.", detail, None, Retry.MESSAGE, _changed_note(tries))
+
+
+def connection_problem(
+    error: Exception, detail: str, server: ModelServer, *, keeps_trying: bool = False
+) -> Problem:
+    """The card for a connection that could not be made, or that is lost. ``detail`` has no secrets."""
+    note = _KEEPS_TRYING if keeps_trying else ""
+    if isinstance(error, ProviderError):
+        return Problem(_sentence(error, server), detail, _fix(error), Retry.SERVER, note)
+    if isinstance(error, NoModelsError):
+        text = _filled(_NO_MODELS, server)
+    elif isinstance(error, NoProfileError):
+        text = "The settings name a provider that they do not have."
+    elif isinstance(error, ConfigError):
+        text = "LM Chat cannot use its settings."
+    else:
+        text = "LM Chat could not start its agent."
+    fix = next((tab for kind, tab in FIXES_OF_CONFIG.items() if isinstance(error, kind)), None)
+    return Problem(text, detail, fix, Retry.SERVER, note)
+
+
+def mcp_problem(servers: Iterable[McpServerState]) -> Problem | None:
+    """The card for the MCP servers that failed to start. None if all of them run, or are still starting."""
+    down = [server for server in servers if not server.runs and not server.starting]
+    if not down:
+        return None
+    names = _names(down)
+    if len(down) == 1:
+        text = f"The MCP server {names} did not start, so the AI goes on without its tools."
+    else:
+        text = f"{len(down)} MCP servers did not start, so the AI goes on without their tools: {names}."
+    detail = "\n".join(f"{one_line(server.name)}: {server.problem or 'it does not run'}" for server in down)
+    return Problem(text, detail, Tab.MCP, Retry.CONNECTION)
+
+
+def mcp_starting_text(servers: Iterable[McpServerState]) -> str:
+    """One line for the MCP servers that are still starting, which is no problem yet. "" if there is none."""
+    starting = [server for server in servers if server.starting]
+    if not starting:
+        return ""
+    names = _names(starting)
+    if len(starting) == 1:
+        text = f"The MCP server {names} is still starting. Once it is ready"
+    else:
+        text = f"{len(starting)} MCP servers are still starting: {names}. Once one is ready"
+    return f"{text}, its tools come with your next message."
+
+
+def _names(servers: Sequence[McpServerState]) -> str:
+    names = [quote_line(server.name, _MAX_NAME) for server in servers[:_MAX_NAMED_SERVERS]]
+    if len(servers) > len(names):
+        names.append(f"and {len(servers) - len(names)} more")
+    return ", ".join(names)
+
+
+def _sentence(error: ProviderError | StreamError, server: ModelServer) -> str:
+    text = _SENTENCES[error.kind]
+    if error.kind is ProviderErrorKind.NETWORK:
+        if special := no_way_text(error, server.host or "the server of the model"):
+            return special
+    elif error.kind is ProviderErrorKind.AUTH:
+        if error.status == HTTPStatus.PAYMENT_REQUIRED:
+            text = _NO_MONEY
+        elif server.host and not server.has_key:
+            text = _NO_KEY
+    elif error.kind is ProviderErrorKind.UNKNOWN and _is_redirect(error):
+        text = _REDIRECT
+    return _filled(text, server)
+
+
+def _is_redirect(error: ProviderError | StreamError) -> bool:
+    return error.status is not None and error.status < HTTPStatus.BAD_REQUEST
+
+
+def _filled(text: str, server: ModelServer) -> str:
+    name = quote_line(server.model, _MAX_NAME) if server.model else ""  # the server can have chosen it
+    return text.format(
+        Host=server.host or "The server of the model",
+        host=server.host or "the server of the model",
+        Model=f"The model {name}".rstrip(),
+        model=f"the model {name}".rstrip(),
+    )
+
+
+def _fix(error: ProviderError | StreamError) -> Tab | None:
+    if error.kind is ProviderErrorKind.AUTH and error.status == HTTPStatus.PAYMENT_REQUIRED:
+        return None
+    if error.kind is ProviderErrorKind.NETWORK and is_about_the_proxy(error):
+        return None  # a variable of the system names it
+    return FIXES[error.kind]
+
+
+def _changed_note(tries: EarlierTries) -> str:
+    if not tries.changes:
+        return ""
+    what = "changed the stage" if tries.changed_the_stage else "run a tool that can change something"
+    return _CHANGED.format(what=what)

@@ -4,7 +4,8 @@
 
 Acceptance rules: a WRITE needs approval; without a terminal it is DENIED; approved
 changes are undone as one turn; the stage file changes only on ``--save``,
-``--save-as`` or ``/save``; ``run_python`` exists only with ``--enable-run-python``.
+``--save-as`` or ``/save``; ``run_python`` exists only where somebody can approve the code, on a
+terminal, or with ``--enable-run-python``.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import io
 import json
 import logging
 import signal
+import sys
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
@@ -21,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from orlandodorival.lm_chat.agent import CutBy, HistoryShortened
-from orlandodorival.lm_chat.agent.events import CUT_TEXTS, UNSENT_TEXT, shortened_text
+from orlandodorival.lm_chat.agent.events import CUT_TEXTS, LONGEST_ANSWER, UNSENT_TEXT, shortened_text
 from orlandodorival.lm_chat.app.activity import ACTIVITY_LOGGER
 from orlandodorival.lm_chat.cli import main as cli_main
 from orlandodorival.lm_chat.cli.console import (
@@ -46,8 +48,10 @@ from orlandodorival.lm_chat.domain import (
     TextDelta,
 )
 from orlandodorival.lm_chat.providers import ChatProvider, ModelInfo, ProviderConfig
+from orlandodorival.lm_chat.tools.mcp import kill_all_now
 
 from ..agent.fakes import FakeProvider, Script, error_round, text_round, tool_round
+from ..tools.test_mcp import SERVER as MCP_SERVER
 from .helpers import (
     CRATE,
     CREATE_CRATE,
@@ -65,6 +69,7 @@ from .helpers import (
 )
 
 CRATE_DEF = 'def Cube "Crate"'
+LAMP, LAMP_INTENSITY = "/World/Lighting/WorkstationLight", 25000  # as in the example stage
 
 
 class Terminal(io.StringIO):
@@ -84,7 +89,7 @@ class Run:
         self.provider = provider
         self.stdin = stdin if stdin is not None else io.StringIO()
         self.out = io.StringIO()
-        self.err = io.StringIO()
+        self.err = Terminal() if isinstance(self.stdin, Terminal) else io.StringIO()
         self.code: int | None = None
 
     def __call__(self, *args: str) -> int:
@@ -121,9 +126,30 @@ def test_without_a_terminal_a_write_is_denied_and_the_file_is_untouched(tmp_path
     assert "-> apply_scene_ops" not in run.out.getvalue()  # a denied call never starts
     assert "<- apply_scene_ops error: Denied automatically" in run.out.getvalue()
     assert "[approval] apply_scene_ops (WRITE)" in run.err.getvalue()
-    assert "denied: stdin is not a terminal" in run.err.getvalue()
-    assert "stage changes: denied (stdin is not a terminal)" in run.err.getvalue()
+    assert "denied: stdin or stderr is not a terminal" in run.err.getvalue()
+    assert "stage changes: denied (stdin or stderr is not a terminal)" in run.err.getvalue()
     assert "key: none" in run.err.getvalue()
+
+
+def test_the_question_says_what_the_value_was_before(tmp_path: Path) -> None:
+    """The second batch is asked about after the first one was made."""
+    lamp = {"action": "set_attribute", "path": LAMP, "name": "inputs:intensity"}
+    batches = [apply_call(f"c{value}", {**lamp, "value": value}, {**lamp, "value": 1}) for value in (3000, 7)]
+    provider = FakeProvider(*map(tool_round, batches), text_round("Dimmed."))
+    run = Run(tmp_path, provider, stdin=Terminal("y\nn\n"))
+
+    assert run("--prompt", "Dim the light") == EXIT_OK
+
+    lines = run.err.getvalue().splitlines()
+    at = [index for index, line in enumerate(lines) if line.startswith("[approval]")]
+    assert [lines[index + 1 : index + 4] for index in at] == [
+        [
+            "  2 scene op(s), applied all or nothing as one undo step:",
+            f"  1. Set {LAMP}: inputs:intensity {old} -> {new}",
+            f"  2. Set {LAMP}: inputs:intensity {new} -> 1",
+        ]
+        for old, new in ((LAMP_INTENSITY, 3000), (1, 7))
+    ]
 
 
 def test_the_rule_for_no_window_does_not_approve_for_the_command_line(tmp_path: Path) -> None:
@@ -133,7 +159,7 @@ def test_the_rule_for_no_window_does_not_approve_for_the_command_line(tmp_path: 
     assert run("--prompt", "Add a crate", "--save") == EXIT_OK
 
     assert run.untouched
-    assert "denied: stdin is not a terminal" in run.err.getvalue()
+    assert "denied: stdin or stderr is not a terminal" in run.err.getvalue()
 
 
 def test_approve_writes_and_save_as_write_another_file(tmp_path: Path) -> None:
@@ -190,7 +216,7 @@ def test_a_repeat_of_a_denied_call_is_not_shown_as_a_new_decision(tmp_path: Path
     text = Run(tmp_path, FakeProvider(*repeats, text_round("Not added.")), stdin=Terminal("Add\nn\n/quit\n"))
     assert text() == EXIT_OK
     assert text.untouched
-    assert text.err.getvalue().count("Approve?") == 1
+    assert text.err.getvalue().count("Approve ") == 1
     assert text.err.getvalue().count("[denied]") == 1
     assert text.out.getvalue().count("<- apply_scene_ops error: Denied by the user") == 1
     assert text.out.getvalue().count(f"<- apply_scene_ops error: {refusal}") == 2
@@ -216,28 +242,187 @@ def test_prompts_run_in_order_and_share_the_history(tmp_path: Path) -> None:
     assert second[1:] == ["one", "first answer", "two"]
 
 
-def test_run_python_is_offered_only_when_enabled(tmp_path: Path) -> None:
-    plain = FakeProvider(text_round("hi"))
-    run = Run(tmp_path, plain)
-    run("--prompt", "hi")
-    assert "run_python" not in offered_tools(plain)
-    assert "run_python: off (--enable-run-python)" in run.err.getvalue()
-
-    enabled = FakeProvider(text_round("hi"))
-    run = Run(tmp_path, enabled)
-    run("--prompt", "hi", "--enable-run-python")
-    assert offered_tools(enabled)[-1] == "run_python"
-    assert "run_python: on (asks every call)" in run.err.getvalue()
+PRINT = json.dumps({"code": "print('ran')"})
+ON = "run_python: on (asks every call)"
+OFF = "run_python: off (--enable-run-python, or allow_python in the settings file)"
+NOBODY = "run_python: off (stdin or stderr is not a terminal, so nobody could approve the code)"
 
 
-def test_the_kit_setting_for_python_does_not_turn_it_on_here(tmp_path: Path) -> None:
-    """Both hosts read the same file, and only ``--enable-run-python`` counts in this one."""
-    provider = FakeProvider(text_round("hi"))
-    run = Run(tmp_path, provider)
-    run.settings = write_settings(tmp_path / "settings.json", allow_python_in_kit=True)
+@pytest.mark.parametrize("terminal", [True, False], ids=["terminal", "no terminal"])
+@pytest.mark.parametrize(
+    ("in_file", "option", "said"),
+    [
+        (None, "", (ON, NOBODY)),  # there is no file
+        ({}, "", (ON, NOBODY)),
+        ({"allow_python": True}, "", (ON, NOBODY)),
+        ({"allow_python": False}, "", (OFF, OFF)),
+        ({"allow_python": "true"}, "", (OFF, OFF)),
+        ({"allow_python_in_kit": True}, "", (ON, NOBODY)),  # the field of 2.1, alone
+        ({"allow_python_in_kit": False}, "", (OFF, OFF)),
+        ({"allow_python": False, "allow_python_in_kit": True}, "", (OFF, OFF)),  # not alone
+        ({}, "--no-run-python", (OFF, OFF)),
+        ({"allow_python": True}, "--no-run-python", (OFF, OFF)),
+        ({}, "--enable-run-python", (ON, ON)),
+        ({"allow_python": False}, "--enable-run-python", (ON, ON)),
+        ({"allow_python_in_kit": False}, "--enable-run-python", (ON, ON)),
+    ],
+)
+def test_run_python_is_offered_where_somebody_can_say_yes_and_an_option_wins_over_the_file(
+    tmp_path: Path, in_file: dict[str, object] | None, option: str, said: tuple[str, str], terminal: bool
+) -> None:
+    """And each call asks: a yes in the input approves nothing without a terminal."""
+    provider = FakeProvider(tool_round(("p1", "run_python", PRINT)), text_round("ok"))
+    run = Run(tmp_path, provider, stdin=Terminal("y\n") if terminal else io.StringIO("y\n"))
+    if in_file is None:
+        run.settings.unlink()
+    else:
+        write_settings(run.settings, "m-1", **in_file)
+
+    assert run("--prompt", "Run it", "--json", *filter(None, [option])) == EXIT_OK
+
+    line = said[0] if terminal else said[1]
+    offered = line == ON
+    assert ("run_python" in offered_tools(provider)) is offered
+    assert provider.requests[0].messages[0].content.startswith(headless_system_prompt(python=offered))
+    assert f" | {line}\n" in run.err.getvalue()
+    answer = ("p1", "approved", "user") if terminal else ("p1", "denied", "no_terminal")
+    assert _decisions(run) == ([answer] if offered else [])
+    (result,) = [str(o["content"]) for o in run.json_lines() if o["type"] == "tool_call_finished"]
+    assert ("ran" in result.splitlines()) is (offered and terminal)
+
+
+def test_each_run_of_python_shows_its_code_and_asks(tmp_path: Path) -> None:
+    """Also if stage changes are approved in the file and in the options, and after a yes."""
+    codes = (PRINT, PRINT, json.dumps({"code": "print('ran') "}))  # a denied code is not asked again
+    rounds = [tool_round((f"p{n}", "run_python", code)) for n, code in enumerate(codes)]
+    provider = FakeProvider(tool_round(apply_call("c1", CREATE_CRATE)), *rounds, text_round("ok"))
+    run = Run(tmp_path, provider, stdin=Terminal("y\na\nn\n"))
+    write_settings(run.settings, stage_changes="approve-writes")
+
+    assert run("--prompt", "Run it", "--approve-writes", "--json") == EXIT_OK
+
+    assert _decisions(run) == [
+        ("c1", "approved", "policy"),
+        ("p0", "approved", "user"),
+        ("p1", "denied", "user"),  # there is no "all" for code
+        ("p2", "denied", "user"),
+    ]
+    questions = run.err.getvalue().split("[approval] run_python (EXTERNAL)")[1:]
+    assert len(questions) == 3
+    assert all("print('ran')" in text and "Approve run_python? [y]es / [N]o: " in text for text in questions)
+
+
+@pytest.mark.parametrize("by", ["file", "option"])
+def test_python_is_refused_with_deny_all_on_a_terminal(tmp_path: Path, by: str) -> None:
+    provider = FakeProvider(tool_round(("p1", "run_python", PRINT)), text_round("ok"))
+    run = Run(tmp_path, provider, stdin=Terminal("y\n"))
+    if by == "file":
+        write_settings(run.settings, stage_changes="deny-all")
+
+    options = ["--deny-all"] if by == "option" else []
+    assert run("--prompt", "Run it", "--json", *options) == EXIT_OK
+
+    ((call_id, decision, _source),) = _decisions(run)
+    assert (call_id, decision) == ("p1", "denied")
+    assert "Approve " not in run.err.getvalue()
+    (result,) = [o for o in run.json_lines() if o["type"] == "tool_call_finished"]
+    assert result["is_error"] is True
+    assert "ran" not in str(result["content"]).splitlines()
+
+
+# ``stage_changes`` of the settings file (LMCHAT-124)
+
+SET_HOST: JsonObject = {
+    "action": "set_attribute",
+    "path": "/World/Materials/AlertOrange/PBRShader",
+    "name": "info:id",
+    "value": "https://host.invalid/a",
+}
+"""An edit that always asks, because it names another machine."""
+WITHOUT_ASKING = "Stage changes run without asking (stage_changes in the settings file)."
+
+
+def _two_edits() -> FakeProvider:
+    return FakeProvider(
+        tool_round(apply_call("plain", CREATE_CRATE), apply_call("code", SET_HOST)), text_round("ok")
+    )
+
+
+def _decisions(run: Run) -> list[tuple[object, ...]]:
+    lines = [line for line in run.json_lines() if line["type"] == "approval"]
+    return [(line["call_id"], line["decision"], line["source"]) for line in lines]
+
+
+@pytest.mark.parametrize(
+    ("in_file", "option", "decisions", "said"),
+    [
+        # Nobody to ask: the file approves the plain change only, and the option both.
+        ("approve-writes", "", ["policy", ""], ("approve-writes", "settings")),
+        ("approve-writes", "--approve-writes", ["policy", "policy"], ("approve-writes", "option")),
+        ("approve-writes", "--ask", ["", ""], ("ask", "option")),
+        ("approve-writes", "--deny-all", ["", ""], ("deny-all", "option")),
+        ("deny-all", "", ["", ""], ("deny-all", "settings")),
+        ("deny-all", "--approve-writes", ["policy", "policy"], ("approve-writes", "option")),
+        ("ask", "", ["", ""], ("ask", "settings")),
+    ],
+)
+def test_the_file_decides_about_changes_and_an_option_wins_over_it(
+    tmp_path: Path, in_file: str, option: str, decisions: list[str], said: tuple[str, str]
+) -> None:
+    mode, by = said
+    run = Run(tmp_path, _two_edits())
+    write_settings(run.settings, stage_changes=in_file)
+
+    assert run("--prompt", "Edit", "--save", "--json", *filter(None, [option])) == EXIT_OK
+
+    approved = [(decision, source) for _, decision, source in _decisions(run)]
+    assert [source if decision == "approved" else "" for decision, source in approved] == decisions
+    saved = run.stage.read_text(encoding="utf-8")
+    assert (CRATE_DEF in saved, "host.invalid" in saved) == (bool(decisions[0]), bool(decisions[1]))
+    session = run.json_lines()[0]
+    assert (session["approvals"], session["approvals_from"]) == (mode, by)
+    says = WITHOUT_ASKING in run.err.getvalue().splitlines()
+    assert says is (by == "settings" and mode == "approve-writes")
+
+
+def test_on_a_terminal_the_file_approves_plain_changes_and_asks_about_code(tmp_path: Path) -> None:
+    run = Run(tmp_path, _two_edits(), stdin=Terminal("n\n"))
+    write_settings(run.settings, stage_changes="approve-writes")
+
+    assert run("--prompt", "Edit", "--save") == EXIT_OK
+
+    err = run.err.getvalue()
+    assert err.count("Approve ") == 1
+    assert "but this one always asks: it sets a value that names another machine (op 1)." in err
+    assert "stage changes: approved (stage_changes in the settings file)" in err
+    saved = run.stage.read_text(encoding="utf-8")
+    assert (CRATE_DEF in saved, "host.invalid" in saved) == (True, False)
+
+
+def test_a_refusal_of_the_file_tells_the_model_which_setting_it_is(tmp_path: Path) -> None:
+    run = Run(tmp_path, _crate_turn("Your settings refuse it."), stdin=Terminal("y\n"))
+    write_settings(run.settings, stage_changes="deny-all")
+
+    assert run("--prompt", "Add a crate", "--save") == EXIT_OK
+
+    assert run.untouched
+    assert "Approve " not in run.err.getvalue()
+    assert "stage changes: denied (stage_changes in the settings file)" in run.err.getvalue()
+    told = run.provider.requests[1].messages[-1].tool_result
+    assert told is not None
+    assert "stage_changes is deny-all" in told.content
+
+
+def test_without_the_new_fields_the_first_lines_are_those_of_2_1_and_say_why_there_is_no_python(
+    tmp_path: Path,
+) -> None:
+    run = Run(tmp_path, FakeProvider(text_round("hi")))
     assert run("--prompt", "hi") == EXIT_OK
-    assert "run_python" not in offered_tools(provider)
-    assert provider.requests[0].messages[0].content.startswith(headless_system_prompt(python=False))
+    lines = run.err.getvalue().splitlines()
+    assert [line.partition(":")[0].partition("|")[0].strip() for line in lines[:5]] == [
+        *("LM-Chat CLI", "stage", "settings", "stage changes", "tools")
+    ]
+    assert lines[3] == f"stage changes: denied (stdin or stderr is not a terminal) | {NOBODY}"
 
 
 def test_save_reports_edits_in_other_layers_as_not_saved(tmp_path: Path) -> None:
@@ -360,6 +545,41 @@ def test_a_retry_in_json(tmp_path: Path) -> None:
     ]
 
 
+NO_TEMPERATURE = StreamError(ProviderErrorKind.BAD_REQUEST, "Unsupported value: 'temperature'", 400)
+
+
+def _cool(run: Run) -> FakeProvider:
+    """Give the profile of ``run`` a temperature, which the model does not take."""
+    settings = json.loads(run.settings.read_text(encoding="utf-8"))
+    settings["profiles"][0]["temperature"] = 0.3
+    run.settings.write_text(json.dumps(settings), encoding="utf-8")
+    return run.provider
+
+
+def test_a_temperature_that_the_model_refuses_is_said_once(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider([NO_TEMPERATURE], text_round("One."), text_round("Two.")))
+    provider = _cool(run)
+
+    assert run("--prompt", "hi", "--prompt", "again") == EXIT_OK
+
+    assert [request.temperature for request in provider.requests] == [0.3, None, None]
+    said = "does not take the temperature of the settings"
+    assert run.err.getvalue().count(said) == 1
+    assert f'[The model "m-1" {said}, 0.3, so it is not used.]\n' in run.err.getvalue()
+    assert said not in run.out.getvalue()
+
+
+def test_a_refused_temperature_in_json(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider([NO_TEMPERATURE], text_round("Done.")))
+    model = _cool(run)
+
+    assert run("--prompt", "hi", "--json") == EXIT_OK
+
+    assert [line for line in run.json_lines() if line["type"] == "temperature_left_out"] == [
+        {"type": "temperature_left_out", "model": model.requests[0].model, "temperature": 0.3}
+    ]
+
+
 FULL = StreamError(ProviderErrorKind.CONTEXT_LENGTH, "prompt is too long", 400)
 LONG_TURN = text_round("x" * 50_000)
 
@@ -404,6 +624,14 @@ def test_a_cut_answer_in_json(tmp_path: Path) -> None:
 
     finished = next(line for line in run.json_lines() if line["type"] == "turn_finished")
     assert (finished["answer"], finished["cut_by"]) == ("The robot", "output_limit")
+
+
+def test_a_limit_that_leaves_no_room_for_an_answer_says_where_to_change_it(tmp_path: Path) -> None:
+    run = Run(tmp_path, FakeProvider([StreamError(ProviderErrorKind.OUTPUT_LIMIT, "no text came")]))
+
+    assert run("--prompt", "hi") == EXIT_ERROR
+
+    assert f"[You can change that limit with {LONGEST_ANSWER}.]\n" in run.err.getvalue()
 
 
 def test_a_declined_turn_says_that_it_is_not_sent_again(tmp_path: Path) -> None:
@@ -675,7 +903,7 @@ def test_repl_with_approval_undo_and_save(tmp_path: Path) -> None:
 
     err = run.err.getvalue()
     assert "Type a request" in err
-    assert "Approve? [y]es / [N]o / [a]ll stage changes this session: " in err
+    assert "Approve apply_scene_ops? [y]es / [N]o / [a]ll stage changes this session: " in err
     assert "Added it." in run.out.getvalue()
     assert "-> apply_scene_ops [write]" in run.out.getvalue()
     assert "<- apply_scene_ops ok:" in run.out.getvalue()
@@ -1292,3 +1520,79 @@ def test_status_says_how_the_agent_is_doing(tmp_path: Path, output: tuple[str, .
         return
     shown = "Model m-1: not connected (cannot reach\\u001b[2J it)\nMCP servers: none\nChanges not saved: "
     assert [text[:3] for text in run.err.getvalue().split(shown)[1:]] == ["no\n", "yes"]
+
+
+# MCP servers that are slow to start (LMCHAT-65) --------------------------------------------------
+
+
+STARTING = (
+    'The MCP server "slow" is still starting. Once it is ready, its tools come with your next message. '
+    "/status says which MCP servers run."
+)
+
+
+def _with_mcp_server(run: Run, tmp_path: Path, model: str = "m-1") -> None:
+    server = {
+        "name": "slow",
+        "command": sys.executable,
+        "args": ["-I", MCP_SERVER, "modern", str(tmp_path / "pid")],
+    }
+    write_settings(run.settings, model, mcp_servers=[server])
+
+
+def _wait_for_no_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whoever is not to wait for a server that is not ready does not wait at all."""
+    monkeypatch.setattr(cli_main, "MCP_GRACE_S", 0.0)
+
+
+@pytest.mark.parametrize("output", [(), ("--json",)], ids=["text", "json"])
+def test_a_person_at_a_terminal_does_not_wait_for_a_slow_mcp_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: tuple[str, ...]
+) -> None:
+    """The server never gets ready here. The second message comes after another model in the settings."""
+    _wait_for_no_server(monkeypatch)
+    (tmp_path / "pid.hold").touch()
+
+    async def another_model() -> AsyncIterator[StreamEvent]:
+        _with_mcp_server(run, tmp_path, "m-2")
+        for event in text_round("One."):
+            yield event
+
+    provider = FakeProvider(another_model, text_round("Two."))
+    run = Run(tmp_path, provider, stdin=Terminal("/status\nHi\nHi\n/quit\n"))
+    _with_mcp_server(run, tmp_path)
+
+    assert run(*output) == EXIT_OK
+
+    assert [request.model for request in provider.requests] == ["m-1", "m-2"]
+    assert not any("mcp__" in name for request in (0, 1) for name in offered_tools(provider, request))
+    lines = run.err.getvalue().splitlines()
+    assert lines[lines.index(STARTING) - 1].startswith("tools: ")
+    if output:
+        (status,) = (line for line in run.json_lines() if line["type"] == "status")
+        assert (status["mcp_servers"], status["mcp_servers_starting"]) == ({"slow": False}, ["slow"])
+        notices = [line["message"] for line in run.json_lines() if line["type"] == "settings"]
+        assert notices[-1] == STARTING
+    else:
+        assert "MCP servers: slow is still starting" in lines
+        assert lines.count(STARTING) == 2  # also with the connection to the other model
+    assert "skipped" not in run.err.getvalue()  # nothing failed
+    assert kill_all_now() == 0
+
+
+@pytest.mark.parametrize(
+    ("options", "stdin"),
+    [(("--prompt", "Hi"), Terminal), ((), io.StringIO)],
+    ids=["--prompt", "no terminal"],
+)
+def test_a_script_waits_for_every_mcp_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: tuple[str, ...], stdin: type[io.StringIO]
+) -> None:
+    """Its first message can be the only one."""
+    _wait_for_no_server(monkeypatch)
+    provider = FakeProvider(text_round("Hello."))
+    run = Run(tmp_path, provider, stdin=stdin("Hi\n"))
+    _with_mcp_server(run, tmp_path)
+    assert run(*options) == EXIT_OK
+    assert "mcp__slow__echo" in offered_tools(provider)
+    assert "still starting" not in run.err.getvalue()

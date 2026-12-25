@@ -24,19 +24,43 @@ python -m orlandodorival.lm_chat.cli --stage scene.usda --provider gemini --mode
     --prompt "Add a 1 m cube named Crate at (0, 0, 0.5)" --approve-writes --save-as out.usda
 ```
 
-`--help` lists every option. The main ones:
+`--help` lists every option. An option holds for one run and wins over the settings file. The last column says
+which [field of that file](CONFIGURATION.md#settings-file-and-keys) keeps the choice for every run, and for the
+window in Omniverse too. The main options:
+
+| Option | Effect | Setting |
+|---|---|---|
+| `--provider NAME`, `--model ID` | Profile (`lm_studio`, `ollama`, `openai`, `anthropic`, `gemini`, `gemini_openai`, `nvidia`, or one from the settings file) and model. [Where the key comes from](CONFIGURATION.md#api-keys): a variable, the keys saved in the window or the settings file. | `active_profile`, and `default_model` of the profile |
+| `--settings FILE` | Settings file (default: `$LM_CHAT_SETTINGS_PATH`, else the one Kit uses). | none |
+| `--no-mcp`, `--with-mcp` | Do not start the MCP servers of the settings file, or start them although `use_mcp_servers` is `false`. One with `"enabled": false` stays off. | `use_mcp_servers` |
+| `--max-rounds N` | Answers of the model in one turn that ask for tools. 8 by default. | `max_tool_rounds` in `budgets` |
+| `--prompt TEXT` | Run this turn and exit instead of the REPL. Repeat it for more turns. | none |
+| `--ask`, `--approve-writes`, `--deny-all` | Ask about each change, which is the default; approve stage changes without asking; or deny every change: see "Approvals" below. The field `approval_without_window` of the settings file, and its variable, are only for Kit without a window: they do nothing here. | `stage_changes`: `ask`, `approve-writes`, which approves less than the option, or `deny-all` |
+| `--save`, `--save-as FILE` | At the end, write the changes back to the stage file, or to another `.usda`, `.usdc` or `.usd` file. | none |
+| `--overwrite` | Let `--save-as` and `/save FILE` replace an existing file. | none |
+| `--enable-run-python`, `--no-run-python` | Offer `run_python`, run in the CLI process, or do not. On by default on a terminal: see "Python code" below. | `allow_python` |
+| `--json` | One JSON object per event on stdout (format in `cli/output.py`). | none |
+| `--activity-log text`, `json` or `off` | [One line on stderr for each turn and each tool call](CONFIGURATION.md#what-the-agent-did): the time, the tokens, who approved and how it ended, without keys or texts of the chat. By default there is none, unless the settings file or `LM_CHAT_ACTIVITY_LOG` asks for it. What goes to stdout does not change. | `activity_log` |
+
+**Saved chats.** A session here is not saved as a chat. These options work on the
+[chats that the window saves](CONFIGURATION.md#saved-chats-in-the-kit-window), without a stage, a model or settings:
 
 | Option | Effect |
 |---|---|
-| `--provider NAME`, `--model ID` | Profile (`lm_studio`, `ollama`, `openai`, `anthropic`, `gemini`, `gemini_openai`, `nvidia`, or one from the settings file) and model. Keys come from the environment, as in [CONFIGURATION.md](CONFIGURATION.md). |
-| `--settings FILE`, `--no-mcp` | Settings file (default: `$LM_CHAT_SETTINGS_PATH`, else the one Kit uses); do not start its MCP servers. |
-| `--prompt TEXT` | Run this turn and exit instead of the REPL. Repeat it for more turns. |
-| `--approve-writes`, `--deny-all` | Approve stage changes without asking, or deny every change. The field `approval_without_window` of the settings file, and its variable, are only for Kit without a window: they do nothing here. |
-| `--save`, `--save-as FILE` | At the end, write the changes back to the stage file, or to another `.usda`, `.usdc` or `.usd` file. |
-| `--overwrite` | Let `--save-as` and `/save FILE` replace an existing file. |
-| `--enable-run-python` | Offer `run_python`, run in the CLI process. Off by default. The field `allow_python_in_kit` of the settings file is only for Kit: it does not turn it on here. |
-| `--json` | One JSON object per event on stdout (format in `cli/output.py`). |
-| `--activity-log text`, `json` or `off` | [One line on stderr for each turn and each tool call](CONFIGURATION.md#what-the-agent-did): the time, the tokens, who approved and how it ended, without keys or texts of the chat. By default there is none, unless the settings file or `LM_CHAT_ACTIVITY_LOG` asks for it. What goes to stdout does not change. |
+| `--list-chats` | One line for each chat, the newest first: its id, title, date and number of messages. |
+| `--export-chat ID --to FILE` | Write that chat to a file. An existing file is replaced only with `--overwrite`. |
+| `--import-chat FILE` | Add the chat of an exported file as a new one, with a new id. It never replaces a chat. |
+
+```bash
+python -m orlandodorival.lm_chat.cli --list-chats
+python -m orlandodorival.lm_chat.cli --export-chat <id> --to table.json
+python -m orlandodorival.lm_chat.cli --import-chat table.json
+```
+
+The file has all that the user and the scene said in the chat, and none of the keys of the settings: look at it before
+you send it to somebody. [What can be imported](CONFIGURATION.md#export-and-import-a-chat). With `--json`, each chat is
+one object of the type `chat`, `chat_exported` or `chat_imported`. The chats are in `~/.lm_chat/sessions`, or in the
+folder of `LM_CHAT_STORAGE_PATH`. Omniverse can be open: click **Refresh** there to see an imported chat.
 
 **Servers and containers.** `LM_CHAT_PROVIDER`, `LM_CHAT_BASE_URL`, `LM_CHAT_MODEL` and
 `LM_CHAT_SETTINGS_PATH` replace the settings file, and `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` name
@@ -44,14 +68,50 @@ the proxy: see [CONFIGURATION.md](CONFIGURATION.md#environment-variables). An op
 variable. The CLI needs no home folder and no disk that can be written, except to save.
 
 **Tools.** The line `tools:` at the start (`tools` in the first object of `--json`) lists those that there are
-then. An MCP server that starts later adds its own from the next request on.
+then. An MCP server that starts later adds its own from the next message on. When you type in a terminal, the CLI
+waits at most 8 s for MCP servers that are slow to start. The next line then says which ones are still starting, and
+`/status` when they run. With `--prompt`, or when the input is no terminal, it waits for all of them, each one up to
+[`mcp_start_timeout_s`](CONFIGURATION.md#fields-from-22-on), because the first message can be the only one.
 
 **Approvals.** READ tools run without asking. Each WRITE call (`apply_scene_ops`) and each
-EXTERNAL call (`run_python`, MCP) shows the tool, its effect and a preview, then asks
-`y/N` (`a` approves stage changes for the rest of the session). When stdin is not a
-terminal there is nobody to ask, so those calls are denied. `--approve-writes` covers WRITE
-calls only: EXTERNAL calls are never approved without a `y` typed in a terminal. Control,
-bidirectional and invisible characters in a preview are shown as escapes (`\u202E`).
+EXTERNAL call (`run_python`, MCP) shows the tool, its effect and what it would do, then asks
+`y/N` (`a` approves stage changes for the rest of the session). A change of the stage is shown with the value of
+now where that is certain: `Set /World/Lamp: inputs:intensity 6500 -> 3000`. The line that asks names the
+tool, and only what you type after it counts. What you typed or pasted before it is dropped: the question waits until
+nothing more has come in for a tenth of a second. When stdin or stderr, where the question is written, is not a
+terminal, nobody can answer, so those calls are denied. `--approve-writes` covers WRITE calls only: EXTERNAL calls are
+never approved without a `y` typed in a terminal. Control, bidirectional and invisible characters in what is shown are
+escapes (`\u202E`).
+
+`stage_changes` of the settings file says the same for every run, unless `--ask`, `--approve-writes` or
+`--deny-all` is given. Its `approve-writes` approves less than the option: only what "Approve stage changes for
+this session" covers in the window. A change that can run code or make USD contact another machine
+([the list](SECURITY_MODEL.md#tool-effects)) still asks `y/N`, without the answer `a`, and is denied when there is no
+terminal. When the settings file, and not an option, takes that protection away, the first lines say so, on stderr
+also with `--json`: "Stage changes run without asking (stage_changes in the settings file)." The first object of `--json`
+has the choice in `approvals`, and in `approvals_from` whether an `option` or the `settings` made it.
+
+**Python code.** For what its other tools cannot do, such as animation, the agent can run Python code. That is on by
+default from 2.2 on, when stdin and stderr are a terminal. Each run shows the code and asks `y/N`, and nothing approves it in advance:
+not the answer `a`, not `--approve-writes` and no setting. `--deny-all` refuses it. The code has your user's full rights
+([what that means](SECURITY_MODEL.md#run_python-is-trusted-code-not-a-sandbox)).
+
+- **To turn it off,** use `--no-run-python` for one run, or `"allow_python": false` in the settings file for every run and
+  for the window in Omniverse. A file with `"allow_python_in_kit": false`, the older field, has it off here too, if it
+  does not have `allow_python` ([the details](CONFIGURATION.md#turn-python-off-or-on)).
+- **When stdin or stderr is not a terminal,** nobody can say yes, so it is not offered, whatever the settings say. With
+  `--enable-run-python` it is, and each call is denied.
+- The first lines say how it is, after `run_python:`. For example: "on (asks every call)", or "off (stdin or stderr
+  is not a terminal, so nobody could approve the code)". With `--json`, `run_python` is in the `tools` of the first object if it is
+  offered.
+
+**Settings that change while it is open.** Before each message, also before each `--prompt`, the CLI looks whether the
+settings file or the saved keys changed. Another model, address, key or limit counts from that message, and so does what
+allows less. What allows more, such as `approve-writes`, Python or a new MCP server, waits until you start the CLI again
+([the whole rule](CONFIGURATION.md#changing-the-settings-while-lm-chat-is-open)). A line on stderr says what changed, before
+anything is sent. The options of the run still win over the file. The stage, the conversation and `/undo` stay as they
+are. If the CLI cannot connect with the new settings, it says that the message was not sent, and the next one tries again.
+With `--json`, the notices are the objects `settings` and `not_sent` on stdout, and `not_sent` has the message in `text`.
 
 **Saving and undo.** The stage is opened in memory, and the file is written only when you
 ask: `--save`, `--save-as`, or `/save [FILE]` in the REPL. The REPL also has `/undo`, which
@@ -77,7 +137,9 @@ the object `not_saved`.
 
 **Notices.** A line in brackets says when an answer is incomplete and why (output limit, content
 filter, context window), when the conversation did not fit the model and was sent again shortened, when
-it got long and older content is left out, and when the model declined a turn, which is then not sent again. The details are in
+it got long and older content is left out, and when the model declined a turn, which is then not sent again. Another
+one says, once, that the model does not take the `temperature` of the settings, which is then not used; with `--json` it
+is the object `temperature_left_out`, with `model` and `temperature`. The details are in
 [CONFIGURATION.md](CONFIGURATION.md). With `--json`, the first is `cut_by` in `turn_finished`, the
 second is the object `history_shortened`, and the third is the error kind `refusal`. The `error` of
 `history_shortened` is null when no request failed: an earlier answer had filled the window, or the
@@ -92,7 +154,7 @@ and that turn is not sent again either.
 | Code | Meaning |
 |---|---|
 | 0 | Ok. A chat that ends with `/quit` gives 0 even if a turn in it failed. |
-| 1 | Runtime error, or a save that failed. |
+| 1 | Runtime error, a save that failed, or a saved chat that could not be exported or imported. |
 | 2 | Usage error. |
 | 3 | Incomplete: a `--prompt` turn used up its tool round or repair budget, even if the model then answered, or ended with a tool call written as text instead of an answer. The changes you approved are still saved when `--save` or `--save-as` is given. |
 | 130 | Interrupted. |
@@ -112,9 +174,9 @@ you> Add a 1 m cube named Crate at (0, 0, 0.5)
 
 [approval] apply_scene_ops (WRITE): changes the stage in memory; the file is written only when you save
   2 scene op(s), applied all or nothing as one undo step:
-  1. create_prim /World/Crate (Cube)
-  2. set_transform /World/Crate translate=(0, 0, 0.5) scale=(0.5, 0.5, 0.5)
-Approve? [y]es / [N]o / [a]ll stage changes this session: y
+  1. Create /World/Crate (Cube)
+  2. Set /World/Crate: translate to (0, 0, 0.5), scale to (0.5, 0.5, 0.5)
+Approve apply_scene_ops? [y]es / [N]o / [a]ll stage changes this session: y
 -> apply_scene_ops [write] {"ops": [...]}
 <- apply_scene_ops ok: applied 2 op(s) as one undo step; created: /World/Crate
 Added /World/Crate, a 1 m cube at (0, 0, 0.5).

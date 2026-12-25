@@ -35,7 +35,6 @@ from ...domain.events import Done, FinishReason, StreamEvent, TextDelta, ToolCal
 from ...domain.messages import Message, ToolCall
 from ...providers.base import ProviderConfig, ProviderKind
 from .. import extension as extension_module
-from ..approval import PROMPT_TITLE
 from ..extension import (
     WINDOW_SETTING,
     DefaultServiceFactory,
@@ -155,6 +154,9 @@ class TestWithoutTheWindow(omni.kit.test.AsyncTestCase):
         turn = _require(self._extension.controller.submit("Add another cube"), "turn task")
         await asyncio.wait_for(turn, timeout=30)  # it would time out if it waited for an approval
 
+        offered = {spec.name for spec in provider.requests[0].tools}
+        self.assertIn("apply_scene_ops", offered)
+        self.assertNotIn("run_python", offered)  # it is on in the settings, and nobody could approve the code
         (read_failed, seen), (edit_failed, refusal) = self._results()
         self.assertFalse(read_failed, seen)
         self.assertIn("type: Cube", seen)
@@ -162,7 +164,7 @@ class TestWithoutTheWindow(omni.kit.test.AsyncTestCase):
         self.assertFalse(_prim_exists(_NEW_BOX))
         self.assertFalse(cast("Sequence[object]", omni.kit.undo.get_undo_stack()))
         self.assertEqual(self._extension.controller.history[-1], Message.assistant(answer))
-        self.assertFalse(_window_open(PROMPT_TITLE))
+        self.assertFalse(_window_open(WINDOW_TITLE))
 
     async def test_an_edit_that_the_rule_allows_is_saved_in_a_new_file(self) -> None:
         """A job on a server: open a file, an edit that is refused and then allowed, and save elsewhere."""

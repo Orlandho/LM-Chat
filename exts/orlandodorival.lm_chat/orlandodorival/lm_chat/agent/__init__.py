@@ -3,6 +3,7 @@
 """Agent layer: turn loop, tool executor, approval port and UI events."""
 
 from .approval import (
+    STAGE_CHANGES_NOTES,
     ApprovalDecision,
     ApprovalGate,
     ApprovalRequest,
@@ -10,13 +11,16 @@ from .approval import (
     DecidedBy,
     RuleApproval,
     SessionApproval,
+    StageChanges,
 )
+from .earlier_tries import EarlierTries
 from .events import (
     AgentEvent,
     CutBy,
     HistoryShortened,
     RetryScheduled,
     RoundStarted,
+    TemperatureLeftOut,
     ToolCallFinished,
     ToolCallStarted,
     TurnEndReason,
@@ -35,6 +39,7 @@ from .tool_executor import (
 )
 
 __all__ = [
+    "STAGE_CHANGES_NOTES",
     "AgentBudgets",
     "AgentEvent",
     "AgentLoop",
@@ -48,6 +53,7 @@ __all__ = [
     "CallScope",
     "CutBy",
     "DecidedBy",
+    "EarlierTries",
     "HistoryShortened",
     "OutcomeKind",
     "ReadyCall",
@@ -55,6 +61,8 @@ __all__ = [
     "RoundStarted",
     "RuleApproval",
     "SessionApproval",
+    "StageChanges",
+    "TemperatureLeftOut",
     "ToolCallFinished",
     "ToolCallStarted",
     "ToolCallingAgentLoop",

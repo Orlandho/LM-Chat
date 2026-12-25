@@ -5,7 +5,8 @@
 
 LM Chat lets a language model read an OpenUSD scene and change it through typed tool calls
 that the user approves. It is for people who work with USD scenes in NVIDIA Omniverse Kit or
-as plain files.
+as plain files. The model can also animate a scene, or program how it reacts, with Python code: LM Chat
+shows you the code and asks before each run.
 
 The same Python core runs as a chat window inside Kit, as a command-line tool on a USD file,
 and as an MCP server for other AI clients. A separate TypeScript agent calls the OpenAI,
@@ -18,9 +19,9 @@ you> Add a 1 m cube named Crate at (0, 0, 0.5)
 
 [approval] apply_scene_ops (WRITE): changes the stage in memory; the file is written only when you save
   2 scene op(s), applied all or nothing as one undo step:
-  1. create_prim /World/Crate (Cube)
-  2. set_transform /World/Crate translate=(0, 0, 0.5) scale=(0.5, 0.5, 0.5)
-Approve? [y]es / [N]o / [a]ll stage changes this session: y
+  1. Create /World/Crate (Cube)
+  2. Set /World/Crate: translate to (0, 0, 0.5), scale to (0.5, 0.5, 0.5)
+Approve apply_scene_ops? [y]es / [N]o / [a]ll stage changes this session: y
 -> apply_scene_ops [write] {"ops": [...]}
 <- apply_scene_ops ok: applied 2 op(s) as one undo step; created: /World/Crate
 Added /World/Crate, a 1 m cube at (0, 0, 0.5).
@@ -35,7 +36,7 @@ release. What has not been done yet is in [Status and limits](#status-and-limits
 |---|---|---|
 | **Agent with tools.** A streaming loop with budgets for tool rounds, repairs of invalid calls and calls per round. The loop, not the prompt, asks the user before each call that changes the scene or acts outside it; only scene changes can be accepted in advance. | [`tool_calling_loop.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/agent/tool_calling_loop.py), [`tool_executor.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/agent/tool_executor.py) | [`tests/v2/agent/`](tests/v2/agent), [live CLI runs](docs/acceptance/cli-lm-studio.md) |
 | **OpenAI, Anthropic and Gemini APIs.** Streaming and parallel tool calls. Signed or encrypted reasoning is sent back where the API needs it. Official SDKs in TypeScript; plain HTTP in Python, because Kit bundles its own packages. The TypeScript agent uses OpenAI's Responses API. The OpenAI adapter in Python uses Chat Completions, so it also serves LM Studio and Ollama; with current OpenAI models it uses tools [without reasoning](docs/CONFIGURATION.md#providers), and models that take tools only in the Responses API do not work with it. | Python: [`providers/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/providers); TypeScript: [`src/providers/`](ts/agent/src/providers) | Python: [`tests/v2/providers/`](tests/v2/providers); TypeScript: [`tests/providers/`](ts/agent/tests/providers). Live with Claude, Gemini and a local model, not with OpenAI: [live runs](#live-runs) |
-| **MCP server.** The scene tools on the official Python SDK. Read-only unless started with `--allow-writes`; never writes the input file. | [`mcp_server/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/mcp_server) | [`tests/v2/mcp_server/`](tests/v2/mcp_server), [end-to-end tests](ts/agent/tests/lm-chat-server.e2e.ts) with the TypeScript agent, [live with Claude and Gemini](ts/agent/README.md#live-edit-runs) |
+| **MCP server.** The scene tools on the official Python SDK. Read-only unless you allow changes, with `--allow-writes` or in the settings; never writes the input file. | [`mcp_server/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/mcp_server) | [`tests/v2/mcp_server/`](tests/v2/mcp_server), [end-to-end tests](ts/agent/tests/lm-chat-server.e2e.ts) with the TypeScript agent, [live with Claude and Gemini](ts/agent/README.md#live-edit-runs) |
 | **MCP server for the open stage.** Claude Code, Codex or another AI on the same computer works on the stage that is open in Omniverse. Off by default; the user approves each change in Omniverse, and each one is one undo step. | [`live_server/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/live_server) | [`tests/v2/live_server/`](tests/v2/live_server), [`test_live_server.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/tests/test_live_server.py) in Kit, [tried with Claude Code](docs/QA_MATRIX.md) |
 | **MCP client for Kit.** Own stdio client, because the official SDK conflicts with packages Kit bundles. | [`tools/mcp.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/mcp.py) | [`test_mcp.py`](tests/v2/tools/test_mcp.py) |
 | **TypeScript agent.** The same loop design in strict TypeScript, with approval and an MCP client. | [`ts/agent/`](ts/agent/README.md) | [`ts/agent/tests/`](ts/agent/tests), run in [CI](https://github.com/Orlandho/LM-Chat/actions/workflows/test.yml) with a coverage gate |
@@ -108,8 +109,8 @@ flowchart LR
 - In the Python package, only `kit/` imports Omniverse modules and only `scene/` imports
   `pxr`, so everything outside `kit/` runs and is tested without Omniverse.
   [Tests check these import rules](tests/v2/test_import_boundaries.py) on every module.
-- Not drawn: `run_python`, an external tool that runs code the user has approved. It is off by
-  default in Kit and in the CLI, and never offered by the MCP server.
+- Not drawn: `run_python`, an external tool that runs code the user has approved. From 2.2.0 on it is on by
+  default in the Kit window and in the CLI on a terminal, and it asks before each run. The MCP servers never offer it.
 
 More detail: [architecture overview](docs/architecture/overview.md) and the decision record,
 [ADR-006](docs/architecture/ADR-006-core-v2.md).
@@ -265,12 +266,16 @@ Limits of the design:
 
 - Prompt injection can still steer the model. The control is the approval of each call, not
   the untrusted-data wrapper.
-- `run_python` is off by default ([turn it on in Kit](docs/CONFIGURATION.md#python-code-in-kit)). It is
-  not a sandbox and has no timeout. Approved code runs with the full rights of its process, and in Kit
-  Ctrl+Z does not undo everything that it can change.
-- The Kit window has no settings screen or model picker.
+- `run_python` is on by default from 2.2.0 on, and asks before each run
+  ([how to turn it off](docs/CONFIGURATION.md#turn-python-off-or-on)). It is not a sandbox and has no timeout.
+  Approved code runs with the full rights of its process, and in Kit Ctrl+Z does not undo everything that it can
+  change. Turn it off if you will not read the code
+  ([why it is on, and what that costs](docs/SECURITY_MODEL.md#why-python-is-on-by-default-and-what-that-costs)).
+- The Kit window has its settings behind a gear, new in 2.2.0, with the choice of the provider and the model. What was
+  tried of it is in the [QA matrix](docs/QA_MATRIX.md). Before, the only way was the
+  [settings file](docs/CONFIGURATION.md#settings-file-and-keys).
 - When LM Chat is the MCP server for a USD file, asking the user before a call is the client's job. The server
-  is read-only unless it is started with `--allow-writes`.
+  is read-only unless it is started with `--allow-writes`, or the settings file allows changes.
 - MCP works over stdio only, except the server for the open stage, which listens on this computer only.
 
 ## Use LM Chat in Omniverse Kit
@@ -303,7 +308,11 @@ Limits of the design:
    `--enable omni.kit.uiapp --enable omni.ui`. If the SDK does not have `omni.kit.uiapp`, Kit downloads it
    from NVIDIA's extension registry, so the first start needs internet access.
 3. The **LM Chat** window opens and connects to the provider in
-   [your settings](docs/CONFIGURATION.md), LM Studio by default.
+   [your settings](docs/CONFIGURATION.md), LM Studio by default. If you close it, **Window > LM Chat** opens it
+   again.
+
+**Chats** has the saved chats. There, **Export this chat** writes the open one to a file, and **Import a chat** adds
+the chat of such a file, also from another computer: [how](docs/CONFIGURATION.md#export-and-import-a-chat).
 
 The CLI and the MCP server also run from the ZIP, on Python 3.11 to 3.14 with `usd-core` and, for the CLI,
 `aiohttp` or, for the server, `mcp`. Set `PYTHONPATH` to the inner folder, `orlandodorival.lm_chat`.
