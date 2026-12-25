@@ -64,6 +64,11 @@ def _tell_nobody(_by: DecidedBy) -> None:
     """The ``ApprovalRequest.tell`` of a request that nobody records."""
 
 
+def _no_changes() -> tuple[str, ...]:
+    """The ``ApprovalRequest.changes`` of a tool that has only its preview."""
+    return ()
+
+
 @dataclass(frozen=True, slots=True)
 class ApprovalRequest:
     """One tool call waiting for the user.
@@ -72,7 +77,8 @@ class ApprovalRequest:
     arguments for a details view. ``must_ask`` is ``Tool.must_ask`` output: when it is not
     empty, the user is asked even after opting in to approve WRITE calls. The gate calls ``tell``
     before it answers, with who or what decided. ``on_stage`` says that the call acts on the stage
-    that was open when it was asked for, and on no other.
+    that was open when it was asked for, and on no other. ``changes`` is ``Tool.changes``: it reads the
+    stage, so the gate calls it, or ``text``, once, right before it shows the call.
     """
 
     call_id: str
@@ -83,10 +89,19 @@ class ApprovalRequest:
     must_ask: str = ""
     tell: Callable[[DecidedBy], None] = field(default=_tell_nobody, repr=False, compare=False)
     on_stage: bool = field(default=False, compare=False)
+    changes: Callable[[], tuple[str, ...]] = field(default=_no_changes, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.effect == ToolEffect.READ:
             raise ValueError("READ tools never need approval")
+
+    def text(self) -> str:
+        """What a gate that shows one text shows: ``summary``, or its first line and ``changes``, numbered."""
+        changes = self.changes()
+        if not changes:
+            return self.summary
+        title, _, _ = self.summary.partition("\n")
+        return "\n".join([title, *(f"{number}. {change}" for number, change in enumerate(changes, start=1))])
 
 
 class ApprovalGate(Protocol):

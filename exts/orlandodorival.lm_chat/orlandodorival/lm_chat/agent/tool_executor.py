@@ -59,6 +59,7 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import partial
 from types import MappingProxyType
 from weakref import WeakKeyDictionary
 
@@ -398,6 +399,7 @@ class ToolExecutor:
             must_ask,
             tell=decided.tell,
             on_stage=_acts_on_stage(prepared.spec),
+            changes=partial(prepared.tool.changes, prepared.arguments),
         )
         decided.by, decided.asking = None, True
         try:

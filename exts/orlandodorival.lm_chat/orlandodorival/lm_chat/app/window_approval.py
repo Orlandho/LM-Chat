@@ -8,11 +8,11 @@ passes the clicks on, and says where the card is (``Sight``). The questions abou
 window of their own (``live_server.questions``, ``kit.live``).
 
 What it says (``question_about``)
-    One line for each change of a batch, in words, with all that the operation says and nothing that it does
-    not. For the rest, the whole ``Tool.preview``, such as the code of ``run_python``. Then why it always
-    asks, if it does (``Tool.must_ask``), and the raw arguments. Only WRITE questions offer to approve the
-    changes for the session, and none does once they are (``agent.approval.SessionApproval``, which is asked
-    first).
+    One line for each change of a batch, in words, with all that the operation says, and with the value of now
+    where it is known (``Tool.changes``, called once, right before the card comes up). For the rest, the whole
+    ``Tool.preview``, such as the code of ``run_python``. Then why it always asks, if it does
+    (``Tool.must_ask``), and the raw arguments. Only WRITE questions offer to approve the changes for the
+    session, and none does once they are (``agent.approval.SessionApproval``, which is asked first).
 
 Which clicks count
     - The card comes up by itself, in a window in which the user may be about to click on something else. And
@@ -175,7 +175,8 @@ def question_about(number: int, request: ApprovalRequest, *, approved_in_advance
 def _changes_in(request: ApprovalRequest) -> tuple[tuple[str, ...], list[int]]:
     """A line for each operation of ``request``, and the numbers of the deletions. Empty if it has none.
 
-    They come from the text that the tool gets, through the function with which it reads it.
+    They come from the text that the tool gets, through the function with which it reads it, and the
+    tool adds what there is now.
     """
     if request.tool_name != _SCENE_OPS:
         return (), []
@@ -184,7 +185,7 @@ def _changes_in(request: ApprovalRequest) -> tuple[tuple[str, ...], list[int]]:
     except (ToolArgumentError, ValueError):  # the preview says what there is
         return (), []
     deletions = [number for number, op in enumerate(ops, start=1) if isinstance(op, DeletePrims)]
-    return tuple(map(describe_change, ops)), deletions
+    return request.changes() or tuple(map(describe_change, ops)), deletions
 
 
 def _indented(arguments_json: str) -> str:

@@ -461,8 +461,9 @@ All of them are optional. Without them, a file means what it meant in 2.1. A com
 ### How the window asks
 
 Before a change of the stage, code or a call to an MCP server, LM Chat asks in an amber card at the end of the chat,
-and the window comes to the front. For a change of the stage, the card has a line for each thing that it does. Code and
-calls are there in full.
+and the window comes to the front. For a change of the stage, the card has a line for each thing that it does, with the
+value of now where LM Chat is sure of it: `Set /World/Table: translate (0, 75, 0) -> (0, 85, 0)`. Code and calls are
+there in full.
 
 - While it waits, the header says "Waiting for you", and the line above the prompt "Waiting for your approval." The list
   of chats and the section "Other AIs (MCP)" make room for the card, and come back after it. If you scroll away,

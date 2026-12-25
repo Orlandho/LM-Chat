@@ -42,7 +42,7 @@ from orlandodorival.lm_chat.app.window_approval import (
     question_about,
     status_while_asking,
 )
-from orlandodorival.lm_chat.domain import JsonObject, SceneOp, ToolCall, ToolEffect
+from orlandodorival.lm_chat.domain import JsonObject, OldValue, SceneOp, ToolCall, ToolEffect
 from orlandodorival.lm_chat.tools.base import Tool
 from orlandodorival.lm_chat.tools.run_python import ExecutionOutcome, RunPythonTool
 from orlandodorival.lm_chat.tools.scene_tools import MAX_OPS_PER_BATCH, make_scene_tools
@@ -639,6 +639,35 @@ async def test_a_card_that_cannot_be_drawn_is_a_denial(desk: Desk) -> None:
     assert outcome.kind is OutcomeKind.DENIED
     assert runner.scene.applied == []
     assert runner.reports[0].decided_by is DecidedBy.GATE_FAILED
+
+
+async def test_the_card_has_the_values_that_there_are_when_it_comes_up(desk: Desk) -> None:
+    """The second question waits for the first one, whose change is made meanwhile."""
+    runner = Runner(desk)
+    runner.scene.before = ({"translate": OldValue((0.0, 75.0, 0.0))},)
+    async with runner.calling(*CALLS[0]) as first:
+        second = asyncio.create_task(runner.call("apply_scene_ops", batch({**MOVE, "translate": [0, 95, 0]})))
+        await turns()
+        assert len(runner.scene.read_before) == 1
+        runner.scene.before = ({"translate": OldValue((0.0, 85.0, 0.0))},)
+        for answered in (first, second):
+            await desk.looks()
+            assert desk.click()
+            assert (await asyncio.wait_for(answered, PATIENCE)).kind is OutcomeKind.OK
+            await turns()
+    assert [question.changes for question in desk.glass.asked] == [
+        ("Set /World/Table: translate (0, 75, 0) -> (0, 85, 0)",),
+        ("Set /World/Table: translate (0, 85, 0) -> (0, 95, 0)",),
+    ]
+    assert len(runner.scene.read_before) == 2  # once for each question
+
+
+async def test_nothing_is_read_for_a_change_that_is_approved_in_advance(desk: Desk) -> None:
+    desk.session.remember(desk.stage)
+    runner = Runner(desk)
+    assert (await runner.call(*CALLS[0])).kind is OutcomeKind.OK
+    assert len(runner.scene.applied) == 1
+    assert runner.scene.read_before == []
 
 
 async def test_what_the_card_shows_is_what_runs(desk: Desk) -> None:

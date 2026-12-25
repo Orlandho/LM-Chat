@@ -51,11 +51,12 @@ variable. The CLI needs no home folder and no disk that can be written, except t
 then. An MCP server that starts later adds its own from the next request on.
 
 **Approvals.** READ tools run without asking. Each WRITE call (`apply_scene_ops`) and each
-EXTERNAL call (`run_python`, MCP) shows the tool, its effect and a preview, then asks
-`y/N` (`a` approves stage changes for the rest of the session). When stdin is not a
+EXTERNAL call (`run_python`, MCP) shows the tool, its effect and what it would do, then asks
+`y/N` (`a` approves stage changes for the rest of the session). A change of the stage is shown with the value of
+now where that is certain: `Set /World/Lamp: inputs:intensity 6500 -> 3000`. When stdin is not a
 terminal there is nobody to ask, so those calls are denied. `--approve-writes` covers WRITE
 calls only: EXTERNAL calls are never approved without a `y` typed in a terminal. Control,
-bidirectional and invisible characters in a preview are shown as escapes (`\u202E`).
+bidirectional and invisible characters in what is shown are escapes (`\u202E`).
 
 `stage_changes` of the settings file says the same for every run, unless `--ask`, `--approve-writes` or
 `--deny-all` is given. Its `approve-writes` approves less than the option: only what "Approve stage changes for
@@ -133,8 +134,8 @@ you> Add a 1 m cube named Crate at (0, 0, 0.5)
 
 [approval] apply_scene_ops (WRITE): changes the stage in memory; the file is written only when you save
   2 scene op(s), applied all or nothing as one undo step:
-  1. create_prim /World/Crate (Cube)
-  2. set_transform /World/Crate translate=(0, 0, 0.5) scale=(0.5, 0.5, 0.5)
+  1. Create /World/Crate (Cube)
+  2. Set /World/Crate: translate to (0, 0, 0.5), scale to (0.5, 0.5, 0.5)
 Approve? [y]es / [N]o / [a]ll stage changes this session: y
 -> apply_scene_ops [write] {"ops": [...]}
 <- apply_scene_ops ok: applied 2 op(s) as one undo step; created: /World/Crate

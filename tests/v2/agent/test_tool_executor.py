@@ -48,6 +48,7 @@ from orlandodorival.lm_chat.agent.untrusted import wrap_untrusted
 from orlandodorival.lm_chat.domain import (
     JsonObject,
     Message,
+    OldValue,
     SceneError,
     ToolArgumentError,
     ToolCall,
@@ -152,6 +153,30 @@ async def test_other_calls_wait_for_the_gate_which_sees_what_will_run(effect: To
     assert request == ApprovalRequest("c1", "act", effect, 'preview of act {"a": 1}', '{"a": 1}')
     assert (await ready.run()).kind is OutcomeKind.OK
     assert tool.calls == [{"a": 1}]
+
+
+async def test_what_there_is_now_is_read_when_the_gate_shows_the_call_and_not_before() -> None:
+    """A gate can let a call wait behind another one, or approve it in advance and show nothing."""
+    scene, gate = FakeScene(), FakeGate()
+    executor = ToolExecutor(make_scene_tools(scene), gate, scene.stage_key, timeout_s=None)
+    change = '{"ops": [{"action": "set_attribute", "path": "/A", "name": "size", "value": 2}]}'
+    await executor.prepare(ToolCall("c", "apply_scene_ops", change), executor.new_scope())
+    [request] = gate.requests
+    assert scene.read_before == []
+    scene.before = ({"value": OldValue(1)},)
+    title = "1 scene op(s), applied all or nothing as one undo step:"
+    assert request.text() == f"{title}\n1. Set /A: size 1 -> 2"
+    assert request.changes() == ("Set /A: size 1 -> 2",)
+    assert len(scene.read_before) == 2
+    assert request.summary == f"{title}\n1. set_attribute /A.size = 2"
+
+
+async def test_a_tool_without_changes_is_shown_by_its_preview() -> None:
+    host = Host(FakeTool("act", EXTERNAL))
+    await host.ready("act")
+    [request] = host.gate.requests
+    assert request.changes() == ()
+    assert request.text() == request.summary == "preview of act {}"
 
 
 async def test_a_read_tool_that_gets_the_arguments_of_a_change_changes_nothing() -> None:

@@ -122,7 +122,8 @@ class TerminalApprovalGate(ApprovalGate):
     """Asks y/N on the terminal for each WRITE and EXTERNAL call.
 
     Rules (see ``agent.approval.ApprovalGate``):
-        - The prompt shows the tool name, its effect and the ``Tool.preview`` summary.
+        - The prompt shows the tool name, its effect and ``ApprovalRequest.text``: the ``Tool.preview``
+          summary, or the changes with what there is now.
         - ``ApprovalPolicy.APPROVE_WRITES``, or the answer "a", approves WRITE calls for
           the rest of the session, also those with a ``must_ask`` reason: there may be
           nobody to ask. EXTERNAL calls are never approved without asking.
@@ -241,7 +242,7 @@ class TerminalApprovalGate(ApprovalGate):
     def _show(self, request: ApprovalRequest) -> None:
         effect = request.effect
         lines = [f"\n[approval] {clean(request.tool_name)} ({effect.value.upper()}): {_EFFECT_NOTES[effect]}"]
-        lines.extend(f"  {line}" for line in clean(request.summary).split("\n"))
+        lines.extend(f"  {line}" for line in clean(request.text()).split("\n"))
         self._say("\n".join(lines) + "\n")
 
     def _say(self, text: str) -> None:

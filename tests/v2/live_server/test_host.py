@@ -132,7 +132,7 @@ async def test_an_approved_change_is_made_and_its_result_has_data(kit: Omniverse
     async with changing(server) as reply:
         question = await kit.user.sees()
         assert question.tool_name == "apply_scene_ops"
-        assert question.summary.endswith(f"\n1. create_prim {CRATE} (Cube)")  # as in the prompt of the chat
+        assert question.summary.endswith(f"\n1. Create {CRATE} (Cube)")  # as in the card of the chat
         assert json.loads(question.arguments) == MAKE_CRATE
         assert '"test client 1.2"' in question.who
         assert kit.last_call() == "waits for you"
@@ -144,6 +144,14 @@ async def test_an_approved_change_is_made_and_its_result_has_data(kit: Omniverse
     assert kit.stages.crates() == [True, False]
     assert kit.last_call() == "you approved it: done"
     assert (kit.view.question, kit.view.notice) == (None, "")
+
+
+async def test_the_question_says_what_the_value_was_before(kit: Omniverse, server: LiveServer) -> None:
+    move: JsonObject = {"action": "set_transform", "path": "/World/RoboticArm", "translate": [0, 0, 1]}
+    async with changing(server, {"ops": [move]}):
+        question = await kit.user.sees()
+        line = "1. Set /World/RoboticArm: translate (0, 0, 0) -> (0, 0, 1)"
+        assert question.summary == f"1 scene op(s), applied all or nothing as one undo step:\n{line}"
 
 
 async def test_the_question_warns_of_a_change_that_can_run_code(kit: Omniverse, server: LiveServer) -> None:

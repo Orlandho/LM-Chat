@@ -91,8 +91,8 @@ class Question:
     """What to show about one change. Every text is ready to show, with hidden characters as escapes.
 
     ``who`` says how the other AI calls itself, and that it is not verified. ``summary`` is
-    ``Tool.preview``, as in the prompt of the chat, and ``arguments`` the same in full. ``warning`` is
-    ``Tool.must_ask``, and ``before`` why the last question went away. Both can be empty.
+    ``ApprovalRequest.text``, with the same lines as the card of the chat, and ``arguments`` the call as it
+    came. ``warning`` is ``Tool.must_ask``, and ``before`` why the last question went away. Both can be empty.
     """
 
     number: int
@@ -336,7 +336,7 @@ def _question(number: int, request: ApprovalRequest, call: LiveCall, before: str
         number,
         f"It calls itself {name_of(call.client)}. LM Chat cannot check that: any program can use any name.",
         request.tool_name,
-        request.summary,
+        request.text(),
         reveal_hidden(json.dumps(call.arguments, indent=2, ensure_ascii=False)),
         f"Look closely: {request.must_ask}." if request.must_ask else "",
         f"The question before this one went away. {before}" if before else "",
