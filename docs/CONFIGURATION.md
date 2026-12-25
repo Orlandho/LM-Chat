@@ -246,7 +246,7 @@ there, except [what belongs to one run](#not-in-the-panel). The logic is in `app
   new provider, such as `OpenAI (gw.example)`, and puts it in use. The key and the variable of the usual one do not
   go with it. The address of LM Studio and of Ollama changes in place.
 - **Save key** and **Remove key** act at once. The panel never shows a key again, and forgets one that you typed and did
-  not save when you choose another provider or go back to the chat. [Where a key is](#api-keys).
+  not save when you choose another provider, go back to the chat or close the window. [Where a key is](#api-keys).
 - **Test** and **Find models** ask the server for its list of models, and nothing else, so they cost nothing. They use
   the address and the key on the screen, also before you save them. The button names the server. The answer says which
   of these it is: nobody answers, the key is refused, the model is not in the list, the server gives no list (it may

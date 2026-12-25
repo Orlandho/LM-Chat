@@ -126,7 +126,7 @@ class _Row:
         self._page = page
         self._shape: Hashable = None
         self._set_value: Callable[[Row], None] = _no_values
-        self._releases: list[Callable[[], object]] = []  # each lets go of a callback of a model
+        self._releases: list[Callable[[], object]] = []  # each lets go of a callback
         self._texts: list[Any] = []
         self._buttons: dict[str, Any] = {}
         self._copied: Any = None  # the model of a text to copy
@@ -453,7 +453,7 @@ class _Row:
 
     def _build_question(self, question: Question) -> None:
         """In amber, below what the click was on: what it means, and two buttons."""
-        card = ui.ZStack(height=0, identifier=identifier("question"))
+        card = cast(Any, ui.ZStack(height=0, identifier=identifier("question")))
         with card:
             ui.Rectangle(name="ask")
             with ui.VStack(height=0):
@@ -487,6 +487,9 @@ class _Row:
         ratio, self._scroll_to_question = self._scroll_to_question, None
         if ratio is not None:
             card.scroll_here_y(ratio)
+            # Its texts have no height before they are drawn, so then it is higher than now.
+            card.set_computed_content_size_changed_fn(partial(card.scroll_here_y, ratio))
+            self._releases.append(card.destroy)
 
 
 class SettingsPage(SettingsView):

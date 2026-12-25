@@ -207,10 +207,7 @@ class TestSettings(omni.kit.test.AsyncTestCase):
 
         await click_in_settings("CheckBox", "allow_python")
         self.assertFalse(is_ticked("allow_python"))  # not yet
-        question = ui_test.find(in_settings("ZStack", "question")).widget
-        scroll = ui_test.find(in_settings("ScrollingFrame", "scroll")).widget
-        bottom = question.screen_position_y + question.computed_height
-        self.assertLessEqual(bottom, scroll.screen_position_y + scroll.computed_height + 1)
+        self._assert_the_question_is_in_sight()
         await confirm()
         self.assertTrue(is_ticked("allow_python"))
         self.assertIsNone(ui_test.find(in_settings("ZStack", "question")))
@@ -252,6 +249,20 @@ class TestSettings(omni.kit.test.AsyncTestCase):
         await ui_test.human_delay(10)
         problem = ui_test.find(in_settings("Label", "budgets.max_repairs", "problem")).widget
         self.assertFalse(problem.visible)
+
+    async def test_a_question_at_the_end_of_the_page_comes_into_sight(self) -> None:
+        """All of it, although it is drawn below what can be seen."""
+        await self._open(Tab.MODEL)
+        await click_in_settings("Button", "restore")
+        self._assert_the_question_is_in_sight()
+        await click_in_settings("Button", "cancel")
+
+    def _assert_the_question_is_in_sight(self) -> None:
+        question = ui_test.find(in_settings("ZStack", "question")).widget
+        scroll = ui_test.find(in_settings("ScrollingFrame", "scroll")).widget
+        self.assertGreaterEqual(question.screen_position_y, scroll.screen_position_y - 1)
+        bottom = question.screen_position_y + question.computed_height
+        self.assertLessEqual(bottom, scroll.screen_position_y + scroll.computed_height + 1)
 
     async def test_a_new_row_does_not_move_the_page(self) -> None:
         """The button "Add" of the providers brings one, above what the user looks at."""
