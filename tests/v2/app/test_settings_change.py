@@ -174,7 +174,7 @@ NEW_PROFILE_JSON: JsonObject = {
         ),
         (_field(allow_python=True), ("allow_python",), True),
         (_field(allow_python_in_kit=False), ("allow_python_in_kit",), False),
-        (_field(use_mcp_servers=False), ("use_mcp_servers",), False),
+        (_field(use_mcp_servers=True), ("use_mcp_servers",), True),
         (_field(mcp_start_timeout_s=5.0), ("mcp_start_timeout_s",), 5.0),
         (_field(save_history=False), ("save_history",), False),
         (_field(activity_log=ActivityLog.JSON), ("activity_log",), "json"),

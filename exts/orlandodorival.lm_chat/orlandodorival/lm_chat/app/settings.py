@@ -75,8 +75,9 @@ than once in the file, unless every one of them says ``approve-writes``. A varia
 (``settings_file``). These three can take protection away, so they follow the rule above: anything that is
 not exactly a valid value is the protective one (``ask``, or off), with a warning, and so is a field that is
 in the file more than once, unless all of them say the same permissive value.
-``use_mcp_servers``, ``mcp_start_timeout_s``, ``save_history`` and ``file_server.save_on_exit`` take their
-default, with a warning.
+``use_mcp_servers`` is on without the field, and follows that rule too, because an MCP server is a program
+that starts: a value that is not valid is off. ``mcp_start_timeout_s``, ``save_history`` and
+``file_server.save_on_exit`` take their default, with a warning.
 
 ``activity_log`` is how the log tells what the agent did (``app.activity``): ``text``, ``json`` or ``off``.
 Null, or no field, is the default of the host: ``text`` in Kit and ``off`` in the CLI. So is any other value,
@@ -203,6 +204,7 @@ _PERMISSIONS = frozenset(
         "allow_python",
         "allow_writes",
         "stage_changes",
+        "use_mcp_servers",
     }
 )
 _PYTHON_FIELD = r'"allow_python_in_kit"\s*:\s*(?:true|false)'
@@ -1134,6 +1136,7 @@ def _nothing_twice(pairs: list[tuple[str, JsonValue]]) -> JsonObject:
 def _new_permissions_once(pairs: list[tuple[str, JsonValue]], data: JsonObject) -> None:
     """The same for the permissions of 2.2, which count when all the repeated fields allow the same."""
     off_unless_all_allow(pairs, data, "allow_python")
+    off_unless_all_allow(pairs, data, "use_mcp_servers")
     file_server_once(pairs, data)
     rules = repeated(pairs, "stage_changes")
     if any(rule != StageChanges.APPROVE_WRITES for rule in rules):
@@ -1217,7 +1220,7 @@ def _finish(
         live_server=_live_server(data),
         stage_changes=_stage_changes(data),
         allow_python=_is_on(data, "allow_python"),
-        use_mcp_servers=_is_on(data, "use_mcp_servers", default=True),
+        use_mcp_servers=_is_on(data, "use_mcp_servers", default=True, not_valid=False),
         mcp_start_timeout_s=_start_timeout(data),
         file_server=_file_server(data),
         save_history=_is_on(data, "save_history", default=True),

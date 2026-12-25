@@ -67,13 +67,16 @@ def problems() -> Generator[list[str], None, None]:
 # --- fields ----------------------------------------------------------------------------
 
 
-def is_on(data: JsonObject, name: str, *, default: bool = False) -> bool:
-    """The field ``name``, true or false. Nothing is guessed from another type: that is ``default``."""
+def is_on(data: JsonObject, name: str, *, default: bool = False, not_valid: bool | None = None) -> bool:
+    """The field ``name``, true or false. Nothing is guessed from another type: that is ``not_valid``.
+
+    ``default`` is for a file without the field, and ``not_valid`` is the same if it is not given.
+    """
     value = data.get(name, default)
     if not isinstance(value, bool):
-        usual = "on" if default else "off"
-        warn("settings: '%s' must be true or false, without quotes; it stays %s", name, usual)
-        return default
+        value = default if not_valid is None else not_valid
+        stays = "on" if value else "off"
+        warn("settings: '%s' must be true or false, without quotes; it stays %s", name, stays)
     return value
 
 
