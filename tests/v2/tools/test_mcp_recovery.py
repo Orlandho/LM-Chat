@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""MCP servers that go down or are not there at start (LMCHAT-105), with real server processes.
+"""MCP servers that go down, are not there at start (LMCHAT-105) or are slow to start (LMCHAT-65), with
+real server processes.
 
 The hours and days are simulated: the hub gets a clock that moves only when the hub sleeps or the
 test says so. The other limits only end a test that would otherwise wait forever.
@@ -12,7 +13,7 @@ import asyncio
 import logging
 import shutil
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from math import inf
 from pathlib import Path
@@ -21,8 +22,9 @@ import pytest
 
 from orlandodorival.lm_chat.domain import ToolExecutionError
 from orlandodorival.lm_chat.tools import _mcp_rpc
+from orlandodorival.lm_chat.tools._mcp_session import McpSession, RemoteTool
 from orlandodorival.lm_chat.tools.base import Tool
-from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig, kill_all_now
+from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig, McpServerState, kill_all_now
 
 from .test_mcp import SERVER, has_ended
 
@@ -510,3 +512,164 @@ async def test_a_server_that_appears_later_with_the_real_sleep_and_clock(tmp_pat
         assert await _tools(hub)["mcp__s__echo"].run({}) == "{}"
     finally:
         await hub.aclose()
+
+
+# Slow to start (LMCHAT-65). ``GRACE_S`` is what the hub is told to wait. It is over when the test says so.
+
+GRACE_S = 8.0
+
+
+def _hold(name: str, tmp_path: Path) -> Path:
+    """Have the server run and not answer, for as long as the file that this returns is there."""
+    hold = tmp_path / f"{name}.pid.hold"
+    hold.touch()
+    return hold
+
+
+def _servers_of(tools: Sequence[Tool]) -> list[str]:
+    return [tool.spec.name.split("__")[1] for tool in tools]
+
+
+async def test_a_ready_server_does_not_wait_for_a_slow_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    time = Time(stop_at=0.0)
+    list_tools = McpSession.list_tools
+
+    async def list_and_end_the_grace(self: McpSession, timeout_s: float) -> tuple[RemoteTool, ...]:
+        tools = await list_tools(self, timeout_s)
+        time.go_on.set()
+        return tools
+
+    monkeypatch.setattr(McpSession, "list_tools", list_and_end_the_grace)
+    hold = _hold("slow", tmp_path)
+    hub = _hub(time, _server("slow", tmp_path), _server("fast", tmp_path))
+    late: list[bool] = []
+    hub.on_late_start = late.append
+    try:
+        at_start = await hub.start(GRACE_S)
+        assert time.waits == [GRACE_S]
+        assert _servers_of(at_start) == ["fast"] * 6
+        assert hub.states == (
+            McpServerState("slow", False, 0, starting=True),
+            McpServerState("fast", True, 6),
+        )
+        assert await _tools(hub)["mcp__fast__echo"].run({"a": 1}) == '{"a": 1}'
+        assert late == []
+
+        hold.unlink()
+        await _until(lambda: bool(late))
+        assert late == [True]
+        # The order of the configuration, and the tools that were there are the same objects.
+        assert _servers_of(hub.tools) == ["slow"] * 6 + ["fast"] * 6
+        assert hub.tools[6:] == at_start
+        assert hub.states == (McpServerState("slow", True, 6), McpServerState("fast", True, 6))
+        assert await _tools(hub)["mcp__slow__echo"].run({"b": 2}) == '{"b": 2}'
+        assert len(_lines("slow", "starts", tmp_path)) == 1  # the same process
+    finally:
+        await hub.aclose()
+    assert kill_all_now() == 0
+
+
+@pytest.mark.parametrize("mode", ["modern", "modern-future"], ids=["ready", "failed"])
+async def test_nothing_waits_when_no_server_is_starting_any_more(tmp_path: Path, mode: str) -> None:
+    others = asyncio.all_tasks()
+    hub = _hub(Time(stop_at=0.0), _server("one", tmp_path), _server("two", tmp_path, mode=mode))  # no end
+    late: list[bool] = []
+    hub.on_late_start = late.append
+    try:
+        tools = await hub.start(GRACE_S)
+        works = mode == "modern"
+        assert _servers_of(tools) == ["one"] * 6 + ["two"] * 6 * works
+        assert [(state.runs, state.starting) for state in hub.states] == [(True, False), (works, False)]
+        assert bool(hub.states[1].problem) is not works
+        assert late == []  # who called ``start`` sees it
+    finally:
+        await hub.aclose()
+    assert asyncio.all_tasks() == others
+
+
+async def test_a_slow_server_that_cannot_be_used_is_a_failure_only_when_it_failed(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    hold = _hold("s", tmp_path)
+    time = Time(stop_at=GRACE_S)  # the grace is over at once, and the first wait after it is not
+    hub = _hub(time, _server("s", tmp_path, mode="modern-future"))
+    late: list[bool] = []
+    hub.on_late_start = late.append
+    try:
+        assert await hub.start(GRACE_S) == ()
+        assert hub.states == (McpServerState("s", False, 0, starting=True),)
+        assert _logged(caplog, logging.WARNING) == []
+        hold.unlink()
+        await _until(lambda: bool(late))
+        assert late == [False]
+        (state,) = hub.states
+        assert (state.runs, state.starting) == (False, False)
+        assert "supports none of" in state.problem
+        assert len(_logged(caplog, logging.WARNING)) == 1
+        await time.stopped.wait()
+        assert time.waits == [GRACE_S, 5]  # it is tried again, as one that failed at once
+    finally:
+        await hub.aclose()
+
+
+async def test_the_time_to_start_counts_from_the_start_and_not_from_the_end_of_the_grace(
+    tmp_path: Path,
+) -> None:
+    hub = _hub(Time(stop_at=GRACE_S), _server("s", tmp_path, mode="modern+mute"))
+    hub.start_timeout_s = 0.3
+    late: list[bool] = []
+    hub.on_late_start = late.append
+    try:
+        await hub.start(GRACE_S)
+        hub.start_timeout_s = 120.0  # for a start that would begin now
+        await _until(lambda: bool(late))
+        assert late == [False]
+        assert "answered nothing within 0.3 s" in hub.states[0].problem
+    finally:
+        await hub.aclose()
+
+
+@pytest.mark.parametrize("how", ["aclose", "kill_now", "kill_all_now"])
+@pytest.mark.parametrize("soon", [False, True], ids=["when it runs", "at once"])
+async def test_closing_ends_a_server_that_is_still_starting(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, how: str, soon: bool
+) -> None:
+    """With what it started, which on Windows is so only until the server has ended by itself."""
+    caplog.set_level(logging.DEBUG)
+    others = asyncio.all_tasks()
+    hold = _hold("s", tmp_path)
+    hub = _hub(Time(), _server("s", tmp_path, mode="modern+child"))
+    late: list[bool] = []
+    hub.on_late_start = late.append
+    assert await hub.start(GRACE_S) == ()
+    pids: list[int] = []
+    if not soon:
+        child = tmp_path / "s.pid.child"
+        await _until(child.exists)
+        pids = [await _held("s", tmp_path, caplog), int(child.read_text(encoding="utf-8"))]
+    await _close(hub, how)
+    if how == "aclose":
+        assert asyncio.all_tasks() == others
+    await _until(lambda: asyncio.all_tasks() == others)  # after a kill, the event loop may go on
+    hold.unlink()
+    await hub.aclose()
+    await _until(lambda: all(map(has_ended, [*pids, *map(int, _lines("s", "starts", tmp_path))])))
+    assert kill_all_now() == 0
+    assert (hub.tools, late) == ((), [])
+
+
+async def test_cancelling_the_start_during_the_grace_leaves_nothing(tmp_path: Path) -> None:
+    others = asyncio.all_tasks()
+    _hold("held", tmp_path)
+    time = Time(stop_at=0.0)
+    hub = _hub(time, _server("held", tmp_path))
+    start = asyncio.create_task(hub.start(GRACE_S))
+    await _until((tmp_path / "held.pid.starts").exists)
+    start.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await start
+    await _until(lambda: asyncio.all_tasks() == others)
+    assert kill_all_now() == 0
+    assert time.waits == [GRACE_S]

@@ -21,6 +21,11 @@ Transport and protocol
     ``_mcp_session`` for the detection rules and ``_mcp_rpc`` for framing and
     shutdown.
 
+A server that takes long to start (LMCHAT-65)
+    It does not hold back the others. ``McpHub.start`` can wait for a while only, and then has the tools of
+    the servers that are ready. The others go on starting, up to the same limit as always, and when one of
+    them is ready ``McpHub.tools`` has its tools too. Until then it is ``starting``, which is no failure.
+
 Servers that are not there (LMCHAT-105)
     A server that fails at start is tried again in the background, after waits that grow
     up to a limit. When it runs, ``McpHub.tools`` has its tools too.
@@ -60,6 +65,7 @@ import time
 import weakref
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from ..domain.errors import ToolExecutionError
@@ -131,12 +137,14 @@ class McpServerState:
     """Whether a server runs now, and how many of its tools are offered, also while it is down.
 
     ``problem`` is why it does not run, on one line and without the keys that it was given, if it failed.
+    ``starting``: its first start goes on, so it does not run yet and has not failed.
     """
 
     name: str
     runs: bool
     tools: int
     problem: str = ""
+    starting: bool = False
 
 
 def mcp_tool_name(server: str, tool: str, taken: set[str]) -> str:
@@ -187,6 +195,7 @@ class _Server:
         self.session: McpSession | None = None
         self.starting: StdioConnection | None = None  # before there is a session, for ``kill_now``
         self.tools: tuple[Tool, ...] = ()
+        self.is_new = True  # its first start has not ended
         self.silent_starts = 0  # the latest starts, in a row, that ended because the time ran out
         self.problem = ""  # why it does not run, as far as is known
         self._restarted_at: list[float] = []
@@ -395,8 +404,10 @@ class McpHub:
     two more tries to one that is slow only the first time, because it downloads something. A start
     that ends in another way is not one of those.
 
-    ``sleep`` waits between the tries, and ``clock`` gives the time in seconds for the restarts.
-    ``on_late_start`` is called when a server that failed at start runs at last, until the hub is closed.
+    ``sleep`` waits between the tries, and in ``start``. ``clock`` gives the time in seconds for the restarts.
+    ``on_late_start`` is called, until the hub is closed, when a server runs that did not when ``start``
+    returned (True), and when a first start fails that ``start`` did not wait for (False). It is not called
+    for the next tries that fail.
     """
 
     def __init__(
@@ -418,19 +429,19 @@ class McpHub:
         self.max_silent_starts = 3
         self.clock = clock
         self.closed = False
-        self.on_late_start: Callable[[], None] | None = None
+        self.on_late_start: Callable[[bool], None] | None = None
         self._sleep = sleep
         self._servers = tuple(_Server(self, config) for config in servers if config.enabled)
         self._names: set[str] = set()
-        self._retries: set[asyncio.Task[None]] = set()
+        self._background: set[asyncio.Task[Any]] = set()  # the starts and the tries after ``start``
         self._started = False
 
     @property
     def tools(self) -> tuple[Tool, ...]:
         """Every tool offered now, in the order of the configuration.
 
-        It grows when a server that failed at start runs at last. A tool that was offered stays,
-        with its name, also while its server is down.
+        It grows when a server that was not ready at start, or failed, runs at last. A tool that was
+        offered stays, with its name, also while its server is down.
         """
         return tuple(tool for server in self._servers for tool in server.tools)
 
@@ -445,15 +456,20 @@ class McpHub:
         return tuple(
             McpServerState(
                 server.config.name,
-                server.session is not None and server.session.connection.is_running,
+                not server.is_new and server.session is not None and server.session.connection.is_running,
                 len(server.tools),
                 server.problem,
+                server.is_new,
             )
             for server in self._servers
         )
 
-    async def start(self) -> tuple[Tool, ...]:
+    async def start(self, grace_s: float | None = None) -> tuple[Tool, ...]:
         """Start enabled servers and return their tools, named ``mcp__<server>__<tool>``.
+
+        ``grace_s`` is how long to wait for a server that is not ready. None: as long as it may take. One
+        that needs longer goes on starting in the background, with the time that it has left: ``tools`` has
+        its tools when it is ready. If all of them are ready before, or have failed, nothing waits.
 
         A server that fails to start, or a tool that cannot be offered, is skipped and logged;
         it does not fail the others. Such a server is tried again in the background, until
@@ -466,21 +482,60 @@ class McpHub:
         _OPEN_HUBS.add(self)
         starting = [asyncio.ensure_future(self._start_one(server)) for server in self._servers]
         try:
-            listed = await asyncio.gather(*starting)
+            await self._wait_for(starting, grace_s)
+            listed = [start.result() if start.done() else None for start in starting]
         except BaseException:  # cancelled: some servers run, and others are still stopping
             await self._stop(self._servers, starting)
             raise
         if self.closed:  # aclose ran while servers were starting: stop what came up
-            await self._stop(self._servers)
+            await self._stop(self._servers, starting)
             return ()
+        for server, start in zip(self._servers, starting, strict=True):
+            server.is_new = not start.done()
+            if server.is_new:
+                self._go_on(start)
+                start.add_done_callback(partial(self._started_late, server))
         for server, remote_tools in zip(self._servers, listed, strict=True):
             server.tools = self._tools_of(server, remote_tools or ())
         for server, remote_tools in zip(self._servers, listed, strict=True):
-            if remote_tools is None and not server.given_up:
-                retry = asyncio.create_task(self._start_later(server))
-                self._retries.add(retry)
-                retry.add_done_callback(self._retries.discard)
+            if remote_tools is None and not server.is_new:
+                self._try_later(server)
         return self.tools
+
+    async def _wait_for(self, starting: Sequence[asyncio.Future[Any]], grace_s: float | None) -> None:
+        """Wait until all of ``starting`` have ended, or until ``grace_s`` is over."""
+        if grace_s is None:
+            await asyncio.gather(*starting)
+            return
+        over = asyncio.ensure_future(self._sleep(grace_s))
+        try:
+            while not over.done() and (waiting := [start for start in starting if not start.done()]):
+                await asyncio.wait((over, *waiting), return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            over.cancel()
+
+    def _go_on(self, work: asyncio.Task[Any]) -> None:
+        """Have ``aclose`` and ``close_now`` end ``work``, which nobody waits for."""
+        self._background.add(work)
+        work.add_done_callback(self._background.discard)
+
+    def _started_late(self, server: _Server, start: asyncio.Task[tuple[RemoteTool, ...] | None]) -> None:
+        """The first start of ``server`` has ended, after ``start`` returned."""
+        if self.closed or start.cancelled():
+            return
+        server.is_new = False
+        remote_tools = start.result()
+        if remote_tools is None:
+            self._try_later(server)
+        else:
+            server.tools = self._tools_of(server, remote_tools)
+        if self.on_late_start is not None:
+            self.on_late_start(remote_tools is not None)
+
+    def _try_later(self, server: _Server) -> None:
+        """``server`` did not start: try again in the background, unless it was silent too often."""
+        if not server.given_up:
+            self._go_on(asyncio.create_task(self._start_later(server)))
 
     def _tools_of(self, server: _Server, remote_tools: Sequence[RemoteTool]) -> tuple[Tool, ...]:
         """The tools to offer, with names that no other tool of this hub has or had."""
@@ -544,25 +599,25 @@ class McpHub:
             await self._sleep(wait_s)
         server.tools = self._tools_of(server, remote_tools)
         if self.on_late_start is not None:
-            self.on_late_start()
+            self.on_late_start(True)
 
     async def aclose(self) -> None:
-        """Stop every server process, and the tries to start one. Idempotent.
+        """Stop every server process, and what starts one in the background. Idempotent.
 
-        A cancellation takes effect once they have stopped. A server that ``start`` or a call is
+        A cancellation takes effect once they have stopped. A server that a running ``start`` or call is
         starting at that moment is stopped when it has started or failed, up to ``start_timeout_s``
         later: cancel those first, as the window does, and nothing is left when this returns.
         """
         self.close_now()
-        await self._stop(self._servers, tuple(self._retries))
+        await self._stop(self._servers, tuple(self._background))
 
     def close_now(self) -> None:
         """Start no server from now on. What runs is left to ``aclose`` or ``kill_now``."""
         self.closed = True
         self.on_late_start = None  # who set it may hold this hub
-        for retry in self._retries:
+        for work in self._background:
             with contextlib.suppress(RuntimeError):  # the event loop is closed: it runs no more
-                retry.cancel()
+                work.cancel()
 
     async def _stop(self, servers: Sequence[_Server], starting: Sequence[asyncio.Future[Any]] = ()) -> None:
         """Stop ``servers``, after cancelling ``starting``. Runs to the end if cancelled."""

@@ -74,6 +74,11 @@ def test_the_list_says_how_each_server_is(tmp_path: Path) -> None:
     assert {text for text, _note in _servers(panel).values()} == {"Off"}
 
 
+def test_the_list_says_that_a_server_is_still_starting(tmp_path: Path) -> None:
+    panel = _panel(tmp_path, running=(McpServerState(str(FILES["name"]), False, 0, starting=True),))
+    assert _servers(panel)[str(FILES["name"])] == ("Still starting", "")
+
+
 async def test_the_hub_says_how_its_servers_are(tmp_path: Path) -> None:
     def server(name: str, mode: str) -> McpServerConfig:
         return McpServerConfig(name, sys.executable, ("-I", str(SERVER), mode, str(tmp_path / f"{name}.pid")))

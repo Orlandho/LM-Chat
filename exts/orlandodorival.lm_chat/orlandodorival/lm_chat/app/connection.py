@@ -34,7 +34,8 @@ A model that is not there yet (LMCHAT-105)
     ask first: its first message goes out at once, and tells.
 
 What is wrong is told in a card too (``app.problems``): why there is no connection, and which MCP servers did
-not start. "Try again" on it comes back to ``_try_again``.
+not start. "Try again" on it comes back to ``_try_again``. A server that is still starting is no problem yet:
+the status says it after "Ready", until that start ends (LMCHAT-65).
 
 Settings that change while the window is open (LMCHAT-126)
     ``ServiceFactory.in_use`` has the settings that a graph is built with, if they are those of the user.
@@ -71,7 +72,7 @@ from ..tools._text import reveal_hidden
 from .activity import flat_line
 from .chat import CONNECTING, ChatController
 from .compose import NoModelsError, Services, Sleep, close_resources
-from .problems import ModelServer, Retry, connection_problem, mcp_problem
+from .problems import ModelServer, Retry, connection_problem, mcp_problem, mcp_starting_text
 from .settings import AppSettings, SettingsEdit, SettingsLoad, SettingsStore
 from .settings_in_use import SettingsChange, SettingsInUse, Waiting
 from .status import is_unreachable, never_got_there
@@ -245,6 +246,8 @@ class Connection:
         if (in_use := factory.in_use) is not None and services.with_settings is not None:
             # A change that needs no other connection can have come while this try ran, also "Ask again".
             services = services.with_settings(in_use.settings)
+        if services.status is not None:  # before "Ready", which says it too
+            self._controller.show_mcp_starting(mcp_starting_text(services.status.mcp_servers))
         self._use(services)
         if services.notice:
             self._controller.notify(services.notice)
@@ -276,11 +279,12 @@ class Connection:
     def _server(self) -> ModelServer:
         return (None if self._factory is None else self._factory.server) or ModelServer()
 
-    def _mcp_server_started(self) -> None:
-        """One that did not start runs at last."""
+    def _mcp_server_started(self, runs: bool) -> None:
+        """One that was not ready when the graph was built runs at last, or its first start failed."""
         status = None if self._services is None else self._services.status
         if status is not None:
-            self._controller.show_mcp_problem(mcp_problem(status.mcp_servers), is_news=False)
+            self._controller.show_mcp_starting(mcp_starting_text(status.mcp_servers))
+            self._controller.show_mcp_problem(mcp_problem(status.mcp_servers), is_news=not runs)
 
     async def _ask(self, number: int) -> None:
         """Ask the server of the model in use whether it is there, for the ``connect`` of this ``number``."""

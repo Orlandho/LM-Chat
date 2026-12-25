@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from orlandodorival.lm_chat.agent import EarlierTries, ToolCallStarted, TurnEndReason, TurnFinished
@@ -19,6 +21,7 @@ from orlandodorival.lm_chat.app.problems import (
     bug_problem,
     connection_problem,
     mcp_problem,
+    mcp_starting_text,
     turn_problem,
 )
 from orlandodorival.lm_chat.app.settings import AppSettings, NoProfileError, ProviderProfile
@@ -247,6 +250,21 @@ def test_the_mcp_servers_that_did_not_start() -> None:
     assert many.text.startswith("7 MCP servers did not start")
     assert many.text.endswith('"s0\\n", "s1\\n", "s2\\n", "s3\\n", "s4\\n", and 2 more.')
     assert len(many.detail.splitlines()) == 7
+
+
+def test_an_mcp_server_that_is_still_starting_is_no_problem() -> None:
+    up, down = McpServerState("up", True, 3), McpServerState("down", False, 0, "skipped: why")
+    slow = McpServerState("slow\n", False, 0, starting=True)
+    assert mcp_problem((up, slow)) is None
+    assert mcp_problem((up, slow, down)) == mcp_problem((up, down))
+    assert mcp_starting_text((up, down)) == ""
+    after = "is ready, its tools come with your next message."
+    assert mcp_starting_text((up, slow, down)) == (
+        f'The MCP server "slow\\n" is still starting. Once it {after}'
+    )
+    assert mcp_starting_text([replace(slow, name=f"s{n}") for n in range(7)]) == (
+        f'7 MCP servers are still starting: "s0", "s1", "s2", "s3", "s4", and 2 more. Once one {after}'
+    )
 
 
 # Keys

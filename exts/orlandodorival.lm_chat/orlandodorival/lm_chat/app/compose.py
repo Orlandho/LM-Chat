@@ -16,7 +16,8 @@ model choice, ``ToolCallingAgentLoop``) is built here, in this order:
        ``allow_python`` or ``allow_python_in_kit`` is on, the host's ``extra_tools``, then the
        tools of every enabled MCP server (``McpHub.start``, awaited here, so a host that runs
        ``build_services`` in a task never blocks on server start-up). With ``use_mcp_servers`` off
-       no server starts, and each one has ``mcp_start_timeout_s`` to start;
+       no server starts, and each one has ``mcp_start_timeout_s`` to start. A host where a person
+       waits for the chat gives ``mcp_grace_s``, and then a slow server does not hold it back;
     4. the loop. With MCP servers it is a ``_LoopWithMcp``, because one that starts late brings
        its tools then. The record of what the agent does (``app.activity``), if there is one, goes
        around it.
@@ -93,6 +94,16 @@ def kit_system_prompt(*, python: bool, window: bool = True) -> str:
 
 SYSTEM_PROMPT = kit_system_prompt(python=True)
 
+MCP_GRACE_S = 8.0
+"""How long a chat with a person waits for the MCP servers that are not ready (LMCHAT-65).
+
+A server that is installed is ready long before, so its tools are there for the first message. It is more than
+``McpHub.probe_timeout_s``, because a server that ignores the first request of the client is ready only after
+that. One that needs longer, such as an ``npx`` that has to download it, does not hold back the others: its
+tools come with the first message after it is ready. A script gives no such limit, because its first message
+can be the only one, and then the tools of a slow server would never come.
+"""
+
 ProviderFactory = Callable[[ProviderConfig], ChatProvider]
 Sleep = Callable[[float], Awaitable[None]]
 
@@ -150,7 +161,7 @@ class NoModelsError(ConfigError):
 
 
 class _LoopWithMcp(AgentLoop):
-    """The agent loop of a graph with MCP servers, whose tools can appear later (LMCHAT-105).
+    """The agent loop of a graph with MCP servers, whose tools can appear later (LMCHAT-105, LMCHAT-65).
 
     Each turn gets the tools that there are when it starts, and keeps them to its end. When there are
     new ones, ``build`` makes a new loop. All that is lost with the old one is what it remembers about
@@ -212,8 +223,13 @@ async def build_tools(
     scene: SceneGateway | None,
     executor: CodeExecutor | None,
     extra_tools: Sequence[Tool] = (),
+    *,
+    mcp_grace_s: float | None = None,
 ) -> tuple[tuple[Tool, ...], McpHub | None]:
-    """Scene tools, ``run_python`` and ``extra_tools``, and the started hub that has the MCP tools, if any."""
+    """Scene tools, ``run_python`` and ``extra_tools``, and the started hub that has the MCP tools, if any.
+
+    ``mcp_grace_s``: see ``McpHub.start``.
+    """
     tools: list[Tool] = []
     if scene is not None:
         tools.extend(make_scene_tools(scene))
@@ -225,7 +241,7 @@ async def build_tools(
     hub = McpHub(settings.mcp_servers)
     _limit_start(hub, settings)
     try:
-        await hub.start()
+        await hub.start(mcp_grace_s)
     except BaseException:
         await hub.aclose()
         raise
@@ -273,6 +289,7 @@ async def build_services(
     extra_tools: Sequence[Tool] = (),
     sleep: Sleep = asyncio.sleep,
     activity_log: ActivityLog = ActivityLog.OFF,
+    mcp_grace_s: float | None = None,
 ) -> Services:
     """Build the agent graph from ``settings`` (see the module docstring for the order).
 
@@ -286,6 +303,8 @@ async def build_services(
     are host-specific tools offered after the scene tools and ``run_python`` (the CLI passes
     its own ``run_python`` this way). ``sleep`` waits before the agent retries a request.
     ``activity_log`` is how the log tells what the agent did when ``settings.activity_log`` does not say.
+    ``mcp_grace_s`` is how long to wait for the MCP servers that are not ready: ``MCP_GRACE_S`` for a chat
+    with a person. None: as long as each one may take, for a script that needs them in its first message.
 
     Raises:
         ConfigError: the active profile is missing or names no usable model.
@@ -308,7 +327,7 @@ async def build_services(
                 raise
             text = f"{error.message.rstrip('.')}. {key_problem}"
             raise ProviderError(error.kind, text, status=error.status, retryable=error.retryable) from error
-        tools, hub = await build_tools(settings, scene, python, extra_tools)
+        tools, hub = await build_tools(settings, scene, python, extra_tools, mcp_grace_s=mcp_grace_s)
         if hub is not None:
             resources.append(hub)
         connected = _Connected(

@@ -123,6 +123,7 @@ from ..agent.approval import ApprovalGate, SessionApproval
 from ..app.activity import short_line
 from ..app.chat import ChatController
 from ..app.compose import (
+    MCP_GRACE_S,
     SYSTEM_PROMPT,
     AsyncClosable,
     ProviderFactory,
@@ -231,6 +232,8 @@ class DefaultServiceFactory(ServiceFactory):
             executor=KitPythonExecutor(),
             provider_factory=self._provider_factory,
             activity_log=ActivityLog.TEXT,
+            # Without a window a script sends the messages, and it needs all the tools for the first one.
+            mcp_grace_s=None if approval is None else MCP_GRACE_S,
         )
 
 

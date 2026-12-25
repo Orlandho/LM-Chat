@@ -478,3 +478,55 @@ async def test_the_tools_of_an_mcp_server_that_goes_down_stay_offered(tmp_path: 
     assert [r.is_error for r in results] == [True, False]
     assert {tuple(spec.name for spec in request.tools) for request in provider.requests} == {names}
     assert (tmp_path / "pid.calls").read_text(encoding="utf-8").split() == ["crash", "echo"]
+
+
+async def test_the_tools_of_a_slow_mcp_server_are_offered_from_the_turn_after_it_is_ready(
+    tmp_path: Path,
+) -> None:
+    """Also in an old chat whose model used them: before the server is ready, no call runs (LMCHAT-65)."""
+    server = McpServerConfig("slow", sys.executable, ("-I", MCP_SERVER, "modern", str(tmp_path / "pid")))
+    hold = tmp_path / "pid.hold"
+    hold.touch()  # it runs, and does not answer
+
+    async def the_server_gets_ready() -> AsyncIterator[StreamEvent]:
+        hold.unlink()
+        async with asyncio.timeout(60):
+            while not services.tool_names:  # noqa: ASYNC110 - the signal comes from another process
+                await asyncio.sleep(0.02)
+        for event in tool_round(("c1", "mcp__slow__echo", '{"a": 1}')):
+            yield event
+
+    provider = FakeProvider(
+        the_server_gets_ready,
+        text_round("Not yet."),
+        tool_round(("c2", "mcp__slow__echo", '{"a": 2}')),
+        text_round("Now it works."),
+    )
+    gate = FakeGate()
+    old = (
+        Message.user("Echo"),
+        Message.assistant(tool_calls=(ToolCall("c0", "mcp__slow__echo", "{}"),)),
+        Message.tool(ToolResult("c0", "mcp__slow__echo", "{}")),
+        Message.assistant("Done."),
+    )
+    services = await build_services(
+        _settings(servers=(server,)),
+        approval=gate,
+        scene=None,
+        provider_factory=Recorder(provider),
+        mcp_grace_s=0.0,
+    )
+    try:
+        assert services.tool_names == ()
+        first = await _run(services, "Again", old)
+        assert gate.requests == []
+        second = await _run(services, "Again", (*old, *first.new_messages))
+    finally:
+        await close_resources(services.resources)
+    offered = [len(request.tools) for request in provider.requests]
+    assert offered == [0, 0, 6, 6]
+    results = [m.tool_result for m in (*first.new_messages, *second.new_messages) if m.tool_result]
+    assert [r.is_error for r in results] == [True, False]
+    assert "unknown tool 'mcp__slow__echo'" in results[0].content
+    assert len(gate.requests) == 1
+    assert (tmp_path / "pid.calls").read_text(encoding="utf-8").split() == ["echo"]
