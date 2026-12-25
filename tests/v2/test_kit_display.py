@@ -36,7 +36,7 @@ def _shows_outside_text(label: ast.Call) -> bool:
     return any(isinstance(node, ast.Name) and node.id == displayable.__name__ for node in ast.walk(text))
 
 
-@pytest.mark.parametrize("name", ["approval", "live", "window"])
+@pytest.mark.parametrize("name", ["approval", "live", "problems", "window"])
 def test_no_label_with_text_from_outside_hides_what_comes_after_two_hashes(name: str) -> None:
     """omni.ui can: "##" in the first operation of a batch would hide the others from who approves them."""
     source = Path(_display.__file__).with_name(f"{name}.py").read_text(encoding="utf-8")
