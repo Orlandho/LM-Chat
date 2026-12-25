@@ -340,16 +340,16 @@ class ProviderProfile:
         saved = self.saved_key
         text = {
             KeySource.VARIABLE: f"From the variable {variable}",
-            KeySource.SAVED: f"Saved for {_shown(saved.server) if saved else ''}",
+            KeySource.SAVED: f"Saved for {shown_server(saved.server) if saved else ''}",
             KeySource.SETTINGS_FILE: "From the settings file",
             KeySource.NONE: "No key",
         }[source]
         problem = ""
         if source is KeySource.NONE and saved is not None:
             # Only the server: the rest of the address can hold a key.
-            server = _shown(server_origin(self.config.base_url)) or "an address that is not valid"
+            server = shown_server(server_origin(self.config.base_url)) or "an address that is not valid"
             problem = saved.problem or (
-                f"The saved key of {self.name!r} is for {_shown(saved.server)}, so it is not sent to "
+                f"The saved key of {self.name!r} is for {shown_server(saved.server)}, so it is not sent to "
                 f"{server}; save the key again if it is for this server."
             )
         return KeyStatus(source, text, saved is not None or bool(self.config.api_key), problem)
@@ -368,7 +368,7 @@ class ProviderProfile:
         return KeySource.NONE, "", ""
 
 
-def _shown(server: str) -> str:
+def shown_server(server: str) -> str:
     """``server``, an origin, to show it: what is not ASCII in it is as browsers write it, ``xn--...``.
 
     Two letters can look the same, and the user has to see that a server is not the one of the key.

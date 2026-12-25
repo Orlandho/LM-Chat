@@ -40,11 +40,10 @@ from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
-from urllib.parse import urljoin
 
 from ..agent.approval import STAGE_CHANGES_NOTES, ApprovalRule, StageChanges
 from ..domain.errors import ConfigError
-from ..providers.base import ProviderConfig, redact_url, server_origin
+from ..providers.base import server_origin
 from ..tools._text import one_line, quote_line
 from ..tools.mcp import McpServerConfig
 from ._files import UNREADABLE, CorruptFileError
@@ -58,6 +57,7 @@ from .settings import (
     SettingsEdit,
     SettingsLoad,
     SettingsStore,
+    shown_server,
 )
 
 __all__ = ["FELT", "Comparison", "Felt", "SettingsChange", "SettingsInUse", "Waiting", "compare"]
@@ -308,21 +308,15 @@ def _news(old: AppSettings, new: AppSettings, environ: Mapping[str, str] | None)
         model = f"the model {_name(after.default_model)}" if after.default_model else "the first model"
         key = after.key_status(environ)
         source = "No key is sent" if key.source is KeySource.NONE else f"Key: {key.text}"
-        texts.append(
-            f"LM Chat now uses {model} of the profile {_name(after.name)}, at {_server(after.config)}. "
-            f"{source}."
-        )
+        # Only the server: the rest of the address can hold a key.
+        server = shown_server(server_origin(after.config.base_url)) or "an address that is not valid"
+        texts.append(f"LM Chat now uses {model} of the profile {_name(after.name)}, at {server}. {source}.")
     same_profile = before.name == after.name
     if (old.budgets, old.mcp_start_timeout_s) != (new.budgets, new.mcp_start_timeout_s) or (
         same_profile and any(getattr(before, name) != getattr(after, name) for name in _LIMITS_OF_A_PROFILE)
     ):
         texts.append("The new limits count from now on.")
     return one_line(f"The settings changed. {' '.join(texts)}") if texts else ""
-
-
-def _server(config: ProviderConfig) -> str:
-    """The server of ``config`` for the user. The rest of the address can hold a key."""
-    return server_origin(config.base_url) or redact_url(urljoin(config.base_url, "/")).removesuffix("/")
 
 
 def _name(name: str) -> str:

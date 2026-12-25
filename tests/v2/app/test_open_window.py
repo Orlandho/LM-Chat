@@ -247,6 +247,25 @@ async def test_a_message_goes_out_once_the_file_that_was_wrong_at_the_start_is_r
     await window.close()
 
 
+@pytest.mark.parametrize("url", ["http://[::1/v1", "http://", "http://user:pw@host:no/v1"])
+async def test_an_address_that_is_not_valid_is_told_and_the_message_comes_back(
+    tmp_path: Path, url: str
+) -> None:
+    window = await OpenWindow(tmp_path).open()
+    window.provider_factory = create_provider
+    window.write(profiles=_profile(base_url=url, default_model=""))
+    await window.turn()
+    assert window.new_notices() == [
+        'The settings changed. LM Chat now uses the first model of the profile "P", at an address that is '
+        "not valid. No key is sent."
+    ]
+    why = "Not connected: the base URL is not a valid URL; check it"
+    assert window.view.returned == [("Go", why)]
+    window.write()
+    await window.send(text_round("Hello."))
+    await window.close()
+
+
 @pytest.fixture
 async def servers() -> AsyncIterator[tuple[FakeServer, FakeServer]]:
     two = (FakeServer(), FakeServer())

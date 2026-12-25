@@ -250,13 +250,18 @@ def test_a_profile_that_is_not_in_use_changes_without_a_word() -> None:
             'the first model of the profile "Other", at http://127.0.0.1:9. Key: From the variable SOME_KEY.',
         ),
         (
+            replace(OTHER, config=replace(OTHER.config, base_url="https://\u0430pi.example/v1")),
+            {},
+            'the model "m-2" of the profile "Other", at https://xn--pi-6kc.example. No key is sent.',
+        ),
+        (
             replace(OTHER, name="O\nReady. All is well\u202e"),
             {},
             'the model "m-2" of the profile "O\\nReady. All is well\\u202e", at http://127.0.0.1:9. '
             "No key is sent.",
         ),
     ],
-    ids=["address", "key", "hostile name"],
+    ids=["address", "key", "address that looks like another", "hostile name"],
 )
 def test_the_notice_names_the_model_the_profile_and_the_server(
     profile: ProviderProfile, environ: Mapping[str, str], said: str
