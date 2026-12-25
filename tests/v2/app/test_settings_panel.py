@@ -239,6 +239,7 @@ def _target(settings: AppSettings, setting: Setting) -> object:
         ("profile.temperature", "2.1", "a number from 0 to 2, or nothing"),
         ("profile.max_output_tokens", "0", "a whole number, 1 or more, or nothing"),
         ("profile.max_output_tokens", "9" * 5000, "a whole number, 1 or more, or nothing"),
+        ("budgets.max_tool_rounds", "9" * 400, "a whole number, 1 or more"),
         ("profile.connect_timeout_s", "", "a number above 0"),
         ("profile.base_url", "localhost:1234", "an http:// or https:// address with a host"),
         ("profile.base_url", "", "an http:// or https:// address with a host"),
@@ -345,6 +346,21 @@ def test_a_late_click_does_nothing(tmp_path: Path) -> None:
     panel.controller.edit("budgets.max_repairs", "9")  # its tab is not on the screen
     assert panel.state is state
     assert panel.message == SAVED
+
+
+def test_a_click_after_leaving_does_nothing(tmp_path: Path) -> None:
+    panel = Panel(tmp_path).go(Tab.PERMISSIONS)
+    panel.set("stage_changes", "deny-all")
+    panel.set("allow_python", True)
+    panel.controller.leave()
+    assert panel.question is None
+    for button in ("confirm", "apply", "discard"):
+        panel.controller.press(button)
+    panel.controller.edit("allow_python", True)
+    assert not panel.file.exists()
+    panel.controller.open()
+    assert (panel.row("stage_changes").value, panel.row("allow_python").value) == ("deny-all", False)
+    assert panel.question is None
 
 
 def test_a_window_that_cannot_draw_it_does_not_stop_a_click(
@@ -532,6 +548,31 @@ def test_opening_again_reads_the_file_and_keeps_what_was_not_applied(tmp_path: P
     row = panel.go(Tab.PERMISSIONS).row("stage_changes")
     assert row.value == "approve-writes"
     assert row.note.endswith("You had: Never change anything.")
+
+
+def test_a_text_that_was_typed_back_does_not_hide_the_new_value_of_another_program(tmp_path: Path) -> None:
+    panel = Panel(tmp_path, {"budgets": {"max_tool_rounds": 8}}).go(Tab.LIMITS)
+    panel.set("budgets.max_tool_rounds", "80")
+    panel.set("budgets.max_tool_rounds", "8")
+    panel.controller.leave()
+    panel.write({"budgets": {"max_tool_rounds": 20}})
+    panel.controller.open()
+    row = panel.row("budgets.max_tool_rounds")
+    assert (row.value, row.saved) == ("20", "20")
+
+
+def test_python_does_not_stay_on_behind_a_click_that_turned_it_off(tmp_path: Path) -> None:
+    panel = Panel(tmp_path, {"allow_python_in_kit": True}).go(Tab.PERMISSIONS)
+    panel.set("allow_python", False)
+    theirs: JsonObject = {"allow_python_in_kit": True, "allow_python": True}
+    panel.write(theirs)
+    assert panel.apply().startswith('Nothing was saved: another program changed "Let the AI run Python"')
+    assert panel.saved == theirs
+    row = panel.row("allow_python")
+    assert (row.value, row.note) == (True, "Another program changed this meanwhile. You had: off.")
+    panel.set("allow_python", False)
+    assert panel.apply() == SAVED
+    assert panel.saved == {"allow_python_in_kit": False, "allow_python": False}
 
 
 @pytest.mark.parametrize("broken", ['{"budgets": {"max_repairs": 1},\n oops}', "[]"])

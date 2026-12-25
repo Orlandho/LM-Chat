@@ -21,6 +21,7 @@ from ..domain.errors import ProviderError, ProviderErrorKind
 from ..providers.base import ChatProvider, ProviderConfig, server_origin
 from ..providers.presets import create_provider
 from ..tools._text import one_line
+from .settings import shown_server
 from .status import has_no_list
 
 CHECK_TIMEOUT_S = 15.0
@@ -54,7 +55,7 @@ class ServerCheck:
 
 def host_of(url: str) -> str:
     """The host and the port of ``url``, to show. Nothing else of it: the rest can hold a key."""
-    return server_origin(url).partition("://")[2] or "this address"
+    return shown_server(server_origin(url)).partition("://")[2] or "this address"
 
 
 async def check_server(

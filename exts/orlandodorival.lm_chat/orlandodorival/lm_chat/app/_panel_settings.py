@@ -87,10 +87,11 @@ class Number:
             return None
         try:
             value = int(text) if self.whole else float(text)
-        except ValueError:
+            finite = math.isfinite(value)
+        except (ValueError, OverflowError):  # a whole number can be too large for the second one
             raise ValueError(f"It must be {self.text}.") from None
         fits = self.low < value <= self.high if self.above_low else self.low <= value <= self.high
-        if (value == 0 and self.zero_too) or (fits and math.isfinite(value)):
+        if (value == 0 and self.zero_too) or (fits and finite):
             return value
         raise ValueError(f"It must be {self.text}.")
 
