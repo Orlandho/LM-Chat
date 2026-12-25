@@ -444,7 +444,8 @@ It is the same whether you changed it in an editor or a program did (`app/settin
   file is gone, the built-in settings count, and they allow nothing that was not allowed before.
 - Another model or address, or a change of the MCP servers, needs a new connection. LM Chat makes it before it sends your
   message, and the chat goes on where it was. If it cannot connect, the message is not lost: the text goes back to the
-  prompt, or the CLI says that it was not sent. The next message tries again.
+  prompt, or the CLI says that it was not sent. The next message tries again. The window does so while the server of the
+  model may come back; after another error, such as a wrong key, correct the settings first.
 
 ## Approvals without a window
 

@@ -433,6 +433,34 @@ async def test_ask_again_while_the_window_connects_counts_for_the_message_that_w
     await window.close()
 
 
+@pytest.mark.parametrize("what", ["stage changes", "python"])
+async def test_a_click_that_takes_away_counts_for_a_message_that_waits_for_the_connection(
+    tmp_path: Path, what: str
+) -> None:
+    more: dict[str, object] = {"stage_changes": "approve-writes", "allow_python": True}
+    window = await OpenWindow(tmp_path, more).open()
+    window.model.answers.clear()
+    window.write(**more, profiles=_profile(default_model=""))
+    window.model.scripts = [calls(EDIT), text_round("ok")]
+    turn = window.controller.submit("Go")
+    assert turn is not None
+    await asyncio.wait_for(window.model.asked.wait(), TIMEOUT_S)
+    if what == "stage changes":
+        window.connection.apply_click(_edit(stage_changes=StageChanges.DENY_ALL))
+    else:
+        window.connection.apply_click(_edit(allow_python=False))
+    window.model.answers.set()
+    await asyncio.wait([turn], timeout=TIMEOUT_S)
+    results = [m.tool_result.content for m in window.controller.history if m.tool_result]
+    if what == "stage changes":
+        assert (results, window.view.returned) == ([SETTING_DENIED_TEXT], [])
+    else:  # that needs another connection, so the user gets the message back
+        assert (results, [text for text, _why in window.view.returned]) == ([], ["Go"])
+        await window.send(text_round("ok"))
+        assert "run_python" not in {spec.name for spec in window.last.tools}
+    await window.close()
+
+
 async def test_python_goes_with_the_next_message(tmp_path: Path) -> None:
     window = await OpenWindow(tmp_path, {"allow_python_in_kit": True}).open()
     window.gate.answer = ApprovalDecision.APPROVED

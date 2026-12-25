@@ -210,6 +210,7 @@ class Connection:
         self._use(services)
         if services.notice:
             self._controller.notify(services.notice)
+        self._follow()  # also for a message that waits: its turn has not begun
 
     def _use(self, services: Services) -> None:
         self._services = services
@@ -265,8 +266,13 @@ class Connection:
         so that ``waiting`` and the connection are those of now. It gives no permission. Nothing happens while
         a turn runs: a turn ends with the settings that it began with.
         """
+        if not self._controller.busy:
+            self._follow()
+
+    def _follow(self) -> None:
+        """As ``follow_settings``, for who knows that no turn runs."""
         in_use = self._in_use
-        if in_use is None or self._controller.busy or (change := in_use.look()) is None:
+        if in_use is None or (change := in_use.look()) is None:
             return
         for text in change.notices:
             self._controller.notify(text)
