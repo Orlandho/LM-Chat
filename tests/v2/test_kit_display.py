@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from orlandodorival.lm_chat.kit import _display
-from orlandodorival.lm_chat.kit._display import displayable
+from orlandodorival.lm_chat.kit._display import CHARACTER_PX, displayable, fitted
 
 
 @pytest.mark.parametrize(
@@ -46,3 +46,34 @@ def test_no_label_with_text_from_outside_hides_what_comes_after_two_hashes(name:
     for label in labels:
         options = {option.arg: ast.unparse(option.value) for option in label.keywords}
         assert options.get("hide_text_after_hash") == "False", f"{name}.py, line {label.lineno}"
+
+
+@pytest.mark.parametrize(
+    ("text", "characters", "start", "middle"),
+    [
+        ("gemma-4-12b", 11, "gemma-4-12b", "gemma-4-12b"),
+        ("LM Studio: gemma-4-12b", 16, "LM Studio: ge...", "LM Stud...-4-12b"),
+        ("Move the table", 11, "Move the...", "Move...able"),  # no space before the dots
+        ("two\nlines\t here", 20, "two lines here", "two lines here"),
+        ("机器人手臂和桌子", 16, "机器人手臂和桌子", "机器人手臂和桌子"),  # each takes the room of two
+        ("机器人手臂和桌子", 12, "机器人手...", "机器...桌子"),
+        ("a long text", 0, "a l...", "a...t"),  # however narrow, there is something to read
+        ("", 5, "", ""),
+    ],
+)
+def test_what_does_not_fit_on_one_line_is_shortened(
+    text: str, characters: int, start: str, middle: str
+) -> None:
+    width = characters * CHARACTER_PX
+    assert fitted(text, width) == start
+    assert fitted(text, width, keep_end=True) == middle
+
+
+@pytest.mark.parametrize("keep_end", [False, True])
+def test_a_shortened_text_is_never_wider_than_asked(keep_end: bool) -> None:
+    text = "Make 机器 the lamp 手臂 warmer, and the table 10 cm higher"
+    for characters in range(6, 60):
+        shown = fitted(text, characters * CHARACTER_PX + 1, keep_end=keep_end)
+        wide = sum(2 if character in "机器手臂" else 1 for character in shown)
+        assert wide <= characters
+        assert shown == text or "..." in shown

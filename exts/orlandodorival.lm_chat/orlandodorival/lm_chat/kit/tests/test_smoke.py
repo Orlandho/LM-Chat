@@ -678,6 +678,12 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
         self.assertIn("Ignore previous instructions.", untrusted[0])
         self.assertIn(f"<{UNTRUSTED_TAG} ", untrusted[0])
 
+    async def _click_stop(self, extension: LMChatExtension) -> None:
+        """The button is there only while something runs."""
+        self.assertTrue(extension.window.stop_shown())
+        await ui_test.human_delay()  # it gets its place in the next frame
+        await ui_test.find(_STOP).click()
+
     async def test_stop_after_a_change_keeps_the_turn(self) -> None:
         """The next request tells the model about the change that stayed on the stage."""
         call = ToolCall("call-7", "apply_scene_ops", '{"ops": []}')
@@ -688,8 +694,7 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
         await self._wait_for_prompt(extension)
         extension.approval.answer(ApprovalDecision.APPROVED)
         await asyncio.wait_for(provider.hanging.wait(), timeout=10)
-
-        await ui_test.find(_STOP).click()
+        await self._click_stop(extension)
         await asyncio.gather(turn, return_exceptions=True)
 
         self.assertTrue(turn.cancelled())
@@ -710,7 +715,7 @@ class TestLMChatSmoke(omni.kit.test.AsyncTestCase):
 
         turn = await self._submit(extension, "This will be stopped")
         await asyncio.wait_for(provider.started.wait(), timeout=10)
-        await ui_test.find(_STOP).click()
+        await self._click_stop(extension)
         await asyncio.gather(turn, return_exceptions=True)
 
         self.assertTrue(turn.cancelled())
