@@ -562,6 +562,69 @@ async def test_a_click_during_a_turn_counts_from_the_next_message(tmp_path: Path
     await window.close()
 
 
+@pytest.mark.parametrize("how", ["written again", "as it was", "broken"])
+async def test_what_a_click_took_away_in_a_turn_stays_away_whatever_the_agent_writes_then(
+    tmp_path: Path, how: str
+) -> None:
+    more: dict[str, object] = {
+        "stage_changes": "approve-writes",
+        "allow_python": True,
+        "mcp_servers": [mcp_server(tmp_path)],
+    }
+    window = await OpenWindow(tmp_path, more).open()
+    window.gate.answer = ApprovalDecision.DENIED
+    before = window.settings.read_bytes()
+
+    async def clicked() -> AsyncIterator[StreamEvent]:
+        less = _edit(stage_changes=StageChanges.ASK, allow_python=False, mcp_servers=())
+        window.connection.apply_click(less)
+        if how == "written again":
+            window.write(**more, budgets={"max_repairs": 1})
+        else:
+            window.settings.write_bytes(before if how == "as it was" else b"{")
+        for event in text_round("ok"):
+            yield event
+
+    try:
+        await window.send(clicked)
+        assert await window.results(EDIT) == [DENIED_TEXT]
+        assert window.offered == {spec.name for spec in window.last.tools}
+        assert not {name for name in window.offered if name == "run_python" or name.startswith("mcp__")}
+        assert len(window.connection.waiting) == (0 if how == "broken" else 3)
+    finally:
+        await window.close()
+
+
+async def test_of_the_clicks_in_a_turn_the_last_one_about_each_thing_counts(tmp_path: Path) -> None:
+    window = await OpenWindow(tmp_path).open()
+
+    async def clicked() -> AsyncIterator[StreamEvent]:
+        more, less = StageChanges.APPROVE_WRITES, StageChanges.ASK
+        window.connection.apply_click(_edit(stage_changes=more, allow_python=True))
+        window.connection.apply_click(_edit(stage_changes=less, allow_python=False))
+        window.write(stage_changes="approve-writes", allow_python=True)  # the agent
+        window.connection.apply_click(_edit(mcp_start_timeout_s=9.0))
+        for event in text_round("ok"):
+            yield event
+
+    await window.send(clicked)
+    assert await window.results(EDIT) == [DENIED_TEXT]
+    assert "run_python" not in window.offered
+    assert [item.field for item in window.connection.waiting] == ["stage_changes", "allow_python"]
+    await window.close()
+
+
+async def test_a_click_on_ask_counts_in_a_window_that_refuses_and_a_file_that_approves(
+    tmp_path: Path,
+) -> None:
+    window = await OpenWindow(tmp_path, {"stage_changes": "deny-all"}).open()
+    window.write(stage_changes="approve-writes")  # another program: that waits here
+    assert await window.results(EDIT) == [SETTING_DENIED_TEXT]
+    window.connection.apply_click(_edit(stage_changes=StageChanges.ASK))
+    assert (await window.results(EDIT), window.connection.waiting) == ([DENIED_TEXT], ())
+    await window.close()
+
+
 async def test_a_click_does_not_give_what_another_program_wrote(tmp_path: Path) -> None:
     """An agent with a tool that writes files waits for the user to save anything at all."""
     window = await OpenWindow(tmp_path).open()

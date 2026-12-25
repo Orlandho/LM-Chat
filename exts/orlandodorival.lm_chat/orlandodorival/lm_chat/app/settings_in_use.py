@@ -12,7 +12,8 @@ them has to reach the others while they run. Two promises meet there:
 So what a program does with a change depends on the field (``FELT``):
 
 - **What allows less counts at once,** from the next message: ``stage_changes`` to something stricter, Python
-  off, an MCP server that is off, gone or changed.
+  off, an MCP server that is off, gone or changed. What the user takes away in that window with a click counts
+  also if a turn that still ran wrote it into the file again.
 - **What allows more waits,** until the program starts again or the user clicks in that same window. The user
   is told once. A program that lost a permission does not get it back from the file either.
 - **The rest counts from the next message:** the profile, its address, model and key, and the limits. The user
@@ -60,7 +61,7 @@ from .settings import (
     shown_server,
 )
 
-__all__ = ["FELT", "Comparison", "Felt", "SettingsChange", "SettingsInUse", "Waiting", "compare"]
+__all__ = ["FELT", "Click", "Comparison", "Felt", "SettingsChange", "SettingsInUse", "Waiting", "compare"]
 
 _MAX_NAME_CHARS = 80
 _MAX_NAMED_SERVERS = 5
@@ -133,6 +134,17 @@ class Waiting:
 
 
 @dataclass(frozen=True, slots=True)
+class Click:
+    """What the user did in the settings of this window, since the settings in use."""
+
+    given: tuple[Waiting, ...]
+    """What it allows."""
+    written: AppSettings | None = None
+    """The settings of the file after it, if it wrote them. A permission that they do not have is gone, also
+    if a turn that still ran put it into the file again."""
+
+
+@dataclass(frozen=True, slots=True)
 class Comparison:
     """What a program that uses some settings does with others. See ``compare``."""
 
@@ -152,27 +164,32 @@ class Comparison:
 def compare(
     in_use: AppSettings,
     now: AppSettings,
-    given: Iterable[Waiting] = (),
+    clicks: Iterable[Click] = (),
     *,
     asks: bool = True,
     environ: Mapping[str, str] | None = None,
 ) -> Comparison:
     """What a program that uses ``in_use`` does when its settings say ``now``.
 
-    ``given`` is what the user allowed with a click since ``in_use``. It counts as far as ``now`` says it too.
+    What a click of ``clicks`` allows counts as far as the later ones and ``now`` say it too.
     ``asks``: there is somebody to ask, so ``stage_changes`` decides; else ``approval_without_window`` does.
     The other one is not looked at. ``environ`` has the keys (``ProviderProfile.resolved_config``).
     """
+    parts = (_stage_changes if asks else _rule, _python, _servers)
     allowed = in_use
-    for item in given:
-        allowed = item.used_in(allowed)
+    for click in clicks:
+        for item in click.given:
+            allowed = item.used_in(allowed)
+        if (written := click.written) is not None:
+            for part in parts:
+                allowed = part(in_use, allowed, written, [], [])
     follows: dict[str, Any] = {
         name: getattr(now, name) for name, felt in FELT.items() if felt in (Felt.NEXT_MESSAGE, Felt.ELSEWHERE)
     }
     settings, problem = _with_the_keys_of(in_use, replace(allowed, **follows))
     waiting: list[Waiting] = []
     lost: list[str] = []
-    for part in (_stage_changes if asks else _rule, _python, _servers):
+    for part in parts:
         settings = part(in_use, settings, now, waiting, lost)
     for name in _WAITS_ALWAYS:
         value: ActivityLog | bool | None = getattr(now, name)
@@ -345,9 +362,6 @@ def _with_the_keys_of(in_use: AppSettings, now: AppSettings) -> tuple[AppSetting
 
 # --- one program ------------------------------------------------------------------------
 
-_BROKEN = "broken"
-"""In what the user was told: that a file cannot be used. Once, until it can, also if its problem changes."""
-
 
 def _texts(items: list[Waiting]) -> list[str]:
     """What to tell about ``items``: one sentence each, and one for all the MCP servers."""
@@ -401,8 +415,9 @@ class SettingsInUse:
         self._settings: AppSettings | None = None
         self._now: AppSettings | None = None  # what the files said when they could last be read
         self._seen: tuple[str | None, str | None] | None = None  # None: nobody has asked for the settings yet
+        self._broken = False  # the file cannot be read, and the user was told so once
         self._error = ""  # why the settings cannot be used, although the files can be read
-        self._given: tuple[Waiting, ...] = ()
+        self._clicks: tuple[Click, ...] = ()  # since the last look
         self._waiting: tuple[Waiting, ...] = ()
         self._told: frozenset[object] = frozenset()
 
@@ -433,41 +448,36 @@ class SettingsInUse:
         if self._seen is None:
             return None
         seen = self._digests()
-        if seen == self._seen and not self._given:
+        if seen == self._seen and not self._clicks:
             return None
         if self._settings is None:  # it could not start: this is another try
             return SettingsChange(reconnect=True)
-        if seen != self._seen:
-            self._seen = seen
-            try:
-                self._now = self._load()
-            except ConfigError as error:
-                return self._not_loaded(error)
-        return self._use()
+        self._seen, problem = seen, ""
+        try:
+            self._now = self._load()
+            self._broken = False
+        except ConfigError as error:
+            if seen[0] != UNREADABLE and not isinstance(error, CorruptFileError):
+                # The file can be read, and does not fit the environment or the command line, as when the
+                # profile that they name is gone. Nobody knows what the user wants, so no message is sent.
+                self._seen = (UNREADABLE, None)  # the next look reads it again
+                self._error = str(error)
+                return SettingsChange(reconnect=True)
+            if not self._broken:  # told once until it can be read, also if its problem changes
+                problem = f"{error}. LM Chat goes on with the settings that it had."
+            self._broken = True
+        return self._use(problem)
 
-    def _not_loaded(self, error: ConfigError) -> SettingsChange | None:
-        settings_file, _keys = self._seen or (None, None)
-        if settings_file == UNREADABLE or isinstance(error, CorruptFileError):
-            if _BROKEN in self._told:
-                return None
-            self._told |= {_BROKEN}
-            return SettingsChange((f"{error}. LM Chat goes on with the settings that it had.",))
-        # The file can be read, and does not fit the environment or the command line, as when the profile that
-        # they name is gone. Nobody knows what the user wants, so no message is sent.
-        self._seen = (UNREADABLE, None)  # the next look reads it again
-        self._error = str(error)
-        return SettingsChange(reconnect=True)
-
-    def _use(self) -> SettingsChange | None:
-        """Use what ``_now`` and the clicks say, and tell what is new."""
+    def _use(self, problem: str) -> SettingsChange | None:
+        """Use what ``_now`` and the clicks say, and tell what is new, and ``problem``."""
         before, now = self._settings, self._now
         if before is None or now is None:
             return None
-        found = compare(before, now, self._given, asks=self._asks, environ=self._environ)
-        self._settings, self._waiting, self._given = found.settings, found.waiting, ()
+        found = compare(before, now, self._clicks, asks=self._asks, environ=self._environ)
+        self._settings, self._waiting, self._clicks = found.settings, found.waiting, ()
         again, self._error = bool(self._error), ""
         told, self._told = self._told, frozenset({found.problem, *(item.key for item in found.waiting)})
-        notices = [*found.lost, *filter(None, [found.news])]
+        notices = [*filter(None, [problem]), *found.lost, *filter(None, [found.news])]
         if found.problem and found.problem not in told:
             notices.append(found.problem)
         notices.extend(_texts([item for item in found.waiting if item.key not in told]))
@@ -483,9 +493,10 @@ class SettingsInUse:
 
     def ask_again(self) -> None:
         """The user pressed "Ask again": ``stage_changes`` of the file that approves changes now waits."""
-        self._given = tuple(
-            item for item in self._given if item.field != "stage_changes"
-        )  # this click is later
+        self._clicks = tuple(  # this one is later
+            replace(click, given=tuple(item for item in click.given if item.field != "stage_changes"))
+            for click in self._clicks
+        )
         if self._settings is None or self._settings.stage_changes is not StageChanges.APPROVE_WRITES:
             return
         self._settings = replace(self._settings, stage_changes=StageChanges.ASK)
@@ -512,8 +523,13 @@ class SettingsInUse:
 
         load = (self._store or SettingsStore(self._path)).change(noted)
         before, after = clicked[-1]  # it can run more than once, and the last time is what was written
-        for item in compare(before, after, asks=self._asks, environ=self._environ).waiting:
-            self.use_waiting(item)
+        if after.stage_changes is not before.stage_changes:  # less than the file can be more than in use
+            before = replace(before, stage_changes=StageChanges.DENY_ALL)
+        given = compare(before, after, asks=self._asks, environ=self._environ).waiting
+        self._clicks = (*self._clicks, Click(tuple(item for item in given if item.with_click), after))
+        if self._now is not None:  # this is what the file had, if it cannot be read at the next look
+            permissions = [name for name, felt in FELT.items() if felt is Felt.PERMISSION]
+            self._now = replace(self._now, **{name: getattr(after, name) for name in permissions})
         return load
 
     def use_waiting(self, item: Waiting) -> None:
@@ -523,4 +539,4 @@ class SettingsInUse:
         say it any more by then, nothing happens.
         """
         if item.with_click:
-            self._given = (*self._given, item)
+            self._clicks = (*self._clicks, Click((item,)))

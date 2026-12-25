@@ -32,7 +32,7 @@ from orlandodorival.lm_chat.app.settings import (
     SavedKey,
     SettingsStore,
 )
-from orlandodorival.lm_chat.app.settings_in_use import FELT, Comparison, Felt, SettingsInUse, compare
+from orlandodorival.lm_chat.app.settings_in_use import FELT, Click, Comparison, Felt, SettingsInUse, compare
 from orlandodorival.lm_chat.domain import ConfigError
 from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.tools.mcp import McpServerConfig
@@ -132,7 +132,7 @@ def test_a_permission_counts_at_once_when_it_goes_and_waits_when_it_comes(name: 
     assert item.text.endswith(LATER)
     assert KEY not in repr(gained)
 
-    with_a_click = compare(without, with_it, gained.waiting, asks=asks, environ={})
+    with_a_click = compare(without, with_it, [Click(gained.waiting)], asks=asks, environ={})
     assert _allowed(with_a_click.settings) == _allowed(with_it)
     assert (with_a_click.waiting, with_a_click.lost) == ((), ())
 
@@ -146,7 +146,7 @@ def test_the_log_and_the_saved_chats_change_with_the_next_start(name: str) -> No
     assert item.text == f"{name} is different in the settings now; it counts {LATER}"
     assert item.with_click is (FELT[name] is Felt.START_OR_CLICK)
     if item.with_click:
-        assert compare(USUAL, now, [item], environ={}).settings == now
+        assert compare(USUAL, now, [Click((item,))], environ={}).settings == now
 
 
 def _allowed(settings: AppSettings) -> tuple[object, ...]:
