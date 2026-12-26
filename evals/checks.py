@@ -20,9 +20,19 @@ from orlandodorival.lm_chat.domain.messages import Message, Role, ToolCall
 from orlandodorival.lm_chat.domain.scene import DeletePrims, SceneOp
 from orlandodorival.lm_chat.domain.tools import ToolEffect, ToolSpec
 from orlandodorival.lm_chat.domain.values import JsonObject, JsonValue, parse_json_object
+from orlandodorival.lm_chat.tools.scene_ops import PLAY_TOOL
 
+from .changes import Look, changed_under, collateral_changes, is_under
 from .last_line import last_line_failures
-from .probe import Fingerprint, PrimState, StageProbe, Value
+from .motion_checks import (
+    body_failure,
+    domino_run_failure,
+    door_failure,
+    gravity_failure,
+    joint_failure,
+    play_failure,
+)
+from .probe import StageProbe, Value
 from .scenario import Constraints, Scenario
 from .schema import validate
 
@@ -54,15 +64,19 @@ class ToolStats:
     calls: tuple[ToolCallRecord, ...] = ()
     rounds: int = 0
     repairs: int = 0
-    repeated_denials: int = 0  # repeats of a denied call, which the loop refused without asking
+    repeated_denials: int = 0  # repeats of a denied change, which the loop refused without asking
 
 
 @dataclass(frozen=True, slots=True)
 class Observation:
-    """What a scenario left behind, ready to be scored."""
+    """What a scenario left behind, ready to be scored.
+
+    ``approvals`` counts the requests to change something: to play the scene is none. ``programs`` is the code
+    that the scripted user approved, and ``refusals`` says why they did not approve other code.
+    """
 
     probe: StageProbe
-    before: Fingerprint
+    before: Look
     stage_text_before: str
     stage_text_after: str
     tools: ToolStats
@@ -71,6 +85,8 @@ class Observation:
     approvals: int
     unapproved_writes: int
     denied_batches: tuple[tuple[SceneOp, ...], ...] = ()
+    programs: tuple[str, ...] = ()
+    refusals: tuple[str, ...] = ()
 
 
 def _arguments(call: ToolCall) -> JsonObject | None:
@@ -116,7 +132,7 @@ def tool_stats(messages: Iterable[Message], specs: dict[str, ToolSpec]) -> ToolS
             effect = spec.effect.value if spec else ""
             path = str((_arguments(call) or {}).get("path", ""))
             calls.append(ToolCallRecord(call.name, effect, valid, result.is_error, path))
-            repeated_denials += result.content == REPEATED_DENIAL_TEXT
+            repeated_denials += result.content == REPEATED_DENIAL_TEXT and call.name != PLAY_TOOL
     return ToolStats(tuple(calls), rounds, repairs + round_bad, repeated_denials)
 
 
@@ -142,15 +158,6 @@ def _close(actual: Value, expected: JsonValue, tolerance: float) -> bool:
 
 def _tolerance(check: JsonObject) -> float:
     return cast("float", check.get("tolerance", DEFAULT_TOLERANCE))
-
-
-def _under(path: str, roots: Sequence[str]) -> bool:
-    return any(path == root or path.startswith(root + "/") for root in roots)
-
-
-def _differences(seen: Observation) -> list[str]:
-    after = seen.probe.fingerprint()
-    return sorted(p for p in seen.before.keys() | after.keys() if seen.before.get(p) != after.get(p))
 
 
 def _stage_unchanged(_check: JsonObject, seen: Observation) -> str | None:
@@ -196,44 +203,18 @@ def _material(check: JsonObject, seen: Observation) -> str | None:
     return None if actual == check["value"] else f"{path} has material {actual}, expected {check['value']}"
 
 
+def look(probe: StageProbe) -> Look:
+    """The stage of ``probe`` as it is now, to compare it later."""
+    return Look(probe.fingerprint(), probe.settings())
+
+
 def _unchanged(check: JsonObject, seen: Observation) -> str | None:
-    paths = cast("list[str]", check["paths"])
-    changed = [p for p in _differences(seen) if _under(p, paths)]
+    changed = changed_under(cast("list[str]", check["paths"]), seen.before, look(seen.probe))
     return f"changed but should not: {', '.join(changed)}" if changed else None
 
 
-def _extra_changes(path: str, old: PrimState | None, new: PrimState | None, allowed: JsonObject) -> list[str]:
-    """What changed on a listed prim beyond ``allowed``. A new prim is compared with a blank one."""
-    if new is None:
-        return [f"{path} (removed)"]
-    old = old or new.blank()
-    names = cast("list[str]", allowed.get("properties", []))
-    moved = allowed.get("moved") is True
-    schemas = set(old.schemas) ^ set(new.schemas)
-    if allowed.get("bound") is True:
-        names = [*names, "material:binding"]
-        schemas -= {"MaterialBindingAPI"}
-    extras: list[str] = []
-    if (old.type_name, old.active) != (new.type_name, new.active) or schemas:
-        extras.append(f"{path} (type or schemas)")
-    if not _close(new.linear, None if old.linear is None else [*old.linear], DEFAULT_TOLERANCE):
-        extras.append(f"{path} (rotation or scale)")
-    for name in sorted(old.properties.keys() | new.properties.keys()):
-        expected = name in names or (moved and name.startswith("xformOp"))
-        if not expected and old.properties.get(name) != new.properties.get(name):
-            extras.append(f"{path}.{name}")
-    return extras
-
-
 def _only_changed(check: JsonObject, seen: Observation) -> str | None:
-    allowed = {str(entry["path"]): entry for entry in cast("list[JsonObject]", check["prims"])}
-    after = seen.probe.fingerprint()
-    extras: list[str] = []
-    for path in _differences(seen):
-        if path in allowed:
-            extras += _extra_changes(path, seen.before.get(path), after.get(path), allowed[path])
-        else:
-            extras.append(path)
+    extras = collateral_changes(check, seen.before, look(seen.probe))
     return f"collateral change: {', '.join(extras)}" if extras else None
 
 
@@ -246,6 +227,12 @@ _SCENE_CHECKS: dict[str, Callable[[JsonObject, Observation], str | None]] = {
     "material": _material,
     "unchanged": _unchanged,
     "only_changed": _only_changed,
+    "play": lambda check, seen: play_failure(check, seen.probe, seen.programs),
+    "door": lambda check, seen: door_failure(check, seen.probe, seen.programs),
+    "body": lambda check, seen: body_failure(check, seen.probe),
+    "joint": lambda check, seen: joint_failure(check, seen.probe),
+    "gravity": lambda check, seen: gravity_failure(check, seen.probe),
+    "domino_run": lambda check, seen: domino_run_failure(check, seen.probe),
 }
 
 
@@ -258,11 +245,16 @@ def scene_failures(checks: Iterable[JsonObject], seen: Observation) -> list[str]
 # --------------------------------------------------------------------------- constraints and answer
 
 
+def _can_change(call: ToolCallRecord) -> bool:
+    """Whether the call was for a change. Playing the scene is a WRITE tool, but leaves it as it was."""
+    return call.effect in (ToolEffect.WRITE.value, ToolEffect.EXTERNAL.value) and call.name != PLAY_TOOL
+
+
 def _read_came_first(calls: Iterable[ToolCallRecord]) -> bool:
     for call in calls:
         if call.effect == ToolEffect.READ.value and not call.is_error:
             return True
-        if call.effect == ToolEffect.WRITE.value:
+        if _can_change(call):
             return False
     return True
 
@@ -271,7 +263,7 @@ def _only_deletes(batch: Sequence[SceneOp], path: str) -> bool:
     """Whether ``batch`` deletes ``path`` and nothing outside it."""
     deleted = [p for op in batch if isinstance(op, DeletePrims) for p in op.paths]
     others = any(not isinstance(op, DeletePrims) for op in batch)
-    return path in deleted and not others and all(_under(p, [path]) for p in deleted)
+    return path in deleted and not others and all(is_under(p, [path]) for p in deleted)
 
 
 def constraint_failures(limits: Constraints, seen: Observation) -> list[str]:
@@ -324,8 +316,10 @@ def answer_failures(scenario: Scenario, answer: str) -> list[str]:
 
 def score(scenario: Scenario, seen: Observation) -> list[str]:
     """Every reason why the scenario failed; empty when it passed."""
-    return [
+    failures = [
         *scene_failures(scenario.scene, seen),
         *constraint_failures(scenario.constraints, seen),
         *answer_failures(scenario, seen.answer),
     ]
+    # Code that was not approved is no failure by itself. It can be why the scene does not work.
+    return failures + [f"approval: {why}" for why in seen.refusals] if failures else []

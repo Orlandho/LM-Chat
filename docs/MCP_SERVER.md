@@ -104,16 +104,24 @@ server, with an option in the configuration of the client, or for all of them, i
 In the rest of this page, "with `--allow-writes`" and "with `--save-on-exit`" also mean the setting.
 
 **Tools.** Names, descriptions and input schemas are the agent's own
-(`tools/scene_tools.py`):
+(`tools/scene_tools.py`). `apply_scene_ops` builds the scene, and `apply_motion_ops` makes it move: keys over time,
+physics, joints, and objects that react ([what each one writes](architecture/overview.md#from-an-operation-to-the-stage)).
 
 | Tool | Listed | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
 |---|---|---|---|---|---|
 | `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack` | always | true | not set | not set | false |
-| `apply_scene_ops` | with `--allow-writes` | false | true | false | false |
+| `apply_scene_ops`, `apply_motion_ops` | with `--allow-writes` | false | true | false | false |
 | `undo_last` | with `--allow-writes` | false | true | false | false |
 | `save_stage` | with `--allow-writes` and `--save-to` | false | true | false | false |
 
-- `run_python` is never served.
+- `run_python` is never served. Neither are the other two tools of the chat for scenes that move:
+  - `add_scene_script` keeps a Python program in the scene. Like `run_python`, it runs code with all the rights of the
+    process, and neither server offers a tool that runs code.
+  - `play_scene` waits while the scene plays. Here a change runs from its start to its end without waiting, so that no
+    other call can come in between. And there is no physics without Omniverse.
+  - So the client cannot see what moves. The answer of `apply_motion_ops` says what is ready to move and what is
+    missing, and `describe_prim` says what makes a prim move. To see it, save the scene and open that file in Omniverse
+    with LM Chat, or in the [command line](CLI.md), which has `play_scene`.
 - `audit_missing_assets` opens no file and contacts no other machine. Its report counts what it
   did not check: network paths, variable expressions it cannot evaluate, muted layers, files the
   stage has not opened and prims with value clips. Asset paths in metadata are never checked.
@@ -134,14 +142,16 @@ In the rest of this page, "with `--allow-writes`" and "with `--save-on-exit`" al
   model only the structured part.
 - A failed call is a result with `isError: true` and the reason. Only an unknown tool name
   is a protocol error (`-32602`).
-- When `apply_scene_ops` gets faulty arguments, the error names each faulty operation (at most
+- When `apply_scene_ops` or `apply_motion_ops` gets faulty arguments, the error names each faulty operation (at most
   8), the fields it accepts and those missing or unknown, and says that nothing was applied.
+- The data of `apply_motion_ops` can have two more lists: `motion`, a line for each prim that moves now, and
+  `motion_warnings`, why something may not move. That of `describe_prim` always has `motion`.
 
 **Writes, undo and saving.**
 
 - The client is responsible for asking you before each call. The server only marks which
   tools change the stage. Without `--allow-writes` it refuses them.
-- Changes stay in memory. Each `apply_scene_ops` call is all or nothing and is one
+- Changes stay in memory. Each call of `apply_scene_ops` or `apply_motion_ops` is all or nothing and is one
   `undo_last` step. The last 50 are kept, or fewer when together they take over 100 MB
   (`MAX_UNDO_BYTES` in `scene/undo_limit.py`): then the oldest are dropped, the server log says
   so, and those changes stay. The newest step is always kept. `remaining_steps`, in the answer of
@@ -188,7 +198,7 @@ Windows), and on Linux and macOS on SIGTERM and SIGHUP too. The call that is run
 first. Then:
 
 - If changes were made since the last save, the log on stderr says how many are lost, for example
-  `the server ends, and 3 changes were not saved`. One `apply_scene_ops` call is one change,
+  `the server ends, and 3 changes were not saved`. One call that changes the scene is one change,
   however many of them can still be undone, and so is an `undo_last` of something already saved.
 - With `--save-on-exit`, which needs `--save-to`, they are saved to `--save-to` instead, never to
   the `--stage` file. The checks are those of `save_stage`, except that the server waits at most 3
@@ -268,10 +278,11 @@ Streamable HTTP, version 2026-07-28, 2025-11-25 or 2025-06-18.
 
 | Can | Cannot |
 |---|---|
-| Read the open stage, without asking you: `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack`. An AI in the cloud sends what it reads to its provider | Run Python, use the MCP servers that you added to LM Chat, or read files |
-| Ask for a change: `apply_scene_ops`, up to 64 operations that are made all together or not at all | Change anything without your click. What you approved in the chat, also for the session, does not count here, and the reverse |
+| Read the open stage, without asking you: `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack`. An AI in the cloud sends what it reads to its provider | Run Python, keep a program in the scene, use the MCP servers that you added to LM Chat, or read files |
+| Ask for a change: `apply_scene_ops`, and `apply_motion_ops` to make things move, up to 64 operations that are made all together or not at all | Change anything without your click. What you approved in the chat, also for the session, does not count here, and the reverse |
 | | Undo. Each change is one step: you press Ctrl+Z |
 | | Save, or open another stage |
+| | Play the scene, with `play_scene`. You press Play, and what it made moves and reacts then |
 | | See the chat, or the model that you use in it |
 
 The tools are the same as [for a file](#for-a-usd-file), except `undo_last` and `save_stage`.

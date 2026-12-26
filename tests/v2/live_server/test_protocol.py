@@ -263,6 +263,7 @@ async def test_run_python_and_external_tools_are_never_listed_or_called(host: Ho
     schema = '{"type": "object"}'
     host.extra = (
         ToolSpec("run_python", "Run code.", schema, ToolEffect.WRITE),  # a host that lies about the effect
+        ToolSpec("add_scene_script", "Keep code in the scene.", schema, ToolEffect.EXTERNAL),
         ToolSpec("other_server__tool", "Do things.", schema, ToolEffect.EXTERNAL),
     )
     async with serving(host) as server:
@@ -272,7 +273,7 @@ async def test_run_python_and_external_tools_are_never_listed_or_called(host: Ho
             (await exchange(server, in_session(server, session, "tools/list"))).result["tools"],
         ]
         assert [[tool["name"] for tool in tools] for tools in listed] == [ALL_TOOLS, ALL_TOOLS]
-        for name in ("run_python", "other_server__tool", "no_such_tool"):
+        for name in ("run_python", "add_scene_script", "other_server__tool", "play_scene", "no_such_tool"):
             code: JsonObject = {"code": "1"}
             for call in (
                 modern_call(server, name, code),

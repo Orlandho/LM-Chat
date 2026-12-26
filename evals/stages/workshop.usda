@@ -1,0 +1,84 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Z"
+    doc = "Fixture for the scenarios that make a single object move. Nothing moves yet."
+)
+
+def Xform "World"
+{
+    def DomeLight "Sky"
+    {
+        float inputs:intensity = 300
+    }
+
+    def SphereLight "Lamp"
+    {
+        float inputs:intensity = 4000
+        float inputs:radius = 0.1
+        double3 xformOp:translate = (0, -3, 2.5)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Cube "Floor"
+    {
+        double size = 1
+        double3 xformOp:translate = (0, 0, -0.05)
+        float3 xformOp:scale = (14, 14, 0.1)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Cube "Platform"
+    {
+        double size = 1
+        double3 xformOp:translate = (3, 1, 0.5)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Cube "Post"
+    {
+        double size = 1
+        double3 xformOp:translate = (-4, -2, 1)
+        float3 xformOp:scale = (0.2, 0.2, 2)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Cube "Blade"
+    {
+        double size = 1
+        double3 xformOp:translate = (-4, -2, 2.1)
+        float3 xformOp:scale = (2, 0.2, 0.1)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Cube "Gate"
+    {
+        double size = 1
+        double3 xformOp:translate = (0, 4, 1)
+        float3 xformOp:scale = (2, 0.2, 2)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Cylinder "Pad"
+    {
+        double height = 0.04
+        double radius = 1
+        double3 xformOp:translate = (0, 0, 0.02)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Cube "Box_A"
+    {
+        double size = 0.5
+        double3 xformOp:translate = (-5, 3, 0.25)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Cube "Box_B"
+    {
+        double size = 0.5
+        double3 xformOp:translate = (5, -3, 0.25)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}

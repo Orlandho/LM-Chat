@@ -146,7 +146,7 @@ async def test_stdio_process_end_to_end(tmp_path: Path, mode: str) -> None:
                 if saved.is_error:
                     saved = await client.call_tool("save_stage")
 
-    assert names[-3:] == ["apply_scene_ops", "undo_last", "save_stage"]
+    assert names[-4:] == ["apply_scene_ops", "apply_motion_ops", "undo_last", "save_stage"]
     assert applied.structured_content["data"]["created_paths"] == [CRATE]
     assert not saved.is_error
     assert '"Crate"' in out.read_text(encoding="utf-8")

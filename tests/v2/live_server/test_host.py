@@ -24,7 +24,7 @@ from orlandodorival.lm_chat.agent import (
     ToolCallingAgentLoop,
 )
 from orlandodorival.lm_chat.app.chat import ChatController
-from orlandodorival.lm_chat.domain import JsonObject, StreamEvent, ToolEffect
+from orlandodorival.lm_chat.domain import JsonObject, StreamEvent
 from orlandodorival.lm_chat.live_server import host as host_module
 from orlandodorival.lm_chat.live_server.calls import ServedCall
 from orlandodorival.lm_chat.live_server.host import (
@@ -182,7 +182,7 @@ async def test_the_question_warns_of_a_change_that_can_run_code(kit: Omniverse, 
 
 async def test_preparing_a_change_changes_nothing_even_after_the_approval(kit: Omniverse) -> None:
     """Only the server runs it, right after the call started. The host gives back what to run."""
-    [tool] = [spec for spec in kit.host.tools() if spec.effect is ToolEffect.WRITE]
+    [tool] = [spec for spec in kit.host.tools() if spec.name == "apply_scene_ops"]
     call = ServedCall(
         "live-1",
         LiveClient("", ""),

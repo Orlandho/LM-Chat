@@ -39,7 +39,7 @@ from orlandodorival.lm_chat.tools.mcp import McpServerConfig
 
 from ..agent.fakes import FakeProvider, Script, text_round, tool_round
 from ..package_scan import PACKAGE, scan
-from ..providers.fake_server import FakeServer, sse
+from ..providers.fake_server import FakeServer, Recorded, sse
 from ..providers.fake_server import Script as ServerScript
 from ..tools.test_mcp import SERVER, has_ended
 from .test_shared_permissions import (
@@ -342,6 +342,11 @@ async def test_a_model_that_takes_no_temperature_answers_all_the_same(
         "POST", path, ServerScript(choose=lambda body: REFUSED if "temperature" in str(body) else taken)
     )
     window = OpenWindow(tmp_path)
+
+    def asked() -> list[Recorded]:
+        """The questions to the model. The others ask how large its context is, which has its own tests."""
+        return [request for request in server.requests if request.path == path]
+
     window.start["profiles"] = _profile(kind=kind, base_url=server.base_url)
     window.write()
     window.provider_factory = create_provider
@@ -350,20 +355,20 @@ async def test_a_model_that_takes_no_temperature_answers_all_the_same(
     assert not window.connection.refuses_temperature("P", 0.3)
     await window.turn()
     assert window.controller.history[-1].content == "Hello."
-    sent = len(server.requests)
+    sent = len(asked())
     await window.turn()
     assert window.controller.history[-1].content == "Hello."
-    assert len(server.requests) == sent + 1  # it does not try again
+    assert len(asked()) == sent + 1  # it does not try again
     refused = window.connection.refuses_temperature
     assert [refused("P", 0.3), refused("P", 0.5), refused("Q", 0.3)] == [True, False, False]
 
     limits = {"kind": kind, "base_url": server.base_url, "max_output_tokens": 77}
     window.write(profiles=_profile(**limits, temperature=0.3))
     await window.turn()
-    assert len(server.requests) == sent + 2  # nor with another limit
+    assert len(asked()) == sent + 2  # nor with another limit
     window.write(profiles=_profile(**limits, temperature=0.5))
     await window.turn()
-    another = server.requests[sent + 2]
+    another = asked()[sent + 2]
     assert '"temperature": 0.5' in json.dumps(another.body)
     told = [event for event in window.view.events() if isinstance(event, TemperatureLeftOut)]
     assert told == [TemperatureLeftOut("m-1", 0.3), TemperatureLeftOut("m-1", 0.5)]

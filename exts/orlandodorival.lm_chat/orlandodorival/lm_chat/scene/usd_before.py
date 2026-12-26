@@ -36,15 +36,22 @@ from typing import Any, TypeAlias, cast
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
 
 from ..domain.scene import (
+    AddJoint,
+    Animate,
     AttrValue,
     BindMaterial,
     CreatePrim,
     DeletePrims,
     GroupPrims,
+    MotionOp,
     MovePrim,
     OldValue,
+    React,
     SceneOp,
     SetAttribute,
+    SetLength,
+    SetPhysics,
+    SetScript,
     SetTransform,
     ValuesBefore,
 )
@@ -129,6 +136,12 @@ class _Batch:
                     self._raw_transforms.add(prim_path)
             case BindMaterial(material_path=material_path):
                 self._edit(op, "material_path", material_path)
+            case Animate(path=path) | SetPhysics(path=path) | AddJoint(path=path):
+                self._rebuild(path)  # more than one value of the prim: say nothing of it from here on
+            case React(path=path) | SetScript(path=path):
+                self._rebuild(path)
+            case SetLength():
+                pass
 
     def _rebuild(self, *paths: str) -> None:
         self._rebuilt.update(prim_path for path in paths if (prim_path := _prim_path(path)))
@@ -142,7 +155,7 @@ class _Batch:
 
     def before(self, op: SceneOp) -> ValuesBefore:
         """What ``op`` takes the place of, as far as that is certain."""
-        if isinstance(op, CreatePrim | DeletePrims | GroupPrims):
+        if isinstance(op, CreatePrim | DeletePrims | GroupPrims | MotionOp | SetScript):
             return {}  # they say it themselves
         path = _prim_path(op.path)
         if path is None or self._is_rebuilt(path):

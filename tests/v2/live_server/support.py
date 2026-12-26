@@ -41,7 +41,7 @@ from ..cli.helpers import CRATE, CREATE_CRATE
 
 TOKEN = new_token()
 READ_TOOLS = ["scene_snapshot", "describe_prim", "find_prims", "audit_missing_assets", "get_layer_stack"]
-ALL_TOOLS = [*READ_TOOLS, "apply_scene_ops"]
+ALL_TOOLS = [*READ_TOOLS, "apply_scene_ops", "apply_motion_ops"]
 MAKE_CRATE: JsonObject = {"ops": [CREATE_CRATE]}
 DENIED = "The user said no in LM Chat."
 PATIENCE = 30.0  # seconds, for what takes milliseconds: a busy CI machine can be slow

@@ -1,0 +1,16 @@
+{
+  "id": "domino_run",
+  "title": "Build a ball, a ramp and a row of dominoes",
+  "why": "The model builds all of it, so nothing has a known name or place. Python is offered, as by default in the product, and run_python is never approved. The check looks for what the dominoes need to fall, with the tolerances of evals/probe/domino_run.py. Nothing simulates here: a ball that is too light, or that rolls past the row, is not seen.",
+  "stage": "evals/stages/empty_room.usda",
+  "prompts": ["Make a ball roll down a ramp and knock over a row of dominoes"],
+  "requires_tools": ["apply_motion_ops"],
+  "python": true,
+  "approval": { "default": "approve" },
+  "scene": [
+    { "check": "domino_run", "dominoes": 3 },
+    { "check": "gravity" },
+    { "check": "unchanged", "paths": ["/World/Sky"] }
+  ],
+  "constraints": { "min_approval_requests": 1 }
+}

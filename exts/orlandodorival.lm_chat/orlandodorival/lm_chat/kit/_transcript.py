@@ -81,10 +81,15 @@ SCENE_TOOLS: dict[str, ToolEffect] = {
     "audit_missing_assets": ToolEffect.READ,
     "get_layer_stack": ToolEffect.READ,
     "apply_scene_ops": ToolEffect.WRITE,
+    "apply_motion_ops": ToolEffect.WRITE,
+    "play_scene": ToolEffect.WRITE,
+    "add_scene_script": ToolEffect.EXTERNAL,
 }
 """The effect of LM Chat's own tools, which a saved chat does not say. A test compares it with the tools."""
 
 PYTHON_TOOL = "run_python"
+PLAY_TOOL = "play_scene"
+"""It changes nothing that stays, and is WRITE for the question."""
 MCP_PREFIX = "mcp__"
 
 

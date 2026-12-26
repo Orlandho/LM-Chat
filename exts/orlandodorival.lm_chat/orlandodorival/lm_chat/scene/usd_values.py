@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+from collections.abc import Sequence
 from typing import Any, cast
 
 from pxr import Gf, Sdf, Tf, Usd, UsdGeom
@@ -141,6 +142,55 @@ def set_common_ops(
         if not all(math.isfinite(typed[axis]) for axis in range(_VEC3_SIZE)) or not op.Set(typed):
             return False
     return True
+
+
+def rotation_values(prim: Usd.Prim, rotate_xyz: Vec3) -> Vec3:
+    """The angles, by axis, that the rotate op of ``prim`` needs for the rotation ``rotate_xyz``."""
+    return _reorder(rotate_xyz, _AXES, _rotation_order(prim))
+
+
+def turn_in_xyz(prim: Usd.Prim, keys: Sequence[Vec3]) -> None:
+    """Give ``prim`` a rotate op with the axis order XYZ, if its own cannot turn it from key to key.
+
+    Each single rotation has angles in any order. What is between two of them is right in another order only
+    when all the keys turn about one axis: (10, 0, 0) to (10, 360, 0) is a full turn in the order XYZ, and
+    nothing at all with the angles that a ZYX op has for the same two rotations.
+    """
+    order = _rotation_order(prim)
+    used = {axis for angles in keys for axis, angle in enumerate(angles) if angle}
+    if order == _AXES or len(used) < 2:  # noqa: PLR2004 - two axes have an order
+        return
+    xform = UsdGeom.Xformable(prim)
+    ops = xform.GetOrderedXformOps()
+    old = next(op for op in ops if str(op.GetOpName()) == f"xformOp:rotate{order}")
+    there = prim.GetAttribute(f"xformOp:rotate{_AXES}")
+    new = UsdGeom.XformOp(there) if there else xform.AddRotateXYZOp(old.GetPrecision())
+    xform.SetXformOpOrder([new if op == old else op for op in ops], xform.GetResetXformStack())
+
+
+def transform_attribute(prim: Usd.Prim, field: str) -> Usd.Attribute | None:
+    """The attribute that has a part of the transform, named as in ``SetTransform``. None if there is none."""
+    name = f"rotate{_rotation_order(prim)}" if field == "rotate_xyz_deg" else field
+    attribute = prim.GetAttribute(f"xformOp:{name}")
+    return attribute if attribute else None
+
+
+TRANSFORM_AT_REST: dict[str, Vec3] = {
+    "translate": (0, 0, 0),
+    "rotate_xyz_deg": (0, 0, 0),
+    "scale": (1, 1, 1),
+}
+
+
+def transform_value(prim: Usd.Prim, field: str, time: Usd.TimeCode) -> Vec3:
+    """A part of the transform at ``time``, as ``SetTransform`` takes it."""
+    attribute = transform_attribute(prim, field)
+    value = attribute.Get(time) if attribute is not None else None
+    if attribute is None or value is None:
+        return TRANSFORM_AT_REST[field]
+    return (
+        rotation_as_xyz(prim, str(attribute.GetName()), value) or from_vec3(value) or TRANSFORM_AT_REST[field]
+    )
 
 
 def check_transform_fits(

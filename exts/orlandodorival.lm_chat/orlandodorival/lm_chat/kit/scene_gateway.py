@@ -17,6 +17,11 @@ Op to command (signatures from Kit SDK ``exts/omni.usd/omni/usd/commands/usd_com
 ``BindMaterial``      ``BindMaterial(prim_path, material_path)``
 ``GroupPrims``        ``GroupPrims(prim_paths)``
 ``MovePrim``          ``MovePrim(path_from, path_to)``
+``Animate``,          ``LMChatAuthor(op)`` (see below)
+``SetPhysics``,
+``AddJoint``,
+``React``,
+``SetScript``
 ====================  ==================================================================
 
 Every command also gets this gateway's context (``context_name``, ``usd_context_name``
@@ -52,6 +57,12 @@ transform may author (``scene.usd_read.transform_spec_paths``) with
 ``omni.kit.usd_undo.UsdLayerUndo``; undo runs in reverse order, so it restores them
 exactly after ``TransformPrimSRT.undo()``. Undo and rollback then leave the layers as
 they were.
+
+``LMChatAuthor`` writes the operations that make a scene move. Kit has commands for some of them, in
+extensions that not every version or app has, and with an undo that leaves values behind. So this one
+writes with the USD API (``scene.usd_motion.plan_motion``), after it kept what is in every place that it may
+change, and its undo puts exactly that back (``scene.usd_author.Authored``). What it writes is standard USD
+that Kit, PhysX and the timeline follow, as when a scene file has it.
 """
 
 from __future__ import annotations
@@ -67,6 +78,8 @@ from omni.kit.usd_undo import UsdLayerUndo
 
 from ..domain.errors import SceneApplyError, SceneError, SceneUnavailableError, SceneUnsupportedError
 from ..domain.scene import (
+    AddJoint,
+    Animate,
     ApplyResult,
     AssetAuditLimits,
     BindMaterial,
@@ -75,12 +88,18 @@ from ..domain.scene import (
     GroupPrims,
     LayerStackReport,
     MissingAssetsReport,
+    MotionOp,
     MovePrim,
     PrimDetail,
     PrimQuery,
+    ProgramTrial,
+    React,
     SceneOp,
     SceneSnapshot,
     SetAttribute,
+    SetLength,
+    SetPhysics,
+    SetScript,
     SetTransform,
     SnapshotLimits,
     ValuesBefore,
@@ -88,8 +107,12 @@ from ..domain.scene import (
 from ..domain.values import Vec3
 from ..scene import usd_read
 from ..scene.gateway import SceneGateway
+from ..scene.scene_player import try_program
+from ..scene.usd_author import Authored
 from ..scene.usd_before import values_before
+from ..scene.usd_motion import motion_report, plan_motion
 from ..scene.usd_values import coerce_attribute_value, kit_rotation, to_vec3d
+from ._playback import EXIT_NAMES, contained_exit
 from .undo import AtomicUndoGroup, last_undo_entry
 
 try:
@@ -100,6 +123,7 @@ except ImportError:
 _LOGGER = logging.getLogger(__name__)
 _GROUP_NAME = "Group"
 RESERVE_TRANSFORM_SPECS = "LMChatReserveTransformSpecs"
+AUTHOR = "LMChatAuthor"
 
 
 class _LayerUndo(Protocol):
@@ -142,15 +166,47 @@ class LMChatReserveTransformSpecsCommand(omni.kit.commands.Command):
             layer_undo.undo()
 
 
+class LMChatAuthorCommand(omni.kit.commands.Command):
+    """Writes one operation that makes the scene move; ``undo`` puts back exactly what was there.
+
+    ``do`` returns what it wrote. Its ``fault`` says why it could not, because Kit only logs what a command
+    raises. Registered as ``LMChatAuthor``.
+    """
+
+    def __init__(self, op: MotionOp | SetScript, usd_context_name: str = "") -> None:
+        self._op = op
+        self._usd_context_name = usd_context_name
+        self._authored: Authored | None = None
+
+    def do(self) -> Authored:
+        """Write it (again, on redo)."""
+        stage = cast("object", omni.usd.get_context(self._usd_context_name).get_stage())
+        self._authored = Authored(stage, plan_motion(stage, self._op))
+        return self._authored
+
+    def undo(self) -> None:
+        """Put back what was there before."""
+        if self._authored is not None and not self._authored.fault:
+            self._authored.undo()
+
+
+_COMMANDS: dict[str, type[omni.kit.commands.Command]] = {
+    RESERVE_TRANSFORM_SPECS: LMChatReserveTransformSpecsCommand,
+    AUTHOR: LMChatAuthorCommand,
+}
+
+
 def register_commands() -> None:
     """Register this module's Kit commands. Idempotent; the gateway calls it on use."""
-    if omni.kit.commands.get_command_class(RESERVE_TRANSFORM_SPECS) is not LMChatReserveTransformSpecsCommand:
-        omni.kit.commands.register(LMChatReserveTransformSpecsCommand)
+    for name, command in _COMMANDS.items():
+        if omni.kit.commands.get_command_class(name) is not command:
+            omni.kit.commands.register(command)
 
 
 def unregister_commands() -> None:
     """Unregister this module's Kit commands (extension shutdown)."""
-    omni.kit.commands.unregister(LMChatReserveTransformSpecsCommand)
+    for command in _COMMANDS.values():
+        omni.kit.commands.unregister(command)
 
 
 class _OpFailedError(Exception):
@@ -244,7 +300,21 @@ class KitSceneGateway(SceneGateway):
             rolled_back = bool(group.rolled_back) and not self._unrecorded
             error = SceneApplyError(failure.index, failure.reason, rolled_back=rolled_back)
             raise error from failure.__cause__
-        return ApplyResult(applied=len(ops), created_paths=usd_read.existing_prims(stage, created))
+        motion, warnings = motion_report(stage, ops)
+        return ApplyResult(
+            applied=len(ops),
+            created_paths=usd_read.existing_prims(stage, created),
+            motion=motion,
+            motion_warnings=warnings,
+        )
+
+    def try_program(self, path: str) -> ProgramTrial | None:
+        """See ``SceneGateway.try_program``. It runs in the Kit process, before the next frame is drawn."""
+        try:
+            with contained_exit():
+                return try_program(self._stage(), path, names={"omni": omni, **EXIT_NAMES})
+        except SystemExit:
+            return ProgramTrial("SystemExit: a program must not end itself. Let update return instead")
 
     def _stage(self) -> object:
         """Return the context's ``Usd.Stage``; typed ``object`` because kit/ does not import pxr."""
@@ -313,9 +383,15 @@ class KitSceneGateway(SceneGateway):
             case MovePrim(path=path, new_path=target):
                 self._execute("MovePrim", path_from=path, path_to=target, stage_or_context=context)
                 new_path = target
+            case Animate() | SetPhysics() | AddJoint() | React() | SetLength() | SetScript():
+                plan_motion(stage, op)  # first here: Kit only logs what a command raises
+                authored = cast("Authored", self._execute(AUTHOR, op=op, usd_context_name=context))
+                if authored.fault:
+                    raise ValueError(authored.fault)
+                new_path = authored.created
         return new_path
 
-    def _execute(self, name: str, **kwargs: object) -> None:
+    def _execute(self, name: str, **kwargs: object) -> object:
         last_before = last_undo_entry()
         success, result = cast("tuple[bool, object]", omni.kit.commands.execute(name, **kwargs))
         if not success:
@@ -327,6 +403,7 @@ class KitSceneGateway(SceneGateway):
         if last_undo_entry() is last_before:
             self._unrecorded = True
             raise ValueError(f"Kit command {name} left no undo entry; is undo disabled?")
+        return result
 
 
 def _vec3d_or_none(value: Vec3 | None) -> object:

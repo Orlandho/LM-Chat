@@ -326,8 +326,8 @@ class StageServer:
         ]
         if self._allow_writes:
             description = (
-                "Revert the last change made through this server (one apply_scene_ops call). Call it "
-                f"again to go further back, up to {MAX_UNDO_STEPS} changes. There is no redo."
+                "Revert the last change made through this server (one apply_scene_ops or apply_motion_ops "
+                f"call). Call it again to go further back, up to {MAX_UNDO_STEPS} changes. There is no redo."
             )
             listed.append(_mcp_tool(UNDO_TOOL, description, _NO_ARGUMENTS, ToolEffect.WRITE))
         if self._allow_writes and self._save_to is not None:

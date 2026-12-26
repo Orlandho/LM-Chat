@@ -37,31 +37,18 @@ from typing import NoReturn, Protocol
 from ..domain.errors import SceneError
 from ..scene.session_argument import without_session_argument
 from ..scene.stopping import stop_signals
-from ..tools.run_python import PHYSICS_CODE, CodeExecutor, ExecutionOutcome, PythonHost
+from ..tools.run_python import CodeExecutor, ExecutionOutcome, PythonHost
 from .terminal import clean
 
 _FILENAME = "<run_python>"
-
-ANIMATION_CODE = """\
-from pxr import UsdGeom
-stage.SetTimeCodesPerSecond(24)
-stage.SetEndTimeCode(48)
-door = UsdGeom.XformCommonAPI(stage.GetPrimAtPath("/World/Door"))
-door.SetRotate((0, 0, 0), time=0)
-door.SetRotate((0, 90, 0), time=48)
-"""
-"""An example for the model, as those of ``tools.run_python``. In Kit it would fail: its commands write the
-rotation with another precision, which this class of USD does not take.
-"""
 
 CLI_PYTHON_HOST = PythonHost(
     description="Run Python in the LM-Chat command-line process, with the full rights of that process "
     "and of the user who started it (it is not sandboxed). The user reviews and approves the exact "
     "code before every run. Global: stage, the open pxr Usd.Stage (usd-core); import pxr modules "
     "yourself. Output is what the code prints. If the code raises, its stage changes are rolled "
-    "back. Only edits to the root layer can be saved. Prefer apply_scene_ops for scene edits; use "
-    "this only for what the typed tools cannot do. Examples that work here, with your own paths; both play "
-    f"in Omniverse and not here.\nAnimation:\n{ANIMATION_CODE}Physics:\n{PHYSICS_CODE}",
+    "back. Only edits to the root layer can be saved. Prefer the typed tools: apply_scene_ops for scene "
+    "edits, and apply_motion_ops for animation, physics, joints and reactions.",
     code_help="Python source. Global: stage (the open pxr Usd.Stage). print() output is returned.",
     preview_title="Python code to run in the LM-Chat CLI process (your user's full rights, not sandboxed):",
     process="LM-Chat",
@@ -92,7 +79,7 @@ def _contained_exit(status: object = None, /) -> NoReturn:
 
 
 @contextlib.contextmanager
-def _signals_interrupt() -> Generator[None]:
+def signals_interrupt() -> Generator[None]:
     """While the block runs on the main thread, SIGINT raises ``KeyboardInterrupt`` in it.
 
     So do the stop signals that the host handles. The others keep their default action.
@@ -138,7 +125,7 @@ class StagePythonExecutor(CodeExecutor):
         """See ``CodeExecutor.execute``. A failed run is rolled back."""
         start = time.perf_counter()
         try:
-            compiled = compile(code, _FILENAME, "exec")
+            compiled = compile(code, _FILENAME, "exec", dont_inherit=True)
         except SyntaxError as exc:
             error = "".join(traceback.format_exception_only(type(exc), exc)).rstrip()
             return ExecutionOutcome("", error, time.perf_counter() - start)
@@ -153,7 +140,7 @@ class StagePythonExecutor(CodeExecutor):
         buffer = io.StringIO()
         error: str | None = None
         try:
-            with _signals_interrupt(), contextlib.redirect_stdout(buffer):
+            with signals_interrupt(), contextlib.redirect_stdout(buffer):
                 exec(compiled, namespace)  # noqa: S102 - user-approved code; see the module docstring
         except BaseException as exc:  # also SystemExit, KeyboardInterrupt and asyncio.CancelledError
             error = f"{_format_error(exc)}\n{self._roll_back(before)}"

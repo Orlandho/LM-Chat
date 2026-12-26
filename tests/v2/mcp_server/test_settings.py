@@ -18,7 +18,7 @@ from .test_main import EXTENSION_ROOT, LIST_TOOLS, MODULE, call, change, idle_se
 
 KEY = "placeholder-key-0000"
 READ_TOOLS = ["scene_snapshot", "describe_prim", "find_prims", "audit_missing_assets", "get_layer_stack"]
-CHANGE_TOOLS = ["apply_scene_ops", "undo_last"]
+CHANGE_TOOLS = ["apply_scene_ops", "apply_motion_ops", "undo_last"]
 
 
 @pytest.fixture

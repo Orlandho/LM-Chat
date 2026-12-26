@@ -91,7 +91,8 @@ class _Mark(Enum):
 
 OVERWRITE_FLAG = "--overwrite"
 PROMPT = "\nyou> "
-_PYTHON_TOOL = "run_python"  # the only EXTERNAL tool that can change the stage
+_PYTHON_TOOLS = ("run_python", "add_scene_script")  # the EXTERNAL tools that can change the stage
+_PUTS_BACK = ("play_scene",)  # the WRITE tools that leave the stage as it was
 _QUOTES = "\"'"
 
 
@@ -240,7 +241,8 @@ class Console:
     def _handle(self, event: AgentEvent) -> None:
         """Count the calls that changed the stage, and pass every event on."""
         if isinstance(event, ToolCallStarted):
-            self._can_change = event.effect is ToolEffect.WRITE or event.call.name == _PYTHON_TOOL
+            writes = event.effect is ToolEffect.WRITE and event.call.name not in _PUTS_BACK
+            self._can_change = writes or event.call.name in _PYTHON_TOOLS
         elif isinstance(event, ToolCallFinished):
             if self._can_change and not event.result.is_error:
                 self._unsaved.add()

@@ -82,6 +82,12 @@ class Edits:
         """The prim at ``path`` with all that is below it: it was created, deleted or moved."""
         self.subtrees.add(Sdf.Path(path))
 
+    def add(self, other: Edits) -> None:
+        """All the places of ``other`` too."""
+        for path, starts in other.prims.items():
+            self.prim(path, *starts)
+        self.subtrees |= other.subtrees
+
 
 class StageReport:
     """What USD says that changed on the stage. A listener for ``Usd.Notice.ObjectsChanged``."""
@@ -500,6 +506,33 @@ def _editable(copy: Sdf.Layer) -> Generator[None]:
         yield
     finally:
         copy.SetPermissionToEdit(False)
+
+
+class Parts:
+    """What a layer has in the places of ``edits`` now, to put it back after a change there.
+
+    For the undo of Kit, which has its own list of steps and needs no versions. The fields of the layer itself
+    are left alone, and so are those of the parents of each place, because another change that Kit cannot undo
+    may have set them since.
+    """
+
+    def __init__(self, layer: Sdf.Layer, edits: Edits) -> None:
+        self._layer = layer
+        self._edits = edits
+        self._before = _capture(layer, _regions(edits, (layer,)))
+
+    def put_back(self) -> None:
+        """Give the layer what it had there.
+
+        Raises:
+            UnreadableVersionError: USD wrote it as text that it cannot read back; nothing was changed.
+        """
+        before = _read(self._before)
+        now = _regions(self._edits, (before.layer, self._layer))
+        # What is there now and was not before has no place, so it goes away.
+        places = {path: before.places.get(path) for path in now.subtrees}
+        own = [path for path in now.own if path in self._edits.prims]
+        _put(before.layer, self._layer, own, places)
 
 
 # ----------------------------------------------------------------------------- parts of a layer

@@ -82,7 +82,7 @@ class KitPythonExecutor(CodeExecutor):
         except SceneUnsupportedError as exc:
             raise ToolExecutionError(f"the code did not run: {exc}") from exc
         try:
-            compiled = compile(code, _FILENAME, "exec")
+            compiled = compile(code, _FILENAME, "exec", dont_inherit=True)
         except SyntaxError as exc:
             error = "".join(traceback.format_exception_only(type(exc), exc)).rstrip()
             return ExecutionOutcome("", error, time.perf_counter() - start)

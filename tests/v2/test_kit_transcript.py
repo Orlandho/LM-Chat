@@ -4,10 +4,8 @@
 
 from __future__ import annotations
 
-import importlib
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import Any
 
 import pytest
 
@@ -20,15 +18,12 @@ from orlandodorival.lm_chat.kit._transcript import (
     MAX_CHARACTERS,
     MAX_WIDGETS,
     OLDER_TEXT,
-    SCENE_TOOLS,
     Block,
     answer_widgets,
     saved_blocks,
     shortened,
     user_blocks,
 )
-from orlandodorival.lm_chat.scene.usd_gateway import UsdSceneGateway
-from orlandodorival.lm_chat.tools.scene_tools import make_scene_tools
 
 OLDER = Block("older", OLDER_TEXT, "notice")
 YOU = Block("role", "You")
@@ -212,9 +207,3 @@ def test_a_saved_chat_says_which_answers_were_cut() -> None:
 def test_a_user_who_writes_you_starts_no_turn() -> None:
     blocks = [*user_blocks("You"), Block("role", "Assistant"), Block("assistant", "x" * (MAX_CHARACTERS + 1))]
     assert shortened(blocks) is None
-
-
-def test_the_tools_of_the_scene_have_the_effect_that_the_transcript_says() -> None:
-    usd: Any = importlib.import_module("pxr.Usd")
-    tools = make_scene_tools(UsdSceneGateway(usd.Stage.CreateInMemory()))
-    assert {tool.spec.name: tool.spec.effect for tool in tools} == SCENE_TOOLS

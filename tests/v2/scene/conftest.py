@@ -27,6 +27,7 @@ class UsdApi:
     UsdGeom: ModuleType
     UsdShade: ModuleType
     UsdLux: ModuleType
+    UsdPhysics: ModuleType
     Sdf: ModuleType
     Gf: ModuleType
     Tf: ModuleType
@@ -37,6 +38,12 @@ class UsdApi:
     values: ModuleType
     before: ModuleType
     gateway: ModuleType
+    author: ModuleType
+    physics: ModuleType
+    logic: ModuleType
+    motion: ModuleType
+    player: ModuleType
+    play: ModuleType
 
     def new_world(self) -> Any:  # noqa: ANN401 - a pxr Usd.Stage; pxr has no stubs
         """Return an in-memory stage with a small scene under ``/World``.
@@ -75,6 +82,7 @@ def usd(_real_usd: usd_runtime.UsdRuntime) -> UsdApi:
         UsdGeom=module("pxr.UsdGeom"),
         UsdShade=module("pxr.UsdShade"),
         UsdLux=module("pxr.UsdLux"),
+        UsdPhysics=module("pxr.UsdPhysics"),
         Sdf=module("pxr.Sdf"),
         Gf=module("pxr.Gf"),
         Tf=module("pxr.Tf"),
@@ -85,4 +93,10 @@ def usd(_real_usd: usd_runtime.UsdRuntime) -> UsdApi:
         values=module("orlandodorival.lm_chat.scene.usd_values"),
         before=module("orlandodorival.lm_chat.scene.usd_before"),
         gateway=module("orlandodorival.lm_chat.scene.usd_gateway"),
+        author=module("orlandodorival.lm_chat.scene.usd_author"),
+        physics=module("orlandodorival.lm_chat.scene.usd_physics"),
+        logic=module("orlandodorival.lm_chat.scene.usd_logic"),
+        motion=module("orlandodorival.lm_chat.scene.usd_motion"),
+        player=module("orlandodorival.lm_chat.scene.scene_player"),
+        play=module("orlandodorival.lm_chat.scene.stage_play"),
     )

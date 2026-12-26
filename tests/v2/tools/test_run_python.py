@@ -54,6 +54,13 @@ def test_lint_flags_risky_code(code: str, fragment: str) -> None:
     assert any(fragment in w for w in lint(code)), lint(code)
 
 
+@pytest.mark.parametrize("code", ["x = " + "1 + " * 200_000 + "1", "x = " + "-" * 200_000 + "1"])
+def test_lint_says_when_python_cannot_read_the_code(code: str) -> None:
+    """A scene file can bring such code, and the user is still asked about it."""
+    (warning,) = lint(code)
+    assert warning.startswith("the code cannot be checked")
+
+
 def test_lint_is_quiet_on_plain_scene_code() -> None:
     code = "prim = stage.GetPrimAtPath('/World')\nprint(prim.GetName())\nwhile True:\n    break"
     assert lint(code) == ()

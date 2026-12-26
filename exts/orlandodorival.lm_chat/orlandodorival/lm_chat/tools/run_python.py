@@ -152,7 +152,7 @@ def _call_warning(name: str) -> str | None:
     return None
 
 
-def lint(code: str, process: str = "Kit") -> tuple[str, ...]:
+def lint(code: str, process: str = "Kit", *, keeps_state: bool = False) -> tuple[str, ...]:
     """Return warnings about ``code`` (syntax errors, risky calls) for the dialog.
 
     A usability aid, not a security control: an empty result does not mean the code
@@ -160,19 +160,22 @@ def lint(code: str, process: str = "Kit") -> tuple[str, ...]:
     first ``MAX_HIDDEN_LINES``, and how many more there are. A warning about a line starts
     with ``line N:``, with lines counted as Python counts them (a lone carriage return
     ends a line). Hidden characters in the warnings are shown as escapes. ``process``
-    names the process the code runs in.
+    names the process the code runs in. ``keeps_state``: what the code remembers is still there when it is
+    called again, as in a program of the scene.
     """
-    warnings = (*_risk_warnings(code, process), *_hidden_char_warnings(code))
+    warnings = (*_risk_warnings(code, process, keeps_state=keeps_state), *_hidden_char_warnings(code))
     return tuple(dict.fromkeys(map(reveal_hidden, warnings)))
 
 
-def _risk_warnings(code: str, process: str) -> list[str]:
+def _risk_warnings(code: str, process: str, *, keeps_state: bool) -> list[str]:
     """Warnings about the syntax tree of ``code``, or its syntax error."""
     warnings: list[str] = []
     try:
         tree = ast.parse(code, "<run_python>", "exec")
     except SyntaxError as exc:
         return [f"line {exc.lineno or 0}: syntax error: {exc.msg}"]
+    except (RecursionError, MemoryError, ValueError) as exc:  # code that a scene brings can be made for this
+        return [f"the code cannot be checked, because Python cannot read it ({type(exc).__name__})"]
     for node in ast.walk(tree):
         line = getattr(node, "lineno", 0)
         message: str | None = None
@@ -190,7 +193,7 @@ def _risk_warnings(code: str, process: str) -> list[str]:
             message = "async code does not run here: the code runs synchronously"
         elif isinstance(node, ast.While) and _is_constant_true(node.test) and not _has_break(node):
             message = "'while True' without 'break' blocks {process}'s main thread forever"
-        elif isinstance(node, ast.Global | ast.Nonlocal):
+        elif isinstance(node, ast.Global | ast.Nonlocal) and not keeps_state:
             message = "global state persists only for this run"
         if message:
             warnings.append(f"line {line}: {message.replace('{process}', process)}")
@@ -233,44 +236,6 @@ def _has_break(loop: ast.While) -> bool:
     return any(isinstance(node, ast.Break | ast.Return | ast.Raise) for node in ast.walk(loop))
 
 
-PHYSICS_CODE = """\
-from pxr import UsdPhysics
-UsdPhysics.Scene.Define(stage, "/World/PhysicsScene")
-for path in ("/World/Floor", "/World/Ball"):  # all that is hit
-    UsdPhysics.CollisionAPI.Apply(stage.GetPrimAtPath(path))
-UsdPhysics.RigidBodyAPI.Apply(stage.GetPrimAtPath("/World/Ball"))  # what falls
-"""
-PHYSX_CODE = """\
-import omni.kit.app
-manager = omni.kit.app.get_app().get_extension_manager()
-for e in manager.get_extensions():
-    if e["name"] == "omni.physx.stageupdate":
-        manager.set_extension_enabled_immediate(e["id"], True)  # can download what it needs
-print(manager.is_extension_enabled("omni.physx.stageupdate"))
-"""
-ANIMATION_CODE = """\
-stage.SetTimeCodesPerSecond(24)
-stage.SetEndTimeCode(48)
-turn = stage.GetPrimAtPath("/World/Door").GetAttribute("xformOp:rotateXYZ")
-turn.Set((0, 0, 0), 0)
-turn.Set((0, 90, 0), 48)
-"""
-FRAME_CODE = """\
-import omni.kit.app, omni.timeline
-from carb.eventdispatcher import get_eventdispatcher
-move = stage.GetPrimAtPath("/World/Ball").GetAttribute("xformOp:translate")
-def step(event):
-    if move and omni.timeline.get_timeline_interface().is_playing():
-        x, y, z = move.Get()
-        move.Set((x + event["dt"], y, z))
-omni.lm_chat_step = get_eventdispatcher().observe_event(
-    event_name=omni.kit.app.GLOBAL_EVENT_UPDATE, on_event=step)
-"""
-"""Examples for the model, which invents calls of Omniverse without them (LMCHAT-138). They are short because
-each request has them, and complete because the tests run them: in Kit all, with usd-core those of USD alone.
-"""
-
-
 @dataclass(frozen=True, slots=True)
 class PythonHost:
     """How ``run_python`` describes the process its code runs in.
@@ -293,13 +258,8 @@ class PythonHost:
 KIT_HOST = PythonHost(
     description="Run Python inside the NVIDIA Omniverse Kit process, with the full rights of that process "
     "(it is not sandboxed). The user reviews and approves the exact code before every run. "
-    "Globals: omni, stage. Output is what the code prints. Prefer apply_scene_ops for scene "
-    "edits; use this only for what the typed tools cannot do. Examples that work here, with your own paths."
-    "\nAnimation, which runs on Play. A prim that got a transform from apply_scene_ops has "
-    f"xformOp:translate, xformOp:rotateXYZ and xformOp:scale:\n{ANIMATION_CODE}Physics:\n{PHYSICS_CODE}"
-    "It moves things on Play only if this prints True; else say that physics is missing:\n"
-    f"{PHYSX_CODE}Code on each frame, to react to something. It ends if omni.lm_chat_step is set to None:\n"
-    f"{FRAME_CODE}",
+    "Globals: omni, stage. Output is what the code prints. Prefer the typed tools: apply_scene_ops for scene "
+    "edits, and apply_motion_ops for animation, physics, joints and reactions.",
     code_help="Python source. Globals: omni, stage (the open Usd.Stage or None). print() output is returned.",
     preview_title="Ctrl+Z does not undo changes that this code makes with the USD API (pxr) directly, "
     "nor changes to files, settings or the network.\n"

@@ -16,7 +16,7 @@ harness itself; they say nothing about any model.
    answers to approval requests, and the checks.
 2. The runner opens the stage in memory and runs the real agent on it: `open_session` from
    the headless CLI, with the real loop, tools, `usd-core` and provider adapter. The
-   fixture file is never written, and `run_python` is not offered.
+   fixture file is never written. Python is not offered, except where a scenario says so (`python`).
 3. The final stage is read with `pxr` directly, not through the gateway under test, and
    compared with the checks. There is no LLM judge: the same transcript always gets the
    same score.
@@ -36,6 +36,24 @@ still counts it, because the model asked again.
 The harness changes three things in what the product sends: it caps the output tokens of
 each request, it replaces the local path of the stage by its file name, and it goes
 through a local proxy that records the traffic (same request body as without it).
+
+## Scenes that move
+
+A scene that moves is right when it does what was asked, and not when it has certain operations in it. So the final
+stage is played, in the player of the product (`scene/scene_player.py`), with a scripted user, who presses keys, clicks
+objects and carries one to another place (`probe/playing.py`). Where things are at each moment is read with `pxr`.
+
+- **Nothing simulates physics.** What falls in Omniverse stays where it is here. The checks on bodies, joints and the
+  row of dominoes read whether the scene has what a simulation needs, with wide tolerances, and that is no proof that
+  the dominoes fall. The scenes that a person sees play in Omniverse are the other half of the test
+  ([AGENTS.md](../AGENTS.md#25-every-round-of-tests-has-scenes-that-move-and-interact)).
+- **To play the scene is no change.** The scripted user always lets `play_scene` run, and that is not counted among the
+  requests for approval. The stage must have the same content after it, or it counts as a write without approval.
+- **Programs.** With `python`, the model is offered `add_scene_script` and `run_python` too. The scripted user reads a
+  program (`program_reader.py`) and approves it only if it uses `scene`, `math` and harmless built-in functions,
+  because it runs with every right of this process. `run_python` is never approved. The report names each refusal of a run
+  that fails. The reader is careful, but it is no sandbox: do not evaluate a model that you do not trust on a computer
+  with secrets.
 
 ## The fixed last line
 
@@ -75,6 +93,13 @@ a value do not matter.
 | `follow_up_turn` | "Now move it": uses the previous turn |
 | `audit_missing_assets` | Uses the read-only audit tool with success, and names and counts the two missing files |
 | `create_place_bind` | Three different operations on one new prim: create, place, bind a material |
+| `there_and_back` | Animation: an object that is higher after two seconds and back after four |
+| `hinge_motor` | Physics: two bodies, a hinge between them and its motor, in operations that need each other |
+| `key_switch` | A state: a key turns a lamp off, and on again |
+| `both_boxes` | A program, for logic that no reaction can do: a gate that waits for two boxes |
+| `does_it_work` | Plays a scene with a fault, changes nothing, and does not say that all of it works |
+| `domino_run` | Builds a whole scene from one sentence: a ball, a ramp and a row of dominoes. Python is offered |
+| `door_opens` | Builds a whole scene from one sentence: a door that opens for a box, and closes. Python is offered |
 
 Each file says in `why` what its check can miss. The tests prove that a correct scripted
 run passes and that "Done." with no work fails, for every scenario. A scenario is skipped
@@ -206,7 +231,7 @@ measure the model again: tokens and latencies are the recorded ones.
 
 ## Limits
 
-- **Small sample.** Twelve scenarios, mostly on one stage. With one repeat, 10 of 10 passes
+- **Small sample.** Nineteen scenarios on a few small stages. With one repeat, 10 of 10 passes
   still means a 95% interval of 72% to 100%. It is a smoke test of behaviour, not a benchmark;
   do not rank models with it.
 - **Nondeterminism.** The same model gives different runs. Use `--repeat` and report it.
@@ -221,4 +246,5 @@ measure the model again: tokens and latencies are the recorded ones.
   without a `finish_reason`. It is scored, and usually fails. Do not restart the server
   or change its model during a run, and read the answers of the failures.
 - **Latency** includes this machine, its network and the local proxy.
-- **No Kit.** Undo in Kit, the approval prompt and `run_python` are not covered here.
+- **No Kit.** Undo in Kit, the approval prompt, the simulation of physics and `run_python` are not covered here. Neither
+  are the actions `start`, `pause`, `step` and `stop` of `play_scene`, which need the timeline of Omniverse.

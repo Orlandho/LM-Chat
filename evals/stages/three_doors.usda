@@ -1,0 +1,83 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    doc = "Fixture for the does_it_work scenario. Each door is to rise when the cart passes, 2 units away. Door_B reacts only within 1.5: that is the mistake, on purpose."
+    endTimeCode = 240
+    metersPerUnit = 1
+    startTimeCode = 0
+    timeCodesPerSecond = 24
+    upAxis = "Z"
+)
+
+def Xform "World"
+{
+    def DomeLight "Sky"
+    {
+        float inputs:intensity = 300
+    }
+
+    def Cube "Cart"
+    {
+        double size = 0.5
+        double3 xformOp:translate = (-6, 0, 1)
+        double3 xformOp:translate.timeSamples = {
+            0: (-6, 0, 1),
+            96: (6, 0, 1),
+        }
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Cube "Door_A"
+    {
+        double size = 1
+        float3 xformOp:scale = (1, 0.1, 2)
+        double3 xformOp:translate = (-3, 2, 1)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+
+        def Scope "React_translate"
+        {
+            custom double lmchat:distance = 2.5
+            custom uniform token lmchat:logic = "reaction"
+            custom string lmchat:name = "translate"
+            custom double lmchat:seconds = 0.3
+            custom double3 lmchat:value = (-3, 2, 3)
+            custom rel lmchat:watch = </World/Cart>
+        }
+    }
+
+    def Cube "Door_B"
+    {
+        double size = 1
+        float3 xformOp:scale = (1, 0.1, 2)
+        double3 xformOp:translate = (0, 2, 1)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+
+        def Scope "React_translate"
+        {
+            custom double lmchat:distance = 1.5
+            custom uniform token lmchat:logic = "reaction"
+            custom string lmchat:name = "translate"
+            custom double lmchat:seconds = 0.3
+            custom double3 lmchat:value = (0, 2, 3)
+            custom rel lmchat:watch = </World/Cart>
+        }
+    }
+
+    def Cube "Door_C"
+    {
+        double size = 1
+        float3 xformOp:scale = (1, 0.1, 2)
+        double3 xformOp:translate = (3, 2, 1)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+
+        def Scope "React_translate"
+        {
+            custom double lmchat:distance = 2.5
+            custom uniform token lmchat:logic = "reaction"
+            custom string lmchat:name = "translate"
+            custom double lmchat:seconds = 0.3
+            custom double3 lmchat:value = (3, 2, 3)
+            custom rel lmchat:watch = </World/Cart>
+        }
+    }
+}
