@@ -65,6 +65,7 @@ class ProblemCards:
         self._bring = bring
         self._problems: tuple[Problem, ...] = ()
         self._cards: list[Any] = []  # their widgets, one for each problem
+        self._is_new = False  # nobody has scrolled to the last one
         self._drawing: asyncio.Handle | None = None
         # No Frame with a build_fn: omni.ui builds one only where the user can see it, and the end of a long
         # chat is out of sight. So a card would not be there for ``bring``, nor for the user.
@@ -104,14 +105,24 @@ class ProblemCards:
     def _draw(self) -> None:
         self._drawing = None
         self._column.clear()
+        self._column.visible = self.shown  # else omni.ui may keep the room of the cards that were there
+        self._is_new = self.shown
         with self._column:
             for number, problem in enumerate(self._problems):
                 self._draw_card(number, problem)
-        self.scroll_here()
+
+    def _on_size(self) -> None:
+        """A card has a size now, or another one. None has one while the user is in the settings."""
+        if self._is_new:
+            self._is_new = False
+            self.scroll_here()
 
     def _draw_card(self, number: int, problem: Problem) -> None:
-        self._cards.append(ui.ZStack(height=0, identifier="lm_chat_problem"))
-        with self._cards[-1]:
+        card = ui.ZStack(
+            height=0, identifier="lm_chat_problem", computed_content_size_changed_fn=self._on_size
+        )
+        self._cards.append(card)
+        with card:
             ui.Rectangle(name="problem")
             with ui.VStack(height=0):
                 ui.Spacer(height=_PADDING)

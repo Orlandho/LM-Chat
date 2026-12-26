@@ -739,13 +739,14 @@ def test_a_long_saved_chat_opens_with_its_newest_turns_only() -> None:
 
 
 def test_the_window_makes_as_many_widgets_as_the_plan_counts() -> None:
-    """CI cannot run it, so this counts in its source what it creates for each shape."""
+    """CI cannot run it, so this counts in its source what it creates for each shape, without spacers."""
     tree = ast.parse((PACKAGE_DIR / "kit" / "window.py").read_text(encoding="utf-8"))
     made: dict[str, int] = {}
     for owner in (node for node in tree.body if isinstance(node, ast.ClassDef)):
         for method in (node for node in owner.body if isinstance(node, ast.FunctionDef)):
             calls = [ast.unparse(node.func) for node in ast.walk(method) if isinstance(node, ast.Call)]
-            widgets = [name for name in calls if name.startswith("ui.") and name != "ui.Percent"]
+            widgets = [name for name in calls if name.startswith("ui.")]
+            widgets = [name for name in widgets if name not in ("ui.Percent", "ui.Spacer")]
             made[f"{owner.name}.{method.name}"] = len(widgets)
     label = made["_Text._draw_label"]
     assert made["_Text.__init__"] == 0

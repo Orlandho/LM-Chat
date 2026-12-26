@@ -280,6 +280,16 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         self.assertAlmostEqual(card.computed_height, text.computed_height, delta=2)
         self.assertAlmostEqual(answer.screen_position_x, column.screen_position_x, delta=2)
 
+    async def test_an_empty_chat_has_no_room_of_the_one_before(self) -> None:
+        """Nothing to scroll to is left, as after "New"."""
+        self._window.show_messages([Message.user(_LONG), Message.assistant(_LONG)] * 6)
+        await ui_test.human_delay(20)
+        scroll = ui_test.find(_path("ScrollingFrame", "lm_chat_transcript_scroll")).widget
+        self.assertGreater(scroll.scroll_y_max, 100)
+        self._window.show_messages([])
+        await ui_test.human_delay(20)
+        self.assertLessEqual(scroll.scroll_y_max, 1)
+
     async def test_copy_takes_the_whole_text_of_one_message(self) -> None:
         """Only after a click. A small button says which one was copied last, until its text goes on."""
         answer = "Two steps:\n\n    1. Raise it ## 10 cm\n    2. Save."
@@ -599,17 +609,18 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         if space is None:
             self.skipTest(f"no window has the title {_DOCK_SPACE}")
         other = ui.Window(_OTHER, width=300, height=300)
-        handle = cast("Any", ui.Workspace.get_window(_TITLE))
+        await ui_test.human_delay(10)
+        handle, front = (cast("Any", ui.Workspace.get_window(title)) for title in (_TITLE, _OTHER))
         before = {name: getattr(handle, name) for name in ("position_x", "position_y", "width", "height")}
         try:
+            front.dock_in(space, ui.DockPosition.SAME)
             await ui_test.human_delay(10)
-            front = ui.Workspace.get_window(_OTHER)
-            handle.dock_in(space, ui.DockPosition.SAME)
+            if not front.docked:
+                self.skipTest(f"{_DOCK_SPACE} takes no window in")
+            handle.dock_in(front, ui.DockPosition.SAME)
             await ui_test.human_delay(10)
-            front.dock_in(handle, ui.DockPosition.SAME)
-            await ui_test.human_delay(10)
-            if not (handle.docked and front.docked and handle.dock_id == front.dock_id):
-                self.skipTest(f"Kit joined no windows: {handle.dock_id} {front.dock_id}")
+            self.assertTrue(handle.docked)
+            self.assertEqual(handle.dock_id, front.dock_id)
             front.focus()
             await ui_test.human_delay(10)
             self.assertFalse(handle.is_selected_in_dock())
@@ -625,6 +636,7 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
             await asyncio.wait_for(task, timeout=10)
         finally:
             handle.undock()  # Kit remembers it for the next window with this title
+            front.undock()
             await ui_test.human_delay(10)
             for name, value in before.items():
                 setattr(handle, name, value)

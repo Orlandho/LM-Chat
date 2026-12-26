@@ -8,8 +8,8 @@ extension ``_Menu`` in its place, which does what NVIDIA's documentation says of
 menu, and is skipped where Kit has no copy of it. The manifest does not ask for that extension, because then
 the whole suite would not start there.
 
-The real menu draws itself when an app starts, and the process of the tests has started before it gets the
-menu. So that test looks at the entries that the menu has, and not at what it draws.
+The process of the tests gets the real menu after its start, and then the menu Window that it draws did not
+have the entry, which it has in an app. So that test looks at the entries that the menu lists.
 """
 
 from __future__ import annotations
@@ -58,6 +58,7 @@ _T = TypeVar("_T")
 
 _MENUS = "omni.kit.menu.utils"
 _OTHER_ENTRY = "LM Chat test, another entry"
+_OTHER_ACTION = ("lm_chat.test", "nothing")
 _TYPED = "placeholder-key-0002"
 
 
@@ -305,13 +306,16 @@ class TestMenuWindow(omni.kit.test.AsyncTestCase):
 
         # What the menu does with an entry of somebody else. LM Chat adds its own in the same way.
         menus.rebuild_menus()
-        other = [menus.MenuItemDescription(name=_OTHER_ENTRY, onclick_action=("lm_chat.test", "nothing"))]
+        actions.register_action(*_OTHER_ACTION, lambda: None, display_name=_OTHER_ENTRY)
+        other = [menus.MenuItemDescription(name=_OTHER_ENTRY, onclick_action=_OTHER_ACTION)]
         menus.add_menu_items(other, "Window")
         comes = await _wait_until(lambda: listed(_OTHER_ENTRY) == 1)
+        has = sorted(menus.get_merged_menus())
         menus.remove_menu_items(other, "Window")
         goes = await _wait_until(lambda: listed(_OTHER_ENTRY) == 0)
+        actions.deregister_action(*_OTHER_ACTION)
         if not (comes and goes):
-            self.skipTest(f"{_MENUS} does not follow what changes in the process of the tests")
+            self.skipTest(f"{_MENUS} does not follow what changes here: {comes}, {goes}, {has}")
 
         self._extension = _require(get_extension(), "running extension")
         for _ in range(2):

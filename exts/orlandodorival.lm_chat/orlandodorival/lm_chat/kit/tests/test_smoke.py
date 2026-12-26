@@ -229,7 +229,7 @@ async def _wait_until(condition: Callable[[], bool], frames: int = 300) -> bool:
 
 
 def kit_has(extension: str) -> bool:
-    """Whether this Kit has a copy of ``extension``. An app gets the others from NVIDIA; the tests do not."""
+    """Whether this Kit has a copy of ``extension``. The others are in NVIDIA's registry."""
     manager = omni.kit.app.get_app().get_extension_manager()
     copies = cast("list[dict[str, object]]", manager.get_extensions())
     return any(copy["name"] == extension for copy in copies)

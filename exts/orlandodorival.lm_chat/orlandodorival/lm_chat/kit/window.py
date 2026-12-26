@@ -344,6 +344,7 @@ class _TranscriptCanvas(Canvas):
     def clear(self) -> None:
         """See ``Canvas.clear``."""
         self._column.clear()
+        self._column.visible = False  # else omni.ui may keep the room of what was there
         for drawn in self._drawn.values():
             drawn.destroy()
         self._drawn.clear()
@@ -351,6 +352,7 @@ class _TranscriptCanvas(Canvas):
 
     def add(self, item: Item) -> None:
         """See ``Canvas.add``."""
+        self._column.visible = True
         with self._column:
             drawn = _Fold(item, self._width) if item.folds else _Text(item, self._on_copy)
         self._drawn[item] = drawn
