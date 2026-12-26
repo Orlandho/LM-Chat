@@ -14,6 +14,7 @@ Pure pxr: no omni imports.
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -49,13 +50,12 @@ def check_physics(stage: Usd.Stage, changed: Sequence[Usd.Prim]) -> list[str]:
 
 
 def _named(lines: Sequence[str]) -> str:
-    more = len(lines) - _MAX_NAMED
-    return ", ".join(lines[:_MAX_NAMED]) + (f" and {more} more" if more > 0 else "")
+    return ", ".join(lines[:_MAX_NAMED]) + (" and more" if len(lines) > _MAX_NAMED else "")
 
 
 def _without_physics(stage: Usd.Stage) -> list[str]:
-    """The shapes that show and that nobody gave a part in the simulation."""
-    return [
+    """The first shapes that show and that nobody gave physics. A scene can have thousands."""
+    found = (
         str(prim.GetPath())
         for prim in stage.Traverse()
         if str(prim.GetTypeName()) in SHAPES
@@ -63,7 +63,8 @@ def _without_physics(stage: Usd.Stage) -> list[str]:
         and rigid_body(prim) is None  # else it is a part that only shows, of a body that collides
         and UsdGeom.Imageable(prim).ComputePurpose() != UsdGeom.Tokens.guide
         and UsdGeom.Imageable(prim).ComputeVisibility() != UsdGeom.Tokens.invisible
-    ]
+    )
+    return list(itertools.islice(found, _MAX_NAMED + 1))
 
 
 @dataclass(frozen=True, slots=True)

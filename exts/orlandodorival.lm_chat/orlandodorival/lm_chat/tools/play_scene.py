@@ -118,9 +118,9 @@ class PlaySceneTool(Tool):
         self._spec = ToolSpec(
             PLAY_TOOL,
             f"Use the buttons of the timeline. {PlayAction.TEST}: play the scene for some seconds, stop "
-            "it, and return which objects moved and which did not. Use it after you make something move, "
-            f"before you tell the user that it works. {PlayAction.START}: play until {PlayAction.PAUSE} or "
-            f"{PlayAction.STOP}, for the user to watch. {PlayAction.STEP}: play one frame and pause. "
+            f"it, and return which objects moved and which did not. {PlayAction.START}: play until "
+            f"{PlayAction.PAUSE} or {PlayAction.STOP}, for the user to watch. {PlayAction.STEP}: play one "
+            "frame and pause. "
             f"{PlayAction.STOP} puts everything back.",
             json.dumps(_SCHEMA, separators=(",", ":")),
             ToolEffect.WRITE,

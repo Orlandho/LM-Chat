@@ -284,6 +284,13 @@ def test_shapes_without_physics_are_named_while_something_can_go_through_them(
     ramp.GetPrim().GetAttribute("size").Set(0.1)
     assert report(usd, room, SetPhysics(BALL, DYNAMIC))[1] == (THROUGH.format(f"{DOOR}, /World/Ramp"),)
     author(usd, room, SetPhysics(DOOR, KINEMATIC))
+    for number in range(9):
+        usd.UsdGeom.Cube.Define(room, f"/World/Row/P{number}")
+    row = ", ".join(f"/World/Row/P{number}" for number in range(3))
+    assert report(usd, room, SetPhysics(BALL, DYNAMIC))[1] == (
+        THROUGH.format(f"/World/Ramp, {row} and more"),
+    )
+    room.RemovePrim("/World/Row")
     ramp.MakeInvisible()  # a zone that only a reaction looks at
     usd.UsdGeom.Cube.Define(room, f"{BALL}/Handle")  # a part of the ball that only shows
     assert report(usd, room, SetPhysics(FLOOR, STATIC))[1] == ()
