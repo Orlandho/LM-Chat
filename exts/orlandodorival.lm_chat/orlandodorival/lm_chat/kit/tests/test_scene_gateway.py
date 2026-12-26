@@ -210,6 +210,17 @@ class TestKitSceneGateway(omni.kit.test.AsyncTestCase):
             self.assertEqual(self._scene(), before, msg=f"undo of {op!r}")
             omni.kit.undo.clear_stack()
 
+    async def test_a_new_shape_is_as_large_as_the_description_of_the_tool_says(self) -> None:
+        """2 units, around its center. A model places what it builds with that number."""
+        for prim_type in ("Cube", "Sphere", "Cylinder", "Cone"):
+            path = f"{_ROOT}/New{prim_type}"
+            self._gateway.apply([CreatePrim(path, prim_type)])
+            box = self._gateway.describe_prim(path).world_bbox
+            self.assertIsNotNone(box, path)
+            for corner, expected in zip(box or (), (-1.0, 1.0), strict=True):
+                for number in corner:
+                    self.assertAlmostEqual(number, expected, places=4, msg=f"{prim_type}: {box}")
+
     async def test_ops_change_the_stage(self) -> None:
         """The created paths and the values read back match the ops."""
         result = self._gateway.apply(
