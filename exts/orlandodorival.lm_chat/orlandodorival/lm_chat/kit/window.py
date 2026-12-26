@@ -138,11 +138,13 @@ class _Text:
             self._add_segments(item.segments, item.blocks[-1].style)
 
     def _draw_card(self) -> None:
-        with ui.Stack(ui.Direction.RIGHT_TO_LEFT, height=0, spacing=_GAP):
+        # No Direction.RIGHT_TO_LEFT: that is only the order, and what is left over stays at the right.
+        with ui.HStack(height=0, spacing=_GAP):
+            ui.Spacer()
+            self._draw_copy()
             with ui.ZStack(width=ui.Percent(_CARD_WIDTH), height=0):
                 ui.Rectangle(name="user")
                 self._add_segments(self._item.segments, "user")
-            self._draw_copy()
 
     def _draw_answer(self) -> None:
         with ui.VStack(height=0, spacing=2):
