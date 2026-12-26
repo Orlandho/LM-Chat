@@ -342,7 +342,7 @@ async def test_a_client_makes_an_object_move_and_reads_that_it_does(file: Path) 
 
     line = "animated: xformOp:translate, 2 keys from 0 to 2 s"
     assert data_of(moved)["motion"] == [f"{CRATE}: {line}"]
-    assert f"{CRATE}: {line}\nIt moves while the scene plays" in text_of(moved)
+    assert f"{CRATE}: {line}\nAll of this counts only while the scene plays" in text_of(moved)
     assert [data["motion"] for data in described] == [[], [line], []]
     assert f"\n{line}\n" in text_of(result)
     for name in ("describe_prim", "apply_motion_ops"):
