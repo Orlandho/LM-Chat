@@ -737,7 +737,8 @@ class ScenePlayer:
                 yield
             finally:
                 for layer in locked:
-                    layer.SetPermissionToEdit(True)
+                    if layer:  # USD lets go of a file once the program took away what referenced it
+                        layer.SetPermissionToEdit(True)
 
     def _attach(self, layer: Sdf.Layer) -> None:
         """Put the layer on the stage, also when another extension emptied the session layer meanwhile."""

@@ -833,6 +833,21 @@ def test_a_program_cannot_change_a_file_that_the_scene_references(usd: UsdApi, s
     assert layer_texts(stage) == play.before
 
 
+def test_a_program_can_take_away_what_references_a_file(usd: UsdApi, stage: Stage, tmp_path: Path) -> None:
+    """USD lets go of the file in the middle of the step, and nobody can unlock it then."""
+    for name in ("one", "two"):
+        file = tmp_path / f"{name}.usda"
+        file.write_text('#usda 1.0\ndef Cube "Robot"\n{\n}\n', encoding="utf-8")
+        stage.DefinePrim(f"/World/{name}").GetReferences().AddReference(str(file), "/Robot")
+    code = "def update(time, dt):\n    stage.GetPrimAtPath('/World/one').GetReferences().SetReferences([])"
+    play = run(usd, stage, code)
+    play.steps()
+    assert play.player.problems == []
+    assert all(layer.permissionToEdit for layer in stage.GetUsedLayers())
+    play.player.stop()
+    assert layer_texts(stage) == play.before
+
+
 def test_the_logic_goes_on_when_somebody_empties_the_session_layer(usd: UsdApi, stage: Stage) -> None:
     play = Play(usd, stage, React(DOOR, BALL, 20, "size", 3))
     play.steps()
