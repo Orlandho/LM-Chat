@@ -823,6 +823,7 @@ async def test_play_starts_at_the_start_wherever_the_user_left_the_timeline() ->
 async def test_the_engine_is_turned_on_as_the_question_says_and_sees_the_stage_before_play() -> None:
     kit = Omniverse(FALL, engine=Engine.OFF)
     [note] = kit.playback.notes()
+    assert "not on this computer, Omniverse downloads it" in note
     assert ENGINE_NAME in note
     report = await kit.play(1.0)
     assert kit.physics.turned_on == 1

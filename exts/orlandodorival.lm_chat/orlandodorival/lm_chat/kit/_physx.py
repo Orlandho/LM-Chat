@@ -9,7 +9,8 @@ another extension runs it with the timeline (``DRIVERS``). There are two, and on
   ``omni.physx.bundle`` runs it so;
 - ``omni.physx.stageupdate``, which needs nothing but the engine.
 
-``turn_on`` turns on what is on disk, for as long as Kit runs.
+``turn_on`` turns on what is on disk, for as long as Kit runs. Kit downloads from its registry what that
+depends on and is not on disk, so ``_playback`` tells the user before.
 
 A body that the simulation moves is asked from the engine, because it may not write each step to USD: with
 ``omni.physx.fabric`` it does not. The engine writes an error to the log when it is asked about a prim that it
@@ -54,7 +55,7 @@ class PhysxInterface(Protocol):
     """The part of ``omni.physx.get_physx_interface()`` that is used here."""
 
     def is_running(self) -> bool:
-        """True from Play to Pause or Stop, once the engine has read the stage."""
+        """Whether Play was pressed, or the simulation is attached by code. That is all NVIDIA says of it."""
         ...
 
     def get_rigidbody_transformation(self, path: str, /) -> Mapping[str, Any]:

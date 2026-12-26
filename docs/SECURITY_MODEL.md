@@ -414,8 +414,9 @@ Omniverse for these.
 - The approval for the session covers it, and so does `approve-writes`. It starts no program that the user did not approve.
 - **Turning on the physics engine always asks,** also with those two. If the scene has a dynamic body and `omni.physx`
   is off, the question says that a yes turns it on, until Omniverse closes. That can start one more extension, the one
-  that runs the engine with the timeline. LM Chat turns on only what is on this computer. Without a window nobody can
-  approve it, so start the app with the engine on.
+  that runs the engine with the timeline. LM Chat turns on only what is on this computer. If that needs an extension that
+  is not, Omniverse downloads it from its registry, and the question says so. Without a window nobody can approve it, so
+  start the app with the engine on.
 - The action `test` plays for 1 to 30 seconds and stops the scene, also if the turn is stopped meanwhile. Where the scene
   plays more slowly than the clock, it gives up after four times that, and after 90 seconds at most. With `start`, the
   scene goes on until somebody stops it, also after the answer. If the model also says whether to loop, the Loop button of

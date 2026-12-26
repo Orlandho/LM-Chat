@@ -172,7 +172,7 @@ class NoInput(PlayInput):
 ENGINE_NAME = "omni.physx"
 _TURNS_ON = (
     f"It also turns on the physics engine of this Omniverse ({ENGINE_NAME}), which is off now, until "
-    "Omniverse closes."
+    "Omniverse closes. If the engine needs an extension that is not on this computer, Omniverse downloads it."
 )
 _ENGINE_REASON = f"turns on the physics engine of this Omniverse, the extension {ENGINE_NAME}"
 _WAS_PAUSED = "The scene is paused now. It starts again from its beginning, and it is stopped afterwards."
