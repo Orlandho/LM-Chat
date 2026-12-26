@@ -94,6 +94,13 @@ no live OpenAI call has succeeded yet.
   counts on 32,000 tokens, or 128,000 for `api.openai.com`, and on less once the server refused a shorter
   request. `context_window` in the [profile](#settings-file-and-keys) wins over all of that. Load a model
   again with more context, and the chat goes whole again.
+- **What LM Chat itself takes.** Each request carries the descriptions of the tools and the instructions of LM Chat. In
+  Omniverse, with Python on, that is about 11,500 characters, and 9,800 with Python off. It was about 5,500 before the
+  tools for [scenes that move](#scenes-that-move-and-react). In tokens this is an estimate, because each model counts in
+  its own way: about 3,000 for a local model such as Gemma, which had 3.7 characters for each token in the recorded
+  evaluations, and more for Claude, which had 2.1. The summary of the scene, the conversation and the answer come on
+  top of that. So load a local model with a context of 8,192 tokens or more. LM Studio loads one with 4,096 unless you
+  choose more, and so can Ollama. That leaves about 1,000 tokens for all the rest.
 - If thinking fills most of the window and no answer comes, the turn ends with an error that says so. The
   chat is not to blame, so it is neither sent again nor shortened.
 - If a request does not fit the model's context window all the same, it is sent again with the earlier
@@ -270,6 +277,8 @@ A model takes much of the memory of the graphics card, which the scene needs too
 - **See what is loaded** asks LM Studio which models it has in its memory. The button is there when the provider is at
   the usual address of LM Studio, `localhost:1234`. At another address the row comes after **Test** or **Find
   models**, if the server says that it is LM Studio. Other servers have no such row and are not asked.
+- **Load the model with a context of 8,192 tokens or more,** in LM Studio itself. With 4,096, which it uses unless you
+  choose more, the tools of LM Chat take most of it ([how much](#providers)).
 - **Free memory**, next to each model, takes it out of the memory after a second click. Another program could be using
   it. LM Studio loads it again when a message needs it, which can take a while, unless you turned off there that
   models load by themselves.
@@ -355,7 +364,7 @@ Omniverse. `LM_CHAT_SETTINGS_PATH` and `LM_CHAT_STORAGE_PATH` say where the file
   | `max_tool_rounds` | 8 | Answers of the model that ask for tools |
   | `max_repairs` | 2 | Those answers with a call that is not valid |
   | `max_calls_per_round` | 8 | Calls that run from one answer |
-  | `tool_timeout_s` | 120 | Seconds for a call to an MCP server, 600 at most |
+  | `tool_timeout_s` | 120 | Seconds for a call to an MCP server, 600 at most. Also for `play_scene` in Omniverse, which ends by itself after 90 at most |
   | `approval_timeout_s` | `null`, no limit | [Seconds to answer a request for approval](#approvals-without-a-window) |
 
   [What happens at each limit](SECURITY_MODEL.md#budgets-and-limits).
@@ -538,6 +547,8 @@ and the window comes to the front. For a change of the stage, the card has a lin
 value of now where LM Chat is sure of it: `Set /World/Table: translate (0, 75, 0) -> (0, 85, 0)`. Code and calls are
 there in full.
 
+- It also asks before the AI [plays the scene](#scenes-that-move-and-react), and when you press Play in a scene with a
+  program that you have not approved. The card of a program has all of its code.
 - While it waits, the header says "Waiting for you", and the line above the prompt "Waiting for your approval." The list
   of chats makes room for the card, and comes back after it. If you scroll away, **Show it**, next to that line, brings
   you back.
@@ -557,10 +568,12 @@ counts from your next message, and what allows more
 panel. For one run of the CLI, its [options](CLI.md) win.
 
 - **`approve-writes`** is as if you had already ticked "Approve stage changes for this session", in every chat and on
-  every stage. Changes run without a question, deletions included, and you can undo them. A change that can run code or
-  make USD contact another machine still asks, and so does every call of `run_python` and of an MCP server.
-- **`deny-all`** refuses at once, without a question, every change, `run_python` and every tool of an MCP server. The model
-  is told which setting refused the call, so that it can tell you.
+  every stage. Changes run without a question, deletions included, and you can undo them. So does `play_scene`, unless
+  it has to turn on the physics engine. A change that can run code or make USD contact another machine still asks, and
+  so does every call of `run_python` and of an MCP server, and every program that is to be kept in a scene or comes with
+  one.
+- **`deny-all`** refuses at once, without a question, every change, `play_scene`, `run_python`, `add_scene_script` and
+  every tool of an MCP server. The model is told which setting refused the call, so that it can tell you.
 - While one of the two is on, the status of the window says so after "Ready". With `approve-writes` the window also has
   the button "Ask again": from then on it asks, until you press **Use it here now** in the panel, turn the extension off
   and on, or restart Omniverse.
@@ -617,9 +630,10 @@ wins over the file:
 | `deny-all`, the default | Nothing that needs an approval. The model can only read the stage |
 | `approve-writes` | The changes to the stage that "Approve stage changes for this session" covers in the window |
 
-- **No value approves code.** `run_python` and the tools of MCP servers are always refused without a window. So is
-  a change that can bring in code or make Omniverse contact another machine, such as the code of a Script Node
-  ([the list, and what it misses](SECURITY_MODEL.md#what-is-not-protected)).
+- **No value approves code.** `run_python`, `add_scene_script` and the tools of MCP servers are always refused without a
+  window. So is a change that can bring in code or make Omniverse contact another machine, such as the code of a Script
+  Node ([the list, and what it misses](SECURITY_MODEL.md#what-is-not-protected)). A program that comes with a scene does
+  not run.
 - The model is told that the call is not allowed here and that nobody was asked, and the chat goes on.
 - Any other value is `deny-all`, with a warning in the log that names the valid ones. So is the field more than
   once in the file, unless all of them say `approve-writes`. Write the values exactly as they are here.
@@ -692,6 +706,21 @@ Then turn the LM Chat extension off and on in **Window > Extensions**, or restar
   [`--enable-run-python`](CLI.md) for one run. In Omniverse, Python is on if one of the two fields is `true`.
   What the points above say of a comma that is missing is only for `allow_python_in_kit`.
 
+### Programs of a scene
+
+With Python on, the model also has `add_scene_script`, which keeps a program in the scene
+([what it is](#scenes-that-move-and-react)). With Python off:
+
+- The model is not offered the tool, and a call of it is refused.
+- **No program of a scene runs,** also not one that you approved before or one that comes with a file. You are not asked
+  about it. When the scene plays, the chat says which program did not run and that Python is off. Everything else in the
+  scene goes on: animation, physics and reactions need no Python.
+- A program that runs when you turn Python off goes on until the scene stops: press Stop. If you turn it off while an answer
+  is being written, a program that you approved before can still start until your next message.
+
+It is the same until LM Chat has connected to a model, because until then it has not read what the settings allow. With a
+`default_model` in the profile, that does not need the server of the model to be there.
+
 ## Without a window
 
 The Kit setting `/exts/orlandodorival.lm_chat/window` says whether LM Chat creates its window:
@@ -711,9 +740,11 @@ on to get its window.
 
 - `--no-window` hides the window of an app, but the app keeps its interface, so `auto` still creates the chat
   window and LM Chat waits for an approval that nobody can give. For such an app on a server, use `off`.
-- Without the window there is nobody to ask, so [a rule decides](#approvals-without-a-window). By default the
-  agent only reads: every change is refused, and the model is told so. `run_python` and the tools of MCP
+- Without the window there is nobody to ask, so [a rule decides](#approvals-without-a-window). By default the agent only
+  reads: every change is refused, and the model is told so. `run_python`, `add_scene_script` and the tools of MCP
   servers are always refused.
+- [The reactions of a scene](#scenes-that-move-and-react) run without a window too, if the app has `omni.timeline`. Its
+  programs do not, because nobody can approve them, and the log says so.
 - The chat has no tool to save the stage. If the rule allows edits, your code has to save them before it closes the
   app. The example below shows where.
 - The status, the notices and the errors of the model's server go to the log. What was said in the chat
@@ -792,7 +823,7 @@ your log system keep them.
 | `type` and `time` | `tool`, and when the call ended, in UTC (RFC 3339). Only in JSON |
 | `turn` | The number of the turn. It starts at 1 with the process |
 | `tool` | The name of the tool. Nothing if the model asked for a tool that does not exist |
-| `effect` | What the tool says that it does: `read`, `write` (changes the stage) or `external` (code and MCP servers) |
+| `effect` | What the tool says that it does: `read`, `write` (changes the stage, or plays the scene) or `external` (code and MCP servers) |
 | `outcome` | `ok`, `tool_error`, `invalid_arguments`, `not_an_object`, `unknown_tool`, `denied`, `auto_denied`, `repeated_denial`, `unanswered`, `stage_changed`, `timeout`, `unexpected`, `not_prepared`, `cancelled` or `not_executed` |
 | `ran` | Whether the tool started. A `write` or `external` call that ran may have changed something, also if it failed |
 | `decided_by` | Who or what approved or refused it, see below |
@@ -857,9 +888,9 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
   you open it yourself with **LM Chat** in Omniverse's menu **Window**. The entry has a mark while the window is open, and
   another click closes it, which is the same as its close button. An app can lack that menu: there, the window comes back
   when the LM Chat extension or the app starts again.
-- What the model did with its tools is one folded line, such as "Read the stage, 2 steps", "Changed the stage, 3
-  steps" or "Used blender-files, 1 step", with the name of the MCP server. ", 1 failed" counts the calls that
-  did not work, those that you denied included. Click the line to see each call and its result, and what came
+- What the model did with its tools is one folded line, such as "Read the stage, 2 steps", "Changed the stage, 3 steps",
+  "Played the scene, 1 step" or "Used blender-files, 1 step", with the name of the MCP server. ", 1 failed" counts the
+  calls that did not work, those that you denied included. Click the line to see each call and its result, and what came
   from outside, which is marked as such. While a call runs, the line says so.
 - The reasoning of a model that shows it is a folded line too: "Thinking...", then "Thought for 12 s". It is
   there while the chat is open. A chat that you open again does not show it.
@@ -872,6 +903,38 @@ Python code in Omniverse (`app/status.py`). It is found when you ask, never in t
   "...". Of a folded line, the number of steps always stays.
 - What each line says, and what is drawn, is in `kit/_plan.py`, and the colors are in `kit/_theme.py`. There is
   no setting for them.
+
+## Scenes that move and react
+
+From 2.3 on, you can ask for a scene in which things move, fall, collide and react, for example "Make a door that opens
+when a box comes near it and closes when it goes away".
+
+> It has not been tried in Omniverse yet ([QA matrix](QA_MATRIX.md)). The tests run it without Omniverse, on real USD scenes
+> and with a simulated timeline.
+
+| Tool | What the AI does with it | Question |
+|---|---|---|
+| `apply_motion_ops` | `animate`: a value has keys over time. `set_physics`: an object falls and is pushed, or holds the others, with a mass, friction and bounce. `add_joint`: a hinge, a slider, a ball joint or a fixed one, with limits and a motor. `react`: an object goes to another state and back when something comes near, with a key, with a click, or after another object that reacts | As any change of the stage. One undo step |
+| `play_scene` | Plays the scene for some seconds, stops it, and reads what moved. Or presses Play, Pause or Stop for you to watch | As a change of the stage. If it has to turn on the physics engine, it asks also when you approved the changes in advance |
+| `add_scene_script` | Keeps a Python program in the scene, for logic that `react` cannot do. Only with [Python on](#programs-of-a-scene) | Always, with the whole code |
+
+- **Press Play in Omniverse** to see it, or ask the AI to play it. Stop puts everything back where it was. Stop the scene
+  before you change it.
+- **Keys and clicks:** a reaction can wait for a letter, a digit, an arrow or Enter. The space bar is not among them,
+  because it plays and pauses the scene. Keys do not count while you write in the window of LM Chat. A click selects the
+  object, as always, and LM Chat then clears the selection, so that you can click again.
+- **When something does not work,** the chat says it once for each time that you press Play: a program that did not run, a
+  reaction that lost its object, or a physics engine that is off.
+- **Physics needs `omni.physx`,** the physics engine of Omniverse. If the scene has an object that falls and the engine
+  is off, `play_scene` asks to turn it on, until you close Omniverse. When you press Play yourself, the chat only says
+  that it is off.
+- **A program in a scene that you open** asks before it runs, the first time that the scene plays, with its code. Your yes is
+  for that code, until you close Omniverse. After a no it does not ask again until you open another stage.
+- **Who needs LM Chat:** animation and physics are standard USD, and work in every program that plays them. Reactions and
+  programs only run where LM Chat is on ([why](architecture/overview.md#why-lm-chat-runs-the-logic-itself)).
+- The [command line](CLI.md) plays the same scenes, without physics.
+- What a scene from somebody else can do, and what it cannot:
+  [security model](SECURITY_MODEL.md#scenes-with-logic-of-their-own).
 
 ## Saved chats in the Kit window
 

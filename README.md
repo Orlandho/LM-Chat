@@ -41,7 +41,21 @@ release. What has not been done yet is in [Status and limits](#status-and-limits
 | **TypeScript agent.** The same loop design in strict TypeScript, with approval and an MCP client. | [`ts/agent/`](ts/agent/README.md) | [`ts/agent/tests/`](ts/agent/tests), run in [CI](https://github.com/Orlandho/LM-Chat/actions/workflows/test.yml) with a coverage gate |
 | **Evaluation.** Twelve scenarios, scored without an LLM judge on the final USD stage and, where the answer matters, on a fixed last line. Live runs have a cost cap and are recorded, and the recordings can be replayed in CI. | [`evals/`](evals/README.md), [scenarios](evals/scenarios) | [`tests/v2/evals/`](tests/v2/evals); [what it has measured](#evaluation-results) |
 | **Prompt-injection defences.** Output of external tools is wrapped as untrusted data, and approval prompts show hidden characters. The tests use a scripted model that obeys every injected instruction. | [`tools/_text.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/_text.py), [security model](docs/SECURITY_MODEL.md) | [`tests/v2/security/`](tests/v2/security) |
-| **USD tooling.** Five read tools and one write tool with seven operations. A batch is applied all or nothing; in Kit it is one undo step. | [`scene_tools.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/scene_tools.py), [`scene/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/scene), [`kit/scene_gateway.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/scene_gateway.py) | [`tests/v2/scene/`](tests/v2/scene) on the real `usd-core`, [`kit/tests/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/tests) in Kit |
+| **USD tooling.** Five read tools, and two write tools with eleven operations: seven build the scene, and four make it move. A batch is applied all or nothing; in Kit it is one undo step. | [`scene_tools.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/scene_tools.py), [`scene/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/scene), [`kit/scene_gateway.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/scene_gateway.py) | [`tests/v2/scene/`](tests/v2/scene) on the real `usd-core`, [`kit/tests/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/tests) in Kit |
+| **Scenes that move and interact.** Animation, physics, joints and reactions as typed operations, a program in the scene for other logic, and a tool with which the model plays the scene and reads what moved. | [`usd_motion.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/scene/usd_motion.py), [`scene_player.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/scene/scene_player.py), [`play_scene.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/play_scene.py), [`kit/_playback.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/_playback.py) | [`test_scene_player.py`](tests/v2/scene/test_scene_player.py), [`test_motion_tools.py`](tests/v2/scene/test_motion_tools.py), [`test_kit_playback.py`](tests/v2/test_kit_playback.py). [Not tried in Omniverse yet](docs/QA_MATRIX.md) |
+
+### Scenes that move and interact
+
+You can ask for a scene in which things happen, for example "Make a door that opens when a box comes near it and closes
+when it goes away". The model can build the door and the box, give the box an animation and the door a reaction, and
+play the scene. It is told to look whether the door moves before it says that it works. Things can also fall and
+collide, hang on a hinge, or react to a key or a click. When you press Play in Omniverse, LM Chat runs the reactions,
+and Stop puts everything back.
+
+This is new and has not been tried in Omniverse yet. Animation and physics are standard USD, so other programs play them
+too. The reactions only run where LM Chat is on. The command line plays everything but physics. [How it
+works](docs/CONFIGURATION.md#scenes-that-move-and-react), and [what a scene from somebody else can
+do](docs/SECURITY_MODEL.md#scenes-with-logic-of-their-own).
 
 ### Live runs
 
@@ -109,7 +123,8 @@ flowchart LR
   `pxr`, so everything outside `kit/` runs and is tested without Omniverse.
   [Tests check these import rules](tests/v2/test_import_boundaries.py) on every module.
 - Not drawn: `run_python`, an external tool that runs code the user has approved. It is off by
-  default in Kit and in the CLI, and never offered by the MCP server.
+  default in Kit and in the CLI, and never offered by the MCP server. The same goes for `add_scene_script`, which keeps
+  such code in the scene. Nor is `play_scene` drawn, which plays the scene for the model.
 
 More detail: [architecture overview](docs/architecture/overview.md) and the decision record,
 [ADR-006](docs/architecture/ADR-006-core-v2.md).
@@ -167,8 +182,8 @@ python -m orlandodorival.lm_chat.mcp_server --stage examples/stages/gemini_indus
 ```
 
 **Run the CLI** on the same stage. This one needs a model. The command below uses
-[LM Studio](https://lmstudio.ai) with a model loaded and its local server on the default port,
-1234:
+[LM Studio](https://lmstudio.ai) with a model loaded, with a context of
+[8,192 tokens or more](docs/CONFIGURATION.md#the-memory-of-lm-studio), and its local server on the default port, 1234:
 
 ```text
 python -m orlandodorival.lm_chat.cli --stage examples/stages/gemini_industrial_cell.usda --provider lm_studio --prompt "Add a 1 m cube named Crate at (0, 0, 0.5)" --save-as out.usda
@@ -248,6 +263,8 @@ Not done yet:
 - Most of what is new in 2.1.0 was tried in Omniverse on Windows, with clicks and keys sent by a script, not by a
   person ([what was tried](docs/QA_MATRIX.md)). The rest was not, for example an MCP server that goes down and
   comes back. Codex has used the server for the open stage only outside Omniverse.
+- [Scenes that move and interact](#scenes-that-move-and-interact) have not been tried in Omniverse: neither their Kit tests
+  nor a request to a real model. The tests outside Omniverse use a simulated timeline, and no physics engine.
 - LM Chat has not run in Omniverse on Linux. The command line and the MCP server for a USD file run on Linux, but they
   do not use Omniverse.
 - The MCP server for a USD file was tried with Claude Code on Windows: a read, an edit and its undo. Codex and Claude
@@ -268,6 +285,11 @@ Limits of the design:
 - `run_python` is off by default ([turn it on in Kit](docs/CONFIGURATION.md#python-code-in-kit)). It is
   not a sandbox and has no timeout. Approved code runs with the full rights of its process, and in Kit
   Ctrl+Z does not undo everything that it can change.
+- LM Chat runs the reactions and the programs of a scene itself, so without it they do nothing
+  ([why](docs/architecture/overview.md#why-lm-chat-runs-the-logic-itself)). A program has the same rights as `run_python`,
+  and runs only after you approved its code.
+- The tools and the instructions take about 3,000 tokens of the context of a local model, by estimate
+  ([more](docs/CONFIGURATION.md#providers)).
 - The Kit window has its settings behind a gear, new in 2.2.0, with the choice of the provider and the model. What was
   tried of it is in the [QA matrix](docs/QA_MATRIX.md). Before, the only way was the
   [settings file](docs/CONFIGURATION.md#settings-file-and-keys).

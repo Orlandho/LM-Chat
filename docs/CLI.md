@@ -38,7 +38,7 @@ window in Omniverse too. The main options:
 | `--ask`, `--approve-writes`, `--deny-all` | Ask about each change, which is the default; approve stage changes without asking; or deny every change: see "Approvals" below. The field `approval_without_window` of the settings file, and its variable, are only for Kit without a window: they do nothing here. | `stage_changes`: `ask`, `approve-writes`, which approves less than the option, or `deny-all` |
 | `--save`, `--save-as FILE` | At the end, write the changes back to the stage file, or to another `.usda`, `.usdc` or `.usd` file. | none |
 | `--overwrite` | Let `--save-as` and `/save FILE` replace an existing file. | none |
-| `--enable-run-python`, `--no-run-python` | Offer `run_python`, run in the CLI process, or do not. Off by default. The field `allow_python_in_kit` of the settings file is only for Kit: it does not turn it on here. | `allow_python` |
+| `--enable-run-python`, `--no-run-python` | Offer `run_python` and `add_scene_script`, whose code runs in the CLI process, or do not. Off by default. The field `allow_python_in_kit` of the settings file is only for Kit: it does not turn it on here. | `allow_python` |
 | `--json` | One JSON object per event on stdout (format in `cli/output.py`). | none |
 | `--activity-log text`, `json` or `off` | [One line on stderr for each turn and each tool call](CONFIGURATION.md#what-the-agent-did): the time, the tokens, who approved and how it ended, without keys or texts of the chat. By default there is none, unless the settings file or `LM_CHAT_ACTIVITY_LOG` asks for it. What goes to stdout does not change. | `activity_log` |
 
@@ -73,13 +73,13 @@ waits at most 8 s for MCP servers that are slow to start. The next line then say
 `/status` when they run. With `--prompt`, or when the input is no terminal, it waits for all of them, each one up to
 [`mcp_start_timeout_s`](CONFIGURATION.md#fields-from-22-on), because the first message can be the only one.
 
-**Approvals.** READ tools run without asking. Each WRITE call (`apply_scene_ops`) and each
-EXTERNAL call (`run_python`, MCP) shows the tool, its effect and what it would do, then asks
-`y/N` (`a` approves stage changes for the rest of the session). A change of the stage is shown with the value of
-now where that is certain: `Set /World/Lamp: inputs:intensity 6500 -> 3000`. When stdin is not a
-terminal there is nobody to ask, so those calls are denied. `--approve-writes` covers WRITE
-calls only: EXTERNAL calls are never approved without a `y` typed in a terminal. Control,
-bidirectional and invisible characters in what is shown are escapes (`\u202E`).
+**Approvals.** READ tools run without asking. Each WRITE call (`apply_scene_ops`, `apply_motion_ops`,
+`play_scene`) and each EXTERNAL call (`run_python`, `add_scene_script`, MCP) shows the tool, its effect and
+what it would do, then asks `y/N` (`a` approves stage changes for the rest of the session). A change of the
+stage is shown with the value of now where that is certain: `Set /World/Lamp: inputs:intensity 6500 -> 3000`.
+When stdin is not a terminal there is nobody to ask, so those calls are denied. `--approve-writes` covers
+WRITE calls only: EXTERNAL calls are never approved without a `y` typed in a terminal. Control, bidirectional
+and invisible characters in what is shown are escapes (`\u202E`).
 
 `stage_changes` of the settings file says the same for every run, unless `--ask`, `--approve-writes` or
 `--deny-all` is given. Its `approve-writes` approves less than the option: only what "Approve stage changes for
@@ -98,6 +98,22 @@ anything is sent. The options of the run still win over the file. The stage, the
 are. If the CLI cannot connect with the new settings, it says that the message was not sent, and the next one tries again.
 With `--json`, the notices are the objects `settings` and `not_sent` on stdout, and `not_sent` has the message in `text`.
 
+**Scenes that move.** `apply_motion_ops` makes prims move, fall, collide and react, `play_scene` shows the
+model what moves, and `add_scene_script` keeps a Python program in the scene, for other logic ([what each one
+writes](architecture/overview.md#scenes-that-move-and-react)). The last one is there only with Python on. Here
+is what the command line can play:
+
+| | Here |
+|---|---|
+| Animation, reactions and approved programs | They run as in Omniverse, in the same code (`scene/scene_player.py`) |
+| Physics: what falls, collides or hangs on a joint | It does not run, because there is no engine here. The result says so, and those objects stay where they are. In Omniverse they move |
+| Keys of the keyboard and clicks | Nobody can press them. `play_scene` does it in place of the user, one after another, and says which |
+| The actions `start`, `pause` and `stop` | Refused: nobody could see the scene play. The action `test` works |
+| A program that came with the file | It does not run, and `play_scene` says so. Only the programs that you approve in this session run |
+
+The time does not pass: `play_scene` computes the steps one after another. Afterwards the scene is as before, and nothing
+is left to save or undo. Ctrl-C stops a program that does not end.
+
 **Saving and undo.** The stage is opened in memory, and the file is written only when you
 ask: `--save`, `--save-as`, or `/save [FILE]` in the REPL. The REPL also has `/undo`, which
 reverts the last turn as a whole (every batch it applied, and its messages), `/status`, which says whether the
@@ -106,7 +122,7 @@ Ctrl-C cancels the running turn; at the prompt it ends the session without savin
 turn that had started a stage change or an EXTERNAL call stays in the conversation, so the model
 knows about it, until you revert it with `/undo`. Each turn is one undo step, and there is no
 limit to their number. Together they may take 100 MB of memory: over that the oldest are dropped,
-and `/undo` says how many when it reaches them. A turn that only used `apply_scene_ops` usually
+and `/undo` says how many when it reaches them. A turn that only used `apply_scene_ops` or `apply_motion_ops` usually
 takes a few KB. One that ran `run_python` takes the text of each layer that the code changed,
 compressed. After the first `run_python` of a session, each `apply_scene_ops` takes the text of the
 root layer too, because the code can have left something behind that edits the stage. In a large file
@@ -117,8 +133,8 @@ or SSH session is gone) end the session at once, on Linux and macOS. The scene o
 running finishes, `run_python` code is stopped and rolled back, and the MCP servers that the CLI
 started are closed, which takes about 4 seconds at most. Nothing is saved, not even with `--save` or
 `--save-as`, because the work is unfinished: the CLI says how many changes are lost. Each
-`apply_scene_ops` and `run_python` call that worked is one. With `--json` the number is `changes` in
-the object `not_saved`.
+`apply_scene_ops`, `apply_motion_ops`, `add_scene_script` and `run_python` call that worked is one.
+With `--json` the number is `changes` in the object `not_saved`.
 
 **Notices.** A line in brackets says when an answer is incomplete and why (output limit, content
 filter, context window), when the conversation did not fit the model and was sent again shortened, when
