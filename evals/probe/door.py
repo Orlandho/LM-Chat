@@ -24,7 +24,7 @@ from pxr import Gf, Usd, UsdGeom
 from . import Stage
 from .bounds import bounds_at
 from .physics import start_of, up_of
-from .playing import Act, Playing
+from .playing import STEPS_PER_SECOND, Act, Playing
 
 OPEN = 0.25
 SHUT = 0.05
@@ -104,8 +104,10 @@ def _fault_of(copy: Callable[[], Stage], door: str, box: str, programs: Collecti
             Act(_AWAY_AT, carry=box, to=far),
         ]
         playing = Playing(copy(), [door], acts, programs)
-        times = (0, _NEAR_AT / 2, _NEAR_AT - 0.1, _AWAY_AT - 0.1, _END)
-        *alone, with_box, after = [moment.opened(door) for moment in playing.moments(*times)]
+        last = _AWAY_AT - 0.1  # and the step before it: a door that flickers is open in one of the two
+        times = (0, _NEAR_AT / 2, _NEAR_AT - 0.1, last - 1 / STEPS_PER_SECOND, last, _END)
+        *alone, before, with_box, after = [moment.opened(door) for moment in playing.moments(*times)]
+        with_box = min(before, with_box)
         if max(alone) > SHUT:
             reason = f"{door} moves while {box} is far away"
             return _Fault(MOVES_ALONE, _with(reason, playing.problems))  # from any side

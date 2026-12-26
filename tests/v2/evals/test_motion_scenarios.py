@@ -56,6 +56,11 @@ def update(time, dt):
         x, y, z = scene.get('/World/Gate', 'translate')
         scene.set('/World/Gate', 'translate', (x, y, z + 2))
 """
+FLICKER_CODE = f"""\
+def update(time, dt):
+    scene.set('{DOOR}', 'translate', (0, 0, 4) if scene.state.get('near') else (0, 0, 1))
+    scene.state['near'] = scene.distance('{BOX}', '{DOOR}') < 2
+"""
 SMOOTH_CODE = """\
 import math
 
@@ -273,6 +278,11 @@ WRONG_RUNS: dict[str, tuple[str, Rounds, str]] = {
         "door_opens",
         door(react(DOOR, "visibility", "invisible", watch=BOX, distance=2)),
         f"{DOOR} does not open",
+    ),
+    "opens and shuts in each step, because it measures to the door itself": (
+        "door_opens",
+        [apply(*door_room()), program(FLICKER_CODE), play_scene(), DONE],
+        f"{DOOR} does not open when {BOX} is right in front of it",
     ),
     "opens the door with a key": (
         "door_opens",
