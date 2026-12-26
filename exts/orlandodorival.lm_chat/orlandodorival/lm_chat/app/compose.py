@@ -64,13 +64,13 @@ _LOG = logging.getLogger(__name__)
 def kit_system_prompt(*, python: bool, window: bool = True, app_tools: str = "") -> str:
     """The system prompt in Kit; ``python`` says whether ``run_python`` is offered.
 
-    ``app_tools`` is what to say about the tools for the rest of Omniverse (``tools.app_tools.app_prompt``).
-
     When it is not, the prompt does not name the tool, so that the model does not call it, and
     says how the user can turn it on: with the gear of the window, in the words that they see there
     (``app._panel_settings``). It names no file and no field, because a model could offer to write them.
 
     Without a ``window``, turning it on does not help, because nobody can approve the code.
+
+    ``app_tools`` is what to say about the tools for the rest of Omniverse (``tools.app_tools.app_prompt``).
     """
     if python:
         python_line = (
