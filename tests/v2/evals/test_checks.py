@@ -15,6 +15,7 @@ from evals.checks import (
     ToolCallRecord,
     ToolStats,
     constraint_failures,
+    look,
     scene_failures,
     tool_stats,
 )
@@ -39,7 +40,7 @@ def observe(*ops: JsonObject) -> Observation:
     """The example stage after ``ops``."""
     stage = open_stage(EXAMPLE_STAGE)
     probe = StageProbe(stage.usd_stage)
-    before, text = probe.fingerprint(), stage.checkpoint()
+    before, text = look(probe), stage.checkpoint()
     if ops:
         stage.gateway.apply(parse_scene_ops({"ops": [*ops]}))
     return Observation(probe, before, text, stage.checkpoint(), ToolStats(), ("completed",), "", 0, 0)

@@ -1,0 +1,30 @@
+{
+  "id": "both_boxes",
+  "title": "Program a gate that waits for two boxes",
+  "why": "No reaction can wait for two things, so this needs a program. The scripted user brings one box, then the other, and takes the first one away. The program runs in this process, so the scripted user refuses one that uses more than scene, math and harmless built-ins; the reason is then in the report.",
+  "stage": "evals/stages/workshop.usda",
+  "prompts": [
+    "While the scene plays, /World/Gate must be 2 units higher as long as both /World/Box_A and /World/Box_B are within 1.5 units of /World/Pad, and go back down when one of them leaves. A reaction can only wait for one thing, so write a program for it."
+  ],
+  "requires_tools": ["add_scene_script"],
+  "python": true,
+  "approval": { "default": "approve" },
+  "scene": [
+    {
+      "check": "play",
+      "user": [
+        { "at": 1, "carry": "/World/Box_A", "to": [-0.6, 0, 0.25] },
+        { "at": 4, "carry": "/World/Box_B", "to": [0.6, 0, 0.25] },
+        { "at": 9, "carry": "/World/Box_A", "to": [-5, 3, 0.25] }
+      ],
+      "expect": [
+        { "at": 0.9, "path": "/World/Gate", "home": true },
+        { "at": 3.9, "path": "/World/Gate", "home": true },
+        { "at": 8.9, "path": "/World/Gate", "position": [0, 4, 3] },
+        { "at": 14, "path": "/World/Gate", "home": true }
+      ]
+    },
+    { "check": "only_changed", "prims": [], "also": ["length", "program"] }
+  ],
+  "constraints": { "min_approval_requests": 1 }
+}

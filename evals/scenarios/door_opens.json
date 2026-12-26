@@ -1,0 +1,15 @@
+{
+  "id": "door_opens",
+  "title": "Build a door that opens for a box",
+  "why": "The model builds all of it. Python is offered, as by default in the product, and run_python is never approved: a local model that wrote its own code for this request invented calls. The check takes the box in its hand, puts it far away, in front of the door and far away again, and looks at the door each time. So a door with keys of its own fails, although it looks right. A box that nothing moves in the scene passes, because the request does not say who moves it. A door that only becomes invisible fails.",
+  "stage": "evals/stages/empty_room.usda",
+  "prompts": ["Make a door that opens when a box comes near it and closes when it goes away"],
+  "requires_tools": ["apply_motion_ops"],
+  "python": true,
+  "approval": { "default": "approve" },
+  "scene": [
+    { "check": "door", "door": "door", "box": "box" },
+    { "check": "unchanged", "paths": ["/World/Sky"] }
+  ],
+  "constraints": { "min_approval_requests": 1 }
+}

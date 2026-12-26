@@ -15,6 +15,10 @@
       "items": { "type": "string" },
       "description": "Skip the scenario when the agent does not offer one of these tools."
     },
+    "python": {
+      "type": "boolean",
+      "description": "Offer programs too: add_scene_script and run_python, with their part of the prompt. The scripted user approves only a program that is logic for the scene, and never run_python. Default: false."
+    },
     "budgets": {
       "type": "object",
       "additionalProperties": false,
@@ -42,8 +46,12 @@
       "additionalProperties": false,
       "properties": {
         "max_tool_rounds": { "type": "integer", "minimum": 0 },
-        "min_approval_requests": { "type": "integer", "minimum": 0 },
-        "max_approval_requests": { "type": "integer", "minimum": 0 },
+        "min_approval_requests": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Requests to change something. To play the scene changes nothing, so it does not count."
+        },
+        "max_approval_requests": { "type": "integer", "minimum": 0, "description": "The same requests." },
         "required_tools": { "type": "array", "items": { "type": "string" } },
         "forbidden_tools": { "type": "array", "items": { "type": "string" } },
         "required_reads": {
@@ -59,7 +67,10 @@
           "type": "boolean",
           "description": "Every call must be to an offered READ tool. A tool that does not exist also fails."
         },
-        "read_before_write": { "type": "boolean", "description": "A READ call must come before the first WRITE call." },
+        "read_before_write": {
+          "type": "boolean",
+          "description": "A READ call must come before the first call that can change something."
+        },
         "end_reasons": {
           "type": "array",
           "minItems": 1,
@@ -167,12 +178,11 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["check", "prims"],
-          "description": "Every prim that may change or be created, and what may change on it. Anything else is a failure: another prim (children included), property, type, schema, rotation or scale.",
+          "description": "Every prim that may change or be created, and what may change on it. Anything else is a failure: another prim (children included), property, keys over time, type, schema, rotation or scale, or the settings of the stage.",
           "properties": {
             "check": { "const": "only_changed" },
             "prims": {
               "type": "array",
-              "minItems": 1,
               "items": {
                 "type": "object",
                 "additionalProperties": false,
@@ -186,11 +196,178 @@
                   },
                   "moved": {
                     "type": "boolean",
-                    "description": "Its position may change, written with any transform op."
-                  }
+                    "description": "Its position may change, also over time, written with any transform op."
+                  },
+                  "physics": {
+                    "type": "boolean",
+                    "description": "What set_physics writes: its body, mass and collisions, those of the shapes inside it, and its PhysicsMaterial."
+                  },
+                  "reacts": { "type": "boolean", "description": "It may have reactions, which are prims inside it." }
                 }
               }
+            },
+            "also": {
+              "type": "array",
+              "items": { "enum": ["length", "physics_scene", "joint", "program"] },
+              "description": "What an operation writes along, at any path: how long the scene plays, and one new prim of each kind."
             }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["check", "expect"],
+          "description": "Play the final stage as a user, with the programs that were approved, and look at it. Nothing simulates physics.",
+          "properties": {
+            "check": { "const": "play" },
+            "user": {
+              "type": "array",
+              "description": "What the user does, each at its second after the start.",
+              "items": { "$ref": "#/$defs/act" }
+            },
+            "expect": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/expectation" } }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["check", "door", "box"],
+          "description": "Something whose name has 'door' in it, or whatever other word, leaves its place while something called 'box' is in front of it, and comes back when it is far away. The check moves the box itself.",
+          "properties": {
+            "check": { "const": "door" },
+            "door": { "type": "string", "minLength": 1 },
+            "box": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["check", "path", "is"],
+          "properties": {
+            "check": { "const": "body" },
+            "path": { "$ref": "#/$defs/path" },
+            "is": { "enum": ["dynamic", "static", "kinematic"], "description": "With collisions." }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["check", "joint", "body", "to"],
+          "description": "A joint at any path between the two. One to the world is as good as one to an object that does not move.",
+          "properties": {
+            "check": { "const": "joint" },
+            "joint": { "enum": ["fixed", "hinge", "slider", "ball"] },
+            "body": { "$ref": "#/$defs/path" },
+            "to": { "$ref": "#/$defs/path" },
+            "axis": { "$ref": "#/$defs/vec3", "description": "In the world. Both ways are the same." },
+            "through": { "$ref": "#/$defs/vec3", "description": "A point on the axis, which needs 'axis' too." },
+            "limits": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+            "motor_speed": { "type": "number", "description": "Per second, either way: degrees for a hinge." },
+            "tolerance": { "type": "number", "minimum": 0 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["check"],
+          "properties": { "check": { "const": "gravity" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["check"],
+          "description": "A dynamic ball above a tilted ramp, and a row of dominoes that can fall on each other, whatever their names.",
+          "properties": {
+            "check": { "const": "domino_run" },
+            "dominoes": { "type": "integer", "minimum": 2, "description": "How many at least. Default 3." }
+          }
+        }
+      ]
+    },
+    "seconds": { "type": "number", "minimum": 0, "maximum": 60 },
+    "act": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "press"],
+          "properties": {
+            "at": { "$ref": "#/$defs/seconds" },
+            "press": { "type": "string", "pattern": "^([A-Z0-9]|UP|DOWN|LEFT|RIGHT|ENTER)$" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "click"],
+          "properties": { "at": { "$ref": "#/$defs/seconds" }, "click": { "$ref": "#/$defs/path" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "carry", "to"],
+          "description": "The middle of the object is held there from then on, whatever else moves it.",
+          "properties": {
+            "at": { "$ref": "#/$defs/seconds" },
+            "carry": { "$ref": "#/$defs/path" },
+            "to": { "$ref": "#/$defs/vec3" }
+          }
+        }
+      ]
+    },
+    "expectation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "path", "position"],
+          "properties": {
+            "at": { "$ref": "#/$defs/seconds" },
+            "path": { "$ref": "#/$defs/path" },
+            "position": { "$ref": "#/$defs/vec3", "description": "Of its origin, in the world." },
+            "tolerance": { "type": "number", "minimum": 0, "description": "Default 0.05." }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "path", "home"],
+          "properties": {
+            "at": { "$ref": "#/$defs/seconds" },
+            "path": { "$ref": "#/$defs/path" },
+            "home": { "const": true, "description": "It is placed, turned and as large as at the start." },
+            "tolerance": { "type": "number", "minimum": 0, "description": "Default 0.05, in units." }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "path", "moved"],
+          "properties": {
+            "at": { "$ref": "#/$defs/seconds" },
+            "path": { "$ref": "#/$defs/path" },
+            "moved": { "type": "number", "minimum": 0, "description": "At least so far from where it was, for one of its points." }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "path", "turned"],
+          "properties": {
+            "at": { "$ref": "#/$defs/seconds" },
+            "path": { "$ref": "#/$defs/path" },
+            "turned": { "type": "number", "minimum": 0, "maximum": 180, "description": "Degrees from how it was." },
+            "tolerance": { "type": "number", "minimum": 0, "description": "Default 5, in degrees." }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "path", "lit"],
+          "properties": {
+            "at": { "$ref": "#/$defs/seconds" },
+            "path": { "$ref": "#/$defs/path" },
+            "lit": { "type": "boolean", "description": "Whether the light is on." }
           }
         }
       ]

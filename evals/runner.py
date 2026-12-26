@@ -37,7 +37,7 @@ from .cassette import (
     ReplayServer,
     holds_private_data,
 )
-from .checks import Observation, score, tool_stats
+from .checks import Observation, look, score, tool_stats
 from .metering import MODEL_FAILURES, MeteredProvider, RequestMetrics, path_scrubber
 from .pricing import CostBudget, find_price
 from .probe import StageProbe
@@ -159,7 +159,7 @@ async def run_scenario(
     gate = ScriptedGate(scenario.decisions, scenario.default_decision)
     stage = AuditedStage(open_stage(scenario.stage), gate)
     probe = StageProbe(stage.usd_stage)
-    before, text_before = probe.fingerprint(), stage.checkpoint()
+    before, text_before = look(probe), stage.checkpoint()
     metered: list[MeteredProvider] = []
 
     def factory(resolved: ProviderConfig) -> ChatProvider:
@@ -172,7 +172,13 @@ async def run_scenario(
     spent = budget.spent
     settings = _settings(scenario, model, config)
     session = await open_session(
-        stage, settings, approval=gate, provider_factory=factory, environ={}, sleep=sleep
+        stage,
+        settings,
+        approval=gate,
+        enable_python=scenario.python,
+        provider_factory=factory,
+        environ={},
+        sleep=sleep,
     )
     async with session:
         missing = [name for name in scenario.requires_tools if name not in session.tool_names]
@@ -219,9 +225,11 @@ async def run_scenario(
         tools=stats,
         end_reasons=tuple(result.end_reasons),
         answer=result.answer,
-        approvals=len(gate.log),
-        unapproved_writes=stage.unapproved_writes,
+        approvals=gate.changes_requested,
+        unapproved_writes=result.unapproved_writes,
         denied_batches=gate.denied_batches,
+        programs=gate.programs,
+        refusals=gate.refusals,
     )
     result.reasons = score(scenario, seen)
     result.status = Status.FAIL if result.reasons else Status.PASS

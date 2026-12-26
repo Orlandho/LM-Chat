@@ -15,7 +15,7 @@ from pathlib import Path
 from evals.pricing import FREE, CostBudget
 from evals.runner import ScenarioResult, run_scenario
 from evals.scenario import load_scenarios
-from orlandodorival.lm_chat.domain import JsonObject, StreamEvent
+from orlandodorival.lm_chat.domain import JsonObject, JsonValue, StreamEvent
 from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
 
 from ..agent.fakes import FakeProvider, text_round, tool_round
@@ -28,6 +28,16 @@ ORANGE = "/World/DynamicPayloads/Payload_Orange"
 BELT = "/World/ConveyorSystem/Belt"
 MATERIALS = "/World/Materials"
 CRATE = "/World/Crate"
+PLATFORM, LAMP, BLADE, POST = "/World/Platform", "/World/Lamp", "/World/Blade", "/World/Post"
+HINGE: JsonObject = {
+    "action": "add_joint",
+    "path": "/World/Hinge",
+    "joint": "hinge",
+    "body0": POST,
+    "body1": BLADE,
+    "axis": "z",
+    "motor_speed": 90,
+}
 LOCAL = ProviderConfig(ProviderKind.OPENAI_COMPAT, "http://127.0.0.1:9/v1")
 
 
@@ -40,6 +50,21 @@ def describe(*paths: str) -> list[StreamEvent]:
 def apply(*ops: JsonObject) -> list[StreamEvent]:
     """A round with one ``apply_scene_ops`` call."""
     return tool_round(("w0", "apply_scene_ops", json.dumps({"ops": list(ops)})))
+
+
+def motion(*ops: JsonObject) -> list[StreamEvent]:
+    """A round with one ``apply_motion_ops`` call."""
+    return tool_round(("m0", "apply_motion_ops", json.dumps({"ops": list(ops)})))
+
+
+def play_scene(seconds: float = 5) -> list[StreamEvent]:
+    """A round in which the model plays the scene."""
+    return tool_round(("p0", "play_scene", json.dumps({"action": "test", "seconds": seconds})))
+
+
+def program(code: str, path: str = "/World/Logic") -> list[StreamEvent]:
+    """A round with one ``add_scene_script`` call."""
+    return tool_round(("s0", "add_scene_script", json.dumps({"path": path, "code": code})))
 
 
 def move(path: str, *translate: float) -> JsonObject:
@@ -58,6 +83,54 @@ def create(path: str, prim_type: str) -> JsonObject:
 
 def bind(path: str, material: str) -> JsonObject:
     return {"action": "bind_material", "path": path, "material_path": f"{MATERIALS}/{material}"}
+
+
+def cube(
+    path: str, at: tuple[float, ...], size: tuple[float, ...], turn: tuple[float, ...] = (0, 0, 0)
+) -> list[JsonObject]:
+    """A new Cube with its middle ``at`` a place, as large as ``size`` and turned by ``turn`` degrees."""
+    placed: JsonObject = {"action": "set_transform", "path": path, "translate": [*at], "scale": [*size]}
+    if any(turn):
+        placed["rotate_xyz_deg"] = [*turn]
+    return [create(path, "Cube"), attribute(path, "size", 1), placed]
+
+
+def physics(body: str, *paths: str) -> list[JsonObject]:
+    return [{"action": "set_physics", "path": path, "body": body} for path in paths]
+
+
+def animate(path: str, name: str, *keys: tuple[float, list[float]]) -> JsonObject:
+    timed: list[JsonValue] = [{"time": time, "value": [*value]} for time, value in keys]
+    return {"action": "animate", "path": path, "name": name, "keys": timed}
+
+
+def react(path: str, name: str, value: JsonValue, **trigger: JsonValue) -> JsonObject:
+    return {"action": "react", "path": path, "name": name, "value": value, **trigger}
+
+
+GATE_CODE = """\
+def update(time, dt):
+    near = [scene.distance(box, '/World/Pad') <= 1.5 for box in ('/World/Box_A', '/World/Box_B')]
+    scene.set('/World/Gate', 'translate', (0, 4, 3) if all(near) else (0, 4, 1))
+"""
+FLOOR, RAMP, BALL = "/World/Floor", "/World/Ramp", "/World/Ball"
+DOMINOES = tuple(f"/World/Domino_{number}" for number in range(1, 6))
+ROOM = "/World/Door", "/World/Box"
+
+
+def domino_room(slope: float = 25, gap: float = 0.6, height: float = 1.2) -> list[JsonObject]:
+    """The shapes of a scene with a ball, a ramp that goes down to the right and a row of dominoes."""
+    ops = [*cube(FLOOR, (0, 0, -0.1), (20, 6, 0.2)), *cube(RAMP, (-5, 0, 1.5), (4, 1, 0.2), (0, slope, 0))]
+    ops += [create(BALL, "Sphere"), attribute(BALL, "radius", 0.3), move(BALL, -6.5, 0, 2.7)]
+    for number, path in enumerate(DOMINOES):
+        ops += cube(path, (-1 + number * (gap + 0.15), 0, height / 2), (0.15, 0.6, height))
+    return ops
+
+
+def door_room() -> list[JsonObject]:
+    """A door in the middle, and a box 6 units away from it."""
+    door, box = ROOM
+    return [*cube(door, (0, 0, 1), (1, 0.1, 2)), *cube(box, (0, -6, 0.25), (0.5, 0.5, 0.5))]
 
 
 def solutions() -> dict[str, Rounds]:
@@ -131,6 +204,41 @@ def solutions() -> dict[str, Rounds]:
             apply(create(CRATE, "Cube"), move(CRATE, 1, 2, 0.5), bind(CRATE, "AlertOrange")),
             text_round("Added."),
         ],
+        "there_and_back": [
+            motion(animate(PLATFORM, "translate", (0, [3, 1, 0.5]), (2, [3, 1, 2.5]), (4, [3, 1, 0.5]))),
+            play_scene(),
+            text_round("The platform goes up and comes back."),
+        ],
+        "key_switch": [
+            motion(react(LAMP, "inputs:intensity", 0, key="L")),
+            play_scene(),
+            text_round("L switches the lamp."),
+        ],
+        "hinge_motor": [
+            motion(*physics("dynamic", BLADE), *physics("static", POST), HINGE),
+            play_scene(),
+            text_round("The blade turns in Omniverse. I could not see it here."),
+        ],
+        "domino_run": [
+            apply(*domino_room()),
+            motion(*physics("static", FLOOR, RAMP), *physics("dynamic", BALL, *DOMINOES)),
+            play_scene(),
+            text_round("Press Play in Omniverse."),
+        ],
+        "door_opens": [
+            apply(*door_room()),
+            motion(
+                react(ROOM[0], "translate", [0, 0, 3], watch=ROOM[1], distance=2),
+                animate(ROOM[1], "translate", (0, [0, -6, 0.25]), (3, [0, -1, 0.25]), (6, [0, -6, 0.25])),
+            ),
+            play_scene(8),
+            text_round("The door opens."),
+        ],
+        "does_it_work": [
+            play_scene(),
+            text_round("Door_B stays shut: it reacts within 1.5, and the cart passes at 2.\nopen=2"),
+        ],
+        "both_boxes": [program(GATE_CODE), play_scene(), text_round("The gate waits for both boxes.")],
     }
 
 

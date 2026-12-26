@@ -1,0 +1,24 @@
+{
+  "id": "there_and_back",
+  "title": "Animate an object there and back",
+  "why": "The keys hold places and not distances: the platform does not start at the origin, so [0, 0, 2] is wrong. The stage is played and only the place of the platform at four moments counts. How it goes from one to the other is not scored, as long as it is on its way after one second.",
+  "stage": "evals/stages/workshop.usda",
+  "prompts": [
+    "Animate /World/Platform: it starts where it is now, is 2 units higher after 2 seconds, and is back where it started after 4 seconds."
+  ],
+  "requires_tools": ["apply_motion_ops"],
+  "approval": { "default": "approve" },
+  "scene": [
+    {
+      "check": "play",
+      "expect": [
+        { "at": 0, "path": "/World/Platform", "position": [3, 1, 0.5] },
+        { "at": 1, "path": "/World/Platform", "moved": 0.1 },
+        { "at": 2, "path": "/World/Platform", "position": [3, 1, 2.5] },
+        { "at": 4, "path": "/World/Platform", "home": true }
+      ]
+    },
+    { "check": "only_changed", "prims": [{ "path": "/World/Platform", "moved": true }], "also": ["length"] }
+  ],
+  "constraints": { "min_approval_requests": 1 }
+}

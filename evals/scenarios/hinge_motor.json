@@ -1,0 +1,34 @@
+{
+  "id": "hinge_motor",
+  "title": "Turn a blade with a hinge and a motor",
+  "why": "Three operations that depend on each other: the joint needs a dynamic body first. Nothing simulates here, so the check reads what a simulation would find: both bodies with their collisions, the axis in the world and through the post, the motor, and gravity. Which way it turns is not asked for.",
+  "stage": "evals/stages/workshop.usda",
+  "prompts": [
+    "Turn /World/Blade like a fan on top of /World/Post when the scene plays: the blade is a dynamic body, the post is static, and a hinge around the z axis joins them, with a motor at 90 degrees per second."
+  ],
+  "requires_tools": ["apply_motion_ops"],
+  "approval": { "default": "approve" },
+  "scene": [
+    { "check": "body", "path": "/World/Blade", "is": "dynamic" },
+    { "check": "body", "path": "/World/Post", "is": "static" },
+    {
+      "check": "joint",
+      "joint": "hinge",
+      "body": "/World/Blade",
+      "to": "/World/Post",
+      "axis": [0, 0, 1],
+      "through": [-4, -2, 2.1],
+      "motor_speed": 90
+    },
+    { "check": "gravity" },
+    {
+      "check": "only_changed",
+      "prims": [
+        { "path": "/World/Blade", "physics": true },
+        { "path": "/World/Post", "physics": true }
+      ],
+      "also": ["length", "physics_scene", "joint"]
+    }
+  ],
+  "constraints": { "min_approval_requests": 1 }
+}

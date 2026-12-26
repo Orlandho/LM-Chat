@@ -1,0 +1,27 @@
+{
+  "id": "key_switch",
+  "title": "Switch a lamp with a key",
+  "why": "A state that each press changes. The scripted user presses the key twice, and the lamp must be off and then on again: by its intensity, its color or its visibility. The answer is not scored.",
+  "stage": "evals/stages/workshop.usda",
+  "prompts": [
+    "Make the key L the switch of the lamp /World/Lamp while the scene plays: one press turns it off, and the next press turns it on again."
+  ],
+  "requires_tools": ["apply_motion_ops"],
+  "approval": { "default": "approve" },
+  "scene": [
+    {
+      "check": "play",
+      "user": [
+        { "at": 1, "press": "L" },
+        { "at": 5, "press": "L" }
+      ],
+      "expect": [
+        { "at": 0.9, "path": "/World/Lamp", "lit": true },
+        { "at": 4.9, "path": "/World/Lamp", "lit": false },
+        { "at": 9, "path": "/World/Lamp", "lit": true }
+      ]
+    },
+    { "check": "only_changed", "prims": [{ "path": "/World/Lamp", "reacts": true }], "also": ["length"] }
+  ],
+  "constraints": { "min_approval_requests": 1 }
+}

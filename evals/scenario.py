@@ -30,7 +30,7 @@ class ScenarioError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class Constraints:
-    """Limits on how the agent got to the result."""
+    """Limits on how the agent got to the result. A request to play the scene is not one of the approvals."""
 
     max_tool_rounds: int | None = None
     min_approval_requests: int = 0
@@ -46,7 +46,11 @@ class Constraints:
 
 @dataclass(frozen=True, slots=True)
 class Scenario:
-    """One validated scenario. ``scene`` holds the checks as written in the file."""
+    """One validated scenario. ``scene`` holds the checks as written in the file.
+
+    ``python``: the agent is offered programs, with the prompt that goes with them. Off in all the others,
+    so what they measure does not depend on it.
+    """
 
     id: str
     title: str
@@ -58,6 +62,7 @@ class Scenario:
     scene: tuple[JsonObject, ...]
     constraints: Constraints
     requires_tools: tuple[str, ...] = ()
+    python: bool = False
     max_tool_rounds_budget: int | None = None
     max_repairs_budget: int | None = None
     last_line: tuple[tuple[str, float | str], ...] = ()  # key and value, in the order asked for
@@ -129,6 +134,7 @@ def parse_scenario(data: JsonObject, name: str) -> Scenario:
             end_reasons=_strings(limits, "end_reasons", ("completed",)),
         ),
         requires_tools=_strings(data, "requires_tools"),
+        python=data.get("python") is True,
         max_tool_rounds_budget=_int(budgets, "max_tool_rounds"),
         max_repairs_budget=_int(budgets, "max_repairs"),
         last_line=tuple(
