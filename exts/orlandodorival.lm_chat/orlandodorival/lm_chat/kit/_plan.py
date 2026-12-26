@@ -141,7 +141,7 @@ class Item:
 
     @property
     def widgets(self) -> int:
-        """How many omni.ui widgets the window makes for it, folded."""
+        """How many omni.ui widgets the window makes for it, folded, without the spacers."""
         if self.shape is Shape.CARD:
             return CARD_WIDGETS
         return 1 if self.message is None else answer_widgets(self.message)

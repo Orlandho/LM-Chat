@@ -61,7 +61,7 @@ from . import _clipboard
 from ._display import CHARACTER_PX, displayable, fitted
 from ._markdown import Look, Segment, kept
 from ._plan import Canvas, Item, Shape, TranscriptPlan
-from ._sight import IntoSight, TooHigh
+from ._sight import Drawn, IntoSight, TooHigh
 from ._theme import COPY_ICON, SETTINGS_ICON, STYLE, WINDOW_STYLE
 from .approval import ApprovalCard
 from .problems import ProblemCards
@@ -138,11 +138,13 @@ class _Text:
             self._add_segments(item.segments, item.blocks[-1].style)
 
     def _draw_card(self) -> None:
-        with ui.Stack(ui.Direction.RIGHT_TO_LEFT, height=0, spacing=_GAP):
+        # No Direction.RIGHT_TO_LEFT: that is only the order, and what is left over stays at the right.
+        with ui.HStack(height=0, spacing=_GAP):
+            ui.Spacer()
+            self._draw_copy()
             with ui.ZStack(width=ui.Percent(_CARD_WIDTH), height=0):
                 ui.Rectangle(name="user")
                 self._add_segments(self._item.segments, "user")
-            self._draw_copy()
 
     def _draw_answer(self) -> None:
         with ui.VStack(height=0, spacing=2):
@@ -331,7 +333,7 @@ class _TranscriptCanvas(Canvas):
         self._into_sight = IntoSight(cast(Any, self._scroll), content, next_frame)
         with content:
             self._column = ui.VStack(height=0, spacing=10, identifier="lm_chat_transcript")
-            self.problems = ProblemCards(try_again, on_fix, self._into_sight.bring)
+            self.problems = ProblemCards(try_again, on_fix, self._bring_problem)
             self._card_room = ui.VStack(height=0, visible=False)
         self._width = width
         self._drawn: dict[Item, _Text | _Fold] = {}
@@ -342,6 +344,7 @@ class _TranscriptCanvas(Canvas):
     def clear(self) -> None:
         """See ``Canvas.clear``."""
         self._column.clear()
+        self._column.visible = False  # else omni.ui may keep the room of what was there
         for drawn in self._drawn.values():
             drawn.destroy()
         self._drawn.clear()
@@ -349,6 +352,7 @@ class _TranscriptCanvas(Canvas):
 
     def add(self, item: Item) -> None:
         """See ``Canvas.add``."""
+        self._column.visible = True
         with self._column:
             drawn = _Fold(item, self._width) if item.folds else _Text(item, self._on_copy)
         self._drawn[item] = drawn
@@ -360,6 +364,13 @@ class _TranscriptCanvas(Canvas):
     def changed(self, item: Item) -> None:
         """See ``Canvas.changed``."""
         self._drawn[item].changed()
+
+    def _bring_problem(self, card: Drawn, too_high: TooHigh) -> None:
+        """Scroll to the card of a problem. A question comes first, unless the user unfolds the details."""
+        if self._card is None or too_high is TooHigh.STAY:
+            self._into_sight.bring(card, too_high)
+        elif self.card_in_sight:
+            self._into_sight.bring(self._card.widget, TooHigh.START)
 
     def _on_copy(self, drawn: _Text) -> None:
         if not self._copy(drawn.message):

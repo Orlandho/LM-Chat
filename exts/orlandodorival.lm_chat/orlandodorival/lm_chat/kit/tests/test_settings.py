@@ -284,6 +284,13 @@ class TestSettings(omni.kit.test.AsyncTestCase):
         self._assert_the_question_is_in_sight()
         await click_in_settings("Button", "cancel")
 
+        scroll.scroll_y = 0  # the row of the question is out of sight
+        await ui_test.human_delay(10)
+        await press("apply")
+        await ui_test.human_delay(20)
+        self._assert_the_question_is_in_sight()
+        await click_in_settings("Button", "cancel")
+
         await click_tab(Tab.LIMITS)
         await press("apply")
         await ui_test.human_delay(20)

@@ -60,6 +60,7 @@ _TRY_AGAIN = _path("Button", "lm_chat_try_again")
 _OPEN_SETTINGS = _path("Button", "lm_chat_open_settings")
 _DETAILS = _path("CollapsableFrame", "lm_chat_problem_fold")
 _CARD = _path("ZStack", "lm_chat_problem")
+_SCROLL = _path("ScrollingFrame", "lm_chat_transcript_scroll")
 
 
 class _YesGate(ApprovalGate):
@@ -206,13 +207,17 @@ class TestProblemCards(omni.kit.test.AsyncTestCase):
             )
         self._assert_in_sight(_widgets(_CARD)[-1])
 
+        scroll = ui_test.find(_SCROLL).widget
+        end = scroll.scroll_y_max
+        height = sum(card.computed_height for card in _widgets(_CARD))
         self._window.show_problems([])
         await ui_test.human_delay(10)
         self.assertEqual(_widgets(_CARD), [])
+        self.assertLessEqual(scroll.scroll_y_max, end - height)  # they leave no room behind
 
     def _assert_in_sight(self, widget: Any) -> None:  # noqa: ANN401 - omni has no stubs
         """All of ``widget`` is in the part of the chat that can be seen."""
-        scroll = ui_test.find(_path("ScrollingFrame", "lm_chat_transcript_scroll")).widget
+        scroll = ui_test.find(_SCROLL).widget
         self.assertGreater(widget.computed_height, 0)
         self.assertGreaterEqual(widget.screen_position_y, scroll.screen_position_y - 1)
         bottom = scroll.screen_position_y + scroll.computed_height
@@ -237,12 +242,25 @@ class TestProblemCards(omni.kit.test.AsyncTestCase):
             await ui_test.human_delay(20)
             self._assert_in_sight(ui_test.find(_CARD).widget)
 
-        scroll = ui_test.find(_path("ScrollingFrame", "lm_chat_transcript_scroll")).widget
+        scroll = ui_test.find(_SCROLL).widget
         scroll.scroll_y = 0
         await ui_test.human_delay(20)
         handle.width = 450
         await ui_test.human_delay(20)
         self.assertAlmostEqual(scroll.scroll_y, 0, delta=1)  # the user reads what is above
+
+    async def test_a_card_that_comes_behind_the_settings_is_in_sight_after_them(self) -> None:
+        """As when the user applies a server that does not answer, and goes back to a long chat."""
+        self._window.show_messages([Message.user(_LONG), Message.assistant(_LONG)] * 6)
+        await ui_test.human_delay(20)
+        self._window.open_settings(Tab.MODEL)
+        await ui_test.human_delay(20)
+        self._window.show_problems([Problem("No server.", "detail", Tab.MODEL, Retry.CONNECTION)])
+        await ui_test.human_delay(20)
+        self._window.close_settings()
+        await ui_test.human_delay(20)
+        self._assert_in_sight(ui_test.find(_CARD).widget)
+        self._assert_in_sight(ui_test.find(_TRY_AGAIN).widget)
 
     async def test_no_server_in_the_window_of_the_extension(self) -> None:
         """The message is back in the prompt. "Try again" sends it once the server is there."""
