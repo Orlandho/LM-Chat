@@ -615,13 +615,17 @@ _TRANSFORM_WORDS = re.compile(r"(?!xformop).*(?:position|location|translat|rotat
 _TRANSFORM_HINT = f"to move, turn or resize an object, '{ATTRIBUTE}' is {', '.join(TRANSFORM_FIELDS)}"
 
 
-def hint_for(op: SceneOp) -> str:
-    """What to send in place of ``op``, which failed, if its words show what it was for. Else empty."""
+def hint_for(op: SceneOp, reason: str) -> str:
+    """What to send in place of ``op``, which failed for ``reason``, if that shows what it was for."""
+    if reason.startswith("prim not found"):
+        return "create_prim makes a new one, and find_prims finds the path of one that exists"
     match op:
         case SetAttribute(name=word) | CreatePrim(prim_type=word):
             return _PHYSICS_HINT if _PHYSICS_WORDS.search(word.casefold()) else ""
         case Animate(name=word) | React(name=word) if word not in TRANSFORM_FIELDS:
-            return _TRANSFORM_HINT if _TRANSFORM_WORDS.match(word.casefold()) else ""
+            # Such as "open" for a door, or "position".
+            made_up = reason.startswith("attribute not found") and not word.startswith("xformOp")
+            return _TRANSFORM_HINT if made_up or _TRANSFORM_WORDS.match(word.casefold()) else ""
         case _:
             return ""
 
@@ -638,9 +642,24 @@ def _check_op_fields(raw: JsonObject, kind: str, where: str) -> None:
         parts.append(f"missing {', '.join(missing)}")
     if unknown:
         parts.append(f"unknown {_field_names(unknown)}")
-        if any(_PHYSICS_WORDS.search(name.casefold()) for name in unknown):
+        physics = [name for name in unknown if _PHYSICS_WORDS.search(name.casefold())]
+        parts.extend(_where_they_go([name for name in unknown if name not in physics]))
+        if physics:
             parts.append(_PHYSICS_HINT)
     raise ToolArgumentError("; ".join(parts))
+
+
+def _where_they_go(unknown: Sequence[str]) -> list[str]:
+    """Which other action takes the fields ``unknown``, for those of a single one that places or moves a prim.
+
+    Small models send the place and the size of a new prim with ``create_prim``.
+    """
+    found: dict[str, list[str]] = {}
+    for name in unknown:
+        kinds = [kind for kind, fields in _OP_FIELDS.items() if name in (*fields[0], *fields[1])]
+        if len(kinds) == 1 and kinds[0] in ("set_transform", *MOTION_ACTIONS):
+            found.setdefault(kinds[0], []).append(name)
+    return [f"for {', '.join(names)} send another operation, {kind}" for kind, names in found.items()]
 
 
 def _old_action_fault(raw: JsonObject, index: int, where: str, tool: str) -> str:

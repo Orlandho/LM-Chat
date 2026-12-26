@@ -40,6 +40,7 @@ from .usd_logic import (
     too_near,
 )
 from .usd_physics import meet_at, nothing_holds, physics_of, plan_joint, plan_physics, static_group
+from .usd_physics_check import check_physics
 
 _MAX_KEYED = 4  # attributes of one prim that ``motion_of`` names
 
@@ -102,10 +103,11 @@ def motion_report(stage: Usd.Stage, ops: Sequence[SceneOp]) -> tuple[tuple[str, 
     """What a batch that was applied left ready, one line for each prim, and why something may not move."""
     ready: dict[str, str] = {}
     fall: list[Usd.Prim] = []
+    physics: list[Usd.Prim] = []
     meetings: dict[str, Near] = {}
     for op in ops:
         if isinstance(op, SetLength):
-            ready["the scene"] = f"it lasts {op.seconds:g} s"
+            ready["the scene"] = f"it lasts {_length_of(stage):g} s"  # a later operation can make it longer
             continue
         path = _result_path(op)
         prim = stage.GetPrimAtPath(path) if path else None
@@ -117,8 +119,10 @@ def motion_report(stage: Usd.Stage, ops: Sequence[SceneOp]) -> tuple[tuple[str, 
         elif not isinstance(op, Animate):
             lines = tuple(line for line in lines if not line.startswith(("animated", "reacts")))
         ready[path] = "; ".join(lines) or static_group(prim) or "it does not move by itself now"
-        if isinstance(op, SetPhysics) and simulated_body(prim) == prim:  # a later operation can change it
-            fall.append(prim)
+        if isinstance(op, SetPhysics):
+            physics.append(prim)
+            if simulated_body(prim) == prim:  # a later operation can change it
+                fall.append(prim)
         reaction = reaction_at(prim) if isinstance(op, React) else None
         if reaction is not None and isinstance(reaction.trigger, Near):
             meetings[path] = reaction.trigger
@@ -128,6 +132,8 @@ def motion_report(stage: Usd.Stage, ops: Sequence[SceneOp]) -> tuple[tuple[str, 
             "nothing holds the dynamic bodies, so they fall forever: give the floor set_physics with body "
             "static"
         )
+    elif physics:
+        warnings.extend(check_physics(stage, physics))
     if "the scene" in ready:
         warnings.extend(_keys_after_the_end(stage))
     movers = _what_moves(stage) if meetings else None
@@ -137,11 +143,15 @@ def motion_report(stage: Usd.Stage, ops: Sequence[SceneOp]) -> tuple[tuple[str, 
     return tuple(f"{path}: {text}" for path, text in ready.items()), tuple(warnings)
 
 
+def _length_of(stage: Usd.Stage) -> float:
+    return (stage.GetEndTimeCode() - stage.GetStartTimeCode()) / stage.GetTimeCodesPerSecond()
+
+
 def _keys_after_the_end(stage: Usd.Stage) -> list[str]:
     start, end, rate = stage.GetStartTimeCode(), stage.GetEndTimeCode(), stage.GetTimeCodesPerSecond()
     late = [
         (codes[-1], str(prim.GetPath()))
-        for prim in moving_prims(stage)
+        for prim in (stage.Traverse() if has_keys(stage) else ())
         for _, codes in keyed_attributes(prim)
         if codes[-1] > end
     ]

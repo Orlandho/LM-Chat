@@ -239,6 +239,7 @@ class _Report:
         self.user = user
         self.elapsed = 0.0  # seconds that the logic ran
         self.changed: dict[str, None] = {}  # the attributes that the logic wrote, each once
+        self.never_started: tuple[str, ...] = ()
         self.simulated = False
 
 
@@ -407,6 +408,7 @@ class Playback(ScenePlay):
         """Keep what the logic changed for ``play``, before it is put back."""
         if self._watched is not None and self._player is not None:
             self._watched.changed.update(dict.fromkeys(self._player.changed()))
+            self._watched.never_started = self._player.never_started()
 
     # ------------------------------------------------------------------ a program that came with the scene
 
@@ -594,6 +596,7 @@ class Playback(ScenePlay):
             await self._timeline.next_frame()  # the engine puts the bodies back in this one
         problems = report.problems
         self._add_not_run(report)
+        problems.extend(report.never_started[:MAX_TOLD])
         if simulates and played and not report.simulated:
             problems.append(_ENGINE_DID_NOT_RUN)
         if why:

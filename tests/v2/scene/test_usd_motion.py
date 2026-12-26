@@ -29,9 +29,7 @@ from .motion_helpers import Stage, author
 
 BALL, FLOOR, DOOR = "/World/Ball", "/World/Floor", "/World/Door"
 DYNAMIC, STATIC, KINEMATIC, NONE = PhysicsBody
-FALLS = (
-    "nothing holds the dynamic bodies, so they fall forever: give the floor set_physics with body static",
-)
+FALLS = "nothing holds the dynamic bodies, so they fall forever: give the floor set_physics with body static"
 UP = ((0, 0, 0), (0, 1, 0))
 
 
@@ -54,6 +52,11 @@ def report(usd: UsdApi, stage: Stage, *ops: MotionOp | SetScript) -> tuple[tuple
     """What the result of a batch says."""
     author(usd, stage, *ops)
     return usd.motion.motion_report(stage, ops)
+
+
+def falls(usd: UsdApi, stage: Stage, *ops: MotionOp | SetScript) -> bool:
+    """Whether a batch says that something falls forever."""
+    return FALLS in report(usd, stage, *ops)[1]
 
 
 # ------------------------------------------------------------------------------------ one prim
@@ -180,29 +183,110 @@ def test_what_is_not_there_any_more_and_the_other_operations_are_left_out(usd: U
 
 
 def test_a_body_with_nothing_below_it_falls_forever(usd: UsdApi, stage: Stage) -> None:
-    assert report(usd, stage, SetPhysics(BALL, DYNAMIC))[1] == FALLS
+    assert falls(usd, stage, SetPhysics(BALL, DYNAMIC))
     # What falls too holds nothing.
-    assert report(usd, stage, SetPhysics(DOOR, DYNAMIC))[1] == FALLS
+    assert falls(usd, stage, SetPhysics(DOOR, DYNAMIC))
     # Nor does an object that only looks like a floor.
-    assert report(usd, stage, SetPhysics(FLOOR, STATIC), SetPhysics(BALL, DYNAMIC))[1] == ()
-    assert report(usd, stage, SetPhysics(FLOOR, NONE), SetPhysics(BALL, DYNAMIC))[1] == FALLS
+    assert not falls(usd, stage, SetPhysics(FLOOR, STATIC), SetPhysics(BALL, DYNAMIC))
+    assert falls(usd, stage, SetPhysics(FLOOR, NONE), SetPhysics(BALL, DYNAMIC))
     # A lift that moves only as it is told does hold them.
-    assert report(usd, stage, SetPhysics(FLOOR, KINEMATIC), SetPhysics(BALL, DYNAMIC))[1] == ()
+    assert not falls(usd, stage, SetPhysics(FLOOR, KINEMATIC), SetPhysics(BALL, DYNAMIC))
 
 
 def test_the_warning_is_for_a_batch_that_makes_something_fall(usd: UsdApi, stage: Stage) -> None:
     author(usd, stage, SetPhysics(BALL, DYNAMIC))
-    assert report(usd, stage, SetPhysics(DOOR, KINEMATIC), SetPhysics(DOOR, NONE))[1] == ()
-    assert report(usd, stage, SetPhysics(DOOR, DYNAMIC), SetPhysics(DOOR, NONE))[1] == ()
+    assert not falls(usd, stage, SetPhysics(DOOR, KINEMATIC), SetPhysics(DOOR, NONE))
+    assert not falls(usd, stage, SetPhysics(DOOR, DYNAMIC), SetPhysics(DOOR, NONE))
 
 
 def test_what_hangs_on_a_joint_does_not_fall_forever(usd: UsdApi, stage: Stage) -> None:
     """A pendulum has no floor, and a chain hangs from its first body."""
     bodies = (SetPhysics(BALL, DYNAMIC), SetPhysics(DOOR, DYNAMIC))
-    assert report(usd, stage, *bodies, AddJoint("/World/B", JointKind.BALL, BALL, DOOR))[1] == FALLS
-    assert report(usd, stage, *bodies, AddJoint("/World/A", JointKind.HINGE, DOOR))[1] == ()
+    assert falls(usd, stage, *bodies, AddJoint("/World/B", JointKind.BALL, BALL, DOOR))
+    assert not falls(usd, stage, *bodies, AddJoint("/World/A", JointKind.HINGE, DOOR))
     usd.UsdGeom.Cube.Define(stage, "/World/Loose")
-    assert report(usd, stage, SetPhysics("/World/Loose", DYNAMIC))[1] == FALLS
+    assert falls(usd, stage, SetPhysics("/World/Loose", DYNAMIC))
+
+
+# ------------------------------------------------------------------------------------ before it plays
+
+INSIDE = (
+    "these start inside something, and the simulation throws them out: {}. Move them, or make them smaller: "
+    "a new Cube is 2 units wide"
+)
+THROUGH = (
+    "these have no physics, so the bodies go through them: {}. Give body static to what must hold or stop "
+    "them"
+)
+
+
+@pytest.fixture
+def room(usd: UsdApi, stage: Stage) -> Stage:
+    """The three objects with a floor of 20 x 20 x 0.2 at 0, and the others above it, 5 apart."""
+    for path, place, scale in (
+        (FLOOR, (0, 0, 0), (10, 10, 0.1)),
+        (BALL, (0, 0, 1.1), (1, 1, 1)),
+        (DOOR, (5, 0, 1.1), (0.1, 0.5, 1)),
+    ):
+        api = usd.UsdGeom.XformCommonAPI(stage.GetPrimAtPath(path))
+        api.SetTranslate(place)
+        api.SetScale(scale)
+    usd.UsdGeom.SetStageUpAxis(stage, "Z")
+    return stage
+
+
+def test_what_starts_deep_inside_something_is_said_by_the_batch_that_makes_them_collide(
+    usd: UsdApi, room: Stage
+) -> None:
+    door = usd.UsdGeom.XformCommonAPI(room.GetPrimAtPath(DOOR))
+    ready = SetPhysics(FLOOR, STATIC), SetPhysics(BALL, DYNAMIC), SetPhysics(DOOR, DYNAMIC)
+    assert report(usd, room, *ready)[1] == ()
+    door.SetTranslate((5, 0, 0.5))  # as for a cube of 1: it goes down to -0.5
+    assert report(usd, room, *ready)[1] == (INSIDE.format(f"{DOOR} (0.6 in {FLOOR})"),)
+    assert report(usd, room, SetPhysics(BALL, DYNAMIC))[1] == ()  # another one: it was told before
+    assert report(usd, room, SetPhysics(FLOOR, STATIC))[1] == (INSIDE.format(f"{DOOR} (0.6 in {FLOOR})"),)
+    door.SetTranslate((5, 0, 0.9))  # a little is no harm
+    assert report(usd, room, *ready)[1] == ()
+    door.SetTranslate((5, 0, 0.5))
+    assert report(usd, room, *ready, SetPhysics(DOOR, STATIC))[1] == ()  # nothing throws a static one
+
+
+def test_a_ball_next_to_a_tilted_ramp_is_not_inside_it(usd: UsdApi, room: Stage) -> None:
+    """Its box is, and so is it in the box of the ramp along the axes of the world."""
+    ramp = usd.UsdGeom.Cube.Define(room, "/World/Ramp").GetPrim()
+    api = usd.UsdGeom.XformCommonAPI(ramp)
+    api.SetScale((3, 1, 0.1))
+    api.SetRotate((0, 45, 0))
+    api.SetTranslate((0, 0, 3))
+    ball = usd.UsdGeom.XformCommonAPI(room.GetPrimAtPath(BALL))
+    ops = SetPhysics("/World/Ramp", STATIC), SetPhysics(DOOR, STATIC), SetPhysics(FLOOR, STATIC)
+    ball.SetTranslate((0.8, 0, 3.8))  # 1.13 above its middle, and it is 1.1 when they touch
+    assert report(usd, room, *ops, SetPhysics(BALL, DYNAMIC))[1] == ()
+    ball.SetTranslate((0.2, 0, 3.2))
+    assert report(usd, room, SetPhysics(BALL, DYNAMIC))[1] == (
+        INSIDE.format(f"{BALL} (0.817 in /World/Ramp)"),
+    )
+
+
+def test_what_a_joint_holds_can_be_inside_the_other_one(usd: UsdApi, room: Stage) -> None:
+    usd.UsdGeom.XformCommonAPI(room.GetPrimAtPath(DOOR)).SetTranslate((0, 0, 1.1))
+    ops = SetPhysics(FLOOR, STATIC), SetPhysics(BALL, DYNAMIC), SetPhysics(DOOR, DYNAMIC)
+    assert "these start inside something" in report(usd, room, *ops)[1][0]
+    author(usd, room, AddJoint("/World/Hinge", JointKind.HINGE, DOOR, BALL))
+    assert report(usd, room, *ops)[1] == ()
+
+
+def test_shapes_without_physics_are_named_while_something_can_go_through_them(
+    usd: UsdApi, room: Stage
+) -> None:
+    assert report(usd, room, SetPhysics(FLOOR, STATIC))[1] == ()  # nothing falls
+    ramp = usd.UsdGeom.Cube.Define(room, "/World/Ramp")
+    ramp.GetPrim().GetAttribute("size").Set(0.1)
+    assert report(usd, room, SetPhysics(BALL, DYNAMIC))[1] == (THROUGH.format(f"{DOOR}, /World/Ramp"),)
+    author(usd, room, SetPhysics(DOOR, KINEMATIC))
+    ramp.MakeInvisible()  # a zone that only a reaction looks at
+    usd.UsdGeom.Cube.Define(room, f"{BALL}/Handle")  # a part of the ball that only shows
+    assert report(usd, room, SetPhysics(FLOOR, STATIC))[1] == ()
 
 
 def test_the_length_is_said_with_the_animation_that_it_cuts(usd: UsdApi, stage: Stage) -> None:
@@ -212,6 +296,16 @@ def test_the_length_is_said_with_the_animation_that_it_cuts(usd: UsdApi, stage: 
     ready, warnings = report(usd, stage, SetLength(5))
     assert ready == ("the scene: it lasts 5 s",)
     assert warnings == (f"the animation of {BALL} goes on until 8 s, and the scene ends before that",)
+
+
+def test_the_length_is_that_of_the_scene_after_all_of_the_batch(usd: UsdApi, stage: Stage) -> None:
+    walk = Animate(BALL, "translate", (0, 8), ((0, 0, 0), (8, 0, 0)))
+    assert report(usd, stage, SetLength(3), walk)[0][0] == "the scene: it lasts 8 s"
+
+
+def test_an_animation_of_a_value_is_cut_too(usd: UsdApi, stage: Stage) -> None:
+    grows = Animate(BALL, "radius", (0, 8), (1, 2))
+    assert "goes on until 8 s" in report(usd, stage, grows, SetLength(5))[1][0]
 
 
 def test_what_needs_a_simulation(usd: UsdApi, stage: Stage) -> None:
@@ -301,7 +395,7 @@ def test_solid_objects_never_come_nearer_than_they_touch(usd: UsdApi, stage: Sta
     place(usd, stage, BALL, 10)
     react = React(DOOR, BALL, 1.5, "size", 4)
     solid = (SetPhysics(BALL, DYNAMIC), SetPhysics(DOOR, STATIC))
-    _, (warning,) = report(usd, stage, *solid, react)
+    *_, warning = report(usd, stage, *solid, react)[1]
     assert "collide when their middles are 2 apart, so they never come within 1.5" in warning
     assert report(usd, stage, React(DOOR, BALL, 2, "size", 4))[1] == ()
     author(usd, stage, SetPhysics(DOOR, NONE))

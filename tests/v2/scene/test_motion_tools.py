@@ -145,10 +145,10 @@ async def test_the_executor_asks_once_for_each_step_and_the_door_opens() -> None
         return await prepared.run() if isinstance(prepared, ReadyCall) else prepared
 
     still = await call("play_scene", {"seconds": 1})
-    assert still.text == "the scene played for 1 s.\nNOTHING MOVED."
+    assert still.text.startswith("the scene played for 1 s.\nNOTHING MOVED: no object has physics")
     await call("apply_scene_ops", BUILD)
     moving = await call("apply_motion_ops", {"ops": [ROLL, OPEN]})
-    assert "It moves while the scene plays, and Stop puts everything back." in moving.text
+    assert "All of this counts only while the scene plays, and Stop puts everything back." in moving.text
     before = shop.content()
     played = await call("play_scene", {"seconds": 4})
     assert (played.kind, played.untrusted) == (OutcomeKind.OK, False)

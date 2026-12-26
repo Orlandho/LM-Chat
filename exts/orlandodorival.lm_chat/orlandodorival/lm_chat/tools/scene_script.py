@@ -55,7 +55,8 @@ _DESCRIPTION = (
     "Keep a Python program in the scene, for logic that react and animate cannot do. LM Chat runs it in "
     "Omniverse each time the scene plays, and it is saved with the scene. The user approves the exact code. "
     "It must define update(time, dt), called for each step with the seconds since the start and since the "
-    "last step. Global scene: scene.position(path) and scene.distance(path, path) in the world, "
+    "last step. Global scene: scene.position(path) and scene.distance(path, path) in the world, as they are "
+    "now, so do not measure to what the program moves; "
     "scene.get(path, name) and scene.set(path, name, value), where name is translate, rotate_xyz_deg, scale "
     "or an attribute; scene.pressed('E') while the user holds that key; scene.clicked(path) in the step of a "
     "click; scene.state, a dict that all programs share. Globals also: stage, and omni in Omniverse. Stop "
@@ -174,8 +175,8 @@ def _result_text(op: SetScript, result: ApplyResult, trial: ProgramTrial | None)
         lines.append(f"Tried for one second, it changed {shown}" + (f" and {more} more" if more > 0 else ""))
     else:
         lines.append(
-            "Tried for one second, it ran without an error and changed nothing. That is right only if it "
-            "waits for something."
+            "Tried for one second, it ran without an error and left everything as it was. That is right only "
+            "if it waits for something."
         )
     if trial is not None and trial.printed:
         lines.append(f"It printed:\n{trial.printed}")

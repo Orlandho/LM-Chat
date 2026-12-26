@@ -625,7 +625,8 @@ async def test_an_answer_that_comes_when_another_stage_is_open(decision: Approva
     await until(lambda: bool(kit.gate.open))
     kit.open(make_stage(WALK, OPEN))
     kit.at[kit.frames + 20] = lambda: kit.gate.open[0].set_result(decision)
-    assert (await kit.play(1.0)).problems == ()  # that stage has no program
+    problems = (await kit.play(1.0)).problems
+    assert not any("did not run" in problem for problem in problems)  # that stage has no program
     kit.open(first)
     kit.press_play()
     if decision is APPROVED:  # the user saw that code
@@ -794,8 +795,9 @@ async def test_play_says_what_did_not_move() -> None:
     report = await kit.play(1.0)
     assert report.moved == ()
     assert set(report.still) == {DOOR, BALL}
-    [problem] = report.problems
+    problem, waits = report.problems
     assert "has no physics engine" in problem
+    assert waits.startswith(f"{DOOR}/React_translate never started: /World/Person came no nearer than ")
     assert kit.chat == []
 
 

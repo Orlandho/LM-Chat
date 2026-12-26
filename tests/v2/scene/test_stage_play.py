@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import math
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -103,6 +104,44 @@ def test_what_came_back_and_what_never_moved(usd: UsdApi, stage: Stage) -> None:
     report = play(usd, stage, 2, there_and_back, same)
     assert report.moved == (f"{CUBE} moved 4 away from (1, 2, 3) and came back",)
     assert report.still == (BALL,)
+
+
+def test_a_reaction_whose_object_stays_too_far_away_says_how_near_it_came(usd: UsdApi, stage: Stage) -> None:
+    """The model asked for a distance that the ball never reaches, and it cannot see that."""
+    comes = Animate(BALL, "translate", (0, 1), ((1, 9, 3), (1, 5, 3)))
+    opens = React(CUBE, BALL, 2.5, "translate", (1, 2, 9), seconds=0.1)
+    report = play(usd, stage, 2, comes, opens)
+    why = f"{BALL} came no nearer than 3 to the first place of {CUBE}, and it waits for 2.5"
+    assert report.problems == (f"{CUBE}/React_translate never started: {why}",)
+    assert report.still == (CUBE,)
+    near = replace(opens, distance=3.5)
+    assert play(usd, stage, 2, near).problems == ()
+    assert "3 to /World/Post, and" in play(usd, stage, 2, post(usd, stage, near)).problems[0]
+
+
+def post(usd: UsdApi, stage: Stage, op: React) -> React:
+    """The same reaction, near to a post that is as far away as the cube."""
+    usd.UsdGeom.Xform.Define(stage, "/World/Post").AddTranslateOp().Set(usd.Gf.Vec3d(1, 2, 3))
+    return replace(op, near="/World/Post", distance=2.5)
+
+
+FLICKER = """
+def update(time, dt):
+    near = scene.distance('/World/Ball', '/World/Cube') < 4
+    scene.set('/World/Cube', 'translate', (1, 2, 9) if near else (1, 2, 3))
+"""
+
+
+def test_a_program_that_measures_to_what_it_moves_flickers(usd: UsdApi, stage: Stage) -> None:
+    """Small models write this door: it is away once it opened, so it closes in the next step."""
+    program = SetScript("/World/Logic", FLICKER)
+    (line,) = play(usd, stage, 1, program).moved
+    assert line == (
+        f"{CUBE} FLICKERS: it jumped 6 away from (1, 2, 3) and back 15 times. A program must not measure to "
+        "what it moves itself"
+    )
+    fixed = SetScript("/World/Logic", FLICKER.replace("'/World/Cube')", "'/World')"))
+    assert play(usd, stage, 1, fixed).moved == (f"{CUBE} moved from (1, 2, 3) to (1, 2, 9)",)
 
 
 def test_a_change_of_scale_is_a_change(usd: UsdApi, stage: Stage) -> None:

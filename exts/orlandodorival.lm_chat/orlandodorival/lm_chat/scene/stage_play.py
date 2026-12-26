@@ -71,10 +71,10 @@ class StagePlay:
                 code = start + step / STEPS_PER_SECOND * rate
                 player.step(1 / STEPS_PER_SECOND, code, user.at(step / STEPS_PER_SECOND, player.awaited))
                 watcher.look(code)
-            changed = player.changed()
+            changed, waiting = player.changed(), player.never_started()
         finally:
             player.stop()
-        problems = list(player.problems)
+        problems = [*player.problems, *waiting]
         problems += [
             f"{program.path} did not run: {self._why_not_approved}" for program in player.not_approved
         ]

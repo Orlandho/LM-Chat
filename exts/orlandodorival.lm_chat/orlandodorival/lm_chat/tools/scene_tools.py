@@ -262,7 +262,8 @@ _APPLY_DESCRIPTION = (
     f"set_attribute {{path, {ATTRIBUTE}, value}}; "
     "bind_material {path, material_path}; "
     "group_prims {paths} (new Xform group); move_prim {path, new_path}. "
-    "Paths are absolute, e.g. /World/Cube."
+    "Paths are absolute, e.g. /World/Cube. A new Cube, Sphere, Cylinder or Cone is 2 units wide and high, "
+    "around its center."
 )
 
 
@@ -701,7 +702,7 @@ def failed_batch(ops: Sequence[SceneOp], error: SceneApplyError) -> str:
         state = "the ops before it were rolled back, so the stage is unchanged"
     else:
         state = "the rollback FAILED, so the stage may be partly changed; ask the user to check it"
-    hint = hint_for(ops[error.failed_index]) if in_range else ""
+    hint = hint_for(ops[error.failed_index], error.reason) if in_range else ""
     if hint:
         reason = f"{reason}; {hint}"
     return f"op #{error.failed_index} ({label}) failed: {reason}; {state}"
@@ -717,7 +718,7 @@ def motion_text(result: ApplyResult) -> str:
     lines = ["", *(json_escaped(line) for line in result.motion)]
     lines.extend(f"WARNING: {json_escaped(line)}" for line in result.motion_warnings)
     if result.motion:
-        lines.append("It moves while the scene plays, and Stop puts everything back.")
+        lines.append("All of this counts only while the scene plays, and Stop puts everything back.")
     return "\n".join(lines)
 
 

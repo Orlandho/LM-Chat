@@ -194,7 +194,7 @@ def test_the_error_names_every_faulty_op_and_says_nothing_was_applied() -> None:
     assert str(info.value) == (
         "ops[1] (set_transform): 'translate' must be an array of 3 numbers.\n"
         "ops[2] (bind_material) accepts path, material_path; missing material_path; "
-        "unknown translate, value." + _NOTHING_APPLIED
+        "unknown translate, value; for translate send another operation, set_transform." + _NOTHING_APPLIED
     )
 
 
@@ -219,7 +219,7 @@ _MIXED_UP: JsonValue = {"action": "bind_material", "path": "/A", "translate": [3
         (
             _MIXED_UP,
             "ops[0] (bind_material) accepts path, material_path; missing material_path; "
-            "unknown translate, value.",
+            "unknown translate, value; for translate send another operation, set_transform.",
         ),
         (
             {"action": "set_transform", "position": [1, 2, 3]},

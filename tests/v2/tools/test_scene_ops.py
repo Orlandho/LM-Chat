@@ -386,6 +386,33 @@ def test_a_model_that_wants_physics_is_told_which_action_gives_it(tool: str, fie
     assert text.endswith("and it adds gravity by itself.")
 
 
+@pytest.mark.parametrize(
+    ("sent", "where"),
+    [
+        (
+            {"action": "create_prim", "path": "/A", "prim_type": "Cube", "translate": [0, 0, 1], "scale": 2},
+            "unknown scale, translate; for scale, translate send another operation, set_transform.",
+        ),
+        (
+            {"action": "set_transform", "path": "/A", "translate": [0, 0, 1], "body": "static"},
+            "unknown body; for body send another operation, set_physics.",
+        ),
+        # Two actions have a value, so nothing is said.
+        ({"action": "create_prim", "path": "/A", "prim_type": "Cube", "value": 2}, "unknown value."),
+    ],
+)
+def test_a_field_of_another_action_is_told_where_it_goes(sent: JsonObject, where: str) -> None:
+    assert where in fault(sent)
+
+
+async def test_a_prim_that_is_not_there_is_told_how_to_make_or_find_it() -> None:
+    scene = FakeScene()
+    scene.fail_with = SceneApplyError(0, "prim not found: /World/Ball", rolled_back=True)
+    with pytest.raises(ToolExecutionError) as info:
+        await tools(scene)[MOTION_TOOL].run({"ops": [ANIMATE]})
+    assert "prim not found: /World/Ball; create_prim makes a new one, and find_prims finds" in str(info.value)
+
+
 def test_other_unknown_fields_say_nothing_of_physics() -> None:
     made: JsonObject = {"action": "create_prim", "path": "/A", "prim_type": "Cube", "size": 1}
     for sent in (made, {**ANIMATE, "loop": True}):
@@ -445,8 +472,8 @@ async def test_physics_by_a_made_up_attribute_or_type_is_told_the_action_too(
 @pytest.mark.parametrize(
     ("name", "helps"),
     [
-        *((name, True) for name in ("position", "rotation", "rotateZ", "Location", "orientation")),
-        *((name, False) for name in ("translate", "rotate_xyz_deg", "xformOp:rotateXYZ", "radius")),
+        *((name, True) for name in ("position", "rotation", "rotateZ", "Location", "orientation", "open")),
+        *((name, False) for name in ("translate", "rotate_xyz_deg", "xformOp:rotateXYZ")),
     ],
 )
 async def test_a_made_up_name_for_the_place_of_an_object_is_told_the_right_ones(

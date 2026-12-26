@@ -156,8 +156,8 @@ async def test_a_wrong_call_is_refused_before_anybody_is_asked(arguments: JsonOb
         (
             ProgramTrial("", (), "1\n2\n"),
             [
-                "Tried for one second, it ran without an error and changed nothing. That is right only if it "
-                "waits for something.",
+                "Tried for one second, it ran without an error and left everything as it was. That is right "
+                "only if it waits for something.",
                 "It printed:",
                 "1",
                 "2",

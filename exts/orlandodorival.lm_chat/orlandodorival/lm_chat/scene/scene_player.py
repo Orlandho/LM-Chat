@@ -230,6 +230,12 @@ class SceneForPrograms:
         self._awaited: dict[Awaited, None] = {}
         self.state: dict[str, Any] = {}
 
+    def __getattr__(self, name: str) -> NoReturn:
+        """A small model makes up names, such as ``get_position``. The error says which ones there are."""
+        raise AttributeError(
+            f"scene has no {name}: it has position, distance, get, set, pressed, clicked and state"
+        )
+
     @property
     def awaited(self) -> Mapping[Awaited, None]:
         """What the programs asked for so far: which keys and which clicks."""
@@ -346,6 +352,7 @@ class _Reacting:
     rest: object = None
     has_keys: bool = False
     seen: bool = False  # what it changes shows on the stage
+    nearest: float = math.inf  # that the watched object came, for the trigger ``Near``
     done: float = 0.0
     written: float = 0.0
 
@@ -354,7 +361,9 @@ class _Reacting:
         match self.reaction.trigger:
             case Near(watch, prim, distance):
                 near = self.near if isinstance(self.near, tuple) else places.center(prim)
-                self.is_on = math.dist(places.center(watch), near) <= distance
+                now = math.dist(places.center(watch), near)
+                self.nearest = min(self.nearest, now)
+                self.is_on = now <= distance
             case Key(name):
                 if name in inputs.held and name not in before.held:
                     self.is_on = not self.is_on
@@ -363,6 +372,18 @@ class _Reacting:
                     self.is_on = not self.is_on
             case Follow(prim):
                 self.is_on = prim.GetPath() in on
+
+    def why_not_yet(self) -> str:
+        """Why it never started, if it waits for an object that did not come near. Else empty."""
+        trigger = self.reaction.trigger
+        if not isinstance(trigger, Near) or not trigger.distance < self.nearest < math.inf:
+            return ""
+        near, target = trigger.near.GetPath(), self.reaction.target.GetPath()
+        place = f"the first place of {target}" if near == target else near
+        return (
+            f"{self.path} never started: {trigger.watch.GetPath()} came no nearer than {self.nearest:.4g} to "
+            f"{place}, and it waits for {trigger.distance:g}"
+        )
 
     def step(self, places: _Places, dt: float) -> None:
         reaction = self.reaction
@@ -688,6 +709,11 @@ class ScenePlayer:
             if layer.identifier in paths:
                 paths.remove(layer.identifier)
 
+    def never_started(self) -> tuple[str, ...]:
+        """The reactions whose object has not come near enough so far, each with how near it came."""
+        waiting = [one for one in self._reacting if one.reaction.is_whole]
+        return tuple(why for one in waiting if (why := one.why_not_yet()))
+
     def changed(self) -> tuple[str, ...]:
         """The paths of the properties that the logic has changed so far."""
         found: list[str] = []
@@ -780,11 +806,18 @@ def try_program(
                 f"update is too slow: it ran {steps} time(s) in {TRY_BUDGET_S:g} s. It is called for each "
                 "step, and Omniverse stands still meanwhile, so it must not wait or compute for long"
             )
-        changed, printed = player.changed(), player.printed()
+        written, printed = {one: _value_at(stage, one) for one in player.changed()}, player.printed()
     finally:
         player.stop()
     faults.extend(fault for fault in player.problems if fault not in faults)  # those of its stop()
+    # Many programs write in each step what is there already, until something happens.
+    changed = tuple(one for one, value in written.items() if value != _value_at(stage, one))
     return ProgramTrial("; ".join(faults), changed, printed, user.described())
+
+
+def _value_at(stage: Usd.Stage, path: str) -> object:
+    attribute = stage.GetAttributeAtPath(path)
+    return attribute.Get() if attribute else None
 
 
 # --------------------------------------------------------------------------- what moved
@@ -810,6 +843,8 @@ class _Seen:
     last_turn: Gf.Rotation
     last_scale: Vec3
     farthest: float = 0.0
+    looks_away: int = 0  # one after another, in which it was clearly away from its first place
+    jumps: int = 0  # how often it was there only for a moment
     most_turned: float = 0.0
     turned_in_all: float = 0.0
     most_scaled: float = 0.0
@@ -894,9 +929,18 @@ class Watcher:
             seen.turned_in_all += _angle(seen.last_turn, turn)
             seen.last, seen.last_turn = places.center(seen.prim), turn
             seen.last_scale = places.scale(seen.prim)
-            seen.farthest = max(seen.farthest, math.dist(seen.first, seen.last))
+            self._note_jump(seen)
             seen.most_turned = max(seen.most_turned, _angle(seen.first_turn, turn))
             seen.most_scaled = max(seen.most_scaled, math.dist(seen.first_scale, seen.last_scale))
+
+    def _note_jump(self, seen: _Seen) -> None:
+        away = math.dist(seen.first, seen.last)
+        seen.farthest = max(seen.farthest, away)
+        if away > _CLEARLY * seen.still:
+            seen.looks_away += 1
+        else:
+            seen.jumps += 0 < seen.looks_away <= _A_MOMENT
+            seen.looks_away = 0
 
     def report(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """The lines of what moved or changed by its keys, and the paths of what did not move."""
@@ -912,11 +956,19 @@ class Watcher:
 
 
 _BACK = 0.1  # of the farthest that it was: nearer to the start than this, it came back
+_CLEARLY = 50  # times what counts as still
+_A_MOMENT = 2  # looks: nothing that a user wants to see is that short
+_FLICKERS = 3
 
 
 def _move_text(seen: _Seen) -> str:
     if seen.farthest <= seen.still:
         return ""
+    if seen.jumps >= _FLICKERS:
+        return (
+            f"FLICKERS: it jumped {seen.farthest:.3g} away from {_numbers(seen.first)} and back {seen.jumps} "
+            "times. A program must not measure to what it moves itself"
+        )
     if math.dist(seen.first, seen.last) < _BACK * seen.farthest:
         return f"moved {seen.farthest:.3g} away from {_numbers(seen.first)} and came back"
     return f"moved from {_numbers(seen.first)} to {_numbers(seen.last)}"

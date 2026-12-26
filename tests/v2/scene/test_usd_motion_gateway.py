@@ -66,7 +66,8 @@ def test_a_batch_makes_a_scene_that_moves_and_says_what_is_ready(usd: UsdApi, st
         f"{CUBE}/React_primvars_displayColor",
         "/World/Logic/Program",
     )
-    (warning,) = result.motion_warnings  # everything in this scene is at the same place
+    inside, warning = result.motion_warnings  # everything in this scene is at the same place
+    assert inside.startswith(f"these start inside something, and the simulation throws them out: {SPHERE} (")
     assert warning.startswith(
         f"{CUBE}/React_primvars_displayColor: {SPHERE} is only 0 from {DOOR} at the start"
     )

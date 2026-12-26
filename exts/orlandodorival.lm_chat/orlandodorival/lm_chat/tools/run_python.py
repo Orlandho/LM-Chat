@@ -259,8 +259,7 @@ KIT_HOST = PythonHost(
     description="Run Python inside the NVIDIA Omniverse Kit process, with the full rights of that process "
     "(it is not sandboxed). The user reviews and approves the exact code before every run. "
     "Globals: omni, stage. Output is what the code prints. Prefer the typed tools: apply_scene_ops for scene "
-    "edits, and apply_motion_ops for animation, physics, joints and reactions. Use this only for what they "
-    "cannot do.",
+    "edits, and apply_motion_ops for animation, physics, joints and reactions.",
     code_help="Python source. Globals: omni, stage (the open Usd.Stage or None). print() output is returned.",
     preview_title="Ctrl+Z does not undo changes that this code makes with the USD API (pxr) directly, "
     "nor changes to files, settings or the network.\n"

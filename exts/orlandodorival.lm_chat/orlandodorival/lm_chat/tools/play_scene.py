@@ -30,7 +30,7 @@ from ..domain.scene import PlayAction, PlayReport
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject
 from .base import Tool
-from .scene_ops import ACTION, PLAY_TOOL, check_keys, clean_fault, json_escaped
+from .scene_ops import ACTION, MOTION_TOOL, PLAY_TOOL, check_keys, clean_fault, json_escaped
 
 DEFAULT_SECONDS = 5.0
 MAX_SECONDS = 30.0
@@ -199,6 +199,9 @@ def _parse(arguments: JsonObject) -> tuple[PlayAction, float, bool | None]:
     return action, float(value), loop
 
 
+_NOTHING_CAN = f"NOTHING MOVED: no object has physics, an animation or a reaction. {MOTION_TOOL} gives them."
+
+
 def play_text(report: PlayReport) -> str:
     """What happened, for the model. The problems come first: a long result is cut at its end.
 
@@ -213,7 +216,7 @@ def play_text(report: PlayReport) -> str:
         lines.append("moved:")
         lines.extend(f"- {line}" for line in _cut(report.moved))
     else:
-        lines.append("NOTHING MOVED.")
+        lines.append("NOTHING MOVED." if report.still or report.problems else _NOTHING_CAN)
     if report.still:
         lines.append("did not move: " + ", ".join(_cut(report.still)))
     if report.changed:

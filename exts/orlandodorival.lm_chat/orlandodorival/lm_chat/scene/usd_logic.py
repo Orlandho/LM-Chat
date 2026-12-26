@@ -345,7 +345,8 @@ def programs_in(stage: Usd.Stage) -> list[Program]:
 def _check_place(stage: Usd.Stage, path: str, kind: str) -> None:
     there = stage.GetPrimAtPath(path)
     if there and _kind_of(there) != kind:
-        raise ValueError(f"a prim already exists at {path}, and it is not a {kind}")
+        other = ": use another path" if kind == _SCRIPT else ""  # that of a reaction is not chosen
+        raise ValueError(f"a prim already exists at {path}, and it is not a {kind}{other}")
 
 
 def _new_logic_prim(stage: Usd.Stage, path: str, kind: str) -> Usd.Prim:

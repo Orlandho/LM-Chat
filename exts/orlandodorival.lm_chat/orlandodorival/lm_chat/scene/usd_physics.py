@@ -46,9 +46,10 @@ from .usd_author import (
     simulated_body,
 )
 
-_SHAPES = frozenset(
+SHAPES = frozenset(
     {"Cube", "Sphere", "Cylinder", "Cylinder_1", "Cone", "Capsule", "Capsule_1", "Plane", "Mesh"}
 )
+"""The types of prim that can collide."""
 MAX_SHAPES = 1000
 """The most shapes in one object. Each one is written, on Kit's main thread."""
 _PHYSICS = "physics:"
@@ -195,7 +196,7 @@ def _shapes_in(prim: Usd.Prim) -> list[Usd.Prim]:
                 f"{part.GetPath()} is an instance, and what is inside one cannot be changed. Set its "
                 "instanceable to false first"
             )
-        if str(part.GetTypeName()) in _SHAPES and UsdGeom.Imageable(part).ComputePurpose() != "guide":
+        if str(part.GetTypeName()) in SHAPES and UsdGeom.Imageable(part).ComputePurpose() != "guide":
             shapes.append(part)
     if len(shapes) > MAX_SHAPES:
         raise ValueError(f"{prim.GetPath()} has {len(shapes)} shapes, and at most {MAX_SHAPES} are allowed")

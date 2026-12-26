@@ -833,6 +833,16 @@ def test_a_program_cannot_change_a_file_that_the_scene_references(usd: UsdApi, s
     assert layer_texts(stage) == play.before
 
 
+def test_a_name_that_scene_does_not_have_is_answered_with_those_that_it_has(
+    usd: UsdApi, stage: Stage
+) -> None:
+    play = run(usd, stage, "def update(time, dt):\n    scene.get_position('/World/Door')")
+    assert play.player.problems == [
+        f"{PROGRAM} stopped, line 2: AttributeError: scene has no get_position: it has position, distance, "
+        "get, set, pressed, clicked and state"
+    ]
+
+
 def test_a_program_can_take_away_what_references_a_file(usd: UsdApi, stage: Stage, tmp_path: Path) -> None:
     """USD lets go of the file in the middle of the step, and nobody can unlock it then."""
     for name in ("one", "two"):
@@ -949,6 +959,17 @@ def stop(): print(round(scene.get('{BALL}', 'radius'), 6))"""
     code = "def start(): print('started')\ndef update(time, dt): pass"
     trial = try_it(usd, stage, code)
     assert (trial.fault, trial.changed, trial.printed) == ("", (), "started\n")
+
+
+def test_a_try_does_not_count_what_a_program_writes_as_it_was(usd: UsdApi, stage: Stage) -> None:
+    """A door that waits is written shut in each step, and "it changed the door" would say that it opens."""
+    code = """
+def update(time, dt):
+    scene.set('{0}', 'radius', {1})
+    scene.set('{0}', 'visibility', {2!r})"""
+    radius = value(stage, f"{BALL}.radius")
+    assert try_it(usd, stage, code.format(BALL, radius, "inherited")).changed == ()
+    assert try_it(usd, stage, code.format(BALL, radius, "invisible")).changed == (f"{BALL}.visibility",)
 
 
 def test_a_try_says_the_fault_once(usd: UsdApi, stage: Stage) -> None:

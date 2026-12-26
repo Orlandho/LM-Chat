@@ -577,7 +577,9 @@ def _validate_create(stage: Usd.Stage, path: str, prim_type: str) -> None:
     if stage.GetPrimAtPath(path):
         raise ValueError(f"a prim already exists at {path}")
     if Usd.SchemaRegistry.GetConcreteTypeFromSchemaTypeName(prim_type).isUnknown:
-        raise ValueError(f"{prim_type!r} is not a concrete USD prim type")
+        raise ValueError(
+            f"{prim_type!r} is not a concrete USD prim type, such as Cube, Sphere, Cylinder or Xform"
+        )
 
 
 def _validate_move(stage: Usd.Stage, path: str, new_path: str) -> None:

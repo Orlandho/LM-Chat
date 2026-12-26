@@ -203,8 +203,16 @@ def test_the_text_says_what_moved_what_did_not_and_what_went_wrong_first() -> No
 
 def test_a_scene_in_which_nothing_moves_says_so_in_capitals() -> None:
     """A small model says that it works when it does not."""
-    assert play_text(PlayReport(5)) == "the scene played for 5 s.\nNOTHING MOVED."
-    assert "moved:" not in play_text(PlayReport(5, still=("/World/Box",)))
+    text = play_text(PlayReport(5, still=("/World/Box",)))
+    assert text == "the scene played for 5 s.\nNOTHING MOVED.\ndid not move: /World/Box"
+    assert play_text(PlayReport(5, problems=("it did not start",))).endswith("\nNOTHING MOVED.")
+
+
+def test_a_scene_in_which_nothing_can_move_says_which_tool_changes_that() -> None:
+    assert play_text(PlayReport(5)) == (
+        "the scene played for 5 s.\nNOTHING MOVED: no object has physics, an animation or a reaction. "
+        "apply_motion_ops gives them."
+    )
 
 
 def test_long_lists_are_cut_and_say_how_many_more_there_are() -> None:

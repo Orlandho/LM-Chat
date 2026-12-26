@@ -196,6 +196,7 @@ it looks at what moves. None of this has been tried in Omniverse yet ([QA matrix
 | `tools/scene_script.py`, `tools/play_scene.py` | The tools `add_scene_script` and `play_scene`, and `ScenePlay`, the port that plays the scene |
 | `scene/usd_author.py` | `Plan`: an operation that was checked, with every place that it may change. `Authored`: one that was written, with its undo |
 | `scene/usd_animation.py`, `usd_physics.py`, `usd_logic.py` | How keys, physics and joints, and reactions and programs are written and read |
+| `scene/usd_physics_check.py` | What the model is warned of before it plays: a body that starts inside something, and a shape without physics |
 | `scene/usd_motion.py` | `plan_motion`, which picks one of those three. In words, what makes a prim move and what is missing |
 | `scene/programs.py` | `Program`, and `ApprovedPrograms`: which code may run |
 | `scene/play_inputs.py` | The keys and clicks of a step, and `Rehearsal`, which presses them when nobody is there |

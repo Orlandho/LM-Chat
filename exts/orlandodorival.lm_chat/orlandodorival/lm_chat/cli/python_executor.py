@@ -48,8 +48,7 @@ CLI_PYTHON_HOST = PythonHost(
     "code before every run. Global: stage, the open pxr Usd.Stage (usd-core); import pxr modules "
     "yourself. Output is what the code prints. If the code raises, its stage changes are rolled "
     "back. Only edits to the root layer can be saved. Prefer the typed tools: apply_scene_ops for scene "
-    "edits, and apply_motion_ops for animation, physics, joints and reactions. Use this only for what they "
-    "cannot do.",
+    "edits, and apply_motion_ops for animation, physics, joints and reactions.",
     code_help="Python source. Global: stage (the open pxr Usd.Stage). print() output is returned.",
     preview_title="Python code to run in the LM-Chat CLI process (your user's full rights, not sandboxed):",
     process="LM-Chat",
