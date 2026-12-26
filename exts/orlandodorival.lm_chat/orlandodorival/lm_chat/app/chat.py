@@ -152,8 +152,12 @@ class ChatView(Protocol):
         """Show ``text`` as the connection or turn status."""
         ...
 
-    def turn_started(self, user_text: str) -> None:
-        """A turn started with the user message ``user_text``."""
+    def turn_started(self, user_text: str, *, again: bool = False) -> None:
+        """A turn started with the user message ``user_text``.
+
+        ``again``: it is that of the last turn, which failed, once more. In the history, this turn takes the
+        place of that one if that one changed nothing.
+        """
         ...
 
     def message_not_sent(self, user_text: str, reason: str) -> None:
@@ -932,10 +936,11 @@ class ChatController:
         """The turn for ``message``. ``unseen`` is about the MCP servers, and is shown after it."""
         self._turn_begins()
         self._mcp_problem = unseen
-        all_shown = self._render(lambda view: view.turn_started(message.text))
+        start = len(self._history) if message.start is None else max(message.start, self._in_the_file)
+        again = message.start == start
+        all_shown = self._render(lambda view: view.turn_started(message.text, again=again))
         if not all_shown:
             self.notify(_NOT_ALL_SHOWN)
-        start = len(self._history) if message.start is None else max(message.start, self._in_the_file)
         message.start = start
         message.tries.begin()
         changes, note = message.tries.changes, message.tries.note

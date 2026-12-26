@@ -4,7 +4,8 @@
 
 Acceptance rules: a WRITE needs approval; without a terminal it is DENIED; approved
 changes are undone as one turn; the stage file changes only on ``--save``,
-``--save-as`` or ``/save``; ``run_python`` exists only with ``--enable-run-python``.
+``--save-as`` or ``/save``; ``run_python`` exists only where somebody can approve the code, on a
+terminal, or with ``--enable-run-python``.
 """
 
 from __future__ import annotations
@@ -88,7 +89,7 @@ class Run:
         self.provider = provider
         self.stdin = stdin if stdin is not None else io.StringIO()
         self.out = io.StringIO()
-        self.err = io.StringIO()
+        self.err = Terminal() if isinstance(self.stdin, Terminal) else io.StringIO()
         self.code: int | None = None
 
     def __call__(self, *args: str) -> int:
@@ -125,8 +126,8 @@ def test_without_a_terminal_a_write_is_denied_and_the_file_is_untouched(tmp_path
     assert "-> apply_scene_ops" not in run.out.getvalue()  # a denied call never starts
     assert "<- apply_scene_ops error: Denied automatically" in run.out.getvalue()
     assert "[approval] apply_scene_ops (WRITE)" in run.err.getvalue()
-    assert "denied: stdin is not a terminal" in run.err.getvalue()
-    assert "stage changes: denied (stdin is not a terminal)" in run.err.getvalue()
+    assert "denied: stdin or stderr is not a terminal" in run.err.getvalue()
+    assert "stage changes: denied (stdin or stderr is not a terminal)" in run.err.getvalue()
     assert "key: none" in run.err.getvalue()
 
 
@@ -158,7 +159,7 @@ def test_the_rule_for_no_window_does_not_approve_for_the_command_line(tmp_path: 
     assert run("--prompt", "Add a crate", "--save") == EXIT_OK
 
     assert run.untouched
-    assert "denied: stdin is not a terminal" in run.err.getvalue()
+    assert "denied: stdin or stderr is not a terminal" in run.err.getvalue()
 
 
 def test_approve_writes_and_save_as_write_another_file(tmp_path: Path) -> None:
@@ -215,7 +216,7 @@ def test_a_repeat_of_a_denied_call_is_not_shown_as_a_new_decision(tmp_path: Path
     text = Run(tmp_path, FakeProvider(*repeats, text_round("Not added.")), stdin=Terminal("Add\nn\n/quit\n"))
     assert text() == EXIT_OK
     assert text.untouched
-    assert text.err.getvalue().count("Approve?") == 1
+    assert text.err.getvalue().count("Approve ") == 1
     assert text.err.getvalue().count("[denied]") == 1
     assert text.out.getvalue().count("<- apply_scene_ops error: Denied by the user") == 1
     assert text.out.getvalue().count(f"<- apply_scene_ops error: {refusal}") == 2
@@ -241,31 +242,95 @@ def test_prompts_run_in_order_and_share_the_history(tmp_path: Path) -> None:
     assert second[1:] == ["one", "first answer", "two"]
 
 
-def test_run_python_is_offered_only_when_enabled(tmp_path: Path) -> None:
-    plain = FakeProvider(text_round("hi"))
-    run = Run(tmp_path, plain)
-    run("--prompt", "hi")
-    assert "run_python" not in offered_tools(plain)
-    assert "run_python: off (--enable-run-python)" in run.err.getvalue()
-
-    enabled = FakeProvider(text_round("hi"))
-    run = Run(tmp_path, enabled)
-    run("--prompt", "hi", "--enable-run-python")
-    assert offered_tools(enabled)[-1] == "run_python"
-    assert "run_python: on (asks every call)" in run.err.getvalue()
+PRINT = json.dumps({"code": "print('ran')"})
+ON = "run_python: on (asks every call)"
+OFF = "run_python: off (--enable-run-python, or allow_python in the settings file)"
+NOBODY = "run_python: off (stdin or stderr is not a terminal, so nobody could approve the code)"
 
 
-def test_the_kit_setting_for_python_does_not_turn_it_on_here(tmp_path: Path) -> None:
-    """Both hosts read the same file, and only ``--enable-run-python`` counts in this one."""
-    provider = FakeProvider(text_round("hi"))
-    run = Run(tmp_path, provider)
-    run.settings = write_settings(tmp_path / "settings.json", allow_python_in_kit=True)
-    assert run("--prompt", "hi") == EXIT_OK
-    assert "run_python" not in offered_tools(provider)
-    assert provider.requests[0].messages[0].content.startswith(headless_system_prompt(python=False))
+@pytest.mark.parametrize("terminal", [True, False], ids=["terminal", "no terminal"])
+@pytest.mark.parametrize(
+    ("in_file", "option", "said"),
+    [
+        (None, "", (ON, NOBODY)),  # there is no file
+        ({}, "", (ON, NOBODY)),
+        ({"allow_python": True}, "", (ON, NOBODY)),
+        ({"allow_python": False}, "", (OFF, OFF)),
+        ({"allow_python": "true"}, "", (OFF, OFF)),
+        ({"allow_python_in_kit": True}, "", (ON, NOBODY)),  # the field of 2.1, alone
+        ({"allow_python_in_kit": False}, "", (OFF, OFF)),
+        ({"allow_python": False, "allow_python_in_kit": True}, "", (OFF, OFF)),  # not alone
+        ({}, "--no-run-python", (OFF, OFF)),
+        ({"allow_python": True}, "--no-run-python", (OFF, OFF)),
+        ({}, "--enable-run-python", (ON, ON)),
+        ({"allow_python": False}, "--enable-run-python", (ON, ON)),
+        ({"allow_python_in_kit": False}, "--enable-run-python", (ON, ON)),
+    ],
+)
+def test_run_python_is_offered_where_somebody_can_say_yes_and_an_option_wins_over_the_file(
+    tmp_path: Path, in_file: dict[str, object] | None, option: str, said: tuple[str, str], terminal: bool
+) -> None:
+    """And each call asks: a yes in the input approves nothing without a terminal."""
+    provider = FakeProvider(tool_round(("p1", "run_python", PRINT)), text_round("ok"))
+    run = Run(tmp_path, provider, stdin=Terminal("y\n") if terminal else io.StringIO("y\n"))
+    if in_file is None:
+        run.settings.unlink()
+    else:
+        write_settings(run.settings, "m-1", **in_file)
+
+    assert run("--prompt", "Run it", "--json", *filter(None, [option])) == EXIT_OK
+
+    line = said[0] if terminal else said[1]
+    offered = line == ON
+    assert ("run_python" in offered_tools(provider)) is offered
+    assert provider.requests[0].messages[0].content.startswith(headless_system_prompt(python=offered))
+    assert f" | {line}\n" in run.err.getvalue()
+    answer = ("p1", "approved", "user") if terminal else ("p1", "denied", "no_terminal")
+    assert _decisions(run) == ([answer] if offered else [])
+    (result,) = [str(o["content"]) for o in run.json_lines() if o["type"] == "tool_call_finished"]
+    assert ("ran" in result.splitlines()) is (offered and terminal)
 
 
-# ``stage_changes`` and ``allow_python`` of the settings file (LMCHAT-124)
+def test_each_run_of_python_shows_its_code_and_asks(tmp_path: Path) -> None:
+    """Also if stage changes are approved in the file and in the options, and after a yes."""
+    codes = (PRINT, PRINT, json.dumps({"code": "print('ran') "}))  # a denied code is not asked again
+    rounds = [tool_round((f"p{n}", "run_python", code)) for n, code in enumerate(codes)]
+    provider = FakeProvider(tool_round(apply_call("c1", CREATE_CRATE)), *rounds, text_round("ok"))
+    run = Run(tmp_path, provider, stdin=Terminal("y\na\nn\n"))
+    write_settings(run.settings, stage_changes="approve-writes")
+
+    assert run("--prompt", "Run it", "--approve-writes", "--json") == EXIT_OK
+
+    assert _decisions(run) == [
+        ("c1", "approved", "policy"),
+        ("p0", "approved", "user"),
+        ("p1", "denied", "user"),  # there is no "all" for code
+        ("p2", "denied", "user"),
+    ]
+    questions = run.err.getvalue().split("[approval] run_python (EXTERNAL)")[1:]
+    assert len(questions) == 3
+    assert all("print('ran')" in text and "Approve run_python? [y]es / [N]o: " in text for text in questions)
+
+
+@pytest.mark.parametrize("by", ["file", "option"])
+def test_python_is_refused_with_deny_all_on_a_terminal(tmp_path: Path, by: str) -> None:
+    provider = FakeProvider(tool_round(("p1", "run_python", PRINT)), text_round("ok"))
+    run = Run(tmp_path, provider, stdin=Terminal("y\n"))
+    if by == "file":
+        write_settings(run.settings, stage_changes="deny-all")
+
+    options = ["--deny-all"] if by == "option" else []
+    assert run("--prompt", "Run it", "--json", *options) == EXIT_OK
+
+    ((call_id, decision, _source),) = _decisions(run)
+    assert (call_id, decision) == ("p1", "denied")
+    assert "Approve " not in run.err.getvalue()
+    (result,) = [o for o in run.json_lines() if o["type"] == "tool_call_finished"]
+    assert result["is_error"] is True
+    assert "ran" not in str(result["content"]).splitlines()
+
+
+# ``stage_changes`` of the settings file (LMCHAT-124)
 
 SET_HOST: JsonObject = {
     "action": "set_attribute",
@@ -275,7 +340,6 @@ SET_HOST: JsonObject = {
 }
 """An edit that always asks, because it names another machine."""
 WITHOUT_ASKING = "Stage changes run without asking (stage_changes in the settings file)."
-PYTHON_OFFERED = "run_python is offered (allow_python in the settings file)."
 
 
 def _two_edits() -> FakeProvider:
@@ -328,7 +392,7 @@ def test_on_a_terminal_the_file_approves_plain_changes_and_asks_about_code(tmp_p
     assert run("--prompt", "Edit", "--save") == EXIT_OK
 
     err = run.err.getvalue()
-    assert err.count("Approve?") == 1
+    assert err.count("Approve ") == 1
     assert "but this one always asks: it sets a value that names another machine (op 1)." in err
     assert "stage changes: approved (stage_changes in the settings file)" in err
     saved = run.stage.read_text(encoding="utf-8")
@@ -342,49 +406,23 @@ def test_a_refusal_of_the_file_tells_the_model_which_setting_it_is(tmp_path: Pat
     assert run("--prompt", "Add a crate", "--save") == EXIT_OK
 
     assert run.untouched
-    assert "Approve?" not in run.err.getvalue()
+    assert "Approve " not in run.err.getvalue()
     assert "stage changes: denied (stage_changes in the settings file)" in run.err.getvalue()
     told = run.provider.requests[1].messages[-1].tool_result
     assert told is not None
     assert "stage_changes is deny-all" in told.content
 
 
-@pytest.mark.parametrize(
-    ("in_file", "option", "offered", "says"),
-    [
-        (True, "", True, True),
-        (True, "--no-run-python", False, False),
-        (True, "--enable-run-python", True, False),  # the user has just said it
-        (False, "--enable-run-python", True, False),
-        (False, "", False, False),
-    ],
-)
-def test_the_file_offers_python_and_an_option_wins_over_it(
-    tmp_path: Path, in_file: bool, option: str, offered: bool, says: bool
+def test_without_the_new_fields_the_first_lines_are_those_of_2_1_and_say_why_there_is_no_python(
+    tmp_path: Path,
 ) -> None:
-    code = json.dumps({"code": "print('ran')"})
-    provider = FakeProvider(tool_round(("p1", "run_python", code)), text_round("ok"))
-    run = Run(tmp_path, provider)
-    write_settings(run.settings, allow_python=in_file, stage_changes="approve-writes")
-
-    assert run("--prompt", "Run it", "--json", *filter(None, [option])) == EXIT_OK
-
-    assert ("run_python" in offered_tools(provider)) is offered
-    assert provider.requests[0].messages[0].content.startswith(headless_system_prompt(python=offered))
-    assert (PYTHON_OFFERED in run.err.getvalue().splitlines()) is says
-    # Every call asks, whatever the file says about stage changes.
-    assert _decisions(run) == ([("p1", "denied", "no_terminal")] if offered else [])
-
-
-def test_without_the_new_fields_the_first_lines_are_those_of_2_1(tmp_path: Path) -> None:
     run = Run(tmp_path, FakeProvider(text_round("hi")))
     assert run("--prompt", "hi") == EXIT_OK
     lines = run.err.getvalue().splitlines()
     assert [line.partition(":")[0].partition("|")[0].strip() for line in lines[:5]] == [
         *("LM-Chat CLI", "stage", "settings", "stage changes", "tools")
     ]
-    denied = "stage changes: denied (stdin is not a terminal) | run_python: off (--enable-run-python)"
-    assert lines[3] == denied
+    assert lines[3] == f"stage changes: denied (stdin or stderr is not a terminal) | {NOBODY}"
 
 
 def test_save_reports_edits_in_other_layers_as_not_saved(tmp_path: Path) -> None:
@@ -865,7 +903,7 @@ def test_repl_with_approval_undo_and_save(tmp_path: Path) -> None:
 
     err = run.err.getvalue()
     assert "Type a request" in err
-    assert "Approve? [y]es / [N]o / [a]ll stage changes this session: " in err
+    assert "Approve apply_scene_ops? [y]es / [N]o / [a]ll stage changes this session: " in err
     assert "Added it." in run.out.getvalue()
     assert "-> apply_scene_ops [write]" in run.out.getvalue()
     assert "<- apply_scene_ops ok:" in run.out.getvalue()

@@ -43,7 +43,7 @@ def file(tmp_path: Path) -> Path:
         "active_profile": "Mine",
         "profiles": [mine, claude],
         "mcp_servers": [{"name": "fs", "command": "server"}, {"name": "bad"}],
-        "allow_python_in_kit": True,
+        "allow_python": False,
     }
     path.write_text(json.dumps(data), encoding="utf-8")
     return path
@@ -121,7 +121,7 @@ def test_the_rest_of_the_file_stays_and_the_file_is_not_written(file: Path) -> N
     assert changed.profiles[1:] == plain.profiles[1:]
     assert (changed.mcp_servers, changed.budgets) == (plain.mcp_servers, plain.budgets)
     assert changed.skipped_mcp_servers == plain.skipped_mcp_servers == [{"name": "bad"}]
-    assert changed.allow_python_in_kit
+    assert not changed.allow_python
     assert file.read_bytes() == before
 
 
@@ -227,7 +227,7 @@ def test_the_rule_applies_with_any_provider_and_address(file: Path) -> None:
     for provider in (None, "claude"):
         settings = load_settings(file, environ, provider=provider)
         assert settings.approval_without_window is ApprovalRule.APPROVE_WRITES
-        assert settings.allow_python_in_kit  # the rest of the file stays
+        assert not settings.allow_python  # the rest of the file stays
 
 
 # The record of what the agent did

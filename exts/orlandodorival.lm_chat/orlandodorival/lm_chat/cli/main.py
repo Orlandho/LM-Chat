@@ -89,9 +89,29 @@ def _tolerant(stream: TextIO) -> TextIO:
     return result
 
 
+_NO_TERMINAL = "stdin or stderr is not a terminal"
+
+
 def _is_terminal(stream: TextIO) -> bool:
     try:
         return stream.isatty()
+    except (OSError, ValueError):
+        return False
+
+
+def _is_screen(stream: TextIO) -> bool:
+    """Whether somebody sees what is written. Windows calls ``NUL`` a terminal too, but it has no size."""
+    if sys.platform == "win32" and _is_file(stream):
+        try:
+            os.get_terminal_size(stream.fileno())
+        except (OSError, ValueError):
+            return False
+    return _is_terminal(stream)
+
+
+def _is_file(stream: TextIO) -> bool:
+    try:
+        return stream.fileno() >= 0
     except (OSError, ValueError):
         return False
 
@@ -117,17 +137,21 @@ def _approvals_text(gate: TerminalApprovalGate) -> str:
         return "approved (stage_changes in the settings file)"
     if gate.stage_changes is StageChanges.DENY_ALL:
         return "denied (stage_changes in the settings file)"
-    return "ask y/N" if gate.interactive else "denied (stdin is not a terminal)"
+    return "ask y/N" if gate.interactive else f"denied ({_NO_TERMINAL})"
 
 
-def _allowed_by_the_file(options: CliOptions, settings: AppSettings) -> list[str]:
-    """One line for each protection that the settings file takes away, and no option of this run."""
-    lines: list[str] = []
-    if settings.stage_changes is StageChanges.APPROVE_WRITES:
-        lines.append(STAGE_CHANGES_NOTES[settings.stage_changes])
-    if settings.allow_python and options.enable_python is None:
-        lines.append("run_python is offered (allow_python in the settings file).")
-    return lines
+def _allowed_by_the_file(settings: AppSettings) -> list[str]:
+    """One line for what the settings file takes of the protection, and no option of this run."""
+    approves = settings.stage_changes is StageChanges.APPROVE_WRITES
+    return [STAGE_CHANGES_NOTES[settings.stage_changes]] if approves else []
+
+
+def _python_text(settings: AppSettings, *, offered: bool) -> str:
+    if offered:
+        return "on (asks every call)"
+    if settings.allow_python:
+        return f"off ({_NO_TERMINAL}, so nobody could approve the code)"
+    return "off (--enable-run-python, or allow_python in the settings file)"
 
 
 class _LogFormatter(logging.Formatter):
@@ -256,7 +280,7 @@ class _Runner:
         gate = TerminalApprovalGate(
             reader,
             self._err,
-            interactive=_is_terminal(self._in),
+            interactive=_is_terminal(self._in) and _is_screen(self._err),  # where the question is written
             policy=options.approval,
             stage_changes=self._settings.stage_changes,
             on_decision=sink.approval,
@@ -266,7 +290,7 @@ class _Runner:
                 self._stage,
                 self._settings,
                 approval=gate,
-                enable_python=self._settings.allow_python,
+                enable_python=self._offers_python(self._settings, gate),
                 provider_factory=self._provider_factory,
                 environ=self._environ,
                 mcp_grace_s=MCP_GRACE_S if gate.interactive and not options.prompts else None,
@@ -322,19 +346,24 @@ class _Runner:
             await session.disconnect()  # also if there are no settings to connect with
         settings = self._in_use.settings
         gate.follow(settings.stage_changes)
-        await session.change_settings(settings, enable_python=settings.allow_python, reconnect=reconnect)
+        python = self._offers_python(settings, gate)
+        await session.change_settings(settings, enable_python=python, reconnect=reconnect)
         if reconnect and (starting := _starting(session)):
             sink.notice("settings", starting)
 
+    def _offers_python(self, settings: AppSettings, gate: TerminalApprovalGate) -> bool:
+        """Whether the model is offered ``run_python``: by the setting, only where somebody can say yes."""
+        return settings.allow_python and (gate.interactive or self._options.enable_python is True)
+
     def _banner(self, session: StageSession, gate: TerminalApprovalGate, sink: EventSink) -> None:
         profile = self._settings.profile()
-        python = "on (asks every call)" if self._settings.allow_python else "off (--enable-run-python)"
+        python = _python_text(self._settings, offered=self._offers_python(self._settings, gate))
         lines = [
             f"LM-Chat CLI | {session.description} | key: {profile.key_source(self._environ)}",
             f"stage: {self._stage.path} (in memory; written only when you save)",
             f"settings: {_settings_text(self._options)}",
             f"stage changes: {_approvals_text(gate)} | run_python: {python}",
-            *_allowed_by_the_file(self._options, self._settings),
+            *_allowed_by_the_file(self._settings),
             f"tools: {', '.join(session.tool_names)}",
         ]
         if starting := _starting(session):

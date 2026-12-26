@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import importlib
+import itertools
 import json
 import shutil
 import tempfile
@@ -38,7 +39,7 @@ from ...domain.messages import Message, ToolCall
 from ...domain.tools import ToolEffect
 from ...providers.base import ChatRequest
 from ...tools.base import Tool
-from .. import _clipboard
+from .. import _clipboard, _plan
 from .. import window as window_module
 from ..approval import SCROLLS_TEXT
 from ..window import NO_MODEL, NOT_COPIED, ChatWindow
@@ -292,7 +293,7 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
             bottom = label.screen_position_y + label.computed_height
             self.assertGreaterEqual(below.screen_position_y, bottom - 1)
 
-            for place, message in ((1, answer), (0, _LONG), (1, answer)):
+            for place, message in ((1, answer), (0, _LONG.strip()), (1, answer)):
                 button, other = (below, card) if place else (card, below)
                 button.scroll_here_y(0.5)
                 await ui_test.human_delay(10)
@@ -303,6 +304,74 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
                 self.assertEqual((other.checked, other.tooltip), (False, "Copy"))
         self.assertEqual(len(copied), 3)
         self.assertEqual([kind for kind, _ in self._window.transcript()][-1], "assistant")
+
+    async def test_an_answer_is_drawn_without_its_markdown(self) -> None:
+        """Code is in a dark box and a heading is larger. What the user wrote, and "Copy", have every mark."""
+        code = f"light.SetIntensity(2 ** 10)  # {_LONG}"
+        answer = f"The **DomeLight** is `on` ## and:\n\n# What to do\n\n```python\n{code}\n```\n* {_LONG}\n"
+        asked = "What does **DomeLight** do?"
+        await self._connect(ScriptedProvider([_text_round(answer)]))
+        await self._chat(asked)
+        await self._resize(_NARROW)
+        drawn = [(str(label.name), str(label.text)) for label in _widgets("Label") if label.name != "status"]
+        first = drawn.index(("user", asked)) + 1
+        expected = ["The DomeLight is on ## and:", "What to do", code, f"- {_LONG}"]
+        self.assertEqual(
+            drawn[first : first + 4], list(zip(["", "heading", "code", ""], expected, strict=True))
+        )
+        self.assertEqual(self._window.transcript()[-1], ("assistant", "\n\n".join(expected)))
+        labels = [label for label in _widgets("Label") if str(label.text) in expected]
+        for label, below in itertools.pairwise(labels):
+            self.assertFalse(label.hide_text_after_hash)
+            self.assertGreaterEqual(
+                below.screen_position_y, label.screen_position_y + label.computed_height - 1
+            )
+        (box,) = (rectangle for rectangle in _widgets("Rectangle") if rectangle.name == "code")
+        self.assertGreater(labels[2].computed_height, 60)  # several lines, all of them in the box
+        self.assertGreaterEqual(labels[2].screen_position_y, box.screen_position_y - 1)
+        self.assertAlmostEqual(box.computed_height, labels[2].computed_height, delta=2)
+        self._assert_nothing_is_cut()
+        with patch.object(_clipboard, "copy", Mock(return_value=True)) as copy:
+            button = ui_test.find_all(_COPY)[-1]
+            button.widget.scroll_here_y(0.5)
+            await ui_test.human_delay(10)
+            await ui_test.find_all(_COPY)[-1].click()
+        copy.assert_called_once_with(answer)
+        self.assertEqual(self._controller.history[-1], Message.assistant(answer))
+
+    async def test_an_answer_that_comes_in_pieces_keeps_its_labels(self) -> None:
+        """Each piece changes the text of the labels that are there. Only a new part of it adds one."""
+        pieces = [
+            "The lamp",
+            " is *on*.",
+            "\n\n**What",
+            " now**",
+            "\nTurn",
+            " it off:\n",
+            "```\noff",
+            "()\n",
+            "```",
+        ]
+        pieces += ["\n**Done", "**", "\n"]
+        made: list[tuple[str, str]] = []
+        draw = window_module._Text._draw_label  # pyright: ignore[reportPrivateUsage]
+
+        def counted(drawn: Any, text: str, name: str) -> Any:  # noqa: ANN401 - omni has no stubs
+            made.append((name, text))
+            return draw(drawn, text, name)
+
+        text = window_module._Text  # pyright: ignore[reportPrivateUsage]
+        with patch.object(_plan, "_REST", 0), patch.object(text, "_draw_label", counted):
+            await self._connect(
+                ScriptedProvider([[*map(TextDelta, pieces), Done(Message.assistant("x"), FinishReason.STOP)]])
+            )
+            await self._chat("What now?")
+        names = ["user", "", "heading", "", "code", ""]
+        self.assertEqual([name for name, _ in made], names)
+        labels = [label for label in _widgets("Label") if label.name in ("heading", "code")]
+        texts = [("heading", "What now"), ("code", "off()"), ("heading", "Done")]
+        self.assertEqual([(label.name, label.text) for label in labels], texts)
+        self.assertGreater(labels[2].computed_height, 0)
 
     async def test_the_clipboard_of_the_computer_gets_the_text(self) -> None:
         """The real one. What the user had in it is there again after the test."""
@@ -383,6 +452,52 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         await ui_test.human_delay(10)
         await asyncio.sleep(1)  # time for a few looks at its new place
         await wait_until_ready(self._window)
+        await ui_test.find(_APPROVE).click()
+        await asyncio.wait_for(task, timeout=10)
+
+    def _top_and_bottom(self, widget: Any) -> tuple[float, float]:  # noqa: ANN401 - omni has no stubs
+        """How far ``widget`` is inside the part of the chat that can be seen, above and below."""
+        scroll = ui_test.find(_path("ScrollingFrame", "lm_chat_transcript_scroll")).widget
+        top = widget.screen_position_y - scroll.screen_position_y
+        return top, scroll.computed_height - top - widget.computed_height
+
+    async def _stand_still(self) -> None:
+        """Wait for a few looks at the card, with frames between them."""
+        for _ in range(10):
+            await asyncio.sleep(0.1)
+            await ui_test.human_delay()
+        await wait_until_ready(self._window)
+
+    async def test_the_buttons_of_a_question_stay_in_sight(self) -> None:
+        """When the window gets narrower and all the texts take more lines. There is room for all of it."""
+        change = {"action": "set_attribute", "path": "/World/Table", "name": "ui:name", "value": _LONG[:60]}
+        call = ToolCall("c1", "apply_scene_ops", json.dumps({"ops": [change]}))
+        task = await self._ask(call, *[_text_round(_LONG * 4)] * 3)
+        for width in (_NARROW, 600, _NARROW):
+            await self._resize(width)
+            await self._stand_still()
+            top, bottom = self._top_and_bottom(ui_test.find(_path("ZStack", "lm_chat_approval_card")).widget)
+            self.assertGreaterEqual(top, -20, f"{width}")
+            self.assertGreaterEqual(bottom, -16, f"{width}")
+            self.assertGreaterEqual(self._top_and_bottom(ui_test.find(_APPROVE).widget)[1], -1, f"{width}")
+            self.assertFalse(self._window.way_back_shown())
+        await ui_test.find(_APPROVE).click()
+        await asyncio.wait_for(task, timeout=10)
+
+    async def test_a_question_that_does_not_fit_shows_its_start(self) -> None:
+        """Also after the window got smaller. Then the user goes down to the buttons, and stays there."""
+        task = await self._ask(_batch(2), *[_text_round(_LONG * 4)] * 3)
+        handle = await self._resize(_NARROW)
+        handle.height = 460
+        await self._stand_still()
+        card = ui_test.find(_path("ZStack", "lm_chat_approval_card")).widget
+        top, bottom = self._top_and_bottom(card)
+        self.assertLess(bottom, -16)  # else this window has room for it
+        self.assertLessEqual(abs(top), 20)
+        self.assertTrue(self._window.way_back_shown())
+        await ui_test.find(_SHOW_IT).click()
+        await self._stand_still()
+        self.assertGreaterEqual(self._top_and_bottom(ui_test.find(_APPROVE).widget)[1], -1)
         await ui_test.find(_APPROVE).click()
         await asyncio.wait_for(task, timeout=10)
 

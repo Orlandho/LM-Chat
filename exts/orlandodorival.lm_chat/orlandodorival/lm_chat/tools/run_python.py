@@ -221,7 +221,7 @@ def _hidden_char_warnings(code: str) -> list[str]:
             names += f" and {len(found) - _MAX_HIDDEN_NAMES} more"
         warnings.append(
             f"line {number}: hidden characters {names}: the code may not run as it looks; "
-            "they are shown as escapes above"
+            "they are shown as escapes below"
         )
     if more:
         warnings.append(f"and {more} more line(s) with hidden characters")
@@ -258,8 +258,9 @@ class PythonHost:
 KIT_HOST = PythonHost(
     description="Run Python inside the NVIDIA Omniverse Kit process, with the full rights of that process "
     "(it is not sandboxed). The user reviews and approves the exact code before every run. "
-    "Globals: omni, stage. Output is what the code prints. Prefer apply_scene_ops for scene "
-    "edits; use this only for what the typed tools cannot do.",
+    "Globals: omni, stage. Output is what the code prints. Prefer the typed tools: apply_scene_ops for scene "
+    "edits, and apply_motion_ops for animation, physics, joints and reactions. Use this only for what they "
+    "cannot do.",
     code_help="Python source. Globals: omni, stage (the open Usd.Stage or None). print() output is returned.",
     preview_title="Ctrl+Z does not undo changes that this code makes with the USD API (pxr) directly, "
     "nor changes to files, settings or the network.\n"
@@ -313,20 +314,24 @@ class RunPythonTool(Tool):
         return self._spec
 
     def preview(self, arguments: JsonObject) -> str:
-        """See ``Tool.preview``. Returns the code and lint warnings.
+        """See ``Tool.preview``. Returns the lint warnings and the code.
+
+        What LM Chat says comes first and is never below the code, which can be long, or end with lines that
+        look like ours.
 
         Hidden characters (the table in ``tools/_text.py``) are shown as escapes
         (LMCHAT-20), so none of them runs unseen; the code that runs is unchanged.
         """
         code = _code_argument(arguments)
         warnings = lint(code, self._host.process)
-        parts = [self._host.preview_title, self._host.show_code(code)]
+        lines = len(_PYTHON_LINE.findall(code))
+        parts = [f"{lines} line{'' if lines == 1 else 's'} of code."]
         if warnings:
             parts.append("Lint warnings (a usability check, not a safety guarantee):")
             parts.extend(f"- {w}" for w in warnings)
         else:
             parts.append("Lint: no warnings (this does not mean the code is safe).")
-        return "\n".join(parts)
+        return "\n".join((*parts, self._host.preview_title, self._host.show_code(code)))
 
     async def run(self, arguments: JsonObject) -> str:
         """See ``Tool.run``. A failing run raises ``ToolExecutionError`` with its stdout.

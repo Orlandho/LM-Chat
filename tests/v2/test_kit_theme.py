@@ -11,6 +11,7 @@ from xml.etree import ElementTree
 import pytest
 
 from orlandodorival.lm_chat.kit import _theme as theme
+from orlandodorival.lm_chat.kit._markdown import Look
 from orlandodorival.lm_chat.kit._settings_plan import TONES
 from orlandodorival.lm_chat.kit._theme import STYLE
 
@@ -42,6 +43,7 @@ def _color(selector: str, name: str = "color") -> int:
 BEHIND = {
     "Label::title": theme.BAR,
     "Label::user": theme.USER_CARD,
+    "Label::code": _color("Rectangle::code", "background_color"),
     "Label::ask": theme.ASK_CARD,
     "Label::ask_title": theme.ASK_CARD,
     "Label::ask_warning": theme.ASK_CARD,
@@ -116,6 +118,7 @@ def test_errors_notices_and_answers_do_not_look_alike() -> None:
     ("name", "some"),
     [
         ("window", {"Label::hint", "Rectangle::user", "Button::send", "Field::prompt", "Label::waiting"}),
+        ("window", {"Rectangle::code"}),
         ("approval", {"Label::ask_title", "Label::ask_warning", "CheckBox::ask", "Button::approve"}),
         ("live", {"Label::ask_title", "Label::ask_warning", "Button::approve", "Button::deny"}),
         ("settings", {"Label::row", "Field::over", "CheckBox::option", "Button::tab", "Button::tab_open"}),
@@ -146,6 +149,12 @@ def test_every_name_that_is_drawn_has_a_style(name: str, some: set[str]) -> None
 def test_a_text_to_approve_has_the_same_box_whether_it_scrolls_or_not() -> None:
     for look in ("background_color", "border_radius"):
         assert STYLE["Rectangle::ask_box"][look] == STYLE["ScrollingFrame::ask"][look]
+
+
+def test_the_code_and_the_headings_of_an_answer_have_a_look_of_their_own() -> None:
+    assert {f"Label::{look}" for look in Look if look is not Look.TEXT} <= STYLE.keys()
+    assert STYLE["Rectangle::code"] == STYLE["Rectangle::ask_box"]
+    assert STYLE["Label::heading"]["font_size"] > 14  # the usual size of omni.ui
 
 
 def test_a_button_looks_different_while_no_click_counts() -> None:

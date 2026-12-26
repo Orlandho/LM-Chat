@@ -30,6 +30,12 @@ Which clicks count
     - Closing the window says no.
     - No key answers a question.
 
+Where the card is
+    The window scrolls to the card when it comes up: to all of it, or to its start if it is higher than what
+    can be seen, so that the user reads it before they get to the buttons. If the window or the card then gets
+    another size, the card comes back in the same way, if the user had it in sight. Who scrolled away, or
+    down to the buttons of a card that is too high, stays there, and "Show it" leads back.
+
 When a question goes away without an answer
     The turn was stopped, the time to answer ran out (``ToolExecutor``), the extension is closing, or, for a
     call that acts on the stage, another stage is open. Or the user went to the settings of this window, and
@@ -130,7 +136,8 @@ class Sight:
     ``at`` is the place of the buttons on the screen. None: the window shows something else in place of the
     chat, so the card cannot be seen. ``closed``: the user closed the window. ``below`` is how far the chat
     can be scrolled down from here; the card is the last thing in it. ``height`` is that of the card, and
-    ``room`` that of the part of the chat that can be seen.
+    ``room`` that of the part of the chat that can be seen. ``window`` has the width and the height of the
+    window.
     """
 
     at: tuple[float, float] | None
@@ -138,6 +145,7 @@ class Sight:
     below: float = 0.0
     height: float = 0.0
     room: float = 0.0
+    window: tuple[float, float] = (0.0, 0.0)
 
 
 class QuestionView(Protocol):
@@ -255,6 +263,8 @@ class _Open:
         self.still = 0  # the looks in a row that found the card in ``at``
         self.at: tuple[float, float] | None = None
         self.passed_over = False  # one look that came late was not counted in ``still``
+        self.seen = Sight(None)  # at the last look that found it in the chat
+        self.shows_end: bool | None = False  # see ``_which_end``
 
     def set(self, decision: ApprovalDecision | None) -> bool:
         """Answer it. False if it has an answer already."""
@@ -262,6 +272,18 @@ class _Open:
             return False
         self.answer.set_result(decision)
         return True
+
+
+def _which_end(sight: Sight) -> bool | None:
+    """What can be seen of the card: its start (False), which is all of it if it fits, or its end (True).
+
+    None: neither, because the user scrolled away.
+    """
+    is_too_high = sight.height > sight.room
+    top = sight.room + sight.below - sight.height
+    if is_too_high and abs(top) <= _A_LINE:
+        return False
+    return is_too_high if sight.below <= _EDGE else None
 
 
 def _is_near(one: tuple[float, float] | None, other: tuple[float, float] | None) -> bool:
@@ -413,8 +435,12 @@ class WindowApproval(ApprovalGate):
         now = self._clock.time()
         late, shown.looked = now - shown.looked > _LATE_SECONDS, now
         shown.looks += 1
+        brought_back = False
         if shown.looks == 1:  # its texts had no height yet when it came up, so it may be out of sight
             view.scroll_to_question(end=False)
+            shown.seen = sight
+        elif sight.at is not None:
+            brought_back = self._bring_back(view, shown, sight)
         if sight.at is None:
             shown.still, shown.at = 0, None
         elif not _is_near(shown.at, sight.at):
@@ -423,7 +449,24 @@ class WindowApproval(ApprovalGate):
             shown.passed_over = True
         else:
             shown.still += 1
-        view.update_question(ready=shown.still >= GUARD_TICKS, out_of_sight=sight.below > _EDGE)
+        out_of_sight = sight.below > _EDGE and not brought_back
+        view.update_question(ready=shown.still >= GUARD_TICKS, out_of_sight=out_of_sight)
+
+    @staticmethod
+    def _bring_back(view: QuestionView, shown: _Open, sight: Sight) -> bool:
+        """Scroll to the card again if it, or the window, has another size, unless the user scrolled away.
+
+        A card that grows until it is too high stays where it is: its start is there already. ``room`` is not
+        looked at, because it changes also when "Show it" comes and goes.
+        """
+        before, shown.seen = shown.seen, sight
+        fits = sight.height <= sight.room
+        grew = fits and abs(sight.height - before.height) > _SAME_PLACE
+        if shown.shows_end is None or not (grew or not _is_near(sight.window, before.window)):
+            shown.shows_end = _which_end(sight)
+            return False
+        view.scroll_to_question(end=shown.shows_end and not fits)
+        return True
 
     @staticmethod
     def _set(shown: _Open, decision: ApprovalDecision, *, remember: bool) -> bool:

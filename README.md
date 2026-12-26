@@ -5,7 +5,8 @@
 
 LM Chat lets a language model read an OpenUSD scene and change it through typed tool calls
 that the user approves. It is for people who work with USD scenes in NVIDIA Omniverse Kit or
-as plain files.
+as plain files. The model can also animate a scene, or program how it reacts, with Python code: LM Chat
+shows you the code and asks before each run.
 
 The same Python core runs as a chat window inside Kit, as a command-line tool on a USD file,
 and as an MCP server for other AI clients. A separate TypeScript agent calls the OpenAI,
@@ -20,7 +21,7 @@ you> Add a 1 m cube named Crate at (0, 0, 0.5)
   2 scene op(s), applied all or nothing as one undo step:
   1. Create /World/Crate (Cube)
   2. Set /World/Crate: translate to (0, 0, 0.5), scale to (0.5, 0.5, 0.5)
-Approve? [y]es / [N]o / [a]ll stage changes this session: y
+Approve apply_scene_ops? [y]es / [N]o / [a]ll stage changes this session: y
 -> apply_scene_ops [write] {"ops": [...]}
 <- apply_scene_ops ok: applied 2 op(s) as one undo step; created: /World/Crate
 Added /World/Crate, a 1 m cube at (0, 0, 0.5).
@@ -122,9 +123,10 @@ flowchart LR
 - In the Python package, only `kit/` imports Omniverse modules and only `scene/` imports
   `pxr`, so everything outside `kit/` runs and is tested without Omniverse.
   [Tests check these import rules](tests/v2/test_import_boundaries.py) on every module.
-- Not drawn: `run_python`, an external tool that runs code the user has approved. It is off by
-  default in Kit and in the CLI, and never offered by the MCP server. The same goes for `add_scene_script`, which keeps
-  such code in the scene. Nor is `play_scene` drawn, which plays the scene for the model.
+- Not drawn: `run_python`, an external tool that runs code the user has approved. From 2.2.0 on it is on by
+  default in the Kit window and in the CLI on a terminal, and it asks before each run. The MCP servers never offer it.
+  The same goes for `add_scene_script`, which keeps such code in the scene. Nor is `play_scene` drawn, which plays the
+  scene for the model.
 
 More detail: [architecture overview](docs/architecture/overview.md) and the decision record,
 [ADR-006](docs/architecture/ADR-006-core-v2.md).
@@ -282,9 +284,11 @@ Limits of the design:
 
 - Prompt injection can still steer the model. The control is the approval of each call, not
   the untrusted-data wrapper.
-- `run_python` is off by default ([turn it on in Kit](docs/CONFIGURATION.md#python-code-in-kit)). It is
-  not a sandbox and has no timeout. Approved code runs with the full rights of its process, and in Kit
-  Ctrl+Z does not undo everything that it can change.
+- `run_python` is on by default from 2.2.0 on, and asks before each run
+  ([how to turn it off](docs/CONFIGURATION.md#turn-python-off-or-on)). It is not a sandbox and has no timeout.
+  Approved code runs with the full rights of its process, and in Kit Ctrl+Z does not undo everything that it can
+  change. Turn it off if you will not read the code
+  ([why it is on, and what that costs](docs/SECURITY_MODEL.md#why-python-is-on-by-default-and-what-that-costs)).
 - LM Chat runs the reactions and the programs of a scene itself, so without it they do nothing
   ([why](docs/architecture/overview.md#why-lm-chat-runs-the-logic-itself)). A program has the same rights as `run_python`,
   and runs only after you approved its code.

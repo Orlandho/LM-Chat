@@ -104,19 +104,6 @@ def test_where_both_changed_the_same_the_file_wins(
     assert set(merged.profiles) == set(now.profiles)
 
 
-def test_python_is_one_permission_with_two_fields() -> None:
-    """The user turns it off, and meanwhile another program turns on the field that was off."""
-    before = replace(START, allow_python_in_kit=True)
-    theirs = replace(before, allow_python=True)
-    off = replace(before, allow_python_in_kit=False)
-    assert rebase(before, off, theirs) == (theirs, (("allow_python",),))
-    assert rebase(before, replace(off, allow_python=True), theirs) == (replace(off, allow_python=True), ())
-    merged, conflicts = rebase(
-        START, replace(START, allow_python=True), replace(START, allow_python_in_kit=True)
-    )
-    assert (merged.allow_python, conflicts) == (True, ())
-
-
 def test_the_same_change_on_both_sides_is_no_conflict() -> None:
     edit = _model("OpenAI", "a")
     assert rebase(START, edit(START), edit(START)) == (edit(START), ())
@@ -125,8 +112,8 @@ def test_the_same_change_on_both_sides_is_no_conflict() -> None:
 def test_two_servers_with_one_name_are_two() -> None:
     before = replace(START, mcp_servers=(FILES, replace(FILES, command="second"), DOCS))
     mine = replace(before, mcp_servers=(*before.mcp_servers[:2], replace(DOCS, enabled=False)))
-    merged, conflicts = rebase(before, mine, replace(before, allow_python=True))
-    assert (merged.mcp_servers, merged.allow_python, conflicts) == (mine.mcp_servers, True, ())
+    merged, conflicts = rebase(before, mine, replace(before, allow_python=False))
+    assert (merged.mcp_servers, merged.allow_python, conflicts) == (mine.mcp_servers, False, ())
 
 
 def test_a_new_name_goes_to_the_end_as_in_the_file() -> None:

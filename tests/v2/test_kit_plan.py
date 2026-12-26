@@ -46,6 +46,7 @@ from orlandodorival.lm_chat.domain import (
     ToolResult,
 )
 from orlandodorival.lm_chat.kit._display import CHARACTER_PX
+from orlandodorival.lm_chat.kit._markdown import Look, Segment
 from orlandodorival.lm_chat.kit._plan import Canvas, Item, Shape, TranscriptPlan, items_of
 from orlandodorival.lm_chat.kit._theme import STYLE
 from orlandodorival.lm_chat.kit._transcript import (
@@ -107,8 +108,8 @@ class PlanView(LogView):
     def __init__(self, plan: TranscriptPlan) -> None:
         self.plan = plan
 
-    def turn_started(self, user_text: str) -> None:
-        self.plan.turn_started(user_text)
+    def turn_started(self, user_text: str, *, again: bool = False) -> None:
+        self.plan.turn_started(user_text, again=again)
 
     def show_event(self, event: AgentEvent) -> None:
         self.plan.show_event(event)
@@ -373,7 +374,7 @@ def test_every_block_has_a_look() -> None:
 
 def test_an_answer_is_one_item_however_many_pieces_it_comes_in() -> None:
     paper = Paper()
-    plan = TranscriptPlan(paper)
+    plan = TranscriptPlan(paper, Clock())
     plan.turn_started("Go")
     plan.show_event(RoundStarted(0))
     for piece in ("half \ud83d", *["\ude00 more"] * 500):
@@ -383,6 +384,63 @@ def test_an_answer_is_one_item_however_many_pieces_it_comes_in() -> None:
     plan.show_event(RoundStarted(1))
     plan.show_event(TextDelta("Next round."))
     assert paper.added == 3
+
+
+class SlowPaper(Paper):
+    """Drawing takes a second, and it knows what it drew last."""
+
+    def __init__(self, clock: Clock) -> None:
+        super().__init__()
+        self.clock = clock
+        self.drawn = ""
+
+    def changed(self, item: Item) -> None:
+        super().changed(item)
+        self.clock.now += 1
+        self.drawn = item.text
+
+
+def test_a_long_answer_leaves_omniverse_most_of_the_time() -> None:
+    clock = Clock()
+    paper = SlowPaper(clock)
+    plan = TranscriptPlan(paper, clock)
+    plan.turn_started("Go")
+    plan.show_event(RoundStarted(0))
+    for number in range(100):
+        clock.now += 1
+        plan.show_event(TextDelta(f"{number} "))
+    assert 8 <= paper.updates <= 12  # a second of each ten
+    assert not paper.drawn.endswith("99 ")
+    plan.show_event(RoundStarted(1))
+    assert paper.drawn.endswith("98 99 ")
+    updates = paper.updates
+    plan.show_event(RoundStarted(2))
+    assert paper.updates == updates  # there is nothing left to draw
+
+
+@pytest.mark.parametrize(
+    "then",
+    [
+        ReasoningDelta("Hm."),
+        ToolCallStarted(_call("find_prims"), ToolEffect.READ),
+        TurnFinished(TurnEndReason.COMPLETED, (Message.assistant("One, two"),)),
+        None,
+    ],
+)
+def test_nothing_comes_after_a_text_that_is_not_all_drawn(then: AgentEvent | None) -> None:
+    clock = Clock()
+    paper = SlowPaper(clock)
+    plan = TranscriptPlan(paper, clock)
+    plan.turn_started("Go")
+    plan.show_event(RoundStarted(0))
+    for piece in ("One", ",", " two"):
+        plan.show_event(TextDelta(piece))
+    assert paper.drawn == "One,"
+    if then is None:
+        plan.turn_stopped()
+    else:
+        plan.show_event(then)
+    assert paper.drawn == "One, two"
 
 
 # Reasoning
@@ -476,6 +534,78 @@ def test_what_went_wrong_stays_in_the_chat_when_its_card_goes() -> None:
     assert [(block.kind, block.style) for block in ends] == kinds
 
 
+DOWN = StreamError(ProviderErrorKind.NETWORK, "cannot reach localhost:1234")
+
+
+async def _again(controller: ChatController) -> None:
+    """Click on "Try again"."""
+    controller.try_again(controller.problems[0])
+    turn = controller.task
+    assert turn is not None
+    await asyncio.wait_for(turn, TIMEOUT_S)
+
+
+async def test_a_message_that_is_sent_again_is_there_once() -> None:
+    """The turns that failed had nothing else. The chat looks the same when it is opened again."""
+    paper, controller = await _chat([DOWN], [DOWN], [DOWN], text_round("Raised."))
+    for _ in range(3):
+        assert paper.lines() == ["card: Make the table higher"]
+        await _again(controller)
+    lines = ["card: Make the table higher", "text: Raised."]
+    assert paper.lines() == lines
+    assert (paper.added, paper.cleared) == (2, 0)  # the card was never drawn again
+    again = Paper()
+    TranscriptPlan(again).show_messages(controller.history)
+    assert again.lines() == lines
+    turn = controller.submit("Make the table higher")  # the same text, but another message
+    assert turn is not None
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    assert [item.shape for item in paper.items].count(Shape.CARD) == 2
+
+
+async def test_a_message_that_is_sent_again_stays_below_a_turn_that_had_more() -> None:
+    """Part of an answer, or a call. The user saw it, so the error stays with it, between the two."""
+    error = "text: Provider error (network): cannot reach localhost:1234"
+    paper, controller = await _chat([TextDelta("The ta"), DOWN], text_round("Raised."))
+    await _again(controller)
+    card = "card: Make the table higher"
+    assert paper.lines() == [card, "text: The ta", error, card, "text: Raised."]
+
+    look = FakeTool("scene_snapshot", ToolEffect.READ, output="prims")
+    round_ = tool_round(("c1", "scene_snapshot", "{}"))
+    paper, controller = await _chat(round_, [DOWN], text_round("Raised."), tools=[look])
+    await _again(controller)
+    assert paper.lines() == [card, "steps: Read the stage, 1 step", error, card, "text: Raised."]
+
+
+def test_a_new_message_leaves_the_error_of_the_last_one() -> None:
+    """It is another message, also with the same text. And a notice that comes after the error stays."""
+    paper = Paper()
+    plan = TranscriptPlan(paper)
+    plan.turn_started("One")
+    plan.turn_failed("A bug.")
+    plan.turn_started("One")
+    assert paper.lines() == ["card: One", "text: A bug.", "card: One"]
+    plan.turn_failed("A bug.")
+    plan.notice("The settings changed.")
+    plan.turn_started("One", again=True)
+    plan.show_event(TextDelta("Yes."))
+    assert paper.lines()[2:] == ["card: One", "text: Note: The settings changed.", "text: Yes."]
+
+
+def test_a_message_that_is_sent_again_in_a_long_chat_is_there_once() -> None:
+    """The oldest turns make room, and the one that failed stays, also when it fails again after that."""
+    paper = Paper()
+    plan = TranscriptPlan(paper)
+    plan.show_messages([Message.user("Look"), Message.assistant("Two.")] * (MAX_WIDGETS // 9 - 1))
+    plan.turn_started("Long " * 100_000)
+    plan.turn_failed("A bug.")
+    for _ in range(2):
+        plan.turn_started("Long " * 100_000, again=True)
+        plan.turn_failed("A bug.")
+        assert [line[:10] for line in paper.lines()] == ["text: Note", "card: Long"]
+
+
 def test_what_went_wrong_does_not_go_to_another_chat() -> None:
     paper = Paper()
     plan = TranscriptPlan(paper)
@@ -512,16 +642,22 @@ def _labels(blocks: Sequence[Block]) -> int:
 
 def test_a_chat_with_tool_calls_has_fewer_widgets_than_before() -> None:
     chat = _turn(3) * (MAX_BLOCKS // 10)
-    assert (_labels(chat), _widgets(chat)) == (320, 288)
-    assert (_labels(_turn(1)), _widgets(_turn(1))) == (6, 9)
-    assert _widgets(_turn(20)) == 9  # one line, however many calls: before, 44
+    assert (_labels(chat), _widgets(chat)) == (320, 320)
+    assert (_labels(_turn(1)), _widgets(_turn(1))) == (6, 10)
+    assert _widgets(_turn(20)) == 10  # one line, however many calls: before, 44
     assert _widgets(_turn(0, "x" * 100_000)) == _widgets(_turn(0))  # nor does the length count
 
 
 @pytest.mark.parametrize(
     "turn",
-    [_turn(0), _turn(1), _turn(3), [*user_blocks("Stop"), Block("notice", "Stopped by the user.", "notice")]],
-    ids=["short answers", "one call", "three calls", "stopped"],
+    [
+        _turn(0),
+        _turn(1),
+        _turn(3),
+        _turn(1, "# Look\n```\nx\n```\n" * 100),
+        [*user_blocks("Stop"), Block("notice", "Stopped by the user.", "notice")],
+    ],
+    ids=["short answers", "one call", "three calls", "headings and code", "stopped"],
 )
 def test_the_window_never_has_more_widgets_than_before(turn: list[Block]) -> None:
     """The limit until 2.1 was 400 blocks, and so 400 widgets."""
@@ -555,11 +691,26 @@ def test_what_copy_takes_is_the_whole_text_of_a_message_and_no_other_line_has_it
     assert Item(Shape.TEXT).message is None
 
 
+def test_only_an_answer_loses_its_markdown() -> None:
+    """What the user wrote, a result, an error and a notice are shown as they are. "Copy" takes what came."""
+    marks = "**Lamp** is `on`"
+    blocks = [*user_blocks(marks), *answer_blocks(marks)]
+    blocks += [Block("notice", marks, "notice"), Block("error", marks, "error")]
+    card, answer, notice, error = items_of(blocks)
+    assert answer.segments == (Segment(Look.TEXT, "Lamp is on"),)
+    assert (answer.text, answer.message, card.message) == (marks, marks, marks)
+    assert [item.segments for item in (card, notice, error)] == [
+        (Segment(Look.TEXT, text),) for text in (marks, f"Note: {marks}", marks)
+    ]
+    (steps,) = items_of(result_blocks(_result("find_prims", marks)))
+    assert steps.blocks[-1].text.endswith(marks)
+
+
 def test_a_chat_that_got_too_long_is_drawn_again_from_its_newest_turns() -> None:
     clock = Clock()
     paper = Paper()
     plan = TranscriptPlan(paper, clock)
-    turns = MAX_BLOCKS // 5 + 1
+    turns = MAX_WIDGETS // 10 + 1  # a turn takes ten
     for number in range(turns + 1):
         plan.turn_started(f"Turn {number}")
         plan.show_event(RoundStarted(0))
@@ -602,5 +753,10 @@ def test_the_window_makes_as_many_widgets_as_the_plan_counts() -> None:
     card, answer = items_of([*user_blocks("Hi"), *answer_blocks("Hello")])
     assert Item(Shape.TEXT).widgets == label == copy == 1
     assert card.widgets == made["_Text._draw_card"] + label + copy == 5
-    assert answer.widgets == made["_Text._draw_answer"] + label + copy == 3
+    assert answer.widgets == made["_Text._draw_answer"] + label + copy == 4
+    (formatted,) = items_of(answer_blocks("# Look\n```\nx\n```"))
+    code = made["_Text._draw_code"] + label
+    assert [segment.look for segment in formatted.segments] == [Look.HEADING, Look.CODE]
+    assert formatted.widgets == made["_Text._draw_answer"] + label + code + copy == 7
+    assert made["_Text._show_answer"] == made["_Text._add_segments"] == 0
     assert Item(Shape.STEPS).widgets == Item(Shape.THOUGHT).widgets == made["_Fold.__init__"] == 1

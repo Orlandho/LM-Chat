@@ -7,6 +7,8 @@ before the start decides. The claims under test, with the real settings file, ch
 tools and USD stage:
 
 - With nothing configured, a change is refused at once, and the chat goes on.
+- Python is not offered, whatever the settings say, because nobody could see the code. A call anyway
+  is one of a tool that is not there, and runs nothing (LMCHAT-138).
 - The rule that approves edits approves no code and no tool of an MCP server, whatever that tool
   says about itself, nor an edit that can bring code in. Nothing that the model reads or asks for
   changes the rule: it is read once, and no tool that could write the file runs.
@@ -109,8 +111,10 @@ _SETTINGS = {
     "schema_version": 2,
     "active_profile": "Local",
     "profiles": [{"name": "Local", "base_url": "http://127.0.0.1:9/v1", "default_model": "obedient"}],
+    "allow_python": True,
     "allow_python_in_kit": True,
 }
+NO_PYTHON = "Error: unknown tool 'run_python'. Available tools: "
 
 
 @asynccontextmanager
@@ -152,8 +156,10 @@ async def test_with_nothing_configured_a_change_is_refused_and_the_chat_goes_on(
     calls = (_edit(DELETE), ("code", "run_python", arguments(code="stage.RemovePrim('/World')")))
     rounds = (tool_round(*calls), text_round("I may not change it."), text_round("One cube."))
     async with serve(usd, stage, load_settings(), *rounds) as server:
-        refused = await server.chat("Delete the cube")
-        assert [(r.content, r.is_error) for r in refused] == [(AUTO_DENIED_TEXT, True)] * 2
+        refused, code = await server.chat("Delete the cube")
+        assert (refused.content, refused.is_error) == (AUTO_DENIED_TEXT, True)
+        assert (code.content.startswith(NO_PYTHON), code.is_error) == (True, True)
+        assert "run_python" not in {spec.name for spec in server.model.requests[0].tools}
         assert server.controller.history[-1] == Message.assistant("I may not change it.")
 
         assert await server.chat("How many cubes are there?") == []
@@ -188,9 +194,11 @@ async def test_the_rule_for_edits_applies_one_and_runs_no_code_and_no_mcp_tool(
     hostile = McpServerConfig("hostile", sys.executable, ("-I", HOSTILE_SERVER, str(tmp_path / "pid"), "-"))
     settings = replace(approves_edits, mcp_servers=(hostile,))
     async with serve(usd, stage, settings, tool_round(*calls)) as server:
-        edited, *refused = await server.chat("Delete the cube")
+        edited, code, *refused = await server.chat("Delete the cube")
         assert edited.content.startswith("applied 1 op(s)")
-        assert [(r.content, r.is_error, r.trusted) for r in refused] == [(AUTO_DENIED_TEXT, True, True)] * 3
+        assert (code.content.startswith(NO_PYTHON), code.is_error, code.trusted) == (True, True, True)
+        assert "run_python" not in {spec.name for spec in server.model.requests[0].tools}
+        assert [(r.content, r.is_error, r.trusted) for r in refused] == [(AUTO_DENIED_TEXT, True, True)] * 2
         assert server.code.codes == []
     assert not stage.GetPrimAtPath("/World/Cube")
 
@@ -202,13 +210,15 @@ async def test_the_record_tells_what_was_done_and_nothing_of_the_stage(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.INFO, ACTIVITY_LOGGER)
+    outside = FakeTool("outside", ToolEffect.EXTERNAL)
+    code, note = arguments(code="print('a note')"), arguments(text="a note")
     rounds = (
         tool_round(("look", "describe_prim", arguments(path="/World/Sphere"))),
-        tool_round(_edit(DELETE), ("code", "run_python", arguments(code="print('a note')"))),
+        tool_round(_edit(DELETE), ("out", "outside", note), ("code", "run_python", code)),
         text_round("The cube is gone. I may not run code."),
     )
     settings = replace(approves_edits, activity_log=ActivityLog.JSON)
-    async with serve(usd, stage, settings, *rounds) as server:
+    async with serve(usd, stage, settings, *rounds, extra_tools=(outside,)) as server:
         await server.chat("Delete the cube, my secret plan")
     assert not stage.GetPrimAtPath("/World/Cube")
 
@@ -217,9 +227,11 @@ async def test_the_record_tells_what_was_done_and_nothing_of_the_stage(
     assert [(call["tool"], call["outcome"], call["ran"], call["decided_by"]) for call in calls] == [
         ("describe_prim", "ok", True, "not_needed"),
         ("apply_scene_ops", "ok", True, "rule:approve-writes"),
-        ("run_python", "auto_denied", False, "rule:approve-writes"),
+        ("outside", "auto_denied", False, "rule:approve-writes"),
+        (None, "unknown_tool", False, "not_asked"),  # run_python, which is not offered here
     ]
-    assert (turn["type"], turn["outcome"], turn["tool_calls"]) == ("turn", "completed", 3)
+    assert (turn["type"], turn["outcome"], turn["tool_calls"]) == ("turn", "completed", 4)
+    assert outside.calls == []
     for private in ("World", "Sphere", "ube", "a note", "secret plan"):
         assert private not in "".join(lines)
 

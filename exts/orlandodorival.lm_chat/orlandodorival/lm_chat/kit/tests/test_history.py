@@ -117,10 +117,11 @@ async def _restart(extension: LMChatExtension) -> None:
     extension.on_shutdown()
     await asyncio.wait_for(_require(extension.closing, "release task"), timeout=10)
     await ui_test.human_delay()
-    if _window_open(WINDOW_TITLE):
-        raise AssertionError("the old LM-Chat window is still open after shutdown")
-    extension.on_startup(ext_id)
+    still_open = _window_open(WINDOW_TITLE)
+    extension.on_startup(ext_id)  # also if this test fails: the next ones need it
     await ui_test.human_delay()
+    if still_open:
+        raise AssertionError("the old LM-Chat window is still open after shutdown")
 
 
 class TestSavedChats(omni.kit.test.AsyncTestCase):

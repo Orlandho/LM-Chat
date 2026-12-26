@@ -13,10 +13,19 @@ chat, and what the window of 1.2 had: copy, export and import, temperature and t
 
 ### Before you update
 
-- **One settings file now decides for the window, the command line and the MCP server for a file.** A file of 2.0 or 2.1
-  means the same as before. What you allow or refuse in the window also holds for `lmchat` the next time it starts.
-  `lmchat-mcp` only takes the settings below "Other AIs on a saved file". Their options still win for one run, so give a
-  script the ones that it needs, such as `--ask` or `--read-only`. (LMCHAT-124, LMCHAT-125)
+- **The AI can now run Python code, and asks you before each run.** In 2.0.1 to 2.1.0 it could not unless you had turned
+  that on. Now it can, in the window and in `lmchat` on a terminal, so that it can also animate a scene and program how it
+  reacts. Each time you see the code first. Read it: it has all of your permissions, it is not a sandbox, and Ctrl+Z does
+  not undo everything that it can change. To turn Python off, press the gear, open "Permissions", untick "Let the AI run
+  Python" and press "Apply". Or write `"allow_python": false` in the settings file. For one run of `lmchat`, use
+  `--no-run-python`. If your file says `"allow_python_in_kit": false`, Python stays off. It is not offered where nobody
+  can say yes: in Omniverse without a window, or in `lmchat` without a terminal. `docs/SECURITY_MODEL.md` says what this
+  costs and who should turn it off. (LMCHAT-138)
+- **One settings file now decides for the window, the command line and the MCP server for a file.** Except for Python, a
+  file of 2.0 or 2.1 means the same as before. What you allow or refuse in the window also holds for `lmchat` the next
+  time it starts. `lmchat-mcp` only takes the settings below "Other AIs on a saved file". Their options still win for one
+  run, so give a script the ones that it needs, such as `--ask`, `--no-run-python` or `--read-only`. (LMCHAT-124,
+  LMCHAT-125)
 - **In the window, "Ready" now means that the server of the model answered.** LM Chat asks it for its list of models
   when it connects, also if the settings name a model. It sends your key, and nothing of the chat or the stage.
   (LMCHAT-133)
@@ -37,6 +46,9 @@ chat, and what the window of 1.2 had: copy, export and import, temperature and t
   where other users of the computer cannot read it. The window never shows the key again. Environment variables still
   come first. (LMCHAT-123)
 - "Find models" and "Test" ask the server that the button names, and only after a click. (LMCHAT-130)
+- With its Python tool, the model gets short examples: an animation, physics, and code on each frame. In a test, a local
+  model without them invented calls of Omniverse. Physics needs NVIDIA's physics extensions, which not every app has.
+  (LMCHAT-138)
 - Settings that were options of one run: what to do with changes of the stage (`stage_changes`), Python (`allow_python`),
   whether to use MCP servers (`use_mcp_servers`) and what the MCP server for a file may do (`file_server`). New options
   undo them for a single run: `--ask`, `--no-run-python`, `--with-mcp`, `--read-only` and `--no-save-on-exit`.
@@ -56,6 +68,8 @@ chat, and what the window of 1.2 had: copy, export and import, temperature and t
 
 - New look: messages in cards, the steps of a turn and the reasoning folded, the name of the model in the header, and
   text that wraps from 320 points of width. (LMCHAT-16, LMCHAT-82)
+- Answers are shown without the signs of their Markdown, with larger headings and code in a dark box. "Copy", the
+  saved chat and the model keep the text as it came. (LMCHAT-139)
 - The question before a change is a card at the end of the chat, and no longer a dialog. It says each change in words,
   with the value of now next to the new one, and a click counts only once the card has stood still for half a second.
   (LMCHAT-112, LMCHAT-132)
@@ -77,6 +91,8 @@ chat, and what the window of 1.2 had: copy, export and import, temperature and t
 - An answer cut by its maximum length says where to change it, and still says so when you open the chat again.
   (LMCHAT-134)
 - `/status` could say that an MCP server runs while it still failed to start. (LMCHAT-133)
+- When the server of the model says with a date when to try again (`Retry-After`), LM Chat waits until then. Before, it
+  only understood seconds. By Paradoxicaly. (#230, #237)
 
 ### Known gaps
 

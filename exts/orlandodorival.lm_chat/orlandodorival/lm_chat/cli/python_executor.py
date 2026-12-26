@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """``CodeExecutor`` for the CLI: approved code runs in this process, against the open stage.
 
-Off by default: the CLI offers ``run_python`` only with ``--enable-run-python``. Like
-Kit's executor, it is not a sandbox. The code runs with every right of the user who
+Like Kit's executor, it is not a sandbox. The code runs with every right of the user who
 started the CLI (files, network, subprocesses); every call is EXTERNAL, so the user
-approves the exact code first, and without a terminal the call is denied.
+approves the exact code first. Without a terminal the call is denied, and the CLI offers
+``run_python`` there only with ``--enable-run-python``.
 
 Behavior:
 - Globals: ``stage``, the open ``pxr.Usd.Stage``. The code imports pxr modules itself.
@@ -47,8 +47,9 @@ CLI_PYTHON_HOST = PythonHost(
     "and of the user who started it (it is not sandboxed). The user reviews and approves the exact "
     "code before every run. Global: stage, the open pxr Usd.Stage (usd-core); import pxr modules "
     "yourself. Output is what the code prints. If the code raises, its stage changes are rolled "
-    "back. Only edits to the root layer can be saved. Prefer apply_scene_ops for scene edits; use "
-    "this only for what the typed tools cannot do.",
+    "back. Only edits to the root layer can be saved. Prefer the typed tools: apply_scene_ops for scene "
+    "edits, and apply_motion_ops for animation, physics, joints and reactions. Use this only for what they "
+    "cannot do.",
     code_help="Python source. Global: stage (the open pxr Usd.Stage). print() output is returned.",
     preview_title="Python code to run in the LM-Chat CLI process (your user's full rights, not sandboxed):",
     process="LM-Chat",

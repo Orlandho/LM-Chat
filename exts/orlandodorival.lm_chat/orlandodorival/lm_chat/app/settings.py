@@ -23,8 +23,7 @@ v2 format::
                  "approval_timeout_s"},
      "stage_changes": "ask",
      "approval_without_window": "deny-all",
-     "allow_python": false,
-     "allow_python_in_kit": false,
+     "allow_python": true,
      "file_server": {"allow_writes": false, "save_on_exit": false},
      "save_history": true,
      "activity_log": null,
@@ -57,12 +56,13 @@ server says. It is optional and written only if it is set. A value that is not a
 0 is left out with a warning, and the profile stays. ``temperature``, from 0 to 2, and ``max_output_tokens``
 are for the requests to the model, and follow the same rule: without them, nothing is sent.
 
-``allow_python_in_kit`` offers ``run_python`` in Kit. Only the JSON value ``true`` turns it
-on. It is off when it is missing, so also with a file written before 2.0.1, with any other
-value, and when the file has it more than once. It is read from a v1 file too, because the
-model tells the user to add it to the file they have. The CLI ignores it: there, ``allow_python`` or
-``--enable-run-python`` offers Python. Models often leave out the comma that goes with it, and the file is
-then not valid JSON. ``load`` reads such a file as if the comma were right, next to this field only.
+``allow_python`` offers ``run_python`` in every host with somebody to ask. It is on without the field, since
+2.2 (LMCHAT-138): each run still asks. ``allow_python_in_kit`` is the field for the same up to 2.1, which was
+off without it. It counts in a file without ``allow_python``, for every host, and only ``true`` is on: no
+version of LM Chat wrote it by itself, so a ``false`` there is what the user wanted. It is read from a v1 file
+too, because the model told the user to add it to the file they have. Models often left out the comma that
+goes with it, and the file is then not valid JSON. ``load`` reads such a file as if the comma were right, next
+to this field only.
 
 ``approval_without_window`` is what a host with nobody to ask answers: ``deny-all`` or ``approve-writes``
 (``agent.approval.ApprovalRule``). Anything else is ``deny-all``, with a warning, and so is the field more
@@ -70,22 +70,21 @@ than once in the file, unless every one of them says ``approve-writes``. A varia
 (``app.environment``). The CLI ignores it: ``stage_changes`` and its options decide there.
 
 ``stage_changes`` is what happens with a change of the stage where there is somebody to ask
-(``agent.approval.StageChanges``). ``allow_python`` offers ``run_python`` everywhere, and
-``file_server.allow_writes`` lets the MCP server for a file change it; that server reads only this group
-(``settings_file``). These three can take protection away, so they follow the rule above: anything that is
-not exactly a valid value is the protective one (``ask``, or off), with a warning, and so is a field that is
-in the file more than once, unless all of them say the same permissive value.
-``use_mcp_servers`` is on without the field, and follows that rule too, because an MCP server is a program
-that starts: a value that is not valid is off. ``mcp_start_timeout_s``, ``save_history`` and
-``file_server.save_on_exit`` take their default, with a warning.
+(``agent.approval.StageChanges``). ``file_server.allow_writes`` lets the MCP server for a file change it; that
+server reads only this group (``settings_file``). These two and ``allow_python`` can take protection away, so
+they follow the rule above: anything that is not exactly a valid value is the protective one (``ask``, or
+off), with a warning, and so is a field that is in the file more than once, unless all of them say the same
+permissive value. ``use_mcp_servers`` is on without the field, as ``allow_python``, and follows that rule too,
+because an MCP server is a program that starts: a value that is not valid is off. ``mcp_start_timeout_s``,
+``save_history`` and ``file_server.save_on_exit`` take their default, with a warning.
 
 A program that is open looks before each message whether the files changed, and ``app.settings_in_use`` says
 what it uses of the change then, and what only when it starts again.
 
 ``activity_log`` is how the log tells what the agent did (``app.activity``): ``text``, ``json`` or ``off``.
 Null, or no field, is the default of the host: ``text`` in Kit and ``off`` in the CLI. So is any other value,
-with a warning. ``activity_detail`` adds the texts of errors to it, and is on only for ``true``, as
-``allow_python_in_kit``. Variables go over both.
+with a warning. ``activity_detail`` adds the texts of errors to it, and is on only for ``true``. Variables go
+over both.
 
 API keys: ``ProviderProfile.resolved_config`` takes the first non-empty environment
 variable named in ``api_key_env``, then the key that the user saved in the window, then ``api_key`` of this
@@ -118,6 +117,7 @@ import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields, replace
+from difflib import get_close_matches
 from enum import StrEnum
 from pathlib import Path
 from typing import TypeVar, cast
@@ -214,7 +214,8 @@ _PERMISSIONS = frozenset(
         "use_mcp_servers",
     }
 )
-_PYTHON_FIELD = r'"allow_python_in_kit"\s*:\s*(?:true|false)'
+_OLD_PYTHON = "allow_python_in_kit"
+_PYTHON_FIELD = rf'"{_OLD_PYTHON}"\s*:\s*(?:true|false)'
 _PYTHON_THEN_FIELD = re.compile(rf'({_PYTHON_FIELD})(?=\s*")')
 _VALUE_THEN_PYTHON = re.compile(rf'(?<=[\w"\]}}])(?=\s*{_PYTHON_FIELD})')
 _PYTHON_THEN_EXTRA = re.compile(rf"({_PYTHON_FIELD})\s*,(?=\s*[,}}])")
@@ -398,10 +399,9 @@ class AppSettings:
 
     ``skipped_mcp_servers`` is what ``load`` could not use of ``mcp_servers``, as it was in
     the file. It is not in ``repr``: an ``env`` in it may hold a secret.
-    ``allow_python_in_kit`` is off unless the user turned it on.
     ``approval_without_window`` decides where there is nobody to ask (``agent.approval.RuleApproval``):
     it refuses every change unless the user chose otherwise. ``stage_changes`` decides where there is
-    somebody. ``allow_python`` offers ``run_python`` in every host, ``allow_python_in_kit`` only in Kit.
+    somebody. ``allow_python`` offers ``run_python``, only where somebody can be asked (``app.compose``).
     ``activity_log`` None is the default of the host.
 
     ``with_profile`` and the methods after it give changed settings, as ``dataclasses.replace`` does. They
@@ -414,12 +414,11 @@ class AppSettings:
     live_server: LiveServerSettings = field(default_factory=LiveServerSettings, kw_only=True)
     budgets: AgentBudgets = field(default_factory=AgentBudgets)
     skipped_mcp_servers: JsonValue = field(default=None, repr=False, hash=False)
-    allow_python_in_kit: bool = False
     approval_without_window: ApprovalRule = ApprovalRule.DENY_ALL
     activity_log: ActivityLog | None = None
     activity_detail: bool = False
     stage_changes: StageChanges = StageChanges.ASK
-    allow_python: bool = False
+    allow_python: bool = True
     use_mcp_servers: bool = True
     mcp_start_timeout_s: float = MCP_START_TIMEOUT_S
     file_server: FileServerSettings = field(default_factory=FileServerSettings)
@@ -705,7 +704,6 @@ def to_json(settings: AppSettings) -> JsonObject:
         "stage_changes": settings.stage_changes.value,
         "approval_without_window": settings.approval_without_window.value,
         "allow_python": settings.allow_python,
-        "allow_python_in_kit": settings.allow_python_in_kit,
         "file_server": {
             "allow_writes": settings.file_server.allow_writes,
             "save_on_exit": settings.file_server.save_on_exit,
@@ -831,6 +829,8 @@ def _merge_change(data: JsonObject, old: AppSettings, new: AppSettings) -> None:
         to_json(replace(settings, skipped_mcp_servers=None)) for settings in (old, new, default_settings())
     )
     merge(data, before, after, builtin=builtin, profile_name=_profile_name, server_name=_server_name)
+    if _OLD_PYTHON in data and new.allow_python is not old.allow_python:
+        data[_OLD_PYTHON] = new.allow_python  # it says nothing here any more, but it does in 2.1
     with _problems():  # a file can name a profile that it does not have: one that is added must not take over
         if _read(data).active_profile != new.active_profile:
             data["active_profile"] = new.active_profile
@@ -1210,6 +1210,31 @@ def _fix_python_commas(text: str) -> str:
     return fixed
 
 
+def _is_no_to_python(name: str, value: JsonValue) -> bool:
+    """Whether a field that LM Chat does not have can be a no to Python: ``Allow-Python: false``."""
+    letters = re.sub(r"[\W_]+", "", name).lower()
+    if "python" not in letters and not get_close_matches(letters, ("allowpython",), cutoff=0.8):
+        return False
+    yes = not letters.startswith(("block", "deny", "disable", "forbid", "no", "without"))
+    return value is not yes
+
+
+def _python(data: JsonObject) -> bool:
+    """``allow_python``, or the field of 2.1 for the same in a file without it. On without both.
+
+    Who writes a no with a mistake in the name, such as ``Allow-Python``, still means no.
+    """
+    if "allow_python" in data:
+        return _is_on(data, "allow_python", not_valid=False)
+    for name, value in data.items():
+        if name != _OLD_PYTHON and _is_no_to_python(name, value):
+            _warn(
+                "settings: there is no field %r; it is read as a no to 'allow_python', so Python is off", name
+            )
+            return False
+    return _is_on(data, _OLD_PYTHON, default=True, not_valid=False)
+
+
 def _stage_changes(data: JsonObject) -> StageChanges:
     """``stage_changes``. As in ``approval_rule``, nothing is guessed: what is not valid asks."""
     value = data.get("stage_changes", StageChanges.ASK.value)
@@ -1264,13 +1289,12 @@ def _finish(
         servers,
         budgets,
         skipped,
-        allow_python_in_kit=_is_on(data, "allow_python_in_kit"),
         approval_without_window=rule,
         activity_log=activity_log(data.get("activity_log"), "'activity_log'"),
         activity_detail=_is_on(data, "activity_detail"),
         live_server=_live_server(data),
         stage_changes=_stage_changes(data),
-        allow_python=_is_on(data, "allow_python"),
+        allow_python=_python(data),
         use_mcp_servers=_is_on(data, "use_mcp_servers", default=True, not_valid=False),
         mcp_start_timeout_s=_start_timeout(data),
         file_server=_file_server(data),

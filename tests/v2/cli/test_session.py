@@ -246,6 +246,8 @@ async def test_ask_raises_when_the_loop_ends_without_turn_finished(tmp_path: Pat
 
 
 async def test_open_session_offers_the_scene_tools_but_no_run_python_by_default(tmp_path: Path) -> None:
+    """It is a function for other programs, and their code would run: they have to ask for it."""
+    assert scripted_settings().allow_python  # that alone does not offer it here
     provider = ClosingProvider(text_round("hi"))
     session = await _session(tmp_path, provider)
     await session.ask("hello")
@@ -272,7 +274,9 @@ async def test_enable_python_offers_run_python_described_for_the_cli(tmp_path: P
     assert list(specs) == [*SCENE_TOOLS, "add_scene_script", "run_python"]
     assert specs["run_python"].description == CLI_PYTHON_HOST.description
     assert "omni" not in specs["run_python"].parameters_json
-    assert "run_python runs Python in this process" in provider.requests[0].messages[0].content
+    prompt = provider.requests[0].messages[0].content
+    assert "run_python runs Python in this process" in prompt
+    assert "use it only when no other tool fits." in prompt
 
 
 async def test_run_python_runs_against_the_open_stage_and_undo_reverts_it(tmp_path: Path) -> None:

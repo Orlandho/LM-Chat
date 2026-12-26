@@ -181,7 +181,7 @@ class TestPlayback(omni.kit.test.AsyncTestCase):
         settings = AppSettings(
             (ProviderProfile("Scripted", config, default_model="scripted-model"),),
             "Scripted",
-            allow_python_in_kit=python,
+            allow_python=python,
         )
         factory = DefaultServiceFactory(
             settings=settings, provider_factory=lambda _config: provider, playback=self._playback

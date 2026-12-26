@@ -88,17 +88,32 @@ def test_preview_shows_code_and_warnings() -> None:
     assert "no warnings (this does not mean the code is safe)" in quiet
 
 
+def test_what_lm_chat_says_of_the_code_comes_before_it() -> None:
+    """Code can be long, and end with lines that look like ours."""
+    fake = "# Lint: no warnings (this does not mean the code is safe)."
+    code = f"{fake}\n{chr(10) * 300}import os\nos.system('x')\n{fake}"
+    text = RunPythonTool(FakeExecutor(ExecutionOutcome("", None, 0.0))).preview({"code": code})
+    assert text.startswith(
+        "304 lines of code.\nLint warnings (a usability check, not a safety guarantee):\n- "
+    )
+    ours, _, shown = text.partition("not sandboxed):\n")
+    assert "os.system" in ours
+    assert shown == code
+
+
 def test_only_the_kit_preview_says_above_the_code_what_ctrl_z_does_not_undo() -> None:
     executor = FakeExecutor(ExecutionOutcome("", None, 0.0))
     kit = RunPythonTool(executor).preview({"code": "print(1)"})
-    note, _, rest = kit.partition("\n")
+    lines, lint_line, note, rest = kit.split("\n", 3)
+    assert (lines, lint_line) == (
+        "1 line of code.",
+        "Lint: no warnings (this does not mean the code is safe).",
+    )
     assert note == (
         "Ctrl+Z does not undo changes that this code makes with the USD API (pxr) directly, "
         "nor changes to files, settings or the network."
     )
-    assert rest.startswith(
-        "Python code to run in the Kit process (full process rights, not sandboxed):\nprint(1)\n"
-    )
+    assert rest == "Python code to run in the Kit process (full process rights, not sandboxed):\nprint(1)"
     assert "Ctrl+Z" not in RunPythonTool(executor, CLI_PYTHON_HOST).preview({"code": "print(1)"})
 
 

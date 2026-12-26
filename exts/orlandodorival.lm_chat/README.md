@@ -5,8 +5,9 @@ Every edit needs your approval. Edits made with the scene tools can be undone, a
 advance, until you open another stage or another chat.
 
 You can also ask for things that move and react, for example "Make a door that opens when a box comes near it and closes when
-it goes away". LM Chat gives the objects animation, physics and reactions. Press Play to see them. Stop puts everything back.
-This is new, and has not been tried in Omniverse yet.
+it goes away". LM Chat gives the objects animation, physics and reactions, and can keep a program in the scene for other
+logic. Press Play to see them, or ask for it. Stop puts everything back. This is new, and has not been tried in Omniverse
+yet.
 
 It can connect to models on your own computer (LM Studio, Ollama) and in the cloud (Claude, and the APIs of
 Google Gemini, OpenAI and NVIDIA). It can also use the tools of MCP servers that you add.
@@ -32,10 +33,10 @@ Settings: https://github.com/Orlandho/LM-Chat/blob/main/docs/CONFIGURATION.md
 ## Before you use it
 
 - A cloud provider receives your messages, a snapshot of the scene and the results of the tools.
-- LM Chat cannot run Python code unless you turn that on: press the gear, open the tab "Permissions" and tick "Let the AI
-  run Python". It then asks you before each run of its `run_python` tool. Code that you approve runs in Omniverse with
-  all of your permissions. It is not a sandbox, and Ctrl+Z does not undo changes made with the USD API directly, nor
-  changes to files, settings or the network.
+- The AI can run Python code, and LM Chat asks you before each run of its `run_python` tool. Read the code first. Code
+  that you approve runs in Omniverse with all of your permissions. It is not a sandbox, and Ctrl+Z does not undo changes
+  made with the USD API directly, nor changes to files, settings or the network. If you will not read the code, turn
+  Python off: press the gear, open the tab "Permissions", untick "Let the AI run Python" and press "Apply".
 - With Python on, the AI can also keep a program in the scene, which runs each time that you press Play. LM Chat asks before
   it runs code that you have not approved, also when it comes with a scene that you open.
 - Reactions run without a question. They can move objects and change numbers, colors and visibility until you press Stop, and
