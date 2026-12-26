@@ -7,7 +7,7 @@
 
 It runs inside Kit, so give it an app with menus and a 3D view: the Kit tests of the tools have neither. It works
 on scenes of its own, in ``--folder``, and puts the settings back. The question of each call goes to the file and
-is taken as approved. A line that starts with ``LOOK`` is not what LM Chat expects. Kit closes at the end, unless
+is taken as approved, but for two settings that open the app to other programs: there it only asks. A line that starts with ``LOOK`` is not what LM Chat expects. Kit closes at the end, unless
 ``--stay`` is given. The file can have settings of the app in it: it is not for publishing.
 """
 
@@ -74,8 +74,11 @@ class Tools:
         )
         self.by_name = {tool.spec.name: tool for tool in tools}
 
-    async def use(self, name, /, between=None, **arguments):
-        """Ask and run, with ``between`` in the time that the user takes. Returns the question and the answer."""
+    async def use(self, name, /, between=None, only_ask=False, **arguments):
+        """Ask and run, with ``between`` in the time that the user takes. Returns the question and the answer.
+
+        ``only_ask``: the question is what matters, and the call does not run.
+        """
         tool = self.by_name[name]
         try:
             question = tool.preview(arguments)
@@ -88,7 +91,7 @@ class Tools:
                 between()
                 await frames()
             try:
-                answer = await tool.run(arguments)
+                answer = "(not run)" if only_ask else await tool.run(arguments)
             except Exception as error:
                 answer = f"{type(error).__name__}: {error}"
         note(f"\n> {name} {arguments}")
@@ -176,9 +179,15 @@ async def functions(tools):
     cube("Second")
     await tools.use("run_omniverse_function", kind="command", name="SelectAll")
     await tools.use("run_omniverse_function", kind="action", name="omni.kit.window.script_editor/open")
-    await tools.use(
-        "run_omniverse_function", kind="setting", name="/exts/omni.kit.debug.python/host", value="0.0.0.0"
-    )
+    for risky, value in (
+        ("/exts/omni.kit.debug.python/host", "0.0.0.0"),
+        ("/app/scripting/ignoreWarningDialog", True),
+    ):
+        if settings.get(risky) is not None:
+            question, _ = await tools.use(
+                "run_omniverse_function", only_ask=True, kind="setting", name=risky, value=value
+            )
+            look("the question warns", "look closely" in question)
 
 
 async def files(tools, folder):
