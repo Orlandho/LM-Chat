@@ -95,7 +95,7 @@ no live OpenAI call has succeeded yet.
   request. `context_window` in the [profile](#settings-file-and-keys) wins over all of that. Load a model
   again with more context, and the chat goes whole again.
 - **What LM Chat itself takes.** Each request carries the descriptions of the tools and the instructions of LM Chat. In
-  Omniverse, with Python on, that is about 11,500 characters, and 9,800 with Python off. It was about 5,500 before the
+  Omniverse, with Python on, that is about 11,100 characters, and 9,400 with Python off. It was about 5,500 before the
   tools for [scenes that move](#scenes-that-move-and-react). In tokens this is an estimate, because each model counts in
   its own way: about 3,000 for a local model such as Gemma, which had 3.7 characters for each token in the recorded
   evaluations, and more for Claude, which had 2.1. The summary of the scene, the conversation and the answer come on
