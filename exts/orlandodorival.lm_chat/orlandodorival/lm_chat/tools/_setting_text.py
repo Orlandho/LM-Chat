@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""What a setting of Omniverse has now, as text: for the model, which can be on another computer, or the user.
+"""What a setting of Omniverse has, and what a function of it returned, as text for the model or the user.
 
-Any extension can keep a key in a setting, and Omniverse keeps the folders of the user there. So a text is
-hidden if the path of the setting has a word that names a secret, in any of its parts, or if the text looks
-like a key. The model gets no path of a file either.
+The model can be on another computer. Any extension can keep a key in a setting, and Omniverse keeps the
+folders of the user there. So a value is hidden if the path of the setting has a word that names a secret, in
+any of its parts. In any text, what looks like a key is hidden, and for the model the paths of files are too.
+That goes by names and forms, so it cannot find everything.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 
-from ..domain.redaction import REDACTED, argument_secrets, redact
+from ..domain.redaction import REDACTED, argument_secrets, inner_secrets, redact
 from ..domain.values import JsonValue
 from ._function_search import words_of
 from ._text import one_line
@@ -20,18 +21,47 @@ from ._text import one_line
 MAX_VALUE = 120
 FILE_PATH = "[a path]"
 
-_SECRET_WORDS = frozenset(
-    {"key", "keys", "pass", "pwd", "pin", "auth", "authorization", "authentication", "bearer", "cookie"}
+_SECRET_WORD = re.compile(
+    r"(?!hotkeys?$)\w*keys?|\w*pwd|pass|pin|bearer|cookies?|jwt|o?auth2?|authorization|authentication"
 )
 _SECRET_PARTS = re.compile(r"api_?key|access_?key|secret|passw|passphrase|passcode|token|credential", re.I)
+
+_KEYS = re.compile(
+    r"""\beyJ[\w-]{8,}(?:\.[\w-]+)*"""
+    r"""|\b(?:sk|gh[a-z]|github_pat|glpat|nvapi|hf|xox[a-z])[-_][\w-]{16,}"""
+    r"""|\b(?:AKIA|ASIA|AIza)[\w-]{12,}"""
+    # a long run of letters and at least three digits, which is not a part of a path
+    r"""|(?<![\w./+~-])(?=(?:[A-Za-z_+=~-]*[0-9]){3})(?=[0-9_+=~-]*[A-Za-z])[\w+=~-]{20,}(?![\w/.])"""
+    # base64 can have a slash
+    r"""|(?<![\w./+])(?=[\w+/]*[0-9])(?=[\w+/]*[A-Z])(?=[\w+/]*[a-z])[A-Za-z0-9+][A-Za-z0-9+/]{31,}(?![\w/.])"""
+)
+_REST = r"""[^\s"'<>|]*(?:(?:[ ][^\s"'<>|\\/]+){1,4}[\\/][^\s"'<>|]*)*"""  # a folder can have spaces
 _A_PATH = re.compile(
-    r"""(?:^|[\s"'(=,;])(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]|~[\\/]|file:|/(?:home|Users|root|mnt|media|Volumes)/)"""
+    r"""(?:(?<![A-Za-z])[A-Za-z]:[\\/]"""
+    r"""|(?<![\w:\\/])[\\/]{2}(?=[^\s\\/])"""
+    r"""|(?<![\w.])~[\\/]"""
+    r"""|\bfile:/"""
+    r"""|\b[A-Za-z][\w+.-]*://[^\s"'<>|]*/(?:home|Users)/"""
+    r"""|(?<![\w:./])/(?:home|Users|mnt|media|Volumes|opt|tmp|var|usr|etc|srv|run|private)/)"""
+    + _REST
+    # Another folder is told from a prim by the file in it.
+    + r"""|(?<![\w:./])/[^\s"'<>|]+\.(?:usd[acz]?|mdl|kit|py|toml|json|txt|log|csv"""
+    r"""|png|jpe?g|exr|hdr|obj|fbx|gl[bt]f?|zip)\b"""
 )
 
 
 def names_a_secret(path: str) -> bool:
     """Whether a part of the ``path`` of a setting says that it is a key, a password or the like."""
-    return _SECRET_PARTS.search(path) is not None or not _SECRET_WORDS.isdisjoint(words_of(path))
+    return _SECRET_PARTS.search(path) is not None or any(map(_SECRET_WORD.fullmatch, words_of(path)))
+
+
+def without_secrets(text: str) -> str:
+    """``text`` for the model, with a mark in place of each path of a file and of what looks like a key."""
+    return _A_PATH.sub(FILE_PATH, _without_keys(text))
+
+
+def _without_keys(text: str) -> str:
+    return _KEYS.sub(REDACTED, redact(text, inner_secrets(text)))
 
 
 def _masked(value: JsonValue, *, secret: bool, for_model: bool) -> JsonValue:
@@ -39,7 +69,9 @@ def _masked(value: JsonValue, *, secret: bool, for_model: bool) -> JsonValue:
         return [_masked(inner, secret=secret, for_model=for_model) for inner in value]
     if isinstance(value, dict):
         return {
-            name: _masked(inner, secret=secret or names_a_secret(name), for_model=for_model)
+            _masked_text(name, for_model=for_model): _masked(
+                inner, secret=secret or names_a_secret(name), for_model=for_model
+            )
             for name, inner in value.items()
         }
     if value is None or isinstance(value, bool) or value == "":
@@ -52,7 +84,7 @@ def _masked(value: JsonValue, *, secret: bool, for_model: bool) -> JsonValue:
 def _masked_text(value: str, *, for_model: bool) -> str:
     if for_model and _A_PATH.search(value):
         return FILE_PATH
-    return redact(value, argument_secrets([value]))
+    return _without_keys(redact(value, argument_secrets([value])))
 
 
 def value_text(path: str, value_json: str, *, for_model: bool = True) -> str:

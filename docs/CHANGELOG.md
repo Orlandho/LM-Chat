@@ -15,7 +15,7 @@ y este proyecto se adhiere a [Semantic Versioning (SemVer 2.0.0)](https://semver
   - It searches the actions of the menus and buttons, the commands, the settings and the extensions of the Omniverse
     that is open, instead of naming them from memory.
   - It runs an action or a command, changes a setting, and turns an extension on or off. You see the whole call, what is
-    selected and whether Ctrl+Z undoes it, and each call waits for your yes.
+    selected, what to look at and, for a command or a setting, whether Ctrl+Z undoes it. Each call waits for your yes.
   - It makes a new scene, opens one, saves it and saves it under another name. The question says when changes that are
     not saved would be lost and when a file would be written over. If that changes while the question waits, nothing is
     done.

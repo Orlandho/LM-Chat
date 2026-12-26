@@ -98,11 +98,12 @@ def named_secrets(pairs: Iterable[tuple[str, str]]) -> tuple[str, ...]:
     for name, value in pairs:
         if len(value) >= (SHORTEST if _NAMES_A_SECRET.search(name) else MIN_LENGTH):
             found.append(value)
-        found += (*_inner_secrets(value), *url_secrets(value))
+        found += (*inner_secrets(value), *url_secrets(value))
     return tuple(dict.fromkeys(found))
 
 
-def _inner_secrets(value: str) -> list[str]:
+def inner_secrets(value: str) -> list[str]:
+    """What ``value`` itself calls a key, as in ``password=...`` or ``Authorization: Bearer ...``."""
     return [key for key in _KEY_INSIDE.findall(value) if len(key) >= SHORTEST]
 
 
@@ -120,6 +121,6 @@ def argument_secrets(args: Iterable[str]) -> tuple[str, ...]:
             name, value = option, "" if arg.startswith("-") else arg
         if (len(value) >= SHORTEST and _NAMES_A_SECRET.search(name)) or _LOOKS_LIKE_A_KEY.fullmatch(value):
             found.append(value)
-        found += (*_inner_secrets(arg), *url_secrets(arg), *url_secrets(value))
+        found += (*inner_secrets(arg), *url_secrets(arg), *url_secrets(value))
         option = arg if arg.startswith("-") and not equals else ""
     return tuple(dict.fromkeys(found))

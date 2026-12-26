@@ -31,8 +31,8 @@ from ..domain.app_functions import (
 from ..domain.errors import SceneError, ToolArgumentError, ToolExecutionError
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject, JsonValue
-from ._function_search import query_words, search
-from ._setting_text import value_text
+from ._function_search import cached_words, query_words, search
+from ._setting_text import value_text, without_secrets
 from ._text import one_line, quote_line
 from .app_ports import FunctionCatalog, SceneView
 from .base import Tool
@@ -51,6 +51,7 @@ _MAX_TITLE = 60
 _MAX_DESCRIPTION = 160
 _MAX_PARAMETERS = 300
 _MAX_PATHS_SHOWN = 5
+_MAX_WORDS = 8
 
 _PLAIN_NAME = re.compile(rf"[\w./\-]{{1,{_MAX_NAME}}}")
 _NAMES_A_PLACE = re.compile(r"//|recent|/(?:home|Users|root|mnt|media|Volumes)/", re.IGNORECASE)
@@ -154,7 +155,8 @@ def describe_function(function: AppFunction, details: FunctionDetails) -> str:
     """A line about ``function`` for the model: what it is, what it takes and whether it can be undone."""
     line = f"{function.kind.value} {name_text(function.name)}"
     if details.parameters:
-        line += f"({cut(one_line(', '.join(details.parameters)), _MAX_PARAMETERS)})"
+        # A default value can be anything that the extension wrote there.
+        line += f"({cut(one_line(without_secrets(', '.join(details.parameters))), _MAX_PARAMETERS)})"
     if details.value_json is not None:
         if function.kind is FunctionKind.EXTENSION:
             line += " is on" if details.value_json == "true" else " is off"
@@ -235,24 +237,30 @@ class FindFunctionsTool(Tool):
 def is_offered(function: AppFunction) -> bool:
     """Whether the model may know that there is ``function``: nothing of LM Chat, and no file of the user.
 
-    A scene can bring settings of its own, with any name. One that is not a plain name could be a sentence.
+    A scene can bring settings of its own, with any name. One that is not a plain name, or that has a part of
+    many words, could be a sentence.
     """
-    if is_own(function.name):
+    name = function.name
+    if is_own(name):
         return False
     return function.kind is not FunctionKind.SETTING or (
-        _PLAIN_NAME.fullmatch(function.name) is not None and not _NAMES_A_PLACE.search(function.name)
+        _PLAIN_NAME.fullmatch(name) is not None
+        and not _NAMES_A_PLACE.search(name)
+        and all(len(cached_words(part)) <= _MAX_WORDS for part in name.split("/"))
     )
 
 
 # --------------------------------------------------------------------------- set_view
 
 
-def paths_text(paths: Sequence[str]) -> str:
-    """``paths`` on one line, the first ones if there are many."""
+def paths_text(paths: Sequence[str], *, for_model: bool = True) -> str:
+    """``paths`` on one line: the first ones for the model, for the user as many as the model can select."""
     if not paths:
         return "nothing"
-    shown = ", ".join(quote_line(path, _MAX_NAME) for path in islice(paths, _MAX_PATHS_SHOWN))
-    return shown if len(paths) <= _MAX_PATHS_SHOWN else f"{shown} and {len(paths) - _MAX_PATHS_SHOWN} more"
+    most = _MAX_PATHS_SHOWN if for_model else MAX_PATHS
+    texts = (quote_line(path, _MAX_NAME if for_model else len(path)) for path in islice(paths, most))
+    shown = ", ".join(texts)
+    return shown if len(paths) <= most else f"{shown} and {len(paths) - most} more"
 
 
 def _camera_text(path: str) -> str:

@@ -67,7 +67,7 @@ def words_of(text: str) -> tuple[str, ...]:
     return tuple(word.casefold() for word in _WORD.findall(plain))
 
 
-_cached_words = lru_cache(maxsize=20_000)(words_of)
+cached_words = lru_cache(maxsize=20_000)(words_of)
 
 
 def query_words(query: str) -> tuple[str, ...]:
@@ -147,12 +147,12 @@ def _parts(function: AppFunction) -> tuple[str, str]:
 def _matches(function: AppFunction, terms: Sequence[_Term]) -> list[float]:
     """How well ``function`` answers each of ``terms``, from 0 to 1."""
     container, name = _parts(function)
-    own = (*_cached_words(name), *_cached_words(function.title))
+    own = (*cached_words(name), *cached_words(function.title))
     return [
         max(
             _best(term, own),
-            _best(term, _cached_words(function.description)) * _IN_DESCRIPTION,
-            _best(term, _cached_words(container)) * _IN_CONTAINER,
+            _best(term, cached_words(function.description)) * _IN_DESCRIPTION,
+            _best(term, cached_words(container)) * _IN_CONTAINER,
         )
         for term in terms
     ]
@@ -192,7 +192,7 @@ def search(functions: Iterable[AppFunction], query: str) -> list[AppFunction]:
         key=lambda item: (
             -item[0],
             _FIRST.index(item[1].kind),
-            len(_cached_words(_parts(item[1])[1])),
+            len(cached_words(_parts(item[1])[1])),
             item[1].name,
         ),
     )

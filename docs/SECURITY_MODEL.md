@@ -273,18 +273,22 @@ is connected to the open stage does not, and the command line does not either.
 - **`find_omniverse_functions`** reads Omniverse's lists of actions, commands, settings and extensions. It never asks,
   because it changes nothing. What it finds goes to the model, which can be on another computer:
   - A value is replaced by `[redacted]` if a word anywhere in the path of the setting names a key, a password or the
-    like, or if the text looks like a key. A path of a file becomes `[a path]`. This goes by names and forms, so a
-    secret in a setting with an innocent name still gets through.
-  - Settings with an odd name are left out, because a scene can bring settings of its own, and a name could be a
-    sentence for the model. Other odd names are quoted.
+    like. In any text, what has the form of a known kind of key, or is a long run of letters and digits, is hidden too,
+    and a path of a file becomes `[a path]`. This goes by names and forms, so it misses some: a short password in a
+    setting with an innocent name, or a folder that cannot be told from a prim, such as `/plans/house`.
+  - The same goes for what an action or a command returns, and for its errors.
+  - Settings with an odd name, or with many words in one part of it, are left out, because a scene can bring settings
+    of its own, and a name could be a sentence for the model. Other odd names are quoted. A short sentence still fits.
 - **`set_view`** selects prims and moves the view, as a click does. It never asks, because it changes nothing in the
   scene: it frames only with the four cameras of Omniverse, and leaves a camera of the scene as it is. To frame is a
   step for Ctrl+Z, as it is when the user presses F.
 - **`run_omniverse_function`** runs an action or a command, changes a setting, or turns an extension on or off. An action
-  can do anything that its extension can, so every call asks. The question shows the whole call, what its author says
-  about it, what is selected, and whether Ctrl+Z undoes it. It says what to look at when a setting decides which
-  extensions or scripts run, what other computers reach or what Omniverse reports, and when a parameter names another
-  machine or has to do with code.
+  can do anything that its extension can, so every call asks, and a yes is for one run. The question shows the whole
+  call, what its author says about it, and what is selected, up to the 200 prims that the model can select. It says
+  whether Ctrl+Z undoes a command or a setting. For an action, Omniverse does not tell.
+  - The question says what to look at when a known setting decides which extensions or scripts run, what other computers
+    reach or what Omniverse reports, and when a name or a parameter names another machine or has to do with code. That
+    list is short and goes by words, so no warning does not mean no risk.
   - The description is that of the extension. LM Chat cannot check that it is true.
   - Many actions work on the selection, which the model can change without asking. If it is another one when the user
     answers, the call does not run.

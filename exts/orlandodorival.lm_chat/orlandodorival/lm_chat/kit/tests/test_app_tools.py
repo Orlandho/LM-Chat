@@ -164,7 +164,7 @@ class TestAppTools(omni.kit.test.AsyncTestCase):
         omni.kit.commands.register(LMTestCannotCommand)
         try:
             text = await self._run("run_omniverse_function", kind="command", name="LMTestForever")
-            self.assertIn("It left nothing for Ctrl+Z. It returned: done", text)
+            self.assertIn("It left nothing for Ctrl+Z so far. It returned: done", text)
             tool = self._tools["run_omniverse_function"]
             with self.assertRaises(ToolArgumentError) as wrong:
                 tool.preview({"kind": "command", "name": "LMTestCannot", "parameters": {"because": "no"}})
@@ -202,7 +202,7 @@ class TestAppTools(omni.kit.test.AsyncTestCase):
                 parameters={"color": "red"},
             )
             self.assertEqual(ran, [("red", 1)])
-            self.assertIn("It left nothing for Ctrl+Z. It returned: painted", text)
+            self.assertIn("It left nothing for Ctrl+Z so far. It returned: painted", text)
             with self.assertRaises(ToolArgumentError):
                 await self._run(
                     "run_omniverse_function",

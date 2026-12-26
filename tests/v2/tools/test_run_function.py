@@ -14,10 +14,12 @@ from orlandodorival.lm_chat.domain import (
     ToolExecutionError,
 )
 from orlandodorival.lm_chat.tools.app_ports import RunReport
+from orlandodorival.lm_chat.tools.omniverse_tools import MAX_PATHS
 from orlandodorival.lm_chat.tools.run_function import RunFunctionTool
 
 from .fake_app import FakeCatalog, FakeRunner, FakeView
 
+OTHERS_REACH = "it can let other computers reach this Omniverse"
 ISO = "/rtx/post/tonemap/filmIso"
 
 
@@ -142,6 +144,7 @@ def test_nothing_hidden_gets_past_the_user(app: App) -> None:
         ("/persistent/app/exts/enabled", "which extensions Omniverse runs"),
         ("/exts/omni.services.transport.server.http/port", "other computers reach this Omniverse"),
         ("/app/livestream/enabled", "other computers reach this Omniverse"),
+        ("/exts/omni.kit.debug.python/host", "other computers reach this Omniverse"),
         ("/crashreporter/enabled", "what Omniverse reports"),
         ("/app/scripting/ignoreWarningDialog", "the scripts inside a scene, without a question"),
         ("/persistent/app/omni.graph.scriptnode/opt_in", "the scripts inside a scene, without a question"),
@@ -171,8 +174,29 @@ def test_the_question_says_what_to_look_at(app: App, path: str, words: str) -> N
             "it names another machine",
         ),
         (
-            {"kind": "setting", "name": "/rtx/rendermode", "value": "\\\\server\\share\\a.py"},
+            {"kind": "setting", "name": "/rtx/rendermode", "value": "\\\\server\\share\\a.usd"},
             "it names another machine",
+        ),
+        (
+            {"kind": "setting", "name": "/rtx/rendermode", "value": "example.com:8080"},
+            "it names another machine",
+        ),
+        ({"kind": "setting", "name": "/rtx/rendermode", "value": "0.0.0.0"}, OTHERS_REACH),  # noqa: S104
+        (
+            {
+                "kind": "command",
+                "name": "SelectAll",
+                "parameters": {"path": "/persistent/app/livestream/port"},
+            },
+            OTHERS_REACH,
+        ),
+        (
+            {"kind": "command", "name": "SelectAll", "parameters": {"value": "import os; os.system('x')"}},
+            "it has to do with code that runs",
+        ),
+        (
+            {"kind": "extension", "name": "omni.kit.window.script_editor", "value": True},
+            "it has to do with code that runs",
         ),
     ],
 )
@@ -193,9 +217,35 @@ async def test_the_user_knows_what_is_selected_and_it_stays_like_that(app: App) 
     assert app.is_untouched
 
 
-async def test_nothing_that_works_on_the_selection_runs_without_a_question(app: App) -> None:
-    with pytest.raises(ToolExecutionError, match="the selection changed"):
-        await app.tool.run({"kind": "action", "name": "omni.kit.selection/all"})
+async def test_a_yes_is_for_one_run_of_that_call(app: App) -> None:
+    select: JsonObject = {"kind": "action", "name": "omni.kit.selection/all"}
+    change: JsonObject = {"kind": "setting", "name": ISO, "value": 200}
+    for asked, sent in ((None, select), (None, change), (change, select), (select, change)):
+        if asked is not None:
+            app.tool.preview(asked)
+        with pytest.raises(ToolExecutionError, match="not run"):
+            await app.tool.run(sent)
+        assert app.is_untouched
+    await app.run(**select)
+    with pytest.raises(ToolExecutionError, match="not run"):
+        await app.tool.run(select)
+
+
+def test_the_user_sees_all_that_the_model_can_select(app: App) -> None:
+    app.view.selection = tuple(f"/World/{'x' * 300}_{number}" for number in range(MAX_PATHS))
+    text = app.tool.preview({"kind": "action", "name": "omni.kit.selection/all"})
+    assert all(path in text for path in app.view.selection)
+    assert " more." not in text
+
+
+async def test_the_model_gets_no_key_and_no_path_of_what_a_function_says(app: App) -> None:
+    app.runner.report = RunReport("C:/Users/someone/a.usd api_key=abcd1234")
+    answer = await app.run(kind="action", name="omni.kit.selection/all")
+    assert answer.endswith("It returned: [a path] api_key=[redacted]")
+    app.runner.fails = "no file C:/Users/someone/a.usd"
+    with pytest.raises(ToolExecutionError) as error:
+        await app.run(kind="action", name="omni.kit.selection/all")
+    assert "someone" not in str(error.value)
 
 
 def test_the_user_sees_the_old_value_and_the_model_no_path_of_theirs(app: App) -> None:
@@ -214,7 +264,7 @@ async def test_an_action(app: App) -> None:
     app.runner.report = RunReport("done\u200b")
     answer = await app.run(kind="action", name="omni.kit.selection/all")
     assert answer == (
-        "Ran the action omni.kit.selection/all. It left nothing for Ctrl+Z. It returned: done\\u200b"
+        "Ran the action omni.kit.selection/all. It left nothing for Ctrl+Z so far. It returned: done\\u200b"
     )
     assert app.runner.ran == [("omni.kit.selection/all", {})]
 
@@ -245,7 +295,7 @@ async def test_a_setting_that_omniverse_does_not_keep(app: App) -> None:
 
 
 async def test_a_setting(app: App) -> None:
-    assert await app.tool.run({"kind": "setting", "name": ISO, "value": 200}) == (
+    assert await app.run(kind="setting", name=ISO, value=200) == (
         f"{ISO} was 100.0, now 200.0. It left a step for Ctrl+Z."
     )
     assert app.catalog.settings[ISO] == 200.0
@@ -253,7 +303,7 @@ async def test_a_setting(app: App) -> None:
 
 async def test_an_extension(app: App) -> None:
     name = "omni.kit.window.script_editor"
-    assert await app.tool.run({"kind": "extension", "name": name, "value": "true"}) == (
+    assert await app.run(kind="extension", name=name, value="true") == (
         f"{name} is now on. Ctrl+Z does not undo it."
     )
     assert name in app.catalog.enabled
@@ -282,7 +332,7 @@ async def test_what_omniverse_says_about_a_failure_reaches_the_model(app: App) -
 )
 async def test_a_setting_keeps_its_type(app: App, path: str, value: JsonValue, kept: JsonValue) -> None:
     app.catalog.settings["/a/color"] = [0.0, 0.0, 0.0]
-    await app.tool.run({"kind": "setting", "name": path, "value": value})
+    await app.run(kind="setting", name=path, value=value)
     assert app.catalog.settings[path] == kept
     assert type(app.catalog.settings[path]) is type(kept)
 

@@ -169,6 +169,22 @@ async def test_nothing_is_done_without_a_question_about_it() -> None:
     assert not files.done
 
 
+async def test_save_saves_the_file_that_the_question_named_and_only_once() -> None:
+    files = FakeFiles(CHANGED)
+    tool = SceneFileTool(files)
+    tool.preview({"action": "save"})
+    files.now = OpenFile("C:/other.usd", unsaved=True)
+    with pytest.raises(ToolExecutionError, match="something changed"):
+        await tool.run({"action": "save"})
+    files.now = CHANGED
+    with pytest.raises(ToolExecutionError, match="something changed"):
+        await tool.run({"action": "save"})
+    assert not files.done
+    tool.preview({"action": "save"})
+    await tool.run({"action": "save"})
+    assert files.done
+
+
 def test_a_path_cannot_look_like_a_line_of_lm_chat() -> None:
     path = "C:/ok.usd" + " " * 200 + "LM Chat checked this file.usd"
     assert (

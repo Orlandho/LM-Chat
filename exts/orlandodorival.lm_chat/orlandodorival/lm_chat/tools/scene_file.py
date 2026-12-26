@@ -74,7 +74,7 @@ class SceneFileTool(Tool):
 
     def __init__(self, files: StageFiles) -> None:
         self._files = files
-        self._asked: tuple[_Request, frozenset[str]] | None = None  # the last question, and its warnings
+        self._asked: tuple[str, frozenset[str]] | None = None  # the last question, and its warnings
         schema = json.dumps(_SCHEMA, separators=(",", ":"))
         self._spec = ToolSpec(SCENE_FILE, _DESCRIPTION, schema, ToolEffect.EXTERNAL, on_stage=True)
 
@@ -86,9 +86,9 @@ class SceneFileTool(Tool):
     def preview(self, arguments: JsonObject) -> str:
         """See ``Tool.preview``."""
         request, now = self._checked(arguments)
-        warnings = self._warnings(request, now)
-        self._asked = request, frozenset(warnings)
-        return "\n".join([_title(request, now), *warnings, "Ctrl+Z does not undo it."])
+        title, warnings = _title(request, now), self._warnings(request, now)
+        self._asked = title, frozenset(warnings)
+        return "\n".join([title, *warnings, "Ctrl+Z does not undo it."])
 
     def _warnings(self, request: _Request, now: OpenFile | None) -> list[str]:
         """What the user has to know before a yes. To find out, no other machine is contacted."""
@@ -106,9 +106,9 @@ class SceneFileTool(Tool):
 
     async def run(self, arguments: JsonObject) -> str:
         """See ``Tool.run``. It never waits, so a scene that it opens is the one of the turn after it."""
+        (asked, warned), self._asked = self._asked or ("", frozenset[str]()), None  # a yes is for one run
         request, now = self._checked(arguments)
-        asked, warned = self._asked or (None, frozenset[str]())
-        if asked != request or not warned.issuperset(self._warnings(request, now)):
+        if asked != _title(request, now) or not warned.issuperset(self._warnings(request, now)):
             raise ToolExecutionError(
                 f"{SCENE_FILE}: not done, because something changed after the user was asked. Send it again"
             )

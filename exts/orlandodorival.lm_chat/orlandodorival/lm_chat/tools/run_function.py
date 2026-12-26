@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import re
 from collections.abc import Iterable, Iterator
 
 from ..domain.app_functions import AppFunction, FunctionDetails, FunctionKind
@@ -29,7 +30,7 @@ from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject, JsonValue
 from ..scene.host_names import names_host
 from ._function_search import search, words_of
-from ._setting_text import value_text
+from ._setting_text import value_text, without_secrets
 from ._text import one_line, quote_line, reveal_hidden
 from .app_ports import FunctionCatalog, FunctionRunner, RunReport, SceneView
 from .base import Tool
@@ -49,6 +50,8 @@ from .omniverse_tools import (
 RUN_FUNCTION = "run_omniverse_function"
 MAX_PARAMETERS = 20_000
 _MAX_RESULT = 2_000
+_MAX_READ = 20_000
+"""What is looked at of a result, which can be of any size."""
 _CLOSEST = 5
 _PRECISION = 1e-6
 
@@ -82,6 +85,8 @@ _OWN_TEXT = (
     "settings of the LM Chat window"
 )
 _SETTING_COMMANDS = frozenset({"ChangeSetting", "ChangeDraggableSetting"})
+_RUNS_PROGRAMS = "it can let a program run, such as the scripts inside a scene, without a question"
+_REACHED = "it can let other computers reach this Omniverse"
 _LOOK_CLOSELY: tuple[tuple[tuple[str, ...], str], ...] = (
     (
         ("/app/extensions/", "/app/exts/", "/exts/omni.kit.registry"),
@@ -89,17 +94,26 @@ _LOOK_CLOSELY: tuple[tuple[tuple[str, ...], str], ...] = (
     ),
     (
         ("/app/scripting/", "/app/omni.graph.scriptnode/", "/app/exec/", "/app/python/"),
-        "it can let a program run, such as the scripts inside a scene, without a question",
+        _RUNS_PROGRAMS,
     ),
     (
-        ("/app/livestream/", "/exts/omni.services", "/exts/omni.kit.livestream", "/exts/omni.kit.streamsdk"),
-        "it can let other computers reach this Omniverse",
+        (
+            "/app/livestream/",
+            "/exts/omni.kit.debug",
+            "/exts/omni.kit.livestream",
+            "/exts/omni.kit.streamsdk",
+            "/exts/omni.services",
+        ),
+        _REACHED,
     ),
     (("/crashreporter/", "/telemetry/", "/structuredLog/", "/privacy/"), "it decides what Omniverse reports"),
 )
 """What the user has to know about some settings, by how their path starts, also after ``/persistent``."""
 _PERSISTENT = "/persistent"
-_CODE_WORDS = frozenset({"script", "scripts", "scripting", "python", "code"})
+_CODE_WORDS = frozenset({"script", "scripts", "scripting", "scriptnode", "python", "code"})
+_CODE = re.compile(r"\b(?:import|from)\s+\w|\b(?:exec|eval|open|system|__import__)\s*\(")
+_SERVER = re.compile(r"[\w-]+(?:\.[\w-]+)+:\d{1,5}(?:/.*)?")
+_ANY_ADDRESS = frozenset({"0.0.0.0", "::", "[::]"})  # noqa: S104 - what to warn of, not where to listen
 
 
 def _spec() -> ToolSpec:
@@ -167,9 +181,11 @@ def _told(done: str, report: RunReport) -> str:
     if report.undo_step is None:
         undo = "It is still at work, so what it leaves for Ctrl+Z is not known yet."
     else:
-        undo = "It left a step for Ctrl+Z." if report.undo_step else "It left nothing for Ctrl+Z."
-    result = f" It returned: {cut(reveal_hidden(report.result), _MAX_RESULT)}" if report.result else ""
-    return f"{done} {undo}{result}"
+        undo = "It left a step for Ctrl+Z." if report.undo_step else "It left nothing for Ctrl+Z so far."
+    if not report.result:
+        return f"{done} {undo}"
+    result = without_secrets(report.result[:_MAX_READ])
+    return f"{done} {undo} It returned: {cut(reveal_hidden(result), _MAX_RESULT)}"
 
 
 class _Call:
@@ -195,7 +211,7 @@ class RunFunctionTool(Tool):
         self._catalog = catalog
         self._runner = runner
         self._view = view
-        self._selected: tuple[str, ...] | None = None  # what the last question said that is selected
+        self._asked: tuple[JsonObject, tuple[str, ...]] | None = None  # the call and the selection
         self._spec = _spec()
 
     @property
@@ -209,12 +225,13 @@ class RunFunctionTool(Tool):
         function, name = call.function, name_text(call.function.name)
         words = described(function)
         about = [f"Its author says: {words}"] if words else []
-        self._selected = self._view.state().selection
+        selected = self._selected_for(function)
+        self._asked = arguments, selected
         match function.kind:
             case FunctionKind.ACTION | FunctionKind.COMMAND:
                 lines = [f"Run the {function.kind.value} {name} of Omniverse.", *about]
                 lines.append(f"With: {_shown(call.parameters)}" if call.parameters else "Without parameters.")
-                lines.append(f"Selected now: {paths_text(self._selected)}.")
+                lines.append(f"Selected now: {paths_text(selected, for_model=False)}.")
                 if call.details.undoable is None:
                     lines.append("Omniverse does not say whether Ctrl+Z undoes it.")
                 else:
@@ -242,31 +259,47 @@ class RunFunctionTool(Tool):
     def must_ask(self, arguments: JsonObject) -> str:
         """See ``Tool.must_ask``. The user is asked in any case: this is what they have to look at."""
         call = self._checked(arguments)
-        path = call.function.name.removeprefix(_PERSISTENT)
-        reasons = [reason for starts, reason in _LOOK_CLOSELY if path.startswith(starts)]
-        texts = list(_texts_in([call.parameters, call.value]))
-        if any(map(names_host, texts)):
+        texts = [call.function.name, *_texts_in([call.parameters, call.value])]
+        paths = [text.removeprefix(_PERSISTENT) for text in texts]
+        reasons = [
+            reason for starts, reason in _LOOK_CLOSELY if any(path.startswith(starts) for path in paths)
+        ]
+        if _REACHED not in reasons and not _ANY_ADDRESS.isdisjoint(texts):
+            reasons.append(_REACHED)
+        if any(names_host(text) or _SERVER.fullmatch(text) for text in texts):
             reasons.append("it names another machine")
-        if any(not _CODE_WORDS.isdisjoint(words_of(text)) for text in texts):
+        if _RUNS_PROGRAMS not in reasons and any(map(_is_about_code, texts)):
             reasons.append("it has to do with code that runs")
         return "; ".join(reasons)
 
     async def run(self, arguments: JsonObject) -> str:
         """See ``Tool.run``. It never waits, so a scene that it opens is the one of the turn from then on."""
+        asked, self._asked = self._asked, None  # a yes is for one run
         call = self._checked(arguments)
         name, kind = call.function.name, call.function.kind
+        if asked != (arguments, self._selected_for(call.function)):
+            raise ToolExecutionError(
+                f"{RUN_FUNCTION}: not run, because the selection changed after the user was asked. Send it "
+                "again if it is still right"
+            )
+        try:
+            return self._run(call, name, kind)
+        except ToolExecutionError as error:  # it can quote anything that an extension says
+            raise ToolExecutionError(cut(without_secrets(str(error)[:_MAX_READ]), _MAX_RESULT)) from error
+
+    def _run(self, call: _Call, name: str, kind: FunctionKind) -> str:
         if kind is FunctionKind.EXTENSION:
             self._runner.turn_extension(name, on=bool(call.value))
             return f"{name} is now {'on' if call.value else 'off'}. Ctrl+Z does not undo it."
         if kind is FunctionKind.SETTING:
             return self._change(call)
-        if self._selected != self._view.state().selection:
-            raise ToolExecutionError(
-                f"{RUN_FUNCTION}: not run, because the selection changed after the user was asked. Send it "
-                "again if it is still right"
-            )
         use = self._runner.run_action if kind is FunctionKind.ACTION else self._runner.run_command
         return _told(f"Ran the {kind.value} {name}.", use(name, call.parameters))
+
+    def _selected_for(self, function: AppFunction) -> tuple[str, ...]:
+        """What is selected, if it can matter to ``function``."""
+        works_on_it = function.kind in (FunctionKind.ACTION, FunctionKind.COMMAND)
+        return self._view.state().selection if works_on_it else ()
 
     def _change(self, call: _Call) -> str:
         name = call.function.name
@@ -352,6 +385,10 @@ class RunFunctionTool(Tool):
         closest = ", ".join(name_text(function.name) for function in found)
         hint = f"The closest: {closest}" if closest else f"Look for it with {FIND_FUNCTIONS}"
         return f"{RUN_FUNCTION}: this Omniverse has no {kind.value} {quote_line(name, MAX_QUERY)}. {hint}"
+
+
+def _is_about_code(text: str) -> bool:
+    return not _CODE_WORDS.isdisjoint(words_of(text)) or _CODE.search(text) is not None
 
 
 def _is_about_lm_chat(value: JsonValue) -> bool:
