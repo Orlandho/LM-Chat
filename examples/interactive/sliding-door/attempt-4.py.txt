@@ -1,0 +1,307 @@
+# ===== Code 1 of 8 =====
+from pxr import UsdGeom
+import omni.usd
+
+def create_objects():
+    # WallLeft
+    wall_left = UsdGeom.Cube.Define(stage, "/World/WallLeft")
+    wall_left.CreateSizeAttr("size", (1.0, 1.0, 1.0))
+    wall_left.GetXformOp().AddTranslateOp().Set(( -150.0, 100.0, 0.0 ))
+    wall_left.GetXformOp().AddScaleOp().Set(( 100.0, 200.0, 20.0 ))
+    
+    # WallRight
+    wall_right = UsdGeom.Cube.Define(stage, "/World/WallRight")
+    wall_right.CreateSizeAttr("size", (1.0, 1.0, 1.0))
+    wall_right.GetXformOp().AddTranslateOp().Set(( 150.0, 100.0, 0.0 ))
+    wall_right.GetXformOp().AddScaleOp().Set(( 100.0, 200.0, 20.0 ))
+    
+    # Door
+    door = UsdGeom.Cube.Define(stage, "/World/Door")
+    door.CreateSizeAttr("size", (1.0, 1.0, 1.0))
+    door.GetXformOp().AddTranslateOp().Set(( 0.0, 100.0, 0.0 ))
+    door.GetXformOp().AddScaleOp().Set(( 200.0, 200.0, 10.0 ))
+    
+    # Visitor
+    visitor = UsdGeom.Sphere.Define(stage, "/World/Visitor")
+    visitor.CreateRadiusAttr("radius", 20.0)
+    visitor.GetXformOp().AddTranslateOp().Set(( 0.0, 20.0, 400.0 ))
+    
+    # Print positions
+    for path in ["/World/WallLeft", "/World/WallRight", "/World/Door", "/World/Visitor"]:
+        prim = stage.GetPrimAtPath(path)
+        pos = prim.GetXformOp().GetTranslateOp().Get()
+        print(f"{path} position: {pos}")
+
+create_objects()
+
+# ===== Code 2 of 8 =====
+from pxr import UsdGeom
+import omni.usd
+
+def create_objects():
+    # WallLeft
+    wall_left = UsdGeom.Cube.Define(stage, "/World/WallLeft")
+    wall_left.CreateSizeAttr((1.0, 1.0, 1.0))
+    wall_left.GetXformOp().AddTranslateOp().Set(( -150.0, 100.0, 0.0 ))
+    wall_left.GetXformOp().AddScaleOp().Set(( 100.0, 200.0, 20.0 ))
+    
+    # WallRight
+    wall_right = UsdGeom.Cube.Define(stage, "/World/WallRight")
+    wall_right.CreateSizeAttr((1.0, 1.0, 1.0))
+    wall_right.GetXformOp().AddTranslateOp().Set(( 150.0, 100.0, 0.0 ))
+    wall_right.GetXformOp().AddScaleOp().Set(( 100.0, 200.0, 20.0 ))
+    
+    # Door
+    door = UsdGeom.Cube.Define(stage, "/World/Door")
+    door.CreateSizeAttr((1.0, 1.0, 1.0))
+    door.GetXformOp().AddTranslateOp().Set(( 0.0, 100.0, 0.0 ))
+    door.GetXformOp().AddScaleOp().Set(( 200.0, 200.0, 10.0 ))
+    
+    # Visitor
+    visitor = UsdGeom.Sphere.Define(stage, "/World/Visitor")
+    visitor.CreateRadiusAttr(20.0)
+    visitor.GetXformOp().AddTranslateOp().Set(( 0.0, 20.0, 400.0 ))
+    
+    # Print positions
+    for path in ["/World/WallLeft", "/World/WallRight", "/World/Door", "/World/Visitor"]:
+        prim = stage.GetPrimAtPath(path)
+        translate_op = prim.GetXformOp().GetTranslateOp()
+        if translate_op:
+            pos = translate_op.Get()
+            print(f"{path} position: {pos}")
+        else:
+            print(f"{path} has no translate op.")
+
+create_objects()
+
+# ===== Code 3 of 8 =====
+from pxr import UsdGeom
+import omni.usd
+
+def create_objects():
+    # WallLeft
+    wall_left = UsdGeom.Cube.Define(stage, "/World/WallLeft")
+    wall_left.CreateSizeAttr((1.0, 1.0, 1.0))
+    # The previous error happened because I tried to pass "size" as an argument.
+    # Let's use SetSizeAttr or just ensure it works.
+    # Actually, the error said "expected 'double', got 'GfVec3d'". 
+    # This suggests it might be trying to call a different overload.
+    # Let's use SetSizeAttr on the prim.
+    wall_left.SetSizeAttr((1.0, 1.0, 1.0))
+    wall_left.GetXformOp().AddTranslateOp().Set(( -150.0, 100.0, 0.0 ))
+    wall_left.GetXformOp().AddScaleOp().Set(( 100.0, 200.0, 20.0 ))
+    
+    # WallRight
+    wall_right = UsdGeom.Cube.Define(stage, "/World/WallRight")
+    wall_right.SetSizeAttr((1.0, 1.0, 1.0))
+    wall_right.GetXformOp().AddTranslateOp().Set(( 150.0, 100.0, 0.0 ))
+    wall_right.GetXformOp().AddScaleOp().Set(( 100.0, 200.0, 20.0 ))
+    
+    # Door
+    door = UsdGeom.Cube.Define(stage, "/World/Door")
+    door.SetSizeAttr((1.0, 1.0, 1.0))
+    door.GetXformOp().AddTranslateOp().Set(( 0.0, 100.0, 0.0 ))
+    door.GetXformOp().AddScaleOp().Set(( 200.0, 200.0, 10.0 ))
+    
+    # Visitor
+    visitor = UsdGeom.Sphere.Define(stage, "/World/Visitor")
+    visitor.CreateRadiusAttr(20.0)
+    visitor.GetXformOp().AddTranslateOp().Set(( 0.0, 20.0, 400.0 ))
+    
+    # Print positions
+    for path in ["/World/WallLeft", "/World/WallRight", "/World/Door", "/World/Visitor"]:
+        prim = stage.GetPrimAtPath(path)
+        if prim.IsValid():
+            translate_op = prim.GetXformOp().GetTranslateOp()
+            if translate_op:
+                pos = translate_op.Get()
+                print(f"{path} position: {pos}")
+            else:
+                print(f"{path} has no translate op.")
+
+create_objects()
+
+# ===== Code 4 of 8 =====
+from pxr import UsdGeom
+import omni.usd
+
+def create_objects():
+    # WallLeft
+    wall_left = UsdGeom.Cube.Define(stage, "/World/WallLeft")
+    # Use SetAttribute to avoid type mismatch issues with convenience methods
+    wall_left.CreateAttribute("size", type='double') # This might be wrong if size is a float3
+    # Let's try setting it directly as a float3/double array
+    wall_left.SetAttribute("size", (1.0, 1.0, 1.0))
+    wall_left.GetXformOp().AddTranslateOp().Set(( -150.0, 100.0, 0.0 ))
+    wall_left.GetXformOp().AddScaleOp().Set(( 100.0, 200.0, 20.0 ))
+    
+    # WallRight
+    wall_right = UsdGeom.Cube.Define(stage, "/World/WallRight")
+    wall_right.SetAttribute("size", (1.0, 1.0, 1.0))
+    wall_right.GetXformOp().AddTranslateOp().Set(( 150.0, 100.0, 0.0 ))
+    wall_right.GetXformOp().AddScaleOp().Set(( 100.0, 200.0, 20.0 ))
+    
+    # Door
+    door = UsdGeom.Cube.Define(stage, "/World/Door")
+    door.SetAttribute("size", (1.0, 1.0, 1.0))
+    door.GetXformOp().AddTranslateOp().Set(( 0.0, 100.0, 0.0 ))
+    door.GetXformOp().AddScaleOp().Set(( 200.0, 200.0, 10.0 ))
+    
+    # Visitor
+    visitor = UsdGeom.Sphere.Define(stage, "/World/Visitor")
+    visitor.SetAttribute("radius", 20.0)
+    visitor.GetXformOp().AddTranslateOp().Set(( 0.0, 20.0, 400.0 ))
+    
+    # Print positions
+    for path in ["/World/WallLeft", "/World/WallRight", "/World/Door", "/World/Visitor"]:
+        prim = stage.GetPrimAtPath(path)
+        if prim.IsValid():
+            # Use GetTranslation() for a more robust way to get the position
+            pos = prim.GetTranslation()
+            print(f"{path} position: {pos}")
+        else:
+            print(f"{path} is not valid.")
+
+create_objects()
+
+# ===== Code 5 of 8 =====
+from pxr import UsdGeom
+import omni.usd
+
+def create_objects():
+    # WallLeft
+    wall_left = UsdGeom.Cube.Define(stage, "/World/WallLeft")
+    wall_left.GetSizeAttr().Set((1.0, 1.0, 1.0))
+    wall_left.GetXformOp().AddTranslateOp().Set(( -150.0, 100.0, 0.0 ))
+    wall_left.GetXformOp().AddScaleOp().Set(( 100.0, 200.0, 20.0 ))
+    
+    # WallRight
+    wall_right = UsdGeom.Cube.Define(stage, "/World/WallRight")
+    wall_right.GetSizeAttr().Set((1.0, 1.0, 1.0))
+    wall_right.GetXformOp().AddTranslateOp().Set(( 150.0, 100.0, 0.0 ))
+    wall_right.GetXformOp().AddScaleOp().Set(( 100.0, 200.0, 20.0 ))
+    
+    # Door
+    door = UsdGeom.Cube.Define(stage, "/World/Door")
+    door.GetSizeAttr().Set((1.0, 1.0, 1.0))
+    door.GetXformOp().AddTranslateOp().Set(( 0.0, 100.0, 0.0 ))
+    door.GetXformOp().AddScaleOp().Set(( 200.0, 200.0, 10.0 ))
+    
+    # Visitor
+    visitor = UsdGeom.Sphere.Define(stage, "/World/Visitor")
+    visitor.GetRadiusAttr().Set(20.0)
+    visitor.GetXformOp().AddTranslateOp().Set(( 0.0, 20.0, 400.0 ))
+    
+    # Print positions
+    for path in ["/World/WallLeft", "/World/WallRight", "/World/Door", "/World/Visitor"]:
+        prim = stage.GetPrimAtPath(path)
+        if prim.IsValid():
+            # GetTranslation() returns a GfVec3d
+            pos = prim.GetTranslation()
+            print(f"{path} position: {pos}")
+        else:
+            print(f"{path} is not valid.")
+
+create_objects()
+
+# ===== Code 6 of 8 =====
+from pxr import UsdGeom
+import omni.usd
+
+def create_objects():
+    # WallLeft
+    wall_left = UsdGeom.Cube.Define(stage, "/World/WallLeft")
+    wall_left.CreateSizeAttr(1.0)
+    wall_left.GetXformOp().AddTranslateOp().Set(( -150.0, 100.0, 0.0 ))
+    wall_left.GetXformOp().AddScaleOp().Set(( 100.0, 200.0, 20.0 ))
+    
+    # WallRight
+    wall_right = UsdGeom.Cube.Define(stage, "/World/WallRight")
+    wall_right.CreateSizeAttr(1.0)
+    wall_right.GetXformOp().AddTranslateOp().Set(( 150.0, 100.0, 0.0 ))
+    wall_right.GetXformOp().AddScaleOp().Set(( 100.0, 200.0, 20.0 ))
+    
+    # Door
+    door = UsdGeom.Cube.Define(stage, "/World/Door")
+    door.CreateSizeAttr(1.0)
+    door.GetXformOp().AddTranslateOp().Set(( 0.0, 100.0, 0.0 ))
+    door.GetXformOp().AddScaleOp().Set(( 200.0, 200.0, 10.0 ))
+    
+    # Visitor
+    visitor = UsdGeom.Sphere.Define(stage, "/World/Visitor")
+    visitor.CreateRadiusAttr(20.0)
+    visitor.GetXformOp().AddTranslateOp().Set(( 0.0, 20.0, 400.0 ))
+    
+    # Print positions
+    for path in ["/World/WallLeft", "/World/WallRight", "/World/Door", "/World/Visitor"]:
+        prim = stage.GetPrimAtPath(path)
+        if prim.IsValid():
+            pos = prim.GetTranslation()
+            print(f"{path} position: {pos}")
+        else:
+            print(f"{path} is not valid.")
+
+create_objects()
+
+# ===== Code 7 of 8 =====
+from pxr import UsdGeom
+import omni.usd
+
+def create_objects():
+    # WallLeft
+    wall_left = UsdGeom.Cube.Define(stage, "/World/WallLeft")
+    wall_left.CreateSizeAttr(1.0)
+    wall_left.GetXformOp().AddTranslateOp().Set(( -150.0, 100.0, 0.0 ))
+    wall_left.GetXformOp().AddScaleOp().Set(( 100.0, 200.0, 20.0 ))
+    
+    # WallRight
+    wall_right = UsdGeom.Cube.Define(stage, "/World/WallRight")
+    wall_right.CreateSizeAttr(1.0)
+    wall_right.GetXformOp().AddTranslateOp().Set(( 150.0, 100.0, 0.0 ))
+    wall_right.GetXformOp().AddScaleOp().Set(( 100.0, 200.0, 20.0 ))
+    
+    # Door
+    door = UsdGeom.Cube.Define(stage, "/World/Door")
+    door.CreateSizeAttr(1.0)
+    door.GetXformOp().AddTranslateOp().Set(( 0.0, 100.0, 0.0 ))
+    door.GetXformOp().AddScaleOp().Set(( 200.0, 200.0, 10.0 ))
+    
+    # Visitor
+    visitor = UsdGeom.Sphere.Define(stage, "/World/Visitor")
+    visitor.CreateRadiusAttr(20.0)
+    visitor.GetXformOp().AddTranslateOp().Set(( 0.0, 20.0, 400.0 ))
+    
+    # Print positions
+    for path in ["/World/WallLeft", "/World/WallRight", "/World/Door", "/World/Visitor"]:
+        prim = stage.GetPrimAtPath(path)
+        if prim.IsValid():
+            pos = prim.GetTranslation()
+            print(f"{path} position: {pos}")
+        else:
+            print(f"{path} is not valid.")
+
+create_objects()
+
+# ===== Code 8 of 8 =====
+import omni.timeline
+
+current_z = 400.0
+speed = -36.0
+
+def on_update(event):
+    if omni.timeline.get_timeline_interface().is_playing():
+        current_z += speed * event["dt"]
+        if current_z > 400:
+            current_z = 400
+            speed = -36.0
+        elif current_z < 40:
+            current_z = 40
+            speed = 36.0
+        
+        visitor_prim = stage.GetPrimAtPath("/World/Visitor")
+        if visitor_prim.IsValid():
+            move_attr = visitor_prim.GetAttribute("xformOp:translate")
+            move_attr.Set((0, 20, current_z))
+
+subscription = omni.kit.app.get_app().get_update_event_stream().create_subscription_to_pop(on_update)
+print("Connected to update stream.")
