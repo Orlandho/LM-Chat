@@ -95,10 +95,8 @@ class TestAppTools(omni.kit.test.AsyncTestCase):
         catalog = KitFunctionCatalog()
         for kind in FunctionKind:
             functions = list(catalog.functions(kind))
-            if kind is FunctionKind.ACTION and action_registry() is None:
-                self.assertEqual(functions, [])
-                continue
-            self.assertGreater(len(functions), 0, kind)
+            if kind is not FunctionKind.ACTION:  # an app without menus can have none
+                self.assertGreater(len(functions), 0, kind)
             names = [function.name for function in functions]
             self.assertEqual(len(names), len(set(names)), f"{kind}: a name is there twice")
             for function in functions[:200]:
@@ -127,7 +125,7 @@ class TestAppTools(omni.kit.test.AsyncTestCase):
         settings = carb.settings.get_settings()
         text = await self._run("run_omniverse_function", kind="setting", name=_SETTING, value=3)
         self.assertEqual(settings.get(_SETTING), 3.0)
-        self.assertEqual(text, f"{_SETTING} was 1.5, now 3.0. Ctrl+Z undoes it.")
+        self.assertEqual(text, f"{_SETTING} was 1.5, now 3.0. It left a step for Ctrl+Z.")
         omni.kit.undo.undo()
         self.assertEqual(settings.get(_SETTING), 1.5)
 
@@ -137,10 +135,28 @@ class TestAppTools(omni.kit.test.AsyncTestCase):
         text = await self._run(
             "run_omniverse_function", kind="command", name="CreatePrimCommand", parameters=parameters
         )
-        self.assertIn("Ctrl+Z undoes it", text)
+        self.assertIn("It left a step for Ctrl+Z", text)
         self.assertEqual(self._prims(), ["/A", "/B", "/C"])
         omni.kit.undo.undo()
         self.assertEqual(self._prims(), ["/A", "/B"])
+
+    async def test_undo_run_as_an_action_does_not_promise_another_undo(self) -> None:
+        """What is on top of the stack after it was there before."""
+        registry: Any = action_registry()
+        if registry is None:
+            self.skipTest("this app has no actions")
+            return
+        for name in ("C", "D"):
+            omni.kit.commands.execute(
+                "CreatePrim", prim_path=f"/{name}", prim_type="Xform", select_new_prim=False
+            )
+        registry.register_action(_EXTENSION, "undo", omni.kit.undo.undo)
+        try:
+            text = await self._run("run_omniverse_function", kind="action", name=f"{_EXTENSION}/undo")
+        finally:
+            registry.deregister_all_actions_for_extension(_EXTENSION)
+        self.assertIn("It left nothing for Ctrl+Z", text)
+        self.assertEqual(self._prims(), ["/A", "/B", "/C"])
 
     async def test_a_command_says_when_it_cannot_be_undone_and_what_it_takes(self) -> None:
         """Before the user is asked, in the second case."""
@@ -195,7 +211,7 @@ class TestAppTools(omni.kit.test.AsyncTestCase):
                     parameters={"colour": 1},
                 )
             text = await self._run("run_omniverse_function", kind="action", name=f"{_EXTENSION}/later")
-            self.assertIn("goes on by itself", text)
+            self.assertIn("It is still at work", text)
             for _ in range(3):
                 await omni.kit.app.get_app().next_update_async()
             self.assertEqual(ran[-1], "later")

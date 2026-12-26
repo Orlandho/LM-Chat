@@ -25,7 +25,7 @@ Any contribution, fork, or variant of this codebase MUST comply with the followi
 ### 2.1. Non-Destructive USD Mutations (Command Pattern)
 - **Hard Rule:** Never mutate the `pxr.Usd` Stage directly via destructive writes that bypass Omniverse history.
 - **Implementation:** In Kit, the typed write tool (`apply_scene_ops`) runs every operation as a Kit command inside one undo group (`kit/scene_gateway.py`), so one `Ctrl+Z` reverts the whole batch. New write tools must do the same.
-- **Exception:** `run_python`. Only what its code does through `omni.kit.commands` can be undone. Direct USD API edits bypass Kit's undo stack and are neither undone nor rolled back, so prefer `apply_scene_ops`.
+- **Exception:** `run_omniverse_function` and `scene_file`, which say in the question whether Ctrl+Z undoes the call, and `run_python`. Only what its code does through `omni.kit.commands` can be undone. Direct USD API edits bypass Kit's undo stack and are neither undone nor rolled back, so prefer `apply_scene_ops`.
 
 ### 2.2. Sacred 60 FPS Async Execution Loop
 - **Hard Rule:** Heavy computation, network I/O, or LLM token streaming must **NEVER** block the Omniverse main rendering thread.

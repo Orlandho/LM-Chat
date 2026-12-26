@@ -32,11 +32,11 @@ class FunctionCatalog(Protocol):
 class RunReport:
     """What came of it. ``result`` is what it returned, as text, or empty.
 
-    ``undo_steps`` is whether it left something for Ctrl+Z.
+    ``undo_step`` is whether it left something for Ctrl+Z. None: it has not ended, so nobody knows yet.
     """
 
     result: str = ""
-    undo_steps: bool = False
+    undo_step: bool | None = False
 
 
 class FunctionRunner(Protocol):

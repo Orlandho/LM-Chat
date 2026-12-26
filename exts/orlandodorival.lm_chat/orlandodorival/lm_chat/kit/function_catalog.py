@@ -91,10 +91,11 @@ class KitFunctionCatalog(FunctionCatalog):
 
     @staticmethod
     def _parameters(function: AppFunction) -> Mapping[str, object] | None:
-        """What an action or a command takes. None: it is of another list, or it is not there any more."""
+        """What an action or a command takes. None: it does not say, or it is not there any more."""
         if function.kind is FunctionKind.ACTION:
             action = find_action(function.name)
-            return None if action is None else dict(action.parameters or {})
+            # An action that is not written in Python has none here, whatever it takes.
+            return None if action is None else dict(action.parameters or {}) or None
         if function.kind is FunctionKind.COMMAND:
             command = cast("type | None", omni.kit.commands.get_command_class(function.name))
             return None if command is None else signature_of(command)
@@ -109,7 +110,7 @@ class KitFunctionCatalog(FunctionCatalog):
                 if command is None:
                     return FunctionDetails()
                 undoable = callable(cast("object", getattr(command, "undo", None)))
-                return FunctionDetails(parameter_texts(signature_of(command)), undoable)
+                return FunctionDetails(parameter_texts(signature_of(command) or {}), undoable)
             case FunctionKind.SETTING:
                 value = cast("object", carb.settings.get_settings().get(function.name))
                 return FunctionDetails.with_value(as_json(value), undoable=True)  # with ChangeSetting
@@ -134,7 +135,8 @@ class KitFunctionCatalog(FunctionCatalog):
             name = command_name(command)
             if name not in names:  # two extensions can have one of the same name: Omniverse runs only one
                 names.add(name)
-                yield AppFunction(FunctionKind.COMMAND, name, description=first_paragraph(command.__doc__))
+                runs = cast("type | None", omni.kit.commands.get_command_class(name)) or command
+                yield AppFunction(FunctionKind.COMMAND, name, description=first_paragraph(runs.__doc__))
 
     def _settings(self) -> Iterator[AppFunction]:
         tree = cast(

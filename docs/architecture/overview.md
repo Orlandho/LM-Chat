@@ -14,7 +14,7 @@ listed for it.
 | `domain/` | Frozen values (`Message`, `ToolCall`, `ToolResult`, `SceneOp`s), the `StreamEvent` union, the `LMChatError` hierarchy. Standard library only. | nothing |
 | `providers/` | `ChatProvider` port; `OpenAICompatProvider`, `AnthropicProvider`, `GeminiProvider` (aiohttp); `LmStudio`, for its own API: what is in its memory. | `domain` |
 | `scene/` | `SceneGateway` port; pxr read helpers; `UsdSceneGateway` (usd-core, for tests and the CLI); `UsdFileStage` (a stage opened from a file, with checkpoints and saving); `LayerHistory` (what undo keeps of each layer). | `domain` |
-| `tools/` | `Tool` port; scene tools, `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
+| `tools/` | `Tool` port; scene tools, the tools about Omniverse itself (`app_tools.py`), `run_python`, the MCP client (`McpHub`). | `domain`, `scene` |
 | `agent/` | `AgentLoop` and `ApprovalGate` ports; `ToolCallingAgentLoop`; `ToolExecutor`, the only code that runs a tool; UI events. | `domain`, `providers`, `scene`, `tools` |
 | `app/` | `SettingsStore` and `AppSettings`, `SettingsInUse` (what a program that is open does when they change), `HistoryStore` and `SessionManager` (saved chats: save, restore, list, open, delete, quarantine), `chat_files` (export a chat to a file of the user and import one, for the window and the command line), owner-only JSON files that are written atomically or only added to, `ChatController` (the logic of the chat window: send, Stop, save and change chats) with its `ChatView` port, `Connection` (connects it, and follows the settings), `WindowApproval` (the question about a change: what it says, and which clicks count) with its `QuestionView` port, `LogView` (the view of an app without a window: the log), `ActivityRecord` (a line of the log for each turn and each tool call), `StatusProbe` (the state of the agent, when asked), `build_services`, the Kit-free composition of the agent graph, `LiveController` (the switch, the token and the state of the MCP server for the open stage) with its `LiveView` port, and `SettingsController` (the settings panel without its drawing: `PanelState` out, clicks in) with its `SettingsView` port. | `domain`, `providers`, `scene`, `tools`, `agent`, `live_server` |
 | `cli/` | The command-line host: the headless `StageSession` API (`open_stage`, `open_session`), the terminal approval gate, the REPL and `--json` output, and `run_python` in the CLI process (on by default on a terminal). | `domain`, `providers`, `scene`, `tools`, `agent`, `app` |
@@ -67,6 +67,8 @@ flowchart TD
         ReadTools["READ: scene_snapshot, describe_prim, find_prims,<br/>audit_missing_assets, get_layer_stack"]
         ApplyOps["WRITE: apply_scene_ops"]
         RunPython["EXTERNAL: run_python<br/>(asks before each run)"]
+        AppReads["READ, in Kit: find_omniverse_functions,<br/>set_view"]
+        AppCalls["EXTERNAL, in Kit: run_omniverse_function,<br/>scene_file"]
         McpTools["EXTERNAL: mcp__server__tool"]
     end
 
@@ -96,12 +98,16 @@ flowchart TD
     Calls --> ApplyOps
     Calls --> RunPython
     Calls --> McpTools
+    Calls --> AppReads
+    Calls --> AppCalls
     ReadTools --> KitScene
     ApplyOps -->|"SceneOp batch"| KitScene
     KitScene --> UndoGroup
     RunPython --> Executor
     Executor --> UndoGroup
     UndoGroup -->|"Kit commands, one undo step"| Stage
+    AppReads -->|"lists, selection, viewport"| App["Omniverse: actions, commands,<br/>settings, extensions, files"]
+    AppCalls -->|"official functions"| App
     KitScene -->|"reads"| Stage
     McpTools -->|"JSON-RPC over stdio"| McpServers
 ```
@@ -238,7 +244,8 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
 2. `Connection` then runs `DefaultServiceFactory.build` in a task on Kit's loop. It loads the
    settings (`app/environment.py`: the file, then the `LM_CHAT_` variables over it and the saved keys, as in
    the CLI) and calls `build_services` with Kit's scene gateway,
-   Python executor and approval gate. `build_services` creates the provider (API key:
+   Python executor, approval gate and the tools about Omniverse itself (`tools/app_tools.py`, over
+   `kit/function_catalog.py`, `function_runner.py`, `scene_view.py` and `stage_files.py`). `build_services` creates the provider (API key:
    environment variable first, then `app/provider_keys.py`, then the settings file), the gate if it gets none (`RuleApproval`, with the
    rule of the setting `approval_without_window`), picks the model, and creates the tools (scene
    tools, `run_python` unless the settings turn it off (`allow_python`) or there is no gate to ask, and the tools of every
@@ -303,4 +310,5 @@ MCP server, at startup. The Kit tests turn it off and call `LMChatExtension.conn
 | The settings page: tabs, fields, the second click, keys that do not stay behind, and a question of the chat | `kit/tests/test_settings.py` | Kit, local |
 | The cards about errors, and "Try again" | `kit/tests/test_problems.py` | Kit, local |
 | The MCP server for the open stage: questions, switch and closing | `kit/tests/test_live_server.py` | Kit, local |
+| The tools about Omniverse itself, over its real lists, settings, undo stack and files | `kit/tests/test_app_tools.py` | Kit, local |
 | `KitPythonExecutor` (stdout, one undo step, `sys.exit`) | `kit/tests/test_python_executor.py` | Kit, local |

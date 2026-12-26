@@ -305,6 +305,6 @@ async def test_calls_that_do_not_act_on_the_stage_still_run(effect: ToolEffect) 
 
 
 def test_the_refusal_says_what_the_user_needs_to_know() -> None:
-    assert "own approved Python code opened it" in STAGE_CHANGED_TEXT
+    assert "one of its own approved calls opened it" in STAGE_CHANGED_TEXT
     for part in ("another stage was opened", "changed nothing", "send the request again", "open now"):
         assert part in STAGE_CHANGED_TEXT

@@ -6,7 +6,7 @@
 - A command runs by itself: what it runs in turn is a part of its step for Ctrl+Z. A setting changes with the
   command ``ChangeSetting``.
 - None of them is in an undo group of LM Chat. An action can be Undo itself, and a group leaves a step also
-  when nothing in it can be undone. A look at the undo stack tells whether there is one more.
+  when nothing in it can be undone. A look at the undo stack tells whether there is a new one on top.
 - Kit does not raise when a command fails. It writes to its log, and returns that it did not work.
 """
 
@@ -15,29 +15,19 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from collections.abc import Coroutine, Mapping
+from collections.abc import Coroutine, Mapping, Sequence
 from typing import cast
 
-import carb.settings
 import omni.kit.commands
 
-from ..domain.errors import SceneUnsupportedError, ToolExecutionError
+from ..domain.errors import ToolExecutionError
 from ..domain.values import JsonObject, JsonValue
 from ..tools.app_ports import FunctionRunner, RunReport
-from ._app_lists import as_json, same_value
 from .function_catalog import extension_manager, find_action
-from .undo import last_undo_entry
+from .undo import undo_entries
 
 _LOG = logging.getLogger(__name__)
-_STILL_RUNS = "nothing yet: it goes on by itself"
 _A_PART = "It may have done a part of its work"
-
-
-def _last_undo_entry() -> object:
-    try:
-        return last_undo_entry()
-    except SceneUnsupportedError:  # an action may run in a Kit version without undo
-        return None
 
 
 class KitFunctionRunner(FunctionRunner):
@@ -51,7 +41,7 @@ class KitFunctionRunner(FunctionRunner):
         action = find_action(name)
         if action is None:
             raise ToolExecutionError(f"the action {name} is not there any more. Nothing was run")
-        before = _last_undo_entry()
+        before = undo_entries()
         try:
             result = cast("object", action.execute(**parameters))
         except Exception as error:  # it is code of any extension
@@ -60,7 +50,9 @@ class KitFunctionRunner(FunctionRunner):
             raise ToolExecutionError(f"{text}. {_A_PART}") from error
         if inspect.iscoroutine(result):
             self._go_on(cast("Coroutine[object, object, object]", result), name)
-        return _report(_STILL_RUNS if inspect.isawaitable(result) else result, before)
+        if inspect.isawaitable(result):
+            return RunReport(undo_step=None)
+        return _report(result, before)
 
     def _go_on(self, work: Coroutine[object, object, object], name: str) -> None:
         def ended(task: asyncio.Task[object]) -> None:
@@ -74,16 +66,13 @@ class KitFunctionRunner(FunctionRunner):
 
     def run_command(self, name: str, parameters: JsonObject) -> RunReport:
         """See ``FunctionRunner.run_command``."""
-        before = _last_undo_entry()
+        before = undo_entries()
         return _report(_execute(name, parameters), before)
 
     def change_setting(self, path: str, value: JsonValue) -> RunReport:
         """See ``FunctionRunner.change_setting``."""
-        before = _last_undo_entry()
+        before = undo_entries()
         _execute("ChangeSetting", {"path": path, "value": value})
-        now = as_json(cast("object", carb.settings.get_settings().get(path)))
-        if not same_value(now, value):
-            raise ToolExecutionError(f"Omniverse did not keep the new value of {path}")
         return _report(None, before)
 
     def turn_extension(self, name: str, *, on: bool) -> None:
@@ -95,11 +84,11 @@ class KitFunctionRunner(FunctionRunner):
             raise ToolExecutionError(f"{text}. The log of Omniverse says why")
 
 
-def _report(result: object, before: object) -> RunReport:
-    last = _last_undo_entry()
-    return RunReport(
-        "" if result is None else str(result), undo_steps=last is not None and last is not before
-    )
+def _report(result: object, before: Sequence[object]) -> RunReport:
+    now = undo_entries()
+    # After Undo, what is on top was there before.
+    is_new = bool(now) and not any(now[-1] is entry for entry in before)
+    return RunReport("" if result is None else str(result), is_new)
 
 
 def _execute(name: str, parameters: Mapping[str, object]) -> object:

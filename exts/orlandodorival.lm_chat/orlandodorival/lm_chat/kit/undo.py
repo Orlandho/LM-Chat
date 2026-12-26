@@ -76,6 +76,11 @@ def last_undo_entry() -> object:
     return stack[-1] if stack else None
 
 
+def undo_entries() -> tuple[object, ...]:
+    """The entries of Kit's undo stack, the oldest first. Empty in a Kit version without one."""
+    return () if kit_undo is None else tuple(cast("Sequence[object]", kit_undo.get_undo_stack()))
+
+
 def atomic_undo_group() -> AbstractContextManager[None]:
     """Return a context manager that records its body as one undo step.
 

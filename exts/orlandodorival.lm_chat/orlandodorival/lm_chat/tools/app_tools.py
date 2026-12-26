@@ -25,7 +25,7 @@ def make_app_tools(
     ``asks`` False: nobody can approve a call, so the ones that always need it are left out.
     """
     looks: tuple[Tool, ...] = (FindFunctionsTool(catalog), SetViewTool(view))
-    return (*looks, RunFunctionTool(catalog, runner), SceneFileTool(files)) if asks else looks
+    return (*looks, RunFunctionTool(catalog, runner, view), SceneFileTool(files)) if asks else looks
 
 
 def app_prompt(names: Collection[str]) -> str:

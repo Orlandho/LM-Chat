@@ -62,5 +62,5 @@ def _do(what: str, work: Callable[[], object]) -> None:
         worked = work()
     except Exception as error:
         raise ToolExecutionError(f"Omniverse could not {what}: {type(error).__name__}: {error}") from error
-    if not worked:
+    if worked is False:  # the documents of Kit do not say what new_stage returns
         raise ToolExecutionError(f"Omniverse could not {what}. Its log says why")

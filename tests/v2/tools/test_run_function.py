@@ -16,7 +16,7 @@ from orlandodorival.lm_chat.domain import (
 from orlandodorival.lm_chat.tools.app_ports import RunReport
 from orlandodorival.lm_chat.tools.run_function import RunFunctionTool
 
-from .fake_app import FakeCatalog, FakeRunner
+from .fake_app import FakeCatalog, FakeRunner, FakeView
 
 ISO = "/rtx/post/tonemap/filmIso"
 
@@ -25,14 +25,20 @@ class App:
     def __init__(self) -> None:
         self.catalog = FakeCatalog()
         self.runner = FakeRunner(self.catalog)
-        self.tool = RunFunctionTool(self.catalog, self.runner)
+        self.view = FakeView(("/World", "/World/Cube"))
+        self.tool = RunFunctionTool(self.catalog, self.runner, self.view)
+
+    async def run(self, **arguments: JsonValue) -> str:
+        """Ask, as the executor does before every call, and run."""
+        self.tool.preview(arguments)
+        return await self.tool.run(arguments)
 
     @property
     def is_untouched(self) -> bool:
         fresh = FakeCatalog()
         return (
             not self.runner.ran
-            and self.catalog.settings == fresh.settings
+            and self.catalog.settings.items() >= fresh.settings.items()
             and self.catalog.enabled == fresh.enabled
         )
 
@@ -65,6 +71,7 @@ def test_the_kind_and_the_name_sort_before_the_rest(app: App) -> None:
                 "Run the action omni.kit.window.file/save of Omniverse.",
                 'Its author says: "File->Save" "Save the current stage"',
                 "Without parameters.",
+                "Selected now: nothing.",
                 "Omniverse does not say whether Ctrl+Z undoes it.",
             ],
         ),
@@ -78,6 +85,7 @@ def test_the_kind_and_the_name_sort_before_the_rest(app: App) -> None:
                 "    1",
                 "  ]",
                 "}",
+                "Selected now: nothing.",
                 "Ctrl+Z undoes it.",
             ],
         ),
@@ -100,8 +108,8 @@ def test_the_kind_and_the_name_sort_before_the_rest(app: App) -> None:
             [
                 "Turn on the extension omni.kit.window.script_editor of Omniverse.",
                 'Its author says: "Script Editor" "Python script editor"',
-                "It turns on the extensions that this one needs too, and can download them. An extension "
-                "runs code of its author.",
+                "It turns on the extensions that this one needs too, and can download them. Omniverse can "
+                "stand still meanwhile. An extension runs code of its author.",
                 "Ctrl+Z does not undo it.",
             ],
         ),
@@ -130,23 +138,81 @@ def test_nothing_hidden_gets_past_the_user(app: App) -> None:
 @pytest.mark.parametrize(
     ("path", "words"),
     [
-        ("/app/extensions/registryEnabled", "where Omniverse gets extensions"),
+        ("/app/extensions/registryEnabled", "which extensions Omniverse runs"),
+        ("/persistent/app/exts/enabled", "which extensions Omniverse runs"),
         ("/exts/omni.services.transport.server.http/port", "other computers reach this Omniverse"),
         ("/app/livestream/enabled", "other computers reach this Omniverse"),
         ("/crashreporter/enabled", "what Omniverse reports"),
+        ("/app/scripting/ignoreWarningDialog", "the scripts inside a scene, without a question"),
+        ("/persistent/app/omni.graph.scriptnode/opt_in", "the scripts inside a scene, without a question"),
     ],
 )
-def test_the_question_warns_about_some_settings(app: App, path: str, words: str) -> None:
+def test_the_question_says_what_to_look_at(app: App, path: str, words: str) -> None:
     app.catalog.settings[path] = 0
-    assert words in app.tool.preview({"kind": "setting", "name": path, "value": 1})
+    assert words in app.tool.must_ask({"kind": "setting", "name": path, "value": 1})
+
+
+@pytest.mark.parametrize(
+    ("arguments", "reason"),
+    [
+        ({"kind": "setting", "name": ISO, "value": 1}, ""),
+        ({"kind": "action", "name": "omni.kit.selection/all"}, ""),
+        ({"kind": "command", "name": "SelectAll", "parameters": {"value": "description"}}, ""),
+        (
+            {
+                "kind": "command",
+                "name": "SelectAll",
+                "parameters": {"path": "/A.inputs:script", "value": "x"},
+            },
+            "it has to do with code that runs",
+        ),
+        (
+            {"kind": "command", "name": "SelectAll", "parameters": {"value": [{"file": "//server/a.usd"}]}},
+            "it names another machine",
+        ),
+        (
+            {"kind": "setting", "name": "/rtx/rendermode", "value": "\\\\server\\share\\a.py"},
+            "it names another machine",
+        ),
+    ],
+)
+def test_the_question_says_what_to_look_at_in_the_parameters(
+    app: App, arguments: JsonObject, reason: str
+) -> None:
+    assert app.tool.must_ask(arguments) == reason
+
+
+async def test_the_user_knows_what_is_selected_and_it_stays_like_that(app: App) -> None:
+    """The model selects without asking, and many actions work on the selection."""
+    app.view.selection = ("/World/Cube",)
+    arguments: JsonObject = {"kind": "command", "name": "HideUnselected"}
+    assert 'Selected now: "/World/Cube".' in app.tool.preview(arguments)
+    app.view.selection = ()
+    with pytest.raises(ToolExecutionError, match="the selection changed after the user was asked"):
+        await app.tool.run(arguments)
+    assert app.is_untouched
+
+
+async def test_nothing_that_works_on_the_selection_runs_without_a_question(app: App) -> None:
+    with pytest.raises(ToolExecutionError, match="the selection changed"):
+        await app.tool.run({"kind": "action", "name": "omni.kit.selection/all"})
+
+
+def test_the_user_sees_the_old_value_and_the_model_no_path_of_theirs(app: App) -> None:
+    app.catalog.settings["/app/folder"] = "C:/Users/someone/plans"
+    arguments: JsonObject = {"kind": "setting", "name": "/app/folder", "value": "C:/Users/someone/plans"}
+    with pytest.raises(ToolExecutionError) as error:
+        app.tool.preview(arguments)
+    assert "someone" not in str(error.value)
+    assert 'From: "C:/Users/someone/plans"' in app.tool.preview({**arguments, "value": "D:/x"})
 
 
 # --------------------------------------------------------------------------- what it does
 
 
 async def test_an_action(app: App) -> None:
-    app.runner.report = RunReport("done\u200b", undo_steps=False)
-    answer = await app.tool.run({"kind": "action", "name": "omni.kit.selection/all"})
+    app.runner.report = RunReport("done\u200b")
+    answer = await app.run(kind="action", name="omni.kit.selection/all")
     assert answer == (
         "Ran the action omni.kit.selection/all. It left nothing for Ctrl+Z. It returned: done\\u200b"
     )
@@ -154,21 +220,33 @@ async def test_an_action(app: App) -> None:
 
 
 async def test_a_command(app: App) -> None:
-    app.runner.report = RunReport(undo_steps=True)
+    app.runner.report = RunReport(undo_step=True)
     parameters: JsonObject = {"path": "/World"}
-    answer = await app.tool.run({"kind": "command", "name": "HideUnselected", "parameters": parameters})
-    assert answer == "Ran the command HideUnselected. Ctrl+Z undoes it."
+    answer = await app.run(kind="command", name="HideUnselected", parameters=parameters)
+    assert answer == "Ran the command HideUnselected. It left a step for Ctrl+Z."
     assert app.runner.ran == [("HideUnselected", {"path": "/World"})]
+
+
+async def test_an_action_that_goes_on_promises_nothing_about_ctrl_z(app: App) -> None:
+    app.runner.report = RunReport(undo_step=None)
+    answer = await app.run(kind="action", name="omni.kit.selection/all")
+    assert answer.endswith("It is still at work, so what it leaves for Ctrl+Z is not known yet.")
 
 
 async def test_a_long_result_is_cut(app: App) -> None:
     app.runner.report = RunReport("x" * 10_000)
-    assert len(await app.tool.run({"kind": "action", "name": "omni.kit.selection/all"})) < 2_200
+    assert len(await app.run(kind="action", name="omni.kit.selection/all")) < 2_200
+
+
+async def test_a_setting_that_omniverse_does_not_keep(app: App) -> None:
+    app.runner.keeps_settings = False
+    with pytest.raises(ToolExecutionError, match=f"did not keep that value. {ISO} is 100.0 now"):
+        await app.run(kind="setting", name=ISO, value=1e9)
 
 
 async def test_a_setting(app: App) -> None:
     assert await app.tool.run({"kind": "setting", "name": ISO, "value": 200}) == (
-        f"{ISO} was 100.0, now 200.0. Ctrl+Z undoes it."
+        f"{ISO} was 100.0, now 200.0. It left a step for Ctrl+Z."
     )
     assert app.catalog.settings[ISO] == 200.0
 
@@ -184,7 +262,7 @@ async def test_an_extension(app: App) -> None:
 async def test_what_omniverse_says_about_a_failure_reaches_the_model(app: App) -> None:
     app.runner.fails = "the action x failed: it may have done a part of its work"
     with pytest.raises(ToolExecutionError, match="a part of its work"):
-        await app.tool.run({"kind": "action", "name": "omni.kit.selection/all"})
+        await app.run(kind="action", name="omni.kit.selection/all")
 
 
 @pytest.mark.parametrize(
@@ -193,6 +271,7 @@ async def test_what_omniverse_says_about_a_failure_reaches_the_model(app: App) -
         ("/rtx/post/tonemap/op", 3, 3),
         ("/rtx/post/tonemap/op", 3.0, 3),
         ("/rtx/post/tonemap/op", "3", 3),
+        ("/rtx/post/tonemap/op", 0.5, 0.5),  # a file can say 1 for a number that takes decimals
         (ISO, 1, 1.0),
         ("/app/viewport/grid/enabled", False, False),
         ("/app/viewport/grid/enabled", "false", False),
@@ -219,6 +298,7 @@ async def test_a_setting_keeps_its_type(app: App, path: str, value: JsonValue, k
         {"kind": "setting", "name": "/exts/orlandodorival.lm_chat/window", "value": "off"},
         {"kind": "setting", "name": "/exts/OrlandoDorival.LM_Chat/window", "value": "off"},
         {"kind": "setting", "name": "/rtx/rendermode", "value": "orlandodorival.lm_chat"},
+        {"kind": "setting", "name": "/app/exts/enabled", "value": ["other.ext", "omni.a"]},
         {"kind": "extension", "name": "orlandodorival.lm_chat", "value": False},
         {"kind": "extension", "name": "orlandodorival.lm_chat-2.3.0", "value": False},
         {"kind": "command", "name": "SelectAll", "parameters": {"path": "/exts/orlandodorival.lm_chat"}},
@@ -230,6 +310,7 @@ async def test_a_setting_keeps_its_type(app: App, path: str, value: JsonValue, k
     ],
 )
 async def test_lm_chat_does_not_touch_itself_and_does_not_ask(app: App, arguments: JsonObject) -> None:
+    app.catalog.settings["/app/exts/enabled"] = ["orlandodorival.lm_chat", "omni.a"]
     for call in (app.tool.preview, app.tool.run):
         with pytest.raises(ToolExecutionError, match="LM Chat does not change itself"):
             result = call(arguments)
@@ -252,7 +333,7 @@ async def test_lm_chat_does_not_touch_itself_and_does_not_ask(app: App, argument
         ({"kind": "setting", "name": ISO, "value": "bright"}, "must be a number"),
         ({"kind": "setting", "name": ISO, "value": True}, "must be a number"),
         ({"kind": "setting", "name": ISO, "value": "Infinity"}, "must be a number"),
-        ({"kind": "setting", "name": "/rtx/post/aa/op", "value": 1.5}, "must be a whole number"),
+        ({"kind": "setting", "name": "/rtx/post/aa/op", "value": [1]}, "must be a number"),
         ({"kind": "setting", "name": "/app/viewport/grid/enabled", "value": 1}, "must be true or false"),
         ({"kind": "setting", "name": "/rtx/rendermode", "value": 1}, "must be a text"),
         ({"kind": "extension", "name": "omni.physx.bundle", "value": "off"}, "must be true or false"),
@@ -267,6 +348,11 @@ async def test_lm_chat_does_not_touch_itself_and_does_not_ask(app: App, argument
             {"kind": "command", "name": "SelectAll", "parameters": {"path": "x" * 20_001}},
             "longer than 20000 characters",
         ),
+        (
+            {"kind": "setting", "name": "/rtx/rendermode", "value": "x" * 20_001},
+            "longer than 20000 characters",
+        ),
+        ({"kind": "setting", "name": "/persistent/app/file/recentFiles/0", "value": "x"}, "has no setting"),
     ],
 )
 async def test_a_call_that_cannot_work_is_not_asked(app: App, arguments: JsonObject, fragment: str) -> None:
@@ -278,7 +364,7 @@ async def test_a_call_that_cannot_work_is_not_asked(app: App, arguments: JsonObj
 
 
 @pytest.mark.parametrize(
-    ("path", "value", "shown"), [(ISO, 100, "100.0"), ("/exts/some.cloud/apiKey", "abcdef", "[redacted]")]
+    ("path", "value", "shown"), [(ISO, 100, "100.0"), ("/exts/some.cloud/apiKey", "abcdef", '"[redacted]"')]
 )
 def test_a_setting_that_is_like_that_already(app: App, path: str, value: JsonValue, shown: str) -> None:
     with pytest.raises(ToolExecutionError) as error:

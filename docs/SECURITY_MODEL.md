@@ -21,9 +21,9 @@ Every tool declares one effect in its `ToolSpec` (`domain/tools.py`, `ToolEffect
 
 | Effect | Meaning | Tools | Approval |
 |---|---|---|---|
-| `READ` | Reads the stage or app state. | `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack` | Never asked. |
+| `READ` | Reads the stage or app state. | `scene_snapshot`, `describe_prim`, `find_prims`, `audit_missing_assets`, `get_layer_stack`; in Omniverse also `find_omniverse_functions` and `set_view` | Never asked. |
 | `WRITE` | Changes the open stage through `SceneGateway.apply`, as one undo step. | `apply_scene_ops` | Asked before each call. The question offers "Approve stage changes for this session (this stage and chat only)", off by default. Some changes ask even then (see the gate, below). |
-| `EXTERNAL` | May act beyond the stage: files, network, processes, Kit settings. | `run_python` (on by default since 2.2, only where somebody can be asked), every MCP tool (`mcp__<server>__<tool>`) | Asked before every call. Never remembered. No setting approves one. |
+| `EXTERNAL` | May act beyond the stage: files, network, processes, Kit settings. | `run_python` (on by default since 2.2, only where somebody can be asked), every MCP tool (`mcp__<server>__<tool>`); in Omniverse also `run_omniverse_function` and `scene_file` | Asked before every call. Never remembered. No setting approves one. |
 
 Who enforces it:
 
@@ -50,9 +50,9 @@ Who enforces it:
     by itself, and an approval that comes before that changes nothing either. This covers
     `apply_scene_ops` and `run_python` (`ToolSpec.on_stage`), not MCP tools. It lasts for the rest of the
     turn.
-  - There is one way to another stage within a turn: approved `run_python` code that opens it, as
-    in "make a new stage and build a table". The turn goes on in the stage that is open when the
-    code ends, and its next edit asks, because an approval for the session ended with the first
+  - There is one way to another stage within a turn: an approved call that opens it, of `run_python`, `scene_file`
+    or `run_omniverse_function`, as in "make a new stage and build a table". The turn goes on in the stage that is open when the
+    call ends, and its next edit asks, because an approval for the session ended with the first
     stage. The executor does this only if nothing else ran between the start and the end of the call,
     so a stage that the user opened while a call waited is refused. So is one opened by any other
     tool, or by code that only schedules the opening for later.
@@ -264,6 +264,38 @@ word of the user when it takes protection away:
 - An option of the command line, or a variable, wins over the file. No change of the file goes over it.
 - `app/settings_in_use.py` says for each field of the settings which of these rules it follows. A test fails if a new field
   is not there.
+
+## The tools about Omniverse itself
+
+`tools/app_tools.py` and its adapters in `kit/` (LMCHAT-149 to 153). Only a chat inside Omniverse has them. An AI that
+is connected to the open stage does not, and the command line does not either.
+
+- **`find_omniverse_functions`** reads Omniverse's lists of actions, commands, settings and extensions. It never asks,
+  because it changes nothing. What it finds goes to the model, which can be on another computer:
+  - A value is replaced by `[redacted]` if a word anywhere in the path of the setting names a key, a password or the
+    like, or if the text looks like a key. A path of a file becomes `[a path]`. This goes by names and forms, so a
+    secret in a setting with an innocent name still gets through.
+  - Settings with an odd name are left out, because a scene can bring settings of its own, and a name could be a
+    sentence for the model. Other odd names are quoted.
+- **`set_view`** selects prims and moves the view, as a click does. It never asks, because it changes nothing in the
+  scene: it frames only with the four cameras of Omniverse, and leaves a camera of the scene as it is. To frame is a
+  step for Ctrl+Z, as it is when the user presses F.
+- **`run_omniverse_function`** runs an action or a command, changes a setting, or turns an extension on or off. An action
+  can do anything that its extension can, so every call asks. The question shows the whole call, what its author says
+  about it, what is selected, and whether Ctrl+Z undoes it. It says what to look at when a setting decides which
+  extensions or scripts run, what other computers reach or what Omniverse reports, and when a parameter names another
+  machine or has to do with code.
+  - The description is that of the extension. LM Chat cannot check that it is true.
+  - Many actions work on the selection, which the model can change without asking. If it is another one when the user
+    answers, the call does not run.
+  - LM Chat refuses, without asking, a call that names LM Chat itself: its window, its settings or whether it is on. What
+    the model may do is not in those settings, so this protects the window and not the approvals. It is no wall: a
+    command can put a name together from pieces, and approved Python code can do the same.
+- **`scene_file`** is the menu File. Every call asks. With changes that are not saved, a new or another scene is refused
+  unless the call says that they may go, and then the question says it too. The question also says when a file is
+  written over, and when the path is on another machine, where nothing is looked up before the answer. If it would have
+  to warn of more by the time the user answers, the call does not run.
+- Without a window nobody can approve, so the model does not get the last two.
 
 ## `run_python` is trusted code, not a sandbox
 
@@ -813,7 +845,8 @@ that come too early or for another question, and a stage or a chat turn that cha
   USD itself contacts the hosts its layers name.
 - **Data sent to the provider.** Each turn sends a scene snapshot (up to 200 prims, depth
   6 by default), the conversation and tool results to the configured endpoint. With a
-  cloud provider, that data leaves the machine.
+  cloud provider, that data leaves the machine. In Omniverse, the results also hold the names and values of
+  its settings, without the keys and the file paths that LM Chat recognises, and the extensions it has.
 - **Denial of service by the model's code.** Synchronous tools have no timeout, and a slow
   or endless `run_python` blocks Kit.
 - **Edits outside Kit's undo stack.** Direct USD API writes in `run_python` cannot be

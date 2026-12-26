@@ -104,8 +104,8 @@ UNANSWERED_TEXT = (
 )
 STAGE_CHANGED_TEXT = (
     "Not run: another stage was opened, or the stage was closed, after this turn started. A turn can "
-    "change another stage only if its own approved Python code opened it, and it was open when that "
-    "code ended. This call changed nothing in any stage. Do not retry it in this turn. Tell the user "
+    "change another stage only if one of its own approved calls opened it, and it was open when that "
+    "call ended. This call changed nothing in any stage. Do not retry it in this turn. Tell the user "
     "to send the request again if they want it on the stage that is open now."
 )
 

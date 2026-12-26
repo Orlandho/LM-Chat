@@ -71,9 +71,13 @@ class FakeCatalog(FunctionCatalog):
         self.detailed: list[str] = []
         self.settings = dict(SETTINGS)
         self.enabled = {"omni.physx.bundle"}
+        self.more: list[AppFunction] = []
 
     def functions(self, kind: FunctionKind) -> Iterable[AppFunction]:
         self.asked.append(kind)
+        return [*self._listed(kind), *(entry for entry in self.more if entry.kind is kind)]
+
+    def _listed(self, kind: FunctionKind) -> list[AppFunction]:
         match kind:
             case FunctionKind.ACTION:
                 return [AppFunction(kind, *entry) for entry in ACTIONS]
@@ -109,6 +113,7 @@ class FakeRunner(FunctionRunner):
         self.ran: list[tuple[str, JsonObject]] = []
         self.report = RunReport()
         self.fails = ""
+        self.keeps_settings = True
 
     def _check(self) -> None:
         if self.fails:
@@ -124,8 +129,9 @@ class FakeRunner(FunctionRunner):
 
     def change_setting(self, path: str, value: JsonValue) -> RunReport:
         self._check()
-        self.catalog.settings[path] = value
-        return RunReport(undo_steps=True)
+        if self.keeps_settings:
+            self.catalog.settings[path] = value
+        return RunReport(undo_step=True)
 
     def turn_extension(self, name: str, *, on: bool) -> None:
         self._check()

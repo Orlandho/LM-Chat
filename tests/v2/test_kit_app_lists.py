@@ -16,7 +16,6 @@ from orlandodorival.lm_chat.kit._app_lists import (
     first_paragraph,
     parameter_texts,
     parameters_fault,
-    same_value,
     setting_paths,
     signature_of,
 )
@@ -43,7 +42,7 @@ class Command:
 
 
 def test_the_parameters_of_a_command_read_as_in_its_source() -> None:
-    texts = parameter_texts(signature_of(MoveCommand))
+    texts = parameter_texts(signature_of(MoveCommand) or {})
     assert texts[0] == "path: str"
     assert texts[1] == "to: Any"
     assert texts[2].startswith("by: ")
@@ -52,8 +51,10 @@ def test_the_parameters_of_a_command_read_as_in_its_source() -> None:
 
 
 def test_what_takes_anything_says_nothing() -> None:
-    assert parameter_texts(signature_of(Anything)) == ()
-    assert parameters_fault(signature_of(Anything), {"a": 1}) == ""
+    parameters = signature_of(Anything)
+    assert parameters is not None
+    assert parameter_texts(parameters) == ()
+    assert parameters_fault(parameters, {"a": 1}) == ""
 
 
 def test_an_action_can_have_other_parameters_than_python_ones() -> None:
@@ -79,7 +80,7 @@ def test_parameters_that_do_not_fit(given: dict[str, object], fault: str) -> Non
 
 
 def test_a_command_that_does_not_tell() -> None:
-    assert dict(signature_of(type("Odd", (), {"__signature__": 3}))) == {}
+    assert signature_of(type("Odd", (), {"__signature__": 3})) is None
 
 
 def test_the_name_of_a_command() -> None:
@@ -126,19 +127,3 @@ def test_a_tree_without_an_end_ends() -> None:
 )
 def test_as_json(value: object, json: JsonValue) -> None:
     assert as_json(value) == json
-
-
-@pytest.mark.parametrize(
-    ("one", "other", "same"),
-    [
-        (0.1, 0.10000000149, True),
-        (0.1, 0.2, False),
-        ([0.1, 1], [0.10000000149, 1.0], True),
-        ([1], [1, 2], False),
-        ("a", "a", True),
-        ("1", 1, False),
-        (None, 0, False),
-    ],
-)
-def test_same_value(one: JsonValue, other: JsonValue, same: bool) -> None:
-    assert same_value(one, other) is same

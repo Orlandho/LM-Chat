@@ -8,6 +8,8 @@ They are the entries of the menu File, without their dialogs: the file comes fro
 - Changes that are not saved are never lost by surprise: with some, a new or another scene is refused, unless
   the call says that they may go. The question then says it too.
 - A file that is there already is written over only after the question said so.
+- The scene and the disk can change while the question waits. If it would have to warn of more by then, the
+  call does not run.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from ..domain.scene import has_control_characters
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject
 from ..scene.host_names import names_host
-from ._text import quote_line, reveal_hidden
+from ._text import quote_line
 from .app_ports import OpenFile, StageFiles
 from .base import Tool
 from .omniverse_tools import check_fields
@@ -32,7 +34,8 @@ _NEW, _OPEN, _SAVE, _SAVE_AS = "new", "open", "save", "save_as"
 _ACTIONS = (_NEW, _OPEN, _SAVE, _SAVE_AS)
 _DISCARD = "discard_changes"
 
-_ABSOLUTE = re.compile(r"[/\\]|[A-Za-z]:[/\\]|[A-Za-z][A-Za-z0-9+.\-]+:/")
+_ABSOLUTE = re.compile(r"[/\\]|[A-Za-z]:[/\\]|(?!file:)[A-Za-z][A-Za-z0-9+.\-]+:/", re.IGNORECASE)
+"""Without ``file:``: which file such an address means depends on who reads it."""
 _READS = (".usd", ".usda", ".usdc", ".usdz")
 _WRITES = (".usd", ".usda", ".usdc")
 
@@ -71,6 +74,7 @@ class SceneFileTool(Tool):
 
     def __init__(self, files: StageFiles) -> None:
         self._files = files
+        self._asked: tuple[_Request, frozenset[str]] | None = None  # the last question, and its warnings
         schema = json.dumps(_SCHEMA, separators=(",", ":"))
         self._spec = ToolSpec(SCENE_FILE, _DESCRIPTION, schema, ToolEffect.EXTERNAL, on_stage=True)
 
@@ -82,19 +86,32 @@ class SceneFileTool(Tool):
     def preview(self, arguments: JsonObject) -> str:
         """See ``Tool.preview``."""
         request, now = self._checked(arguments)
-        lines = [_title(request, now)]
-        if request.path and names_host(request.path):
-            lines.append("This path is on another machine, which Omniverse will contact.")
+        warnings = self._warnings(request, now)
+        self._asked = request, frozenset(warnings)
+        return "\n".join([_title(request, now), *warnings, "Ctrl+Z does not undo it."])
+
+    def _warnings(self, request: _Request, now: OpenFile | None) -> list[str]:
+        """What the user has to know before a yes. To find out, no other machine is contacted."""
+        found: list[str] = []
+        elsewhere = bool(request.path) and names_host(request.path)
+        if elsewhere:
+            found.append("This path is on another machine, which Omniverse will contact.")
+        if request.action == _SAVE_AS and elsewhere:
+            found.append("If there is a file there already, IT WILL BE WRITTEN OVER.")
         elif request.action == _SAVE_AS and self._files.exists(request.path):
-            lines.append("There is a file there already. IT WILL BE WRITTEN OVER.")
+            found.append("There is a file there already. IT WILL BE WRITTEN OVER.")
         if request.action in (_NEW, _OPEN) and now is not None and now.unsaved:
-            lines.append("The open scene has changes that are not saved. THEY WILL BE LOST.")
-        lines.append("Ctrl+Z does not undo it.")
-        return "\n".join(lines)
+            found.append("The open scene has changes that are not saved. THEY WILL BE LOST.")
+        return found
 
     async def run(self, arguments: JsonObject) -> str:
         """See ``Tool.run``. It never waits, so a scene that it opens is the one of the turn after it."""
         request, now = self._checked(arguments)
+        asked, warned = self._asked or (None, frozenset[str]())
+        if asked != request or not warned.issuperset(self._warnings(request, now)):
+            raise ToolExecutionError(
+                f"{SCENE_FILE}: not done, because something changed after the user was asked. Send it again"
+            )
         path = quote_line(request.path, MAX_PATH)
         if request.action == _NEW:
             self._files.new()
@@ -132,11 +149,11 @@ def _title(request: _Request, now: OpenFile | None) -> str:
         case "new":
             return "Open a new, empty scene."
         case "open":
-            return f"Open the scene {reveal_hidden(request.path)}"
+            return f"Open the scene {quote_line(request.path, MAX_PATH)}"
         case "save":
-            return f"Save the open scene in its file, {reveal_hidden(now.path if now else '')}"
+            return f"Save the open scene in its file, {quote_line(now.path if now else '', MAX_PATH)}"
         case _:
-            return f"Save the open scene as {reveal_hidden(request.path)}"
+            return f"Save the open scene as {quote_line(request.path, MAX_PATH)}"
 
 
 def _parse(arguments: JsonObject) -> _Request:

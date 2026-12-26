@@ -9,24 +9,24 @@ The selection is set as the Stage window sets it, but not with the command ``Sel
 undoes the last change of the scene and not a selection. To frame prims is a command of Omniverse, as it is
 when the user presses F: it adds a step for Ctrl+Z, which moves the camera back.
 
-What the viewport does shows in the next frame of the app, so the methods wait for it before they look.
+What the viewport does shows some frames later, so the methods wait for it, up to ``_FRAMES``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from importlib import import_module
 from typing import Any, cast
 
 import omni.kit.app
 import omni.usd
 
-from ..domain.app_functions import ViewState
+from ..domain.app_functions import OMNIVERSE_CAMERAS, ViewState
 from ..domain.errors import PrimNotFoundError, SceneUnavailableError, SceneUnsupportedError
 from ..scene.view_checks import is_camera, require_prims
 from ..tools.app_ports import SceneView
 
-_OWN_CAMERAS = "/OmniverseKit_"
+_FRAMES = 5
 _NO_VIEW = "no 3D view is open in this app, so there is nothing to look through"
 
 
@@ -35,6 +35,15 @@ def _viewport_utility() -> Any:  # noqa: ANN401 - omni has no stubs
         return import_module("omni.kit.viewport.utility")
     except ImportError:
         return None
+
+
+async def _frames(until: Callable[[], bool] = lambda: False) -> bool:
+    """Wait for some frames of the app, or until ``until`` is true. Returns whether it is."""
+    for _ in range(_FRAMES):
+        await omni.kit.app.get_app().next_update_async()
+        if until():
+            return True
+    return False
 
 
 class KitSceneView(SceneView):
@@ -61,7 +70,7 @@ class KitSceneView(SceneView):
         if not is_camera(stage, path):
             raise PrimNotFoundError(f"{path} (as a camera)")
         viewport.camera_path = path
-        await omni.kit.app.get_app().next_update_async()
+        await _frames()  # all of them: how the camera stands can come after which one it is
         if str(viewport.camera_path) != path:
             raise SceneUnsupportedError(f"the 3D view did not take the camera {path}")
 
@@ -69,7 +78,7 @@ class KitSceneView(SceneView):
         """See ``SceneView.frame``."""
         stage, viewport = self._stage(), self._viewport_or_raise()
         require_prims(stage, paths)
-        if not str(viewport.camera_path).startswith(_OWN_CAMERAS):
+        if str(viewport.camera_path) not in OMNIVERSE_CAMERAS.values():
             raise SceneUnsupportedError("the view is a camera of the scene, and to frame prims would move it")
         before = cast("object", viewport.transform)
         utility = _viewport_utility()
@@ -77,8 +86,7 @@ class KitSceneView(SceneView):
             utility.frame_viewport_prims(viewport, list(paths))
         else:
             utility.frame_viewport_selection(viewport)
-        await omni.kit.app.get_app().next_update_async()
-        return bool(cast("object", viewport.transform) != before)
+        return await _frames(lambda: bool(cast("object", viewport.transform) != before))
 
     def _selected(self) -> tuple[str, ...]:
         paths = cast("Sequence[object]", self._context.get_selection().get_selected_prim_paths())

@@ -10,6 +10,8 @@ Omniverse itself uses for its menus, buttons and preferences.
   and whether Ctrl+Z undoes it.
 - Only what is in Omniverse's lists runs. For another name, the closest ones go to the model, and the user is
   not asked. Nor are they for parameters that it cannot take, or a value of another type.
+- An action often works on what is selected, and the model can select without asking. So the question says
+  what is selected. If that is another thing when the user answers, the call does not run.
 - LM Chat does not touch itself this way, not even with a yes: the rules for the model are the user's to
   change, in the window of LM Chat. That is no wall against ``run_python``, whose code the user reads.
 """
@@ -19,15 +21,17 @@ from __future__ import annotations
 import contextlib
 import json
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 
 from ..domain.app_functions import AppFunction, FunctionDetails, FunctionKind
 from ..domain.errors import ToolArgumentError, ToolExecutionError
 from ..domain.tools import ToolEffect, ToolSpec
 from ..domain.values import JsonObject, JsonValue
-from ._function_search import search
+from ..scene.host_names import names_host
+from ._function_search import search, words_of
+from ._setting_text import value_text
 from ._text import one_line, quote_line, reveal_hidden
-from .app_ports import FunctionCatalog, FunctionRunner, RunReport
+from .app_ports import FunctionCatalog, FunctionRunner, RunReport, SceneView
 from .base import Tool
 from .omniverse_tools import (
     FIND_FUNCTIONS,
@@ -38,13 +42,15 @@ from .omniverse_tools import (
     described,
     is_offered,
     is_own,
-    value_text,
+    name_text,
+    paths_text,
 )
 
 RUN_FUNCTION = "run_omniverse_function"
 MAX_PARAMETERS = 20_000
 _MAX_RESULT = 2_000
 _CLOSEST = 5
+_PRECISION = 1e-6
 
 _SCHEMA: JsonObject = {
     "type": "object",
@@ -76,23 +82,24 @@ _OWN_TEXT = (
     "settings of the LM Chat window"
 )
 _SETTING_COMMANDS = frozenset({"ChangeSetting", "ChangeDraggableSetting"})
-_NOTES: tuple[tuple[tuple[str, ...], str], ...] = (
+_LOOK_CLOSELY: tuple[tuple[tuple[str, ...], str], ...] = (
     (
         ("/app/extensions/", "/app/exts/", "/exts/omni.kit.registry"),
-        "It decides where Omniverse gets extensions.",
+        "it decides which extensions Omniverse runs",
+    ),
+    (
+        ("/app/scripting/", "/app/omni.graph.scriptnode/", "/app/exec/", "/app/python/"),
+        "it can let a program run, such as the scripts inside a scene, without a question",
     ),
     (
         ("/app/livestream/", "/exts/omni.services", "/exts/omni.kit.livestream", "/exts/omni.kit.streamsdk"),
-        "It can let other computers reach this Omniverse.",
+        "it can let other computers reach this Omniverse",
     ),
-    (
-        ("/crashreporter/", "/telemetry/", "/structuredLog/", "/privacy/"),
-        "It decides what Omniverse reports.",
-    ),
-    (("/app/exec/", "/app/python/"), "It can make Omniverse run a program."),
-    (("/persistent/",), "Omniverse remembers it after it closes."),
+    (("/crashreporter/", "/telemetry/", "/structuredLog/", "/privacy/"), "it decides what Omniverse reports"),
 )
-"""What the user has to know about some settings, by how their path starts."""
+"""What the user has to know about some settings, by how their path starts, also after ``/persistent``."""
+_PERSISTENT = "/persistent"
+_CODE_WORDS = frozenset({"script", "scripts", "scripting", "python", "code"})
 
 
 def _spec() -> ToolSpec:
@@ -119,13 +126,10 @@ def _as_type_of(old: JsonValue, new: JsonValue) -> JsonValue:
             return new
         raise ValueError("true or false")
     if isinstance(old, int | float):
-        if isinstance(new, int | float) and not isinstance(new, bool) and math.isfinite(new):
-            if isinstance(old, float):
-                return float(new)
-            if new == int(new):
-                return int(new)
-            raise ValueError("a whole number")
-        raise ValueError("a number")
+        if isinstance(new, bool) or not isinstance(new, int | float) or not math.isfinite(new):
+            raise ValueError("a number")
+        # A whole number may stand for any: Omniverse keeps the type of what was written last.
+        return float(new) if isinstance(old, float) or new != int(new) else int(new)
     if isinstance(old, str):
         if isinstance(new, str):
             return new
@@ -135,6 +139,37 @@ def _as_type_of(old: JsonValue, new: JsonValue) -> JsonValue:
             return [_as_type_of(*pair) for pair in zip(old, new, strict=True)]
         raise ValueError(f"a list of {len(old)}")
     raise ValueError("another tool, because this setting has no value of its own")
+
+
+def _texts_in(value: JsonValue) -> Iterator[str]:
+    """Every text in ``value``, with the names of its fields."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for name, inner in value.items():
+            yield name
+            yield from _texts_in(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from _texts_in(inner)
+
+
+def _same_value(one: JsonValue, other: JsonValue) -> bool:
+    """Whether they are the same but for the precision with which Omniverse keeps a number."""
+    if isinstance(one, list) and isinstance(other, list):
+        return len(one) == len(other) and all(map(_same_value, one, other))
+    if isinstance(one, int | float) and isinstance(other, int | float):
+        return abs(one - other) <= _PRECISION * max(1.0, abs(one), abs(other))
+    return one == other
+
+
+def _told(done: str, report: RunReport) -> str:
+    if report.undo_step is None:
+        undo = "It is still at work, so what it leaves for Ctrl+Z is not known yet."
+    else:
+        undo = "It left a step for Ctrl+Z." if report.undo_step else "It left nothing for Ctrl+Z."
+    result = f" It returned: {cut(reveal_hidden(report.result), _MAX_RESULT)}" if report.result else ""
+    return f"{done} {undo}{result}"
 
 
 class _Call:
@@ -148,13 +183,19 @@ class _Call:
         self.value = arguments.get("value")
         self.old: JsonValue = None if details.value_json is None else json.loads(details.value_json)
 
+    def old_text(self, *, for_model: bool) -> str:
+        """What the setting has now."""
+        return value_text(self.function.name, self.details.value_json or "null", for_model=for_model)
+
 
 class RunFunctionTool(Tool):
     """EXTERNAL tool ``run_omniverse_function`` (see the module docstring)."""
 
-    def __init__(self, catalog: FunctionCatalog, runner: FunctionRunner) -> None:
+    def __init__(self, catalog: FunctionCatalog, runner: FunctionRunner, view: SceneView) -> None:
         self._catalog = catalog
         self._runner = runner
+        self._view = view
+        self._selected: tuple[str, ...] | None = None  # what the last question said that is selected
         self._spec = _spec()
 
     @property
@@ -165,13 +206,15 @@ class RunFunctionTool(Tool):
     def preview(self, arguments: JsonObject) -> str:
         """See ``Tool.preview``. All that the call says, and what Omniverse says about it."""
         call = self._checked(arguments)
-        function, name = call.function, one_line(call.function.name)
+        function, name = call.function, name_text(call.function.name)
         words = described(function)
         about = [f"Its author says: {words}"] if words else []
+        self._selected = self._view.state().selection
         match function.kind:
             case FunctionKind.ACTION | FunctionKind.COMMAND:
                 lines = [f"Run the {function.kind.value} {name} of Omniverse.", *about]
                 lines.append(f"With: {_shown(call.parameters)}" if call.parameters else "Without parameters.")
+                lines.append(f"Selected now: {paths_text(self._selected)}.")
                 if call.details.undoable is None:
                     lines.append("Omniverse does not say whether Ctrl+Z undoes it.")
                 else:
@@ -179,61 +222,75 @@ class RunFunctionTool(Tool):
             case FunctionKind.SETTING:
                 lines = [
                     f"Change the setting {name} of Omniverse.",
-                    f"From: {value_text(function.name, call.details.value_json or '')}",
+                    f"From: {call.old_text(for_model=False)}",
                     f"To: {_shown(call.value)}",
-                    *(note for starts, note in _NOTES if function.name.startswith(starts)),
-                    "Ctrl+Z undoes it.",
                 ]
+                if function.name.startswith(_PERSISTENT):
+                    lines.append("Omniverse remembers it after it closes.")
+                lines.append("Ctrl+Z undoes it.")
             case FunctionKind.EXTENSION:
                 lines = [f"Turn {'on' if call.value else 'off'} the extension {name} of Omniverse.", *about]
                 lines.append(
-                    "It turns on the extensions that this one needs too, and can download them. An extension "
-                    "runs code of its author."
+                    "It turns on the extensions that this one needs too, and can download them. Omniverse "
+                    "can stand still meanwhile. An extension runs code of its author."
                     if call.value
                     else "It turns off the extensions that need this one too, which can be LM Chat itself."
                 )
                 lines.append("Ctrl+Z does not undo it.")
         return "\n".join(lines)
 
+    def must_ask(self, arguments: JsonObject) -> str:
+        """See ``Tool.must_ask``. The user is asked in any case: this is what they have to look at."""
+        call = self._checked(arguments)
+        path = call.function.name.removeprefix(_PERSISTENT)
+        reasons = [reason for starts, reason in _LOOK_CLOSELY if path.startswith(starts)]
+        texts = list(_texts_in([call.parameters, call.value]))
+        if any(map(names_host, texts)):
+            reasons.append("it names another machine")
+        if any(not _CODE_WORDS.isdisjoint(words_of(text)) for text in texts):
+            reasons.append("it has to do with code that runs")
+        return "; ".join(reasons)
+
     async def run(self, arguments: JsonObject) -> str:
         """See ``Tool.run``. It never waits, so a scene that it opens is the one of the turn from then on."""
         call = self._checked(arguments)
-        name = call.function.name
-        match call.function.kind:
-            case FunctionKind.ACTION:
-                return self._told(f"Ran the action {name}.", self._runner.run_action(name, call.parameters))
-            case FunctionKind.COMMAND:
-                return self._told(f"Ran the command {name}.", self._runner.run_command(name, call.parameters))
-            case FunctionKind.SETTING:
-                report = self._runner.change_setting(name, call.value)
-                old, new = (
-                    call.details.value_json or "",
-                    self._catalog.details(call.function).value_json or "",
-                )
-                return self._told(f"{name} was {value_text(name, old)}, now {value_text(name, new)}.", report)
-            case FunctionKind.EXTENSION:
-                self._runner.turn_extension(name, on=bool(call.value))
-                return f"{name} is now {'on' if call.value else 'off'}. Ctrl+Z does not undo it."
+        name, kind = call.function.name, call.function.kind
+        if kind is FunctionKind.EXTENSION:
+            self._runner.turn_extension(name, on=bool(call.value))
+            return f"{name} is now {'on' if call.value else 'off'}. Ctrl+Z does not undo it."
+        if kind is FunctionKind.SETTING:
+            return self._change(call)
+        if self._selected != self._view.state().selection:
+            raise ToolExecutionError(
+                f"{RUN_FUNCTION}: not run, because the selection changed after the user was asked. Send it "
+                "again if it is still right"
+            )
+        use = self._runner.run_action if kind is FunctionKind.ACTION else self._runner.run_command
+        return _told(f"Ran the {kind.value} {name}.", use(name, call.parameters))
 
-    @staticmethod
-    def _told(done: str, report: RunReport) -> str:
-        undo = "Ctrl+Z undoes it." if report.undo_steps else "It left nothing for Ctrl+Z."
-        result = f" It returned: {cut(reveal_hidden(report.result), _MAX_RESULT)}" if report.result else ""
-        return f"{done} {undo}{result}"
+    def _change(self, call: _Call) -> str:
+        name = call.function.name
+        report = self._runner.change_setting(name, call.value)
+        value_json = self._catalog.details(call.function).value_json or "null"
+        now = value_text(name, value_json)
+        if not _same_value(json.loads(value_json), call.value):
+            raise ToolExecutionError(
+                f"{RUN_FUNCTION}: Omniverse did not keep that value. {name} is {now} now"
+            )
+        return _told(f"{name} was {call.old_text(for_model=True)}, now {now}.", report)
 
     # ------------------------------------------------------------------ the checks
 
     def _checked(self, arguments: JsonObject) -> _Call:
         kind, name = self._parse(arguments)
-        text = json.dumps([name, arguments.get("parameters"), arguments.get("value")], ensure_ascii=False)
-        if is_own(name) or OWN_EXTENSION in text.casefold():
+        if is_own(name) or _is_about_lm_chat([name, arguments.get("parameters"), arguments.get("value")]):
             raise ToolExecutionError(f"{RUN_FUNCTION}: {_OWN_TEXT}")
         if kind is FunctionKind.COMMAND and name in _SETTING_COMMANDS:
             raise ToolArgumentError(
                 f"{RUN_FUNCTION}: to change a setting, use the kind 'setting' with its path"
             )
         function = next((entry for entry in self._catalog.functions(kind) if entry.name == name), None)
-        if function is None:
+        if function is None or not is_offered(function):
             raise ToolArgumentError(self._no_such(kind, name))
         call = _Call(function, self._catalog.details(function), arguments)
         if kind in (FunctionKind.ACTION, FunctionKind.COMMAND):
@@ -243,17 +300,17 @@ class RunFunctionTool(Tool):
                     f"{RUN_FUNCTION}: {quote_line(name, MAX_QUERY)} cannot take these parameters: "
                     f"{cut(one_line(fault), 200)}. It takes {cut(takes, 400)}"
                 )
-        else:
-            old = call.old if kind is FunctionKind.SETTING else bool(call.old)
-            try:
-                call.value = _as_type_of(old, call.value)
-            except ValueError as fault:
-                raise ToolArgumentError(
-                    f"{RUN_FUNCTION}: 'value' of {one_line(name)} must be {fault}"
-                ) from None
-            if call.value == old:
-                now = value_text(name, json.dumps(old, ensure_ascii=False))
-                raise ToolExecutionError(f"{RUN_FUNCTION}: nothing to do, {one_line(name)} is already {now}")
+            return call
+        if _is_about_lm_chat(call.old):  # a list that LM Chat is in, such as the extensions that start
+            raise ToolExecutionError(f"{RUN_FUNCTION}: {_OWN_TEXT}")
+        old = call.old if kind is FunctionKind.SETTING else bool(call.old)
+        try:
+            call.value = _as_type_of(old, call.value)
+        except ValueError as fault:
+            raise ToolArgumentError(f"{RUN_FUNCTION}: 'value' of {name_text(name)} must be {fault}") from None
+        if call.value == old:
+            state = call.old_text(for_model=True)
+            raise ToolExecutionError(f"{RUN_FUNCTION}: nothing to do, {name_text(name)} is already {state}")
         return call
 
     def _parse(self, arguments: JsonObject) -> tuple[FunctionKind, str]:
@@ -274,10 +331,11 @@ class RunFunctionTool(Tool):
             raise ToolArgumentError(
                 f"{RUN_FUNCTION}: 'parameters' must be an object, with each one by its name"
             )
-        if len(json.dumps(parameters)) > MAX_PARAMETERS:
-            raise ToolArgumentError(
-                f"{RUN_FUNCTION}: 'parameters' is longer than {MAX_PARAMETERS} characters"
-            )
+        for field in ("parameters", "value"):
+            if len(json.dumps(arguments.get(field))) > MAX_PARAMETERS:
+                raise ToolArgumentError(
+                    f"{RUN_FUNCTION}: '{field}' is longer than {MAX_PARAMETERS} characters"
+                )
         if kind in (FunctionKind.SETTING, FunctionKind.EXTENSION):
             if parameters:
                 raise ToolArgumentError(f"{RUN_FUNCTION}: a {kind.value} takes 'value', not 'parameters'")
@@ -290,8 +348,11 @@ class RunFunctionTool(Tool):
 
     def _no_such(self, kind: FunctionKind, name: str) -> str:
         offered: Iterable[AppFunction] = filter(is_offered, self._catalog.functions(kind))
-        closest = ", ".join(
-            one_line(function.name) for function in search(offered, name[:MAX_QUERY])[:_CLOSEST]
-        )
+        found = search(offered, name[:MAX_QUERY])[:_CLOSEST]
+        closest = ", ".join(name_text(function.name) for function in found)
         hint = f"The closest: {closest}" if closest else f"Look for it with {FIND_FUNCTIONS}"
         return f"{RUN_FUNCTION}: this Omniverse has no {kind.value} {quote_line(name, MAX_QUERY)}. {hint}"
+
+
+def _is_about_lm_chat(value: JsonValue) -> bool:
+    return OWN_EXTENSION in json.dumps(value, ensure_ascii=False).casefold()

@@ -9,6 +9,7 @@ Chat reads the lists of the app that is open, so a name is right for its version
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -58,6 +59,16 @@ class FunctionDetails:
     def with_value(cls, value: JsonValue, *, undoable: bool | None = None) -> FunctionDetails:
         """The details of what has the ``value`` now."""
         return cls(undoable=undoable, value_json=json.dumps(value, ensure_ascii=False))
+
+
+PERSPECTIVE_CAMERA = "/OmniverseKit_Persp"
+OMNIVERSE_CAMERAS: Mapping[str, str] = {
+    "perspective": PERSPECTIVE_CAMERA,
+    "top": "/OmniverseKit_Top",
+    "front": "/OmniverseKit_Front",
+    "right": "/OmniverseKit_Right",
+}
+"""The cameras of Omniverse itself, by name. They are in no file. Any other one is a part of the scene."""
 
 
 @dataclass(frozen=True, slots=True)

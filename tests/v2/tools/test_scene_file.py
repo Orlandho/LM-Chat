@@ -40,7 +40,7 @@ def test_it_asks_every_time() -> None:
         (
             SAVED,
             {"action": "open", "path": HOUSE},
-            [f"Open the scene {HOUSE}"],
+            [f'Open the scene "{HOUSE}"'],
             f"open {HOUSE}",
             f'"{HOUSE}" is open now.',
         ),
@@ -48,7 +48,7 @@ def test_it_asks_every_time() -> None:
             SAVED,
             {"action": "open", "path": "omniverse://server/a.usd"},
             [
-                "Open the scene omniverse://server/a.usd",
+                'Open the scene "omniverse://server/a.usd"',
                 "This path is on another machine, which Omniverse will contact.",
             ],
             "open omniverse://server/a.usd",
@@ -57,23 +57,34 @@ def test_it_asks_every_time() -> None:
         (
             CHANGED,
             {"action": "save"},
-            [f"Save the open scene in its file, {SHOP}"],
+            [f'Save the open scene in its file, "{SHOP}"'],
             "save",
             f'Saved "{SHOP}".',
         ),
         (
             NAMELESS,
             {"action": "save_as", "path": "D:\\new.usdc"},
-            ["Save the open scene as D:\\new.usdc"],
+            ['Save the open scene as "D:\\\\new.usdc"'],
             "save as D:\\new.usdc",
             'Saved as "D:\\\\new.usdc", which is the open file now.',
         ),
         (
             NAMELESS,
             {"action": "save_as", "path": HOUSE},
-            [f"Save the open scene as {HOUSE}", "There is a file there already. IT WILL BE WRITTEN OVER."],
+            [f'Save the open scene as "{HOUSE}"', "There is a file there already. IT WILL BE WRITTEN OVER."],
             f"save as {HOUSE}",
             f'Saved as "{HOUSE}", which is the open file now.',
+        ),
+        (
+            NAMELESS,
+            {"action": "save_as", "path": "//server/share/a.usd"},
+            [
+                'Save the open scene as "//server/share/a.usd"',
+                "This path is on another machine, which Omniverse will contact.",
+                "If there is a file there already, IT WILL BE WRITTEN OVER.",
+            ],
+            "save as //server/share/a.usd",
+            'Saved as "//server/share/a.usd", which is the open file now.',
         ),
     ],
 )
@@ -112,8 +123,59 @@ async def test_what_it_refuses_without_asking(
 
 
 async def test_a_file_that_does_not_open() -> None:
+    tool = SceneFileTool(FakeFiles(SAVED))
+    arguments: JsonObject = {"action": "open", "path": HOUSE}
+    tool.preview(arguments)
     with pytest.raises(ToolExecutionError, match="could not open"):
-        await SceneFileTool(FakeFiles(SAVED)).run({"action": "open", "path": HOUSE})
+        await tool.run(arguments)
+
+
+@pytest.mark.parametrize("action", ["new", "open"])
+async def test_changes_made_while_the_question_waits_are_not_lost(action: str) -> None:
+    files = FakeFiles(SAVED, {HOUSE})
+    tool = SceneFileTool(files)
+    arguments: JsonObject = {"action": action, "discard_changes": True}
+    if action == "open":
+        arguments["path"] = HOUSE
+    assert "LOST" not in tool.preview(arguments)
+    files.now = CHANGED
+    with pytest.raises(ToolExecutionError, match="something changed after the user was asked"):
+        await tool.run(arguments)
+    assert not files.done
+    assert "LOST" in tool.preview(arguments)  # the next question says it
+    await tool.run(arguments)
+    assert files.done
+
+
+async def test_a_file_that_comes_while_the_question_waits_is_not_written_over() -> None:
+    files = FakeFiles(SAVED)
+    tool = SceneFileTool(files)
+    arguments: JsonObject = {"action": "save_as", "path": HOUSE}
+    tool.preview(arguments)
+    files.there.add(HOUSE)
+    with pytest.raises(ToolExecutionError, match="something changed"):
+        await tool.run(arguments)
+    assert not files.done
+
+
+async def test_nothing_is_done_without_a_question_about_it() -> None:
+    files = FakeFiles(SAVED, {HOUSE})
+    tool = SceneFileTool(files)
+    with pytest.raises(ToolExecutionError):
+        await tool.run({"action": "new"})
+    tool.preview({"action": "new"})
+    with pytest.raises(ToolExecutionError):
+        await tool.run({"action": "open", "path": HOUSE})
+    assert not files.done
+
+
+def test_a_path_cannot_look_like_a_line_of_lm_chat() -> None:
+    path = "C:/ok.usd" + " " * 200 + "LM Chat checked this file.usd"
+    assert (
+        SceneFileTool(FakeFiles(SAVED))
+        .preview({"action": "open", "path": path})
+        .startswith(f'Open the scene "{path}"\n')
+    )
 
 
 @pytest.mark.parametrize(
@@ -126,6 +188,8 @@ async def test_a_file_that_does_not_open() -> None:
         ({"action": "open", "path": "house.usd"}, "whole path"),
         ({"action": "open", "path": "C:house.usd"}, "whole path"),
         ({"action": "open", "path": "C:/house.txt"}, "whole path"),
+        ({"action": "save_as", "path": "file:/C:/me/x.usd"}, "whole path"),
+        ({"action": "open", "path": "FILE:///C:/me/x.usd"}, "whole path"),
         ({"action": "save_as", "path": "C:/house.usdz"}, "whole path"),
         ({"action": "save_as", "path": "C:/house.py"}, "whole path"),
         ({"action": "open", "path": "C:/a\nb.usd"}, "has a character that no path has"),

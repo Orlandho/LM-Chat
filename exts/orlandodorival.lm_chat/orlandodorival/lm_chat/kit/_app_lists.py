@@ -12,7 +12,6 @@ from ..domain.values import JsonValue
 
 _COMMAND_SUFFIX = "Command"
 _MAX_DEPTH = 32
-_PRECISION = 1e-6
 _COPIES = ("/rtx-defaults", "/rtx-defaults-transient")
 """What the settings of the renderer had at the start. To change them does nothing that the user sees."""
 
@@ -89,18 +88,9 @@ def parameters_fault(parameters: Mapping[str, object], given: Mapping[str, objec
     return ""
 
 
-def signature_of(command: type) -> Mapping[str, object]:
-    """The parameters with which to make a ``command``. Empty, if it does not tell."""
+def signature_of(command: type) -> Mapping[str, object] | None:
+    """The parameters with which to make a ``command``. None, if it does not tell."""
     try:
         return inspect.signature(cast("Callable[..., object]", command)).parameters
     except (TypeError, ValueError):
-        return {}
-
-
-def same_value(one: JsonValue, other: JsonValue) -> bool:
-    """Whether they are the same but for the precision with which Omniverse keeps a number."""
-    if isinstance(one, list) and isinstance(other, list):
-        return len(one) == len(other) and all(map(same_value, one, other))
-    if isinstance(one, int | float) and isinstance(other, int | float):
-        return abs(one - other) <= _PRECISION * max(1.0, abs(one), abs(other))
-    return one == other
+        return None

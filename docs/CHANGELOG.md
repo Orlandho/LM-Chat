@@ -6,6 +6,28 @@ y este proyecto se adhiere a [Semantic Versioning (SemVer 2.0.0)](https://semver
 
 ---
 
+## [2.3.0] - Unreleased
+
+### Added
+
+- **The AI can use what Omniverse itself can do,** through Omniverse's own official functions. Only in a chat inside
+  Omniverse. (LMCHAT-149 to 153)
+  - It searches the actions of the menus and buttons, the commands, the settings and the extensions of the Omniverse
+    that is open, instead of naming them from memory.
+  - It runs an action or a command, changes a setting, and turns an extension on or off. You see the whole call, what is
+    selected and whether Ctrl+Z undoes it, and each call waits for your yes.
+  - It makes a new scene, opens one, saves it and saves it under another name. The question says when changes that are
+    not saved would be lost and when a file would be written over. If that changes while the question waits, nothing is
+    done.
+  - It selects objects, looks through another camera and frames an object. It does not ask for this, because the scene
+    does not change.
+
+### Before you update
+
+- **The model can receive the settings of your Omniverse.** LM Chat takes out the keys, passwords and file paths that it
+  recognises, by their names and forms. With a model in the cloud, the rest leaves your computer.
+  `docs/SECURITY_MODEL.md` has the details.
+
 ## [2.2.0] - Unreleased
 
 A window with its own settings, which the command line and the MCP servers use too, approvals and errors inside the
