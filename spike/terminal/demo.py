@@ -38,7 +38,7 @@ La cinta no tiene animación. Si quieres, hago que las cargas avancen.
 """
 MOVE = [
     {"action": "set_transform", "path": "/World/DynamicPayloads/Payload_Blue", "translate": [1, 0, 0.8]},
-    {"action": "set_attribute", "path": "/World/Lighting/WorkstationLight", "name": "inputs:intensity", "value": 12000},
+    {"action": "set_attribute", "path": "/World/Lighting/WorkstationLight", "name": "inputs:intensity", "value": 12500},
     {"action": "create_prim", "path": "/World/ConveyorSystem/Sensor", "prim_type": "Cube"},
 ]
 CODE = '''\
@@ -82,7 +82,7 @@ class Script(ChatProvider):
             elif result.tool_name == "run_python":
                 async for event in self.say("Listo: la carga azul avanza por la cinta durante **3 segundos** y se detiene en el sensor. Pulsa Play en Omniverse para verla."): yield event
             elif result.tool_name == "apply_scene_ops":
-                async for event in self.say("Hecho. La carga azul está sobre la cinta, la luz bajó a `12000` y hay un sensor nuevo en `/World/ConveyorSystem/Sensor`."): yield event
+                async for event in self.say("Hecho. La carga azul está sobre la cinta, la luz bajó a `12500` y hay un sensor nuevo en `/World/ConveyorSystem/Sensor`."): yield event
             return
         low = asked.lower()
         if "qué hay" in low:

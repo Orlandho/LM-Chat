@@ -6,15 +6,17 @@ import json
 import time
 from collections.abc import Callable
 
+from rich.markdown import Markdown as RichMarkdown
 from rich.syntax import Syntax
 from rich.text import Text
+from rich.theme import Theme as RichTheme
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.message import Message
 from textual.theme import Theme
-from textual.widgets import Markdown, OptionList, Static, TextArea
+from textual.widgets import OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
 from orlandodorival.lm_chat.agent import ApprovalDecision, ApprovalGate, ApprovalRequest
@@ -117,25 +119,41 @@ class Menu(OptionList):
         return "/" + str(self.get_option_at_index(self.highlighted or 0).id)
 
 
-class Fold(Vertical):
-    """A line that unfolds: the steps of the model."""
+class Answer(Static):
+    """An answer as one widget: a widget for each paragraph makes a long chat slow."""
 
-    def __init__(self, title: str = "") -> None:
-        super().__init__(classes="fold")
-        self.title, self.open = title, False
-        self.head, self.body = Static(classes="head"), Vertical(classes="body")
-        self.count = 0
+    EVERY_S = 0.08
 
-    def compose(self) -> ComposeResult:
-        yield self.head
-        yield self.body
+    def __init__(self) -> None:
+        super().__init__(classes="answer")
+        self.said, self.drawn, self.due = "", "", False
 
-    def on_mount(self) -> None:
-        self.draw()
+    def write(self, piece: str) -> None:
+        self.said += piece
+        if not self.due:
+            self.due = True
+            self.set_timer(self.EVERY_S, self.draw)
 
     def draw(self) -> None:
-        self.body.display = self.open
-        self.head.update(Text(f"{'▾' if self.open else '▸'} {self.title}"))
+        self.due = False
+        if self.drawn != self.said:
+            self.drawn = self.said
+            self.update(RichMarkdown(self.said, code_theme="github-dark", hyperlinks=False))
+
+
+class Fold(Static):
+    """A line that unfolds: the steps of the model."""
+
+    def __init__(self) -> None:
+        super().__init__(classes="fold")
+        self.title, self.open, self.count = "", False, 0
+        self.details: list[tuple[str, str]] = []
+
+    def draw(self) -> None:
+        text = Text(f"{'▾' if self.open else '▸'} {self.title}", "#b4b8c0")
+        for detail, style in self.details if self.open else ():
+            text.append("\n" + detail, style)
+        self.update(text)
 
     def toggle(self) -> None:
         self.open = not self.open
@@ -257,10 +275,7 @@ class Terminal(App[int]):
     .banner { border: round #3c4047; padding: 0 2; margin: 0 0 1 0; width: 100%; height: auto; }
     .you { background: #2d5a63; color: #f1f7f8; padding: 0 1; margin: 0 0 1 0; width: auto; max-width: 90%; }
     .fold { height: auto; margin: 0 0 1 0; }
-    .head { color: #b4b8c0; } .body { height: auto; padding: 0 0 0 2; color: #8d929b; }
-    Markdown { margin: 0; padding: 0; background: #1c1e22; } Markdown > * { margin: 0 0 1 0; }
-    MarkdownH1, MarkdownH2, MarkdownH3 { color: #7fd0db; text-style: bold; background: #1c1e22; content-align: left middle; border: none; padding: 0; }
-    MarkdownFence { background: #26282d; padding: 0 1; }
+    .answer { margin: 0 0 1 0; }
     .notice { color: #b4b8c0; margin: 0 0 1 0; }
     .problem { background: #40292c; color: #e9eaec; padding: 0 1; margin: 0 0 1 0; border-left: thick #ff7a7a; }
     #below { height: auto; dock: bottom; background: #1c1e22; padding: 0 1; }
@@ -278,6 +293,11 @@ class Terminal(App[int]):
     def __init__(self, session, gate: Gate, banner: Text, scene: str, driver=None) -> None:
         super().__init__(driver_class=driver)
         self.register_theme(LM)
+        self.console.push_theme(RichTheme({
+            "markdown.h1": "bold #7fd0db", "markdown.h2": "bold #7fd0db", "markdown.h3": "bold #7fd0db", "markdown.h4": "bold #7fd0db",
+            "markdown.code": "#f0c987 on #2b2822", "markdown.item.number": "#58b3c0", "markdown.item.bullet": "#58b3c0",
+            "markdown.table.header": "bold #58b3c0", "markdown.table.border": "#4a4f58", "markdown.link": "#7fb2dd", "markdown.link_url": "#8d929b",
+        }))
         self.theme = "lm-chat"
         self.session, self.gate, self.banner, self.scene = session, gate, banner, scene
         gate.app = self
@@ -362,22 +382,21 @@ class Terminal(App[int]):
         self.transcript.append(f"> {clean(text)}")
         await self.add(Static(Text(clean(text)), classes="you"))
         fold: Fold | None = None
-        stream = answer = None
+        stream = None
         said: list[str] = []
         try:
             async for event in self.session.run_turn(text):
                 if isinstance(event, TextDelta):
                     if stream is None:
                         self.doing = "Writing"
-                        answer = await self.add(Markdown(open_links=False))
-                        stream = Markdown.get_stream(answer)
+                        stream = await self.add(Answer())
                         fold = None
                     piece = clean(event.text, emoji=True)
                     said.append(piece)
-                    await stream.write(piece)
+                    stream.write(piece)
                 elif isinstance(event, ToolCallStarted):
                     if stream is not None:
-                        await stream.stop(); stream = None
+                        stream.draw(); stream = None
                     if fold is None:
                         fold = await self.add(Fold())
                     fold.count += 1
@@ -387,9 +406,10 @@ class Terminal(App[int]):
                     self.code_runs = event.call.name == "run_python"
                     if self.code_runs:
                         fold.title = "Ran Python code"
+                        fold.draw()
                         await asyncio.sleep(0.06)  # let the screen show it before the code holds the loop
+                    fold.details.append((f"{clean(event.call.name)} {short(event.call.arguments_json, 200)}", "#7fb2dd"))
                     fold.draw()
-                    await fold.body.mount(Static(Text(f"{clean(event.call.name)} {short(event.call.arguments_json, 200)}")))
                 elif isinstance(event, ToolCallFinished):
                     self.code_runs = False
                     if fold is None:
@@ -397,7 +417,7 @@ class Terminal(App[int]):
                     result = event.result
                     if result.is_error:
                         fold.title = f"{clean(result.tool_name)} did not run" if "denied" in result.content.lower() else f"{clean(result.tool_name)} failed"
-                    await fold.body.mount(Static(Text(short(result.content, 400), "#ff7a7a" if result.is_error else "")))
+                    fold.details.append((short(result.content, 220), "#ff7a7a" if result.is_error else "#8d929b"))
                     fold.draw()
                     self.doing = "Thinking"
                 elif isinstance(event, TurnFinished) and event.error is not None:
@@ -407,7 +427,7 @@ class Terminal(App[int]):
         finally:
             self.code_runs = False
             if stream is not None:
-                await stream.stop()
+                stream.draw()
             self.transcript.append("".join(said))
             self.query_one("#box").remove_class("off")
             self.turn = None
