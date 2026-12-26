@@ -228,6 +228,13 @@ async def _wait_until(condition: Callable[[], bool], frames: int = 300) -> bool:
     return condition()
 
 
+def kit_has(extension: str) -> bool:
+    """Whether this Kit has a copy of ``extension``. An app gets the others from NVIDIA; the tests do not."""
+    manager = omni.kit.app.get_app().get_extension_manager()
+    copies = cast("list[dict[str, object]]", manager.get_extensions())
+    return any(copy["name"] == extension for copy in copies)
+
+
 async def wait_until_ready(window: ChatWindow) -> None:
     """Wait until the buttons of the question take clicks. It takes time, and not a number of frames."""
 

@@ -7,6 +7,9 @@ running extension. An app, and a Kit SDK too, can lack ``omni.kit.menu.utils``, 
 extension ``_Menu`` in its place, which does what NVIDIA's documentation says of it. One test uses the real
 menu, and is skipped where Kit has no copy of it. The manifest does not ask for that extension, because then
 the whole suite would not start there.
+
+The real menu draws itself when an app starts, and the process of the tests has started before it gets the
+menu. So that test looks at the entries that the menu has, and not at what it draws.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import os
 import tempfile
 import weakref
 from collections.abc import Callable
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, TypeVar, cast
@@ -46,12 +50,14 @@ from .test_smoke import (
     _tool_round,  # pyright: ignore[reportPrivateUsage]
     _wait_until,  # pyright: ignore[reportPrivateUsage]
     _window_visibility,  # pyright: ignore[reportPrivateUsage]
+    kit_has,
     wait_until_ready,
 )
 
 _T = TypeVar("_T")
 
 _MENUS = "omni.kit.menu.utils"
+_OTHER_ENTRY = "LM Chat test, another entry"
 _TYPED = "placeholder-key-0002"
 
 
@@ -68,12 +74,10 @@ def _visible() -> bool:
     return True in _window_visibility(WINDOW_TITLE)
 
 
-def _real_entries() -> list[Any]:
-    """The widgets of the entries "LM Chat" in the real menu Window. Their texts can have icons and spaces."""
-    menu = ui_test.get_menubar().find_menu("Window")
-    items = [] if menu is None else cast("list[Any]", ui.Inspector.get_children(menu.widget))
-    texts = [(item, str(getattr(item, "text", ""))) for item in items]
-    return [item for item, text in texts if text.encode("ascii", "ignore").decode().strip() == WINDOW_TITLE]
+def _real_entries(menus: Any, name: str) -> list[Any]:  # noqa: ANN401 - omni has no stubs
+    """The entries with this name in the menu Window of ``omni.kit.menu.utils``."""
+    window = cast("dict[str, Any]", menus.get_merged_menus()).get("Window") or {}
+    return [entry for entry in window.get("items", ()) if entry.name == name]
 
 
 def _require(value: _T | None, what: str) -> _T:
@@ -289,18 +293,33 @@ class TestMenuWindow(omni.kit.test.AsyncTestCase):
 
     async def test_the_real_menu_of_omniverse(self) -> None:
         """One entry, whose click hides and shows the window, and none while the extension is off."""
-        manager: Any = omni.kit.app.get_app().get_extension_manager()
-        copies = cast("list[dict[str, object]]", manager.get_extensions())
-        if not any(copy["name"] == _MENUS for copy in copies):
+        if not kit_has(_MENUS):
             self.skipTest(f"this Kit has no {_MENUS}")
+        manager: Any = omni.kit.app.get_app().get_extension_manager()
         manager.set_extension_enabled_immediate(_MENUS, True)
+        menus = import_module(_MENUS)
+        actions = import_module("omni.kit.actions.core").get_action_registry()
+
+        def listed(name: str = WINDOW_TITLE) -> int:
+            return len(_real_entries(menus, name))
+
+        # What the menu does with an entry of somebody else. LM Chat adds its own in the same way.
+        menus.rebuild_menus()
+        other = [menus.MenuItemDescription(name=_OTHER_ENTRY, onclick_action=("lm_chat.test", "nothing"))]
+        menus.add_menu_items(other, "Window")
+        comes = await _wait_until(lambda: listed(_OTHER_ENTRY) == 1)
+        menus.remove_menu_items(other, "Window")
+        goes = await _wait_until(lambda: listed(_OTHER_ENTRY) == 0)
+        if not (comes and goes):
+            self.skipTest(f"{_MENUS} does not follow what changes in the process of the tests")
+
         self._extension = _require(get_extension(), "running extension")
         for _ in range(2):
             await self._stop()
-            self.assertTrue(await _wait_until(lambda: not _real_entries()))
+            self.assertTrue(await _wait_until(lambda: listed() == 0), f"{listed()} entries while it is off")
             self._start()
-            self.assertTrue(await _wait_until(lambda: len(_real_entries()) == 1))
+            self.assertTrue(await _wait_until(lambda: listed() == 1), f"{listed()} entries while it is on")
         for shown in (False, True):
-            (entry,) = _real_entries()
-            entry.call_triggered_fn()
-            self.assertTrue(await _wait_until(lambda shown=shown: _visible() is shown))
+            (entry,) = _real_entries(menus, WINDOW_TITLE)
+            actions.execute_action(*entry.onclick_action)
+            self.assertTrue(await _wait_until(lambda shown=shown: _visible() is shown), f"shown: {shown}")
