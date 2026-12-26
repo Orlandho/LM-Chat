@@ -742,8 +742,7 @@ With Python on, the model also has `add_scene_script`, which keeps a program in 
 - **No program of a scene runs,** also not one that you approved before or one that comes with a file. You are not asked
   about it. When the scene plays, the chat says which program did not run and that Python is off. Everything else in the
   scene goes on: animation, physics and reactions need no Python.
-- A program that runs when you turn Python off goes on until the scene stops: press Stop. If you turn it off while an answer
-  is being written, a program that you approved before can still start until your next message.
+- A program that runs when you turn Python off goes on until the scene stops: press Stop.
 
 It is the same until LM Chat has connected to a model, because until then it has not read what the settings allow. With a
 `default_model` in the profile, that does not need the server of the model to be there.
@@ -946,8 +945,8 @@ when a box comes near it and closes when it goes away".
 
 | Tool | What the AI does with it | Question |
 |---|---|---|
-| `apply_motion_ops` | `animate`: a value has keys over time. `set_physics`: an object falls and is pushed, or holds the others, with a mass, friction and bounce. `add_joint`: a hinge, a slider, a ball joint or a fixed one, with limits and a motor. `react`: an object goes to another state and back when something comes near, with a key, with a click, or after another object that reacts | As any change of the stage. One undo step |
-| `play_scene` | Plays the scene for some seconds, stops it, and reads what moved. Or presses Play, Pause or Stop for you to watch | As a change of the stage. If it has to turn on the physics engine, it asks also when you approved the changes in advance |
+| `apply_motion_ops` | `animate`: a value has keys over time. `set_physics`: an object falls and is pushed, or holds the others, with a mass, friction and bounce. `add_joint`: a hinge, a slider, a ball joint or a fixed one, with limits and a motor. `react`: an object goes to another state and back when something comes near, with a key, with a click, or after another object that reacts. `set_length`: how many seconds the scene lasts | As any change of the stage. One undo step |
+| `play_scene` | Plays the scene for some seconds, stops it, and reads what moved. Or presses Play, Pause or Stop for you to watch, plays one frame, or turns the Loop button on or off | As a change of the stage. If it has to turn on the physics engine, it asks also when you approved the changes in advance |
 | `add_scene_script` | Keeps a Python program in the scene, for logic that `react` cannot do. Only with [Python on](#programs-of-a-scene) | Always, with the whole code |
 
 - **Press Play in Omniverse** to see it, or ask the AI to play it. Stop puts everything back where it was. Stop the scene

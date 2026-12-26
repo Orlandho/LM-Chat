@@ -185,8 +185,8 @@ calls `KitPythonExecutor`, which runs the code inside `atomic_undo_group`.
 
 ## Scenes that move and react
 
-The AI makes a scene move with `apply_motion_ops`, whose operations are data: `animate`, `set_physics`, `add_joint` and
-`react`. For logic that these cannot express, `add_scene_script` keeps a Python program in the scene. With `play_scene`
+The AI makes a scene move with `apply_motion_ops`, whose operations are data: `animate`, `set_physics`, `add_joint`,
+`react` and `set_length`. For logic that these cannot express, `add_scene_script` keeps a Python program in the scene. With `play_scene`
 it looks at what moves. None of this has been tried in Omniverse yet ([QA matrix](../QA_MATRIX.md)).
 
 | Module | Holds |

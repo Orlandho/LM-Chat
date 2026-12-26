@@ -247,6 +247,7 @@ _MOTION_DESCRIPTION = (
     "add_joint {path, joint, body1, body0?, axis?, anchor?, lower?, upper?, motor_speed? or motor_target?}: "
     "joint is fixed, hinge, slider or ball; body1 is dynamic already; anchor is the point in the world that "
     "it turns about, for a door its edge; limits and motor count from how it is now, a hinge in degrees. "
+    "set_length {seconds}: how long the scene is; keys and physics make it longer by themselves. "
     'Example: {"ops":[{"action":"set_physics","path":"/World/Ball","body":"dynamic"},'
     '{"action":"set_physics","path":"/World/Floor","body":"static"},'
     '{"action":"animate","path":"/World/Fan","name":"rotate_xyz_deg",'

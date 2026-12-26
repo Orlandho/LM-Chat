@@ -214,7 +214,7 @@ _MIXED_UP: JsonValue = {"action": "bind_material", "path": "/A", "translate": [3
         (
             {"action": "explode"},
             "ops[0]: 'action' must be one of create_prim, delete_prims, set_transform, set_attribute, "
-            "bind_material, group_prims, move_prim, animate, set_physics, add_joint, react.",
+            "bind_material, group_prims, move_prim, animate, set_physics, add_joint, react, set_length.",
         ),
         (
             _MIXED_UP,
@@ -292,7 +292,7 @@ def test_a_path_that_would_hold_or_end_omniverse_is_refused(levels: int) -> None
         (
             {"op": "explode"},
             ". ops[0]: 'action' must be one of create_prim, delete_prims, set_transform, set_attribute, "
-            "bind_material, group_prims, move_prim, animate, set_physics, add_joint, react",
+            "bind_material, group_prims, move_prim, animate, set_physics, add_joint, react, set_length",
         ),
     ],
     ids=["alone", "both_action_wins", "both_action_faulty", "fields", "value", "unknown_action"],

@@ -63,21 +63,17 @@ class KitTimeline(Timeline):
         """See ``Timeline.to_start``."""
         self._timeline.set_current_time(self._timeline.get_start_time())
 
-    def keep_playing(self) -> Callable[[], None]:
-        """See ``Timeline.keep_playing``."""
-        timeline = self._timeline
-        if timeline.is_looping():
-            return _nothing
-        timeline.set_looping(True)
-        return lambda: timeline.set_looping(False)
+    def loops(self) -> bool:
+        """See ``Timeline.loops``."""
+        return bool(self._timeline.is_looping())
+
+    def set_loops(self, loops: bool, /) -> None:
+        """See ``Timeline.set_loops``."""
+        self._timeline.set_looping(loops)
 
     def next_frame(self) -> Awaitable[None]:
         """See ``Timeline.next_frame``."""
         return cast("Awaitable[None]", omni.kit.app.get_app().next_update_async())
-
-
-def _nothing() -> None:
-    """There is nothing to put back."""
 
 
 class KitKeyboard(Keyboard):

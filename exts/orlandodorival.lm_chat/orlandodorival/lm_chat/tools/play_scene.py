@@ -4,8 +4,8 @@
 
 A model cannot see the scene, and a small one says that it works when it does not. The action ``test`` lets it
 look: it plays the scene, as the user does with Play, and returns which objects moved, from where to where,
-which did not, and which logic failed. Then it stops, so the scene is again as it was. ``start``, ``pause``
-and ``stop`` are for a user who wants to watch: the scene goes on until somebody stops it.
+which did not, and which logic failed. Then it stops, so the scene is again as it was. ``start``, ``pause``,
+``step`` and ``stop`` are for a user who wants to watch: the scene goes on until somebody stops it.
 
 It is a WRITE tool although nothing stays changed: Play can run what a scene file brought with it, so the user
 decides. A program that they did not approve does not run because of it. If it has to turn the simulation on
@@ -51,6 +51,10 @@ _SCHEMA: JsonObject = {
             "maximum": MAX_SECONDS,
             "description": f"Only for {PlayAction.TEST}. Default {DEFAULT_SECONDS:g}.",
         },
+        "loop": {
+            "type": "boolean",
+            "description": f"Only for {PlayAction.START}: at the end of the scene, begin again.",
+        },
     },
     "additionalProperties": False,
 }
@@ -78,9 +82,10 @@ class ScenePlay(Protocol):
         """
         ...
 
-    async def control(self, action: PlayAction) -> tuple[str, tuple[str, ...]]:
+    async def control(self, action: PlayAction, *, loop: bool | None = None) -> tuple[str, tuple[str, ...]]:
         """Press the button of ``action``, which is not ``TEST``.
 
+        ``loop`` is for ``START``: whether the scene begins again at its end. None: as the host has it now.
         Returns what the scene does now, and why some of its logic does not run.
 
         Raises:
@@ -93,21 +98,30 @@ class ScenePlay(Protocol):
 _PREVIEWS = {
     PlayAction.START: "Play the scene. It goes on until somebody stops it.",
     PlayAction.PAUSE: "Pause the scene.",
+    PlayAction.STEP: "Play one frame of the scene, and pause it.",
     PlayAction.STOP: "Stop the scene. What moved goes back to where it was.",
 }
 
 
+_LOOPS = (
+    "Play the scene. It begins again at its end until somebody stops it. This turns the Loop button of the "
+    "timeline on."
+)
+_ONCE = "Play the scene once. It stops at its end. This turns the Loop button of the timeline off."
+
+
 class PlaySceneTool(Tool):
-    """WRITE tool ``play_scene`` with an optional action, and for ``test`` a number of seconds."""
+    """WRITE tool ``play_scene`` with an optional action, a number of seconds for ``test`` or a loop."""
 
     def __init__(self, play: ScenePlay) -> None:
         self._play = play
         self._spec = ToolSpec(
             PLAY_TOOL,
-            f"Use the Play, Pause and Stop buttons. {PlayAction.TEST}: play the scene for some seconds, stop "
+            f"Use the buttons of the timeline. {PlayAction.TEST}: play the scene for some seconds, stop "
             "it, and return which objects moved and which did not. Use it after you make something move, "
             f"before you tell the user that it works. {PlayAction.START}: play until {PlayAction.PAUSE} or "
-            f"{PlayAction.STOP}, for the user to watch. Stop puts everything back.",
+            f"{PlayAction.STOP}, for the user to watch. {PlayAction.STEP}: play one frame and pause. "
+            f"{PlayAction.STOP} puts everything back.",
             json.dumps(_SCHEMA, separators=(",", ":")),
             ToolEffect.WRITE,
             on_stage=True,
@@ -120,25 +134,27 @@ class PlaySceneTool(Tool):
 
     def preview(self, arguments: JsonObject) -> str:
         """See ``Tool.preview``."""
-        action, seconds = _parse(arguments)
+        action, seconds, loop = _parse(arguments)
         if action is PlayAction.TEST:
             text = f"Play the scene for {seconds:g} seconds and stop it. Then it is again as it is now."
-        else:
+        elif loop is None:
             text = _PREVIEWS[action]
+        else:
+            text = _LOOPS if loop else _ONCE
         return "\n".join([text, *(self._play.notes() if _plays(action) else ())])
 
     def must_ask(self, arguments: JsonObject) -> str:
         """See ``Tool.must_ask``."""
-        action, _ = _parse(arguments)
+        action = _parse(arguments)[0]
         return self._play.why_always_ask() if _plays(action) else ""
 
     async def run(self, arguments: JsonObject) -> str:
         """See ``Tool.run``. ``test`` waits while the scene plays."""
-        action, seconds = _parse(arguments)
+        action, seconds, loop = _parse(arguments)
         try:
             if action is PlayAction.TEST:
                 return play_text(await self._play.play(seconds))
-            now, problems = await self._play.control(action)
+            now, problems = await self._play.control(action, loop=loop)
             return "\n".join([clean_fault(now), *_problem_lines(problems)])
         except SceneUnavailableError as exc:
             raise ToolExecutionError(clean_fault(f"no USD stage is available: {exc}")) from exc
@@ -147,7 +163,7 @@ class PlaySceneTool(Tool):
 
 
 def _plays(action: PlayAction) -> bool:
-    return action in (PlayAction.TEST, PlayAction.START)
+    return action in (PlayAction.TEST, PlayAction.START, PlayAction.STEP)
 
 
 def play_action(arguments: JsonObject) -> PlayAction:
@@ -165,18 +181,22 @@ def play_action(arguments: JsonObject) -> PlayAction:
         raise ToolArgumentError(f"{PLAY_TOOL}: '{ACTION}' must be one of {', '.join(PlayAction)}") from None
 
 
-def _parse(arguments: JsonObject) -> tuple[PlayAction, float]:
-    check_keys(arguments, frozenset({ACTION, "seconds"}), PLAY_TOOL)
-    action, value = play_action(arguments), arguments.get("seconds")
+def _parse(arguments: JsonObject) -> tuple[PlayAction, float, bool | None]:
+    check_keys(arguments, frozenset({ACTION, "seconds", "loop"}), PLAY_TOOL)
+    action, value, loop = play_action(arguments), arguments.get("seconds"), arguments.get("loop")
+    if loop is not None and not isinstance(loop, bool):
+        raise ToolArgumentError(f"{PLAY_TOOL}: 'loop' must be true or false")
+    if loop is not None and action is not PlayAction.START:
+        raise ToolArgumentError(f"{PLAY_TOOL}: 'loop' goes only with {PlayAction.START}")
     if value is None:
-        return action, DEFAULT_SECONDS
+        return action, DEFAULT_SECONDS, loop
     if action is not PlayAction.TEST:
         raise ToolArgumentError(
             f"{PLAY_TOOL}: 'seconds' goes only with {PlayAction.TEST}, which stops the scene after them"
         )
     if isinstance(value, bool) or not isinstance(value, int | float) or not 1 <= value <= MAX_SECONDS:
         raise ToolArgumentError(f"{PLAY_TOOL}: 'seconds' must be a number from 1 to {MAX_SECONDS:g}")
-    return action, float(value)
+    return action, float(value), loop
 
 
 def play_text(report: PlayReport) -> str:

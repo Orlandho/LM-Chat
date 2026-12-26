@@ -117,7 +117,7 @@ class FakeTimeline(Timeline):
         self._omniverse = omniverse
         self.time = 0.0
         self.does = PlayState.STOPPED
-        self.loops = True
+        self.looping = True
         self.asked: list[Callable[[], None]] = []
         self.fails = False
 
@@ -144,14 +144,11 @@ class FakeTimeline(Timeline):
     def go_to(self, seconds: float) -> None:
         self.time = seconds
 
-    def keep_playing(self) -> Callable[[], None]:
-        before = self.loops
+    def loops(self) -> bool:
+        return self.looping
 
-        def put_back() -> None:
-            self.loops = before
-
-        self.asked.append(lambda: setattr(self, "loops", True))
-        return lambda: self.asked.append(put_back)
+    def set_loops(self, loops: bool, /) -> None:
+        self.asked.append(lambda: setattr(self, "looping", loops))
 
     async def next_frame(self) -> None:
         await asyncio.sleep(0)  # here a turn can be stopped, as while Kit draws
@@ -167,7 +164,7 @@ class FakeTimeline(Timeline):
         self.time += dt
         if self.time > end:
             self.time = 0.0
-            if not self.loops:
+            if not self.looping:
                 self.does = PlayState.STOPPED
 
 
@@ -365,10 +362,10 @@ class Omniverse:
         async with asyncio.timeout(PATIENCE):
             return await self.playback.play(seconds)
 
-    async def press(self, action: PlayAction) -> tuple[str, tuple[str, ...]]:
+    async def press(self, action: PlayAction, *, loop: bool | None = None) -> tuple[str, tuple[str, ...]]:
         """The model presses a button of the timeline."""
         async with asyncio.timeout(PATIENCE):
-            return await self.playback.control(action)
+            return await self.playback.control(action, loop=loop)
 
 
 def errors(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -775,7 +772,7 @@ def test_an_engine_that_is_off_is_no_problem_of_a_scene_without_bodies() -> None
 
 async def test_play_says_what_moved_and_puts_everything_back() -> None:
     kit = Omniverse(WALK, OPEN, FALL, React(DOOR, PERSON, 2.0, "visibility", "invisible"))
-    kit.timeline.loops = False
+    kit.timeline.looping = False
     before = content(kit.now)
     report = await kit.play(3.0)
     assert report.seconds == pytest.approx(3.0, abs=0.1)
@@ -787,7 +784,7 @@ async def test_play_says_what_moved_and_puts_everything_back() -> None:
     assert "from (-10, 0, 0) to (0, 0, 0)" in moved[PERSON]  # and not to where it is after 3 time codes
     assert "from (0, 0, 0) to (0, 3, 0)" in moved[DOOR]
     assert report.changed == (f"{DOOR}.visibility",)
-    assert (kit.timeline.does, kit.timeline.loops) == (PlayState.STOPPED, False)
+    assert (kit.timeline.does, kit.timeline.looping) == (PlayState.STOPPED, False)
     assert content(kit.now) == before
     assert kit.chat == []
 
@@ -804,7 +801,7 @@ async def test_play_says_what_did_not_move() -> None:
 
 async def test_a_scene_that_is_shorter_starts_again_and_physics_goes_on() -> None:
     kit = Omniverse(FALL, seconds=1.0)
-    kit.timeline.loops = False  # else it would stop there
+    kit.timeline.looping = False  # else it would stop there
     before = content(kit.now)
     report = await kit.play(4.0)
     assert report.seconds == pytest.approx(4.0, abs=0.2)
@@ -884,14 +881,14 @@ async def test_a_turn_that_is_stopped_in_the_middle_stops_the_scene() -> None:
     kit = Omniverse(WALK, OPEN)
     kit.now.RemovePrim(f"{DOOR}/React_translate")
     write(kit.now, OPEN, LIFT)
-    kit.timeline.loops = False
+    kit.timeline.looping = False
     before = content(kit.now)
     task = asyncio.ensure_future(kit.playback.play(9.0))
     kit.at[100] = task.cancel
     with pytest.raises(asyncio.CancelledError):
         await task
     kit.frame()  # Kit goes on
-    assert (kit.timeline.does, kit.timeline.loops) == (PlayState.STOPPED, False)
+    assert (kit.timeline.does, kit.timeline.looping) == (PlayState.STOPPED, False)
     assert content(kit.now) == before
     kit.now.RemovePrim(PERSON)
     kit.press_play()
@@ -1311,6 +1308,44 @@ async def test_a_button_that_changes_nothing_says_so() -> None:
     kit.open(None)
     with pytest.raises(SceneUnavailableError):
         await kit.press(PlayAction.START)
+
+
+async def test_a_scene_begins_again_at_its_end_or_stops_there_as_the_model_says() -> None:
+    kit = Omniverse(WALK, OPEN, seconds=4)
+    before = content(kit.now)
+    said, _ = await kit.press(PlayAction.START, loop=False)
+    assert said == (
+        "The scene plays now. It plays once and stops at its end: the timeline does not loop. Stop it before "
+        "you change the scene."
+    )
+    kit.run(5)
+    assert (kit.timeline.does, content(kit.now)) == (PlayState.STOPPED, before)
+    assert "It plays once" in (await kit.press(PlayAction.START))[0]  # as the button is now
+    said, _ = await kit.press(PlayAction.START, loop=True)
+    assert said.startswith("The scene plays already. It goes on until")
+    kit.run(9)
+    assert (kit.timeline.does, kit.timeline.looping) == (PlayState.PLAYING, True)
+    await kit.press(PlayAction.STOP)
+    assert content(kit.now) == before
+
+
+async def test_a_step_plays_one_frame_of_everything_and_pauses() -> None:
+    kit = Omniverse(WALK, FALL, engine=Engine.OFF)
+    times = [kit.timeline.time]
+    for _ in range(3):
+        said, problems = await kit.press(PlayAction.STEP)
+        times.append(kit.timeline.time)
+        assert said == f"The scene played one frame, and is paused at {times[-1]:.3g} s."
+        assert (problems, kit.timeline.does) == ((), PlayState.PAUSED)
+        assert 0 < times[-1] - times[-2] < 0.1
+    assert kit.physics.turned_on == 1
+    assert kit.physics.ball is not None
+    assert kit.physics.ball < 20  # the ball fell a little too
+    await kit.press(PlayAction.START)
+    said, _ = await kit.press(PlayAction.STEP)  # of a scene that plays: it is paused first
+    assert (kit.timeline.does, said[:28]) == (PlayState.PAUSED, "The scene played one frame, ")
+    kit.timeline.pause = lambda: None  # pyright: ignore[reportAttributeAccessIssue]
+    assert (await kit.press(PlayAction.STEP))[0] == "The timeline of Omniverse did not do it."
 
 
 async def test_start_turns_the_engine_on_and_says_what_the_scene_waits_for() -> None:

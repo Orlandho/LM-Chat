@@ -48,6 +48,7 @@ from orlandodorival.lm_chat.domain.scene import (
     React,
     SceneOp,
     SetAttribute,
+    SetLength,
     SetPhysics,
     SetScript,
     SetTransform,
@@ -92,6 +93,7 @@ _MOTION: tuple[SceneOp, ...] = (
     AddJoint(f"{_ROOT}/Hinge", JointKind.HINGE, _CUBE, axis="y", lower=0.0, upper=90.0, motor_speed=30.0),
     React(_CUBE, _SPHERE, 2.0, "visibility", "invisible"),
     SetScript(_LOGIC, "def update(time, dt):\n    pass\n"),
+    SetLength(42.0),
 )
 
 _UNDO_LIMIT_SETTING = "/exts/omni.kit.commands/maxUndoStackSize"

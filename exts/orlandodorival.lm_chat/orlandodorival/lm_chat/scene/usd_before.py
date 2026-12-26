@@ -49,6 +49,7 @@ from ..domain.scene import (
     React,
     SceneOp,
     SetAttribute,
+    SetLength,
     SetPhysics,
     SetScript,
     SetTransform,
@@ -139,6 +140,8 @@ class _Batch:
                 self._rebuild(path)  # more than one value of the prim: say nothing of it from here on
             case React(path=path) | SetScript(path=path):
                 self._rebuild(path)
+            case SetLength():
+                pass
 
     def _rebuild(self, *paths: str) -> None:
         self._rebuilt.update(prim_path for path in paths if (prim_path := _prim_path(path)))

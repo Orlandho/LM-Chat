@@ -112,8 +112,12 @@ class Timeline(Protocol):
         """Go to the start of the scene: the user can have moved to another moment of it."""
         ...
 
-    def keep_playing(self) -> Callable[[], None]:
-        """Start again at the end of the scene, and do not stop there. Returns what puts that back."""
+    def loops(self) -> bool:
+        """Whether it starts again at the end of the scene, and does not stop there."""
+        ...
+
+    def set_loops(self, loops: bool, /) -> None:
+        """Press the Loop button until it says ``loops``."""
         ...
 
     def next_frame(self) -> Awaitable[None]:
@@ -188,6 +192,7 @@ _ENGINE_DID_NOT_RUN = (
 
 _NOT_DONE = "The timeline of Omniverse did not do it."
 _GOES_ON = "It goes on until the user or the action stop stops it. Stop it before you change the scene."
+_ENDS = "It plays once and stops at its end: the timeline does not loop. Stop it before you change the scene."
 _NOT_YET = "the user has not approved its code"
 _REFUSED = "the user did not allow its code"
 _NOBODY_TO_ASK = "there is no window in which the user could approve its code"
@@ -477,13 +482,18 @@ class Playback(ScenePlay):
         off = stage is not None and self._simulation.engine() is Engine.OFF and _needs_physics(stage)
         return _ENGINE_REASON if off else ""
 
-    async def control(self, action: PlayAction) -> tuple[str, tuple[str, ...]]:
+    async def control(self, action: PlayAction, *, loop: bool | None = None) -> tuple[str, tuple[str, ...]]:
         """See ``ScenePlay.control``."""
         if self._stage() is None:
             raise SceneUnavailableError("no stage is open")
         state = self._timeline.state()
         if action is PlayAction.START:
+            if loop is not None:
+                self._timeline.set_loops(loop)
+                await self._timeline.next_frame()  # the timeline says it from then on
             return await self._start(state)
+        if action is PlayAction.STEP:
+            return await self._step(state)
         if action is PlayAction.PAUSE:
             if state is PlayState.STOPPED:
                 return "The scene does not play, so there is nothing to pause.", ()
@@ -497,7 +507,7 @@ class Playback(ScenePlay):
         """Press Play, and look for a moment at what its logic says."""
         stage, key = self._stage(), self._stage_key()
         if state is PlayState.PLAYING:
-            return f"The scene plays already. {_GOES_ON}{self._what_it_waits_for()}", tuple(self._told)
+            return f"The scene plays already. {self._until_when()}", tuple(self._told)
         problems = await self._ready_to_simulate() if _needs_physics(stage) else []
         self._report = report = _Report(key, problems)
         try:
@@ -508,7 +518,30 @@ class Playback(ScenePlay):
         finally:
             self._report = None
         self._add_not_run(report)
-        return f"The scene plays now. {_GOES_ON}{self._what_it_waits_for()}", tuple(report.problems)
+        return f"The scene plays now. {self._until_when()}", tuple(report.problems)
+
+    async def _step(self, state: PlayState) -> tuple[str, tuple[str, ...]]:
+        """Play until the time of the scene is another one, and pause: physics and the logic do a step too."""
+        if state is PlayState.PLAYING and not await self._until(PlayState.PAUSED, self._timeline.pause):
+            return _NOT_DONE, ()
+        problems = await self._ready_to_simulate() if _needs_physics(self._stage()) else []
+        before, self._report = self._timeline.seconds(), _Report(self._stage_key(), problems)
+        report = self._report
+        try:
+            done = await self._until(PlayState.PLAYING, self._timeline.play)
+            for _ in range(_START_FRAMES):
+                if self._timeline.seconds() != before:
+                    break
+                await self._timeline.next_frame()
+            done = await self._until(PlayState.PAUSED, self._timeline.pause) and done
+        finally:
+            self._report = None
+        self._add_not_run(report)
+        now = f"The scene played one frame, and is paused at {self._timeline.seconds():.3g} s."
+        return now if done else _NOT_DONE, tuple(report.problems)
+
+    def _until_when(self) -> str:
+        return f"{_GOES_ON if self._timeline.loops() else _ENDS}{self._what_it_waits_for()}"
 
     def _what_it_waits_for(self) -> str:
         awaited = self._player.awaited if self._player is not None else ()
@@ -532,7 +565,9 @@ class Playback(ScenePlay):
         problems = await self._ready_to_simulate() if needs_physics else []
         report = _Report(key, problems, None if was_playing else Rehearsal(seconds))
         simulates = needs_physics and self._simulation.engine() is Engine.ON
-        put_back = self._timeline.keep_playing()
+        loops = self._timeline.loops()
+        if not loops:
+            self._timeline.set_loops(True)  # a scene that is shorter goes on at its end
         self._report = report
         try:
             if was_playing:
@@ -551,7 +586,8 @@ class Playback(ScenePlay):
         finally:
             if not was_playing:
                 self._timeline.stop()
-            put_back()
+            if not loops:
+                self._timeline.set_loops(False)
             self._report = None
         if not was_playing:
             await self._until(PlayState.STOPPED, self._timeline.stop)

@@ -52,7 +52,7 @@ class StagePlay:
         """See ``ScenePlay.why_always_ask``."""
         return ""
 
-    async def control(self, action: PlayAction) -> tuple[str, tuple[str, ...]]:
+    async def control(self, action: PlayAction, *, loop: bool | None = None) -> tuple[str, tuple[str, ...]]:
         """See ``ScenePlay.control``: nobody sees a scene that goes on playing here."""
         raise SceneUnsupportedError(
             f"nothing plays here for the user to see, so {action} works only in Omniverse. The action test "

@@ -67,7 +67,7 @@ class NoPlay(ScenePlay):
     def why_always_ask(self) -> str:
         return ""
 
-    async def control(self, action: PlayAction) -> tuple[str, tuple[str, ...]]:
+    async def control(self, action: PlayAction, *, loop: bool | None = None) -> tuple[str, tuple[str, ...]]:
         raise AssertionError(f"nobody asked to {action}")
 
     async def play(self, seconds: float) -> PlayReport:

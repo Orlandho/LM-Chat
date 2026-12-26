@@ -95,7 +95,11 @@ _TITLES = {
     RUN_PROGRAM: "Run the program of this scene?",
     PLAY_TOOL: "Play the scene?",
 }
-_PLAY_TITLES = {PlayAction.PAUSE: "Pause the scene?", PlayAction.STOP: "Stop the scene?"}
+_PLAY_TITLES = {
+    PlayAction.PAUSE: "Pause the scene?",
+    PlayAction.STEP: "Play one frame?",
+    PlayAction.STOP: "Stop the scene?",
+}
 _NOTES = {PLAY_TOOL: "uses the buttons of the timeline. It changes nothing in the file of the scene."}
 _EFFECT_NOTES: dict[ToolEffect, str] = {
     ToolEffect.WRITE: "changes the open stage. The whole batch is one undo step.",

@@ -351,6 +351,20 @@ class React:
 MAX_SCRIPT_CHARS = 100_000
 
 
+MAX_LENGTH_S = 86_400.0
+
+
+@dataclass(frozen=True, slots=True)
+class SetLength:
+    """The scene lasts ``seconds`` from its start. What Play does at its end is up to the host."""
+
+    seconds: float
+
+    def __post_init__(self) -> None:
+        if not 0 < self.seconds <= MAX_LENGTH_S:
+            raise ValueError(f"seconds must be more than 0, and at most {MAX_LENGTH_S:g}")
+
+
 @dataclass(frozen=True, slots=True)
 class SetScript:
     """Keep a Python program in the scene, at a prim of its own. LM Chat runs it while the scene plays.
@@ -371,7 +385,7 @@ class SetScript:
             raise ValueError("the code has a NUL character")
 
 
-MotionOp: TypeAlias = Animate | SetPhysics | AddJoint | React
+MotionOp: TypeAlias = Animate | SetPhysics | AddJoint | React | SetLength
 """The operations that make a scene move by itself, from data only: none of them runs code."""
 
 SceneOp: TypeAlias = (
@@ -449,11 +463,15 @@ class ProgramTrial:
 
 
 class PlayAction(StrEnum):
-    """What the buttons of the timeline do. ``TEST`` is Play, a look at what moves, and Stop."""
+    """What the buttons of the timeline do.
+
+    ``TEST`` is Play, a look at what moves, and Stop. ``STEP`` plays one frame, and pauses.
+    """
 
     TEST = "test"
     START = "start"
     PAUSE = "pause"
+    STEP = "step"
     STOP = "stop"
 
 

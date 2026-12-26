@@ -97,6 +97,7 @@ from ..domain.scene import (
     SceneOp,
     SceneSnapshot,
     SetAttribute,
+    SetLength,
     SetPhysics,
     SetScript,
     SetTransform,
@@ -382,7 +383,7 @@ class KitSceneGateway(SceneGateway):
             case MovePrim(path=path, new_path=target):
                 self._execute("MovePrim", path_from=path, path_to=target, stage_or_context=context)
                 new_path = target
-            case Animate() | SetPhysics() | AddJoint() | React() | SetScript():
+            case Animate() | SetPhysics() | AddJoint() | React() | SetLength() | SetScript():
                 plan_motion(stage, op)  # first here: Kit only logs what a command raises
                 authored = cast("Authored", self._execute(AUTHOR, op=op, usd_context_name=context))
                 if authored.fault:

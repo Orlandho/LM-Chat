@@ -123,7 +123,7 @@ is what the command line can play:
 | Animation, reactions and approved programs | They run as in Omniverse, in the same code (`scene/scene_player.py`) |
 | Physics: what falls, collides or hangs on a joint | It does not run, because there is no engine here. The result says so, and those objects stay where they are. In Omniverse they move |
 | Keys of the keyboard and clicks | Nobody can press them. `play_scene` does it in place of the user, one after another, and says which |
-| The actions `start`, `pause` and `stop` | Refused: nobody could see the scene play. The action `test` works |
+| The actions `start`, `pause`, `step` and `stop` | Refused: nobody could see the scene play. The action `test` works |
 | A program that came with the file | It does not run, and `play_scene` says so. Only the programs that you approve in this session run |
 
 The time does not pass: `play_scene` computes the steps one after another. Afterwards the scene is as before, and nothing

@@ -30,12 +30,14 @@ from ..domain.scene import (
     DeletePrims,
     GroupPrims,
     JointKind,
+    MotionOp,
     MovePrim,
     OldValue,
     PhysicsBody,
     React,
     SceneOp,
     SetAttribute,
+    SetLength,
     SetPhysics,
     SetScript,
     SetTransform,
@@ -74,7 +76,7 @@ SCENE_ACTIONS = (
     "group_prims",
     "move_prim",
 )
-MOTION_ACTIONS = ("animate", "set_physics", "add_joint", "react")
+MOTION_ACTIONS = ("animate", "set_physics", "add_joint", "react", "set_length")
 SCENE_TOOL = "apply_scene_ops"
 MOTION_TOOL = "apply_motion_ops"
 OP_TOOLS = (SCENE_TOOL, MOTION_TOOL)
@@ -124,7 +126,7 @@ def _op_text(op: SceneOp) -> str:  # noqa: PLR0911 - one return per SceneOp kind
             return "group_prims " + ", ".join(op.paths)
         case MovePrim():
             return f"move_prim {op.path} -> {op.new_path}"
-        case Animate() | SetPhysics() | AddJoint() | React() | SetScript():
+        case Animate() | SetPhysics() | AddJoint() | React() | SetLength() | SetScript():
             return f"{_motion_action(op)} {_motion_text(op)}"
 
 
@@ -175,12 +177,12 @@ def _change_text(op: SceneOp, before: ValuesBefore) -> str:  # noqa: PLR0911 - o
             return f"Group under a new Xform: {', '.join(op.paths)}"
         case MovePrim():
             return f"Move or rename {op.path} {_BECOMES} {op.new_path}{_what_is_missing(before)}"
-        case Animate() | SetPhysics() | AddJoint() | React() | SetScript():
+        case Animate() | SetPhysics() | AddJoint() | React() | SetLength() | SetScript():
             text = _motion_text(op)
             return text[0].upper() + text[1:]
 
 
-def _motion_action(op: Animate | SetPhysics | AddJoint | React | SetScript) -> str:
+def _motion_action(op: MotionOp | SetScript) -> str:
     match op:
         case Animate():
             return "animate:"
@@ -190,11 +192,13 @@ def _motion_action(op: Animate | SetPhysics | AddJoint | React | SetScript) -> s
             return "add_joint:"
         case React():
             return "react:"
+        case SetLength():
+            return "set_length:"
         case SetScript():
             return "add_scene_script:"
 
 
-def _motion_text(op: Animate | SetPhysics | AddJoint | React | SetScript) -> str:
+def _motion_text(op: MotionOp | SetScript) -> str:  # noqa: PLR0911 - one return for each kind
     """What an operation that makes the scene move does, in words, with all that it says."""
     match op:
         case Animate():
@@ -214,6 +218,8 @@ def _motion_text(op: Animate | SetPhysics | AddJoint | React | SetScript) -> str
                 f"make {op.path} react: {_when(op)}, its {op.name} goes to {_shown(op.value)} in "
                 f"{_digits(op.seconds)} s, and then back"
             )
+        case SetLength():
+            return f"make the scene last {_digits(op.seconds)} s"
         case SetScript():
             return f"keep a program of {len(op.code.splitlines())} line(s) at {op.path}"
 
@@ -568,6 +574,7 @@ _OP_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("path", ATTRIBUTE, "value"),
         ("watch", "distance", "near", "key", "click", "follow", "seconds"),
     ),
+    "set_length": (("seconds",), ()),
 }
 
 _OP_BUILDERS: dict[str, Callable[[JsonObject, str], SceneOp]] = {
@@ -589,6 +596,7 @@ _OP_BUILDERS: dict[str, Callable[[JsonObject, str], SceneOp]] = {
     "set_physics": _set_physics,
     "add_joint": _add_joint,
     "react": _react,
+    "set_length": lambda o, w: SetLength(_req_number(o, "seconds", w)),
 }
 
 # What small models send when they want physics, before they know that there is an action for it. The next try

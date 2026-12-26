@@ -486,9 +486,9 @@ class _StoppablePlay(ScenePlay):
         """See ``ScenePlay.why_always_ask``."""
         return self._play.why_always_ask()
 
-    async def control(self, action: PlayAction) -> tuple[str, tuple[str, ...]]:
+    async def control(self, action: PlayAction, *, loop: bool | None = None) -> tuple[str, tuple[str, ...]]:
         """See ``ScenePlay.control``."""
-        return await self._play.control(action)
+        return await self._play.control(action, loop=loop)
 
     async def play(self, seconds: float) -> PlayReport:
         """See ``ScenePlay.play``."""

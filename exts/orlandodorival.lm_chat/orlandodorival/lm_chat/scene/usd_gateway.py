@@ -44,6 +44,7 @@ from ..domain.scene import (
     SceneOp,
     SceneSnapshot,
     SetAttribute,
+    SetLength,
     SetPhysics,
     SetScript,
     SetTransform,
@@ -209,7 +210,7 @@ class UsdSceneGateway(SceneGateway):
             case MovePrim(path=path, new_path=target):
                 mover.move({path: target})
                 new_path = target
-            case Animate() | SetPhysics() | AddJoint() | React() | SetScript():
+            case Animate() | SetPhysics() | AddJoint() | React() | SetLength() | SetScript():
                 plan = plan_motion(stage, op)
                 edits.add(plan.edits)
                 new_path = plan.write()

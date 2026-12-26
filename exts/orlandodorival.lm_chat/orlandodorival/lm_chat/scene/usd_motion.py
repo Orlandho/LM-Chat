@@ -22,11 +22,12 @@ from ..domain.scene import (
     MotionOp,
     React,
     SceneOp,
+    SetLength,
     SetPhysics,
     SetScript,
 )
 from .usd_animation import has_keys, keyed_attributes, moves_by_keys, plan_animation
-from .usd_author import Plan, is_kinematic, simulated_body
+from .usd_author import Plan, is_kinematic, plan_length, simulated_body
 from .usd_logic import (
     Near,
     logic_of,
@@ -59,6 +60,8 @@ def plan_motion(stage: Usd.Stage, op: MotionOp | SetScript) -> Plan:
             return plan_joint(stage, op)
         case React():
             return plan_reaction(stage, op)
+        case SetLength():
+            return plan_length(stage, op)
         case SetScript():
             return plan_script(stage, op)
 
@@ -101,6 +104,9 @@ def motion_report(stage: Usd.Stage, ops: Sequence[SceneOp]) -> tuple[tuple[str, 
     fall: list[Usd.Prim] = []
     meetings: dict[str, Near] = {}
     for op in ops:
+        if isinstance(op, SetLength):
+            ready["the scene"] = f"it lasts {op.seconds:g} s"
+            continue
         path = _result_path(op)
         prim = stage.GetPrimAtPath(path) if path else None
         if not prim:
@@ -122,11 +128,29 @@ def motion_report(stage: Usd.Stage, ops: Sequence[SceneOp]) -> tuple[tuple[str, 
             "nothing holds the dynamic bodies, so they fall forever: give the floor set_physics with body "
             "static"
         )
+    if "the scene" in ready:
+        warnings.extend(_keys_after_the_end(stage))
     movers = _what_moves(stage) if meetings else None
     for path, trigger in meetings.items():
         others = None if movers is None else [mover for by, mover in movers if by != path]
         warnings.extend(f"{path}: {why}" for why in _why_not_near(trigger, others))
     return tuple(f"{path}: {text}" for path, text in ready.items()), tuple(warnings)
+
+
+def _keys_after_the_end(stage: Usd.Stage) -> list[str]:
+    start, end, rate = stage.GetStartTimeCode(), stage.GetEndTimeCode(), stage.GetTimeCodesPerSecond()
+    late = [
+        (codes[-1], str(prim.GetPath()))
+        for prim in moving_prims(stage)
+        for _, codes in keyed_attributes(prim)
+        if codes[-1] > end
+    ]
+    if not late:
+        return []
+    last, path = max(late)
+    return [
+        f"the animation of {path} goes on until {(last - start) / rate:g} s, and the scene ends before that"
+    ]
 
 
 def _what_moves(stage: Usd.Stage) -> list[tuple[str, Sdf.Path]] | None:

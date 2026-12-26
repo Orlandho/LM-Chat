@@ -89,8 +89,8 @@ def kit_system_prompt(*, python: bool, window: bool = True, plays: bool = True) 
     """
     if python:
         python_line = (
-            "Use run_python only when no other tool fits, and do not say that it works before a run without an "
-            "error."
+            "Use run_python only when no other tool fits, and do not say that it works before a run without "
+            "an error."
         )
         if plays:
             python_line = f"{SCRIPT_LINE} {python_line}"

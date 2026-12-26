@@ -17,6 +17,7 @@ from orlandodorival.lm_chat.domain.scene import (
     React,
     SceneOp,
     SetAttribute,
+    SetLength,
     SetPhysics,
     SetScript,
     SetTransform,
@@ -202,6 +203,15 @@ def test_what_hangs_on_a_joint_does_not_fall_forever(usd: UsdApi, stage: Stage) 
     assert report(usd, stage, *bodies, AddJoint("/World/A", JointKind.HINGE, DOOR))[1] == ()
     usd.UsdGeom.Cube.Define(stage, "/World/Loose")
     assert report(usd, stage, SetPhysics("/World/Loose", DYNAMIC))[1] == FALLS
+
+
+def test_the_length_is_said_with_the_animation_that_it_cuts(usd: UsdApi, stage: Stage) -> None:
+    walk = Animate(BALL, "translate", (0, 8), ((0, 0, 0), (8, 0, 0)))
+    ready, warnings = report(usd, stage, walk, SetLength(20))
+    assert (ready[-1], warnings) == ("the scene: it lasts 20 s", ())
+    ready, warnings = report(usd, stage, SetLength(5))
+    assert ready == ("the scene: it lasts 5 s",)
+    assert warnings == (f"the animation of {BALL} goes on until 8 s, and the scene ends before that",)
 
 
 def test_what_needs_a_simulation(usd: UsdApi, stage: Stage) -> None:

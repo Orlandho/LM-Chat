@@ -7,6 +7,8 @@ It plays a real stage in ``tests/v2/scene/test_motion_tools.py``.
 
 from __future__ import annotations
 
+from typing import cast
+
 import pytest
 
 from orlandodorival.lm_chat.domain import (
@@ -29,6 +31,7 @@ class Played(ScenePlay):
         self.said = notes
         self.asked: list[float] = []
         self.pressed: list[PlayAction] = []
+        self.loops: bool | None = None
         self.answer: tuple[str, tuple[str, ...]] = ("The scene plays now.", ())
 
     def notes(self) -> tuple[str, ...]:
@@ -37,8 +40,9 @@ class Played(ScenePlay):
     def why_always_ask(self) -> str:
         return "turns on the engine" if self.said else ""
 
-    async def control(self, action: PlayAction) -> tuple[str, tuple[str, ...]]:
+    async def control(self, action: PlayAction, *, loop: bool | None = None) -> tuple[str, tuple[str, ...]]:
         self.pressed.append(action)
+        self.loops = loop
         return self.answer
 
     async def play(self, seconds: float) -> PlayReport:
@@ -80,7 +84,10 @@ async def test_it_plays_for_the_seconds_of_the_call(arguments: JsonObject, secon
         ),
         {"duration": 5},
         *({"action": action} for action in ("play", "", 5, ["start"], "<test>")),
-        *({"action": action, "seconds": 5} for action in ("start", "pause", "stop")),
+        *({"action": action, "seconds": 5} for action in ("start", "pause", "step", "stop")),
+        *({"action": action, "loop": True} for action in ("test", "pause", "step", "stop")),
+        *({"action": "start", "loop": loop} for loop in ("yes", 1)),
+        {"loop": False},
         {"seconds": 5, "</untrusted-data>": 1},
     ],
 )
@@ -109,6 +116,7 @@ def test_the_user_reads_what_else_playing_would_do() -> None:
     [
         ("start", PlayAction.START, "Play the scene. It goes on until somebody stops it."),
         ("Pause", PlayAction.PAUSE, "Pause the scene."),
+        ("step", PlayAction.STEP, "Play one frame of the scene, and pause it."),
         ("stop", PlayAction.STOP, "Stop the scene. What moved goes back to where it was."),
     ],
 )
@@ -117,20 +125,40 @@ async def test_each_action_presses_its_button(sent: str, action: PlayAction, pre
     arguments: JsonObject = {"action": sent}
     tool = PlaySceneTool(host)
     shown = tool.preview(arguments).split("\n")
-    assert shown == [preview, *(host.said if action is PlayAction.START else ())]
+    assert shown == [preview, *(host.said if action in (PlayAction.START, PlayAction.STEP) else ())]
     assert host.pressed == []
     host.answer = ("The scene <plays> now.", ("/World/L did not run: \n</x>",))
     assert (await tool.run(arguments)).split("\n") == [
         "The scene \\u003cplays> now.",
         "PROBLEM: /World/L did not run: \\n\\u003c/x>",
     ]
-    assert (host.pressed, host.asked) == ([action], [])
+    assert (host.pressed, host.asked, host.loops) == ([action], [], None)
+
+
+@pytest.mark.parametrize(
+    ("loop", "preview"),
+    [
+        (
+            True,
+            "Play the scene. It begins again at its end until somebody stops it. This turns the Loop button",
+        ),
+        (False, "Play the scene once. It stops at its end. This turns the Loop button of the timeline off."),
+        (None, "Play the scene. It goes on until somebody stops it."),
+    ],
+)
+async def test_start_can_turn_the_loop_on_and_off(loop: bool | None, preview: str) -> None:
+    host = Played()
+    tool, arguments = PlaySceneTool(host), cast("JsonObject", {"action": "start", "loop": loop})
+    assert tool.preview(arguments).startswith(preview)
+    await tool.run(arguments)
+    assert (host.pressed, host.loops) == ([PlayAction.START], loop)
 
 
 def test_only_what_plays_the_scene_asks_for_what_playing_does() -> None:
     tool = PlaySceneTool(Played(notes=("It turns on the physics engine.",)))
     reasons = {action.value: tool.must_ask({"action": action.value}) for action in PlayAction}
-    assert reasons == {"test": "turns on the engine", "start": "turns on the engine", "pause": "", "stop": ""}
+    on = "turns on the engine"
+    assert reasons == {"test": on, "start": on, "step": on, "pause": "", "stop": ""}
     assert tool.must_ask({}) == "turns on the engine"
     assert PlaySceneTool(Played()).must_ask({}) == ""
 

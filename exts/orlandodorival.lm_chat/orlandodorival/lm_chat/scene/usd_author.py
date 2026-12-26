@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
 from ..domain.errors import PrimNotFoundError
-from ..domain.scene import AttrValue
+from ..domain.scene import AttrValue, SetLength
 from ..domain.values import Vec3
 from .layer_history import Edits, Parts
 from .session_argument import error_text
@@ -240,6 +240,22 @@ def make_room(stage: Usd.Stage, last: float | None = None) -> None:
         root.endTimeCode = last
     if not stage.HasAuthoredTimeCodeRange():
         root.startTimeCode = start
+
+
+def plan_length(stage: Usd.Stage, op: SetLength) -> Plan:
+    """See ``usd_motion.plan_motion``."""
+    root, session = stage.GetRootLayer(), stage.GetSessionLayer()
+    rate = stage.GetTimeCodesPerSecond()
+    if rate <= 0:
+        raise ValueError("the scene says that a second has no time codes (timeCodesPerSecond)")
+    if session and session.HasEndTimeCode():
+        raise ValueError("the length comes from the session layer, which is stronger than the file")
+
+    def write() -> None:
+        start = stage.GetStartTimeCode()
+        root.startTimeCode, root.endTimeCode = start, start + op.seconds * rate
+
+    return Plan(Edits(), write, stage_metadata=True)
 
 
 def center_of(prim: Usd.Prim, time: Usd.TimeCode) -> Vec3 | None:

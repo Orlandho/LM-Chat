@@ -21,6 +21,7 @@ from orlandodorival.lm_chat.domain.scene import (
     MotionOp,
     PhysicsBody,
     React,
+    SetLength,
     SetPhysics,
     SetScript,
 )
@@ -490,9 +491,12 @@ def test_an_undo_leaves_alone_what_else_changed_in_the_root_layer_since(usd: Usd
         ((None, 10), 24, SHORT, (0, 24)),
         ((100, None), 24, SHORT, (100, 124)),
         ((-24, 0), 24, LONG, (-24, 2376)),
+        ((None, None), 24, SetLength(5), (0, 120)),
+        ((48, 480), 24, SetLength(0.5), (48, 60)),  # it can be shorter too
+        ((None, 10), 60, SetLength(2), (0, 120)),
     ],
 )
-def test_the_scene_is_long_enough_and_never_shorter(
+def test_the_scene_is_long_enough_and_shorter_only_when_that_is_asked(
     usd: UsdApi,
     ends: tuple[float | None, float | None],
     rate: float,
@@ -516,6 +520,20 @@ def test_the_scene_is_long_enough_and_never_shorter(
         assert codes == [expected[0], expected[0] + op.times[-1] * rate]
     written.undo()
     assert layer_texts(stage) == before
+
+
+def test_a_length_that_another_layer_says_or_that_cannot_be_counted_is_refused(usd: UsdApi) -> None:
+    stage = in_the_root(usd)
+    before = layer_texts(stage)
+    session = stage.GetSessionLayer()
+    session.endTimeCode = 9
+    with pytest.raises(ValueError, match="the length comes from the session layer, which is stronger"):
+        usd.motion.plan_motion(stage, SetLength(5))
+    session.ClearEndTimeCode()
+    assert layer_texts(stage) == before
+    stage.GetRootLayer().timeCodesPerSecond = 0
+    with pytest.raises(ValueError, match="a second has no time codes"):
+        usd.motion.plan_motion(stage, SetLength(5))
 
 
 def test_one_key_at_the_start_gives_a_scene_no_length(usd: UsdApi) -> None:

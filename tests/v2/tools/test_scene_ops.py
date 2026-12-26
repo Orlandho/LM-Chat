@@ -36,6 +36,7 @@ from orlandodorival.lm_chat.domain.scene import (
     PhysicsBody,
     React,
     SceneOp,
+    SetLength,
     SetPhysics,
     SetScript,
 )
@@ -74,7 +75,8 @@ REACT: JsonObject = {
     "name": "rotate_xyz_deg",
     "value": [0, 0, 90],
 }
-EACH: list[JsonObject] = [ANIMATE, PHYSICS, JOINT, REACT]
+LENGTH: JsonObject = {"action": "set_length", "seconds": 20}
+EACH: list[JsonObject] = [ANIMATE, PHYSICS, JOINT, REACT, LENGTH]
 
 
 def parsed(*ops: JsonValue, tool: str = MOTION_TOOL) -> tuple[SceneOp, ...]:
@@ -112,6 +114,7 @@ DOOR = React("/World/Door", "/World/Ball", 2.5, "rotate_xyz_deg", (0.0, 0.0, 90.
             {**ANIMATE, "name": "visibility", "keys": [{"value": "invisible", "time": 2}]},
             Animate("/World/Ball", "visibility", (2.0,), ("invisible",)),
         ),
+        (LENGTH, SetLength(20.0)),
         (PHYSICS, BALL),
         ({**PHYSICS, "mass": 2}, replace(BALL, mass=2.0)),
         ({**PHYSICS, "friction": 0}, replace(BALL, friction=0.0)),
@@ -168,7 +171,8 @@ def test_each_tool_takes_the_actions_of_the_other(tool: str) -> None:
     kinds = [
         type(op) for op in parsed(build, place, *EACH, {"action": "delete_prims", "paths": ["/A"]}, tool=tool)
     ]
-    assert kinds == [CreatePrim, SetTransform, Animate, SetPhysics, AddJoint, React, DeletePrims]
+    motion = [Animate, SetPhysics, AddJoint, React, SetLength]
+    assert kinds == [CreatePrim, SetTransform, *motion, DeletePrims]
 
 
 def test_the_schema_shows_every_field_that_an_action_takes_and_no_other() -> None:
@@ -295,6 +299,9 @@ def keyed(*keys: JsonValue) -> JsonObject:
         ),
         ({**REACT, "near": 1}, "'near' must be a string"),
         ({**REACT, "seconds": -1}, "seconds must be from 0 to 3600"),
+        ({"action": "set_length", "frames": 100}, "accepts seconds; missing seconds; unknown frames"),
+        ({**LENGTH, "seconds": 0}, "seconds must be more than 0, and at most 86400"),
+        ({**LENGTH, "seconds": None}, f"'seconds': {FINITE} null"),
     ],
 )
 def test_the_fault_of_each_action_says_what_to_send(sent: JsonObject, text: str) -> None:
@@ -569,6 +576,7 @@ CHANGES: list[tuple[SceneOp, str]] = [
         "Make /World/Lamp react: while /World/Ball is within 1 of /World/Mat, its inputs:on goes to "
         "True in 0 s, and then back",
     ),
+    (SetLength(42.5), "Make the scene last 42.5 s"),
     (SetScript("/World/Logic", "def update(t):\n    pass"), "Keep a program of 2 line(s) at /World/Logic"),
 ]
 

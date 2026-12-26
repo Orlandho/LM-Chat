@@ -47,6 +47,7 @@ from ..domain.scene import (
     SceneOp,
     SceneSnapshot,
     SetAttribute,
+    SetLength,
     SetPhysics,
     SetScript,
     SetTransform,
@@ -383,7 +384,7 @@ def validate_op(stage: Usd.Stage, op: SceneOp) -> None:  # noqa: PLR0912 - one c
                 raise ValueError(f"{material_path} is not a UsdShade.Material")
         case MovePrim(path=path, new_path=new_path):
             _validate_move(stage, path, new_path)
-        case Animate() | SetPhysics() | AddJoint() | React() | SetScript():
+        case Animate() | SetPhysics() | AddJoint() | React() | SetLength() | SetScript():
             pass  # ``usd_motion.plan_motion`` checks them, before it writes anything
 
 
@@ -422,7 +423,7 @@ def verify_op(  # noqa: PLR0912 - one case for each kind
                 raise ValueError(f"{path} was not moved to {new_path}")
         case SetTransform() | SetAttribute():
             pass
-        case Animate() | SetPhysics() | AddJoint() | React() | SetScript():
+        case Animate() | SetPhysics() | AddJoint() | React() | SetLength() | SetScript():
             pass  # they are written with the USD API, which raises
 
 
@@ -554,10 +555,17 @@ def _op_paths(op: SceneOp) -> tuple[str, ...]:
             return paths
         case BindMaterial(path=path, material_path=other) | MovePrim(path=path, new_path=other):
             return (path, other)
-        case CreatePrim(path=path) | SetTransform(path=path) | SetAttribute(path=path):
+        case (
+            CreatePrim(path=path)
+            | SetTransform(path=path)
+            | SetAttribute(path=path)
+            | Animate(path=path)
+            | SetPhysics(path=path)
+            | SetScript(path=path)
+        ):
             return (path,)
-        case Animate(path=path) | SetPhysics(path=path) | SetScript(path=path):
-            return (path,)
+        case SetLength():
+            return ()
         case AddJoint(path=path, body0=body0, body1=body1):
             return (path, body1) if body0 is None else (path, body0, body1)
         case React():

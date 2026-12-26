@@ -302,7 +302,7 @@ def test_the_first_center_is_the_one_of_the_pose(usd: UsdApi, stage: Stage) -> N
 async def test_the_buttons_say_that_nobody_sees_a_scene_play_here(usd: UsdApi, stage: Stage) -> None:
     host = usd.play.StagePlay(lambda: stage)
     assert (host.notes(), host.why_always_ask()) == ((), "")
-    for action in (PlayAction.START, PlayAction.PAUSE, PlayAction.STOP):
+    for action in (PlayAction.START, PlayAction.PAUSE, PlayAction.STEP, PlayAction.STOP):
         with pytest.raises(SceneUnsupportedError, match=f"{action} works only in Omniverse. The action test"):
             await host.control(action)
 
