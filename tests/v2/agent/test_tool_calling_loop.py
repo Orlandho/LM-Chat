@@ -997,7 +997,7 @@ async def test_a_wrong_value_is_not_named_as_cut_off(ending: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("fault", "shown"), [("9" * 5000, '"long": 9999'), ("[" * 50_000 + "]" * 50_000, "[[[[]]]]")]
+    ("fault", "shown"), [("9" * 5000, '"long": 9999'), ("[" * 1_000_000 + "]" * 1_000_000, "[[[[]]]]")]
 )
 async def test_the_error_quotes_a_fault_that_python_gives_no_position_for(fault: str, shown: str) -> None:
     sent = '{"start": "' + "s" * 300 + '", "long": ' + fault + "}"
