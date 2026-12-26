@@ -722,8 +722,13 @@ class ScenePlayer:
 
     @contextlib.contextmanager
     def _for_a_program(self) -> Generator[None]:
-        """``_editing`` for one program, which can choose another edit target. The other layers are locked."""
-        others = [layer for layer in self._stage.GetLayerStack() if layer != self._layer]
+        """``_editing`` for one program, which can choose another edit target.
+
+        The other layers are locked, with those of the files that the scene references.
+        """
+        layers = {layer.identifier: layer for layer in self._stage.GetLayerStack()}
+        layers.update((layer.identifier, layer) for layer in self._stage.GetUsedLayers())
+        others = [layer for layer in layers.values() if layer != self._layer]
         locked = [layer for layer in others if layer.permissionToEdit]
         with self._editing():
             for layer in locked:

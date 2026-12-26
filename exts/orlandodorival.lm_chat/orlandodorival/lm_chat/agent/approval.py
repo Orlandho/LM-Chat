@@ -246,6 +246,11 @@ class SessionApproval:
         return self._rule
 
     @property
+    def python_off(self) -> bool:
+        """Whether the user turned Python off, and the turn that runs has its tools still."""
+        return self._python_off
+
+    @property
     def active(self) -> bool:
         """True while WRITE calls are approved without asking on the stage that is open now."""
         if self._rule is StageChanges.DENY_ALL:

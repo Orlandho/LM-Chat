@@ -387,8 +387,8 @@ one trigger: another object that comes near, a key, a click, or another object t
 - Nobody is asked, and no program runs, also one that was approved before, while Python is off in the settings and until LM
   Chat is connected to a model. The same goes for a program that is not approved where there is no window or with
   `stage_changes` `deny-all`. The chat, or the log without a window, says which program and why.
-- When the user turns Python off, a program that runs already goes on until the scene stops: press Stop. If they turn it off
-  while an answer is being written, a program that was approved before can still start until their next message.
+- When the user turns Python off, a program that runs already goes on until the scene stops: press Stop. In the panel that
+  counts at once, also while an answer is being written.
 - The CLI runs only the programs that the user approved in that session. It never asks about one that came with the file,
   and `play_scene` says that it did not run.
 - With the action `test` of `play_scene`, and in the try of `add_scene_script`, LM Chat tells the logic that keys were
@@ -400,15 +400,13 @@ Code with all the rights of the process can do this all the same:
 
 - unlock those layers, and write to them. It then changes the scene for good: Stop does not take it back, and in
   Omniverse neither does Ctrl+Z;
-- change the layer of a file that the scene references, which is not locked. That change is in memory until somebody
-  saves it;
 - write and delete files, use the network, start programs, and change the settings of Omniverse;
 - [take protections away](#who-can-take-a-protection-away), and change LM Chat itself while it runs.
 
 A program has no time limit. One whose `update` does not end freezes Omniverse. In the CLI, Ctrl-C stops it. `sys.exit()`,
 `exit()` and `quit()` end the program and not Omniverse, and a program that fails is stopped while the others go on.
 
-**`play_scene` presses the buttons Play, Pause and Stop.** Nothing that it does stays in the scene, and it still asks as
+**`play_scene` presses the buttons Play, Pause, Stop and Loop.** Nothing that it does stays in the scene, and it still asks as
 a change does, because Play starts what the scene brought with it: animation, physics, reactions, programs that were
 approved, and whatever else runs with the timeline, such as an Action Graph or a Script Node, with the rules of
 Omniverse for these.
@@ -420,7 +418,8 @@ Omniverse for these.
   approve it, so start the app with the engine on.
 - The action `test` plays for 1 to 30 seconds and stops the scene, also if the turn is stopped meanwhile. Where the scene
   plays more slowly than the clock, it gives up after four times that, and after 90 seconds at most. With `start`, the
-  scene goes on until somebody stops it, also after the answer.
+  scene goes on until somebody stops it, also after the answer. If the model also says whether to loop, the Loop button of
+  the timeline stays that way.
 - Its result can quote the scene. What it says about problems is on one line for each, cut, at most 20, and with hidden
   characters and `<` as escapes. What a program prints goes to the model inside the untrusted-data envelope, as the output
   of `run_python`.

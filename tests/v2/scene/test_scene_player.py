@@ -820,6 +820,19 @@ def test_a_program_that_writes_to_the_file_is_told_that_it_cannot(usd: UsdApi, s
     assert play.player.problems == [f"{PROGRAM} stopped, line 2: USD says: Clear: Permission denied."]
 
 
+def test_a_program_cannot_change_a_file_that_the_scene_references(usd: UsdApi, stage: Stage) -> None:
+    file = usd.Sdf.Layer.CreateAnonymous("robot.usda")
+    model = usd.Usd.Stage.Open(file)
+    usd.UsdGeom.Cube.Define(model, "/Robot").GetSizeAttr().Set(2)
+    stage.DefinePrim("/World/Robot").GetReferences().AddReference(file.identifier, "/Robot")
+    robot = "next(one for one in stage.GetUsedLayers() if one.GetPrimAtPath('/Robot'))"
+    play = run(usd, stage, f"def update(time, dt):\n    {robot}.Clear()")
+    assert play.player.problems == [f"{PROGRAM} stopped, line 2: USD says: Clear: Permission denied."]
+    assert file.permissionToEdit
+    play.player.stop()
+    assert layer_texts(stage) == play.before
+
+
 def test_the_logic_goes_on_when_somebody_empties_the_session_layer(usd: UsdApi, stage: Stage) -> None:
     play = Play(usd, stage, React(DOOR, BALL, 20, "size", 3))
     play.steps()

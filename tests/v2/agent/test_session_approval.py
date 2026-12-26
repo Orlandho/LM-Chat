@@ -283,12 +283,14 @@ def test_python_that_the_user_turned_off_is_refused_until_the_settings_are_used_
     approval.follow(StageChanges.APPROVE_WRITES)
     approval.allow_less(StageChanges.APPROVE_WRITES, chosen=False, python_off=True)
     refused = (ApprovalDecision.AUTO_DENIED, "setting:python-off")
+    assert approval.python_off
     assert _decided(approval, CODE) == refused
     assert _decided(approval, EDIT) == (ApprovalDecision.APPROVED, "setting:approve-writes")
     assert _decided(approval, MCP_CALL) == (None, "")
     approval.allow_less(StageChanges.ASK, chosen=True, python_off=False)  # the user turned it on again
     assert _decided(approval, CODE) == refused
     approval.follow(StageChanges.ASK)
+    assert not approval.python_off
     assert _decided(approval, CODE) == (None, "")
 
 

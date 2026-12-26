@@ -439,7 +439,8 @@ class LMChatExtension(omni.ext.IExt):
         services = self._connection.services
         if services is None:  # so nobody has read what the settings say
             return "LM Chat is not connected to a model yet, and until then it runs no code"
-        return "" if PYTHON_TOOL in services.tool_names else "Python is off in the settings of LM Chat"
+        on = PYTHON_TOOL in services.tool_names and not self._session_approval.python_off
+        return "" if on else "Python is off in the settings of LM Chat"
 
     def _mcp_servers(self) -> tuple[McpServerState, ...]:
         """How the MCP servers of the chat are doing now."""
