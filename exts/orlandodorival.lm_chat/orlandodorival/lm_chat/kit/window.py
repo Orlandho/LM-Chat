@@ -61,7 +61,7 @@ from . import _clipboard
 from ._display import CHARACTER_PX, displayable, fitted
 from ._markdown import Look, Segment, kept
 from ._plan import Canvas, Item, Shape, TranscriptPlan
-from ._sight import IntoSight, TooHigh
+from ._sight import Drawn, IntoSight, TooHigh
 from ._theme import COPY_ICON, SETTINGS_ICON, STYLE, WINDOW_STYLE
 from .approval import ApprovalCard
 from .problems import ProblemCards
@@ -333,7 +333,7 @@ class _TranscriptCanvas(Canvas):
         self._into_sight = IntoSight(cast(Any, self._scroll), content, next_frame)
         with content:
             self._column = ui.VStack(height=0, spacing=10, identifier="lm_chat_transcript")
-            self.problems = ProblemCards(try_again, on_fix, self._into_sight.bring)
+            self.problems = ProblemCards(try_again, on_fix, self._bring_problem)
             self._card_room = ui.VStack(height=0, visible=False)
         self._width = width
         self._drawn: dict[Item, _Text | _Fold] = {}
@@ -364,6 +364,13 @@ class _TranscriptCanvas(Canvas):
     def changed(self, item: Item) -> None:
         """See ``Canvas.changed``."""
         self._drawn[item].changed()
+
+    def _bring_problem(self, card: Drawn, too_high: TooHigh) -> None:
+        """Scroll to the card of a problem. A question comes first, unless the user unfolds the details."""
+        if self._card is None or too_high is TooHigh.STAY:
+            self._into_sight.bring(card, too_high)
+        elif self.card_in_sight:
+            self._into_sight.bring(self._card.widget, TooHigh.START)
 
     def _on_copy(self, drawn: _Text) -> None:
         if not self._copy(drawn.message):

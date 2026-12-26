@@ -31,6 +31,7 @@ from ...agent.approval import ApprovalDecision, ApprovalGate, ApprovalRequest, S
 from ...app.chat import ChatController
 from ...app.history import HistoryStore
 from ...app.panel_state import Tab
+from ...app.problems import Problem, Retry
 from ...app.sessions import SessionManager
 from ...app.settings_panel import SettingsController
 from ...app.window_approval import WAITING, WindowApproval
@@ -573,6 +574,18 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         self.assertIsNotNone(self._approval.pending)
         await wait_until_ready(self._window)
         await ui_test.find(_APPROVE).click()
+        await asyncio.wait_for(task, timeout=10)
+
+    async def test_a_problem_does_not_push_the_question_away(self) -> None:
+        """There is no room for both cards. The question waits for an answer, so its buttons stay in sight."""
+        task = await self._ask(_batch(1), *[_text_round(_LONG * 4)] * 3)
+        self._window.show_problems([Problem(_LONG, "detail", Tab.MCP, Retry.CONNECTION, note=_LONG * 3)])
+        await self._stand_still()
+        problem = ui_test.find(_path("ZStack", "lm_chat_problem")).widget
+        self.assertLess(self._top_and_bottom(problem)[0], 0)  # else there is room for both
+        self.assertGreaterEqual(self._top_and_bottom(ui_test.find(_APPROVE).widget)[1], -1)
+        self.assertFalse(self._window.way_back_shown())
+        self._approval.answer(ApprovalDecision.DENIED)
         await asyncio.wait_for(task, timeout=10)
 
     async def test_the_list_of_chats_makes_room_for_the_question(self) -> None:

@@ -252,6 +252,7 @@ class TestProblemCards(omni.kit.test.AsyncTestCase):
     async def test_a_card_that_comes_behind_the_settings_is_in_sight_after_them(self) -> None:
         """As when the user applies a server that does not answer, and goes back to a long chat."""
         self._window.show_messages([Message.user(_LONG), Message.assistant(_LONG)] * 6)
+        await ui_test.human_delay(20)
         self._window.open_settings(Tab.MODEL)
         await ui_test.human_delay(20)
         self._window.show_problems([Problem("No server.", "detail", Tab.MODEL, Retry.CONNECTION)])
