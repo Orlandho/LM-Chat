@@ -5,8 +5,9 @@
 An evaluation approves by itself, and a program runs with every right of this process. So the scripted user
 approves only what uses the names that ``add_scene_script`` offers for the logic of a scene: ``scene``,
 ``math`` and harmless built-in functions. No other import, no file, no ``stage`` (it can write files), and no
-attribute that leads out of there. Everything that is not on the list is refused, so a program that is fine
-can be refused too, and the scenario then fails with the reason.
+attribute that leads out of there. Nor ``str.format``, which reads attributes that its text names: what it
+prints goes to the model, and the keys of the providers are in the environment. Everything that is not on the
+list is refused, so a program that is fine can be refused too, and the scenario then fails with the reason.
 
 It is a careful reader, not a sandbox: do not evaluate a model that you do not trust on a computer with
 secrets. Nothing stops a program that never ends, except Ctrl-C.
@@ -29,10 +30,14 @@ _BUILTINS = frozenset(
     }
 )
 _SCENE = frozenset({"position", "distance", "get", "set", "pressed", "clicked", "state"})
-_KNOWN = frozenset(
-    {name for kind in (dict, float, int, list, set, str, tuple) for name in dir(kind)} | {*dir(math)} | _SCENE
+_MATH = frozenset(dir(math))
+_KNOWN = (
+    frozenset(name for kind in (dict, float, int, list, set, str, tuple) for name in dir(kind))
+    | _MATH
+    | _SCENE
 )
-# The attributes that lead from a harmless value to the frame that runs, and from there to everything.
+# The attributes that lead from a harmless value to the frame that runs, and from there to everything. A
+# format does it with the attributes that its text names.
 _INNER = (
     frozenset(
         name
@@ -51,7 +56,7 @@ _INNER = (
         for name in dir(kind)
     )
     - _KNOWN
-)
+) | {"format", "format_map"}
 _NEVER_NAMED = frozenset({"stage", "__builtins__", "__loader__", "__spec__"})
 _NEVER = (ast.AsyncFor, ast.AsyncFunctionDef, ast.AsyncWith, ast.Await, ast.MatchClass)
 
@@ -88,6 +93,8 @@ def _why_not(node: ast.AST, own: set[str]) -> str | None:
             what = f"uses {name}"
         case ast.Attribute(attr=name) if name.startswith("_") or name not in _KNOWN | own or name in _INNER:
             what = f"uses .{name}, which is not a part of scene, math or a plain value"
+        case ast.Attribute(attr=name, ctx=ast.Store() | ast.Del()) if name in _MATH:
+            what = f"changes .{name}: LM Chat and the checks use math too"
         case _ if isinstance(node, _NEVER):
             what = f"uses {type(node).__name__}"
         case _:
