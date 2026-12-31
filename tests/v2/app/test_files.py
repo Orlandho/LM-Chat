@@ -24,6 +24,7 @@ from orlandodorival.lm_chat.app._files import (
     NotReplaced,
     append_if_unchanged,
     ensure_private_dir,
+    home_path,
     read_json_object,
     remove_stale_temp_files,
     replace_if_unchanged,
@@ -418,3 +419,19 @@ def test_text_without_surrogates_stays_readable(tmp_path: Path) -> None:
     path = tmp_path / "f.json"
     write_json_atomic(path, {"text": "café"})
     assert "café" in path.read_text(encoding="utf-8")
+
+
+def test_a_text_for_the_user_names_the_home_folder_as_a_sign(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The name of that folder is often the name of a person."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "somebody")
+    settings = tmp_path / "somebody" / ".omni_lm_chat" / "settings.json"
+    assert home_path(settings) == "~/.omni_lm_chat/settings.json"
+    assert home_path(tmp_path / "settings.json") == str(tmp_path / "settings.json")
+
+    def no_home() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", no_home)
+    assert home_path(settings) == str(settings)

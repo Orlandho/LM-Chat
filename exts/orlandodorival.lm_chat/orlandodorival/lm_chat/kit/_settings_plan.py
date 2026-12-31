@@ -14,7 +14,7 @@ from collections.abc import Hashable, Iterable, Sequence
 from dataclasses import dataclass
 
 from ..app.panel_state import Button, Kind, PanelState, Question, Row, Tab, Tone
-from ._display import displayable, fitted, text_width, wrapped_lines
+from ._display import displayable, fitted, text_width
 
 GAP = 8
 """Between two buttons, and between a field and what is next to it."""
@@ -26,8 +26,6 @@ _PADDING = 16  # what is not text in a button
 _LINE = 18
 _COPY_LINES = 8  # what a text to copy shows at once, at most
 _COPY_LINE = 40  # a field of one line, with room for a scroll bar below
-_BUTTONS_OF_A_QUESTION = 110  # with its title and what is around them
-_DETAIL = 200  # the box with a command line
 _NO_CHOICE = "Choose one"
 
 TONES = {Tone.PLAIN: "help", Tone.GOOD: "good", Tone.BAD: "error"}
@@ -190,10 +188,9 @@ def copy_height(text: str) -> float:
     return _COPY_LINE + (lines - 1) * _LINE
 
 
-def question_height(question: Question, width: float) -> float:
-    """How high the second step of a click is, about: to know whether it is in sight below its row."""
-    detail = _DETAIL if question.detail else 0
-    return wrapped_lines(question.text, width) * _LINE + detail + _BUTTONS_OF_A_QUESTION
+def question_of(state: PanelState) -> tuple[str, Question] | None:
+    """The question that waits for a second click, with the key of its row."""
+    return next(((row.key, row.question) for row in state.rows if row.question is not None), None)
 
 
 def goes_to_the_top(before: PanelState, now: PanelState) -> bool:

@@ -112,6 +112,10 @@ WRITES_OFF = (
     "This server is read-only. To change the stage, the user must allow it in the settings of LM Chat, or "
     "with --allow-writes, and then start the server again. Do not retry."
 )
+WRITES_OFF_BECAUSE = (
+    "This server is read-only, because {why}. The user must correct that, and then start the server again. "
+    "Do not retry."
+)
 WRITES_TAKEN_AWAY = (
     "The user turned changes off in the settings of LM Chat, so this server only reads the stage now. The "
     "changes made before are still in memory. Do not retry."
@@ -218,11 +222,13 @@ class StageServer:
         allow_writes: bool = False,
         save_to: Path | None = None,
         still_allowed: Callable[[], bool] = lambda: True,
+        why_read_only: Callable[[], str] = lambda: "",
     ) -> None:
         """Build the tool list and, with ``save_to``, start listing the stage's files.
 
         ``still_allowed`` is asked before each call whether the user still allows changes. It can only take
-        ``allow_writes`` away.
+        ``allow_writes`` away. ``why_read_only`` says, in half a sentence, why changes are not allowed if the
+        user did not choose that: a settings file with an error, for example.
 
         Raises:
             ConfigError: ``save_to`` is not a valid target, or is given without
@@ -230,6 +236,8 @@ class StageServer:
         """
         self._files: StageFiles | None = None
         if save_to is not None:
+            if not allow_writes and (why := why_read_only()):
+                raise ConfigError(f"--save-to needs permission to change the stage, and there is none: {why}")
             if not allow_writes:
                 raise ConfigError(
                     "--save-to needs --allow-writes, or allow_writes of file_server in the settings: a "
@@ -242,6 +250,7 @@ class StageServer:
         self._stage = stage
         self._allow_writes = allow_writes
         self._still_allowed = still_allowed
+        self._why_read_only = why_read_only
         self._why_no_writes = WRITES_OFF
         self._gate = _FlagGate(allow_writes=allow_writes)
         self._save_to = save_to
@@ -353,6 +362,11 @@ class StageServer:
             self._why_no_writes = WRITES_TAKEN_AWAY
             self._listed = self._list()
 
+    def _no_writes(self) -> str:
+        """What an AI is told that asks for a change, once it may make none."""
+        why = self._why_read_only()
+        return WRITES_OFF_BECAUSE.format(why=why) if why else self._why_no_writes
+
     # ----------------------------------------------------------------------- calling
 
     async def _on_call_tool(
@@ -363,7 +377,7 @@ class StageServer:
         self._look()
         if name not in self.tool_names:
             if name in self._executor.effects or name in (UNDO_TOOL, SAVE_TOOL):
-                return _error(SAVING_OFF if self._allow_writes else self._why_no_writes)
+                return _error(SAVING_OFF if self._allow_writes else self._no_writes())
             raise MCPError(INVALID_PARAMS, f"Unknown tool: {quote_line(name, MAX_SHOWN_NAME)}")
         started = time.time_ns()
         try:

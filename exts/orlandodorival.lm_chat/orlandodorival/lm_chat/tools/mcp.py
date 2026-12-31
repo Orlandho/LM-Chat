@@ -299,6 +299,8 @@ class _Server:
         self._restarted_at = [at for at in self._restarted_at if now - at < window_s]
         if len(self._restarted_at) >= limit:
             wait_s = min(self._restarted_at, default=now) + window_s - now
+            if not self.problem:
+                self.note_down(f"keeps stopping: it was restarted {limit} times in {window_s:g} s")
             raise ToolExecutionError(
                 f"the MCP server {self.config.name!r} is not running and was already restarted "
                 f"{limit} times in the last {window_s:g} s. It can be tried again in {math.ceil(wait_s)} s"

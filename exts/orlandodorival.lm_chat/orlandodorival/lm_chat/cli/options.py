@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, NoReturn, TextIO
 
 from ..app.environment import load_settings, profile_key
 from ..app.settings import ActivityLog, AppSettings, StageChanges, default_settings_path
+from ..app.settings_file import warn
 from .terminal import ApprovalPolicy
 
 if TYPE_CHECKING:
@@ -57,7 +58,7 @@ EPILOG = """\
 approvals:
   Reads (such as scene_snapshot or audit_missing_assets) never ask. Each stage change
   (apply_scene_ops, WRITE) and each run_python or MCP call (EXTERNAL) shows the tool,
-  its effect and a preview, then asks y/N. When stdin is not a terminal there is nobody
+  its effect and a preview, then asks y/N. When stdin or stderr is not a terminal there is nobody
   to ask, so those calls are DENIED. --approve-writes approves stage changes without
   asking (EXTERNAL calls still need a y on a terminal); --deny-all denies every change.
   stage_changes in the settings file keeps the choice: "ask", "approve-writes" or
@@ -65,10 +66,11 @@ approvals:
   run code or contact another machine still asks, and is DENIED without a terminal.
 
 run_python:
-  Off by default: without Kit there is no Kit process to run it in. --enable-run-python,
-  or allow_python in the settings file, offers it with this process as the host (not
-  sandboxed: your user's full rights). Every call still asks, and is denied when stdin is
-  not a terminal.
+  On by default on a terminal: the agent can run Python code, for what its other tools
+  cannot do, such as animation. The code runs in this process (not sandboxed: your user's
+  full rights). Every call shows the code and asks. --no-run-python, or allow_python false
+  in the settings file, takes it away. When stdin or stderr is not a terminal nobody can say yes, so
+  it is not offered; with --enable-run-python it is, and each call is denied.
 
 settings:
   An option holds for this run and wins over the settings file. (setting: NAME) after an
@@ -123,7 +125,8 @@ exit codes:
   0 ok, 1 runtime error (provider, network, save, a saved chat), 2 usage error (bad option, settings
   or stage file), 3 incomplete (a --prompt turn used up its tool round or repair budget,
   even if the model then answered, or ended with a tool call written as text instead of
-  an answer; --save and --save-as still write the approved changes), 130 interrupted,
+  an answer, or said and did nothing; --save and --save-as still write the approved
+  changes), 130 interrupted,
   143 stopped by SIGTERM and 129 by SIGHUP (nothing is saved then).
 
 example:
@@ -305,14 +308,15 @@ def build_parser(out: TextIO, err: TextIO) -> argparse.ArgumentParser:
         "--enable-run-python",
         action="store_true",
         default=None,
-        help="offer run_python, run in this process (not sandboxed); every call asks (setting: allow_python)",
+        help="offer run_python, run in this process (not sandboxed), as by default on a terminal; every call "
+        "asks (setting: allow_python)",
     )
     python.add_argument(
         "--no-run-python",
         dest="enable_run_python",
         action="store_false",
         default=None,
-        help="do not offer run_python, as by default (setting: allow_python)",
+        help="do not offer run_python (setting: allow_python)",
     )
     save = parser.add_mutually_exclusive_group()
     save.add_argument(
@@ -391,13 +395,15 @@ def resolve_settings(options: CliOptions, environ: Mapping[str, str] | None = No
     """The settings to build the agent from: file, environment, then the options over both.
 
     ``stage_changes`` is ASK if an option says how to approve (``CliOptions.says_approval``), and
-    ``allow_python`` is whether this run offers ``run_python``.
+    ``allow_python`` is whether this run may offer ``run_python``.
 
     Raises:
         ConfigError: the settings file cannot be read, a variable is not valid, or no profile
             has the name asked for.
     """
     base = load_settings(options.settings, environ, provider=options.provider)
+    if options.settings is not None and not options.settings.is_file():
+        warn("settings: --settings names a file that does not exist, and the built-in settings are used")
     profile = base.profile()
     profiles = base.profiles
     if options.model:
@@ -405,7 +411,7 @@ def resolve_settings(options: CliOptions, environ: Mapping[str, str] | None = No
         profiles = tuple(chosen if p is profile else p for p in profiles)
     # The gate reads lines, and it cannot take a question back: a line typed after a time limit would
     # answer the next question. And ``approval_without_window`` is left out: it is for Kit, and here the
-    # options and ``stage_changes`` decide. So is ``allow_python_in_kit``.
+    # options and ``stage_changes`` decide.
     budgets = replace(base.budgets, approval_timeout_s=None)
     if options.max_rounds is not None:
         budgets = replace(budgets, max_tool_rounds=options.max_rounds)

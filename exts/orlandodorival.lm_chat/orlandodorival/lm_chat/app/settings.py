@@ -23,8 +23,7 @@ v2 format::
                  "approval_timeout_s"},
      "stage_changes": "ask",
      "approval_without_window": "deny-all",
-     "allow_python": false,
-     "allow_python_in_kit": false,
+     "allow_python": true,
      "file_server": {"allow_writes": false, "save_on_exit": false},
      "save_history": true,
      "activity_log": null,
@@ -34,6 +33,11 @@ Tolerant load: unknown fields are ignored; a profile, server or budget entry tha
 not valid is skipped with a warning that names the entry, never a value; a file from a
 newer schema is read for the fields this version knows. A missing file gives
 ``default_settings()``. A file that is not a JSON object raises ``ConfigError``.
+
+The active profile is the exception (LMCHAT-167). If it is skipped, or the file does not have it, no other
+one takes its place: ``AppSettings.profile`` raises ``NoProfileError``, and nothing is sent until the user
+corrects it or chooses another one. The next profile of the file can be a server of the internet, and the
+user did not choose to write to it. Without ``active_profile``, the first profile is the active one.
 
 ``profile_changes`` changes the built-in profiles without a copy of them (LMCHAT-122). It counts while the
 file has no ``profiles`` that can be used, and is an object with one field for each profile, by name::
@@ -57,12 +61,13 @@ server says. It is optional and written only if it is set. A value that is not a
 0 is left out with a warning, and the profile stays. ``temperature``, from 0 to 2, and ``max_output_tokens``
 are for the requests to the model, and follow the same rule: without them, nothing is sent.
 
-``allow_python_in_kit`` offers ``run_python`` in Kit. Only the JSON value ``true`` turns it
-on. It is off when it is missing, so also with a file written before 2.0.1, with any other
-value, and when the file has it more than once. It is read from a v1 file too, because the
-model tells the user to add it to the file they have. The CLI ignores it: there, ``allow_python`` or
-``--enable-run-python`` offers Python. Models often leave out the comma that goes with it, and the file is
-then not valid JSON. ``load`` reads such a file as if the comma were right, next to this field only.
+``allow_python`` offers ``run_python`` in every host with somebody to ask. It is on without the field, since
+2.2 (LMCHAT-138): each run still asks. ``allow_python_in_kit`` is the field for the same up to 2.1, which was
+off without it. It counts in a file without ``allow_python``, for every host, and only ``true`` is on: no
+version of LM Chat wrote it by itself, so a ``false`` there is what the user wanted. It is read from a v1 file
+too, because the model told the user to add it to the file they have. Models often left out the comma that
+goes with it, and the file is then not valid JSON. ``load`` reads such a file as if the comma were right, next
+to this field only.
 
 ``approval_without_window`` is what a host with nobody to ask answers: ``deny-all`` or ``approve-writes``
 (``agent.approval.ApprovalRule``). Anything else is ``deny-all``, with a warning, and so is the field more
@@ -70,22 +75,21 @@ than once in the file, unless every one of them says ``approve-writes``. A varia
 (``app.environment``). The CLI ignores it: ``stage_changes`` and its options decide there.
 
 ``stage_changes`` is what happens with a change of the stage where there is somebody to ask
-(``agent.approval.StageChanges``). ``allow_python`` offers ``run_python`` everywhere, and
-``file_server.allow_writes`` lets the MCP server for a file change it; that server reads only this group
-(``settings_file``). These three can take protection away, so they follow the rule above: anything that is
-not exactly a valid value is the protective one (``ask``, or off), with a warning, and so is a field that is
-in the file more than once, unless all of them say the same permissive value.
-``use_mcp_servers`` is on without the field, and follows that rule too, because an MCP server is a program
-that starts: a value that is not valid is off. ``mcp_start_timeout_s``, ``save_history`` and
-``file_server.save_on_exit`` take their default, with a warning.
+(``agent.approval.StageChanges``). ``file_server.allow_writes`` lets the MCP server for a file change it; that
+server reads only this group (``settings_file``). These two and ``allow_python`` can take protection away, so
+they follow the rule above: anything that is not exactly a valid value is the protective one (``ask``, or
+off), with a warning, and so is a field that is in the file more than once, unless all of them say the same
+permissive value. ``use_mcp_servers`` is on without the field, as ``allow_python``, and follows that rule too,
+because an MCP server is a program that starts: a value that is not valid is off. ``mcp_start_timeout_s``,
+``save_history`` and ``file_server.save_on_exit`` take their default, with a warning.
 
 A program that is open looks before each message whether the files changed, and ``app.settings_in_use`` says
 what it uses of the change then, and what only when it starts again.
 
 ``activity_log`` is how the log tells what the agent did (``app.activity``): ``text``, ``json`` or ``off``.
 Null, or no field, is the default of the host: ``text`` in Kit and ``off`` in the CLI. So is any other value,
-with a warning. ``activity_detail`` adds the texts of errors to it, and is on only for ``true``, as
-``allow_python_in_kit``. Variables go over both.
+with a warning. ``activity_detail`` adds the texts of errors to it, and is on only for ``true``. Variables go
+over both.
 
 API keys: ``ProviderProfile.resolved_config`` takes the first non-empty environment
 variable named in ``api_key_env``, then the key that the user saved in the window, then ``api_key`` of this
@@ -118,6 +122,7 @@ import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields, replace
+from difflib import get_close_matches
 from enum import StrEnum
 from pathlib import Path
 from typing import TypeVar, cast
@@ -137,6 +142,7 @@ from ._files import (
     encode_json,
     ensure_private_dir,
     file_digest,
+    home_path,
     read_content,
     read_json_object,
     remove_stale_temp_files,
@@ -214,7 +220,8 @@ _PERMISSIONS = frozenset(
         "use_mcp_servers",
     }
 )
-_PYTHON_FIELD = r'"allow_python_in_kit"\s*:\s*(?:true|false)'
+_OLD_PYTHON = "allow_python_in_kit"
+_PYTHON_FIELD = rf'"{_OLD_PYTHON}"\s*:\s*(?:true|false)'
 _PYTHON_THEN_FIELD = re.compile(rf'({_PYTHON_FIELD})(?=\s*")')
 _VALUE_THEN_PYTHON = re.compile(rf'(?<=[\w"\]}}])(?=\s*{_PYTHON_FIELD})')
 _PYTHON_THEN_EXTRA = re.compile(rf"({_PYTHON_FIELD})\s*,(?=\s*[,}}])")
@@ -398,10 +405,12 @@ class AppSettings:
 
     ``skipped_mcp_servers`` is what ``load`` could not use of ``mcp_servers``, as it was in
     the file. It is not in ``repr``: an ``env`` in it may hold a secret.
-    ``allow_python_in_kit`` is off unless the user turned it on.
+    ``skipped_profiles`` has the name of each profile that ``load`` could not use, and why. ``active_profile``
+    can be one of them, or one that the file does not have: no other one takes its place, because the messages
+    would go to a server that the user did not choose. ``profile`` then says why.
     ``approval_without_window`` decides where there is nobody to ask (``agent.approval.RuleApproval``):
     it refuses every change unless the user chose otherwise. ``stage_changes`` decides where there is
-    somebody. ``allow_python`` offers ``run_python`` in every host, ``allow_python_in_kit`` only in Kit.
+    somebody. ``allow_python`` offers ``run_python``, only where somebody can be asked (``app.compose``).
     ``activity_log`` None is the default of the host.
 
     ``with_profile`` and the methods after it give changed settings, as ``dataclasses.replace`` does. They
@@ -414,16 +423,16 @@ class AppSettings:
     live_server: LiveServerSettings = field(default_factory=LiveServerSettings, kw_only=True)
     budgets: AgentBudgets = field(default_factory=AgentBudgets)
     skipped_mcp_servers: JsonValue = field(default=None, repr=False, hash=False)
-    allow_python_in_kit: bool = False
     approval_without_window: ApprovalRule = ApprovalRule.DENY_ALL
     activity_log: ActivityLog | None = None
     activity_detail: bool = False
     stage_changes: StageChanges = StageChanges.ASK
-    allow_python: bool = False
+    allow_python: bool = True
     use_mcp_servers: bool = True
     mcp_start_timeout_s: float = MCP_START_TIMEOUT_S
     file_server: FileServerSettings = field(default_factory=FileServerSettings)
     save_history: bool = True
+    skipped_profiles: tuple[tuple[str, str], ...] = field(default=(), compare=False)
 
     def __post_init__(self) -> None:
         if not 0 < self.mcp_start_timeout_s < math.inf:
@@ -433,13 +442,24 @@ class AppSettings:
         """The profile ``name`` (default: the active one).
 
         Raises:
-            NoProfileError: no profile has that name.
+            NoProfileError: no profile has that name, or the one that has it cannot be used.
         """
         wanted = self.active_profile if name is None else name
         for profile in self.profiles:
             if profile.name == wanted:
                 return profile
+        if (why := dict(self.skipped_profiles).get(wanted)) is not None:
+            label = repr(wanted) if wanted else "#1"  # without a name, the first one is the active one
+            raise NoProfileError(
+                f"provider profile {label} cannot be used: {why}; correct it in the settings, or choose "
+                "another provider"
+            )
         raise NoProfileError(f"provider profile {wanted!r} is not defined")
+
+    @property
+    def has_profile(self) -> bool:
+        """Whether the active profile can be used."""
+        return any(profile.name == self.active_profile for profile in self.profiles)
 
     def with_profile(self, profile: ProviderProfile) -> AppSettings:
         """These settings with ``profile`` in the place of the one with its name, or as one more."""
@@ -545,10 +565,14 @@ class SettingsStore:
     def read(self) -> SettingsLoad:
         """As ``load``, for who asks later with ``changed_since`` whether the files are others."""
         keys = self._keys_digest()  # first: who reads the keys after this gets these, or newer ones
-        content = read_content(self._path, wait_for_lock=True)  # Windows, while another program replaces it
-        if content is None:
-            return SettingsLoad(default_settings(), None, keys)
-        return SettingsLoad(_read(_decode(self._path, content)), content_digest(content), keys)
+        try:
+            content = read_content(self._path, wait_for_lock=True)
+            if content is None:
+                return SettingsLoad(default_settings(), None, keys)
+            return SettingsLoad(_read(_decode(self._path, content)), content_digest(content), keys)
+        except ConfigError as error:  # the user has to find the file, to correct it
+            error.args = (f"{error}; the file is {home_path(self._path)}",)
+            raise
 
     def changed_since(self, load: SettingsLoad) -> bool:
         """Whether the file, or that of the saved keys, has another content than when ``load`` was given.
@@ -705,7 +729,6 @@ def to_json(settings: AppSettings) -> JsonObject:
         "stage_changes": settings.stage_changes.value,
         "approval_without_window": settings.approval_without_window.value,
         "allow_python": settings.allow_python,
-        "allow_python_in_kit": settings.allow_python_in_kit,
         "file_server": {
             "allow_writes": settings.file_server.allow_writes,
             "save_on_exit": settings.file_server.save_on_exit,
@@ -793,7 +816,8 @@ def _edited(path: Path, before: bytes | None, edit: SettingsEdit) -> tuple[Setti
         old = _read(data)
     try:
         new = edit(old)
-        new.profile()
+        if old.has_profile or new.active_profile != old.active_profile:  # else that is not what changes
+            new.profile()
         if _comparable(new) == _comparable(old):
             return SettingsLoad(old, None if before is None else content_digest(before)), None
         _merge_change(data, old, new)
@@ -831,6 +855,8 @@ def _merge_change(data: JsonObject, old: AppSettings, new: AppSettings) -> None:
         to_json(replace(settings, skipped_mcp_servers=None)) for settings in (old, new, default_settings())
     )
     merge(data, before, after, builtin=builtin, profile_name=_profile_name, server_name=_server_name)
+    if _OLD_PYTHON in data and new.allow_python is not old.allow_python:
+        data[_OLD_PYTHON] = new.allow_python  # it says nothing here any more, but it does in 2.1
     with _problems():  # a file can name a profile that it does not have: one that is added must not take over
         if _read(data).active_profile != new.active_profile:
             data["active_profile"] = new.active_profile
@@ -846,7 +872,7 @@ def _add_v2(data: JsonObject, settings: AppSettings) -> None:
     data["schema_version"] = SCHEMA_VERSION
     data["active_profile"] = settings.active_profile
     with _problems():
-        if _v1_profiles(data):  # else the built-in ones are in use, and stay so
+        if _v1_profiles(data).usable:  # else the built-in ones are in use, and stay so
             data["profiles"] = to_json(settings)["profiles"]
 
 
@@ -984,32 +1010,33 @@ def _temperature(profile: JsonObject) -> float | None:
     return None
 
 
-def _changed_builtin_profiles(data: JsonObject) -> tuple[ProviderProfile, ...]:
+def _changed_builtin_profiles(data: JsonObject) -> _Profiles:
     """The built-in profiles with ``profile_changes`` of the file (see the module docstring)."""
-    usual = default_settings().profiles
+    usual = _Profiles(default_settings().profiles)
     changes = data.get(PROFILE_CHANGES)
     if changes is None:
         return usual
     if not isinstance(changes, dict):
         _warn("settings: '%s' skipped: it must be an object with a field for each profile", PROFILE_CHANGES)
         return usual
-    todo: JsonObject = {profile.name: {} for profile in usual}
+    todo: JsonObject = {profile.name: {} for profile in usual.usable}
     todo.update({name.strip(): change for name, change in changes.items()})
-    builtin = {profile.name: _profile_json(profile) for profile in usual}
-    entries: list[tuple[str, ProviderProfile | Exception]] = []
+    builtin = {profile.name: _profile_json(profile) for profile in usual.usable}
+    entries: list[_Entry] = []
     for name, change in todo.items():
         if change is None:
             continue
         try:
             if not isinstance(change, dict):
                 raise ValueError("a provider profile must be an object")
-            entries.append((repr(name), _profile_v2({**builtin.get(name, {}), **change, "name": name})))
+            profile = _profile_v2({**builtin.get(name, {}), **change, "name": name})
+            entries.append((repr(name), name, profile))
         except ValueError as exc:
-            entries.append((repr(name), exc))
+            entries.append((repr(name), name, exc))
     profiles = _collect_profiles(entries)
-    if not profiles:
+    if not profiles.usable:
         _warn("settings: '%s' leaves no provider profile; using the default profiles", PROFILE_CHANGES)
-    return profiles or usual
+    return profiles if profiles.usable else replace(profiles, usable=usual.usable)
 
 
 def _mcp_server(raw: JsonValue) -> McpServerConfig:
@@ -1108,18 +1135,32 @@ def _budgets(value: JsonValue) -> AgentBudgets:
         return defaults
 
 
-def _collect_profiles(entries: list[tuple[str, ProviderProfile | Exception]]) -> tuple[ProviderProfile, ...]:
-    profiles: list[ProviderProfile] = []
-    names: set[str] = set()
-    for label, result in entries:
+_Entry = tuple[str, str, ProviderProfile | Exception]
+"""A profile of the file: what the log calls it, its name, and what became of it."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Profiles:
+    """``usable``, and the name of each one that is not, with why. ``first`` is the first of all of them."""
+
+    usable: tuple[ProviderProfile, ...]
+    skipped: tuple[tuple[str, str], ...] = ()
+    first: str = ""
+
+
+def _collect_profiles(entries: list[_Entry]) -> _Profiles:
+    profiles: dict[str, ProviderProfile] = {}
+    skipped: dict[str, str] = {}
+    for label, name, result in entries:
         if isinstance(result, Exception):
             _warn("settings: provider profile %s skipped: %s", label, result)
-        elif result.name in names:
+            skipped.setdefault(name, str(result))
+        elif result.name in profiles:
             _warn("settings: duplicate provider profile %r skipped", result.name)
         else:
-            names.add(result.name)
-            profiles.append(result)
-    return tuple(profiles)
+            profiles[result.name] = result
+    unusable = tuple((name, why) for name, why in skipped.items() if name not in profiles)
+    return _Profiles(tuple(profiles.values()), unusable, entries[0][1] if entries else "")
 
 
 def _collect_servers(raw: JsonValue) -> tuple[tuple[McpServerConfig, ...], JsonValue]:
@@ -1210,6 +1251,31 @@ def _fix_python_commas(text: str) -> str:
     return fixed
 
 
+def _is_no_to_python(name: str, value: JsonValue) -> bool:
+    """Whether a field that LM Chat does not have can be a no to Python: ``Allow-Python: false``."""
+    letters = re.sub(r"[\W_]+", "", name).lower()
+    if "python" not in letters and not get_close_matches(letters, ("allowpython",), cutoff=0.8):
+        return False
+    yes = not letters.startswith(("block", "deny", "disable", "forbid", "no", "without"))
+    return value is not yes
+
+
+def _python(data: JsonObject) -> bool:
+    """``allow_python``, or the field of 2.1 for the same in a file without it. On without both.
+
+    Who writes a no with a mistake in the name, such as ``Allow-Python``, still means no.
+    """
+    if "allow_python" in data:
+        return _is_on(data, "allow_python", not_valid=False)
+    for name, value in data.items():
+        if name != _OLD_PYTHON and _is_no_to_python(name, value):
+            _warn(
+                "settings: there is no field %r; it is read as a no to 'allow_python', so Python is off", name
+            )
+            return False
+    return _is_on(data, _OLD_PYTHON, default=True, not_valid=False)
+
+
 def _stage_changes(data: JsonObject) -> StageChanges:
     """``stage_changes``. As in ``approval_rule``, nothing is guessed: what is not valid asks."""
     value = data.get("stage_changes", StageChanges.ASK.value)
@@ -1240,20 +1306,22 @@ def activity_log(value: JsonValue, name: str) -> ActivityLog | None:
     return None
 
 
-def _finish(
-    profiles: tuple[ProviderProfile, ...], active: str, data: JsonObject, budgets: AgentBudgets
-) -> AppSettings:
+def _finish(own: _Profiles, active: str, data: JsonObject, budgets: AgentBudgets) -> AppSettings:
+    profiles, skipped_profiles = own.usable, dict(own.skipped)
     if not profiles:
         if data.keys() - _NOT_ABOUT_PROFILES:  # else the user did not try to add one
             _warn("settings: no valid provider profile; using the default profiles")
-        profiles = _changed_builtin_profiles(data)
+        builtin = _changed_builtin_profiles(data)
+        # Not the built-in one with the name of one that has a mistake: it can be another server.
+        others = tuple(profile for profile in builtin.usable if profile.name not in skipped_profiles)
+        profiles, skipped_profiles = others or builtin.usable, {**dict(builtin.skipped), **skipped_profiles}
+        own = own if own.skipped else builtin
     elif data.get(PROFILE_CHANGES) is not None:
         _warn("settings: '%s' is not used, because the file has its own profiles", PROFILE_CHANGES)
-    fallback = profiles[0].name
-    if active not in {p.name for p in profiles}:
-        if active:
-            _warn("settings: active profile %r is not defined; using %r", active, fallback)
-        active = fallback
+    if not active:
+        active = own.first if own.first in skipped_profiles else profiles[0].name
+    elif active not in {p.name for p in profiles} and active not in skipped_profiles:
+        _warn("settings: active profile %r is not defined", active)
     servers, skipped = _collect_servers(data.get("mcp_servers"))
     rule = approval_rule(
         data.get("approval_without_window", ApprovalRule.DENY_ALL.value), "'approval_without_window'"
@@ -1264,28 +1332,29 @@ def _finish(
         servers,
         budgets,
         skipped,
-        allow_python_in_kit=_is_on(data, "allow_python_in_kit"),
         approval_without_window=rule,
         activity_log=activity_log(data.get("activity_log"), "'activity_log'"),
         activity_detail=_is_on(data, "activity_detail"),
         live_server=_live_server(data),
         stage_changes=_stage_changes(data),
-        allow_python=_is_on(data, "allow_python"),
+        allow_python=_python(data),
         use_mcp_servers=_is_on(data, "use_mcp_servers", default=True, not_valid=False),
         mcp_start_timeout_s=_start_timeout(data),
         file_server=_file_server(data),
         save_history=_is_on(data, "save_history", default=True),
+        skipped_profiles=tuple(skipped_profiles.items()),
     )
 
 
 def _from_v2(data: JsonObject) -> AppSettings:
-    entries: list[tuple[str, ProviderProfile | Exception]] = []
+    entries: list[_Entry] = []
     raw_profiles = data.get("profiles")
     for number, raw in enumerate(raw_profiles if isinstance(raw_profiles, list) else [], start=1):
+        name = _str(raw.get("name")).strip() if isinstance(raw, dict) else ""
         try:
-            entries.append((f"#{number}", _profile_v2(raw)))
+            entries.append((f"#{number}", name, _profile_v2(raw)))
         except ValueError as exc:
-            entries.append((f"#{number}", exc))
+            entries.append((f"#{number}", name, exc))
     return _finish(
         _collect_profiles(entries),
         _str(data.get("active_profile")),
@@ -1336,29 +1405,31 @@ def _v1_active(value: str, names: set[str]) -> str:
     if value in names:
         return value
     clean = value.lower().strip()
+    if clean in _V1_CLUSTER_KEYS:  # the loader takes it out, so it is no choice of the user any more
+        return ""
     alias = _V1_ALIASES.get(clean) or _V1_ALIASES.get(clean.replace(" ", "_"))
     return alias if alias is not None else value
 
 
-def _v1_profiles(data: JsonObject) -> tuple[ProviderProfile, ...]:
+def _v1_profiles(data: JsonObject) -> _Profiles:
     providers = data.get("providers")
-    entries: list[tuple[str, ProviderProfile | Exception]] = []
+    entries: list[_Entry] = []
     if isinstance(providers, dict):
         for name, raw in providers.items():
             if not isinstance(raw, dict):
-                entries.append((repr(name), ValueError("a provider profile must be an object")))
+                entries.append((repr(name), name, ValueError("a provider profile must be an object")))
                 continue
             if _v1_is_cluster(name, cast("JsonObject", raw)):
                 continue
             try:
-                entries.append((repr(name), _v1_profile(name, cast("JsonObject", raw))))
+                entries.append((repr(name), name, _v1_profile(name, cast("JsonObject", raw))))
             except ValueError as exc:
-                entries.append((repr(name), exc))
+                entries.append((repr(name), name, exc))
     return _collect_profiles(entries)
 
 
 def _from_v1(data: JsonObject) -> AppSettings:
     _LOG.info("settings: reading the v1 format")
     profiles = _v1_profiles(data)
-    active = _v1_active(_str(data.get("default_provider")), {p.name for p in profiles})
+    active = _v1_active(_str(data.get("default_provider")), {p.name for p in profiles.usable})
     return _finish(profiles, active, data, _budgets(data.get("budgets")))

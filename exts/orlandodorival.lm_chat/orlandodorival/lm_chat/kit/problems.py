@@ -6,11 +6,13 @@
 there are and what "Try again" does is decided there and in ``app.chat``, without Kit, where pytest covers it.
 
 A card is text that wraps, so it needs no width. "Open settings" is there only if a setting can help and if
-somebody gave it something to do.
+somebody gave it something to do. The buttons come into sight with the card, and when its details unfold if
+there is room for all of it (``_sight``).
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any
@@ -20,6 +22,7 @@ from omni import ui
 from ..app.panel_state import Tab
 from ..app.problems import Problem, Retry
 from ._display import displayable
+from ._sight import Drawn, TooHigh
 
 _PADDING = 12
 _GAP = 8
@@ -36,54 +39,90 @@ def _text(text: str, name: str, identifier: str) -> None:
     )
 
 
+def _nothing(_problem: Problem) -> None:
+    """What "Try again" does once nobody listens."""
+
+
+def _stay(_card: Drawn, _too_high: TooHigh) -> None:
+    """Where the chat scrolls to once it is gone."""
+
+
 class ProblemCards:
     """A card for each problem, created in the current omni.ui container. None: it takes no room.
 
-    ``try_again`` gets the problem of the card, and ``open_settings`` the tab with what can help.
+    ``try_again`` gets the problem of the card, and ``open_settings`` the tab with what can help. ``bring``
+    scrolls the chat to a card (``IntoSight.bring``).
     """
 
     def __init__(
-        self, try_again: Callable[[Problem], None], open_settings: Callable[[Tab], None] | None
+        self,
+        try_again: Callable[[Problem], None],
+        open_settings: Callable[[Tab], None] | None,
+        bring: Callable[[Drawn, TooHigh], None],
     ) -> None:
         self._try_again = try_again
         self._open_settings = open_settings
+        self._bring = bring
         self._problems: tuple[Problem, ...] = ()
-        self._last: Any = None  # the last widget of the last card
-        # A Frame rebuilds on the next layout, so a click on a button of a card can take the card away. It is
-        # never hidden, because then it may not rebuild, and keep the old cards.
-        self._frame = ui.Frame(height=0, build_fn=self._build)
+        self._cards: list[Any] = []  # their widgets, one for each problem
+        self._is_new = False  # nobody has scrolled to the last one
+        self._drawing: asyncio.Handle | None = None
+        # No Frame with a build_fn: omni.ui builds one only where the user can see it, and the end of a long
+        # chat is out of sight. So a card would not be there for ``bring``, nor for the user.
+        self._column = ui.VStack(height=0, spacing=10)
 
     @property
-    def shown(self) -> bool:
-        """Whether there is a card."""
-        return bool(self._problems)
+    def shown(self) -> tuple[Problem, ...]:
+        """The problems that have a card."""
+        return self._problems
 
     def show(self, problems: Sequence[Problem]) -> None:
-        """Draw ``problems`` in place of what was there, and scroll to the end."""
+        """Draw ``problems`` in place of what was there, and scroll to the end.
+
+        Not at once: this can come from the click on a button of a card, and omni.ui takes nothing away from
+        what it is drawing.
+        """
         self._problems = tuple(problems)
-        self._last = None
-        self._frame.rebuild()
+        self._cards.clear()
+        if self._drawing is None:
+            self._drawing = asyncio.get_event_loop().call_soon(self._draw)
 
     def scroll_here(self) -> None:
-        """Bring the buttons of the last card into view. One that is not drawn yet does it by itself."""
-        if self._last is not None:
-            self._last.scroll_here_y(1.0)
+        """Bring the last card into view, with its buttons. One that is not drawn yet does it by itself."""
+        if self._cards:
+            self._bring(self._cards[-1], TooHigh.END)
 
     def destroy(self) -> None:
-        """Let go of the callbacks, which refer back to this object and would keep the widgets alive."""
+        """Let go of the callbacks: those of the widgets refer to this object, and its own to the window."""
+        if self._drawing is not None:
+            self._drawing.cancel()
+            self._drawing = None
         self._problems = ()
-        self._last = None
-        self._frame.destroy()
+        self._cards.clear()
+        self._column.destroy()
+        self._try_again, self._open_settings, self._bring = _nothing, None, _stay
 
-    def _build(self) -> None:
-        # Also with no card: a Frame has one child, and what is built takes the place of the one before.
-        with ui.VStack(height=0, spacing=10):
-            for problem in self._problems:
-                self._build_card(problem)
-        self.scroll_here()
+    def _draw(self) -> None:
+        self._drawing = None
+        self._column.clear()
+        self._column.visible = bool(self._problems)  # else omni.ui may keep the room of the cards before
+        self._is_new = bool(self._problems)
+        with self._column:
+            for number, problem in enumerate(self._problems):
+                self._draw_card(number, problem)
 
-    def _build_card(self, problem: Problem) -> None:
-        with ui.ZStack(height=0, identifier="lm_chat_problem"):
+    def _on_size(self) -> None:
+        """A card has a size now, or another one. None has one while the user is in the settings."""
+        if self._is_new:
+            self._is_new = False
+            self.scroll_here()
+
+    def _draw_card(self, number: int, problem: Problem) -> None:
+        card = ui.ZStack(
+            height=0, identifier="lm_chat_problem", computed_content_size_changed_fn=self._on_size
+        )
+        self._cards.append(card)
+        with card:
             ui.Rectangle(name="problem")
             with ui.VStack(height=0):
                 ui.Spacer(height=_PADDING)
@@ -93,22 +132,27 @@ class ProblemCards:
                         _text(problem.text, "problem", "lm_chat_problem_text")
                         if problem.note:
                             _text(problem.note, "problem", "lm_chat_problem_note")
-                        with ui.CollapsableFrame(
+                        details = ui.CollapsableFrame(
                             "Details",
                             name="problem",
                             collapsed=True,
                             height=0,
                             identifier="lm_chat_problem_fold",
-                        ):
+                        )
+                        details.set_collapsed_changed_fn(partial(self._on_details, number))
+                        with details:
                             _text(problem.detail, "problem_detail", "lm_chat_problem_detail")
-                        self._build_buttons(problem)
+                        self._draw_buttons(problem)
                     ui.Spacer(width=_PADDING)
                 ui.Spacer(height=_PADDING)
 
-    def _build_buttons(self, problem: Problem) -> None:
+    def _on_details(self, number: int, _collapsed: bool) -> None:
+        if number < len(self._cards):  # else other cards are about to take its place
+            self._bring(self._cards[number], TooHigh.STAY)
+
+    def _draw_buttons(self, problem: Problem) -> None:
         tab, open_settings = problem.fix, self._open_settings
-        self._last = row = ui.HStack(height=30, spacing=_GAP)
-        with row:
+        with ui.HStack(height=30, spacing=_GAP):
             ui.Spacer()
             if tab is not None and open_settings is not None:
                 ui.Button(

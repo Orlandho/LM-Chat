@@ -12,8 +12,8 @@ model choice, ``ToolCallingAgentLoop``) is built here, in this order:
        MCP servers, so that a model that is not there yet costs one request and starts no process:
        ``app.connection`` tries again and again. A profile that names its model costs no request here, so
        that a command line starts as fast as it can (``Services.unasked``);
-    3. tools: typed scene tools, ``run_python`` when an executor is given and the setting
-       ``allow_python`` or ``allow_python_in_kit`` is on, the host's ``extra_tools``, then the
+    3. tools: typed scene tools, ``run_python`` when an executor is given, the setting
+       ``allow_python`` is on and there is a gate, the host's ``extra_tools``, then the
        tools of every enabled MCP server (``McpHub.start``, awaited here, so a host that runs
        ``build_services`` in a task never blocks on server start-up). With ``use_mcp_servers`` off
        no server starts, and each one has ``mcp_start_timeout_s`` to start. A host where a person
@@ -44,9 +44,9 @@ from ..agent.approval import ApprovalGate, RuleApproval, StageChanges
 from ..agent.events import AgentEvent
 from ..agent.loop import AgentLoop, AgentSettings
 from ..agent.tool_calling_loop import ToolCallingAgentLoop
-from ..domain.errors import ConfigError, ProviderError, ProviderErrorKind
+from ..domain.errors import ProviderError, ProviderErrorKind
 from ..domain.messages import Message
-from ..providers.base import ChatProvider, ProviderConfig
+from ..providers.base import ChatProvider, ProviderConfig, is_own_server
 from ..providers.presets import create_provider
 from ..scene.gateway import SceneGateway
 from ..tools.base import Tool
@@ -55,7 +55,8 @@ from ..tools.run_python import CodeExecutor, RunPythonTool
 from ..tools.scene_tools import make_scene_tools
 from .activity import ActivityRecord, known_secrets
 from .settings import ActivityLog, AppSettings, ProviderProfile
-from .status import StatusProbe
+from .slow_answer import SlowAnswers
+from .status import NoModelsError, StatusProbe, can_chat
 
 _LOG = logging.getLogger(__name__)
 
@@ -70,7 +71,11 @@ def kit_system_prompt(*, python: bool, window: bool = True) -> str:
     Without a ``window``, turning it on does not help, because nobody can approve the code.
     """
     if python:
-        python_line = "Use run_python only when no typed tool fits."
+        python_line = (
+            "Use run_python for what they cannot do: animation, physics, or code that runs on each frame, "
+            "so that a scene moves or reacts. When the user asks for that, run the code yourself, and do not "
+            "say that it works before a run without an error."
+        )
     elif not window:
         python_line = (
             "Python code cannot run here, because there is no window where the user could approve it. If "
@@ -127,8 +132,8 @@ class Services:
     asks the user: ``ChatController.attach`` gives it to the gate's ``SessionApproval``. It is ASK
     where there is no gate, because another setting decides there. ``notice`` is what the user has to
     know about this connection, if anything. ``unasked``: the profile names its model, so nobody asked its
-    server for anything yet, and it can be off. A host that tells the user that it is ready has to ask first
-    (``StatusProbe.unreachable``), as ``app.connection`` does.
+    server for anything yet, and it can be off, or not have that model. A host that tells the user that it is
+    ready has to ask first (``StatusProbe.look``), as ``app.connection`` does.
 
     ``with_settings`` gives the services with the limits and the approvals of other settings, between two
     turns. They have the same ``resources``, so what was there before is not closed. What needs another
@@ -137,6 +142,8 @@ class Services:
 
     ``refuses_temperature`` says whether the model refused that temperature of the profile with that name,
     since this connection was made. Such a one is not sent again, with other settings neither.
+
+    ``slow_answers`` tells the host that sets its ``on_slow`` when the model takes long to start an answer.
     """
 
     loop: AgentLoop
@@ -150,6 +157,7 @@ class Services:
     unasked: bool = False
     with_settings: Callable[[AppSettings], Services] | None = None
     refuses_temperature: Callable[[str, float], bool] = lambda _profile, _temperature: False
+    slow_answers: SlowAnswers = field(default_factory=SlowAnswers)
 
     @property
     def tool_names(self) -> tuple[str, ...]:
@@ -158,10 +166,6 @@ class Services:
         Not fixed: an MCP server that starts late adds its own.
         """
         return self.list_tool_names()
-
-
-class NoModelsError(ConfigError):
-    """The provider answers and lists no model, and the profile names none. One can appear later."""
 
 
 class _LoopWithMcp(AgentLoop):
@@ -208,18 +212,20 @@ async def close_resources(resources: Iterable[AsyncClosable]) -> None:
 
 
 async def choose_model(provider: ChatProvider, profile: ProviderProfile) -> str:
-    """The profile's model, else the first one the provider lists.
+    """The profile's model, else the first one the provider lists that can chat, as far as its name says.
 
     Raises:
-        NoModelsError: the profile names no model and the provider lists none.
+        NoModelsError: the profile names no model and the provider lists none that can chat.
         ProviderError: the model list could not be fetched.
     """
     if profile.default_model:
         return profile.default_model
     models = await provider.list_models()
-    if not models:
-        raise NoModelsError(f"provider profile {profile.name!r} lists no models")
-    return models[0].id
+    chats = [entry.id for entry in models if can_chat(entry.id)]
+    if not chats:
+        what = "lists no models that can chat" if models else "lists no models"
+        raise NoModelsError(f"provider profile {profile.name!r} {what}")
+    return chats[0]
 
 
 async def build_tools(
@@ -300,9 +306,9 @@ async def build_services(
     ``approval`` None says that there is nobody to ask: ``settings.approval_without_window`` decides,
     and it is read here, once. With a gate, that setting does nothing: the gate decides, with
     ``Services.stage_changes``.
-    ``executor`` is Kit's. It is used only when ``settings.allow_python`` or
-    ``settings.allow_python_in_kit`` is on: the check is here, and not in the host, so that tests
-    without Kit cover it.
+    ``executor`` is Kit's. It is used only when ``settings.allow_python`` is on and there is a gate, because
+    nobody else could approve the code: the check is here, and not in the host, so that tests without Kit
+    cover it.
     ``system_prompt`` None is ``kit_system_prompt`` for the tools offered. ``extra_tools``
     are host-specific tools offered after the scene tools and ``run_python`` (the CLI passes
     its own ``run_python`` this way). ``sleep`` waits before the agent retries a request.
@@ -318,11 +324,12 @@ async def build_services(
     profile = settings.profile()
     key_problem = profile.key_status(environ).problem
     resources: list[AsyncClosable] = []
-    python = executor if settings.allow_python or settings.allow_python_in_kit else None
+    python = executor if settings.allow_python and approval is not None else None
     if system_prompt is None:
         system_prompt = kit_system_prompt(python=python is not None, window=approval is not None)
+    config = profile.resolved_config(environ)
     try:
-        provider = provider_factory(profile.resolved_config(environ))
+        provider = provider_factory(config)
         resources.append(provider)
         try:
             model = await choose_model(provider, profile)
@@ -347,6 +354,7 @@ async def build_services(
             environ=environ,
             notice=key_problem,
             unasked=bool(profile.default_model),
+            has_key=bool(config.api_key or config.extra_headers),
         )
         return connected.services(settings)
     except BaseException:
@@ -374,7 +382,9 @@ class _Connected:
     environ: Mapping[str, str] | None
     notice: str
     unasked: bool
+    has_key: bool
     refused_temperatures: set[float] = field(default_factory=set[float])
+    slow_answers: SlowAnswers = field(default_factory=SlowAnswers)
 
     def services(self, settings: AppSettings) -> Services:
         """See ``Services.with_settings``."""
@@ -390,7 +400,7 @@ class _Connected:
         )
         gate = self.approval or RuleApproval(settings.approval_without_window)
         record = activity_record(settings, self.model, self.activity_log, self.environ)
-        watched = record.watch_provider(self.provider)
+        watched = record.watch_provider(self.slow_answers.watch(self.provider))
 
         def build_loop(tools: Sequence[Tool]) -> AgentLoop:
             is_refused = agent_settings.temperature in refused
@@ -418,10 +428,17 @@ class _Connected:
             resources=(self.provider,) if hub is None else (hub, self.provider),
             list_tool_names=list_names,
             model=self.model,
-            status=StatusProbe(self.provider, self.model, hub),
+            status=StatusProbe(
+                self.provider,
+                self.model,
+                hub,
+                own_server=is_own_server(profile.config.base_url),
+                has_key=self.has_key,
+            ),
             stage_changes=StageChanges.ASK if self.approval is None else settings.stage_changes,
             notice=self.notice,
             unasked=self.unasked,
             with_settings=self.services,
             refuses_temperature=lambda name, value: name == profile.name and value in refused,
+            slow_answers=self.slow_answers,
         )

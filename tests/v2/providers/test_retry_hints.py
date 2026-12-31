@@ -8,11 +8,20 @@ Also the words that must not turn an error into another one (LMCHAT-84).
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 
 import pytest
 
-from orlandodorival.lm_chat.domain import JsonObject, JsonValue, ProviderErrorKind
-from orlandodorival.lm_chat.providers._http import failure_from_error_payload, failure_from_status
+from orlandodorival.lm_chat.domain import JsonObject, JsonValue, ProviderErrorCause, ProviderErrorKind
+from orlandodorival.lm_chat.providers import _http
+from orlandodorival.lm_chat.providers._http import (
+    failure_from_error_payload,
+    failure_from_status,
+    to_provider_error,
+    to_stream_error,
+)
+
+NOW = datetime(2026, 12, 21, 9, 59, 29, 500_000, tzinfo=UTC)
 
 
 def _gemini(delay: str) -> str:
@@ -26,7 +35,17 @@ def _gemini(delay: str) -> str:
         ("37", "{}", 37.0),
         ("0.5", "", 0.5),
         ("0", "{}", 0.0),
-        ("Mon, 21 Dec 2026 10:00:00 GMT", "{}", None),
+        ("Mon, 21 Dec 2026 10:00:00 GMT", "{}", 31.0),  # 30.5 s, rounded up
+        ("Mon, 21 Dec 2026 11:00:00 +0100", "{}", 31.0),
+        ("Monday, 21-Dec-26 10:00:00 GMT", "{}", 31.0),
+        ("Mon Dec 21 10:00:00 2026", "{}", 31.0),  # no zone: UTC
+        ("Mon, 21 Dec 2026 10:00:00 GMT", _gemini("37s"), 31.0),
+        ("Mon, 21 Dec 2026 09:59:29 GMT", "{}", None),  # in the past
+        ("Sun Nov  6 08:49:37 1994", "{}", None),
+        ("Sun Nov  6 08:49:37 1994", _gemini("37s"), 37.0),
+        ("Mon, 32 Dec 2026 10:00:00 GMT", "{}", None),
+        ("Mon, 21 Dec 2026 10:00:00 +99999999999999", "{}", None),
+        ("tomorrow", "{}", None),
         ("-3", "{}", None),
         ("", _gemini("37s"), 37.0),
         ("", _gemini("37.250s"), 37.25),
@@ -36,7 +55,10 @@ def _gemini(delay: str) -> str:
         ("", "not json", None),
     ],
 )
-def test_the_wait_that_the_server_asks_for(header: str, body: str, wait: float | None) -> None:
+def test_the_wait_that_the_server_asks_for(
+    monkeypatch: pytest.MonkeyPatch, header: str, body: str, wait: float | None
+) -> None:
+    monkeypatch.setattr(_http, "_utc_now", lambda: NOW)
     failure = failure_from_status(429, body, (), header)
     assert failure.retry_after_s == wait
     assert ("retry after" in failure.message) == (wait is not None)
@@ -61,7 +83,65 @@ def test_the_wait_that_the_server_asks_for(header: str, body: str, wait: float |
 def test_a_spend_cap_or_an_empty_balance_is_never_retryable(error: JsonObject) -> None:
     failure = failure_from_status(429, json.dumps({"error": error}), ())
     assert (failure.kind, failure.retryable) == (ProviderErrorKind.RATE_LIMIT, False)
-    assert not failure_from_error_payload(error, ()).retryable  # the same inside a 200 stream
+    in_a_stream = failure_from_error_payload(error, ())
+    assert not in_a_stream.retryable
+    for found in (failure, in_a_stream):
+        assert to_stream_error(found).cause is ProviderErrorCause.NO_CREDIT
+        assert to_provider_error(found).cause is ProviderErrorCause.NO_CREDIT
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [
+        (402, {"message": "Insufficient Balance"}),
+        (
+            400,
+            {"type": "invalid_request_error", "message": "Your credit balance is too low to use it"},
+        ),
+    ],
+)
+def test_an_empty_balance_has_its_cause_with_any_status(status: int, error: JsonObject) -> None:
+    failure = failure_from_status(status, json.dumps({"error": error}), ())
+    assert (failure.cause, failure.retryable) == (ProviderErrorCause.NO_CREDIT, False)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_key_that_may_not_do_this_has_that_cause(status: int) -> None:
+    """LMCHAT-167. OpenAI says it with either status, and another key is not what is missing."""
+    error = {"message": "You have insufficient permissions for this operation.", "code": "missing_scope"}
+    failure = failure_from_status(status, json.dumps({"error": error}), ())
+    assert (failure.kind, failure.cause) == (ProviderErrorKind.AUTH, ProviderErrorCause.NOT_ALLOWED)
+
+
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        (400, "registry.ollama.ai/library/gemma:2b does not support tools"),
+        (400, "Function calling is not enabled for models/gemma-3-27b-it"),
+        (404, 'No endpoints found that support tool use. Try disabling "apply_scene_ops".'),
+        (404, "No endpoints found that support the provided 'tool_choice' value."),
+        (400, '"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set'),
+    ],
+)
+def test_a_model_that_cannot_use_tools_has_that_cause(status: int, message: str) -> None:
+    """LMCHAT-167. The request is right, and another model helps."""
+    failure = failure_from_status(status, json.dumps({"error": {"message": message}}), ())
+    assert failure.cause is ProviderErrorCause.NO_TOOLS
+
+
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        (400, "invalid schema for tool apply_scene_ops"),
+        (404, "The model gemma does not exist"),
+        (400, "Invalid 'messages[1].content': 'Draw the spending limit and the credit balance'"),
+        (400, "Unknown name: 'missing scopes: none'"),
+        (401, "Incorrect API key provided"),
+        (500, "gemma:2b does not support tools"),  # the server broke: nobody knows what is so
+    ],
+)
+def test_other_errors_have_no_cause(status: int, message: str) -> None:
+    assert failure_from_status(status, json.dumps({"error": {"message": message}}), ()).cause is None
 
 
 def test_a_plain_rate_limit_inside_a_stream_is_retryable() -> None:

@@ -99,7 +99,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator, Iterable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable
 from contextlib import aclosing
 from dataclasses import dataclass, replace
 from http import HTTPStatus
@@ -154,6 +154,9 @@ _FINISH_REASONS = {
 _CONTEXT_KEYS = ("context_length", "max_context_length", "context_window", "max_model_len")
 
 _OLLAMA_LOADED = "../api/ps"  # next to the "/v1" of the base URL
+# ``owned_by`` of Ollama's own models in ``GET /v1/models``; that of another author is their name:
+# https://docs.ollama.com/api/openai-compatibility (read on 2026-12-30).
+_OLLAMA_OWNER = "library"
 _WINDOW_WAIT_S = 3.0  # the user waits for this after an answer that was cut
 
 _NO_ANSWER = "(This turn ended without an answer.)"
@@ -339,8 +342,10 @@ class _CallAcc:
 class _OpenAIParser(StreamParser):
     """Accumulates ``chat.completion.chunk`` events into one assistant message."""
 
-    def __init__(self, secrets: tuple[str, ...]) -> None:
+    def __init__(self, secrets: tuple[str, ...], names_its_model: Callable[[], bool]) -> None:
         self._secrets = secrets
+        self._names_its_model = names_its_model
+        self._model = ""
         self._id_prefix = f"call_{uuid4().hex[:12]}_"  # for calls without an id; unique per response
         self._text: list[str] = []
         self._reasoning: list[str] = []
@@ -358,6 +363,8 @@ class _OpenAIParser(StreamParser):
         if error is not None:  # an explicit "error": null is not an error
             raise failure_from_error_payload(error, self._secrets)
         self._read_usage(chunk)
+        if isinstance(model := chunk.get("model"), str):
+            self._model = model
         choices = as_list(chunk.get("choices"))
         if not choices:
             return []
@@ -446,7 +453,7 @@ class _OpenAIParser(StreamParser):
             finish = FinishReason.TOOL_CALLS  # some servers report "stop" alongside tool calls
         if finish is FinishReason.LENGTH and not (message.content or calls):
             raise output_limit_failure(self._usage)
-        return Done(message, finish, self._usage)
+        return Done(message, finish, self._usage, self._model if self._names_its_model() else "")
 
     def _complete(self, slot: int, acc: _CallAcc) -> ToolCall:
         if not acc.name:
@@ -473,6 +480,7 @@ class OpenAICompatProvider(ChatProvider):
         if config.api_key:
             headers["Authorization"] = f"Bearer {config.api_key}"
         self._http = HttpClient(config, headers)
+        self._in_lm_studio = False  # as far as its lists said by now
 
     def __repr__(self) -> str:
         return f"OpenAICompatProvider(base_url={redact_url(self._config.base_url)!r})"
@@ -522,7 +530,7 @@ class OpenAICompatProvider(ChatProvider):
             _LOG.info("%r refuses stream_options: token usage will be unknown", self)
 
     def _send(self, request: ChatRequest, dialect: _Dialect) -> AsyncGenerator[StreamEvent, None]:
-        parser = _OpenAIParser(self._http.secrets)
+        parser = _OpenAIParser(self._http.secrets, lambda: self._in_lm_studio)
         return stream_events(
             self._http, self._config, "chat/completions", build_body(request, dialect), parser
         )
@@ -544,9 +552,11 @@ class OpenAICompatProvider(ChatProvider):
             if isinstance(model_id, str) and prefix and model_id.startswith(prefix):
                 model_id = model_id[len(prefix) :]
             if isinstance(model_id, str) and model_id:
-                in_lm_studio = entry.get("owned_by") == lm_studio.OWNER
+                owner = entry.get("owned_by")
                 name, length = _display_name(entry), _context_length(entry)
-                models.append(ModelInfo(model_id, name, length, in_lm_studio))
+                in_lm_studio, in_ollama = owner == lm_studio.OWNER, owner == _OLLAMA_OWNER
+                models.append(ModelInfo(model_id, name, length, in_lm_studio, in_ollama))
+                self._in_lm_studio = self._in_lm_studio or in_lm_studio
         return tuple(models)
 
     async def context_window(self, model: str) -> int | None:
@@ -577,7 +587,9 @@ class OpenAICompatProvider(ChatProvider):
             payload = await self._http.get_json(lm_studio.MODELS)
         except HttpFailure:
             return None
-        return _window_of(as_list(payload.get("models")), model)
+        loaded = as_list(payload.get("models"))
+        self._in_lm_studio = self._in_lm_studio or bool(loaded)
+        return _window_of(loaded, model)
 
     async def _catalog_window(self, model: str) -> int | None:
         """What the catalog says. That of a cloud is kept: it can be long, and nobody loads models there."""

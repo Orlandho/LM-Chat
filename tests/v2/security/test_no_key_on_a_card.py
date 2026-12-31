@@ -73,12 +73,17 @@ class Factory(ServiceFactory):
         return await build_services(self._settings, approval=approval, scene=None, environ={})
 
 
+def _cards(view: RecordingView) -> tuple[Problem, ...]:
+    """Every card, without a secret in any text of it."""
+    for problem in view.problems:
+        texts = f"{asdict(problem)}\n{problem!r}"
+        assert [secret for secret in SECRETS if secret in texts] == []
+        assert "[redacted]" in problem.detail
+    return view.problems
+
+
 def _the_card(view: RecordingView) -> Problem:
-    """The only card, without a secret in any text of it."""
-    (problem,) = view.problems
-    texts = f"{asdict(problem)}\n{problem!r}"
-    assert [secret for secret in SECRETS if secret in texts] == []
-    assert "[redacted]" in problem.detail
+    (problem,) = _cards(view)
     return problem
 
 
@@ -99,11 +104,13 @@ async def test_a_server_that_repeats_all_that_it_got(status: int, with_key: bool
         factory = Factory(address, status, model, with_key=with_key)
         await asyncio.wait_for(connection.connect(factory), TIMEOUT_S)
         if model:
-            assert _the_card(view).text.startswith("2 MCP servers did not start")
+            *of_the_server, of_mcp = _cards(view)
+            assert of_mcp.text.startswith("2 MCP servers did not start")
+            assert len(of_the_server) == (status == 401)  # its list of models needs the key too
             turn = controller.submit("Hello")
             assert turn is not None
             await asyncio.wait_for(turn, TIMEOUT_S)
-        card = _the_card(view)
+        card = _the_card(view)  # that of the turn takes the place of the others
         assert address in card.text
         assert "X-Gateway" in card.detail  # it did repeat them
     finally:

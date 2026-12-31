@@ -25,6 +25,7 @@ import selectors
 import socket
 import struct
 import sys
+from collections.abc import Callable
 from typing import Any, cast
 
 from aiohttp import web
@@ -34,7 +35,7 @@ from .limits import Limits
 from .messages import INTERNAL_ERROR, INVALID_REQUEST, RpcError, error_message
 from .port import Clock, LiveServerError, LiveStage, SystemClock
 from .protocol import Answer, McpProtocol
-from .security import LOOPBACK, Gatekeeper, Refusal
+from .security import LOOPBACK, NO_TOKEN, Gatekeeper, Refusal
 
 _LOG = logging.getLogger(__name__)
 
@@ -57,11 +58,13 @@ class LiveServer:
         port: int,
         limits: Limits | None = None,
         clock: Clock | None = None,
+        on_wrong_token: Callable[[], None] | None = None,
     ) -> None:
         """Check the settings. Nothing listens until ``start``.
 
         ``token`` is what clients must show (``security.new_token`` makes one), and it is not kept.
-        ``port`` is a TCP port of this computer; 0 lets the system choose a free one.
+        ``port`` is a TCP port of this computer; 0 lets the system choose a free one. ``on_wrong_token`` hears
+        of each client that sent another token, such as an old one, and is refused.
 
         Raises:
             LiveServerError: the port or the token cannot be used.
@@ -75,6 +78,7 @@ class LiveServer:
         self._clock = clock or SystemClock()
         self._lock = asyncio.Lock()
         self._running: _Running | None = None
+        self._on_wrong_token = on_wrong_token
 
     @property
     def port(self) -> int | None:
@@ -95,6 +99,7 @@ class LiveServer:
         async with self._lock:
             if self._running is None:
                 running = _Running(self._stage, self._gatekeeper, self._limits, self._clock)
+                running.on_wrong_token = self._on_wrong_token
                 await running.listen(self._wanted_port)
                 self._running = running
 
@@ -116,6 +121,7 @@ class _Running:
     def __init__(self, stage: LiveStage, gatekeeper: Gatekeeper, limits: Limits, clock: Clock) -> None:
         self.port = 0
         self.limits = limits
+        self.on_wrong_token: Callable[[], None] | None = None
         self._gatekeeper = gatekeeper
         self._calls = CallRunner(stage, clock, limits)
         self._protocol = McpProtocol(stage, self._calls, limits)
@@ -198,6 +204,8 @@ class _Running:
         """Answer one request. Any error in it is an answer too, and never a page of aiohttp."""
         refusal = self._gatekeeper.refusal(request.headers, self.port)
         if refusal is not None:
+            if refusal is NO_TOKEN and "Authorization" in request.headers and self.on_wrong_token is not None:
+                self.on_wrong_token()
             return _response(_refused(refusal), close=True)
         connection = cast("_Connection", request.protocol)
         connection.has_token = True

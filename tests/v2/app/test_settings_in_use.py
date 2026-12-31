@@ -45,7 +45,9 @@ PROFILE = ProviderProfile("P", ProviderConfig(ProviderKind.OPENAI_COMPAT, URL), 
 OTHER = replace(PROFILE, name="Other", default_model="m-2")
 FILES = McpServerConfig("files", "files-server", ("--root", "."), (("TOKEN", KEY),))
 DOCS = McpServerConfig("docs", "docs-server")
-USUAL = AppSettings((PROFILE,), "P")
+USUAL = AppSettings((PROFILE,), "P", allow_python=False)
+"""The settings of a user who turned Python off: it is on without the field, and here it is one more
+permission."""
 MORE = AppSettings(
     (PROFILE,),
     "P",
@@ -80,7 +82,6 @@ WAITS: dict[str, tuple[object, object]] = {
     "stage_changes": (StageChanges.DENY_ALL, StageChanges.APPROVE_WRITES),
     "approval_without_window": (ApprovalRule.DENY_ALL, ApprovalRule.APPROVE_WRITES),
     "allow_python": (False, True),
-    "allow_python_in_kit": (False, True),
 }
 """What allows less, and what allows more."""
 FROM_THE_START: dict[str, object] = {
@@ -94,7 +95,7 @@ def test_every_field_of_the_settings_says_when_a_change_counts() -> None:
     """Who adds a field to ``AppSettings`` has to say it in ``FELT``, and to try it here."""
     names = {field.name for field in fields(AppSettings)}
     assert set(FELT) == names
-    assert {*USED, *WAITS, *FROM_THE_START} == names
+    assert {*USED, *WAITS, *FROM_THE_START} == names - {"skipped_profiles"}  # why, and not what counts
     assert {name for name, felt in FELT.items() if felt is Felt.PERMISSION} == set(WAITS)
 
 
@@ -155,7 +156,7 @@ def _allowed(settings: AppSettings) -> tuple[object, ...]:
     return (
         settings.stage_changes,
         settings.approval_without_window,
-        settings.allow_python or settings.allow_python_in_kit,
+        settings.allow_python,
         frozenset(server for server in servers if server.enabled),
     )
 
@@ -220,7 +221,7 @@ def test_every_field_of_the_profile_in_use_counts_from_the_next_message(name: st
         changed = replace(PROFILE, config=config)
     else:
         changed = replace(PROFILE, **{name: PROFILE_FIELDS[name]})  # pyright: ignore[reportArgumentType]
-    now = AppSettings((changed,), changed.name)
+    now = replace(USUAL, profiles=(changed,), active_profile=changed.name)
     found = compare(USUAL, now, environ={"SOME_KEY": KEY})
     assert found.settings == now
     limits = ("context_window", "temperature", "max_output_tokens")
@@ -266,16 +267,23 @@ def test_a_profile_that_is_not_in_use_changes_without_a_word() -> None:
 def test_the_notice_names_the_model_the_profile_and_the_server(
     profile: ProviderProfile, environ: Mapping[str, str], said: str
 ) -> None:
-    found = compare(USUAL, AppSettings((PROFILE, profile), profile.name), environ=environ)
+    now = replace(USUAL, profiles=(PROFILE, profile), active_profile=profile.name)
+    found = compare(USUAL, now, environ=environ)
     assert found.news == f"The settings changed. LM Chat now uses {said}"
     assert not {"pw", "key=k", KEY, "\n"} & set(found.news.split())
 
 
-def test_python_is_one_permission_with_two_fields() -> None:
-    kit = replace(USUAL, allow_python_in_kit=True)
-    everywhere = replace(USUAL, allow_python=True)
-    for before, now in ((kit, everywhere), (everywhere, kit)):
-        assert _compare(before, now) == Comparison(now)
+@pytest.mark.parametrize("on", [True, False])
+def test_nothing_is_said_of_python_where_nobody_can_be_asked(on: bool) -> None:
+    """There is none there, whatever the settings say, so no other connection is needed for it either."""
+    before, now = replace(USUAL, allow_python=not on), replace(USUAL, allow_python=on)
+    assert _compare(before, now, asks=False) == Comparison(before)
+    assert _compare(before, now) != Comparison(before)  # with somebody to ask, it is a permission
+    more = replace(now, budgets=AgentBudgets(max_tool_rounds=3), mcp_servers=(FILES,))
+    found = _compare(replace(before, mcp_servers=(FILES, DOCS)), more, asks=False)
+    assert found.lost == ('MCP server "docs" is stopped: it is off, gone or changed in the settings.',)
+    assert (found.waiting, found.reconnect) == ((), True)
+    assert found.news == "The settings changed. The new limits count from now on."
 
 
 @pytest.mark.parametrize("asks", [True, False])
@@ -298,8 +306,7 @@ def _some_settings(random_: random.Random) -> AppSettings:
         use_mcp_servers=random_.random() < 0.8,
         stage_changes=random_.choice(list(StageChanges)),
         approval_without_window=random_.choice(list(ApprovalRule)),
-        allow_python=random_.random() < 0.6,
-        allow_python_in_kit=random_.random() < 0.3,
+        allow_python=random_.random() < 0.7,
     )
 
 
@@ -322,7 +329,7 @@ def test_without_a_click_no_sequence_of_files_gives_back_what_one_of_them_took(s
             assert got[0] is expected_rule
         else:
             assert (got[1] is ApprovalRule.APPROVE_WRITES) is everywhere
-        assert got[2] is all(python)
+        assert got[2] is (all(python) if asks else python[0])  # with nobody to ask, no Python to give back
         assert got[3] == frozenset.intersection(*servers)  # type: ignore[arg-type]
 
 
@@ -335,9 +342,9 @@ def store(tmp_path: Path) -> SettingsStore:
 
 
 def _write(store: SettingsStore, **more: object) -> None:
-    """The settings file with the profile P and ``more``."""
+    """The settings file with the profile P and ``more``. Python is off in it, unless ``more`` says so."""
     profile = {"name": "P", "base_url": URL, "default_model": "m-1"}
-    data = {"schema_version": 2, "active_profile": "P", "profiles": [profile], **more}
+    data = {"schema_version": 2, "active_profile": "P", "profiles": [profile], "allow_python": False, **more}
     store.path.write_text(json.dumps(data), encoding="utf-8")
 
 
@@ -409,7 +416,7 @@ def test_a_broken_file_changes_nothing_and_is_told_once_until_it_is_right(store:
     store.path.write_text(BROKEN, encoding="utf-8")
     (notice,) = _notices(in_use)
     assert notice.startswith("settings.json is not valid JSON (line 1, column ")
-    assert notice.endswith("). LM Chat goes on with the settings that it had.")
+    assert notice.endswith(". LM Chat goes on with the settings that it had.")
     store.path.write_text(f"\n{BROKEN}", encoding="utf-8")  # still editing
     assert (in_use.look(), in_use.settings) == (None, before)
     _write(store, stage_changes="deny-all")
@@ -443,11 +450,13 @@ def test_a_file_that_cannot_be_read_changes_nothing(store: SettingsStore) -> Non
     assert _notices(in_use) == ("Python code is off now, as the settings file says.",)
 
 
+@pytest.mark.parametrize("python", [True, False])
 def test_a_file_that_is_gone_means_the_built_in_settings_and_gives_no_permission(
-    store: SettingsStore,
+    store: SettingsStore, python: bool
 ) -> None:
+    """The built-in settings have Python, so it stays if the program had it, and waits if it did not."""
     _write(
-        store, stage_changes="deny-all", allow_python=True, mcp_servers=[{"name": "files", "command": "c"}]
+        store, stage_changes="deny-all", allow_python=python, mcp_servers=[{"name": "files", "command": "c"}]
     )
     in_use = _program(store)
     store.path.unlink()
@@ -455,9 +464,27 @@ def test_a_file_that_is_gone_means_the_built_in_settings_and_gives_no_permission
     assert change is not None
     assert change.reconnect
     settings = in_use.settings
-    assert (settings.active_profile, settings.allow_python, settings.mcp_servers) == ("LM Studio", False, ())
+    assert (settings.active_profile, settings.allow_python, settings.mcp_servers) == ("LM Studio", python, ())
     assert settings.stage_changes is StageChanges.DENY_ALL  # "ask" would allow more
+    waiting = ["stage_changes"] if python else ["stage_changes", "allow_python"]
+    assert [item.field for item in in_use.waiting] == waiting
     assert any("at http://localhost:1234. No key is sent." in text for text in change.notices)
+
+
+@pytest.mark.parametrize("name", ["allow_python", "allow_python_in_kit"])
+def test_a_file_that_loses_the_field_of_python_gives_no_python(store: SettingsStore, name: str) -> None:
+    """Python is on in a file without one. A program that began without Python waits for its user."""
+    file = {"schema_version": 2, "save_history": False}
+    store.path.write_text(json.dumps({**file, name: False}), encoding="utf-8")
+    in_use = _program(store)
+    assert not in_use.settings.allow_python
+    store.path.write_text(json.dumps(file), encoding="utf-8")
+    assert _notices(in_use) == (f"Python code is on in the settings now; the model can use it {LATER}",)
+    assert not in_use.settings.allow_python
+    assert _program(store).settings.allow_python  # the next start
+    in_use.use_waiting(in_use.waiting[0])  # or a click
+    in_use.look()
+    assert (in_use.settings.allow_python, in_use.waiting) == (True, ())
 
 
 def test_a_file_that_was_wrong_at_the_start_is_another_try_once_it_changes(store: SettingsStore) -> None:
@@ -466,11 +493,70 @@ def test_a_file_that_was_wrong_at_the_start_is_another_try_once_it_changes(store
     with pytest.raises(ConfigError, match="not valid JSON"):
         _ = in_use.settings
     assert in_use.look() is None
-    _write(store, allow_python=True)
+    _write(store, stage_changes="approve-writes", allow_python=True)
     change = in_use.look()
     assert change is not None
     assert (change.notices, change.reconnect) == ((), True)
     assert in_use.settings.allow_python  # the program starts now: no agent has run in it
+    assert in_use.settings.stage_changes is StageChanges.APPROVE_WRITES
+
+
+def test_a_window_says_once_what_it_does_not_understand_in_the_file(
+    store: SettingsStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """LMCHAT-167. Until 2.2.0 only the log said it, and nobody who works in a window reads that."""
+    _write(store, budgets="many", live_server={"port": "\n1"})
+    in_use = SettingsInUse(store.path, environ={}, has_gear=True)
+    assert in_use.settings.budgets == AgentBudgets()
+    texts = (
+        "'budgets' is not an object; using the defaults",
+        "'port' of 'live_server' must be a whole number; 28411 is used",
+    )
+    assert [record.getMessage() for record in caplog.records] == [f"settings: {text}" for text in texts]
+    (notice,) = _notices(in_use)
+    assert notice.splitlines() == [
+        "2 things in the settings are not right:",
+        *(f"- {text}" for text in texts),
+    ]
+    assert _notices(in_use) == ()
+
+    _write(store, budgets="many", mcp_start_timeout_s="soon")
+    (notice,) = _notices(in_use)  # not the one that the user knows
+    assert notice == (
+        "Something in the settings is not right: 'mcp_start_timeout_s' must be a number of seconds above 0, "
+        "without quotes; 60 is used."
+    )
+    _write(store)
+    assert _notices(in_use) == ()
+
+    names = [{"name": f"s\n{number}"} for number in range(5)]  # none has its command
+    _write(store, mcp_servers=names)
+    (notice,) = _notices(in_use)
+    first, *shown, more = notice.splitlines()
+    assert (first, len(shown), more) == ("5 things in the settings are not right:", 3, "- 2 more, in the log")
+
+
+def test_what_the_user_corrects_before_the_first_message_is_not_told(store: SettingsStore) -> None:
+    _write(store, budgets="many", mcp_start_timeout_s="soon")
+    in_use = SettingsInUse(store.path, environ={}, has_gear=True)
+    assert in_use.settings.budgets == AgentBudgets()
+    _write(store, budgets="many")
+    assert _notices(in_use) == (
+        "Something in the settings is not right: 'budgets' is not an object; using the defaults.",
+    )
+    in_use = SettingsInUse(store.path, environ={}, has_gear=True)
+    assert in_use.settings.budgets == AgentBudgets()
+    _write(store)
+    assert _notices(in_use) == ()
+
+
+def test_without_a_window_only_the_log_says_what_is_not_right(
+    store: SettingsStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """It is on the screen of who uses the command line."""
+    _write(store, budgets="many")
+    assert _notices(_program(store)) == ()
+    assert len(caplog.records) == 1
 
 
 # What goes over the file
@@ -610,13 +696,13 @@ def test_a_click_gives_exactly_the_command_that_the_user_saw(store: SettingsStor
 def test_a_click_that_could_not_be_written_gives_nothing(store: SettingsStore) -> None:
     _write(store)
     in_use = _program(store)
-    good = store.path.read_bytes()
     store.path.write_text(BROKEN, encoding="utf-8")
     with pytest.raises(ConfigError, match="not valid JSON"):
         in_use.apply_click(_edit(allow_python=True))
-    store.path.write_bytes(good.replace(b'"schema_version"', b'"allow_python": true, "schema_version"'))
+    _write(store, allow_python=True)
     in_use.look()
     assert not in_use.settings.allow_python
+    assert [item.field for item in in_use.waiting] == ["allow_python"]
 
 
 def test_a_click_on_the_saved_chats_is_told_that_it_waits(store: SettingsStore) -> None:

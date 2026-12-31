@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from orlandodorival.lm_chat.agent import ApprovalRule
 from orlandodorival.lm_chat.app import settings as module
 from orlandodorival.lm_chat.app.settings import (
     AppSettings,
@@ -51,12 +52,14 @@ def _custom(store: SettingsStore, **fields: object) -> ProviderProfile:
 
 
 @pytest.mark.parametrize("file", [V2, V1], ids=["v2", "v1"])
-def test_a_file_without_the_new_fields_means_what_it_meant_in_2_1(
+def test_a_file_without_the_new_fields_means_what_it_meant_in_2_1_and_python_is_on(
     store: SettingsStore, caplog: pytest.LogCaptureFixture, file: Mapping[str, object]
 ) -> None:
+    """Python is the only one that is not as in 2.1 (LMCHAT-138)."""
     for settings in (default_settings(), _load(store, file)):
         assert settings.stage_changes is StageChanges.ASK
-        assert (settings.allow_python, settings.file_server) == (False, FileServerSettings(False, False))
+        assert settings.approval_without_window is ApprovalRule.DENY_ALL
+        assert (settings.allow_python, settings.file_server) == (True, FileServerSettings(False, False))
         assert (settings.use_mcp_servers, settings.mcp_start_timeout_s, settings.save_history) == (
             *(True, 60.0),
             True,
@@ -74,7 +77,8 @@ def test_each_new_field_is_read(
         ("stage_changes", "approve-writes", replace(usual, stage_changes=StageChanges.APPROVE_WRITES)),
         ("stage_changes", "deny-all", replace(usual, stage_changes=StageChanges.DENY_ALL)),
         ("stage_changes", "ask", usual),
-        ("allow_python", True, replace(usual, allow_python=True)),
+        ("allow_python", True, usual),
+        ("allow_python", False, replace(usual, allow_python=False)),
         ("use_mcp_servers", False, replace(usual, use_mcp_servers=False)),
         ("mcp_start_timeout_s", 7, replace(usual, mcp_start_timeout_s=7.0)),
         ("save_history", False, replace(usual, save_history=False)),
@@ -106,7 +110,7 @@ SLOW = "settings: 'mcp_start_timeout_s' must be a number of seconds above 0, wit
                 value,
                 "settings: 'allow_python' must be true or false, without quotes; it stays off",
             )
-            for value in ("true", 1, None, [True], KEY)
+            for value in ("true", "false", 1, 0, None, [True], KEY)
         ],
         *[
             (
@@ -143,7 +147,10 @@ SLOW = "settings: 'mcp_start_timeout_s' must be a number of seconds above 0, wit
 def test_what_is_not_valid_gives_no_permission_and_has_a_warning(
     store: SettingsStore, caplog: pytest.LogCaptureFixture, field: str, value: object, warning: str
 ) -> None:
-    assert _load(store, {**V2, field: value}) == default_settings()
+    expected = default_settings()
+    if field == "allow_python":  # it is on without the field, and a value that is not valid does not say so
+        expected = replace(expected, allow_python=False)
+    assert _load(store, {**V2, field: value}) == expected
     assert caplog.messages == [warning]  # it names the valid values, not the one of the file
 
 
@@ -164,8 +171,14 @@ def test_no_mcp_server_starts_with_a_switch_that_is_not_true_or_false(
     ("fields", "expected", "warning"),
     [
         ('"allow_python": true, "allow_python": true', {"allow_python": True}, ""),
-        ('"allow_python": false, "allow_python": true', {}, "'allow_python' is in the file more than once"),
-        ('"allow_python": true, "allow_python": 1', {}, "'allow_python' is in the file more than once"),
+        *[
+            (
+                f'"allow_python": {first}, "allow_python": {last}',
+                {"allow_python": False},
+                "'allow_python' is in the file more than once; it stays off",
+            )
+            for first, last in (("false", "true"), ("true", "false"), ("true", "1"), ("null", "true"))
+        ],
         ('"use_mcp_servers": true, "use_mcp_servers": true', {}, ""),
         (
             '"use_mcp_servers": false, "use_mcp_servers": true',
@@ -231,6 +244,71 @@ def test_a_permission_that_the_file_has_twice_counts_only_if_all_allow_the_same(
         assert getattr(loaded, name) == expected.get(name, getattr(default_settings(), name)), name
     assert warning in caplog.text
     assert len(caplog.records) == bool(warning)
+
+
+NEW, OLD = "allow_python", "allow_python_in_kit"
+ON, OFF = True, False
+
+
+@pytest.mark.parametrize("rest", [{}, V2, V1], ids=["nothing else", "v2", "v1"])
+@pytest.mark.parametrize(
+    ("fields", "offered", "warnings"),
+    [
+        # Neither one.
+        ([], ON, 0),
+        # The field of 2.2.
+        ([(NEW, "true")], ON, 0),
+        ([(NEW, "false")], OFF, 0),
+        ([(NEW, '"true"')], OFF, 1),
+        ([(NEW, "null")], OFF, 1),
+        ([(NEW, "true"), (NEW, "true")], ON, 0),
+        ([(NEW, "false"), (NEW, "true")], OFF, 1),
+        ([(NEW, "true"), (NEW, "false")], OFF, 1),
+        ([(NEW, "true"), (NEW, "1")], OFF, 1),
+        # Only the one of 2.1.
+        ([(OLD, "true")], ON, 0),
+        ([(OLD, "false")], OFF, 0),
+        ([(OLD, '"true"')], OFF, 1),
+        ([(OLD, "1")], OFF, 1),
+        ([(OLD, "null")], OFF, 1),
+        ([(OLD, "true"), (OLD, "true")], OFF, 1),
+        ([(OLD, "false"), (OLD, "true")], OFF, 1),
+        ([(OLD, "true"), (OLD, "false")], OFF, 1),
+        # Both: that of 2.2 decides, and the other one says nothing.
+        ([(NEW, "true"), (OLD, "true")], ON, 0),
+        ([(NEW, "true"), (OLD, "false")], ON, 0),
+        ([(NEW, "true"), (OLD, '"no"')], ON, 0),
+        ([(NEW, "true"), (OLD, "false"), (OLD, "true")], ON, 1),
+        ([(NEW, "false"), (OLD, "true")], OFF, 0),
+        ([(NEW, "false"), (OLD, "false")], OFF, 0),
+        ([(NEW, "false"), (OLD, "true"), (OLD, "true")], OFF, 1),
+        ([(NEW, '"true"'), (OLD, "true")], OFF, 1),
+        ([(NEW, "null"), (OLD, "true")], OFF, 1),
+        ([(NEW, "true"), (NEW, "true"), (OLD, "false")], ON, 0),
+        ([(NEW, "true"), (NEW, "false"), (OLD, "true")], OFF, 1),
+    ],
+    ids=str,
+)
+def test_which_files_offer_python(
+    store: SettingsStore,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    fields: list[tuple[str, str]],
+    offered: bool,
+    warnings: int,
+    rest: Mapping[str, object],
+) -> None:
+    """In every host. The order of the two fields in the file does not matter."""
+    others = [f"{json.dumps(name)}: {json.dumps(value)}" for name, value in rest.items()]
+    for order in (fields, [*(f for f in fields if f[0] == OLD), *(f for f in fields if f[0] == NEW)]):
+        caplog.clear()
+        said = [f'"{name}": {value}' for name, value in order]
+        settings = _load(store, f"{{{', '.join([*said, *others])}}}")
+        assert settings.allow_python is offered
+        assert len(caplog.records) == warnings, caplog.messages
+        assert all("it stays off" in message for message in caplog.messages)
+    store.path.unlink()
+    assert store.load().allow_python  # and with no file it is on
 
 
 def test_the_limits_of_a_profile_are_read(store: SettingsStore, caplog: pytest.LogCaptureFixture) -> None:
@@ -366,3 +444,31 @@ def test_profile_changes_do_not_count_next_to_profiles(
     assert caplog.messages == [
         "settings: 'profile_changes' is not used, because the file has its own profiles"
     ]
+
+
+@pytest.mark.parametrize(
+    ("fields", "offered"),
+    [
+        ('"Allow_Python": false', OFF),
+        ('"allow-python": false', OFF),
+        ('"allow_python_in_Kit ": "no"', OFF),
+        ('"allowPython": 0, "allow_python_in_kit": true', OFF),
+        ('"enable_run_python": null', OFF),
+        ('"alow_python": false', OFF),
+        ('"allow_phyton": false', OFF),
+        ('"python_enabled": false', OFF),
+        ('"disable_python": true', OFF),
+        ('"no_python": 1', OFF),
+        ('"disable_python": false', ON),
+        ('"enable_python": true', ON),
+        ('"Allow_Python": true', ON),
+        ('"Allow_Python": false, "allow_python": true', ON),
+        ('"allow_writes": false, "my_notes": "no"', ON),
+    ],
+)
+def test_a_no_to_python_with_a_mistake_in_its_name_is_a_no(
+    store: SettingsStore, caplog: pytest.LogCaptureFixture, *, fields: str, offered: bool
+) -> None:
+    """Without the field Python is on, so the mistake would turn on what somebody wanted off."""
+    assert _load(store, f'{{"schema_version": 2, {fields}}}').allow_python is offered
+    assert ("it is read as a no to 'allow_python', so Python is off" in caplog.text) is not offered

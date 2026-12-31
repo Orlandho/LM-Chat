@@ -14,11 +14,13 @@ Startup:
        ``DefaultServiceFactory`` loads the settings (``app.environment``) and calls
        ``app.compose.build_services`` with Kit's scene gateway, Python executor and the
        approval gate from step 1: the window then runs the real
-       ``ToolCallingAgentLoop``. The executor is used only when the user turned on
-       ``allow_python`` or ``allow_python_in_kit`` in the settings. The setting ``stage_changes``
+       ``ToolCallingAgentLoop``. The executor is used unless the user turned Python off in the
+       settings (``allow_python``), and only with a gate. The setting ``stage_changes``
        reaches that gate through the ``SessionApproval`` of step 4, when the graph is attached to
        the controller. A failure is shown in the window status, not
        raised. If the server of the model is not there yet, ``Connection`` tries again by itself.
+       While the user can see the window, it also asks a server of theirs now and then whether it is still
+       there with the model.
        Before each message it also looks whether the settings files changed (``app.settings_in_use``).
 
     The setting ``/exts/orlandodorival.lm_chat/connectOnStartup`` (default true) runs
@@ -186,7 +188,7 @@ _KILL_TIMEOUT_S = 2.0
 class DefaultServiceFactory(ServiceFactory):
     """Kit's scene gateway and Python executor plus ``app.compose.build_services``.
 
-    ``build_services`` offers ``run_python`` only when the settings allow it.
+    ``build_services`` offers ``run_python`` only with a gate, and unless the settings turn it off.
     ``settings`` None reads the settings file (``settings_path``, default
     ``app.settings.default_settings_path``) and the environment variables that go over it
     (``app.environment``), when it builds for the first time. The next tries of a connection use the
@@ -366,9 +368,14 @@ class LMChatExtension(omni.ext.IExt):
         sessions, notice = open_saved_chats(wanted=_flag(SAVE_HISTORY_SETTING))
         self._controller = ChatController(sessions, self._session_approval)
         self._live = LiveController(KitSceneGateway(), lambda: self._controller.busy)
+        self._live.on_notice = self._controller.notify
         self._live_panel: LivePanel | None = None
         self._settings: SettingsController | None = None
-        self._connection = Connection(self._controller, self._approval)
+        self._connection = Connection(
+            self._controller,
+            self._approval,
+            is_seen=None if self._approval is None else self._window_in_sight,
+        )
         if self._approval is not None:
             self._create_window(self._approval)
         else:
@@ -422,6 +429,9 @@ class LMChatExtension(omni.ext.IExt):
         self._live_panel = LivePanel(self._live, self._window.show_other_ais)
         self._live.bind_view(self._live_panel)
 
+    def _window_in_sight(self) -> bool:
+        return self._window is not None and self._window.in_sight()
+
     def _mcp_servers(self) -> tuple[McpServerState, ...]:
         """How the MCP servers of the chat are doing now."""
         services = self._connection.services
@@ -442,6 +452,7 @@ class LMChatExtension(omni.ext.IExt):
             self._window.destroy()
         if self._live_panel is not None:
             self._live_panel.destroy()
+        self._menu = self._window = self._live_panel = None
         unregister_commands()
         if self in _running:
             _running.remove(self)

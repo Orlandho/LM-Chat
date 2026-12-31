@@ -52,8 +52,9 @@ from ..agent.events import AgentEvent, TurnFinished
 from ..agent.loop import AgentLoop
 from ..app.compose import AsyncClosable, ProviderFactory, Services, Sleep, build_services, close_resources
 from ..app.settings import AppSettings
-from ..app.status import AgentStatus, ModelState, StatusProbe
-from ..domain.errors import LMChatError
+from ..app.slow_answer import SlowAnswers
+from ..app.status import AgentStatus, Look, ModelState, StatusProbe
+from ..domain.errors import ConfigError, LMChatError
 from ..domain.messages import Message, Role
 from ..providers.presets import create_provider
 from ..scene.gateway import SceneGateway
@@ -148,8 +149,8 @@ def headless_system_prompt(*, python: bool) -> str:
     """The system prompt of a session without Kit; ``python`` says whether ``run_python`` is offered."""
     if python:
         python_line = (
-            "run_python runs Python in this process against the stage (global: stage); use it only "
-            "when no typed tool fits."
+            "run_python runs Python in this process against the stage (global: stage); use it for what they "
+            "cannot do, such as animation or physics."
         )
     else:
         python_line = "Running Python code is not available here."
@@ -204,6 +205,7 @@ class StageSession:
         status: StatusProbe | None = None,
         with_settings: Callable[[AppSettings], Services] | None = None,
         connect: Connect | None = None,
+        slow_answers: SlowAnswers | None = None,
     ) -> None:
         self._loop = loop
         self._stage = stage
@@ -216,6 +218,10 @@ class StageSession:
         self._status = status
         self._with_settings = with_settings
         self._connect = connect
+        self.on_slow_answer: Callable[[], None] | None = None
+        """Called when the model has said nothing for a while (``app.slow_answer``)."""
+        if slow_answers is not None:
+            slow_answers.on_slow = self._answer_is_slow
         self._connected = True
         self._running: AsyncIterator[AgentEvent] | None = None  # the turn that runs
         self._history: list[Message] = []
@@ -319,6 +325,10 @@ class StageSession:
             return AgentStatus(unknown, model=self._model, turn_running=running, unsaved_changes=changed)
         return await self._status.ask(turn_running=running, unsaved_changes=changed)
 
+    async def look(self, timeout_s: float) -> Look:
+        """Whether the server of the model answers, and has it. It costs nothing."""
+        return Look() if self._status is None else await self._status.look(timeout_s)
+
     async def change_settings(self, settings: AppSettings, *, enable_python: bool, reconnect: bool) -> None:
         """Go on with ``settings``, between two turns. The stage, the conversation and the undo steps stay.
 
@@ -335,6 +345,10 @@ class StageSession:
             self._use(self._with_settings(settings))
             return
         await self.disconnect()
+        try:
+            self._model = settings.profile().default_model  # that of before is not the one that is missing
+        except ConfigError:
+            self._model = ""
         self._use(await self._connect(settings, enable_python))
         self._connected = True
 
@@ -344,7 +358,12 @@ class StageSession:
         await close_resources(self._resources)
         self._resources = ()  # not before: closing is idempotent, and it can be cancelled
 
+    def _answer_is_slow(self, is_slow: bool) -> None:
+        if is_slow and self.on_slow_answer is not None:
+            self.on_slow_answer()
+
     def _use(self, services: Services) -> None:
+        services.slow_answers.on_slow = self._answer_is_slow
         self._loop = services.loop
         self._description = services.description
         self._model = services.model
@@ -449,7 +468,7 @@ async def open_session(
 ) -> StageSession:
     """Build the agent for ``stage`` from ``settings`` and return a session.
 
-    ``run_python`` is offered only with ``enable_python``; it runs in this process
+    ``run_python`` is offered only with ``enable_python``, whatever ``settings`` say; it runs in this process
     (``StagePythonExecutor``). ``provider_factory``, ``environ`` and ``sleep`` are the same
     seams as in ``build_services``: a test passes a scripted provider and no real keys. ``mcp_grace_s``,
     from there too, is for a person who waits: without it, every MCP server is ready or has failed.
@@ -487,4 +506,5 @@ async def open_session(
         status=services.status,
         with_settings=services.with_settings,
         connect=connect,
+        slow_answers=services.slow_answers,
     )

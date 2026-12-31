@@ -96,11 +96,21 @@ _PROMPT = f"{WINDOW_TITLE}//Frame/**/StringField[*].identifier=='lm_chat_prompt'
 
 
 class ScriptedProvider(ChatProvider):
-    """Plays one scripted list of events per request. ``hang`` then blocks until cancelled."""
+    """Plays one scripted list of events per request. ``hang`` then blocks until cancelled.
 
-    def __init__(self, rounds: Sequence[Sequence[StreamEvent]] = (), *, hang: bool = False) -> None:
+    ``model`` is the only one that its server lists.
+    """
+
+    def __init__(
+        self,
+        rounds: Sequence[Sequence[StreamEvent]] = (),
+        *,
+        hang: bool = False,
+        model: str = "fake-model",
+    ) -> None:
         self._rounds = [tuple(events) for events in rounds]
         self._hang = hang
+        self._model = model
         self.requests: list[ChatRequest] = []
         self.started = asyncio.Event()
         self.hanging = asyncio.Event()
@@ -120,7 +130,7 @@ class ScriptedProvider(ChatProvider):
 
     async def list_models(self) -> tuple[ModelInfo, ...]:
         """See ``ChatProvider.list_models``."""
-        return (ModelInfo("fake-model"),)
+        return (ModelInfo(self._model),)
 
     async def aclose(self) -> None:
         """See ``ChatProvider.aclose``."""
@@ -226,6 +236,13 @@ async def _wait_until(condition: Callable[[], bool], frames: int = 300) -> bool:
             return True
         await app.next_update_async()
     return condition()
+
+
+def kit_has(extension: str) -> bool:
+    """Whether this Kit has a copy of ``extension``. The others are in NVIDIA's registry."""
+    manager = omni.kit.app.get_app().get_extension_manager()
+    copies = cast("list[dict[str, object]]", manager.get_extensions())
+    return any(copy["name"] == extension for copy in copies)
 
 
 async def wait_until_ready(window: ChatWindow) -> None:

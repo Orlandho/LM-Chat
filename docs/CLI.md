@@ -38,7 +38,7 @@ window in Omniverse too. The main options:
 | `--ask`, `--approve-writes`, `--deny-all` | Ask about each change, which is the default; approve stage changes without asking; or deny every change: see "Approvals" below. The field `approval_without_window` of the settings file, and its variable, are only for Kit without a window: they do nothing here. | `stage_changes`: `ask`, `approve-writes`, which approves less than the option, or `deny-all` |
 | `--save`, `--save-as FILE` | At the end, write the changes back to the stage file, or to another `.usda`, `.usdc` or `.usd` file. | none |
 | `--overwrite` | Let `--save-as` and `/save FILE` replace an existing file. | none |
-| `--enable-run-python`, `--no-run-python` | Offer `run_python`, run in the CLI process, or do not. Off by default. The field `allow_python_in_kit` of the settings file is only for Kit: it does not turn it on here. | `allow_python` |
+| `--enable-run-python`, `--no-run-python` | Offer `run_python`, run in the CLI process, or do not. On by default on a terminal: see "Python code" below. | `allow_python` |
 | `--json` | One JSON object per event on stdout (format in `cli/output.py`). | none |
 | `--activity-log text`, `json` or `off` | [One line on stderr for each turn and each tool call](CONFIGURATION.md#what-the-agent-did): the time, the tokens, who approved and how it ended, without keys or texts of the chat. By default there is none, unless the settings file or `LM_CHAT_ACTIVITY_LOG` asks for it. What goes to stdout does not change. | `activity_log` |
 
@@ -76,19 +76,34 @@ waits at most 8 s for MCP servers that are slow to start. The next line then say
 **Approvals.** READ tools run without asking. Each WRITE call (`apply_scene_ops`) and each
 EXTERNAL call (`run_python`, MCP) shows the tool, its effect and what it would do, then asks
 `y/N` (`a` approves stage changes for the rest of the session). A change of the stage is shown with the value of
-now where that is certain: `Set /World/Lamp: inputs:intensity 6500 -> 3000`. When stdin is not a
-terminal there is nobody to ask, so those calls are denied. `--approve-writes` covers WRITE
-calls only: EXTERNAL calls are never approved without a `y` typed in a terminal. Control,
-bidirectional and invisible characters in what is shown are escapes (`\u202E`).
+now where that is certain: `Set /World/Lamp: inputs:intensity 6500 -> 3000`. The line that asks names the
+tool, and only what you type after it counts. What you typed or pasted before it is dropped: the question waits until
+nothing more has come in for a tenth of a second. When stdin or stderr, where the question is written, is not a
+terminal, nobody can answer, so those calls are denied. `--approve-writes` covers WRITE calls only: EXTERNAL calls are
+never approved without a `y` typed in a terminal. Control, bidirectional and invisible characters in what is shown are
+escapes (`\u202E`).
 
 `stage_changes` of the settings file says the same for every run, unless `--ask`, `--approve-writes` or
 `--deny-all` is given. Its `approve-writes` approves less than the option: only what "Approve stage changes for
 this session" covers in the window. A change that can run code or make USD contact another machine
 ([the list](SECURITY_MODEL.md#tool-effects)) still asks `y/N`, without the answer `a`, and is denied when there is no
-terminal. When the settings file, and not an option, takes protection away, the first lines say so, on stderr
-also with `--json`: "Stage changes run without asking (stage_changes in the settings file)." and "run_python is
-offered (allow_python in the settings file)." The first object of `--json` has the choice in `approvals`, and in
-`approvals_from` whether an `option` or the `settings` made it.
+terminal. When the settings file, and not an option, takes that protection away, the first lines say so, on stderr
+also with `--json`: "Stage changes run without asking (stage_changes in the settings file)." The first object of `--json`
+has the choice in `approvals`, and in `approvals_from` whether an `option` or the `settings` made it.
+
+**Python code.** For what its other tools cannot do, such as animation, the agent can run Python code. That is on by
+default from 2.2 on, when stdin and stderr are a terminal. Each run shows the code and asks `y/N`, and nothing approves it in advance:
+not the answer `a`, not `--approve-writes` and no setting. `--deny-all` refuses it. The code has your user's full rights
+([what that means](SECURITY_MODEL.md#run_python-is-trusted-code-not-a-sandbox)).
+
+- **To turn it off,** use `--no-run-python` for one run, or `"allow_python": false` in the settings file for every run and
+  for the window in Omniverse. A file with `"allow_python_in_kit": false`, the older field, has it off here too, if it
+  does not have `allow_python` ([the details](CONFIGURATION.md#turn-python-off-or-on)).
+- **When stdin or stderr is not a terminal,** nobody can say yes, so it is not offered, whatever the settings say. With
+  `--enable-run-python` it is, and each call is denied.
+- The first lines say how it is, after `run_python:`. For example: "on (asks every call)", or "off (stdin or stderr
+  is not a terminal, so nobody could approve the code)". With `--json`, `run_python` is in the `tools` of the first object if it is
+  offered.
 
 **Settings that change while it is open.** Before each message, also before each `--prompt`, the CLI looks whether the
 settings file or the saved keys changed. Another model, address, key or limit counts from that message, and so does what
@@ -132,7 +147,14 @@ conversation got long. In the last case it has `results` and `turns` too: how ma
 without their text, and how many of the oldest turns as an outline. The first two
 do not change the exit code. A declined turn is a failed one, as before. A content filter that stops
 the answer before any text gives no error: `cut_by` is then `content_filter` and `answer` is empty,
-and that turn is not sent again either.
+and that turn is not sent again either. With `--prompt`, the exit code is then 3, because the model said and did
+nothing.
+
+From 2.2 on there are also notices about the model. Before the first prompt in a terminal, one says that the server is off,
+or does not have the model or has none, or that there is no key for a server on the internet. Later ones say, once for
+each message, that nothing has come for 20 seconds, or that another model answered than the one that you chose. With
+`--json` they are the objects `model`, with `message`, and `another_model_answered`, with `model` and `answered`. An
+error of the server comes with a sentence that says what to do. In the object of `--json`, `error` stays as it was.
 
 **Exit codes.**
 
@@ -141,7 +163,7 @@ and that turn is not sent again either.
 | 0 | Ok. A chat that ends with `/quit` gives 0 even if a turn in it failed. |
 | 1 | Runtime error, a save that failed, or a saved chat that could not be exported or imported. |
 | 2 | Usage error. |
-| 3 | Incomplete: a `--prompt` turn used up its tool round or repair budget, even if the model then answered, or ended with a tool call written as text instead of an answer. The changes you approved are still saved when `--save` or `--save-as` is given. |
+| 3 | Incomplete: a `--prompt` turn used up its tool round or repair budget, even if the model then answered, or ended with a tool call written as text instead of an answer, or said and did nothing. The changes you approved are still saved when `--save` or `--save-as` is given. |
 | 130 | Interrupted. |
 | 143, 129 | Stopped by SIGTERM, by SIGHUP. systemd takes 143 as a failure unless the unit has `SuccessExitStatus=143`. |
 
@@ -161,7 +183,7 @@ you> Add a 1 m cube named Crate at (0, 0, 0.5)
   2 scene op(s), applied all or nothing as one undo step:
   1. Create /World/Crate (Cube)
   2. Set /World/Crate: translate to (0, 0, 0.5), scale to (0.5, 0.5, 0.5)
-Approve? [y]es / [N]o / [a]ll stage changes this session: y
+Approve apply_scene_ops? [y]es / [N]o / [a]ll stage changes this session: y
 -> apply_scene_ops [write] {"ops": [...]}
 <- apply_scene_ops ok: applied 2 op(s) as one undo step; created: /World/Crate
 Added /World/Crate, a 1 m cube at (0, 0, 0.5).

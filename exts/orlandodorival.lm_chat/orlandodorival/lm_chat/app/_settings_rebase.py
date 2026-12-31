@@ -47,22 +47,14 @@ def rebase(
     conflicts: list[Path] = []
     merged = cast("AppSettings", _merged(before, mine, theirs, (), conflicts))
     names = {profile.name for profile in merged.profiles}
-    if merged.active_profile not in names:  # one side chose a profile that the other one took out
+    is_a_mistake = merged.active_profile == theirs.active_profile and not theirs.has_profile  # of the file
+    if merged.active_profile not in names and not is_a_mistake:
+        # One side chose a profile that the other one took out.
         merged = replace(merged, active_profile=theirs.active_profile)
-        if theirs.active_profile not in names:
+        if theirs.active_profile not in names and theirs.has_profile:
             merged = merged.with_profile(theirs.profile())
         conflicts.append(("active_profile",))
-    if _has_python(mine) not in (_has_python(before), _has_python(merged)):  # each side wrote another field
-        merged = replace(
-            merged, allow_python=theirs.allow_python, allow_python_in_kit=theirs.allow_python_in_kit
-        )
-        conflicts.append(("allow_python",))
     return merged, tuple(conflicts)
-
-
-def _has_python(settings: AppSettings) -> bool:
-    """One permission with two fields, and one switch in the panel."""
-    return settings.allow_python or settings.allow_python_in_kit
 
 
 def changed(before: object, after: object, path: Path = ()) -> Iterator[Path]:

@@ -33,12 +33,19 @@ from orlandodorival.lm_chat.app.problems import ModelServer, Problem, Retry
 from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
 from orlandodorival.lm_chat.app.settings_panel import SettingsController
 from orlandodorival.lm_chat.app.status import ModelState, StatusProbe
-from orlandodorival.lm_chat.domain import Message, ProviderError, ProviderErrorKind, StreamError, StreamEvent
+from orlandodorival.lm_chat.domain import (
+    Message,
+    ProviderError,
+    ProviderErrorCause,
+    ProviderErrorKind,
+    StreamError,
+    StreamEvent,
+)
 from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.providers.presets import create_provider
 from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig, McpServerState, kill_all_now
 
-from ..agent.fakes import FakeGate, text_round
+from ..agent.fakes import FakeGate, text_round, tool_round
 from ..providers.fake_server import FakeServer, Script, nobody
 from ..tools.test_mcp import SERVER, has_ended
 from .test_chat import Hang, RecordingView
@@ -54,6 +61,7 @@ from .test_open_window import OpenWindow
 
 KEEPS_TRYING = f"Not connected: {DOWN}. LM Chat keeps trying."
 READY = "Ready. P: m-1"
+NO_LIST = 'localhost:1234 gives no list of models, so nobody knows yet if the model "m-1" works.'
 OFF = ProviderError(ProviderErrorKind.NETWORK, DOWN, retryable=True)
 LOST = StreamError(ProviderErrorKind.NETWORK, DOWN, retryable=True)
 REJECTED = ProviderError(ProviderErrorKind.AUTH, "HTTP 401: wrong key", status=401)
@@ -92,6 +100,14 @@ class Named(ServiceFactory):
             environ={},
             mcp_grace_s=self._mcp_grace_s,
         )
+
+
+class ServedWindow(OpenWindow):
+    """``OpenWindow`` that names the server of the model, as ``kit/extension.py`` does."""
+
+    @property
+    def server(self) -> ModelServer:
+        return ModelServer.of(self.in_use.settings.profile(), {})
 
 
 async def _connect(host: Host, factory: Named) -> None:
@@ -178,29 +194,53 @@ async def test_a_message_can_be_sent_while_the_server_is_asked() -> None:
 @pytest.mark.parametrize(
     "error",
     [
-        REJECTED,
         ProviderError(ProviderErrorKind.AUTH, "HTTP 403", status=403),
         ProviderError(ProviderErrorKind.NOT_FOUND, "HTTP 404", status=404),
         ProviderError(ProviderErrorKind.BAD_REQUEST, "HTTP 405", status=405),
-        ProviderError(ProviderErrorKind.RATE_LIMIT, "HTTP 429", status=429, retryable=True),
         ProviderError(ProviderErrorKind.SERVER, "HTTP 501", status=501, retryable=True),
-        ProviderError(ProviderErrorKind.SERVER, "HTTP 503", status=503, retryable=True),
-        ProviderError(ProviderErrorKind.TIMEOUT, "HTTP 504", status=504, retryable=True),
         ProviderError(ProviderErrorKind.PROTOCOL, "response is not valid JSON"),
         RuntimeError("a bug of the adapter"),
     ],
     ids=str,
 )
 async def test_a_server_that_gives_no_list_is_not_off(error: Exception) -> None:
+    """It can work all the same, and nobody knows it until there is an answer."""
     host, model = Host(stop_at=inf), Model(text_round("Hello."))
     model.error = error
     await _connect(host, Named(model.client))
-    assert host.view.statuses == ["Not connected.", "Connecting...", READY]
+    nobody_knows = "" if isinstance(error, RuntimeError) else f". {NO_LIST}"
+    assert host.view.statuses == ["Not connected.", "Connecting...", f"{READY}{nobody_knows}"]
     assert host.view.problems == ()
     assert host.time.waits == []
     model.error = None
     await host.chat("Hi")
     assert host.controller.history[-1] == Message.assistant("Hello.")
+    assert host.controller.status == READY
+    await host.close()
+
+
+@pytest.mark.parametrize(
+    ("error", "again"),
+    [
+        (REJECTED, False),
+        (ProviderError(ProviderErrorKind.RATE_LIMIT, "HTTP 429", status=429, retryable=True), True),
+        (ProviderError(ProviderErrorKind.SERVER, "HTTP 503", status=503, retryable=True), True),
+        (ProviderError(ProviderErrorKind.TIMEOUT, "HTTP 504", status=504, retryable=True), True),
+    ],
+    ids=str,
+)
+async def test_a_server_that_refuses_the_question_is_not_ready(error: ProviderError, again: bool) -> None:
+    """2.1.0 said "Ready", because there was an answer."""
+    host, model = Host(), Model(text_round("Hello."))
+    model.error = error
+    await _connect(host, Named(model.client, api_key="placeholder"))
+    said = f"Not connected: localhost:1234: {error.message}"
+    assert host.controller.status == (f"{said}. LM Chat keeps trying." if again else said)
+    assert _card(host.view).retry is Retry.SERVER
+    assert host.time.waits == ([2] if again else [])
+    model.error = None
+    await host.chat("Hi")  # the user can send all the same
+    assert (host.controller.status, host.view.problems) == (READY, ())
     await host.close()
 
 
@@ -325,22 +365,44 @@ async def test_after_a_turn_that_lost_its_server_the_status_says_so(caplog: pyte
 
 
 @pytest.mark.parametrize(
-    "error",
+    ("error", "said"),
     [
-        StreamError(ProviderErrorKind.AUTH, "HTTP 401", 401),
-        StreamError(ProviderErrorKind.NOT_FOUND, "HTTP 404", 404),
-        StreamError(ProviderErrorKind.CONTEXT_LENGTH, "HTTP 400", 400),
+        (
+            StreamError(ProviderErrorKind.AUTH, "HTTP 401", 401),
+            "localhost:1234 wants a key, and there is none",
+        ),
+        (
+            StreamError(ProviderErrorKind.AUTH, "HTTP 402", 402, cause=ProviderErrorCause.NO_CREDIT),
+            "wants a payment before it answers",
+        ),
+        (StreamError(ProviderErrorKind.NOT_FOUND, "HTTP 404", 404), 'did not find the model "m-1"'),
+        (StreamError(ProviderErrorKind.BAD_REQUEST, "HTTP 400", 400), "did not accept the request for"),
+        (StreamError(ProviderErrorKind.RATE_LIMIT, "HTTP 429", 429, True), "takes no more requests now"),
+        (StreamError(ProviderErrorKind.SERVER, "HTTP 500", 500, True), "answered with an error of its own"),
+        (StreamError(ProviderErrorKind.CONTEXT_LENGTH, "HTTP 400", 400), ""),  # the model works
+        (StreamError(ProviderErrorKind.REFUSAL, "HTTP 400", 400), ""),
     ],
-    ids=str,
+    ids=lambda value: str(value)[:60],
 )
-async def test_an_answer_with_an_error_says_that_the_server_is_there(error: StreamError) -> None:
-    host, model = Host(stop_at=0), Model([error], error=OFF)
+async def test_after_a_turn_that_the_server_refused_the_status_says_so(error: StreamError, said: str) -> None:
+    host, model = Host(stop_at=0), Model(*[[error]] * 9, error=OFF)
     await _connect(host, Named(model.client))
     assert host.controller.status == KEEPS_TRYING
     model.error = None
     await host.chat("Hi")
-    assert host.controller.status == READY
+    asked = model.asked
+    for _ in range(20):  # the list of models is all right, and changes nothing about it
+        await asyncio.sleep(0)
+    assert model.asked >= asked
+    status = host.controller.status
+    assert status.startswith("No answer to your last message: localhost:1234 ") if said else status == READY
+    assert said in status
     assert _card(host.view).retry is Retry.MESSAGE
+    assert host.controller.new_chat()  # which has no last message
+    assert host.controller.status == status.removeprefix("No answer to your last message: ")
+    model.scripts[:] = [text_round("Hello.")]
+    await host.chat("Again")
+    assert host.controller.status == READY
     await host.close()
 
 
@@ -527,6 +589,41 @@ async def test_an_mcp_server_that_does_not_start_is_a_card(tmp_path: Path) -> No
     services = host.connection.services
     assert services is not None
     assert "mcp__notes__echo" in services.tool_names
+    await host.close()
+
+
+async def test_an_mcp_server_that_stops_after_its_start_is_a_card_until_it_runs_again(tmp_path: Path) -> None:
+    """LMCHAT-167. The next call of one of its tools starts it again, if it can."""
+    script = tmp_path / "server.py"
+    shutil.copy(SERVER, script)
+    config = McpServerConfig("notes", sys.executable, ("-I", str(script), "modern", str(tmp_path / "pid")))
+    crash, echo = tool_round(("c1", "mcp__notes__crash", "{}")), tool_round(("c2", "mcp__notes__echo", "{}"))
+    said = text_round("Hello.")
+    host, model = Host(stop_at=inf), Model(crash, said, echo, said, crash, said, echo, said)
+    changes: list[tuple[McpServerState, ...]] = []
+    await _connect(host, Named(model.client, servers=[config]))
+    services = host.connection.services
+    assert services is not None
+    assert services.status is not None
+    status = services.status
+    host.connection.on_mcp_servers = lambda: changes.append(status.mcp_servers)
+    assert host.view.problems == ()
+    await host.chat("Hi")
+    card = _card(host.view)
+    assert card.text == 'The MCP server "notes" stopped, and LM Chat starts it again when the AI needs it.'
+    assert (card.fix, card.retry) == (Tab.MCP, Retry.CONNECTION)
+    await host.chat("Use it")
+    assert host.view.problems == ()
+
+    await host.chat("Hi")
+    script.unlink()
+    await host.chat("Use it")
+    card = _card(host.view)
+    assert card.text == (
+        'The MCP server "notes" stopped, and could not be started again, so the AI goes on without its tools.'
+    )
+    assert card.detail.startswith("notes: could not be restarted: ")
+    assert [state.runs for (state,) in changes] == [False, True, False, False]  # the settings show it too
     await host.close()
 
 
@@ -731,16 +828,90 @@ async def test_a_real_server_that_is_off_and_one_without_a_list(caplog: pytest.L
     assert _card(host.view).retry is Retry.MESSAGE
     await host.close()
 
-    refuses = Script(status=403, body="this key may not list models")
-    async with _server(
-        ("GET", "/v1/models", refuses), ("POST", "/v1/chat/completions", _answer("Hi."))
-    ) as server:
-        host = Host(stop_at=inf)
-        await _connect(host, Named(base_url=server.base_url, api_key="placeholder"))
-        assert (host.controller.status, host.view.problems) == (READY, ())
-        await host.chat("Hello")
-        assert host.controller.history[-1] == Message.assistant("Hi.")
-        await host.close()
+    scope = {"message": "Missing scopes: api.model.read.", "code": "missing_scope"}  # OpenAI
+    for refuses in (
+        Script(status=403, body="this key may not list models"),
+        Script(status=401, body=json.dumps({"error": scope})),
+    ):
+        async with _server(
+            ("GET", "/v1/models", refuses), ("POST", "/v1/chat/completions", _answer("Hi."))
+        ) as server:
+            host = Host(stop_at=inf)
+            await _connect(host, Named(base_url=server.base_url, api_key="placeholder"))
+            where = server.base_url[7:-3]
+            assert host.controller.status.startswith(f"{READY}. {where} gives no list of models")
+            assert host.view.problems == ()
+            await host.chat("Hello")
+            assert host.controller.history[-1] == Message.assistant("Hi.")
+            await host.close()
+
+
+@pytest.mark.parametrize("model_name", ["m-1", ""])
+@pytest.mark.parametrize("error", [None, ProviderError(ProviderErrorKind.AUTH, "HTTP 403", status=403)])
+async def test_a_server_of_the_internet_without_a_key_is_not_known_to_answer(
+    model_name: str, error: ProviderError | None
+) -> None:
+    """NVIDIA gives its list to everybody, and wants a key for a message."""
+    if error is not None and not model_name:
+        pytest.skip("without a list there is no model to choose")
+    refused = StreamError(ProviderErrorKind.AUTH, "HTTP 401", 401)
+    host, model = Host(), Model([refused], text_round("Hello."), error=error)
+    url = "https://api.example.com/v1"
+    await _connect(host, Named(model.client, base_url=url, model=model_name))
+    doubt = "LM Chat has no key for api.example.com, so give it one if no answer comes."
+    assert (host.controller.status, host.view.problems) == (f"{READY}. {doubt}", ())
+    assert await _state(host) is ModelState.UNKNOWN
+    model.error = None
+    await host.chat("Hi")
+    assert host.controller.status.endswith(": api.example.com wants a key, and there is none.")
+    await host.chat("Hi")  # some need none
+    assert host.controller.status == READY
+    await host.close()
+
+    host = Host()
+    await _connect(host, Named(model.client, base_url=url, model=model_name, api_key="placeholder"))
+    assert host.controller.status == READY
+    await host.close()
+
+
+@pytest.mark.parametrize("model_name", ["m-1", ""])
+async def test_a_server_that_answered_without_a_key_is_ready_also_with_a_new_limit(
+    tmp_path: Path, model_name: str
+) -> None:
+    profile = {"name": "P", "base_url": "https://api.example.com/v1", "default_model": model_name}
+    window, model = ServedWindow(tmp_path, {"profiles": [profile]}), Model(text_round("Hello."))
+    window.provider_factory = model.client
+    await window.open()
+    assert "LM Chat has no key for api.example.com" in window.controller.status
+    window.write(budgets={"max_tool_rounds": 1})
+    window.connection.follow_settings()
+    assert "LM Chat has no key for api.example.com" in window.controller.status  # still nobody knows
+    turn = window.controller.submit("Hi")
+    assert turn is not None
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    assert window.controller.status == READY
+    window.write(budgets={"max_tool_rounds": 2})
+    window.connection.follow_settings()
+    assert window.controller.status == READY
+    await window.close()
+
+
+async def test_another_saved_chat_has_no_last_message(tmp_path: Path) -> None:
+    refused = StreamError(ProviderErrorKind.BAD_REQUEST, "HTTP 400", 400)
+    window, model = ServedWindow(tmp_path), Model(text_round("Hello."), [refused])
+    window.provider_factory = model.client
+    await window.open()
+    saved: list[str] = []
+    for _ in range(2):
+        assert window.controller.new_chat()
+        turn = window.controller.submit("Hi")
+        assert turn is not None
+        await asyncio.wait_for(turn, TIMEOUT_S)
+        saved.append(window.view.current)
+    assert window.controller.status.startswith("No answer to your last message: 127.0.0.1:9 did not accept")
+    assert window.controller.open_session(saved[0])
+    assert window.controller.status.startswith("127.0.0.1:9 did not accept the request")
+    await window.close()
 
 
 async def test_a_key_that_no_request_can_carry_is_not_ready() -> None:

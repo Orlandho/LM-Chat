@@ -15,7 +15,15 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 
-from ..agent.events import AgentEvent, TemperatureLeftOut, TurnFinished, answer_notice, left_out_text
+from ..agent.events import (
+    AgentEvent,
+    AnotherModelAnswered,
+    TemperatureLeftOut,
+    TurnFinished,
+    another_model_text,
+    answer_notice,
+    left_out_text,
+)
 from ..domain.messages import Message
 from .activity import flat_line
 from .chat import END_NOTICES, ChatView
@@ -37,7 +45,7 @@ class LogView(ChatView):
         """See ``ChatView.set_status``."""
         _log(logging.INFO, text)
 
-    def turn_started(self, user_text: str) -> None:
+    def turn_started(self, user_text: str, *, again: bool = False) -> None:
         """See ``ChatView.turn_started``: the status says it."""
 
     def message_not_sent(self, user_text: str, reason: str) -> None:
@@ -48,6 +56,8 @@ class LogView(ChatView):
         """See ``ChatView.show_event``: a setting that is not used, and what went wrong with the turn."""
         if isinstance(event, TemperatureLeftOut):
             _log(logging.WARNING, left_out_text(event))
+        elif isinstance(event, AnotherModelAnswered):
+            _log(logging.WARNING, another_model_text(event))
         if not isinstance(event, TurnFinished):
             return
         if event.error is not None:

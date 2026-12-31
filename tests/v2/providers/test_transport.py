@@ -17,7 +17,7 @@ import pytest
 from orlandodorival.lm_chat.domain import Message, ProviderError, ProviderErrorKind, StreamError, TextDelta
 from orlandodorival.lm_chat.providers import ChatRequest, ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.providers.anthropic import AnthropicProvider
-from orlandodorival.lm_chat.providers.base import ChatProvider
+from orlandodorival.lm_chat.providers.base import ChatProvider, was_cut_off
 from orlandodorival.lm_chat.providers.gemini import GeminiProvider
 from orlandodorival.lm_chat.providers.openai_compat import OpenAICompatProvider
 
@@ -151,6 +151,38 @@ async def test_a_key_in_the_base_url_is_not_in_the_error_of_a_server_that_quotes
         assert "[redacted]" in error.message
         for key in (SENTINEL_KEY, "p@ss", "p%40ss", "dXNlcj", "a-token", "in%2Bthe", "in+the"):
             assert key not in error.message
+
+
+HALF = {
+    ProviderKind.OPENAI_COMPAT: sse({"choices": [{"index": 0, "delta": {"content": "Hel"}}]}),
+    ProviderKind.ANTHROPIC: sse({"type": "message_start", "message": {}}, "message_start"),
+    ProviderKind.GEMINI: sse({"candidates": [{"content": {"parts": [{"text": "Hel"}]}}]}),
+}
+
+
+@pytest.mark.parametrize("silent", [False, True], ids=["ended", "silent"])
+@each_adapter
+async def test_an_answer_that_stops_halfway_says_so(
+    server: FakeServer, adapter: Adapter, silent: bool
+) -> None:
+    """It looked like a wrong address, or like a server that nobody started (LMCHAT-167)."""
+    chunks: list[bytes | float] = [HALF[adapter.kind], *([5.0] if silent else [])]  # a wait, in seconds
+    server.script("POST", adapter.path, Script(chunks=chunks))
+    config = ProviderConfig(adapter.kind, server.base_url, request_timeout_s=0.2 if silent else 30.0)
+    *_, error = await collect(track(adapter.create(config)), REQUEST)
+    assert isinstance(error, StreamError)
+    assert was_cut_off(error)
+    assert error.kind is (ProviderErrorKind.TIMEOUT if silent else ProviderErrorKind.PROTOCOL)
+
+
+@each_adapter
+async def test_a_page_that_is_no_answer_of_a_model_is_not_half_of_one(
+    server: FakeServer, adapter: Adapter
+) -> None:
+    server.script("POST", adapter.path, Script(body="<html>Welcome</html>"))
+    (error,) = await collect(adapter.at(server.base_url), REQUEST)
+    assert isinstance(error, StreamError)
+    assert not was_cut_off(error)
 
 
 @pytest.mark.parametrize("cut", [False, True], ids=["refused", "cut"])

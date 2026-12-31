@@ -44,6 +44,7 @@ import signal
 import sys
 import threading
 from collections.abc import Generator, Mapping, Sequence
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import FrameType
@@ -54,10 +55,18 @@ from ..agent.approval import STAGE_CHANGES_NOTES, StageChanges
 from ..app.activity import ACTIVITY_LOGGER
 from ..app.compose import MCP_GRACE_S, ProviderFactory
 from ..app.environment import BASE_URL_VARIABLE, NoHomeError, variable
-from ..app.problems import mcp_starting_text
+from ..app.problems import (
+    ModelServer,
+    connection_problem,
+    doubt_text,
+    error_sentence,
+    mcp_starting_text,
+)
 from ..app.settings import ActivityLog, AppSettings
 from ..app.settings_in_use import SettingsInUse
-from ..domain.errors import ConfigError, LMChatError, SceneUnavailableError
+from ..app.status import NoModelsError
+from ..domain.errors import ConfigError, LMChatError, ProviderError, SceneUnavailableError
+from ..domain.events import StreamError
 from ..providers.base import redact_url
 from ..providers.presets import create_provider
 from ..scene.session_argument import without_session_argument
@@ -78,6 +87,8 @@ from .terminal import ApprovalPolicy, LineReader, TerminalApprovalGate
 
 _PACKAGE_LOGGER = "orlandodorival.lm_chat"
 _LOG_FORMAT = f"{PROG}: %(levelname)s: %(message)s"
+_FIRST_LOOK_S = 3.0
+"""How long the first prompt waits for a server that says nothing at all."""
 
 
 def _tolerant(stream: TextIO) -> TextIO:
@@ -89,9 +100,29 @@ def _tolerant(stream: TextIO) -> TextIO:
     return result
 
 
+_NO_TERMINAL = "stdin or stderr is not a terminal"
+
+
 def _is_terminal(stream: TextIO) -> bool:
     try:
         return stream.isatty()
+    except (OSError, ValueError):
+        return False
+
+
+def _is_screen(stream: TextIO) -> bool:
+    """Whether somebody sees what is written. Windows calls ``NUL`` a terminal too, but it has no size."""
+    if sys.platform == "win32" and _is_file(stream):
+        try:
+            os.get_terminal_size(stream.fileno())
+        except (OSError, ValueError):
+            return False
+    return _is_terminal(stream)
+
+
+def _is_file(stream: TextIO) -> bool:
+    try:
+        return stream.fileno() >= 0
     except (OSError, ValueError):
         return False
 
@@ -117,17 +148,21 @@ def _approvals_text(gate: TerminalApprovalGate) -> str:
         return "approved (stage_changes in the settings file)"
     if gate.stage_changes is StageChanges.DENY_ALL:
         return "denied (stage_changes in the settings file)"
-    return "ask y/N" if gate.interactive else "denied (stdin is not a terminal)"
+    return "ask y/N" if gate.interactive else f"denied ({_NO_TERMINAL})"
 
 
-def _allowed_by_the_file(options: CliOptions, settings: AppSettings) -> list[str]:
-    """One line for each protection that the settings file takes away, and no option of this run."""
-    lines: list[str] = []
-    if settings.stage_changes is StageChanges.APPROVE_WRITES:
-        lines.append(STAGE_CHANGES_NOTES[settings.stage_changes])
-    if settings.allow_python and options.enable_python is None:
-        lines.append("run_python is offered (allow_python in the settings file).")
-    return lines
+def _allowed_by_the_file(settings: AppSettings) -> list[str]:
+    """One line for what the settings file takes of the protection, and no option of this run."""
+    approves = settings.stage_changes is StageChanges.APPROVE_WRITES
+    return [STAGE_CHANGES_NOTES[settings.stage_changes]] if approves else []
+
+
+def _python_text(settings: AppSettings, *, offered: bool) -> str:
+    if offered:
+        return "on (asks every call)"
+    if settings.allow_python:
+        return f"off ({_NO_TERMINAL}, so nobody could approve the code)"
+    return "off (--enable-run-python, or allow_python in the settings file)"
 
 
 class _LogFormatter(logging.Formatter):
@@ -256,7 +291,7 @@ class _Runner:
         gate = TerminalApprovalGate(
             reader,
             self._err,
-            interactive=_is_terminal(self._in),
+            interactive=_is_terminal(self._in) and _is_screen(self._err),  # where the question is written
             policy=options.approval,
             stage_changes=self._settings.stage_changes,
             on_decision=sink.approval,
@@ -266,14 +301,16 @@ class _Runner:
                 self._stage,
                 self._settings,
                 approval=gate,
-                enable_python=self._settings.allow_python,
+                enable_python=self._offers_python(self._settings, gate),
                 provider_factory=self._provider_factory,
                 environ=self._environ,
                 mcp_grace_s=MCP_GRACE_S if gate.interactive and not options.prompts else None,
             )
         except LMChatError as error:
-            sink.notice("error", f"{PROG}: error: could not start the agent: {error}")
+            sink.notice("error", f"{PROG}: error: could not start the agent: {self._why(error)}")
             return EXIT_ERROR
+        if isinstance(sink, TextOutput):
+            sink.explain = partial(self._explain, session)
         # Without a terminal, nobody's Enter ends the line of the prompt, and a line of the record comes next.
         ends = "\n" if _wants_record(self._settings) and not gate.interactive else ""
         console = Console(
@@ -293,6 +330,7 @@ class _Runner:
             if options.prompts:
                 code = await console.run_prompts(options.prompts)
             else:
+                await self._tell_trouble(session, sink)
                 code = await console.repl()
             return console.finish(code)
         except asyncio.CancelledError:
@@ -322,19 +360,57 @@ class _Runner:
             await session.disconnect()  # also if there are no settings to connect with
         settings = self._in_use.settings
         gate.follow(settings.stage_changes)
-        await session.change_settings(settings, enable_python=settings.allow_python, reconnect=reconnect)
+        python = self._offers_python(settings, gate)
+        try:
+            await session.change_settings(settings, enable_python=python, reconnect=reconnect)
+        except LMChatError as error:
+            raise LMChatError(self._why(error)) from error
         if reconnect and (starting := _starting(session)):
             sink.notice("settings", starting)
 
+    def _server(self, model: str = "") -> ModelServer:
+        """The server of the model in use. Without ``model``, it is that of the settings."""
+        try:
+            server = ModelServer.of(self._in_use.settings.profile(), self._environ)
+        except ConfigError:
+            return ModelServer(model=model)
+        return replace(server, model=model) if model else server
+
+    def _why(self, error: LMChatError) -> str:
+        """Why there is no connection: one plain sentence if there is one, and the text of ``error``."""
+        if not isinstance(error, ProviderError | NoModelsError):
+            return str(error)
+        sentence = connection_problem(error, "", self._server()).text
+        return f"{sentence.rstrip('.')} ({error})"
+
+    def _explain(self, session: StageSession, error: StreamError) -> str:
+        return error_sentence(error, self._server(session.model))
+
+    async def _tell_trouble(self, session: StageSession, sink: EventSink) -> None:
+        """Before the first prompt, say so if the server of the model is off, or may not have the model.
+
+        The user can go on all the same: it can be there before the first message (LMCHAT-167).
+        """
+        look, server = await session.look(_FIRST_LOOK_S), self._server(session.model)
+        if look.error is not None:
+            why = "" if isinstance(look.error, NoModelsError) else f" ({look.why})"
+            sink.notice("model", f"Not ready: {connection_problem(look.error, '', server).text}{why}")
+        elif look.doubt is not None:
+            sink.notice("model", doubt_text(look.doubt, server))
+
+    def _offers_python(self, settings: AppSettings, gate: TerminalApprovalGate) -> bool:
+        """Whether the model is offered ``run_python``: by the setting, only where somebody can say yes."""
+        return settings.allow_python and (gate.interactive or self._options.enable_python is True)
+
     def _banner(self, session: StageSession, gate: TerminalApprovalGate, sink: EventSink) -> None:
         profile = self._settings.profile()
-        python = "on (asks every call)" if self._settings.allow_python else "off (--enable-run-python)"
+        python = _python_text(self._settings, offered=self._offers_python(self._settings, gate))
         lines = [
             f"LM-Chat CLI | {session.description} | key: {profile.key_source(self._environ)}",
             f"stage: {self._stage.path} (in memory; written only when you save)",
             f"settings: {_settings_text(self._options)}",
             f"stage changes: {_approvals_text(gate)} | run_python: {python}",
-            *_allowed_by_the_file(self._options, self._settings),
+            *_allowed_by_the_file(self._settings),
             f"tools: {', '.join(session.tool_names)}",
         ]
         if starting := _starting(session):
@@ -459,7 +535,8 @@ def main(
     if on_main_thread:
         let_signals_stop_the_start()
     env = os.environ if environ is None else environ
-    prepared = _prepare(options, env, err)
+    with _warnings_shown(err):
+        prepared = _prepare(options, env, err)
     if isinstance(prepared, int):
         return prepared
     in_use, stage = prepared

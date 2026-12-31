@@ -7,7 +7,8 @@ into items, which a ``Canvas`` draws, in Kit ``window._TranscriptCanvas``. An ``
 
 - ``CARD``: what the user sent.
 - ``TEXT``: an answer, an error or a notice, which starts with "Note:". The headings "You" and "Assistant" are
-  blocks that no item draws: the card says it.
+  blocks that no item draws: the card says it. An answer is drawn without its Markdown, in segments
+  (``Item.segments``, ``_markdown``). All the rest is drawn as it is.
   What the user sent and the answers have a small button that copies their text (``Item.message``).
 - ``STEPS``: the tool calls and results that follow each other, in one folded line, such as "Read the stage, 2
   steps". The words come from what the tools can do and from how each call ended (``_did``). They are the same
@@ -21,14 +22,20 @@ omni.ui adds some of its own to each ``ui.CollapsableFrame``, for its header. NV
 many, so they are not counted.
 
 What went wrong in the last turn, or which limit ended it, is in a card below the chat, with buttons
-(``problems``). The next turn takes the card away, and leaves its details here, as an error or a notice.
+(``problems``). The next turn takes the card away, and leaves its details here, as an error or a notice. But
+if it is the same message again, and the turn that failed has nothing else, it takes the place of that turn:
+the message is there once, as in the saved chat.
 
-Streamed text goes to the item that is there already, whatever the number of its pieces. The reasoning of a
+Streamed text goes to the item that is there already, whatever the number of its pieces. To draw a long answer
+takes longer than a piece needs to come, and Omniverse waits meanwhile. So the plan rests between two drawings
+for ``_REST`` times as long as the last one took, and what came then is drawn with the next piece, or with
+whatever comes after the text. The reasoning of a
 round stays one item too, also if the model goes back to it in the middle of its answer.
 """
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -38,6 +45,7 @@ from typing import NamedTuple, Protocol
 
 from ..agent.events import (
     AgentEvent,
+    AnotherModelAnswered,
     HistoryShortened,
     RetryScheduled,
     RoundStarted,
@@ -45,6 +53,7 @@ from ..agent.events import (
     ToolCallFinished,
     ToolCallStarted,
     TurnFinished,
+    another_model_text,
     answer_notice,
     left_out_text,
     retry_text,
@@ -55,14 +64,15 @@ from ..domain.events import ReasoningDelta, TextDelta
 from ..domain.messages import Message
 from ..domain.tools import ToolEffect
 from ._display import CHARACTER_PX, fitted
+from ._markdown import Look, Segment, segments
 from ._transcript import (
-    ANSWER_WIDGETS,
     CARD_WIDGETS,
     MCP_PREFIX,
     PYTHON_TOOL,
     Block,
     Step,
     answer_blocks,
+    answer_widgets,
     call_block,
     result_blocks,
     saved_blocks,
@@ -72,6 +82,7 @@ from ._transcript import (
 
 _NOT_IN_A_NAME = re.compile(r"[^\w.-]+")
 _MINUTE = 60
+_REST = 9
 
 
 class Shape(StrEnum):
@@ -119,6 +130,12 @@ class Item:
         return self.lead + self.blocks[-1].text
 
     @property
+    def segments(self) -> tuple[Segment, ...]:
+        """What is drawn of its text. Only an answer can have more than one, or look different from it."""
+        is_answer = self.blocks[-1].kind == "assistant"
+        return segments(self.blocks[-1].text) if is_answer else (Segment(Look.TEXT, self.text),)
+
+    @property
     def message(self) -> str | None:
         """The text that "Copy" copies: all of the message, as received up to now. None: it has no button."""
         block = self.blocks[-1] if self.blocks else None
@@ -126,10 +143,10 @@ class Item:
 
     @property
     def widgets(self) -> int:
-        """How many omni.ui widgets the window makes for it, folded."""
+        """How many omni.ui widgets the window makes for it, folded, without the spacers."""
         if self.shape is Shape.CARD:
             return CARD_WIDGETS
-        return 1 if self.message is None else ANSWER_WIDGETS
+        return 1 if self.message is None else answer_widgets(self.message)
 
     def title(self, width: float) -> str:
         """The folded line, in ``width`` points. How many steps there were, and failed, is never cut."""
@@ -157,7 +174,7 @@ def _steps(blocks: Iterable[Block]) -> Iterator[Step]:
         if started is None:
             steps.append(step)
         else:
-            steps[started] = replace(steps[started], failed=step.failed)
+            steps[started] = replace(steps[started], failed=step.failed, halfway=step.halfway)
     yield from steps
 
 
@@ -194,11 +211,14 @@ def _words(step: Step) -> _Words:
 
 
 def _did(steps: Sequence[Step]) -> str:
-    """What ``steps`` did, the stage first. What failed every time was only tried."""
+    """What ``steps`` did, the stage first.
+
+    What failed every time was only tried, unless it stopped halfway.
+    """
     worked: dict[_Words, bool] = {}
     for step in steps:
         words = _words(step)
-        worked[words] = worked.get(words, False) or step.failed is False
+        worked[words] = worked.get(words, False) or step.failed is False or step.halfway
     if _ON_THE_STAGE[ToolEffect.WRITE] in worked:  # that the model read the stage first goes without saying
         worked.pop(_ON_THE_STAGE[ToolEffect.READ], None)
     in_order = sorted(worked, key=lambda words: words not in _ON_THE_STAGE.values())
@@ -258,6 +278,10 @@ class TranscriptPlan:
         self._thinking_since: float | None = None
         self._calling: Item | None = None  # the steps with the last call that started
         self._in_the_card: list[Block] = []  # what comes here when the card goes
+        self._late: Item | None = None  # it has text that is not drawn yet
+        self._rests_until = -math.inf
+        self._start = 0  # how many items there were when the turn started, with its message
+        self._has_only_the_message = False  # the last turn, which failed
 
     @property
     def items(self) -> tuple[Item, ...]:
@@ -268,6 +292,8 @@ class TranscriptPlan:
         """Forget everything, and leave the canvas as it is."""
         self._items.clear()
         self._in_the_card.clear()
+        self._late = None
+        self._start, self._has_only_the_message = 0, False
         self._answer = self._thought = self._calling = None
         self._thinking_since = None
 
@@ -278,16 +304,22 @@ class TranscriptPlan:
         blocks = saved_blocks(messages)
         self._draw(shortened(blocks) or blocks)
 
-    def turn_started(self, text: str) -> None:
-        """The user sent ``text``. The oldest turns make room for this one if there are too many."""
+    def turn_started(self, text: str, *, again: bool = False) -> None:
+        """The user sent ``text``. The oldest turns make room for this one if there are too many.
+
+        ``again``: see ``ChatView.turn_started``.
+        """
         self._turn_over()
         said, self._in_the_card = self._in_the_card, []
-        for block in said:
+        is_there = again and self._has_only_the_message
+        for block in () if is_there else said:
             self._add((block,))
         newest = shortened([block for item in self._items for block in item.blocks])
         if newest is not None:
             self._draw(newest)
-        self._add(user_blocks(text))
+        if not is_there:
+            self._add(user_blocks(text))
+        self._start, self._has_only_the_message = len(self._items), False
 
     def show_event(self, event: AgentEvent) -> None:
         """Draw what ``event`` of the running turn brings."""
@@ -305,6 +337,8 @@ class TranscriptPlan:
             self.notice(retry_text(event))
         elif isinstance(event, TemperatureLeftOut):
             self.notice(left_out_text(event))
+        elif isinstance(event, AnotherModelAnswered):
+            self.notice(another_model_text(event))
         elif isinstance(event, HistoryShortened):
             self._round_over()  # what the request that did not fit had shown stays above the notice
             self.notice(shortened_text(event))
@@ -326,6 +360,7 @@ class TranscriptPlan:
         """A bug ended the turn."""
         self._turn_over()
         self._in_the_card.append(Block("error", message, "error"))
+        self._has_only_the_message = len(self._items) == self._start
 
     def notice(self, text: str) -> None:
         """Say something about the app or the turn."""
@@ -342,6 +377,7 @@ class TranscriptPlan:
 
     def _add(self, blocks: Sequence[Block], *, active: bool = False) -> Item:
         """Draw ``blocks``, which are one item. Steps go to the line above, if it has steps."""
+        self._draw_late()
         (item,) = items_of(blocks)
         last = self._items[-1] if self._items else None
         if last is not None and last.shape is item.shape is Shape.STEPS:
@@ -358,7 +394,21 @@ class TranscriptPlan:
         # As received: a surrogate pair can be split between two deltas.
         block = item.blocks[-1]
         item.blocks[-1] = replace(block, text=block.text + text)
+        if self._late is not item:
+            self._draw_late()
+        self._late = item
+        if self._clock() >= self._rests_until:
+            self._draw_late()
+
+    def _draw_late(self) -> None:
+        """Draw the text that came and is not drawn yet, if there is some."""
+        item, self._late = self._late, None
+        if item is None:
+            return
+        start = self._clock()
         self._canvas.changed(item)
+        end = self._clock()
+        self._rests_until = end + _REST * (end - start)
 
     def _finish_call(self, blocks: Sequence[Block]) -> None:
         """Add the result of a call to where the call is, also if a notice came between them."""
@@ -392,6 +442,7 @@ class TranscriptPlan:
         self._canvas.changed(item)
 
     def _round_over(self) -> None:
+        self._draw_late()
         self._stop_thinking()
         self._answer = self._thought = None
 
@@ -411,3 +462,4 @@ class TranscriptPlan:
             self._in_the_card.append(Block("notice", limit, "notice"))
         if notice := answer_notice(event):
             self.notice(notice)
+        self._has_only_the_message = event.error is not None and len(self._items) == self._start

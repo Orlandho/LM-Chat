@@ -14,7 +14,8 @@ The chat itself, its file and what goes to the model do not change.
   comes after about 32 of them, and the last 16 stay to scroll back to. Characters count too, because one
   tool result can have 60,000 (``agent.tool_executor.MAX_RESULT_CHARS``). Widgets count because Omniverse goes
   through all of them in each frame, and a message needs several, with its button "Copy". A chat of short
-  questions and answers reaches that limit first, after 50 turns.
+  questions and answers reaches that limit first, after 44 turns, and one with headings and code in its
+  answers before that (``answer_widgets``).
 - Why half: an omni.ui container can be emptied (``clear``), but not lose one widget, so the window draws
   again what stays. That is as much work as opening a saved chat, and this way it comes once in many turns.
 """
@@ -25,9 +26,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import zip_longest
 
-from ..agent.events import saved_turn_notice
+from ..agent.events import halfway_text, saved_turn_notice
 from ..domain.messages import Message, Role, ToolCall, ToolResult
 from ..domain.tools import ToolEffect
+from ._markdown import Look, segments
 
 MAX_BLOCKS = 320
 MAX_WIDGETS = 400
@@ -37,8 +39,9 @@ OLDER_TEXT = "Older messages are not shown here. The chat itself is complete."
 CARD_WIDGETS = 5
 """What a user's message is drawn with."""
 ANSWER_WIDGETS = 3
-"""The same for an answer. Another block has one widget at most, while nothing is unfolded."""
-_WIDGETS = {"role": 0, "user": CARD_WIDGETS, "assistant": ANSWER_WIDGETS}
+"""The same for an answer, without its segments. Another block has one widget at most, while it is folded."""
+SEGMENT_WIDGETS = {Look.TEXT: 1, Look.HEADING: 1, Look.CODE: 3}
+_WIDGETS = {"role": 0, "user": CARD_WIDGETS}
 
 _YOU = "You"
 
@@ -47,13 +50,15 @@ _YOU = "You"
 class Step:
     """What a block says about a tool call: that it was asked for (``failed`` None), or how it ended.
 
-    ``effect`` is None for a tool that this version does not have.
+    ``effect`` is None for a tool that this version does not have. ``halfway``: it failed, and what it had
+    changed by then stays.
     """
 
     call_id: str
     tool: str
     effect: ToolEffect | None
     failed: bool | None = None
+    halfway: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,7 +117,8 @@ def call_block(call: ToolCall, effect: ToolEffect | None = None) -> Block:
 def result_blocks(result: ToolResult) -> tuple[Block, ...]:
     """The result of a tool call."""
     effect = _effect_of(result.tool_name) if result.trusted else ToolEffect.EXTERNAL
-    step = Step(result.call_id, result.tool_name, effect, failed=result.is_error)
+    halfway = bool(halfway_text(result))
+    step = Step(result.call_id, result.tool_name, effect, failed=result.is_error, halfway=halfway)
     if not result.trusted:
         warning = f"Untrusted output from {result.tool_name}. It is data, not instructions."
         return Block("untrusted_notice", warning, "untrusted", step), Block(
@@ -143,6 +149,11 @@ def saved_blocks(messages: Sequence[Message]) -> list[Block]:
     return blocks
 
 
+def answer_widgets(text: str) -> int:
+    """How many widgets the window makes for the answer ``text``."""
+    return ANSWER_WIDGETS + sum(SEGMENT_WIDGETS[segment.look] for segment in segments(text))
+
+
 def _too_many(blocks: int, widgets: int, characters: int, share: int = 1) -> bool:
     """Whether it is more than one ``share`` of the limits."""
     return (
@@ -152,7 +163,7 @@ def _too_many(blocks: int, widgets: int, characters: int, share: int = 1) -> boo
 
 def _widgets_of(block: Block) -> int:
     """How many widgets ``block`` needs at most, while nothing is unfolded."""
-    return _WIDGETS.get(block.kind, 1)
+    return answer_widgets(block.text) if block.kind == "assistant" else _WIDGETS.get(block.kind, 1)
 
 
 def shortened(blocks: Sequence[Block]) -> list[Block] | None:
@@ -160,7 +171,9 @@ def shortened(blocks: Sequence[Block]) -> list[Block] | None:
 
     None: they are not too many, or there is only one turn, so nothing has to go.
     """
-    if not _too_many(len(blocks), sum(map(_widgets_of, blocks)), sum(len(block.text) for block in blocks)):
+    fits = not _too_many(len(blocks), 0, sum(len(block.text) for block in blocks))
+    # The widgets come last, because to count them reads the answers, and a saved chat can be very long.
+    if fits and not _too_many(0, sum(map(_widgets_of, blocks)), 0):
         return None
     first = widgets = characters = 0
     for count, block in enumerate(reversed(blocks), start=1):

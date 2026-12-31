@@ -195,7 +195,8 @@ async def test_python_m_runs_a_full_turn_and_saves_a_copy(tmp_path: Path, crate_
     assert first["model"] == "m-1"
     tools = [tool["function"]["name"] for tool in first["tools"]]  # type: ignore[index, union-attr]
     assert "apply_scene_ops" in tools
-    assert "run_python" not in tools
+    assert "run_python" not in tools  # it is on, and there is no terminal to approve it
+    assert "| run_python: off (stdin or stderr is not a terminal, so nobody could approve the code)" in err
 
 
 async def test_python_m_runs_a_full_turn_with_the_native_gemini_adapter(tmp_path: Path) -> None:
@@ -254,8 +255,8 @@ async def test_python_m_uses_the_key_saved_in_the_window(tmp_path: Path, same_se
     lines = err.splitlines()
     assert f"LM-Chat CLI | Local: m-1 | key: {'saved' if same_server else 'none'}" in lines
     warning = (
-        "settings: The saved key of 'Local' is for https://models.example, so it is not sent to "
-        f"{url.removesuffix('/v1')}; save the key again if it is for this server."
+        "lmchat: WARNING: settings: The saved key of 'Local' is for https://models.example, "
+        f"so it is not sent to {url.removesuffix('/v1')}; save the key again if it is for this server."
     )
     assert lines.count(warning) == (0 if same_server else 1)
     assert '"model": "m-1"' in err  # the record of the turn
@@ -279,7 +280,7 @@ async def test_python_m_without_a_terminal_denies_the_write(tmp_path: Path, crat
     )
 
     assert code == 0, err
-    assert "denied: stdin is not a terminal" in err
+    assert "denied: stdin or stderr is not a terminal" in err
     assert "Denied automatically" in out
     assert stage.read_text(encoding="utf-8") == original
 
@@ -308,7 +309,7 @@ def offered_kinds(body: dict[str, object]) -> set[str]:
     }
 
 
-PERMISSIONS = {"stage_changes": "approve-writes", "allow_python": True, "use_mcp_servers": False}
+PERMISSIONS = {"stage_changes": "approve-writes", "allow_python": False, "use_mcp_servers": False}
 """Each one the other way round than the default."""
 
 
@@ -325,11 +326,11 @@ async def test_the_permissions_of_the_file_hold_in_a_real_process(
 
     assert code == 0, err
     assert 'def Cube "Crate"' in stage.read_text(encoding="utf-8")
-    assert offered_kinds(crate_server.bodies[0]) == {"scene", "python"}
+    assert offered_kinds(crate_server.bodies[0]) == {"scene"}
     assert not (tmp_path / "pid.starts").exists()  # the MCP server was not started
-    lines = err.splitlines()
-    assert "Stage changes run without asking (stage_changes in the settings file)." in lines
-    assert "run_python is offered (allow_python in the settings file)." in lines
+    assert "Stage changes run without asking (stage_changes in the settings file)." in err.splitlines()
+    off = "| run_python: off (--enable-run-python, or allow_python in the settings file)"
+    assert any(line.endswith(off) for line in err.splitlines())
 
 
 async def test_the_options_win_over_the_permissions_of_the_file_in_a_real_process(
@@ -341,14 +342,14 @@ async def test_the_options_win_over_the_permissions_of_the_file_in_a_real_proces
 
     code, _out, err = await _run_cli(
         "--stage", str(stage), "--settings", str(settings), "--prompt", "Add a crate", "--save",
-        "--ask", "--no-run-python", "--with-mcp",
+        "--ask", "--enable-run-python", "--with-mcp",
     )  # fmt: skip
 
     assert code == 0, err
     assert stage.read_text(encoding="utf-8") == original
-    assert "denied: stdin is not a terminal" in err
-    assert offered_kinds(crate_server.bodies[0]) == {"scene", "mcp"}
-    assert "in the settings file)." not in err
+    assert "denied: stdin or stderr is not a terminal" in err
+    assert offered_kinds(crate_server.bodies[0]) == {"scene", "python", "mcp"}
+    assert "in the settings file)" not in err
 
 
 async def test_the_time_of_the_file_to_start_an_mcp_server_holds_in_a_real_process(tmp_path: Path) -> None:

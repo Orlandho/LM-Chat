@@ -95,9 +95,13 @@ def test_profile_key(name: str, key: str) -> None:
     assert profile_key(name) == key
 
 
-def test_missing_settings_file_gives_the_builtin_profiles(tmp_path: Path) -> None:
+def test_missing_settings_file_gives_the_builtin_profiles(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """It says so: the name can have a typing error (LMCHAT-167)."""
     settings = resolve_settings(_parse("--settings", str(tmp_path / "none.json")))
     assert settings.profile().name == "LM Studio"
+    assert "--settings names a file that does not exist, and the built-in settings" in caplog.text
 
 
 def test_provider_from_the_file_or_the_builtins(tmp_path: Path) -> None:
@@ -215,11 +219,18 @@ def test_an_option_for_approvals_wins_over_the_file(
 @pytest.mark.parametrize(
     ("in_file", "option", "offered"),
     [
-        ({}, "", False),
+        ({}, "", True),
+        ({}, "--no-run-python", False),
+        ({"allow_python": False}, "", False),
         ({"allow_python": False}, "--enable-run-python", True),
         ({"allow_python": True}, "", True),
         ({"allow_python": True}, "--no-run-python", False),
-        ({"allow_python_in_kit": True}, "", False),
+        ({"allow_python_in_kit": True}, "", True),
+        ({"allow_python_in_kit": True}, "--no-run-python", False),
+        ({"allow_python_in_kit": False}, "", False),
+        ({"allow_python_in_kit": False}, "--enable-run-python", True),
+        ({"allow_python": False, "allow_python_in_kit": True}, "", False),
+        ({"allow_python": True, "allow_python_in_kit": False}, "", True),
     ],
 )
 def test_an_option_for_python_wins_over_the_file(

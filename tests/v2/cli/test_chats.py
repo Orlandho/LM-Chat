@@ -78,6 +78,21 @@ def test_a_list_without_chats_says_where_it_looked(chats: Chats) -> None:
     assert not chats.folder.exists()
 
 
+def test_a_folder_that_cannot_be_read_is_not_an_empty_one(
+    chats: Chats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Python's ``glob`` says nothing about it, so the command said that there are no saved chats."""
+    chats.save("Mine", 1_700_000_000.0)
+
+    def denied(_path: object) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(os, "scandir", denied)  # what ``glob`` uses
+    monkeypatch.setattr(os, "listdir", denied)
+    assert chats("--list-chats") == 1
+    assert (chats.out, "error: cannot list sessions" in chats.err) == ("", True)
+
+
 def test_the_list_names_a_file_that_cannot_be_read_and_leaves_it(chats: Chats) -> None:
     chats.save("Good", 1_700_000_000.0)
     damaged = chats.folder / f"{'d' * 32}.json"

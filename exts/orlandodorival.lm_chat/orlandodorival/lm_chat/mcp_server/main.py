@@ -184,6 +184,7 @@ def _run(args: argparse.Namespace, client: int) -> int:
             allow_writes=allow_writes,
             save_to=args.save_to,
             still_allowed=lambda: in_use.look().allow_writes,
+            why_read_only=lambda: in_use.why_off,
         )
         _LOG.info("serving %s with tools: %s", args.stage, ", ".join(ending.server.tool_names))
         try:

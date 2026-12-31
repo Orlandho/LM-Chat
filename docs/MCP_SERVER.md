@@ -85,10 +85,11 @@ server, with an option in the configuration of the client, or for all of them, i
   the one that `LM_CHAT_SETTINGS_PATH` names, else `~/.omni_lm_chat/settings.json`. Many clients give a server only a
   few of your variables: put that one in the `env` of the server, or use `--settings`.
 - When the file allows changes, and not an option, the log on stderr says so in one line, with the name of the file.
-- With no settings file, the server is read-only. If the file cannot be read, is not valid JSON, or has a value
+- With no settings file, the server is read-only. If an AI then asks for a change, the answer says why there is none: that
+  the settings do not allow it, or that their file is broken or gone. If the file cannot be read, is not valid JSON, or has a value
   that is not exactly `true` or `false`, that gives no permission: the server starts, and the log has one warning with
   the file and the problem. So does a file that you named and is not there. The chat forgives
-  [a missing comma](CONFIGURATION.md#python-code-in-kit) next to `allow_python_in_kit`. This server does not, and only
+  [a missing comma](CONFIGURATION.md#python-after-an-update) next to `allow_python_in_kit`. This server does not, and only
   reads.
 - `--save-to` is always an option, because it belongs to one scene. Without permission to change the scene there is
   nothing to save, so `--save-to` is then a usage error, and the server does not start (exit code 2). If you use it
@@ -302,7 +303,7 @@ can ask you too, before it sends the change. That is its own question: only the 
 - Whoever has the token can read the stage and ask for changes. It is in `live_server_token.json`, next to the
   settings file, which only your user can read. It is never in the settings file or in the log, and the window
   shows it only after you press **Show the token**, until you leave the settings.
-- **New token** disconnects every AI. Then give it to them again: for Claude Code,
+- **New token** disconnects every AI. If one comes back with the old one, the chat says so once. Give them the new one: for Claude Code,
   `claude mcp remove lm-chat-live` and the new line; for Codex, the line of the variable.
 - The tab shows who is connected and the last five calls. The log of Omniverse has a line for each one, with the tool,
   how it ended and whether you approved it, and without what it changed ([fields](CONFIGURATION.md#what-the-agent-did)), unless

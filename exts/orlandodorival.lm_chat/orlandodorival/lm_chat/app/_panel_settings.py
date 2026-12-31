@@ -36,7 +36,6 @@ from .panel_state import Kind, Option, Tab
 from .settings import MAX_TEMPERATURE, ActivityLog
 
 PYTHON = "allow_python"
-OLD_PYTHON = "allow_python_in_kit"
 FIRST_MODEL = "The first one that the server lists"
 APPROVE_RISK = (
     "Without asking, changes happen before you see them, deletions included. You can undo them. A change "
@@ -127,7 +126,6 @@ class Setting:
     ``key`` is that of its row. ``parse`` makes the value from what is typed or chosen, and raises a
     ValueError whose text says what is valid. ``risky`` is the value that takes protection away, explained by
     ``risk``, and ``variable`` the one of the environment that wins over the field.
-    ``older`` is a field for the same that is on or off too: the setting is on if one of the two is.
     """
 
     tab: Tab
@@ -142,7 +140,6 @@ class Setting:
     risky: object = None
     risk: str = ""
     variable: str = ""
-    older: str = ""
     of_profile: bool = False
 
     @property
@@ -152,16 +149,12 @@ class Setting:
 
     def read(self, target: object) -> object:
         """The value in ``target``, the settings or a profile."""
-        if self.older and getattr(target, self.older):
-            return True
         for name in self.path:
             target = getattr(target, name)
         return target
 
     def write(self, target: Any, value: object) -> Any:  # noqa: ANN401 - the type of ``target``
         """``target`` with ``value``. Raises ValueError if it cannot have it."""
-        if self.older and not value:
-            target = replace(target, **{self.older: False})
         return _with(target, self.path, value)
 
     def show(self, value: object) -> str | bool:
@@ -186,15 +179,6 @@ class Setting:
         if isinstance(shown, bool):
             return "on" if shown else "off"
         return next((option.label for option in self.options if option.value == shown), shown or "nothing")
-
-    def older_note(self, target: object) -> str:
-        """What to say while only the older field turns it on."""
-        if not self.older or not getattr(target, self.older) or getattr(target, self.path[0]):
-            return ""
-        return (
-            f"It is on in Omniverse only, by {self.older} of the settings file. For the command line too, "
-            "turn it off and on."
-        )
 
 
 def _with(target: Any, path: tuple[str, ...], value: object) -> Any:  # noqa: ANN401 - any of the dataclasses
@@ -344,7 +328,6 @@ SETTINGS: tuple[Setting, ...] = (
         "It asks before each run.",
         risky=True,
         risk=PYTHON_RISK,
-        older=OLD_PYTHON,
     ),
     Setting(
         Tab.PERMISSIONS,

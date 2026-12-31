@@ -154,6 +154,9 @@ class TestWithoutTheWindow(omni.kit.test.AsyncTestCase):
         turn = _require(self._extension.controller.submit("Add another cube"), "turn task")
         await asyncio.wait_for(turn, timeout=30)  # it would time out if it waited for an approval
 
+        offered = {spec.name for spec in provider.requests[0].tools}
+        self.assertIn("apply_scene_ops", offered)
+        self.assertNotIn("run_python", offered)  # it is on in the settings, and nobody could approve the code
         (read_failed, seen), (edit_failed, refusal) = self._results()
         self.assertFalse(read_failed, seen)
         self.assertIn("type: Cube", seen)
@@ -197,7 +200,8 @@ class TestWithoutTheWindow(omni.kit.test.AsyncTestCase):
         """One line for the edit that the rule refused and one for the turn, and the state of the stage."""
         operation = f'{{"action": "create_prim", "path": "{_NEW_BOX}", "prim_type": "Cube"}}'
         edit = ToolCall("call-edit", "apply_scene_ops", f'{{"ops": [{operation}]}}')
-        await self._connect(ScriptedProvider([_tool_round(edit), _text_round("I could not add it.")]))
+        rounds = [_tool_round(edit), _text_round("I could not add it.")]
+        await self._connect(ScriptedProvider(rounds, model="scripted-model"))
         with self.assertLogs(ACTIVITY_LOGGER, "INFO") as log:
             turn = _require(self._extension.controller.submit("Add another cube"), "turn task")
             await asyncio.wait_for(turn, timeout=30)

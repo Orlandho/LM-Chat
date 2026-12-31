@@ -98,6 +98,7 @@ async def test_the_message_goes_again_and_the_chat_has_it_once(
     sent = provider.requests[len(before_the_error) + 2].messages
     assert sent[1:] == (Message.user("Hi"), Message.assistant("Hello."), A)
     assert [what for kind, what in app.view.transcript if kind == "user"] == ["Hi", A.content, A.content]
+    assert app.view.again == [False, False, True]
     assert app.saved(app.sessions.current.id) == history
 
 
@@ -285,6 +286,7 @@ async def test_a_chat_that_was_saved_meanwhile_only_grows(app: App) -> None:
     assert app.saved(app.sessions.current.id) == (A,)
     await _try_again(app)
     assert app.controller.history == app.saved(app.sessions.current.id) == (A, A, DONE)
+    assert app.view.again == [False, False]  # the file has both, so the window shows both too
 
 
 # The end of a turn

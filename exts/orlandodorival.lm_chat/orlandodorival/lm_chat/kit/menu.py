@@ -67,6 +67,7 @@ class WindowMenu:
                 self._actions.deregister_action(*_ACTION)
                 self._menus.remove_menu_items(self._entries, _MENU)
             self._menus = None
+        self._entries = []  # each refers to this object
 
     def _add(self) -> None:
         try:

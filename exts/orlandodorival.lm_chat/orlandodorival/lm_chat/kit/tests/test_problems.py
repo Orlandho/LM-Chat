@@ -60,6 +60,7 @@ _TRY_AGAIN = _path("Button", "lm_chat_try_again")
 _OPEN_SETTINGS = _path("Button", "lm_chat_open_settings")
 _DETAILS = _path("CollapsableFrame", "lm_chat_problem_fold")
 _CARD = _path("ZStack", "lm_chat_problem")
+_SCROLL = _path("ScrollingFrame", "lm_chat_transcript_scroll")
 
 
 class _YesGate(ApprovalGate):
@@ -123,7 +124,10 @@ class TestProblemCards(omni.kit.test.AsyncTestCase):
         await ui_test.human_delay(10)
 
     async def test_a_failed_turn_is_a_card_and_try_again_sends_it(self) -> None:
-        """One sentence, the details folded, the way to the settings, and the same message again."""
+        """One sentence, the details folded, the way to the settings, and the same message again.
+
+        The failed turn had nothing else, so the message is in the chat once, without the error.
+        """
         provider = ScriptedProvider([[_LOST], _text_round("Here I am.")])
         await self._connect(provider)
         await self._chat("Are you there?")
@@ -148,8 +152,10 @@ class TestProblemCards(omni.kit.test.AsyncTestCase):
         self.assertEqual(self._window.prompt_text(), "half a sentence")
         self.assertEqual(_texts("lm_chat_problem_text"), [])
         self.assertIsNone(ui_test.find(_TRY_AGAIN))
-        entry = ("error", f"Provider error (network): {_LOST.message}")
-        self.assertIn(entry, self._window.transcript())  # what the card said stays in the chat
+        chat = self._window.transcript()
+        self.assertEqual([text for kind, text in chat if kind == "user"], ["Are you there?"])
+        self.assertEqual(chat[-1], ("assistant", "Here I am."))
+        self.assertNotIn("error", [kind for kind, _ in chat])
 
     async def test_the_details_unfold(self) -> None:
         """They are whole, and "##" hides nothing."""
@@ -177,6 +183,8 @@ class TestProblemCards(omni.kit.test.AsyncTestCase):
         self.assertEqual(len(tool.runs), 1)
         self.assertIn("- apply_scene_ops: applied 1 op(s)", provider.requests[-1].messages[-1].content)
         self.assertEqual(self._controller.history[-2], Message.user("Make a cube"))
+        entry = ("error", f"Provider error (network): {_LOST.message}")
+        self.assertIn(entry, self._window.transcript())  # that turn stays, with what its card said
 
     async def test_two_cards_in_a_narrow_window(self) -> None:
         """Nothing is cut, and the last card is in sight."""
@@ -197,12 +205,121 @@ class TestProblemCards(omni.kit.test.AsyncTestCase):
             self.assertLessEqual(
                 widget.screen_position_x + widget.computed_width, right + 1, widget.identifier
             )
-        scroll = ui_test.find(_path("ScrollingFrame", "lm_chat_transcript_scroll")).widget
-        self.assertAlmostEqual(scroll.scroll_y, scroll.scroll_y_max, delta=20)
+        self._assert_in_sight(_widgets(_CARD)[-1])
 
+        scroll = ui_test.find(_SCROLL).widget
+        end = scroll.scroll_y_max
+        height = sum(card.computed_height for card in _widgets(_CARD))
         self._window.show_problems([])
         await ui_test.human_delay(10)
         self.assertEqual(_widgets(_CARD), [])
+        self.assertLessEqual(scroll.scroll_y_max, end - height)  # they leave no room behind
+
+    def _assert_in_sight(self, widget: Any) -> None:  # noqa: ANN401 - omni has no stubs
+        """All of ``widget`` is in the part of the chat that can be seen."""
+        scroll = ui_test.find(_SCROLL).widget
+        self.assertGreater(widget.computed_height, 0)
+        self.assertGreaterEqual(widget.screen_position_y, scroll.screen_position_y - 1)
+        bottom = scroll.screen_position_y + scroll.computed_height
+        self.assertLessEqual(widget.screen_position_y + widget.computed_height, bottom + 1)
+
+    async def test_a_card_stays_in_sight_when_something_takes_room_from_the_chat(self) -> None:
+        """LMCHAT-167: the list of saved chats went over it, with the button that helps."""
+        self._window.show_messages([Message.user(_LONG), Message.assistant(_LONG)] * 3)
+        self._window.show_problems([Problem(_LONG[:200], "detail", Tab.MODEL, Retry.SERVER)])
+        await ui_test.human_delay(20)
+        scroll = ui_test.find(_SCROLL).widget
+        room = scroll.computed_height
+        for shown in (True, False):
+            self._window.show_discard_offer(_LONG if shown else "")
+            await ui_test.human_delay(20)
+            self.assertEqual(scroll.computed_height < room, shown)
+            self._assert_in_sight(_widgets(_CARD)[0])
+            self._assert_in_sight(_widgets(_TRY_AGAIN)[0])
+        self._window.set_status(_LONG)
+        await ui_test.human_delay(20)
+        self.assertLess(scroll.computed_height, room)
+        self._assert_in_sight(_widgets(_CARD)[0])
+
+        scroll.scroll_y = 0  # the user reads something above, so nothing may move
+        await ui_test.human_delay(10)
+        self._window.set_status("Ready")
+        self._window.show_discard_offer(_LONG)
+        await ui_test.human_delay(20)
+        self.assertEqual(scroll.scroll_y, 0)
+
+    async def test_an_empty_chat_has_no_room_of_the_one_before(self) -> None:
+        """LMCHAT-167: after New, the chat could still go down as far, and a card was far above.
+
+        It needs a card that came and went. Until one comes, omni.ui does count what is empty.
+        """
+        self._window.show_problems([Problem("Nobody answered.", "detail", Tab.MODEL, Retry.SERVER)])
+        await ui_test.human_delay(10)
+        self._window.show_problems([])
+        self._window.show_messages([Message.user(_LONG), Message.assistant(_LONG)] * 6)
+        await ui_test.human_delay(20)
+        scroll = ui_test.find(_SCROLL).widget
+        self.assertGreater(scroll.scroll_y_max, 0)
+        self._window.show_messages([])
+        await ui_test.human_delay(10)
+        self.assertLessEqual(ui_test.find(_SCROLL).widget.scroll_y_max, 1)
+        self._window.show_problems([Problem(_LONG[:200], "detail", Tab.MODEL, Retry.SERVER)])
+        await ui_test.human_delay(20)
+        self._assert_in_sight(_widgets(_CARD)[0])
+
+    async def test_a_card_that_was_there_before_new_is_in_sight_after_it(self) -> None:
+        """LMCHAT-167: the server is still off after New. The card is all that the chat has, at its top."""
+        problem = Problem(_LONG[:200], "detail", Tab.MODEL, Retry.SERVER)
+        self._window.show_messages([Message.user(_LONG), Message.assistant(_LONG)] * 20)
+        self._window.show_problems([problem])
+        await ui_test.human_delay(20)
+        self.assertGreater(ui_test.find(_SCROLL).widget.scroll_y_max, 1000)
+        await ui_test.find(_path("Button", "lm_chat_new")).click()
+        await ui_test.human_delay(30)
+        self.assertEqual(self._window.transcript(), ())
+        self.assertLessEqual(ui_test.find(_SCROLL).widget.scroll_y_max, 1)
+        self.assertEqual(_texts("lm_chat_problem_text"), [problem.text])
+        self._assert_in_sight(_widgets(_CARD)[0])
+        self._assert_in_sight(_widgets(_TRY_AGAIN)[0])
+
+    async def test_the_buttons_of_a_card_stay_in_sight(self) -> None:
+        """When it comes up in a narrow window, when its details unfold, and when the window changes."""
+        self._window.show_messages([Message.user(_LONG), Message.assistant(_LONG)] * 3)
+        handle = ui.Workspace.get_window(_TITLE)
+        handle.width = _NARROW
+        await ui_test.human_delay(20)
+        self._window.show_problems([Problem(_LONG[:200], _LONG[:120], Tab.MODEL, Retry.MESSAGE)])
+        await ui_test.human_delay(20)
+        self._assert_in_sight(ui_test.find(_CARD).widget)
+        self._assert_in_sight(ui_test.find(_TRY_AGAIN).widget)
+        await ui_test.find(_DETAILS).click()
+        await ui_test.human_delay(20)
+        self.assertFalse(ui_test.find(_DETAILS).widget.collapsed)
+        self._assert_in_sight(ui_test.find(_CARD).widget)
+        for width in (600, 450, _NARROW):
+            handle.width = width
+            await ui_test.human_delay(20)
+            self._assert_in_sight(ui_test.find(_CARD).widget)
+
+        scroll = ui_test.find(_SCROLL).widget
+        scroll.scroll_y = 0
+        await ui_test.human_delay(20)
+        handle.width = 450
+        await ui_test.human_delay(20)
+        self.assertAlmostEqual(scroll.scroll_y, 0, delta=1)  # the user reads what is above
+
+    async def test_a_card_that_comes_behind_the_settings_is_in_sight_after_them(self) -> None:
+        """As when the user applies a server that does not answer, and goes back to a long chat."""
+        self._window.show_messages([Message.user(_LONG), Message.assistant(_LONG)] * 6)
+        await ui_test.human_delay(20)
+        self._window.open_settings(Tab.MODEL)
+        await ui_test.human_delay(20)
+        self._window.show_problems([Problem("No server.", "detail", Tab.MODEL, Retry.CONNECTION)])
+        await ui_test.human_delay(20)
+        self._window.close_settings()
+        await ui_test.human_delay(20)
+        self._assert_in_sight(ui_test.find(_CARD).widget)
+        self._assert_in_sight(ui_test.find(_TRY_AGAIN).widget)
 
     async def test_no_server_in_the_window_of_the_extension(self) -> None:
         """The message is back in the prompt. "Try again" sends it once the server is there."""

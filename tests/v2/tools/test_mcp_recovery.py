@@ -155,7 +155,11 @@ async def test_a_server_that_always_crashes_is_left_alone_but_not_for_ever(
             "It can be tried again in 420 s"
         )
         assert len(refused) == 60 - (1 + 6 * 3)
-        assert len(_logged(caplog, logging.WARNING)) == 6 * 3  # one for each restart
+        *restarts, why = _logged(caplog, logging.WARNING)[:4]
+        assert all("restarting MCP server 's'" in line for line in restarts)
+        assert why == "MCP server 's' keeps stopping: it was restarted 3 times in 600 s"
+        (state,) = hub.states
+        assert (state.runs, state.problem) == (False, why.partition("' ")[2])
         time.now += HOUR
         assert await _tools(hub)["mcp__s__echo"].run({}) == "{}"
     finally:

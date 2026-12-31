@@ -32,6 +32,7 @@ from orlandodorival.lm_chat.domain import (
     Usage,
 )
 from orlandodorival.lm_chat.providers import ChatRequest, ProviderConfig, ProviderKind, openai_compat
+from orlandodorival.lm_chat.providers.base import is_another_model
 from orlandodorival.lm_chat.providers.openai_compat import OpenAICompatProvider, build_body, dialect_for
 
 from .fake_server import SENTINEL_HEADER, SENTINEL_KEY, FakeServer, Script, collect, sse, terminal_of, track
@@ -262,6 +263,39 @@ async def test_a_call_cut_by_the_output_limit_is_not_an_error(server: FakeServer
     done = terminal_of(await collect(make(server), request(tools=(TOOL,))))
     assert isinstance(done, Done)
     assert done.finish_reason is FinishReason.LENGTH
+
+
+@pytest.mark.parametrize("owner", ["organization_owner", "library", "vllm"])
+async def test_only_lm_studio_is_believed_about_the_model_that_answers(
+    server: FakeServer, owner: str
+) -> None:
+    """Behind a router, another name can be the right model."""
+    listed = Script(body=json.dumps({"data": [{"id": "gemma", "owned_by": owner}]}))
+    server.script("GET", "/v1/models", listed)
+    named = sse({"model": "gemma:2", "choices": [{"index": 0, "delta": {"content": "x"}}]})
+    server.script("POST", PATH, Script(chunks=[named, sse("[DONE]")]))
+    provider = make(server)
+    done = terminal_of(await collect(provider, request()))
+    assert isinstance(done, Done)
+    assert done.model == ""  # nobody knows yet what the server is
+    await provider.list_models()
+    done = terminal_of(await collect(provider, request()))
+    assert isinstance(done, Done)
+    assert done.model == ("gemma:2" if owner == "organization_owner" else "")
+
+
+@pytest.mark.parametrize(
+    ("answered", "asked", "another"),
+    [
+        ("google/gemma-3-1b", "qwen/qwen3.8-27b", True),
+        ("qwen/qwen3.8-9b", "qwen/qwen3.8-27b", True),
+        ("qwen3.8-27b:2", "qwen/qwen3.8-27b", False),
+        ("qwen/qwen3.8-27b@q8_0", "Qwen3.8-27B", False),
+        ("community/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q4_K_M.gguf", "qwen/qwen3.8-27b", False),
+    ],
+)
+def test_which_name_is_that_of_another_model(answered: str, asked: str, another: bool) -> None:
+    assert is_another_model(answered, asked) is another
 
 
 async def test_close_without_done_is_accepted_after_finish_reason(server: FakeServer) -> None:

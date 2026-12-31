@@ -789,6 +789,10 @@ def _spec(name: str, description: str, schema: JsonObject, effect: ToolEffect) -
     return ToolSpec(name, description, json.dumps(schema, separators=(",", ":")), effect)
 
 
+def _no_stage(error: SceneUnavailableError) -> ToolExecutionError:
+    return ToolExecutionError(_clean_fault(f"no USD stage is available: {error}"))
+
+
 class _SceneTool(Tool):
     """Shared plumbing: a fixed spec over one gateway, scene errors mapped to tool errors."""
 
@@ -811,7 +815,7 @@ class _SceneTool(Tool):
         try:
             return self._run(arguments)
         except SceneUnavailableError as exc:
-            raise ToolExecutionError(_clean_fault(f"no USD stage is available: {exc}")) from exc
+            raise _no_stage(exc) from exc
         except (PrimNotFoundError, SceneUnsupportedError) as exc:
             raise ToolExecutionError(_clean_fault(str(exc))) from exc
 
@@ -943,8 +947,16 @@ class _ApplySceneOpsTool(_SceneTool):
 
         A prompt shows the first ones, and the user has to scroll for the others. So deletions among them are
         named at the top.
+
+        Raises:
+            ToolArgumentError: an op is not valid.
+            ToolExecutionError: no stage is open.
         """
         ops = parse_scene_ops(arguments)
+        try:
+            self._scene.values_before(())
+        except SceneUnavailableError as exc:  # else the user is asked about what cannot be done
+            raise _no_stage(exc) from exc
         deletions = [str(number) for number, op in enumerate(ops, start=1) if isinstance(op, DeletePrims)]
         named = f" with deletions (op {', '.join(deletions)})" if 0 < len(deletions) < len(ops) else ""
         lines = [f"{len(ops)} scene op(s){named}, applied all or nothing as one undo step:"]

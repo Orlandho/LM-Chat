@@ -74,8 +74,8 @@ from ._panel_servers import (
     command_line,
     what_starts,
 )
-from ._panel_settings import OLD_PYTHON, PYTHON, SETTINGS, Setting
-from ._panel_waiting import add_waiting
+from ._panel_settings import SETTINGS, Setting
+from ._panel_waiting import add_waiting, options_in_use
 from ._settings_merge import PROFILE_CHANGES
 from ._settings_rebase import Path as FieldPath
 from ._settings_rebase import changed, rebase
@@ -387,12 +387,12 @@ class SettingsController:
     def _forget_old_texts(self, mine: AppSettings) -> None:
         """Forget the texts of ``mine`` whose value another program changed: the row shows the new one."""
         now = self._draft
-        if now.active_profile != mine.active_profile:
+        if now.active_profile != mine.active_profile or not (now.has_profile and mine.has_profile):
             self._forget_typed(Tab.MODEL)
         elif now.profile().config != mine.profile().config:
             self._check.forget()  # it was about another server
         for key in [key for key in self._typed if key in _SETTING]:
-            setting = _SETTING[key]
+            setting = _SETTING[key]  # not one of a profile, if there is none: they are forgotten above
             pair = (mine.profile(), now.profile()) if setting.of_profile else (mine, now)
             if setting.read(pair[0]) != setting.read(pair[1]):
                 self._forget_text(key)
@@ -465,6 +465,8 @@ class SettingsController:
         return self._origins.get(name, name) == self._base.active_profile
 
     def _choose_provider(self, name: str | bool) -> None:
+        if name == "" and not self._draft.has_profile:  # "Choose one" is no provider
+            return
         self._draft = replace(self._draft, active_profile=str(name))
         self._notes.pop(("active_profile",), None)
         self._forget_typed(Tab.MODEL)
@@ -506,9 +508,11 @@ class SettingsController:
 
     def _remove_provider(self) -> None:
         rest = tuple(p for p in self._draft.profiles if p.name != self._draft.active_profile)
-        back = next((profile for profile in rest if self._is_in_use(profile.name)), rest[0])
+        # Without one in use, the user chooses again: the next one of the list can be on the internet.
+        other = rest[0].name if self._base.has_profile else self._base.active_profile
+        back = next((profile.name for profile in rest if self._is_in_use(profile.name)), other)
         self._draft = replace(self._draft, profiles=rest)
-        self._choose_provider(back.name)
+        self._choose_provider(back)
 
     def _restored(self, tab: Tab) -> AppSettings:
         """The draft with the settings of ``tab`` as LM Chat comes, without the providers."""
@@ -519,9 +523,15 @@ class SettingsController:
         return restored
 
     def _ask_to_restore(self, tab: Tab) -> None:
-        programs = what_starts(self._draft, self._restored(tab))
-        text = f"{_RESTORE} {SERVERS_RISK}" if programs else _RESTORE
-        self._ask(Asked("restore", text, "Restore", partial(self._restore, tab), programs))
+        restored = self._restored(tab)
+        programs = what_starts(self._draft, restored)
+        texts = [_RESTORE]
+        for setting in SETTINGS:  # LM Chat comes with Python, so this can take protection away too
+            if setting.risk and setting.read(restored) == setting.risky != setting.read(self._draft):
+                texts.append(f'This turns on "{setting.label}". {setting.risk}')
+        if programs:
+            texts.append(SERVERS_RISK)
+        self._ask(Asked("restore", " ".join(texts), "Restore", partial(self._restore, tab), programs))
 
     def _restore(self, tab: Tab) -> None:
         """Everything of ``tab`` as LM Chat comes, except what the user made."""
@@ -601,7 +611,7 @@ class SettingsController:
             self._start_again()
             self._key = key
             troubles += self._move_keys(store, before, renamed)
-        if self._key:  # for the provider and the server that the user saw, whatever the file has now
+        if self._key and seen is not None:  # for what the user saw, whatever the file has now
             troubles += self._save_key(store, seen)
             self._keep_key_only_for(seen)
         self._finish(_SAVED if clicked or not troubles else "", troubles, clicked)
@@ -683,19 +693,20 @@ class SettingsController:
 
     def _where_it_is_used(self, profile: ProviderProfile) -> ProviderProfile:
         """``profile`` at the address that this program uses: a variable can say another one."""
-        if variable(BASE_URL_VARIABLE, self._environ) and self._in_use.active_profile == profile.name:
+        is_in_use = self._in_use.has_profile and self._in_use.active_profile == profile.name
+        if variable(BASE_URL_VARIABLE, self._environ) and is_in_use:
             address = self._in_use.profile().config.base_url
             return replace(profile, config=replace(profile.config, base_url=address))
         return profile
 
-    def _where_a_key_goes(self) -> ProviderProfile:
-        """The provider on the screen, at the server that a key typed now is for."""
-        return self._where_it_is_used(self._shown_profile()[0])
+    def _where_a_key_goes(self) -> ProviderProfile | None:
+        """The provider on the screen, at the server that a key typed now is for. None: there is none."""
+        return self._where_it_is_used(self._shown_profile()[0]) if self._draft.has_profile else None
 
-    def _keep_key_only_for(self, seen: ProviderProfile) -> None:
+    def _keep_key_only_for(self, seen: ProviderProfile | None) -> None:
         """Forget the typed key if the screen has another provider or server now than ``seen``."""
         now = self._where_a_key_goes()
-        if (now.name, server_of(now)) != (seen.name, server_of(seen)):
+        if now is None or seen is None or (now.name, server_of(now)) != (seen.name, server_of(seen)):
             self._key = ""
 
     def _type_key(self, value: str | bool) -> None:
@@ -713,8 +724,8 @@ class SettingsController:
         return []
 
     def _press_save_key(self) -> None:
-        if self._store is not None:
-            troubles = self._save_key(self._store, self._where_a_key_goes())
+        if self._store is not None and (profile := self._where_a_key_goes()) is not None:
+            troubles = self._save_key(self._store, profile)
             self._finish("" if troubles else "The key is saved.", troubles)
 
     def _press_remove_key(self) -> None:
@@ -827,7 +838,6 @@ class SettingsController:
         notes = (
             self._notes.get(self._path(setting), ""),
             _wins(setting.variable) if wins else "",
-            setting.older_note(now),
             note,
         )
         row = Row(
@@ -837,7 +847,7 @@ class SettingsController:
             setting.help,
             self._typed.get(setting.key, setting.show(setting.read(now))),
             "" if saved is None else setting.show(setting.read(saved)),
-            options or setting.options,
+            options or options_in_use(setting.options, self._waiting, setting.path[0]),
             setting.placeholder,
             setting.valid,
             self._problems.get(setting.key, ""),
@@ -847,13 +857,15 @@ class SettingsController:
         )
         page.add(row, partial(self._change, setting))
         if not setting.of_profile:
-            self._waiting_rows(page, setting.path[0], setting.older)
+            self._waiting_rows(page, setting.path[0])
 
     def _waiting_rows(self, page: Page, *fields: str) -> None:
         add_waiting(page, self._waiting, fields, self._use, self._ask)
 
     def _model_rows(self, page: Page) -> None:
         self._provider_rows(page)
+        if not self._draft.has_profile:
+            return  # there is nothing to show of a provider until the user chooses one
         profile, settled = self._shown_profile()
         name = self._draft.active_profile
         note = ""
@@ -906,7 +918,9 @@ class SettingsController:
             "provider.remove",
             "Remove",
             partial(self._ask, Asked("provider", gone, "Remove it", self._remove_provider)),
-            enabled=not (self._is_in_use(name) or by_variable) and len(self._draft.profiles) > 1,
+            enabled=not (self._is_in_use(name) or by_variable)
+            and self._draft.has_profile
+            and len(self._draft.profiles) > 1,
         )
         add = page.button("provider.add", "Add", self._start_adding)
         unused = [text for text in self._file_problems if text.startswith(f"'{PROFILE_CHANGES}' is not used")]
@@ -917,6 +931,7 @@ class SettingsController:
             self._variable_problem,
             *(f"In the settings file, {text}." for text in unused),
         )
+        options = tuple(Option(profile.name, one_line(profile.name)) for profile in self._draft.profiles)
         row = Row(
             "provider",
             Kind.CHOICE,
@@ -924,10 +939,19 @@ class SettingsController:
             "" if self._is_in_use(name) else "Apply puts it in use.",
             name,
             self._base.active_profile,
-            tuple(Option(profile.name, one_line(profile.name)) for profile in self._draft.profiles),
+            options,
             note=" ".join(filter(None, notes)),
             buttons=(add, remove),
         )
+        if not self._draft.has_profile:
+            row = replace(
+                row,
+                help="Choose one, and press Apply.",
+                value="",
+                saved="",
+                options=(Option("", "Choose one"), *options),
+                problem=_why_no_provider(self._draft),
+            )
         page.add(row, self._choose_provider)
         if self._adding:
             options = (Option("", "Choose one"), *(Option(preset, preset) for preset in PRESETS))
@@ -1021,6 +1045,15 @@ class SettingsController:
         page.add(Row("one_run", Kind.NOTE, help=ONE_RUN))
 
 
+def _why_no_provider(settings: AppSettings) -> str:
+    """Why the active profile of ``settings`` cannot be used."""
+    try:
+        settings.profile()
+    except ConfigError as error:
+        return f"Nothing is sent: {error}."
+    return ""
+
+
 def _wins(name: str) -> str:
     return f"The variable {name} is set and wins over this. A change here has no effect in this program."
 
@@ -1033,7 +1066,6 @@ def _tab_of(key: str) -> Tab:
 def _setting_at(path: FieldPath) -> Setting | None:
     """The setting at ``path``, which starts at ``AppSettings``. None for a whole profile or server."""
     of_profile, rest = path[0] == "profiles", path[2:] if path[0] == "profiles" else path
-    rest = (PYTHON,) if rest == (OLD_PYTHON,) else rest
     return next((s for s in SETTINGS if s.of_profile == of_profile and s.path == rest), None)
 
 
