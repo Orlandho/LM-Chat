@@ -26,7 +26,7 @@ from orlandodorival.lm_chat.agent import (
     TurnEndReason,
     TurnFinished,
 )
-from orlandodorival.lm_chat.agent.events import CUT_TEXTS
+from orlandodorival.lm_chat.agent.events import CUT_TEXTS, HALFWAY_TEXT
 from orlandodorival.lm_chat.app.chat import ChatController
 from orlandodorival.lm_chat.app.history import ChatSession, HistoryStore
 from orlandodorival.lm_chat.app.log_view import LogView
@@ -237,6 +237,32 @@ def test_the_folded_line_says_what_the_calls_did(steps: list[tuple[str, bool]], 
     item = _steps(*steps)
     assert item.shape is Shape.STEPS
     assert item.title(WIDE) == title
+
+
+HALFWAY = "Error: op #1 failed: no; the rollback FAILED, so the stage may be partly changed"
+
+
+def test_a_change_that_stopped_halfway_did_change_the_stage() -> None:
+    result = result_blocks(_result("apply_scene_ops", HALFWAY, failed=True))
+    (item,) = items_of([call_block(_call("apply_scene_ops")), *result])
+    assert item.title(WIDE) == "Changed the stage, 1 step, 1 failed"
+
+
+async def test_the_user_is_told_of_a_change_that_stopped_halfway() -> None:
+    """The model is told, and may say nothing. The folded line looked as if nothing had happened."""
+    error = ToolExecutionError(HALFWAY.removeprefix("Error: "))
+    scripts = [tool_round(("c1", name, "{}")) for name in ("apply_scene_ops", "mcp__docs__find")]
+    tools = [
+        FakeTool("apply_scene_ops", ToolEffect.WRITE, error=error),
+        FakeTool("mcp__docs__find", ToolEffect.EXTERNAL, error=error),  # another program can say anything
+    ]
+    paper, _ = await _chat(*scripts, text_round("Done."), tools=tools)
+    assert paper.lines() == [
+        "card: Make the table higher",
+        "steps: Changed the stage, tried to use docs, 2 steps, 2 failed",
+        f"text: Note: {HALFWAY_TEXT}",
+        "text: Done.",
+    ]
 
 
 def test_the_line_gets_shorter_with_the_window_and_keeps_the_numbers() -> None:

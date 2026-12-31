@@ -23,6 +23,7 @@ from orlandodorival.lm_chat.app.live import LiveController, LiveState, LiveView
 from orlandodorival.lm_chat.app.live_setup import HIDDEN_TOKEN
 from orlandodorival.lm_chat.app.live_token import TOKEN_FILE, TokenStore
 from orlandodorival.lm_chat.app.settings import SettingsStore
+from orlandodorival.lm_chat.domain.errors import SceneApplyError
 from orlandodorival.lm_chat.domain.values import JsonObject
 from orlandodorival.lm_chat.live_server.host import DENIED_TEXT, NOT_ASKED_TEXTS
 from orlandodorival.lm_chat.live_server.questions import NotAsked
@@ -175,20 +176,31 @@ async def test_clicks_that_come_while_it_starts_or_closes_are_not_lost(kit: Kit)
 async def test_a_port_that_is_taken_is_told_and_can_be_tried_again(
     kit: Kit, caplog: pytest.LogCaptureFixture
 ) -> None:
+    told: list[str] = []
+    kit.live.on_notice = told.append
     with socket.socket() as other:
         other.bind(("127.0.0.1", 0))
         other.listen()
         kit.write(enabled=True, port=other.getsockname()[1])
         kit.live.start()
+        assert not kit.view.state.failed
         await kit.settled()
         assert kit.view.state.on
+        assert kit.view.state.failed  # so the header does not say that it is on
+        (notice,) = told
+        assert notice.startswith(
+            "Other AIs cannot reach the open stage: their server is not running. The MCP"
+        )
         assert kit.view.state.status.startswith("Not running. The MCP server cannot use port ")
         assert "press the gear, and open the tab MCP" in kit.view.state.status
         assert "is not running" in caplog.text
     kit.live.switch(on=False)
+    assert not kit.view.state.failed
     kit.live.switch(on=True)
     await kit.settled()
+    assert not kit.view.state.failed
     assert (await kit.ask(kit.request())).status == 200
+    assert len(told) == 1
 
 
 @pytest.mark.parametrize("port", [80, 99999, -5])
@@ -551,6 +563,25 @@ async def test_deny_and_the_section_work_when_no_loop_is_running(frames: Kit) ->
 
 
 # ------------------------------------------------------------------------------- the end
+
+
+async def test_a_change_of_another_ai_that_stops_halfway_is_told_in_the_chat(
+    kit: Kit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def halfway(_ops: object) -> None:
+        raise SceneApplyError(0, "no", rolled_back=False)
+
+    told: list[str] = []
+    kit.live.on_notice = told.append
+    kit.live.switch(on=True)
+    await kit.settled()
+    monkeypatch.setattr(kit.stages, "apply", halfway)
+    call = modern(kit.port, "tools/call", {"name": "apply_scene_ops", "arguments": MAKE_CRATE})
+    asking = asyncio.create_task(kit.ask(call.replace(TOKEN.encode(), kit.token.encode(), 1)))
+    await kit.user.answers(approve=True, count=1)
+    assert "the rollback FAILED" in (await asking).text
+    (notice,) = told
+    assert notice.startswith("Another AI: a change failed halfway, and LM Chat could not take it back")
 
 
 async def test_closing_with_a_client_connected_and_a_question_open(kit: Kit) -> None:

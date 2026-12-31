@@ -50,14 +50,13 @@ from ..domain.errors import ToolArgumentError
 from ..domain.messages import Message, Role, ToolCall, ToolResult
 from ..domain.tools import ToolEffect
 from ..domain.values import JsonValue
+from .events import halfway_text
 
 STOPPED_NOT_RUN_TEXT = "Not executed: the user stopped the turn."
 STOPPED_RUNNING_TEXT = "Stopped while it ran: it may have changed something. Check before doing it again."
 # How the loop's own errors about a call that did run start.
 TIMEOUT_TEXT = "Error: the tool did not finish within"
 INTERNAL_ERROR_TEXT = "Error: the tool failed with an internal error"
-# ``apply_scene_ops`` says this when a failed batch could not be undone.
-_ROLLBACK_FAILED = "the rollback FAILED"
 
 REFUSED_NOTE = (
     "[LM-Chat] This note comes from the app, not from the user: a turn was left out here because the "
@@ -316,7 +315,7 @@ def _ran(result: ToolResult) -> bool:
         not result.is_error
         or not result.trusted  # the error text of the tool itself
         or result.content.startswith((STOPPED_RUNNING_TEXT, TIMEOUT_TEXT, INTERNAL_ERROR_TEXT))
-        or _ROLLBACK_FAILED in result.content
+        or bool(halfway_text(result))
     )
 
 

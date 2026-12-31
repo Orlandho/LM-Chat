@@ -34,7 +34,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, TextIO, TypeVar
 
-from ..agent.events import AgentEvent, ToolCallFinished, ToolCallStarted, TurnEndReason
+from ..agent.events import AgentEvent, ToolCallFinished, ToolCallStarted, TurnEndReason, halfway_text
 from ..app.status import AgentStatus, ModelState
 from ..domain.errors import LMChatError, SceneError
 from ..domain.tools import ToolEffect
@@ -244,9 +244,14 @@ class Console:
         if isinstance(event, ToolCallStarted):
             self._can_change = event.effect is ToolEffect.WRITE or event.call.name == _PYTHON_TOOL
         elif isinstance(event, ToolCallFinished):
-            if self._can_change and not event.result.is_error:
+            halfway = halfway_text(event.result)
+            if self._can_change and (halfway or not event.result.is_error):
                 self._unsaved.add()
             self._can_change = False  # a call that is refused finishes without having started
+            self._sink.handle(event)
+            if halfway:
+                self._sink.notice("error", f"[{halfway} /undo reverts the whole turn.]")
+            return
         self._sink.handle(event)
 
     async def run_prompts(self, prompts: Sequence[str]) -> int:

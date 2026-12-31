@@ -26,7 +26,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import zip_longest
 
-from ..agent.events import saved_turn_notice
+from ..agent.events import halfway_text, saved_turn_notice
 from ..domain.messages import Message, Role, ToolCall, ToolResult
 from ..domain.tools import ToolEffect
 from ._markdown import Look, segments
@@ -50,13 +50,15 @@ _YOU = "You"
 class Step:
     """What a block says about a tool call: that it was asked for (``failed`` None), or how it ended.
 
-    ``effect`` is None for a tool that this version does not have.
+    ``effect`` is None for a tool that this version does not have. ``halfway``: it failed, and what it had
+    changed by then stays.
     """
 
     call_id: str
     tool: str
     effect: ToolEffect | None
     failed: bool | None = None
+    halfway: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,7 +117,8 @@ def call_block(call: ToolCall, effect: ToolEffect | None = None) -> Block:
 def result_blocks(result: ToolResult) -> tuple[Block, ...]:
     """The result of a tool call."""
     effect = _effect_of(result.tool_name) if result.trusted else ToolEffect.EXTERNAL
-    step = Step(result.call_id, result.tool_name, effect, failed=result.is_error)
+    halfway = bool(halfway_text(result))
+    step = Step(result.call_id, result.tool_name, effect, failed=result.is_error, halfway=halfway)
     if not result.trusted:
         warning = f"Untrusted output from {result.tool_name}. It is data, not instructions."
         return Block("untrusted_notice", warning, "untrusted", step), Block(

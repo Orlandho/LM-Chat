@@ -172,7 +172,7 @@ def _steps(blocks: Iterable[Block]) -> Iterator[Step]:
         if started is None:
             steps.append(step)
         else:
-            steps[started] = replace(steps[started], failed=step.failed)
+            steps[started] = replace(steps[started], failed=step.failed, halfway=step.halfway)
     yield from steps
 
 
@@ -209,11 +209,14 @@ def _words(step: Step) -> _Words:
 
 
 def _did(steps: Sequence[Step]) -> str:
-    """What ``steps`` did, the stage first. What failed every time was only tried."""
+    """What ``steps`` did, the stage first.
+
+    What failed every time was only tried, unless it stopped halfway.
+    """
     worked: dict[_Words, bool] = {}
     for step in steps:
         words = _words(step)
-        worked[words] = worked.get(words, False) or step.failed is False
+        worked[words] = worked.get(words, False) or step.failed is False or step.halfway
     if _ON_THE_STAGE[ToolEffect.WRITE] in worked:  # that the model read the stage first goes without saying
         worked.pop(_ON_THE_STAGE[ToolEffect.READ], None)
     in_order = sorted(worked, key=lambda words: words not in _ON_THE_STAGE.values())

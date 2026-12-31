@@ -95,7 +95,7 @@ from typing import Protocol
 
 from ..agent.approval import STAGE_CHANGES_NOTES, SessionApproval, StageChanges
 from ..agent.earlier_tries import EarlierTries
-from ..agent.events import AgentEvent, TurnEndReason, TurnFinished
+from ..agent.events import AgentEvent, ToolCallFinished, TurnEndReason, TurnFinished, halfway_text
 from ..agent.loop import AgentLoop
 from ..domain.errors import ConfigError
 from ..domain.events import StreamError
@@ -984,6 +984,8 @@ class ChatController:
                 if not self._render_event(event) and all_shown:
                     all_shown = False  # one notice is enough for the turn
                     self.notify(_NOT_ALL_SHOWN)
+                if isinstance(event, ToolCallFinished) and (text := halfway_text(event.result)):
+                    self.notify(text)
         except asyncio.CancelledError:
             self._in_turn = False
             if self._view is not None:

@@ -85,11 +85,14 @@ class _Popup:
 
 
 class LivePanel(LiveView):
-    """The windows for ``controller``. ``show_on`` tells the chat window whether other AIs can come in."""
+    """The windows for ``controller``.
 
-    def __init__(self, controller: LiveController, show_on: Callable[[bool], None]) -> None:
+    ``show_on`` tells the chat window whether the server is on, and whether it does not run all the same.
+    """
+
+    def __init__(self, controller: LiveController, show_on: Callable[[bool, bool], None]) -> None:
         self._controller = controller
-        self._show_on: Callable[[bool], None] | None = show_on
+        self._show_on: Callable[[bool, bool], None] | None = show_on
         self._popup: _Popup | None = None
         self._question: Question | None = None
         self._progress: ui.Label | None = None
@@ -97,7 +100,7 @@ class LivePanel(LiveView):
     def show_live(self, state: LiveState) -> None:
         """See ``LiveView.show_live``."""
         if self._show_on is not None:
-            self._show_on(state.on)
+            self._show_on(state.on, state.failed)
 
     # ------------------------------------------------------------------ the questions
 

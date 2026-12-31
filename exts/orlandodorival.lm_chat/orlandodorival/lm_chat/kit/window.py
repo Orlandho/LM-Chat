@@ -71,6 +71,11 @@ WINDOW_TITLE = "LM Chat"
 PROMPT_HINT = "Ask about the stage"
 NO_MODEL = "No model"
 OTHER_AIS_ON = "Other AIs: on"
+OTHER_AIS_FAILED = "Other AIs: not running"
+_OTHER_AIS_TIPS = {
+    OTHER_AIS_ON: "They can read the open stage, and ask you for changes",
+    OTHER_AIS_FAILED: "Their server is on in the settings, and does not run. Click to see why",
+}
 IMPORT_HINT = (
     "Paste the path of the exported file. The model gets all that is in it, so import only the chats of "
     "people that you trust."
@@ -92,7 +97,7 @@ _EXPORT_WIDTH = 128
 _IMPORT_WIDTH = 106
 _FOLDER_WIDTH = 92
 _SHOW_WIDTH = 64
-_OTHER_AIS_WIDTH = 106
+_OTHER_AIS_WIDTH, _OTHER_AIS_FAILED_WIDTH = 106, 158
 _SCROLLBAR = 12
 _BUTTON_PADDING = 14
 # What is not text in a window, in each line whose text has to fit: the rest is for the text.
@@ -522,11 +527,11 @@ class ChatWindow(ChatView, QuestionView):
                 ui.Rectangle(name="bar")
                 with ui.HStack():
                     ui.Spacer(width=_MARGIN - _GAP)
-                    ui.Button(
+                    self._other_ais_text = ui.Button(
                         OTHER_AIS_ON,
                         name="bar",
                         width=_OTHER_AIS_WIDTH,
-                        tooltip="They can read the open stage, and ask you for changes",
+                        tooltip=_OTHER_AIS_TIPS[OTHER_AIS_ON],
                         identifier="lm_chat_other_ais",
                         clicked_fn=partial(self.open_settings, Tab.MCP),
                     )
@@ -840,7 +845,7 @@ class ChatWindow(ChatView, QuestionView):
         return shown
 
     def other_ais_shown(self) -> bool:
-        """True while the chat says that other AIs can reach the open stage."""
+        """True while the chat says how the server for other AIs is, because it is on."""
         shown: bool = self._other_ais.visible
         return shown
 
@@ -854,8 +859,14 @@ class ChatWindow(ChatView, QuestionView):
         """Turn the window to the chat. What was changed and not applied is there the next time."""
         self._leave_settings()
 
-    def show_other_ais(self, on: bool) -> None:
-        """Say whether other AIs can reach the open stage: a server that is on must be seen."""
+    def show_other_ais(self, on: bool, failed: bool = False) -> None:
+        """Say whether other AIs can reach the open stage: a server that is on must be seen.
+
+        ``failed``: it is on in the settings, and does not run.
+        """
+        text = OTHER_AIS_FAILED if failed else OTHER_AIS_ON
+        button, width = self._other_ais_text, _OTHER_AIS_FAILED_WIDTH if failed else _OTHER_AIS_WIDTH
+        button.text, button.tooltip, button.width = text, _OTHER_AIS_TIPS[text], ui.Pixel(width)
         self._other_ais.visible = on
 
     def shown(self) -> bool:

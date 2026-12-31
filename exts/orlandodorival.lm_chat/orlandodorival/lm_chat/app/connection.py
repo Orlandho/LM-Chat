@@ -359,7 +359,12 @@ class Connection:
         gone = quote_line(model, _MAX_NAME)
         text = f"{host} does not have the model {gone} any more. LM Chat chooses another one."
         self._controller.notify(text)
-        asyncio.get_running_loop().call_soon(self._connect_again)  # not in a try, which that cancels
+        self._start(self._connect_soon(self._number))
+
+    async def _connect_soon(self, number: int) -> None:
+        """``_connect_again``, but not in the try that asks for it, which that cancels."""
+        if self._counts(number):
+            self._connect_again()
 
     async def _keep_watching(self, is_seen: Callable[[], bool]) -> None:
         """Ask the server while nothing happens, until ``close``. See the module docstring."""

@@ -195,6 +195,25 @@ CUT_TEXTS = {
 }
 
 
+HALFWAY_TEXT = (
+    "A change failed halfway, and LM Chat could not take it back, so the stage may be partly changed. "
+    "Look at it before you go on."
+)
+_ROLLBACK_FAILED = "rollback FAILED"
+"""The tools that change the stage, and those that run Python on it, say this in their error."""
+_MCP_TOOL = "mcp__"  # one of another program, which says what it wants
+
+
+def halfway_text(result: ToolResult) -> str:
+    """What a host shows after a call that failed and left something changed; else "".
+
+    A failed call changes nothing, as a rule, so nobody would look at the stage after one (LMCHAT-167).
+    """
+    if not result.is_error or result.tool_name.startswith(_MCP_TOOL):
+        return ""
+    return HALFWAY_TEXT if _ROLLBACK_FAILED in result.content else ""
+
+
 def answer_notice(event: TurnFinished) -> str | None:
     """What a host shows when the turn has no answer or a cut one, or was refused; else None.
 

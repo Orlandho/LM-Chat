@@ -368,6 +368,7 @@ class LMChatExtension(omni.ext.IExt):
         sessions, notice = open_saved_chats(wanted=_flag(SAVE_HISTORY_SETTING))
         self._controller = ChatController(sessions, self._session_approval)
         self._live = LiveController(KitSceneGateway(), lambda: self._controller.busy)
+        self._live.on_notice = self._controller.notify
         self._live_panel: LivePanel | None = None
         self._settings: SettingsController | None = None
         self._connection = Connection(
