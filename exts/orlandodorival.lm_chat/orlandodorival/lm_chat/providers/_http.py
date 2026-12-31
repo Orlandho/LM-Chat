@@ -26,7 +26,7 @@ from urllib.parse import urljoin, urlsplit
 
 import aiohttp
 
-from ..domain.errors import ProviderError, ProviderErrorKind
+from ..domain.errors import ProviderError, ProviderErrorCause, ProviderErrorKind
 from ..domain.events import Done, StreamError, StreamEvent, Usage
 from ..domain.redaction import redact, url_secrets
 from ..domain.values import JsonObject
@@ -118,6 +118,22 @@ _MONEY_MARKERS = (
     "prepaid credits",
     "prepayment credits",
 )
+
+# The model cannot call tools, and every message of LM Chat offers some. Nobody has a code for it, so these
+# match the wording: Ollama, 400, "... does not support tools"; Gemini and Vertex AI, 400, "Function calling
+# is not enabled for ..." and "... does not support function calling"; OpenRouter, 404, "No endpoints found
+# that support tool use" and "... that support the provided 'tool_choice' value"
+# (https://github.com/BerriAI/litellm/issues/61835); vLLM, 400, '"auto" tool choice requires
+# --enable-auto-tool-choice ...' (https://github.com/anomalyco/opencode/issues/35432). Read on 2026-12-30.
+_NO_TOOLS_MARKERS = (
+    "does not support tool",
+    "does not support function call",
+    "function calling is not enabled",
+    "found that support tool use",
+    "support the provided 'tool_choice'",
+    "requires --enable-auto-tool-choice",
+)
+_MAY_BE_ABOUT_TOOLS = (ProviderErrorKind.BAD_REQUEST, ProviderErrorKind.NOT_FOUND)
 _ENDED = "stream ended before"  # the adapters say it of bytes that end without the end of the answer
 _STATUS = re.compile(r"[45][0-9]{2}")  # some servers put the HTTP status in ``error.code``
 _SECONDS = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,9})?")
@@ -141,6 +157,7 @@ class HttpFailure(Exception):
         self.retryable = retryable
         self.usage: Usage | None = None  # set by a parser that rejects a finished response
         self.retry_after_s: float | None = None
+        self.cause: ProviderErrorCause | None = None
 
 
 def protocol_failure(message: str) -> HttpFailure:
@@ -168,12 +185,19 @@ def to_stream_error(failure: HttpFailure) -> StreamError:
         retryable=failure.retryable,
         usage=failure.usage,
         retry_after_s=failure.retry_after_s,
+        cause=failure.cause,
     )
 
 
 def to_provider_error(failure: HttpFailure) -> ProviderError:
     """Convert a failure into the exception raised by ``list_models``."""
-    return ProviderError(failure.kind, failure.message, status=failure.status, retryable=failure.retryable)
+    return ProviderError(
+        failure.kind,
+        failure.message,
+        status=failure.status,
+        retryable=failure.retryable,
+        cause=failure.cause,
+    )
 
 
 def parse_event_json(data: str) -> JsonObject:
@@ -242,8 +266,11 @@ def failure_from_error_payload(error: object, secrets: tuple[str, ...]) -> HttpF
         kind, retryable = ProviderErrorKind.SERVER, True
     else:
         kind, retryable = ProviderErrorKind.UNKNOWN, False
-    retryable = retryable and not _is_out_of_money(json.dumps(obj))
-    return HttpFailure(kind, text or "the server reported an error mid-stream", retryable=retryable)
+    cause = _cause(kind, json.dumps(obj))
+    retryable = retryable and cause is not ProviderErrorCause.NO_CREDIT
+    failure = HttpFailure(kind, text or "the server reported an error mid-stream", retryable=retryable)
+    failure.cause = cause
+    return failure
 
 
 def secrets_of(config: ProviderConfig) -> tuple[str, ...]:
@@ -272,10 +299,14 @@ def looks_like_invalid_key(text: str) -> bool:
     return any(marker in lowered for marker in _INVALID_KEY_MARKERS)
 
 
-def _is_out_of_money(body: str) -> bool:
-    """True when an error body says that a spend cap or the balance is used up."""
+def _cause(kind: ProviderErrorKind, body: str) -> ProviderErrorCause | None:
+    """What an error body says beyond ``kind``: that the money is used up, or that the model has no tools."""
     lowered = body.lower()
-    return any(marker in lowered for marker in _MONEY_MARKERS)
+    if any(marker in lowered for marker in _MONEY_MARKERS):
+        return ProviderErrorCause.NO_CREDIT
+    if kind in _MAY_BE_ABOUT_TOOLS and any(marker in lowered for marker in _NO_TOOLS_MARKERS):
+        return ProviderErrorCause.NO_TOOLS
+    return None
 
 
 def _utc_now() -> datetime:
@@ -347,11 +378,13 @@ def failure_from_status(
             kind = ProviderErrorKind.CONTEXT_LENGTH
         else:
             kind = ProviderErrorKind.SERVER if broken else ProviderErrorKind.BAD_REQUEST
-    retryable = kind in _RETRYABLE and should_retry.lower() != "false" and not _is_out_of_money(body)
+    cause = ProviderErrorCause.NO_CREDIT if status == HTTPStatus.PAYMENT_REQUIRED else _cause(kind, body)
+    may_retry = should_retry.lower() != "false" and cause is not ProviderErrorCause.NO_CREDIT
     wait = _retry_after(retry_after, body)
     note = "" if wait is None else f" (retry after {wait:g} s)"
+    retryable = kind in _RETRYABLE and may_retry
     failure = HttpFailure(kind, f"HTTP {status}{note}{suffix}", status=status, retryable=retryable)
-    failure.retry_after_s = wait
+    failure.retry_after_s, failure.cause = wait, cause
     return failure
 
 

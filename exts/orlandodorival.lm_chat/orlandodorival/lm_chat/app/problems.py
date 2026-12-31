@@ -21,6 +21,7 @@ What a card can hold
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -29,7 +30,7 @@ from types import MappingProxyType
 
 from ..agent.earlier_tries import EarlierTries
 from ..agent.events import TurnEndReason, TurnFinished
-from ..domain.errors import ConfigError, ProviderError, ProviderErrorKind
+from ..domain.errors import ConfigError, ProviderError, ProviderErrorCause, ProviderErrorKind
 from ..domain.events import StreamError
 from ..providers.base import is_own_server, was_cut_off
 from ..tools._text import one_line, quote_line, reveal_hidden
@@ -163,7 +164,9 @@ _SENTENCES: Mapping[ProviderErrorKind, str] = MappingProxyType(
     }
 )
 _NO_KEY = "{Host} wants a key, and there is none."
-_NO_MONEY = "{Host} wants a payment before it answers."
+_NO_MONEY = "{Host} wants a payment before it answers: look there at your credit, and at your spending limit."
+_NO_TOOLS = "{Model} cannot use tools at {host}, and LM Chat works with them: choose another model."
+_WAIT = "{{Host}} takes no more requests now: wait {wait}, or look at your limits there."
 _NOT_ALLOWED = (
     "{Host} does not allow this request for {model}: look there at what your key and your account may use."
 )
@@ -176,6 +179,9 @@ _DOUBTS: Mapping[Doubt, str] = MappingProxyType(
         Doubt.NOT_LISTED: "{Host} does not list {model}, so look at its name if no answer comes.",
         Doubt.NO_LIST: "{Host} gives no list of models, so nobody knows yet if {model} works.",
     }
+)
+_CAUSES: Mapping[ProviderErrorCause, str] = MappingProxyType(
+    {ProviderErrorCause.NO_CREDIT: _NO_MONEY, ProviderErrorCause.NO_TOOLS: _NO_TOOLS}
 )
 _OF_THE_ANSWER = frozenset({_KINDS.REFUSAL, _KINDS.OUTPUT_LIMIT, _KINDS.CONTEXT_LENGTH})
 """The model works: this message, or this chat, is what it could not answer."""
@@ -252,7 +258,7 @@ def connection_problem(
     elif isinstance(error, NoProfileError):
         text = "LM Chat sends nothing, because it cannot use the provider that the settings name."
     elif isinstance(error, ConfigError):
-        text = "LM Chat cannot use its settings."
+        text = "LM Chat cannot use its settings: the details below say what is wrong, and where."
     else:
         text = "LM Chat could not start its agent."
     fix = next((tab for kind, tab in FIXES_OF_CONFIG.items() if isinstance(error, kind)), None)
@@ -308,21 +314,33 @@ def _names(servers: Sequence[McpServerState]) -> str:
 
 def _sentence(error: ProviderError | StreamError, server: ModelServer) -> str:
     text = _SENTENCES[error.kind]
+    wait = error.retry_after_s if isinstance(error, StreamError) else None
     if was_cut_off(error):
         text = _CUT_OFF
+    elif error.cause is not None:
+        text = _CAUSES[error.cause]
     elif error.kind is ProviderErrorKind.NETWORK:
         if special := no_way_text(error, server.host or "the server of the model"):
             return special
     elif error.kind is ProviderErrorKind.AUTH:
-        if error.status == HTTPStatus.PAYMENT_REQUIRED:
-            text = _NO_MONEY
-        elif error.status == HTTPStatus.FORBIDDEN:
+        if error.status == HTTPStatus.FORBIDDEN:
             text = _NOT_ALLOWED
         elif server.host and not server.has_key:
             text = _NO_KEY
     elif error.kind is ProviderErrorKind.UNKNOWN and _is_redirect(error):
         text = _REDIRECT
+    elif error.kind is ProviderErrorKind.RATE_LIMIT and wait:
+        text = _WAIT.format(wait=_how_long(wait))
     return _filled(text, server)
+
+
+def _how_long(seconds: float) -> str:
+    """``seconds`` in words, rounded up: who comes too early is refused again."""
+    for size, name in ((3600, "hour"), (60, "minute")):
+        if seconds > 2 * size:
+            return f"{math.ceil(seconds / size)} {name}s"
+    whole = math.ceil(seconds)
+    return f"{whole} second{'' if whole == 1 else 's'}"
 
 
 def _is_redirect(error: ProviderError | StreamError) -> bool:
@@ -342,8 +360,8 @@ def _filled(text: str, server: ModelServer) -> str:
 def _fix(error: ProviderError | StreamError) -> Tab | None:
     if was_cut_off(error) and error.kind is not ProviderErrorKind.TIMEOUT:
         return None
-    if error.kind is ProviderErrorKind.AUTH and error.status == HTTPStatus.PAYMENT_REQUIRED:
-        return None
+    if error.cause is not None:
+        return Tab.MODEL if error.cause is ProviderErrorCause.NO_TOOLS else None
     if error.kind is ProviderErrorKind.NETWORK and is_about_the_proxy(error):
         return None  # a variable of the system names it
     return FIXES[error.kind]

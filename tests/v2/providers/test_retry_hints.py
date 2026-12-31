@@ -12,9 +12,14 @@ from datetime import UTC, datetime
 
 import pytest
 
-from orlandodorival.lm_chat.domain import JsonObject, JsonValue, ProviderErrorKind
+from orlandodorival.lm_chat.domain import JsonObject, JsonValue, ProviderErrorCause, ProviderErrorKind
 from orlandodorival.lm_chat.providers import _http
-from orlandodorival.lm_chat.providers._http import failure_from_error_payload, failure_from_status
+from orlandodorival.lm_chat.providers._http import (
+    failure_from_error_payload,
+    failure_from_status,
+    to_provider_error,
+    to_stream_error,
+)
 
 NOW = datetime(2026, 12, 21, 9, 59, 29, 500_000, tzinfo=UTC)
 
@@ -78,7 +83,54 @@ def test_the_wait_that_the_server_asks_for(
 def test_a_spend_cap_or_an_empty_balance_is_never_retryable(error: JsonObject) -> None:
     failure = failure_from_status(429, json.dumps({"error": error}), ())
     assert (failure.kind, failure.retryable) == (ProviderErrorKind.RATE_LIMIT, False)
-    assert not failure_from_error_payload(error, ()).retryable  # the same inside a 200 stream
+    in_a_stream = failure_from_error_payload(error, ())
+    assert not in_a_stream.retryable
+    for found in (failure, in_a_stream):
+        assert to_stream_error(found).cause is ProviderErrorCause.NO_CREDIT
+        assert to_provider_error(found).cause is ProviderErrorCause.NO_CREDIT
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [
+        (402, {"message": "Insufficient Balance"}),
+        (
+            400,
+            {"type": "invalid_request_error", "message": "Your credit balance is too low to use it"},
+        ),
+    ],
+)
+def test_an_empty_balance_has_its_cause_with_any_status(status: int, error: JsonObject) -> None:
+    failure = failure_from_status(status, json.dumps({"error": error}), ())
+    assert (failure.cause, failure.retryable) == (ProviderErrorCause.NO_CREDIT, False)
+
+
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        (400, "registry.ollama.ai/library/gemma:2b does not support tools"),
+        (400, "Function calling is not enabled for models/gemma-3-27b-it"),
+        (404, 'No endpoints found that support tool use. Try disabling "apply_scene_ops".'),
+        (404, "No endpoints found that support the provided 'tool_choice' value."),
+        (400, '"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set'),
+    ],
+)
+def test_a_model_that_cannot_use_tools_has_that_cause(status: int, message: str) -> None:
+    """LMCHAT-167. The request is right, and another model helps."""
+    failure = failure_from_status(status, json.dumps({"error": {"message": message}}), ())
+    assert failure.cause is ProviderErrorCause.NO_TOOLS
+
+
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        (400, "invalid schema for tool apply_scene_ops"),
+        (404, "The model gemma does not exist"),
+        (500, "gemma:2b does not support tools"),  # the server broke: nobody knows what is so
+    ],
+)
+def test_other_errors_have_no_cause(status: int, message: str) -> None:
+    assert failure_from_status(status, json.dumps({"error": {"message": message}}), ()).cause is None
 
 
 def test_a_plain_rate_limit_inside_a_stream_is_retryable() -> None:

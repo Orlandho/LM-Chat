@@ -328,7 +328,7 @@ def test_only_the_commas_of_python_in_kit_may_be_wrong(tmp_path: Path, text: str
     path.write_text(text, encoding="utf-8")
     with pytest.raises(ConfigError) as raised:
         SettingsStore(path).load()
-    assert str(raised.value) == f"settings.json is not valid JSON ({where})"
+    assert str(raised.value) == f"settings.json is not valid JSON ({where}); the file is {path}"
 
 
 def test_another_missing_comma_is_not_blamed_on_python_in_kit(

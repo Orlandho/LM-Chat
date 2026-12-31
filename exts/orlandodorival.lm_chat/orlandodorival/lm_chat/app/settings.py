@@ -142,6 +142,7 @@ from ._files import (
     encode_json,
     ensure_private_dir,
     file_digest,
+    home_path,
     read_content,
     read_json_object,
     remove_stale_temp_files,
@@ -564,10 +565,14 @@ class SettingsStore:
     def read(self) -> SettingsLoad:
         """As ``load``, for who asks later with ``changed_since`` whether the files are others."""
         keys = self._keys_digest()  # first: who reads the keys after this gets these, or newer ones
-        content = read_content(self._path, wait_for_lock=True)  # Windows, while another program replaces it
-        if content is None:
-            return SettingsLoad(default_settings(), None, keys)
-        return SettingsLoad(_read(_decode(self._path, content)), content_digest(content), keys)
+        try:
+            content = read_content(self._path, wait_for_lock=True)
+            if content is None:
+                return SettingsLoad(default_settings(), None, keys)
+            return SettingsLoad(_read(_decode(self._path, content)), content_digest(content), keys)
+        except ConfigError as error:  # the user has to find the file, to correct it
+            error.args = (f"{error}; the file is {home_path(self._path)}",)
+            raise
 
     def changed_since(self, load: SettingsLoad) -> bool:
         """Whether the file, or that of the saved keys, has another content than when ``load`` was given.

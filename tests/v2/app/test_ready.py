@@ -33,7 +33,14 @@ from orlandodorival.lm_chat.app.problems import ModelServer, Problem, Retry
 from orlandodorival.lm_chat.app.settings import AppSettings, ProviderProfile
 from orlandodorival.lm_chat.app.settings_panel import SettingsController
 from orlandodorival.lm_chat.app.status import ModelState, StatusProbe
-from orlandodorival.lm_chat.domain import Message, ProviderError, ProviderErrorKind, StreamError, StreamEvent
+from orlandodorival.lm_chat.domain import (
+    Message,
+    ProviderError,
+    ProviderErrorCause,
+    ProviderErrorKind,
+    StreamError,
+    StreamEvent,
+)
 from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.providers.presets import create_provider
 from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig, McpServerState, kill_all_now
@@ -356,7 +363,10 @@ async def test_after_a_turn_that_lost_its_server_the_status_says_so(caplog: pyte
             StreamError(ProviderErrorKind.AUTH, "HTTP 401", 401),
             "localhost:1234 wants a key, and there is none",
         ),
-        (StreamError(ProviderErrorKind.AUTH, "HTTP 402", 402), "wants a payment before it answers"),
+        (
+            StreamError(ProviderErrorKind.AUTH, "HTTP 402", 402, cause=ProviderErrorCause.NO_CREDIT),
+            "wants a payment before it answers",
+        ),
         (StreamError(ProviderErrorKind.NOT_FOUND, "HTTP 404", 404), 'did not find the model "m-1"'),
         (StreamError(ProviderErrorKind.BAD_REQUEST, "HTTP 400", 400), "did not accept the request for"),
         (StreamError(ProviderErrorKind.RATE_LIMIT, "HTTP 429", 429, True), "takes no more requests now"),

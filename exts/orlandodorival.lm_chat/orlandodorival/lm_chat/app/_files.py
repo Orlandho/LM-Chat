@@ -145,6 +145,14 @@ def _reason(action: str, path: Path, exc: OSError) -> str:
     return f"cannot {action} {path.name}: {reason}"
 
 
+def home_path(path: Path) -> str:
+    """``path`` for a text that hosts show: with ``~`` for the home folder, whose name can be the user's."""
+    try:
+        return f"~/{path.relative_to(Path.home()).as_posix()}"
+    except (ValueError, RuntimeError):  # elsewhere, or this user has no home folder
+        return str(path)
+
+
 def file_error(action: str, path: Path, exc: OSError) -> ConfigError:
     """The error of a failed ``action`` on ``path``. Hosts show it, so only the log gets the full path."""
     return ConfigError(_reason(action, path, exc))

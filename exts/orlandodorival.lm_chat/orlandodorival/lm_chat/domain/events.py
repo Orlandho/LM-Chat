@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TypeAlias
 
-from .errors import ProviderErrorKind
+from .errors import ProviderErrorCause, ProviderErrorKind
 from .messages import Message
 
 
@@ -105,7 +105,8 @@ class StreamError:
 
     ``usage`` is set when the server finished the response and reported its tokens, but the
     response is no answer (a refusal, for example).
-    ``retry_after_s`` is the wait that the server asked for before another request.
+    ``retry_after_s`` is the wait that the server asked for before another request. ``cause`` says more than
+    ``kind``, if anything is known.
     """
 
     kind: ProviderErrorKind
@@ -114,6 +115,7 @@ class StreamError:
     retryable: bool = False
     usage: Usage | None = None
     retry_after_s: float | None = None
+    cause: ProviderErrorCause | None = None
 
 
 StreamEvent: TypeAlias = TextDelta | ReasoningDelta | ToolCallDelta | Done | StreamError
