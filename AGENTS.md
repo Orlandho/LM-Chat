@@ -153,5 +153,5 @@ To guarantee that `LM-Chat` remains permanently at the cutting edge of Spatial a
    - Before drafting implementation plans, modifying provider catalogs, or implementing protocol handlers, agents **MUST** execute live web searches (`search_web`) or query upstream official API endpoints (`/v1/models`, `/api/tags`, official docs) to verify the actual state of the art. This file names no models, because such a list ages. The default models are in `evals/__main__.py` (`PRESETS`) and `ts/agent/src/providers/index.ts` (`DEFAULT_MODELS`); the provider profiles are in `app/settings.py` (`default_settings`).
 
 3. **Software Architecture Invariant (Dynamic Self-Updating Systems):**
-   - Every provider adapter of the Python core must be able to ask its provider for the available models (`list_models` in `providers/base.py`), so that users do not depend on a hardcoded list. A profile without a model uses the first one listed.
+   - Every provider adapter of the Python core must be able to ask its provider for the available models (`list_models` in `providers/base.py`), so that users do not depend on a hardcoded list. A profile without a model uses the first one listed that can chat, as far as its name tells.
 

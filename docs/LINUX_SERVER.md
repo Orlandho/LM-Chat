@@ -21,7 +21,7 @@ sudo PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install \
   https://github.com/Orlandho/LM-Chat/releases/download/vX.Y.Z/omni_lm_chat-X.Y.Z-py3-none-any.whl
 ```
 
-- **Newest code,** or before 2.1.0 is out: `git+https://github.com/Orlandho/LM-Chat.git@develop` in place
+- **Newest code,** not released yet: `git+https://github.com/Orlandho/LM-Chat.git@develop` in place
   of the address. It needs `git`.
 - **Only for you,** without `sudo`: leave out the two `PIPX_` variables. The commands are then in
   `~/.local/bin`, which may not be in the `PATH` of a service or of SSH: write their full path there.

@@ -344,8 +344,8 @@ Omniverse. `LM_CHAT_SETTINGS_PATH` and `LM_CHAT_STORAGE_PATH` say where the file
   because it may have done its work.
 - API keys: from the environment, from the keys saved in the window or from `api_key` of the profile
   ([the order, and where they are](#api-keys)). An empty key sends no auth header.
-- With no `default_model`, the first model the provider lists is used
-  (`choose_model` in `app/compose.py`).
+- With no `default_model`, the first model that the provider lists is used. From 2.2 on, models that cannot chat, as far
+  as their name tells, are left out (`choose_model` in `app/compose.py`).
 - `request_timeout_s` in a profile, 120 by default, is how many seconds LM Chat waits for each new piece of an
   answer. `connect_timeout_s`, 10 by default, is for reaching the server. A value that is not a number above 0
   counts as the default, with a warning.

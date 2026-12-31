@@ -10,11 +10,11 @@ A window with its own settings, and approvals and errors inside the chat.
 - The AI can run Python code, to animate a scene or program how it reacts. It shows you the code and asks before each
   run.
 - Press the gear for all the settings: the model and its key, permissions, MCP servers, limits and more. The command
-  line and the MCP servers of LM Chat use the same ones.
+  line uses the same ones.
 - The question before a change is part of the chat. It says each change in words, with the value of now and the new one.
-- An error says what happened, tries again, and takes you to the setting that can help.
-- "Ready" is true: LM Chat tells you when your model is not there any more, its server is off, another model answers or
-  the answer takes long.
+- An error says what happened, with buttons to try again and to open the setting that can help.
+- LM Chat tells you when your model is not there any more, its server is off, another model answers or the answer takes
+  long. "Ready" means that the server answers and has your model, as far as its list tells.
 - Answers are easier to read: no more asterisks and backticks, and code in a box of its own.
 - Copy a message with one click. Export a chat and import it on another computer, under "Chats".
 - See which model LM Studio has in memory, and free it from the settings.
