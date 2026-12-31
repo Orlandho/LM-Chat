@@ -25,6 +25,7 @@ from typing import Any, TypeVar, cast
 from unittest.mock import AsyncMock, patch
 
 import omni.kit.test
+import omni.usd
 from omni import ui
 from omni.kit import ui_test
 
@@ -510,6 +511,7 @@ class TestSettings(omni.kit.test.AsyncTestCase):
 
     async def test_who_refuses_changes_in_the_settings_is_not_asked_any_more(self) -> None:
         """The change that waits is refused at once, and its card is gone when the user comes back."""
+        await omni.usd.get_context().new_stage_async()  # without one, nobody is asked about a change
         op = {"action": "create_prim", "path": "/RefusedBox", "prim_type": "Cube"}
         call = ToolCall("c1", "apply_scene_ops", json.dumps({"ops": [op]}))
         provider = ScriptedProvider([_tool_round(call), _text_round("Not made.")])
@@ -530,6 +532,7 @@ class TestSettings(omni.kit.test.AsyncTestCase):
             self.assertIsNone(ui_test.find(_APPROVE))
         finally:  # the settings file of this one goes away with its folder
             await extension.connect(FakeServiceFactory(ScriptedProvider()))
+            await omni.usd.get_context().close_stage_async()
 
     async def test_the_settings_stay_behind_another_tab_and_go_when_the_window_closes(self) -> None:
         """Going to another tab of the same dock is not leaving. It has its own window, which stays docked."""
