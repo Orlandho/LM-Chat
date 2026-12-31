@@ -1,6 +1,6 @@
 # Sliding door
 
-**It fails.** The door does not react to the ball in any of the five attempts. In attempts 1 to 4 nothing moves when you press **Play**. In attempt 5 the door slides to one side and does not stop, and the ball does not move.
+**It fails.** The door does not react to the ball in any of the six attempts. In attempts 1 to 4 nothing moves when you press **Play**. In attempt 5 the door slides to one side and does not stop, and the ball does not move. In attempt 6 the AI made no objects and wrote no code to run, so the stage is still empty.
 
 The scene should have a door that opens when a ball comes near and closes when it goes away. Each `attempt-N.usda` is the scene at the end of that attempt. Each `attempt-N.py.txt` has all the Python that the AI wrote in that attempt, in order and as it wrote it. We added only the lines that number each piece of code. The code of attempts 1, 3 and 5 does not create the shapes of their scenes. The last code of attempt 3 was in its answer, and was not run.
 
@@ -12,7 +12,7 @@ Attempt 2, with the door and the frame as two flat plates:
 
 ![A blue plate that crosses a grey one, with an orange ball in the middle](attempt-2.jpg)
 
-Attempt 1 has only the ball: its door has no shape. Attempt 4 has only one wall. Attempt 5 has two walls, the door and the ball, and no picture here.
+Attempt 1 has only the ball: its door has no shape. Attempt 4 has only one wall. Attempt 5 has two walls, the door and the ball, and no picture here. Attempt 6 has nothing to draw, and its `attempt-6.py.txt` has only a line that says so.
 
 *Drawn from the shapes in the files, with colors that the scenes do not have. They are not screenshots of Omniverse.*
 
@@ -76,10 +76,16 @@ Step 3:
 Use Python for one small step only. While the timeline plays, /World/Visitor moves already. Write one more function door_update(event), connected the same way and kept in another builtins variable, that reads xformOp:translate of /World/Visitor and of /World/Door on every update, measures the distance along Z between them, and slides Door along X: towards x = 180 when Visitor is nearer than 150, and towards x = 0 when it is farther. Move it a little on each update, so that it slides. Print a line when it is connected.
 ```
 
+Attempt 6, in a new chat and an empty stage, with the same request as attempt 3:
+
+```text
+Make a small scene in this empty stage that reacts while it plays: a Cube called Door in a doorway made of cubes, and a Sphere called Visitor. While the timeline plays, Visitor goes towards the door and back again, over and over. When Visitor is near, Door slides open to the side; when Visitor is far, Door closes. It must depend on the real distance, so it also opens if I move Visitor by hand. First make the objects. Then write one short Python callback that runs on every update of the app and moves them, run it, and read any error before you go on.
+```
+
 ## Model
 
-`google/gemma-4-12b-qat`, in LM Studio
+Attempts 1 to 5: `google/gemma-4-12b-qat`, in LM Studio. Attempt 6: `qwen/qwen3.8-27b`, in LM Studio, with a context of 8192 tokens.
 
 ## Versions
 
-LM Chat 2.2.0, before its release. Attempts 1 to 3: commit `de11dac` (2026-12-25). Attempts 4 and 5: commit `41d81d6` (2026-12-25). Kit 110.4.2.
+LM Chat 2.2.0, before its release. Attempts 1 to 3: commit `de11dac` (2026-12-25). Attempts 4 and 5: commit `41d81d6` (2026-12-25). Attempt 6: commit `1280c93` (2026-12-30). Kit 110.4.2.
