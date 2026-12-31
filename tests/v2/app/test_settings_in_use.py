@@ -416,7 +416,7 @@ def test_a_broken_file_changes_nothing_and_is_told_once_until_it_is_right(store:
     store.path.write_text(BROKEN, encoding="utf-8")
     (notice,) = _notices(in_use)
     assert notice.startswith("settings.json is not valid JSON (line 1, column ")
-    assert notice.endswith("). LM Chat goes on with the settings that it had.")
+    assert notice.endswith(". LM Chat goes on with the settings that it had.")
     store.path.write_text(f"\n{BROKEN}", encoding="utf-8")  # still editing
     assert (in_use.look(), in_use.settings) == (None, before)
     _write(store, stage_changes="deny-all")

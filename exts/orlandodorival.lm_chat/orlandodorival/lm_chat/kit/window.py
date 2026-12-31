@@ -337,6 +337,9 @@ class _TranscriptCanvas(Canvas):
         next_frame = cast(Any, omni.kit.app.get_app().next_update_async)
         self._into_sight = IntoSight(cast(Any, self._scroll), content, next_frame)
         with content:
+            # Always there, and empty. With nothing visible in it, a stack keeps the room that it had: after
+            # New, the chat went on as far down as the one before (LMCHAT-167).
+            ui.VStack(height=0)
             self._column = ui.VStack(height=0, spacing=10, identifier="lm_chat_transcript")
             self.problems = ProblemCards(try_again, on_fix, self._bring_problem)
             self._card_room = ui.VStack(height=0, visible=False)
@@ -401,6 +404,13 @@ class _TranscriptCanvas(Canvas):
         self._width = width
         for drawn in self._drawn.values():
             drawn.set_width(width)
+        self.keep_problems()
+
+    def keep_problems(self) -> None:
+        """Something takes room from the chat, or gives it back, in the next frames.
+
+        The cards about problems stay in sight, if they are there now. The user may be reading above them.
+        """
         ends_in_sight = self._scroll.scroll_y_max - self._scroll.scroll_y <= _EDGE
         if self._card is None and self.problems.shown and (ends_in_sight or self._into_sight.busy):
             self.problems.scroll_here()
@@ -868,6 +878,7 @@ class ChatWindow(ChatView, QuestionView):
         button, width = self._other_ais_text, _OTHER_AIS_FAILED_WIDTH if failed else _OTHER_AIS_WIDTH
         button.text, button.tooltip, button.width = text, _OTHER_AIS_TIPS[text], ui.Pixel(width)
         self._other_ais.visible = on
+        self._canvas.keep_problems()
 
     def shown(self) -> bool:
         """True unless the user closed the window. It is also true behind another tab."""
@@ -983,10 +994,12 @@ class ChatWindow(ChatView, QuestionView):
         """See ``ChatView.show_discard_offer``."""
         self._discard_text.text = displayable(text)
         self._discard_offer.visible = bool(text)
+        self._canvas.keep_problems()
 
     def show_session_approval(self, active: bool) -> None:
         """See ``ChatView.show_session_approval``."""
         self._approval_row.visible = active
+        self._canvas.keep_problems()
 
     def show_model(self, description: str) -> None:
         """See ``ChatView.show_model``."""
@@ -1068,6 +1081,7 @@ class ChatWindow(ChatView, QuestionView):
         asking = self._canvas.card is not None
         text = status_while_asking(self._status_text) if asking else self._status_text
         self._status.text = displayable(text)
+        self._canvas.keep_problems()  # it can have more lines now
 
     def _fit_model(self) -> None:
         if self._pill is not None:  # its end says more than its middle: the size, or the version
@@ -1176,12 +1190,14 @@ class ChatWindow(ChatView, QuestionView):
     def _on_chats(self) -> None:
         if self._chats is not None:
             self._chats.visible = not self._chats.visible
+            self._canvas.keep_problems()
 
     def _on_export(self) -> None:
         path = self._controller.export_chat()
         if self._export_row is not None:
             self._exported.set_value(displayable("" if path is None else str(path)))
             self._export_row.visible = path is not None
+            self._canvas.keep_problems()
 
     def _on_import(self) -> None:
         self._controller.withdraw_discard()
@@ -1195,6 +1211,7 @@ class ChatWindow(ChatView, QuestionView):
         self._to_import.set_value("")
         if self._import_box is not None:
             self._import_box.visible = ask
+            self._canvas.keep_problems()
 
     def _on_new_chat(self) -> None:
         self._controller.new_chat()

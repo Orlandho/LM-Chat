@@ -645,8 +645,11 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
             self.assertIsNotNone(self._approval.pending)
             self._window.show()
             await wait_until_ready(self._window)
-            await ui_test.find(_APPROVE).click()
+            # Not with ``click`` of the button: that takes the window out of its dock first, which moves the
+            # button, and then the click can miss it (``WidgetRef.bring_to_front``).
+            await ui_test.emulate_mouse_move_and_click(ui_test.find(_APPROVE).center)
             await asyncio.wait_for(task, timeout=10)
+            self.assertTrue(handle.docked)
         finally:
             handle.undock()  # Kit remembers it for the next window with this title
             front.undock()

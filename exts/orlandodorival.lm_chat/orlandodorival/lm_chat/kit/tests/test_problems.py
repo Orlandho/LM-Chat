@@ -223,6 +223,50 @@ class TestProblemCards(omni.kit.test.AsyncTestCase):
         bottom = scroll.screen_position_y + scroll.computed_height
         self.assertLessEqual(widget.screen_position_y + widget.computed_height, bottom + 1)
 
+    async def test_a_card_stays_in_sight_when_something_takes_room_from_the_chat(self) -> None:
+        """LMCHAT-167: the list of saved chats went over it, with the button that helps."""
+        self._window.show_messages([Message.user(_LONG), Message.assistant(_LONG)] * 3)
+        self._window.show_problems([Problem(_LONG[:200], "detail", Tab.MODEL, Retry.SERVER)])
+        await ui_test.human_delay(20)
+        scroll = ui_test.find(_SCROLL).widget
+        room = scroll.computed_height
+        for shown in (True, False):
+            self._window.show_discard_offer(_LONG if shown else "")
+            await ui_test.human_delay(20)
+            self.assertEqual(scroll.computed_height < room, shown)
+            self._assert_in_sight(_widgets(_CARD)[0])
+            self._assert_in_sight(_widgets(_TRY_AGAIN)[0])
+        self._window.set_status(_LONG)
+        await ui_test.human_delay(20)
+        self.assertLess(scroll.computed_height, room)
+        self._assert_in_sight(_widgets(_CARD)[0])
+
+        scroll.scroll_y = 0  # the user reads something above, so nothing may move
+        await ui_test.human_delay(10)
+        self._window.set_status("Ready")
+        self._window.show_discard_offer(_LONG)
+        await ui_test.human_delay(20)
+        self.assertEqual(scroll.scroll_y, 0)
+
+    async def test_an_empty_chat_has_no_room_of_the_one_before(self) -> None:
+        """LMCHAT-167: after New, the chat could still go down as far, and a card was far above.
+
+        It needs a card that came and went. Until one comes, omni.ui does count what is empty.
+        """
+        self._window.show_problems([Problem("Nobody answered.", "detail", Tab.MODEL, Retry.SERVER)])
+        await ui_test.human_delay(10)
+        self._window.show_problems([])
+        self._window.show_messages([Message.user(_LONG), Message.assistant(_LONG)] * 6)
+        await ui_test.human_delay(20)
+        scroll = ui_test.find(_SCROLL).widget
+        self.assertGreater(scroll.scroll_y_max, 0)
+        self._window.show_messages([])
+        await ui_test.human_delay(10)
+        self.assertLessEqual(scroll.scroll_y_max, 1)
+        self._window.show_problems([Problem(_LONG[:200], "detail", Tab.MODEL, Retry.SERVER)])
+        await ui_test.human_delay(20)
+        self._assert_in_sight(_widgets(_CARD)[0])
+
     async def test_the_buttons_of_a_card_stay_in_sight(self) -> None:
         """When it comes up in a narrow window, when its details unfold, and when the window changes."""
         self._window.show_messages([Message.user(_LONG), Message.assistant(_LONG)] * 3)
