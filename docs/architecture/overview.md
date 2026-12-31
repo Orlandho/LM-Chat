@@ -261,8 +261,9 @@ From the `AgentLoop` contract (`agent/loop.py`) and `ToolCallingAgentLoop`
    at once when the user sends a message. The model comes before the MCP servers, so such a try is one
    request and starts no process.
    A profile with a `default_model` gives a graph without asking anybody (`Services.unasked`), so `Connection` then
-   asks the server (`StatusProbe.unreachable`) before the window says "Ready", and again while nobody answers. The
-   graph stays, and messages go out meanwhile.
+   asks the server (`StatusProbe.look`) before the window says "Ready", and again while nobody answers or the model is
+   not there. The graph stays, and messages go out meanwhile. While the window can be seen and nothing happens, it asks a
+   server of the user's network every 30 s.
    `app/problems.py` turns each error into a `Problem`: a sentence, the details, the tab of the settings that can
    help and what "Try again" does. `ChatController` says which ones there are now, and `kit/problems.py` draws them.
    A message that is sent again takes along what its earlier tries changed (`agent/earlier_tries.py`).

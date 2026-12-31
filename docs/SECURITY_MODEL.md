@@ -595,7 +595,11 @@ Other limits:
   and starts no MCP server. A rejected key is not sent again. Up to 5 reasons are logged, once each.
   With a `default_model`, the window makes that same request once when it connects, and again in the same way
   while nobody answers, also after a turn that failed for that reason (LMCHAT-133). It has nothing of the chat or
-  the stage, and waits 5 s at most.
+  the stage, and waits 5 s at most. While nothing happens and the window can be seen, it makes it again every 30 s if
+  the server is on this computer or in a private network, by its name or address (`providers.base.is_own_server`). It
+  asks a server on the internet again only when the user comes back to the window (LMCHAT-167).
+- If the provider that the settings name has a mistake, LM Chat sends nothing. Until 2.1 it went on with another one of
+  the file, which could be a server on the internet (LMCHAT-167).
 - A chat turn that an error ended is never started again by itself, because a tool may already have changed
   something. Only the user starts it again, with the next message or with "Try again" on the card of the error. The
   model is then told which tools had already run and could change something, with the start of what each one

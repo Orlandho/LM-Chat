@@ -125,7 +125,8 @@ exit codes:
   0 ok, 1 runtime error (provider, network, save, a saved chat), 2 usage error (bad option, settings
   or stage file), 3 incomplete (a --prompt turn used up its tool round or repair budget,
   even if the model then answered, or ended with a tool call written as text instead of
-  an answer; --save and --save-as still write the approved changes), 130 interrupted,
+  an answer, or said and did nothing; --save and --save-as still write the approved
+  changes), 130 interrupted,
   143 stopped by SIGTERM and 129 by SIGHUP (nothing is saved then).
 
 example:

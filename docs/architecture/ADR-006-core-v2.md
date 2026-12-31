@@ -337,8 +337,10 @@ MCP runs on our side for every provider, as `EXTERNAL` tools.
   `orlandodorival.lm_chat.activity`, as text or as JSON. `ActivityRecord` is around the loop and its provider, and
   observes the executor, so neither the loop nor its events know of it. It writes no file: systemd, Docker and Kit
   already keep the output. It has kinds, names and numbers, and texts only if the owner asks for them.
-- **The state** (`app/status.py`) is found when somebody asks for it, with the list of models of the server. There
-  is no check in the background, which would wake a local server and cost requests on a remote one.
+- **The state** (`app/status.py`) is found when somebody asks for it, with the list of models of the server. A server on
+  the internet is never asked in the background, which would cost requests. Since 2.2, one on this computer or in its
+  network is, every 30 s, while the user can see the window (LMCHAT-167): it can go off, or lose its model, and "Ready"
+  would then be false. A list of models loads no model.
 - **Linting and type checking.**
   - `ruff.toml` and `pyrightconfig.json` cover only the v2 package and `tests/v2`.
   - pyright runs in strict mode. Its rules are relaxed only for missing stubs: `omni`

@@ -13,6 +13,8 @@ A window with its own settings, and approvals and errors inside the chat.
   line and the MCP servers of LM Chat use the same ones.
 - The question before a change is part of the chat. It says each change in words, with the value of now and the new one.
 - An error says what happened, tries again, and takes you to the setting that can help.
+- "Ready" is true: LM Chat tells you when your model is not there any more, its server is off, another model answers or
+  the answer takes long.
 - Answers are easier to read: no more asterisks and backticks, and code in a box of its own.
 - Copy a message with one click. Export a chat and import it on another computer, under "Chats".
 - See which model LM Studio has in memory, and free it from the settings.

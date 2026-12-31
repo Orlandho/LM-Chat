@@ -26,9 +26,12 @@ chat, and what the window of 1.2 had: copy, export and import, temperature and t
   time it starts. `lmchat-mcp` only takes the settings below "Other AIs on a saved file". Their options still win for one
   run, so give a script the ones that it needs, such as `--ask`, `--no-run-python` or `--read-only`. (LMCHAT-124,
   LMCHAT-125)
-- **In the window, "Ready" now means that the server of the model answered.** LM Chat asks it for its list of models
-  when it connects, also if the settings name a model. It sends your key, and nothing of the chat or the stage.
-  (LMCHAT-133)
+- **In the window, "Ready" now means that the server of the model answered and has your model.** LM Chat asks it for its
+  list of models when it connects, also if the settings name a model. While the window can be seen, it asks a server on
+  your computer or your network again every 30 seconds. It sends your key, and nothing of the chat or the stage.
+  (LMCHAT-133, LMCHAT-167)
+- **If the provider that you chose has a mistake in the settings file, LM Chat now sends nothing** and says what is wrong.
+  Before, it used another provider of the file, and only the log said so. (LMCHAT-167)
 - **Keep a copy of your settings file in case you go back to 2.1.** That version does not know the new settings: it asks
   about each change, saves the chats and starts your MCP servers, whatever they say. If the file has no `profiles` of
   its own, 2.1 uses the built-in providers without what you changed in the window. It has no key that you saved in the
@@ -63,6 +66,9 @@ chat, and what the window of 1.2 had: copy, export and import, temperature and t
   `--export-chat` and `--import-chat`. The file has all that was said in the chat, and none of the keys of your
   settings. An imported chat never replaces another one. (LMCHAT-57)
 - **Window > LM Chat** opens the window again after you close it, in an app that has that menu. (LMCHAT-137)
+- LM Chat tells you, in the window and in `lmchat`, what it kept to itself: that the model was deleted or its server went
+  off while you did nothing, that another model answered than the one that you chose, that the model has said nothing for
+  20 seconds, that an MCP server stopped, and that the settings have something that it does not understand. (LMCHAT-167)
 
 ### Changed
 
@@ -75,6 +81,9 @@ chat, and what the window of 1.2 had: copy, export and import, temperature and t
   (LMCHAT-112, LMCHAT-132)
 - An error is a card with one sentence, the details folded, "Try again", and "Open settings" when a setting can help.
   After an error, "Try again" tells the model what the failed turn had already changed. (LMCHAT-133)
+- Errors say more exactly what to do: the account has no credit, the model cannot use tools, the key may not use it, how
+  long to wait for more requests, or that the answer stopped halfway. `lmchat` says the same sentences. (LMCHAT-167)
+- `lmchat --prompt` ends with the exit code 3 when the model said and did nothing. It was 0. (LMCHAT-167)
 - Programs that are open use a change of the settings from their next message, and say so. In the window where you
   click, what allows less counts at once. What allows more waits for a click in that window or for the next start, so
   nothing that a running agent does widens its own permissions. Whether to save the chats waits for the next start.
@@ -91,6 +100,11 @@ chat, and what the window of 1.2 had: copy, export and import, temperature and t
 - An answer cut by its maximum length says where to change it, and still says so when you open the chat again.
   (LMCHAT-134)
 - `/status` could say that an MCP server runs while it still failed to start. (LMCHAT-133)
+- `/status` said "connected" also when the server did not have the model, and went on naming the old one after a change
+  of the settings. (LMCHAT-167)
+- A change that stopped halfway and could not be taken back looked like one that changed nothing. (LMCHAT-167)
+- The header said "Other AIs: on" when their server did not run. (LMCHAT-167)
+- With no stage open, another AI could ask you to approve a change that was not possible. (LMCHAT-167)
 - When the server of the model says with a date when to try again (`Retry-After`), LM Chat waits until then. Before, it
   only understood seconds. By Paradoxicaly. (#230, #237)
 
