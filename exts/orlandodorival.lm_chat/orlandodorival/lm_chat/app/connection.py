@@ -87,6 +87,7 @@ from .activity import flat_line
 from .chat import CONNECTING, ChatController
 from .compose import Services, Sleep, close_resources
 from .problems import (
+    OF_THE_ANSWER,
     ModelServer,
     Retry,
     connection_problem,
@@ -290,7 +291,7 @@ class Connection:
             services = services.with_settings(in_use.settings)
         if services.status is not None:  # before "Ready", which says it too
             self._controller.show_mcp_starting(mcp_starting_text(services.status.mcp_servers))
-        self._use(services)
+        self._use(services, is_new=True)
         if services.notice:
             self._controller.notify(services.notice)
         if services.status is not None:
@@ -308,7 +309,8 @@ class Connection:
         else:
             await self._ask(number)
 
-    def _use(self, services: Services) -> None:
+    def _use(self, services: Services, *, is_new: bool = False) -> None:
+        """Give the graph to the chat. Not ``is_new``: it has the same connection as the one before."""
         self._services = services
         services.slow_answers.on_slow = self._controller.answer_is_slow
         self._controller.attach(
@@ -318,7 +320,7 @@ class Connection:
             server=replace(self._server, model=services.model),
             answers=self._answers,
         )
-        if self._answers and services.status is not None and services.status.has_no_key:  # it gave its list
+        if is_new and self._answers and services.status is not None and services.status.has_no_key:
             self._controller.reachable(doubt_text(Doubt.NO_KEY, self._server))
 
     @property
@@ -372,6 +374,8 @@ class Connection:
             _LOG.exception("LM-Chat could not ask whether the server of the model is there")
         if not self._counts(number) or heard != self._heard:  # a turn may have got an answer meanwhile
             return None
+        if isinstance(look.error, ProviderError):  # there is no list, so nothing new about it
+            return look
         self._is_unlisted = isinstance(look.error, NoModelsError)
         if self._is_unlisted and self._list_is_wrong:
             return Look()
@@ -460,7 +464,8 @@ class Connection:
             self._failed(lost, try_again=error.retryable)
         elif error is None or not never_got_there(error):  # else nobody knows more than before
             self._heard += 1
-            self._list_is_wrong = error is None and (self._is_unlisted or self._list_is_wrong)
+            did_answer = error is None or error.kind in OF_THE_ANSWER
+            self._list_is_wrong = did_answer and (self._is_unlisted or self._list_is_wrong)
             self._reachable()
             if error is not None and not self._is_trying:  # the list can say why, as when the model is gone
                 self._try = self._start(self._ask(self._number))
@@ -488,7 +493,7 @@ class Connection:
         news = not self._reason or (reason != self._reason and reason in self._reasons)
         show = not try_again or news
         self._reason = reason
-        self._answers = False
+        self._answers = self._list_is_wrong = False
         if not try_again:
             self._end_retries()
         status = f"{state}: {flat_line(text)}"  # one line: the next could pass for one of LM Chat

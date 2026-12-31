@@ -102,6 +102,14 @@ class Named(ServiceFactory):
         )
 
 
+class ServedWindow(OpenWindow):
+    """``OpenWindow`` that names the server of the model, as ``kit/extension.py`` does."""
+
+    @property
+    def server(self) -> ModelServer:
+        return ModelServer.of(self.in_use.settings.profile(), {})
+
+
 async def _connect(host: Host, factory: Named) -> None:
     await asyncio.wait_for(host.connection.connect(factory), TIMEOUT_S)
 
@@ -864,6 +872,46 @@ async def test_a_server_of_the_internet_without_a_key_is_not_known_to_answer(
     await _connect(host, Named(model.client, base_url=url, model=model_name, api_key="placeholder"))
     assert host.controller.status == READY
     await host.close()
+
+
+@pytest.mark.parametrize("model_name", ["m-1", ""])
+async def test_a_server_that_answered_without_a_key_is_ready_also_with_a_new_limit(
+    tmp_path: Path, model_name: str
+) -> None:
+    profile = {"name": "P", "base_url": "https://api.example.com/v1", "default_model": model_name}
+    window, model = ServedWindow(tmp_path, {"profiles": [profile]}), Model(text_round("Hello."))
+    window.provider_factory = model.client
+    await window.open()
+    assert "LM Chat has no key for api.example.com" in window.controller.status
+    window.write(budgets={"max_tool_rounds": 1})
+    window.connection.follow_settings()
+    assert "LM Chat has no key for api.example.com" in window.controller.status  # still nobody knows
+    turn = window.controller.submit("Hi")
+    assert turn is not None
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    assert window.controller.status == READY
+    window.write(budgets={"max_tool_rounds": 2})
+    window.connection.follow_settings()
+    assert window.controller.status == READY
+    await window.close()
+
+
+async def test_another_saved_chat_has_no_last_message(tmp_path: Path) -> None:
+    refused = StreamError(ProviderErrorKind.BAD_REQUEST, "HTTP 400", 400)
+    window, model = ServedWindow(tmp_path), Model(text_round("Hello."), [refused])
+    window.provider_factory = model.client
+    await window.open()
+    saved: list[str] = []
+    for _ in range(2):
+        assert window.controller.new_chat()
+        turn = window.controller.submit("Hi")
+        assert turn is not None
+        await asyncio.wait_for(turn, TIMEOUT_S)
+        saved.append(window.view.current)
+    assert window.controller.status.startswith("No answer to your last message: 127.0.0.1:9 did not accept")
+    assert window.controller.open_session(saved[0])
+    assert window.controller.status.startswith("127.0.0.1:9 did not accept the request")
+    await window.close()
 
 
 async def test_a_key_that_no_request_can_carry_is_not_ready() -> None:

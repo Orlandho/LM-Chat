@@ -46,7 +46,7 @@ from ..agent.fakes import FakeProvider, text_round
 from ..providers.fake_server import FakeServer, Script
 from .test_chat import RecordingView
 from .test_connection import DOWN, TIMEOUT_S, Host, Model
-from .test_ready import KEEPS_TRYING, Named, _card, _connect, _state  # pyright: ignore[reportPrivateUsage]
+from .test_ready import KEEPS_TRYING, LOST, Named, _card, _connect, _state  # pyright: ignore[reportPrivateUsage]
 
 READY = "Ready. P: m-1"
 OFF = ProviderError(ProviderErrorKind.NETWORK, DOWN, retryable=True)
@@ -288,6 +288,8 @@ async def test_an_answer_that_stops_halfway_says_that(off: bool) -> None:
     card = _card(host.view)
     assert card.text.startswith("Nobody answered at localhost:1234" if off else stopped)
     assert card.retry is Retry.MESSAGE
+    assert host.controller.new_chat()  # which has no such answer
+    assert host.controller.status == (KEEPS_TRYING if off else READY)
     await host.close()
 
 
@@ -521,7 +523,7 @@ async def test_the_model_that_lm_chat_chose_can_go_while_a_turn_runs() -> None:
         for event in text_round("Hello."):
             yield event
 
-    host, model = Watched(), Model([StreamError(ProviderErrorKind.NETWORK, DOWN, retryable=True)], slow)
+    host, model = Watched(), Model([LOST], slow)
     model.models = studio("m-1")
     await _connect(host, Named(model.client, model=""))
     await host.chat("Hi")
@@ -570,6 +572,38 @@ async def test_an_answer_counts_more_than_a_list_that_still_does_not_have_the_mo
     await host.after(WATCH_WAIT_S)
     await host.after(2)
     assert host.controller.status.startswith("Not ready: ")
+    await host.close()
+
+
+@pytest.mark.parametrize("is_lost", [True, False])
+async def test_the_list_counts_again_after_the_server_was_away(is_lost: bool) -> None:
+    """It can come back without the model. One look without an answer is no news of the list."""
+    host, model = Watched(), Model(text_round("Hello."), [LOST])
+    model.models = studio("another/model")
+    await _connect(host, Named(model.client))
+    await host.chat("Hi")
+    if is_lost:
+        await host.chat("Hi")
+        assert host.controller.status == KEEPS_TRYING
+    else:
+        model.error = OFF
+        await host.after(WATCH_WAIT_S)
+        model.error = None
+    await host.after(2)
+    assert host.controller.status == (GONE if is_lost else READY)
+    await host.close()
+
+
+async def test_a_message_that_is_too_long_is_an_answer_of_the_model() -> None:
+    too_long = StreamError(ProviderErrorKind.CONTEXT_LENGTH, "HTTP 400", 400)
+    host, model = Watched(), Model([too_long], [too_long])
+    model.models = studio("another/model")
+    await _connect(host, Named(model.client))
+    for _ in range(2):
+        await host.chat("Hi")
+        await _spin()
+        assert host.controller.status == READY
+        assert _card(host.view).text.startswith("This conversation is too long for the model")
     await host.close()
 
 

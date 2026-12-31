@@ -44,6 +44,7 @@ __all__ = [
     "END_NOTICES",
     "FIXES",
     "FIXES_OF_CONFIG",
+    "OF_THE_ANSWER",
     "ModelServer",
     "Problem",
     "Retry",
@@ -188,7 +189,7 @@ _CAUSES: Mapping[ProviderErrorCause, str] = MappingProxyType(
         ProviderErrorCause.NOT_ALLOWED: _NOT_ALLOWED,
     }
 )
-_OF_THE_ANSWER = frozenset({_KINDS.REFUSAL, _KINDS.OUTPUT_LIMIT, _KINDS.CONTEXT_LENGTH})
+OF_THE_ANSWER = frozenset({_KINDS.REFUSAL, _KINDS.OUTPUT_LIMIT, _KINDS.CONTEXT_LENGTH})
 """The model works: this message, or this chat, is what it could not answer."""
 
 END_NOTICES: Mapping[TurnEndReason, str] = MappingProxyType(
@@ -230,7 +231,7 @@ def turn_problem(end: TurnFinished, server: ModelServer, tries: EarlierTries) ->
     error = end.error
     if error is None:
         return None
-    note, about = _changed_note(tries), "" if error.kind in _OF_THE_ANSWER else server.host
+    note, about = _changed_note(tries), "" if error.kind in OF_THE_ANSWER else server.host
     return Problem(_sentence(error, server), error_text(error), _fix(error), Retry.MESSAGE, note, about)
 
 
