@@ -25,7 +25,7 @@ from ..providers.base import ChatProvider, ProviderConfig, server_origin
 from ..providers.presets import create_provider
 from ..tools._text import one_line
 from .settings import shown_server
-from .status import has_no_list, never_got_there
+from .status import has_no_list, is_listed, never_got_there
 
 CHECK_TIMEOUT_S = 15.0
 """For the whole question. A local server that is busy with an answer, or loads a model, can take a while."""
@@ -97,7 +97,7 @@ async def check_server(
         first = one_line(models[0])[:_MAX_NAME]
         text = f"Connected to {host}. Without a name, LM Chat uses the first model, {first}."
         return ServerCheck(Found.MODEL, text, models, in_lm_studio)
-    if model in models or f"{model}:latest" in models:  # Ollama adds that tag to a name without one
+    if is_listed(listed, model):
         text = f"Connected to {host}, which has the model."
         return ServerCheck(Found.MODEL, text, models, in_lm_studio)
     text = f"{host} answers, but the model is not in its list. Look at the name, or find the models."

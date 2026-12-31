@@ -16,7 +16,7 @@ import json
 import logging
 import signal
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -504,6 +504,84 @@ def test_provider_error_exits_with_1(tmp_path: Path) -> None:
 
     assert "[provider error (server): boom]" in run.err.getvalue()
     assert run.untouched
+
+
+class Listing(FakeProvider):
+    """A server that lists ``models``, or answers with an error when it is asked for them."""
+
+    def __init__(self, *scripts: Script, models: Sequence[ModelInfo] | ProviderError = ()) -> None:
+        super().__init__(*scripts)
+        self.models = models
+
+    async def list_models(self) -> tuple[ModelInfo, ...]:
+        if isinstance(self.models, ProviderError):
+            raise self.models
+        return tuple(self.models)
+
+
+_DOWN = ProviderError(ProviderErrorKind.NETWORK, "cannot connect", retryable=True)
+
+
+@pytest.mark.parametrize(
+    ("models", "said"),
+    [
+        (
+            _DOWN,
+            "Not ready: Nobody answered at 127.0.0.1:9: look at the address, and whether the server runs. "
+            "(cannot connect)",
+        ),
+        (
+            (ModelInfo("other", in_lm_studio=True),),
+            'Not ready: 127.0.0.1:9 does not have the model "m-1": choose another one in the '
+            "settings, or load it there.",
+        ),
+        (
+            (),
+            "Not ready: 127.0.0.1:9 answered, but it has no model: load one there first.",
+        ),
+        (
+            (ModelInfo("other"),),
+            '127.0.0.1:9 does not list the model "m-1", so look at its name if no answer comes.',
+        ),
+        ((ModelInfo("m-1"),), ""),
+    ],
+    ids=["off", "missing", "empty", "not listed", "ready"],
+)
+def test_before_the_first_message_the_repl_says_what_is_wrong(
+    tmp_path: Path, models: Sequence[ModelInfo] | ProviderError, said: str
+) -> None:
+    """The user can go on all the same (LMCHAT-167)."""
+    run = Run(tmp_path, Listing(text_round("Hi."), models=models), stdin=Terminal("Hello\n/quit\n"))
+    assert run() == EXIT_OK
+    before, _, _ = run.err.getvalue().partition("you>")
+    assert before.rstrip().splitlines()[-1] == (said or "Type a request, /help for commands, /quit to exit.")
+    assert "Hi." in run.out.getvalue()
+
+
+def test_what_is_wrong_before_the_first_message_in_json(tmp_path: Path) -> None:
+    run = Run(tmp_path, Listing(models=_DOWN), stdin=io.StringIO("/quit\n"))
+    assert run("--json") == EXIT_OK
+    session, trouble = run.json_lines()
+    assert (session["type"], trouble["type"]) == ("session", "model")
+    assert str(trouble["message"]).startswith("Not ready: Nobody answered at 127.0.0.1:9")
+
+
+def test_a_script_is_not_told_twice(tmp_path: Path) -> None:
+    """With ``--prompt``, the turn says it, and nobody waits for a question first."""
+    run = Run(tmp_path, Listing(*[error_round()] * 9, models=_DOWN))
+    assert run("--prompt", "Hello") == EXIT_ERROR
+    assert "Not ready" not in run.err.getvalue()
+
+
+def test_an_error_of_the_server_is_said_in_plain_words_too(tmp_path: Path) -> None:
+    rejected = StreamError(ProviderErrorKind.AUTH, "HTTP 401: no", 401)
+    run = Run(tmp_path, FakeProvider([rejected]))
+    assert run("--prompt", "Hello") == EXIT_ERROR
+    lines = run.err.getvalue().splitlines()
+    assert lines[-2:] == [
+        "127.0.0.1:9 wants a key, and there is none.",
+        "[provider error (auth): HTTP 401: no]",
+    ]
 
 
 def test_provider_error_in_json(tmp_path: Path) -> None:

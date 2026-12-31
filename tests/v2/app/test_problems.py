@@ -277,7 +277,7 @@ def test_a_server_is_only_its_host() -> None:
     server = ModelServer.of(ProviderProfile("P", config, MODEL))
     assert server == ModelServer("gpu.example:8443", MODEL, has_key=True)
     plain = ProviderConfig(ProviderKind.OPENAI_COMPAT, "http://localhost:1234/v1")
-    assert ModelServer.of(ProviderProfile("P", plain)) == ModelServer("localhost:1234")
+    assert ModelServer.of(ProviderProfile("P", plain)) == ModelServer("localhost:1234", is_own=True)
 
 
 def test_a_repr_does_not_show_what_comes_from_outside() -> None:

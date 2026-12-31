@@ -154,6 +154,9 @@ _FINISH_REASONS = {
 _CONTEXT_KEYS = ("context_length", "max_context_length", "context_window", "max_model_len")
 
 _OLLAMA_LOADED = "../api/ps"  # next to the "/v1" of the base URL
+# ``owned_by`` of Ollama's own models in ``GET /v1/models``; that of another author is their name:
+# https://docs.ollama.com/api/openai-compatibility (read on 2026-12-30).
+_OLLAMA_OWNER = "library"
 _WINDOW_WAIT_S = 3.0  # the user waits for this after an answer that was cut
 
 _NO_ANSWER = "(This turn ended without an answer.)"
@@ -544,9 +547,10 @@ class OpenAICompatProvider(ChatProvider):
             if isinstance(model_id, str) and prefix and model_id.startswith(prefix):
                 model_id = model_id[len(prefix) :]
             if isinstance(model_id, str) and model_id:
-                in_lm_studio = entry.get("owned_by") == lm_studio.OWNER
+                owner = entry.get("owned_by")
                 name, length = _display_name(entry), _context_length(entry)
-                models.append(ModelInfo(model_id, name, length, in_lm_studio))
+                in_lm_studio, in_ollama = owner == lm_studio.OWNER, owner == _OLLAMA_OWNER
+                models.append(ModelInfo(model_id, name, length, in_lm_studio, in_ollama))
         return tuple(models)
 
     async def context_window(self, model: str) -> int | None:

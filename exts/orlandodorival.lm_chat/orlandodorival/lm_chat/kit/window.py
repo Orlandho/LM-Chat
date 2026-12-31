@@ -863,6 +863,13 @@ class ChatWindow(ChatView, QuestionView):
         shown: bool = self._window is not None and self._window.visible
         return shown
 
+    def in_sight(self) -> bool:
+        """Whether the user can see the window: ``shown``, and not behind another tab."""
+        if self._window is None or not self._window.visible:
+            return False
+        behind: bool = self._window.docked and not self._window.selected_in_dock
+        return not behind
+
     def show(self) -> None:
         """Make the window visible and focused."""
         if self._window is not None:

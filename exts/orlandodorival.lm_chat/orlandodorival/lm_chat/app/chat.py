@@ -23,9 +23,11 @@ No model yet (LMCHAT-105):
       and the turn starts when it is connected. Until then the controller is busy, as in a turn.
     - A message whose try fails, or that Stop or another connection takes back, was never sent. The
       view gets its text, to put it back where the user wrote it.
-    - With a loop, the status says "Ready" only while the server of the model answers, as far as is known.
-      ``app.connection`` asks it, hears how each turn ended (``after_turn``), and says it with ``unreachable``
-      and ``reachable``. The user can send all the same: the message itself is the best question.
+    - With a loop, the status says "Ready" only while the server of the model answers and has the model, as
+      far as is known. ``app.connection`` asks it, hears how each turn ended (``after_turn``), and says it
+      with ``unreachable`` and ``reachable``. The user can send all the same: the message itself is the best
+      question. After one that the server refused, the status says that instead of "Ready", until the next
+      one or other settings.
 
 What goes wrong (LMCHAT-133):
     - A turn that fails, a connection that cannot be made and an MCP server that does not start are a
@@ -253,6 +255,8 @@ class ChatController:
         self._description = ""  # of the model in use
         self._server = ModelServer()  # the one of the model in use
         self._not_ready = ""  # what the status says in place of "Ready", with a loop: see ``unreachable``
+        self._no_answer = ""  # the same, after a turn that the server of the model did not answer
+        self._doubt = ""  # what the status says after "Ready", until there is an answer: see ``reachable``
         self._mcp_starting = ""  # what the status says after "Ready": see ``show_mcp_starting``
         self._shown_idle = ""  # the last status between two turns, with a loop
         self._in_turn = False
@@ -351,7 +355,10 @@ class ChatController:
         self._loop = loop
         self._connect_now = None
         self._description = description
-        self._server = server or ModelServer()
+        old, self._server = self._server, server or ModelServer()
+        self._no_answer = ""  # with other settings, it can answer
+        if self._server != old:
+            self._doubt = ""
         if answers:
             self._not_ready = ""
             self._server_problem = None
@@ -366,9 +373,13 @@ class ChatController:
 
         And which MCP servers are not there yet.
         """
-        text = self._not_ready or f"Ready. {self._description}".strip()
+        not_ready = self._not_ready or self._no_answer
+        text = not_ready or f"Ready. {self._description}".strip()
+        doubt = "" if not_ready else self._doubt
         if text != CONNECTING:
-            for note in filter(None, (STAGE_CHANGES_NOTES.get(self._approval.rule), self._mcp_starting)):
+            for note in filter(
+                None, (doubt, STAGE_CHANGES_NOTES.get(self._approval.rule), self._mcp_starting)
+            ):
                 text = f"{text.rstrip('.')}. {note}"
         if not (self._not_ready and text == self._status):
             self.set_status(text)
@@ -386,10 +397,11 @@ class ChatController:
             self._show_idle()
         self._show_problems()
 
-    def reachable(self) -> None:
-        """The server of the model answers."""
+    def reachable(self, doubt: str = "") -> None:
+        """The server of the model answers, and has it. Or nobody knows: then ``doubt`` says why."""
         waited = self._status in (CONNECTING, self._shown_idle)
-        self._not_ready, self._server_problem = "", None
+        self._not_ready, self._no_answer, self._server_problem = "", "", None
+        self._doubt = doubt
         if waited and self._loop is not None and not self._in_turn:
             self._show_idle()
         self._show_problems()
@@ -415,7 +427,7 @@ class ChatController:
         self._loop = None
         self._connect_now = connect_now
         self._offline_status = reason
-        self._description = self._not_ready = ""
+        self._description = self._not_ready = self._no_answer = self._doubt = ""
         self._server_problem = problem
         self._mcp_problem = None
         self._mcp_starting = ""
@@ -493,14 +505,17 @@ class ChatController:
     def problems(self) -> tuple[Problem, ...]:
         """What is wrong now, for the view.
 
-        After a turn that failed, it is not said twice that the server of the model cannot be reached. That
-        of other settings can be another server.
+        After a turn that failed, there is one card for that and for what is wrong with the server of the
+        model, which knows better why: that the model is gone, for example. That of other settings can be
+        another server.
         """
         if self._in_turn:
             return ()
         turn, server = self._turn_problem, self._server_problem
-        if turn is not None and server is not None and self._loop is not None and turn.text == server.text:
-            server = None
+        if turn is None or server is None or self._loop is None or not turn.about:
+            pass
+        elif turn.about == server.about:
+            turn, server = replace(turn, text=server.text, fix=server.fix), None
         return tuple(filter(None, (turn, server, self._mcp_problem)))
 
     def show_mcp_problem(self, problem: Problem | None, *, is_news: bool = True) -> None:
@@ -920,7 +935,7 @@ class ChatController:
         return end.reason != TurnEndReason.PROVIDER_ERROR
 
     def _turn_begins(self) -> None:
-        self._waiting, self._unsent = None, ""
+        self._waiting, self._unsent, self._no_answer = None, "", ""
         self._failed = self._turn_problem = self._mcp_problem = None
         self._in_turn = True
         self._show_problems()
@@ -931,6 +946,17 @@ class ChatController:
         self._in_turn = False
         self._turn_problem = problem
         self._failed = message if problem is not None and problem.retry is Retry.MESSAGE else None
+
+    def _turn_ended(self, message: _Sent, end: TurnFinished | None) -> None:
+        """A turn came to its end, with an answer or with an error of the server of the model."""
+        if self.after_turn is not None:
+            self.after_turn(None if end is None else end.error)
+        problem = None if end is None else turn_problem(end, self._server, message.tries)
+        if problem is not None and problem.about:  # it is about the server, and not about this message
+            self._no_answer = f"No answer to your last message: {problem.short}."
+        else:
+            self._doubt = ""
+        self._turn_is_over(message, problem)
 
     async def _run_turn(self, loop: AgentLoop, message: _Sent, unseen: Problem | None = None) -> None:
         """The turn for ``message``. ``unseen`` is about the MCP servers, and is shown after it."""
@@ -975,10 +1001,7 @@ class ChatController:
             self._turn_is_over(message, bug_problem(text, message.tries))
             self.set_status("Error.")
         else:
-            if self.after_turn is not None:
-                self.after_turn(None if end is None else end.error)
-            problem = None if end is None else turn_problem(end, self._server, message.tries)
-            self._turn_is_over(message, problem)
+            self._turn_ended(message, end)
             self._show_idle()
         self._show_problems()
         if to_save:

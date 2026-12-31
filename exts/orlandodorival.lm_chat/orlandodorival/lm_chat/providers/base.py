@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from enum import StrEnum
+from ipaddress import ip_address
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -17,6 +18,7 @@ from ..domain.tools import ToolChoice, ToolChoiceMode, ToolSpec
 ASSUMED_WINDOW = 32_000
 """Tokens. A model with less refuses what is too long for it, and the request then goes shorter."""
 _USUAL_PORTS = {"http": 80, "https": 443}
+_OWN_NAMES = (".localhost", ".local", ".lan", ".internal", ".home.arpa")
 
 
 class ProviderKind(StrEnum):
@@ -63,6 +65,23 @@ def server_origin(url: str) -> str:
     return f"{parts.scheme}://{host}" + ("" if port in (None, _USUAL_PORTS[parts.scheme]) else f":{port}")
 
 
+def is_own_server(url: str) -> bool:
+    """Whether ``url`` is a server of the user or of their network, and not one of the internet.
+
+    By its name only, so that nobody is asked: this computer, a private address, or a name that no public
+    server has, as ``gpu`` or ``gpu.local``.
+    """
+    try:
+        host = (urlsplit(url).hostname or "").rstrip(".").lower()
+    except ValueError:
+        return False
+    try:
+        address = ip_address(host.partition("%")[0])
+    except ValueError:
+        return bool(host) and ("." not in host or host.endswith(_OWN_NAMES))
+    return address.is_loopback or address.is_private or address.is_link_local
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class ProviderConfig:
     """Connection settings for one provider endpoint.
@@ -97,12 +116,16 @@ class ProviderConfig:
 
 @dataclass(frozen=True, slots=True)
 class ModelInfo:
-    """One entry of the provider model catalog. ``in_lm_studio``: it says that the server is LM Studio."""
+    """One entry of the provider model catalog.
+
+    ``in_lm_studio`` and ``in_ollama``: it says that the server is that program.
+    """
 
     id: str
     display_name: str | None = None
     context_length: int | None = None
     in_lm_studio: bool = False
+    in_ollama: bool = False
 
 
 @dataclass(frozen=True, slots=True)

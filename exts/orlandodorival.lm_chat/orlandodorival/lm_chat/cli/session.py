@@ -52,8 +52,8 @@ from ..agent.events import AgentEvent, TurnFinished
 from ..agent.loop import AgentLoop
 from ..app.compose import AsyncClosable, ProviderFactory, Services, Sleep, build_services, close_resources
 from ..app.settings import AppSettings
-from ..app.status import AgentStatus, ModelState, StatusProbe
-from ..domain.errors import LMChatError
+from ..app.status import AgentStatus, Look, ModelState, StatusProbe
+from ..domain.errors import ConfigError, LMChatError
 from ..domain.messages import Message, Role
 from ..providers.presets import create_provider
 from ..scene.gateway import SceneGateway
@@ -319,6 +319,10 @@ class StageSession:
             return AgentStatus(unknown, model=self._model, turn_running=running, unsaved_changes=changed)
         return await self._status.ask(turn_running=running, unsaved_changes=changed)
 
+    async def look(self, timeout_s: float) -> Look:
+        """Whether the server of the model answers, and has it. It costs nothing."""
+        return Look() if self._status is None else await self._status.look(timeout_s)
+
     async def change_settings(self, settings: AppSettings, *, enable_python: bool, reconnect: bool) -> None:
         """Go on with ``settings``, between two turns. The stage, the conversation and the undo steps stay.
 
@@ -335,6 +339,10 @@ class StageSession:
             self._use(self._with_settings(settings))
             return
         await self.disconnect()
+        try:
+            self._model = settings.profile().default_model  # that of before is not the one that is missing
+        except ConfigError:
+            self._model = ""
         self._use(await self._connect(settings, enable_python))
         self._connected = True
 

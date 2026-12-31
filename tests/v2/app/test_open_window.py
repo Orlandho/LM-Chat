@@ -89,7 +89,7 @@ class Client(FakeProvider):
         await self._model.answers.wait()
         if self._url in self._model.down:
             raise ProviderError(ProviderErrorKind.NETWORK, f"cannot reach {self._url}", retryable=True)
-        return (ModelInfo("first"),)
+        return tuple(map(ModelInfo, ("first", "m-1", "m-2", "m-3", "m-9")))
 
     def stream(self, request: ChatRequest) -> AsyncIterator[StreamEvent]:
         self._model.requests.append((self._url, request))

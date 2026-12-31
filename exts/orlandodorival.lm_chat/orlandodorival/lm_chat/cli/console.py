@@ -109,12 +109,14 @@ def _unquoted(text: str) -> str:
 _CONNECTION_TEXTS = {
     ModelState.CONNECTED: "connected",
     ModelState.NOT_CONNECTED: "not connected",
-    ModelState.UNKNOWN: "not known: its server gives no list of models",
+    ModelState.NO_MODEL: "not ready",
+    ModelState.UNKNOWN: "not known",
 }
 
 
 def status_text(status: AgentStatus) -> str:
     """``status`` for a person, one thing on each line."""
+    model = f"Model {one_line(status.model)}".rstrip()
     why = f" ({status.why})" if status.why else ""
     not_yet = status.mcp_servers_starting
     servers = [
@@ -123,7 +125,7 @@ def status_text(status: AgentStatus) -> str:
     ]
     unsaved = {True: "yes", False: "no", None: "not known"}[status.unsaved_changes]
     return (
-        f"Model {one_line(status.model)}: {_CONNECTION_TEXTS[status.connection]}{why}\n"
+        f"{model}: {_CONNECTION_TEXTS[status.connection]}{why}\n"
         f"MCP servers: {', '.join(servers) or 'none'}\n"
         f"Changes not saved: {unsaved}"
     )

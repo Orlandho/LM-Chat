@@ -54,6 +54,7 @@ from .test_open_window import OpenWindow
 
 KEEPS_TRYING = f"Not connected: {DOWN}. LM Chat keeps trying."
 READY = "Ready. P: m-1"
+NO_LIST = 'localhost:1234 gives no list of models, so nobody knows yet if the model "m-1" works.'
 OFF = ProviderError(ProviderErrorKind.NETWORK, DOWN, retryable=True)
 LOST = StreamError(ProviderErrorKind.NETWORK, DOWN, retryable=True)
 REJECTED = ProviderError(ProviderErrorKind.AUTH, "HTTP 401: wrong key", status=401)
@@ -178,29 +179,53 @@ async def test_a_message_can_be_sent_while_the_server_is_asked() -> None:
 @pytest.mark.parametrize(
     "error",
     [
-        REJECTED,
         ProviderError(ProviderErrorKind.AUTH, "HTTP 403", status=403),
         ProviderError(ProviderErrorKind.NOT_FOUND, "HTTP 404", status=404),
         ProviderError(ProviderErrorKind.BAD_REQUEST, "HTTP 405", status=405),
-        ProviderError(ProviderErrorKind.RATE_LIMIT, "HTTP 429", status=429, retryable=True),
         ProviderError(ProviderErrorKind.SERVER, "HTTP 501", status=501, retryable=True),
-        ProviderError(ProviderErrorKind.SERVER, "HTTP 503", status=503, retryable=True),
-        ProviderError(ProviderErrorKind.TIMEOUT, "HTTP 504", status=504, retryable=True),
         ProviderError(ProviderErrorKind.PROTOCOL, "response is not valid JSON"),
         RuntimeError("a bug of the adapter"),
     ],
     ids=str,
 )
 async def test_a_server_that_gives_no_list_is_not_off(error: Exception) -> None:
+    """It can work all the same, and nobody knows it until there is an answer."""
     host, model = Host(stop_at=inf), Model(text_round("Hello."))
     model.error = error
     await _connect(host, Named(model.client))
-    assert host.view.statuses == ["Not connected.", "Connecting...", READY]
+    nobody_knows = "" if isinstance(error, RuntimeError) else f". {NO_LIST}"
+    assert host.view.statuses == ["Not connected.", "Connecting...", f"{READY}{nobody_knows}"]
     assert host.view.problems == ()
     assert host.time.waits == []
     model.error = None
     await host.chat("Hi")
     assert host.controller.history[-1] == Message.assistant("Hello.")
+    assert host.controller.status == READY
+    await host.close()
+
+
+@pytest.mark.parametrize(
+    ("error", "again"),
+    [
+        (REJECTED, False),
+        (ProviderError(ProviderErrorKind.RATE_LIMIT, "HTTP 429", status=429, retryable=True), True),
+        (ProviderError(ProviderErrorKind.SERVER, "HTTP 503", status=503, retryable=True), True),
+        (ProviderError(ProviderErrorKind.TIMEOUT, "HTTP 504", status=504, retryable=True), True),
+    ],
+    ids=str,
+)
+async def test_a_server_that_refuses_the_question_is_not_ready(error: ProviderError, again: bool) -> None:
+    """2.1.0 said "Ready", because there was an answer."""
+    host, model = Host(), Model(text_round("Hello."))
+    model.error = error
+    await _connect(host, Named(model.client, api_key="placeholder"))
+    said = f"Not connected: localhost:1234: {error.message}"
+    assert host.controller.status == (f"{said}. LM Chat keeps trying." if again else said)
+    assert _card(host.view).retry is Retry.SERVER
+    assert host.time.waits == ([2] if again else [])
+    model.error = None
+    await host.chat("Hi")  # the user can send all the same
+    assert (host.controller.status, host.view.problems) == (READY, ())
     await host.close()
 
 
@@ -325,22 +350,41 @@ async def test_after_a_turn_that_lost_its_server_the_status_says_so(caplog: pyte
 
 
 @pytest.mark.parametrize(
-    "error",
+    ("error", "said"),
     [
-        StreamError(ProviderErrorKind.AUTH, "HTTP 401", 401),
-        StreamError(ProviderErrorKind.NOT_FOUND, "HTTP 404", 404),
-        StreamError(ProviderErrorKind.CONTEXT_LENGTH, "HTTP 400", 400),
+        (
+            StreamError(ProviderErrorKind.AUTH, "HTTP 401", 401),
+            "localhost:1234 wants a key, and there is none",
+        ),
+        (StreamError(ProviderErrorKind.AUTH, "HTTP 402", 402), "wants a payment before it answers"),
+        (StreamError(ProviderErrorKind.NOT_FOUND, "HTTP 404", 404), 'did not find the model "m-1"'),
+        (StreamError(ProviderErrorKind.BAD_REQUEST, "HTTP 400", 400), "did not accept the request for"),
+        (StreamError(ProviderErrorKind.RATE_LIMIT, "HTTP 429", 429, True), "takes no more requests now"),
+        (StreamError(ProviderErrorKind.SERVER, "HTTP 500", 500, True), "answered with an error of its own"),
+        (StreamError(ProviderErrorKind.CONTEXT_LENGTH, "HTTP 400", 400), ""),  # the model works
+        (StreamError(ProviderErrorKind.REFUSAL, "HTTP 400", 400), ""),
     ],
-    ids=str,
+    ids=lambda value: str(value)[:60],
 )
-async def test_an_answer_with_an_error_says_that_the_server_is_there(error: StreamError) -> None:
-    host, model = Host(stop_at=0), Model([error], error=OFF)
+async def test_after_a_turn_that_the_server_refused_the_status_says_so(error: StreamError, said: str) -> None:
+    host, model = Host(stop_at=0), Model(*[[error]] * 9, error=OFF)
     await _connect(host, Named(model.client))
     assert host.controller.status == KEEPS_TRYING
     model.error = None
     await host.chat("Hi")
-    assert host.controller.status == READY
+    asked = model.asked
+    for _ in range(20):  # the list of models is all right, and changes nothing about it
+        await asyncio.sleep(0)
+    assert model.asked >= asked
+    status = host.controller.status
+    assert status.startswith("No answer to your last message: localhost:1234 ") if said else status == READY
+    assert said in status
     assert _card(host.view).retry is Retry.MESSAGE
+    assert host.controller.new_chat()
+    assert host.controller.status == status
+    model.scripts[:] = [text_round("Hello.")]
+    await host.chat("Again")
+    assert host.controller.status == READY
     await host.close()
 
 
@@ -737,7 +781,8 @@ async def test_a_real_server_that_is_off_and_one_without_a_list(caplog: pytest.L
     ) as server:
         host = Host(stop_at=inf)
         await _connect(host, Named(base_url=server.base_url, api_key="placeholder"))
-        assert (host.controller.status, host.view.problems) == (READY, ())
+        assert host.controller.status.startswith(f"{READY}. {server.base_url[7:-3]} gives no list of models")
+        assert host.view.problems == ()
         await host.chat("Hello")
         assert host.controller.history[-1] == Message.assistant("Hi.")
         await host.close()

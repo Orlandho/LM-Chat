@@ -40,6 +40,7 @@ from orlandodorival.lm_chat.app.history import STORAGE_PATH_VARIABLE, HistorySto
 from orlandodorival.lm_chat.app.sessions import SessionManager, open_saved_chats
 from orlandodorival.lm_chat.app.settings import ActivityLog, default_settings_path
 from orlandodorival.lm_chat.domain import JsonObject, Message
+from orlandodorival.lm_chat.providers.base import ModelInfo
 from orlandodorival.lm_chat.tools.run_python import ExecutionOutcome
 
 from ..agent.fakes import FakeProvider, Script, text_round, tool_round
@@ -88,6 +89,13 @@ class Executor:
         return ExecutionOutcome(f"ran {code}\n", None, 0.01)
 
 
+class Model(FakeProvider):
+    """The model of the profile, on a server that lists it."""
+
+    async def list_models(self) -> tuple[ModelInfo, ...]:
+        return (ModelInfo("m-1"),)
+
+
 class Window(ServiceFactory):
     """LM Chat in Omniverse with the settings file of ``folder``, as ``kit/extension.py`` puts it together.
 
@@ -102,7 +110,7 @@ class Window(ServiceFactory):
             encoding="utf-8",
         )
         self.scene = FakeScene()
-        self.provider = FakeProvider()
+        self.provider = Model()
         self.view = RecordingView()
         self.approval = SessionApproval(self.scene.stage_key)
         self.gate = WindowGate(self.approval)
@@ -124,7 +132,7 @@ class Window(ServiceFactory):
 
     async def connect(self, *scripts: Script) -> None:
         """Connect. The model answers with ``scripts``."""
-        self.provider = FakeProvider(*scripts)
+        self.provider = Model(*scripts)
         await asyncio.wait_for(self.connection.connect(self), TIMEOUT_S)
         assert self.controller.connected, self.controller.status
 

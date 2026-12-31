@@ -91,6 +91,10 @@ _CONTEXT_MARKERS = (
 _REFUSAL_CODES = ("content_filter", "invalid_prompt")
 _REFUSAL_TEXT = "invalid prompt: your prompt was flagged as potentially violating our usage policy"
 
+# LM Studio says with 400, and not with 404, that it does not have the model, or that none is loaded:
+# https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/619 (read on 2026-12-30).
+_NO_SUCH_MODEL = "model_not_found"
+
 # Gemini answers an invalid key with 400 (https://firebase.google.com/docs/ai-logic/error-codes)
 # or 401 (seen live), so the status alone is not enough.
 _INVALID_KEY_MARKERS = ("api key not valid", "api_key_invalid")
@@ -333,6 +337,8 @@ def failure_from_status(
         broken = status >= HTTPStatus.INTERNAL_SERVER_ERROR  # includes Anthropic 529 (overloaded)
         if status == HTTPStatus.BAD_REQUEST and looks_like_refusal(_error_in(body)):
             kind = ProviderErrorKind.REFUSAL
+        elif status == HTTPStatus.BAD_REQUEST and as_dict(_error_in(body)).get("code") == _NO_SUCH_MODEL:
+            kind = ProviderErrorKind.NOT_FOUND
         elif looks_like_context_overflow(_blamed_part(body) if broken else body, outright=broken):
             # With a 5xx too: LM Studio can wrap this error in a 500, which would be sent again as it
             # is and fail again (a third party says so: https://kingy.ai/ai-fix-finder/fix-lmstudio-context-500/).

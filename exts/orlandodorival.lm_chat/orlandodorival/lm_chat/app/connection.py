@@ -26,12 +26,22 @@ A model that is not there yet (LMCHAT-105)
     A profile that names its model gives a graph without a word from the server (``Services.unasked``). So
     this module asks it, once the graph is there: for its list of models, which costs nothing, for
     ``app.status.STATUS_TIMEOUT_S`` at most. Until then the status is "Connecting...", and a message is sent
-    all the same. Any answer will do, also a refusal: some servers have no list, or keep it to themselves.
-    If nobody answers, the status says so, and it is asked again and again as above, with the graph in place.
-    It is the same after a turn that failed because nobody answered.
+    all the same. If nobody answers, or the server refuses, or it does not have the model, the status says so,
+    and it is asked again and again as above, with the graph in place. It is the same after a turn that the
+    server did not answer. Where the list does not decide, the status is "Ready" and says what nobody knows
+    (``app.status.Doubt``).
 
-    A turn is the better witness: one that got an answer ends all of that at once. The command line does not
-    ask first: its first message goes out at once, and tells.
+    A turn is the better witness: one that got an answer ends all of that at once.
+
+    While nothing happens (LMCHAT-167)
+        The server can go off, and the model can be deleted, while the chat waits for the user. So a server of
+        the user (``providers.base.is_own_server``) is asked again every ``WATCH_WAIT_S``, while somebody can
+        see the chat and no turn runs. One of the internet is asked only when they come back to it. It is told
+        only after the second time in a row, because a busy server can miss one. Nobody watches without
+        ``is_seen``: an app without a window has nobody to tell.
+
+    A model that LM Chat chose, because the profile names none, is not waited for when the list has others:
+    it connects again, which chooses another one, and a notice says so.
 
 What is wrong is told in a card too (``app.problems``): why there is no connection, and which MCP servers did
 not start. "Try again" on it comes back to ``_try_again``. A server that is still starting is no problem yet:
@@ -68,16 +78,23 @@ from typing import Any, Protocol
 from ..agent.approval import ApprovalGate
 from ..domain.errors import LMChatError, ProviderError
 from ..domain.events import StreamError
-from ..tools._text import reveal_hidden
+from ..tools._text import quote_line, reveal_hidden
 from .activity import flat_line
 from .chat import CONNECTING, ChatController
-from .compose import NoModelsError, Services, Sleep, close_resources
-from .problems import ModelServer, Retry, connection_problem, mcp_problem, mcp_starting_text
+from .compose import Services, Sleep, close_resources
+from .problems import (
+    ModelServer,
+    Retry,
+    connection_problem,
+    doubt_text,
+    mcp_problem,
+    mcp_starting_text,
+)
 from .settings import AppSettings, SettingsEdit, SettingsLoad, SettingsStore
 from .settings_in_use import SettingsChange, SettingsInUse, Waiting
-from .status import is_unreachable, never_got_there
+from .status import Doubt, Look, ModelMissingError, NoModelsError, is_unreachable, never_got_there
 
-__all__ = ["RETRY_WAIT_MAX_S", "RETRY_WAIT_S", "Connection", "ServiceFactory"]
+__all__ = ["RETRY_WAIT_MAX_S", "RETRY_WAIT_S", "WATCH_WAIT_S", "Connection", "ServiceFactory"]
 
 _LOG = logging.getLogger(__name__)
 
@@ -85,6 +102,10 @@ RETRY_WAIT_S = 2.0
 """The first wait: a server that the user started together with the app needs a few seconds."""
 RETRY_WAIT_MAX_S = 60.0
 """The longest wait: a server that is back is found within a minute, without a message."""
+WATCH_WAIT_S = 30.0
+"""How long a server that is off, or without its model, can go unseen while nobody sends a message."""
+_SECOND_LOOK_S = 2.0
+_MAX_NAME = 80
 _MAX_REASONS = 5  # an error text can hold a time or a request number: each one would be new
 _IN_A_TURN = (
     "An answer is running. Of the settings of the chat, stricter stage changes and Python off count in it "
@@ -135,7 +156,8 @@ class Connection:
 
     ``approval`` is the gate that every graph gets. ``sleep`` waits between the tries. ``on_mcp_servers`` is
     called when a graph is there, and when an MCP server of it that was not ready runs or has failed: for a
-    host that shows how they are doing.
+    host that shows how they are doing. ``is_seen`` says whether the user can see the chat now, and with it
+    the server is asked while nothing happens (see the module docstring).
     """
 
     def __init__(
@@ -144,8 +166,11 @@ class Connection:
         approval: ApprovalGate | None,
         *,
         sleep: Sleep = asyncio.sleep,
+        is_seen: Callable[[], bool] | None = None,
     ) -> None:
         self._controller = controller
+        self._is_seen = is_seen
+        self._watch: asyncio.Task[None] | None = None
         self._approval = approval
         self._sleep = sleep
         self._services: Services | None = None
@@ -156,7 +181,7 @@ class Connection:
         self._running: set[asyncio.Task[None]] = set()  # every task of this object that is not done
         self._reasons: set[str] = set()  # why there is no connection, as logged since the last one
         self._reason = ""  # that of the last try
-        self._answers = False  # the server of the model did, the last time that anybody heard of it
+        self._answers = False  # the server of the model did, and has it, when anybody last heard of it
         self._heard = 0  # how many times a turn got an answer
         self._clicked_in_turn = False  # so the approvals may not be those of ``in_use``
         self._closing: asyncio.Task[None] | None = None
@@ -194,6 +219,8 @@ class Connection:
         old, self._services = self._services, None
         release = self._start(_release(ending, old))
         self._try = self._start(self._build(factory, self._number, release))
+        if self._is_seen is not None and self._watch is None:
+            self._watch = asyncio.ensure_future(self._keep_watching(self._is_seen))
         return self._try
 
     def close(self) -> asyncio.Task[None]:
@@ -201,10 +228,12 @@ class Connection:
         if self._closing is None:
             turn = self._controller.close()
             self._cancel_tries()
+            if self._watch is not None:
+                self._watch.cancel()
             services, self._services = self._services, None
             self.on_mcp_servers = None  # who set it may hold this object
             # The releases of replaced graphs are awaited, not cancelled.
-            self._closing = asyncio.ensure_future(_release((turn, *self._running), services))
+            self._closing = asyncio.ensure_future(_release((turn, self._watch, *self._running), services))
         return self._closing
 
     def _start(self, work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
@@ -298,28 +327,76 @@ class Connection:
             self.on_mcp_servers()
 
     async def _ask(self, number: int) -> None:
-        """Ask the server of the model in use whether it is there, for the ``connect`` of this ``number``."""
+        """Ask the server whether it has the model in use, for the ``connect`` of this ``number``."""
+        look = await self._look(number)
+        if look is not None:
+            self._found(look)
+
+    async def _look(self, number: int) -> Look | None:
+        """What the server says of the model in use. None: that does not count any more."""
         status = None if self._services is None else self._services.status
-        heard = self._heard
-        error: ProviderError | None = None
+        heard, look = self._heard, Look()
         try:
             if status is not None:
-                error = await status.unreachable()
+                look = await status.look()
         except Exception:  # the message of the user finds out
             _LOG.exception("LM-Chat could not ask whether the server of the model is there")
-        if not self._counts(number) or heard != self._heard:  # a turn got an answer meanwhile
-            return
-        if error is None:
-            self._reachable()
-        else:
-            self._failed(error, try_again=error.retryable)
+        # A turn may have got an answer meanwhile.
+        return look if self._counts(number) and heard == self._heard else None
 
-    def _reachable(self) -> None:
-        """The server of the model in use answers."""
+    def _found(self, look: Look) -> None:
+        services, error = self._services, look.error
+        if error is None:
+            self._reachable(look.doubt)
+        elif isinstance(error, ModelMissingError) and services is not None and not services.unasked:
+            self._choose_again(services.model)
+        else:
+            self._failed(error, try_again=_waiting_can_help(error))
+
+    def _choose_again(self, model: str) -> None:
+        """The profile names no model, and the one that LM Chat chose is gone: connect with another one."""
+        host = self._server.host or "The server of the model"
+        gone = quote_line(model, _MAX_NAME)
+        text = f"{host} does not have the model {gone} any more. LM Chat chooses another one."
+        self._controller.notify(text)
+        asyncio.get_running_loop().call_soon(self._connect_again)  # not in a try, which that cancels
+
+    async def _keep_watching(self, is_seen: Callable[[], bool]) -> None:
+        """Ask the server while nothing happens, until ``close``. See the module docstring."""
+        was_seen = True
+        while True:
+            await self._sleep(WATCH_WAIT_S)
+            came_back, was_seen = not was_seen, is_seen()
+            if was_seen and (came_back or self._server.is_own):
+                await self._look_twice()
+
+    async def _look_twice(self) -> None:
+        """Ask the server whether it still has the model. Only the second bad news in a row counts."""
+        for wait_s in (0.0, _SECOND_LOOK_S):
+            if wait_s:
+                await self._sleep(wait_s)
+            if self._services is None or not self._answers or self._controller.busy or self._is_trying:
+                return  # somebody asks already, or a turn tells
+            look = await self._look(self._number)
+            if look is None or look.error is None or self._controller.busy:
+                return
+        self._found(look)
+
+    @property
+    def _is_trying(self) -> bool:
+        return self._retries is not None or (self._try is not None and not self._try.done())
+
+    def _reachable(self, doubt: Doubt | None = None) -> None:
+        """The server of the model in use answers, and has it as far as is known.
+
+        That is no news while it did before. So what a turn said about it then stays: that it does not take
+        the key for a message, for example.
+        """
         self._end_retries()
-        if self._services is not None:
+        if self._services is not None and not self._answers:
             self._note_answer(self._services)
-            self._controller.reachable()
+            server = replace(self._server, model=self._services.model)
+            self._controller.reachable("" if doubt is None else doubt_text(doubt, server))
 
     def _note_answer(self, services: Services) -> None:
         if self._reasons:
@@ -336,16 +413,22 @@ class Connection:
         elif error is None or not never_got_there(error):  # else nobody knows more than before
             self._heard += 1
             self._reachable()
+            if error is not None and not self._is_trying:  # the list can say why, as when the model is gone
+                self._try = self._start(self._ask(self._number))
 
     def _counts(self, number: int) -> bool:
         """Whether the result of a try for that ``connect`` is still wanted."""
         return number == self._number and self._closing is None
 
     def _failed(self, error: LMChatError, *, try_again: bool) -> None:
-        """There is no connection, or, with a graph, nobody can reach the server of its model."""
-        reason, server = reveal_hidden(str(error)), self._server
-        if self._services is not None and server.host not in reason:
-            reason = f"{server.host}: {reason}"
+        """There is no connection, or, with a graph, the server of its model cannot answer."""
+        reason, server, state = reveal_hidden(str(error)), self._server, "Not connected"
+        if self._services is not None:
+            server = replace(server, model=self._services.model)
+            if isinstance(error, NoModelsError):
+                reason, state = connection_problem(error, "", server).short, "Not ready"
+            elif server.host not in reason:
+                reason = f"{server.host}: {reason}"
         is_new = reason not in self._reasons and len(self._reasons) < _MAX_REASONS
         text = f"{reason.rstrip('.')}. LM Chat keeps trying." if try_again else reason
         if is_new or not try_again:
@@ -359,7 +442,7 @@ class Connection:
         self._answers = False
         if not try_again:
             self._end_retries()
-        status = f"Not connected: {flat_line(text)}"  # one line: the next could pass for one of LM Chat
+        status = f"{state}: {flat_line(text)}"  # one line: the next could pass for one of LM Chat
         problem = connection_problem(error, reason, server, keeps_trying=try_again)
         if self._services is None:
             connect_now = self._try_now if try_again else None

@@ -44,9 +44,9 @@ from ..agent.approval import ApprovalGate, RuleApproval, StageChanges
 from ..agent.events import AgentEvent
 from ..agent.loop import AgentLoop, AgentSettings
 from ..agent.tool_calling_loop import ToolCallingAgentLoop
-from ..domain.errors import ConfigError, ProviderError, ProviderErrorKind
+from ..domain.errors import ProviderError, ProviderErrorKind
 from ..domain.messages import Message
-from ..providers.base import ChatProvider, ProviderConfig
+from ..providers.base import ChatProvider, ProviderConfig, is_own_server
 from ..providers.presets import create_provider
 from ..scene.gateway import SceneGateway
 from ..tools.base import Tool
@@ -55,9 +55,12 @@ from ..tools.run_python import CodeExecutor, RunPythonTool
 from ..tools.scene_tools import make_scene_tools
 from .activity import ActivityRecord, known_secrets
 from .settings import ActivityLog, AppSettings, ProviderProfile
-from .status import StatusProbe
+from .status import NoModelsError, StatusProbe
 
 _LOG = logging.getLogger(__name__)
+
+_NO_CHAT = ("embed", "rerank", "minilm", "bge-", "whisper", "tts", "moderation")
+"""In the name of a model that cannot chat. LM Studio and Ollama list those that they have too."""
 
 
 def kit_system_prompt(*, python: bool, window: bool = True) -> str:
@@ -131,8 +134,8 @@ class Services:
     asks the user: ``ChatController.attach`` gives it to the gate's ``SessionApproval``. It is ASK
     where there is no gate, because another setting decides there. ``notice`` is what the user has to
     know about this connection, if anything. ``unasked``: the profile names its model, so nobody asked its
-    server for anything yet, and it can be off. A host that tells the user that it is ready has to ask first
-    (``StatusProbe.unreachable``), as ``app.connection`` does.
+    server for anything yet, and it can be off, or not have that model. A host that tells the user that it is
+    ready has to ask first (``StatusProbe.look``), as ``app.connection`` does.
 
     ``with_settings`` gives the services with the limits and the approvals of other settings, between two
     turns. They have the same ``resources``, so what was there before is not closed. What needs another
@@ -162,10 +165,6 @@ class Services:
         Not fixed: an MCP server that starts late adds its own.
         """
         return self.list_tool_names()
-
-
-class NoModelsError(ConfigError):
-    """The provider answers and lists no model, and the profile names none. One can appear later."""
 
 
 class _LoopWithMcp(AgentLoop):
@@ -212,18 +211,20 @@ async def close_resources(resources: Iterable[AsyncClosable]) -> None:
 
 
 async def choose_model(provider: ChatProvider, profile: ProviderProfile) -> str:
-    """The profile's model, else the first one the provider lists.
+    """The profile's model, else the first one the provider lists that can chat, as far as its name says.
 
     Raises:
-        NoModelsError: the profile names no model and the provider lists none.
+        NoModelsError: the profile names no model and the provider lists none that can chat.
         ProviderError: the model list could not be fetched.
     """
     if profile.default_model:
         return profile.default_model
     models = await provider.list_models()
-    if not models:
-        raise NoModelsError(f"provider profile {profile.name!r} lists no models")
-    return models[0].id
+    chats = [entry.id for entry in models if not any(word in entry.id.lower() for word in _NO_CHAT)]
+    if not chats:
+        what = "lists no models that can chat" if models else "lists no models"
+        raise NoModelsError(f"provider profile {profile.name!r} {what}")
+    return chats[0]
 
 
 async def build_tools(
@@ -422,7 +423,9 @@ class _Connected:
             resources=(self.provider,) if hub is None else (hub, self.provider),
             list_tool_names=list_names,
             model=self.model,
-            status=StatusProbe(self.provider, self.model, hub),
+            status=StatusProbe(
+                self.provider, self.model, hub, own_server=is_own_server(profile.config.base_url)
+            ),
             stage_changes=StageChanges.ASK if self.approval is None else settings.stage_changes,
             notice=self.notice,
             unasked=self.unasked,
