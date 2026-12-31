@@ -6,7 +6,7 @@ y este proyecto se adhiere a [Semantic Versioning (SemVer 2.0.0)](https://semver
 
 ---
 
-## [2.2.0] - Unreleased
+## [2.2.0] - 2026-12-31
 
 A window with its own settings, which the command line and the MCP servers use too, approvals and errors inside the
 chat, and what the window of 1.2 had: copy, export and import, temperature and the memory of LM Studio.
@@ -112,7 +112,8 @@ chat, and what the window of 1.2 had: copy, export and import, temperature and t
 
 - Opening a file that already has prims specializing each other in a circle can still hang, inside USD. (LMCHAT-136)
 - In Kit, moving a prim does not change the path expressions that name it, and LM Chat does not say so.
-- LM Chat has not run in Omniverse on Linux.
+- In Omniverse on Linux, LM Chat has only been started, without a window and without a graphics card, and has opened
+  a scene. Nobody has used its chat there.
 - Another program that runs as your user can write the settings file, and a permission that it writes there counts from
   the next start. LM Chat cannot tell who wrote it. See `docs/SECURITY_MODEL.md`.
 
