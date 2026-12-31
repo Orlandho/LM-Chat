@@ -147,12 +147,14 @@ conversation got long. In the last case it has `results` and `turns` too: how ma
 without their text, and how many of the oldest turns as an outline. The first two
 do not change the exit code. A declined turn is a failed one, as before. A content filter that stops
 the answer before any text gives no error: `cut_by` is then `content_filter` and `answer` is empty,
-and that turn is not sent again either.
+and that turn is not sent again either. With `--prompt`, the exit code is then 3, because the model said and did
+nothing.
 
 From 2.2 on there are also notices about the model. Before the first prompt in a terminal, one says that the server is off,
-or does not have the model or has none. Later ones say that nothing has come for 20 seconds, or that another model answered than the
-one that you chose. With `--json` they are the objects `model`, with `message`, and `another_model_answered`, with `model` and
-`answered`. An error of the server comes with a sentence that says what to do. In the object of `--json`, `error` stays as it was.
+or does not have the model or has none, or that there is no key for a server on the internet. Later ones say, once for
+each message, that nothing has come for 20 seconds, or that another model answered than the one that you chose. With
+`--json` they are the objects `model`, with `message`, and `another_model_answered`, with `model` and `answered`. An
+error of the server comes with a sentence that says what to do. In the object of `--json`, `error` stays as it was.
 
 **Exit codes.**
 

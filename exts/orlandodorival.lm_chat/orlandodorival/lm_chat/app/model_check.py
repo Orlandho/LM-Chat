@@ -18,7 +18,6 @@ import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from http import HTTPStatus
 
 from ..domain.errors import ProviderError, ProviderErrorKind
 from ..domain.events import StreamError
@@ -26,7 +25,7 @@ from ..providers.base import ChatProvider, ModelInfo, ProviderConfig, is_listed,
 from ..providers.presets import create_provider
 from ..tools._text import one_line
 from .settings import shown_server
-from .status import can_chat, is_no_word_on_the_model, never_got_there
+from .status import can_chat, is_no_word_on_the_model, is_not_allowed, never_got_there
 
 CHECK_TIMEOUT_S = 15.0
 """For the whole question. A local server that is busy with an answer, or loads a model, can take a while."""
@@ -116,7 +115,7 @@ def _of_the_list(listed: Sequence[ModelInfo], model: str, host: str) -> ServerCh
 def failed_check(error: ProviderError, host: str, *, has_key: bool) -> ServerCheck:
     """What ``error``, from the server at ``host``, means for the user."""
     status = "" if error.status is None else f" (HTTP {error.status})"
-    if error.kind is ProviderErrorKind.AUTH and error.status != HTTPStatus.FORBIDDEN:
+    if error.kind is ProviderErrorKind.AUTH and not is_not_allowed(error):
         text = f"{host} refused the key{status}." if has_key else f"{host} wants a key{status}."
         return ServerCheck(Found.KEY_REFUSED, text)
     if error.kind is ProviderErrorKind.TIMEOUT and error.status is None:

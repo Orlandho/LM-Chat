@@ -105,6 +105,14 @@ def test_an_empty_balance_has_its_cause_with_any_status(status: int, error: Json
     assert (failure.cause, failure.retryable) == (ProviderErrorCause.NO_CREDIT, False)
 
 
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_key_that_may_not_do_this_has_that_cause(status: int) -> None:
+    """LMCHAT-167. OpenAI says it with either status, and another key is not what is missing."""
+    error = {"message": "You have insufficient permissions for this operation.", "code": "missing_scope"}
+    failure = failure_from_status(status, json.dumps({"error": error}), ())
+    assert (failure.kind, failure.cause) == (ProviderErrorKind.AUTH, ProviderErrorCause.NOT_ALLOWED)
+
+
 @pytest.mark.parametrize(
     ("status", "message"),
     [
@@ -126,6 +134,9 @@ def test_a_model_that_cannot_use_tools_has_that_cause(status: int, message: str)
     [
         (400, "invalid schema for tool apply_scene_ops"),
         (404, "The model gemma does not exist"),
+        (400, "Invalid 'messages[1].content': 'Draw the spending limit and the credit balance'"),
+        (400, "Unknown name: 'missing scopes: none'"),
+        (401, "Incorrect API key provided"),
         (500, "gemma:2b does not support tools"),  # the server broke: nobody knows what is so
     ],
 )

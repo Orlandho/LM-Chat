@@ -597,7 +597,8 @@ Other limits:
   while nobody answers, also after a turn that failed for that reason (LMCHAT-133). It has nothing of the chat or
   the stage, and waits 5 s at most. While nothing happens and the window can be seen, it makes it again every 30 s if
   the server is on this computer or in a private network, by its name or address (`providers.base.is_own_server`). It
-  asks a server on the internet again only when the user comes back to the window (LMCHAT-167).
+  asks a server on the internet again only when the user comes back to the window, and once after a message that the
+  server answered with an error: the list can say why, as when the model is gone (LMCHAT-167).
 - If the provider that the settings name has a mistake, LM Chat sends nothing. Until 2.1 it went on with another one of
   the file, which could be a server on the internet (LMCHAT-167).
 - A chat turn that an error ended is never started again by itself, because a tool may already have changed

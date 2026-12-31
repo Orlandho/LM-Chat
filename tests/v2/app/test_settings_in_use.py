@@ -536,6 +536,20 @@ def test_a_window_says_once_what_it_does_not_understand_in_the_file(
     assert (first, len(shown), more) == ("5 things in the settings are not right:", 3, "- 2 more, in the log")
 
 
+def test_what_the_user_corrects_before_the_first_message_is_not_told(store: SettingsStore) -> None:
+    _write(store, budgets="many", mcp_start_timeout_s="soon")
+    in_use = SettingsInUse(store.path, environ={}, has_gear=True)
+    assert in_use.settings.budgets == AgentBudgets()
+    _write(store, budgets="many")
+    assert _notices(in_use) == (
+        "Something in the settings is not right: 'budgets' is not an object; using the defaults.",
+    )
+    in_use = SettingsInUse(store.path, environ={}, has_gear=True)
+    assert in_use.settings.budgets == AgentBudgets()
+    _write(store)
+    assert _notices(in_use) == ()
+
+
 def test_without_a_window_only_the_log_says_what_is_not_right(
     store: SettingsStore, caplog: pytest.LogCaptureFixture
 ) -> None:

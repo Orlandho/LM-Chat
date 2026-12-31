@@ -134,7 +134,7 @@ CONNECTING = "Connecting..."
 THINKING = "Thinking..."
 """The status while a turn runs."""
 
-SLOW = "Thinking... No answer yet: the server may still be loading the model."
+SLOW = "Thinking... The model has sent nothing for a while: it can be busy, or still loading."
 """The same, once the model has said nothing for a while (``app.slow_answer``)."""
 
 EXPORT_NOTE = "It has all that you and the scene said in this chat, and none of the keys of your settings."
@@ -146,6 +146,7 @@ IMPORT_NOTE = (
 )
 
 _CANNOT_SEND = "Cannot send yet."
+_NO_ANSWER = "No answer to your last message: "
 _NOT_SENT = "The message was not sent."
 _NOT_ALL_SHOWN = "Part of this turn could not be shown. See the log for details."
 _MAX_NAMED_TURNS = 5
@@ -826,8 +827,16 @@ class ChatController:
         self._history = list(messages)
         self._failed = self._turn_problem = None
         self._unsent = ""  # it was for the other chat, so only the user sends it here
+        self._leave_last_message()
         self._show_current()
         self._show_problems()
+
+    def _leave_last_message(self) -> None:
+        """Another chat has no "last message": of what the status says about it, only the reason stays."""
+        said, was_shown = self._no_answer, self._status == self._shown_idle
+        self._no_answer = said.removeprefix(_NO_ANSWER) if said.startswith(_NO_ANSWER) else ""
+        if self._no_answer != said and was_shown and self._loop is not None:
+            self._show_idle()
 
     def _show_current(self) -> None:
         if not self._render(lambda view: view.show_messages(tuple(self._history))):
@@ -964,7 +973,7 @@ class ChatController:
         problem = None if end is None else turn_problem(end, self._server, message.tries)
         if problem is not None and problem.about:  # it is about the server, and not about this message
             half = end is not None and end.error is not None and was_cut_off(end.error)
-            self._no_answer = f"{'' if half else 'No answer to your last message: '}{problem.short}."
+            self._no_answer = f"{'' if half else _NO_ANSWER}{problem.short}."
         else:
             self._doubt = ""
         self._turn_is_over(message, problem)

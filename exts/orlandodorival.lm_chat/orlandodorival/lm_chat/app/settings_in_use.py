@@ -452,7 +452,7 @@ class SettingsInUse:
         self._waiting: tuple[Waiting, ...] = ()
         self._told: frozenset[object] = frozenset()
         self._misread: tuple[str, ...] = ()  # what the files have and nobody understands
-        self._to_tell = ""  # about those, to the user of a window
+        self._untold: tuple[str, ...] = ()  # those that the user of a window has not been told
 
     @property
     def settings(self) -> AppSettings:
@@ -486,7 +486,7 @@ class SettingsInUse:
             return None
         seen = self._digests()
         if seen == self._seen and not self._clicks:
-            text, self._to_tell = self._to_tell, ""
+            text = self._tell_misread()
             return SettingsChange((text,)) if text else None
         if self._settings is None:  # it could not start: this is another try
             return SettingsChange(reconnect=True)
@@ -516,8 +516,8 @@ class SettingsInUse:
         self._settings, self._waiting, self._clicks = found.settings, found.waiting, ()
         again, self._error = self._error is not None, None
         told, self._told = self._told, frozenset({found.problem, *(item.key for item in found.waiting)})
-        notices = [*filter(None, [problem, self._to_tell]), *found.lost, *filter(None, [found.news])]
-        self._to_tell = ""
+        about = [problem, self._tell_misread()]
+        notices = [*filter(None, about), *found.lost, *filter(None, [found.news])]
         if found.problem and found.problem not in told:
             notices.append(found.problem)
         new = [item for item in found.waiting if item.key not in told]
@@ -537,10 +537,15 @@ class SettingsInUse:
             finally:
                 for text in found:
                     _LOG.warning("%s", text)
-                news = [text for text in dict.fromkeys(found) if text not in self._misread]
+                told = set(self._misread) - set(self._untold)
                 self._misread = tuple(found)
-                if self._has_gear and news:
-                    self._to_tell = _misread_text(news)
+                if self._has_gear:  # what the user has corrected since then is not in it any more
+                    self._untold = tuple(text for text in dict.fromkeys(found) if text not in told)
+
+    def _tell_misread(self) -> str:
+        """What the settings have wrong and the user was not told yet; "" for nothing."""
+        untold, self._untold = self._untold, ()
+        return _misread_text(untold) if untold else ""
 
     def _digests(self) -> tuple[str | None, str | None]:
         return (None, None) if self._store is None else self._store.digests()

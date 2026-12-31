@@ -178,10 +178,15 @@ _DOUBTS: Mapping[Doubt, str] = MappingProxyType(
     {
         Doubt.NOT_LISTED: "{Host} does not list {model}, so look at its name if no answer comes.",
         Doubt.NO_LIST: "{Host} gives no list of models, so nobody knows yet if {model} works.",
+        Doubt.NO_KEY: "LM Chat has no key for {host}, so give it one if no answer comes.",
     }
 )
 _CAUSES: Mapping[ProviderErrorCause, str] = MappingProxyType(
-    {ProviderErrorCause.NO_CREDIT: _NO_MONEY, ProviderErrorCause.NO_TOOLS: _NO_TOOLS}
+    {
+        ProviderErrorCause.NO_CREDIT: _NO_MONEY,
+        ProviderErrorCause.NO_TOOLS: _NO_TOOLS,
+        ProviderErrorCause.NOT_ALLOWED: _NOT_ALLOWED,
+    }
 )
 _OF_THE_ANSWER = frozenset({_KINDS.REFUSAL, _KINDS.OUTPUT_LIMIT, _KINDS.CONTEXT_LENGTH})
 """The model works: this message, or this chat, is what it could not answer."""
@@ -361,7 +366,7 @@ def _fix(error: ProviderError | StreamError) -> Tab | None:
     if was_cut_off(error) and error.kind is not ProviderErrorKind.TIMEOUT:
         return None
     if error.cause is not None:
-        return Tab.MODEL if error.cause is ProviderErrorCause.NO_TOOLS else None
+        return None if error.cause is ProviderErrorCause.NO_CREDIT else Tab.MODEL
     if error.kind is ProviderErrorKind.NETWORK and is_about_the_proxy(error):
         return None  # a variable of the system names it
     return FIXES[error.kind]

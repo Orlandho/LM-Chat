@@ -511,6 +511,95 @@ async def test_a_message_while_the_server_is_asked_wins() -> None:
     await host.close()
 
 
+async def test_the_model_that_lm_chat_chose_can_go_while_a_turn_runs() -> None:
+    """To choose another one ends the connection, and with it a turn that may be going well."""
+    going, done = asyncio.Event(), asyncio.Event()
+
+    async def slow() -> AsyncIterator[StreamEvent]:
+        going.set()
+        await done.wait()
+        for event in text_round("Hello."):
+            yield event
+
+    host, model = Watched(), Model([StreamError(ProviderErrorKind.NETWORK, DOWN, retryable=True)], slow)
+    model.models = studio("m-1")
+    await _connect(host, Named(model.client, model=""))
+    await host.chat("Hi")
+    assert host.controller.status == KEEPS_TRYING
+    turn = host.send("Hi")
+    await asyncio.wait_for(going.wait(), TIMEOUT_S)
+    model.models, asked = studio("another/model"), model.asked
+    await host.after(2)
+    assert model.asked == asked + 1
+    done.set()
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    assert host.controller.history[-1] == Message.assistant("Hello.")
+    assert (host.controller.status, host.view.problems) == (READY, ())
+    assert model.clients == 1
+    await host.close()
+
+
+@pytest.mark.parametrize("models", [studio("another/model"), ()], ids=["another", "none"])
+async def test_an_answer_counts_more_than_a_list_that_still_does_not_have_the_model(
+    models: tuple[ModelInfo, ...],
+) -> None:
+    """LM Studio answers for the model that it has. "Not ready" came back 32 seconds after each answer."""
+    gone = StreamError(ProviderErrorKind.NOT_FOUND, "No models loaded", 400)
+    host, model = Watched(), Model(text_round("Hello."), text_round("Again."), [gone], text_round("Back."))
+    model.models = models
+    await _connect(host, Named(model.client))
+    assert host.controller.status.startswith("Not ready: ")
+    for text in ("Hi", "And again"):
+        await host.chat(text)
+        asked = model.asked
+        await host.after(WATCH_WAIT_S)
+        assert model.asked == asked + 1
+        assert (host.controller.status, host.view.problems) == (READY, ())
+
+    # A turn that fails: then the list can say why.
+    await host.chat("Hi")
+    await _spin()
+    assert host.controller.status.startswith("Not ready: ")
+
+    # The list has the model again, and then not any more: that is news.
+    await host.chat("Hi")
+    model.models = studio("m-1")
+    await host.after(WATCH_WAIT_S)
+    assert host.controller.status == READY
+    model.models = models
+    await host.after(WATCH_WAIT_S)
+    await host.after(2)
+    assert host.controller.status.startswith("Not ready: ")
+    await host.close()
+
+
+async def test_new_settings_believe_the_list_again() -> None:
+    host, model = Watched(), Model(text_round("Hello."))
+    model.models = studio("another/model")
+    await _connect(host, Named(model.client))
+    await host.chat("Hi")
+    assert host.controller.status == READY
+    await _connect(host, Named(model.client))
+    assert host.controller.status == GONE
+    await host.close()
+
+
+async def test_a_bug_in_one_look_does_not_end_the_watch(caplog: pytest.LogCaptureFixture) -> None:
+    host, model = Watched(), Model()
+    await _connect(host, Named(model.client))
+    del host.seen  # so the window raises AttributeError
+    for _ in range(3):
+        await host.after(WATCH_WAIT_S)
+    assert [r.getMessage() for r in caplog.records if r.exc_info] == [
+        "LM-Chat could not look at the connection. It looks again"
+    ]
+    host.seen, model.error = True, OFF
+    await host.after(WATCH_WAIT_S)
+    await host.after(2)
+    assert host.controller.status == KEEPS_TRYING
+    await host.close()
+
+
 async def test_without_a_window_nobody_watches() -> None:
     host, model = Host(), Model()
     await _connect(host, Named(model.client))

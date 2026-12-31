@@ -31,7 +31,6 @@ import asyncio
 import contextlib
 from collections.abc import Callable, Coroutine, Sequence
 from enum import Enum
-from functools import partial
 from pathlib import Path
 from typing import Any, TextIO, TypeVar
 
@@ -100,7 +99,7 @@ class _Mark(Enum):
 
 OVERWRITE_FLAG = "--overwrite"
 PROMPT = "\nyou> "
-_SLOW = "[No answer yet: the server may still be loading the model. Ctrl-C ends the wait.]"
+_SLOW = "[The model has sent nothing for a while: it can be busy, or still loading. Ctrl-C ends the wait.]"
 _PYTHON_TOOL = "run_python"  # the only EXTERNAL tool that can change the stage
 _QUOTES = "\"'"
 
@@ -182,7 +181,8 @@ class Console:
         self._unsaved = UnsavedChanges()
         self._before_turns: list[int] = []  # ``_unsaved.made`` when each of those turns started
         self._can_change = False  # whether the running tool call can change the stage
-        session.on_slow_answer = partial(sink.notice, "model", _SLOW)
+        self._told_slow = False  # in this turn
+        session.on_slow_answer = self._answer_is_slow
 
     # ------------------------------------------------------------------ Ctrl-C
 
@@ -220,12 +220,19 @@ class Console:
 
     # ------------------------------------------------------------------ turns
 
+    def _answer_is_slow(self) -> None:
+        """One line for a turn is enough: each of its requests can be slow."""
+        if not self._told_slow:
+            self._told_slow = True
+            self._sink.notice("model", _SLOW)
+
     async def turn(self, text: str) -> TurnOutcome:
         """Run one turn for ``text``; the sink prints it as it goes."""
         if self._before_turn is not None and (outcome := await self._not_started(self._before_turn, text)):
             return outcome
         self._marks.append(_Mark.NEUTRAL)
         self._before_turns.append(self._unsaved.made)
+        self._told_slow = False
         try:
             finished = await self._guarded(self._session.ask(text, self._handle))
         except _Interrupted:

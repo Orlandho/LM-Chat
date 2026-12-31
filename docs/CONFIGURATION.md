@@ -403,9 +403,12 @@ Omniverse. `LM_CHAT_SETTINGS_PATH` and `LM_CHAT_STORAGE_PATH` say where the file
   it asks the server first, for 3 s at most, and says so before the first prompt if a message would get no answer.
 - From 2.2 on, "Ready" in Kit means that the server answered and has your model, also with a `default_model`. LM Chat
   asks it for its list of models, with your key and nothing of the chat, and waits 5 s at most. Until then the status is
-  "Connecting...", and you can send a message already. If the server refuses the key, has no model or does not have
-  yours, the status says "Not ready" with the reason, and a card says what to do. Some servers leave out models that
-  work, and some have no such list. The status is then "Ready", and says so.
+  "Connecting...", and you can send a message already. If the server refuses the key, the status says "Not connected"
+  with the reason. If it has no model, or does not have yours, it says "Not ready". A card says what to do. Some servers
+  leave out models that work, and some have no such list. The status is then "Ready", and says so. An answer counts more
+  than the list: after one, "Not ready" does not come back while nothing changes.
+- Some servers on the internet, such as that of NVIDIA, give their list to everybody and want a key only for a message.
+  Without a key, the status says so after "Ready". A wrong key shows with your first message.
 - While you do nothing, a server on your computer or your network is asked again every 30 s, as long as the window can
   be seen. So the status changes when the server goes off or the model is deleted. A server on the internet is asked
   again only when you come back to the window.
@@ -881,7 +884,7 @@ Python code in Omniverse (`app/status.py`). It is found when you ask:
 
 | Field | |
 |---|---|
-| `connection` | `connected`, `not_connected`, `no_model` if the server answers and does not have the model, or `unknown` if its list does not tell. It asks for that list, which costs nothing, and waits up to 5 seconds |
+| `connection` | `connected`, `not_connected`, `no_model` if the server answers and does not have the model, or `unknown` if its list does not tell, also because there is no key for a server on the internet. It asks for that list, which costs nothing, and waits up to 5 seconds |
 | `why` | What is wrong, if it is not `connected`. A local server that is busy with an answer can take longer than those 5 seconds |
 | `model` | The model |
 | `mcp_servers` | The name of each MCP server that is turned on, and whether it runs |

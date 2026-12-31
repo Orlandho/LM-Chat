@@ -148,6 +148,12 @@ def test_the_settings_say_that_a_provider_is_not_there() -> None:
             None,
         ),
         (
+            StreamError(KIND.AUTH, SAID, 401, cause=ProviderErrorCause.NOT_ALLOWED),
+            SERVER,
+            f'{HOST} does not allow this request for the model "{MODEL}"',
+            Tab.MODEL,
+        ),
+        (
             StreamError(KIND.BAD_REQUEST, SAID, 400, cause=ProviderErrorCause.NO_TOOLS),
             SERVER,
             f'The model "{MODEL}" cannot use tools at {HOST}, and LM Chat works with them: choose another',

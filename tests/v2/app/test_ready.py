@@ -390,8 +390,8 @@ async def test_after_a_turn_that_the_server_refused_the_status_says_so(error: St
     assert status.startswith("No answer to your last message: localhost:1234 ") if said else status == READY
     assert said in status
     assert _card(host.view).retry is Retry.MESSAGE
-    assert host.controller.new_chat()
-    assert host.controller.status == status
+    assert host.controller.new_chat()  # which has no last message
+    assert host.controller.status == status.removeprefix("No answer to your last message: ")
     model.scripts[:] = [text_round("Hello.")]
     await host.chat("Again")
     assert host.controller.status == READY
@@ -820,17 +820,50 @@ async def test_a_real_server_that_is_off_and_one_without_a_list(caplog: pytest.L
     assert _card(host.view).retry is Retry.MESSAGE
     await host.close()
 
-    refuses = Script(status=403, body="this key may not list models")
-    async with _server(
-        ("GET", "/v1/models", refuses), ("POST", "/v1/chat/completions", _answer("Hi."))
-    ) as server:
-        host = Host(stop_at=inf)
-        await _connect(host, Named(base_url=server.base_url, api_key="placeholder"))
-        assert host.controller.status.startswith(f"{READY}. {server.base_url[7:-3]} gives no list of models")
-        assert host.view.problems == ()
-        await host.chat("Hello")
-        assert host.controller.history[-1] == Message.assistant("Hi.")
-        await host.close()
+    scope = {"message": "Missing scopes: api.model.read.", "code": "missing_scope"}  # OpenAI
+    for refuses in (
+        Script(status=403, body="this key may not list models"),
+        Script(status=401, body=json.dumps({"error": scope})),
+    ):
+        async with _server(
+            ("GET", "/v1/models", refuses), ("POST", "/v1/chat/completions", _answer("Hi."))
+        ) as server:
+            host = Host(stop_at=inf)
+            await _connect(host, Named(base_url=server.base_url, api_key="placeholder"))
+            where = server.base_url[7:-3]
+            assert host.controller.status.startswith(f"{READY}. {where} gives no list of models")
+            assert host.view.problems == ()
+            await host.chat("Hello")
+            assert host.controller.history[-1] == Message.assistant("Hi.")
+            await host.close()
+
+
+@pytest.mark.parametrize("model_name", ["m-1", ""])
+@pytest.mark.parametrize("error", [None, ProviderError(ProviderErrorKind.AUTH, "HTTP 403", status=403)])
+async def test_a_server_of_the_internet_without_a_key_is_not_known_to_answer(
+    model_name: str, error: ProviderError | None
+) -> None:
+    """NVIDIA gives its list to everybody, and wants a key for a message."""
+    if error is not None and not model_name:
+        pytest.skip("without a list there is no model to choose")
+    refused = StreamError(ProviderErrorKind.AUTH, "HTTP 401", 401)
+    host, model = Host(), Model([refused], text_round("Hello."), error=error)
+    url = "https://api.example.com/v1"
+    await _connect(host, Named(model.client, base_url=url, model=model_name))
+    doubt = "LM Chat has no key for api.example.com, so give it one if no answer comes."
+    assert (host.controller.status, host.view.problems) == (f"{READY}. {doubt}", ())
+    assert await _state(host) is ModelState.UNKNOWN
+    model.error = None
+    await host.chat("Hi")
+    assert host.controller.status.endswith(": api.example.com wants a key, and there is none.")
+    await host.chat("Hi")  # some need none
+    assert host.controller.status == READY
+    await host.close()
+
+    host = Host()
+    await _connect(host, Named(model.client, base_url=url, model=model_name, api_key="placeholder"))
+    assert host.controller.status == READY
+    await host.close()
 
 
 async def test_a_key_that_no_request_can_carry_is_not_ready() -> None:

@@ -50,7 +50,8 @@ script can follow a turn. Every object has a ``type``:
   ``mcp_servers_starting`` has its name;
 - notices: ``cancelled``, ``undo``, ``saved``, ``not_saved``, ``settings``, ``not_sent``, ``error``,
   ``info``, ``model``, each with a ``message`` and sometimes a ``path``. ``model`` comes before the first
-  message if the server of the model is off, or may not have it. ``not_saved`` has ``changes`` too, how many
+  message if the server of the model is off, or may not have it, and once in a turn if the model sends
+  nothing for a while. ``not_saved`` has ``changes`` too, how many
   are lost, when the session was stopped before its end (SIGTERM, SIGHUP, a second Ctrl-C). ``settings``
   comes before a turn when the settings changed: what counts now, and what waits for the next start.
   ``not_sent`` has the ``text`` of a message whose turn did not start, because the new settings gave no

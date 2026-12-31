@@ -31,7 +31,10 @@ A model that is not there yet (LMCHAT-105)
     server did not answer. Where the list does not decide, the status is "Ready" and says what nobody knows
     (``app.status.Doubt``).
 
-    A turn is the better witness: one that got an answer ends all of that at once.
+    A turn is the better witness: one that got an answer ends all of that at once. If the list still does not
+    have the model then, the list is what is wrong, and it is not believed again until it has the model, a
+    turn fails, or the settings change. LM Studio, for one, answers a name that it does not have with the
+    model that it has.
 
     While nothing happens (LMCHAT-167)
         The server can go off, and the model can be deleted, while the chat waits for the user. So a server of
@@ -41,7 +44,8 @@ A model that is not there yet (LMCHAT-105)
         ``is_seen``: an app without a window has nobody to tell.
 
     A model that LM Chat chose, because the profile names none, is not waited for when the list has others:
-    it connects again, which chooses another one, and a notice says so.
+    it connects again, which chooses another one, and a notice says so. Not while a turn runs, which that
+    would cancel: how the turn ends says more.
 
 What is wrong is told in a card too (``app.problems``): why there is no connection, and which MCP servers did
 not start, or stopped since (LMCHAT-167). "Try again" on it comes back to ``_try_again``. A server that is
@@ -184,6 +188,8 @@ class Connection:
         self._reason = ""  # that of the last try
         self._answers = False  # the server of the model did, and has it, when anybody last heard of it
         self._heard = 0  # how many times a turn got an answer
+        self._is_unlisted = False  # the last list did not have the model
+        self._list_is_wrong = False  # and a turn got an answer all the same
         self._mcp_down: set[tuple[str, str]] = set()  # the MCP servers that did not run, and why
         self._clicked_in_turn = False  # so the approvals may not be those of ``in_use``
         self._closing: asyncio.Task[None] | None = None
@@ -215,7 +221,7 @@ class Connection:
         self._factory = factory
         self._reasons.clear()
         self._reason = ""
-        self._answers = False
+        self._answers = self._is_unlisted = self._list_is_wrong = False
         # Its own task, so the old graph closes even if the try is cancelled before it first runs (a
         # newer ``connect``, or ``close``).
         old, self._services = self._services, None
@@ -312,6 +318,8 @@ class Connection:
             server=replace(self._server, model=services.model),
             answers=self._answers,
         )
+        if self._answers and services.status is not None and services.status.has_no_key:  # it gave its list
+            self._controller.reachable(doubt_text(Doubt.NO_KEY, self._server))
 
     @property
     def _server(self) -> ModelServer:
@@ -362,15 +370,21 @@ class Connection:
                 look = await status.look()
         except Exception:  # the message of the user finds out
             _LOG.exception("LM-Chat could not ask whether the server of the model is there")
-        # A turn may have got an answer meanwhile.
-        return look if self._counts(number) and heard == self._heard else None
+        if not self._counts(number) or heard != self._heard:  # a turn may have got an answer meanwhile
+            return None
+        self._is_unlisted = isinstance(look.error, NoModelsError)
+        if self._is_unlisted and self._list_is_wrong:
+            return Look()
+        self._list_is_wrong = False
+        return look
 
     def _found(self, look: Look) -> None:
         services, error = self._services, look.error
         if error is None:
             self._reachable(look.doubt)
         elif isinstance(error, ModelMissingError) and services is not None and not services.unasked:
-            self._choose_again(services.model)
+            if not self._controller.busy:
+                self._choose_again(services.model)
         else:
             self._failed(error, try_again=_waiting_can_help(error))
 
@@ -389,14 +403,19 @@ class Connection:
 
     async def _keep_watching(self, is_seen: Callable[[], bool]) -> None:
         """Ask the server while nothing happens, until ``close``. See the module docstring."""
-        was_seen = True
+        was_seen, is_logged = True, False
         while True:
             await self._sleep(WATCH_WAIT_S)
-            came_back, was_seen = not was_seen, is_seen()
-            if was_seen and not self._controller.busy:
-                self._look_at_mcp()  # it asks nobody
-            if was_seen and (came_back or self._server.is_own):
-                await self._look_twice()
+            try:
+                came_back, was_seen = not was_seen, is_seen()
+                if was_seen and not self._controller.busy:
+                    self._look_at_mcp()  # it asks nobody
+                if was_seen and (came_back or self._server.is_own):
+                    await self._look_twice()
+            except Exception:  # the next round can go well, and without them nobody would ask again
+                if not is_logged:
+                    _LOG.exception("LM-Chat could not look at the connection. It looks again")
+                is_logged = True
 
     async def _look_twice(self) -> None:
         """Ask the server whether it still has the model. Only the second bad news in a row counts."""
@@ -441,6 +460,7 @@ class Connection:
             self._failed(lost, try_again=error.retryable)
         elif error is None or not never_got_there(error):  # else nobody knows more than before
             self._heard += 1
+            self._list_is_wrong = error is None and (self._is_unlisted or self._list_is_wrong)
             self._reachable()
             if error is not None and not self._is_trying:  # the list can say why, as when the model is gone
                 self._try = self._start(self._ask(self._number))

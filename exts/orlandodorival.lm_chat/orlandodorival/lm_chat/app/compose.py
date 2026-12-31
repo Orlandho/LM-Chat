@@ -327,8 +327,9 @@ async def build_services(
     python = executor if settings.allow_python and approval is not None else None
     if system_prompt is None:
         system_prompt = kit_system_prompt(python=python is not None, window=approval is not None)
+    config = profile.resolved_config(environ)
     try:
-        provider = provider_factory(profile.resolved_config(environ))
+        provider = provider_factory(config)
         resources.append(provider)
         try:
             model = await choose_model(provider, profile)
@@ -353,6 +354,7 @@ async def build_services(
             environ=environ,
             notice=key_problem,
             unasked=bool(profile.default_model),
+            has_key=bool(config.api_key or config.extra_headers),
         )
         return connected.services(settings)
     except BaseException:
@@ -380,6 +382,7 @@ class _Connected:
     environ: Mapping[str, str] | None
     notice: str
     unasked: bool
+    has_key: bool
     refused_temperatures: set[float] = field(default_factory=set[float])
     slow_answers: SlowAnswers = field(default_factory=SlowAnswers)
 
@@ -426,7 +429,11 @@ class _Connected:
             list_tool_names=list_names,
             model=self.model,
             status=StatusProbe(
-                self.provider, self.model, hub, own_server=is_own_server(profile.config.base_url)
+                self.provider,
+                self.model,
+                hub,
+                own_server=is_own_server(profile.config.base_url),
+                has_key=self.has_key,
             ),
             stage_changes=StageChanges.ASK if self.approval is None else settings.stage_changes,
             notice=self.notice,

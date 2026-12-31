@@ -47,6 +47,8 @@ class ProviderErrorCause(StrEnum):
     """The account has no money left, or reached its own spending limit. Waiting a moment does not help."""
     NO_TOOLS = "no_tools"
     """The model, or the way in which its server runs it, cannot call tools."""
+    NOT_ALLOWED = "not_allowed"
+    """The server knows the key, which may not do this. HTTP 403 says the same without a cause."""
 
 
 class ProviderError(LMChatError):

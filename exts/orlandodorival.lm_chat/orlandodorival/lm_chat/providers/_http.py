@@ -103,13 +103,19 @@ _INVALID_KEY_MARKERS = ("api key not valid", "api_key_invalid")
 # A 429 can also mean that a spend cap or the balance is used up; waiting a moment does not
 # help then. The codes are from https://platform.claude.com/docs/en/api/errors and
 # https://developers.openai.com/api/docs/guides/error-codes. Gemini documents no code for
-# it, so the last ones match the wording; a wrong match only means no retry.
-_MONEY_MARKERS = (
+# it, so the others match the wording.
+_MONEY_CODES = (
     "enforced_spend_limit_reached",
     "insufficient_quota",
     "credit_balance_exhausted",
     "spend_limit_exceeded",
     "organization_usage_limit_exceeded",
+    # Anthropic, 400: "Your credit balance is too low to access the Anthropic API."
+    "credit balance is too low",
+)
+# A server that does not accept a request can quote it, with what the user wrote. So these count only where
+# the request itself was fine.
+_MONEY_MARKERS = (
     "spend cap",
     "spending cap",
     "spend limit",
@@ -134,6 +140,10 @@ _NO_TOOLS_MARKERS = (
     "requires --enable-auto-tool-choice",
 )
 _MAY_BE_ABOUT_TOOLS = (ProviderErrorKind.BAD_REQUEST, ProviderErrorKind.NOT_FOUND)
+# OpenAI knows the key, and the key may not do this. Its code is ``missing_scope``, and the text "Missing
+# scopes: api.model.read". It comes with 401 or with 403 (https://community.openai.com/t/760242 and
+# https://community.openai.com/t/1371602, read on 2026-12-31).
+_NOT_ALLOWED_MARKERS = ("missing_scope", "missing scopes:")
 _ENDED = "stream ended before"  # the adapters say it of bytes that end without the end of the answer
 _STATUS = re.compile(r"[45][0-9]{2}")  # some servers put the HTTP status in ``error.code``
 _SECONDS = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,9})?")
@@ -300,10 +310,13 @@ def looks_like_invalid_key(text: str) -> bool:
 
 
 def _cause(kind: ProviderErrorKind, body: str) -> ProviderErrorCause | None:
-    """What an error body says beyond ``kind``: that the money is used up, or that the model has no tools."""
+    """What an error body says beyond ``kind`` (``ProviderErrorCause``)."""
     lowered = body.lower()
-    if any(marker in lowered for marker in _MONEY_MARKERS):
+    words = _MONEY_CODES if kind is ProviderErrorKind.BAD_REQUEST else (*_MONEY_CODES, *_MONEY_MARKERS)
+    if any(marker in lowered for marker in words):
         return ProviderErrorCause.NO_CREDIT
+    if kind is ProviderErrorKind.AUTH and any(marker in lowered for marker in _NOT_ALLOWED_MARKERS):
+        return ProviderErrorCause.NOT_ALLOWED
     if kind in _MAY_BE_ABOUT_TOOLS and any(marker in lowered for marker in _NO_TOOLS_MARKERS):
         return ProviderErrorCause.NO_TOOLS
     return None

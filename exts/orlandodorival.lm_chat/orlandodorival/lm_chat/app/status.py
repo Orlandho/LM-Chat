@@ -16,6 +16,8 @@ What the list says about the model (LMCHAT-167)
       alias, another page of the list, a route. llama.cpp answers to any name. There, a name that is missing
       is only a reason to look (``Doubt.NOT_LISTED``).
     - A server that answers and gives no list may work too (``Doubt.NO_LIST``).
+    - Some of the internet give their list to everybody, and want a key for a message. So without a key the
+      list says nothing (``Doubt.NO_KEY``). That a key is wrong, such a server says only to a message.
 
     No message is held back for any of this: the user can send, and the answer is the better witness.
 
@@ -30,7 +32,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from http import HTTPStatus
 
-from ..domain.errors import ConfigError, LMChatError, ProviderError, ProviderErrorKind
+from ..domain.errors import ConfigError, LMChatError, ProviderError, ProviderErrorCause, ProviderErrorKind
 from ..domain.events import StreamError
 from ..domain.values import JsonObject
 from ..providers.base import ChatProvider, ModelInfo, is_listed, was_cut_off
@@ -50,6 +52,7 @@ _NO_LIST = frozenset(
     }
 )
 _MAX_NAME = 80
+_NO_KEY = "there is no key for its server, and most of them want one for a message"
 _NO_CHAT = ("embed", "rerank", "minilm", "bge-", "whisper", "tts", "moderation")
 """In the name of a model that cannot chat. LM Studio and Ollama list those that they have too."""
 
@@ -67,6 +70,8 @@ class Doubt(StrEnum):
 
     NO_LIST = "no list"
     NOT_LISTED = "not listed"
+    NO_KEY = "no key"
+    """It gives its list to everybody, and LM Chat has no key for it. Most servers want one for a message."""
 
 
 def has_no_list(error: ProviderError) -> bool:
@@ -77,11 +82,16 @@ def has_no_list(error: ProviderError) -> bool:
 def is_no_word_on_the_model(error: ProviderError) -> bool:
     """Whether ``error``, of ``ChatProvider.list_models``, says nothing about a message to the model.
 
-    Some servers have no list, and some keys may chat and not see it (HTTP 403).
+    Some servers have no list, and some keys may chat and not see it: HTTP 403, or 401 with a cause.
     """
     if never_got_there(error):
         return False
-    return has_no_list(error) or error.status == HTTPStatus.FORBIDDEN
+    return has_no_list(error) or is_not_allowed(error)
+
+
+def is_not_allowed(error: ProviderError | StreamError) -> bool:
+    """Whether ``error`` says that the server knows the key, which may not do this."""
+    return error.status == HTTPStatus.FORBIDDEN or error.cause is ProviderErrorCause.NOT_ALLOWED
 
 
 def is_unreachable(error: ProviderError | StreamError) -> bool:
@@ -196,12 +206,15 @@ class StatusProbe:
         hub: McpHub | None,
         *,
         own_server: bool = True,
+        has_key: bool = True,
         timeout_s: float = STATUS_TIMEOUT_S,
     ) -> None:
         self._provider = provider
         self._model = model
         self._hub = hub
         self._own_server = own_server
+        self.has_no_key = not own_server and not has_key
+        """Whether a server of the internet gets no key, so that its list says nothing about a message."""
         self._timeout_s = timeout_s
 
     @property
@@ -227,7 +240,12 @@ class StatusProbe:
         For a host that is about to say that the user can send a message. ``timeout_s`` None is that of the
         constructor.
         """
-        wait_s = self._timeout_s if timeout_s is None else timeout_s
+        look = await self._ask_for_the_list(self._timeout_s if timeout_s is None else timeout_s)
+        if look.error is None and self.has_no_key:
+            return Look(doubt=Doubt.NO_KEY, why=_NO_KEY)
+        return look
+
+    async def _ask_for_the_list(self, wait_s: float) -> Look:
         try:
             async with asyncio.timeout(wait_s):
                 models = await self._provider.list_models()

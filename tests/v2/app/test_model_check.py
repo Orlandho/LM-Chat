@@ -94,6 +94,11 @@ async def test_without_a_model_one_that_cannot_chat_is_not_the_one_that_is_used(
             "refused the key (HTTP 401)",
         ),
         (Script(status=403, body="no"), Found.NO_LIST, "gives no list of models (HTTP 403)"),
+        (
+            Script(status=401, body='{"error": {"message": "Missing scopes: api.model.read."}}'),
+            Found.NO_LIST,
+            "gives no list of models (HTTP 401)",
+        ),
         (Script(status=400, body="API key not valid"), Found.KEY_REFUSED, "refused the key (HTTP 400)"),
         (
             Script(body=json.dumps({"data": [{"id": "gemma"}]})),

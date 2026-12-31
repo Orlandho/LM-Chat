@@ -585,18 +585,21 @@ def test_an_error_of_the_server_is_said_in_plain_words_too(tmp_path: Path) -> No
     ]
 
 
-def test_a_model_that_takes_long_to_start_is_said_once(
+def test_a_model_that_takes_long_is_said_once_for_each_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def slow() -> AsyncIterator[StreamEvent]:
         await asyncio.sleep(0.2)
-        for event in text_round("Hi."):
+        for event in rounds.pop(0):
             yield event
 
+    rounds = [tool_round(("c1", "no_such_tool", "{}")), text_round("Hi."), text_round("Again.")]
     monkeypatch.setattr(SlowAnswers.__init__, "__kwdefaults__", {"wait_s": 0.02})
-    run = Run(tmp_path, FakeProvider(slow))
-    assert run("--prompt", "Hello") == EXIT_OK
-    assert run.err.getvalue().count("[No answer yet: the server may still be loading the model.") == 1
+    run = Run(tmp_path, FakeProvider(slow, slow, slow), stdin=Terminal("Hello\nAnd again\n/quit\n"))
+    assert run() == EXIT_OK
+    assert rounds == []
+    said = "[The model has sent nothing for a while: it can be busy, or still loading. Ctrl-C ends the wait.]"
+    assert run.err.getvalue().count(said) == 2  # once for each message
 
 
 def test_an_answer_of_another_model_is_said_once(tmp_path: Path) -> None:
