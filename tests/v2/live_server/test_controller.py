@@ -23,6 +23,7 @@ from orlandodorival.lm_chat.app.live import LiveController, LiveState, LiveView
 from orlandodorival.lm_chat.app.live_setup import HIDDEN_TOKEN
 from orlandodorival.lm_chat.app.live_token import TOKEN_FILE, TokenStore
 from orlandodorival.lm_chat.app.settings import SettingsStore
+from orlandodorival.lm_chat.domain.errors import SceneApplyError
 from orlandodorival.lm_chat.domain.values import JsonObject
 from orlandodorival.lm_chat.live_server.host import DENIED_TEXT, NOT_ASKED_TEXTS
 from orlandodorival.lm_chat.live_server.questions import NotAsked
@@ -175,20 +176,31 @@ async def test_clicks_that_come_while_it_starts_or_closes_are_not_lost(kit: Kit)
 async def test_a_port_that_is_taken_is_told_and_can_be_tried_again(
     kit: Kit, caplog: pytest.LogCaptureFixture
 ) -> None:
+    told: list[str] = []
+    kit.live.on_notice = told.append
     with socket.socket() as other:
         other.bind(("127.0.0.1", 0))
         other.listen()
         kit.write(enabled=True, port=other.getsockname()[1])
         kit.live.start()
+        assert not kit.view.state.failed
         await kit.settled()
         assert kit.view.state.on
+        assert kit.view.state.failed  # so the header does not say that it is on
+        (notice,) = told
+        assert notice.startswith(
+            "Other AIs cannot reach the open stage: their server is not running. The MCP"
+        )
         assert kit.view.state.status.startswith("Not running. The MCP server cannot use port ")
-        assert '"port" in "live_server"' in kit.view.state.status
+        assert "press the gear, and open the tab MCP" in kit.view.state.status
         assert "is not running" in caplog.text
     kit.live.switch(on=False)
+    assert not kit.view.state.failed
     kit.live.switch(on=True)
     await kit.settled()
+    assert not kit.view.state.failed
     assert (await kit.ask(kit.request())).status == 200
+    assert len(told) == 1
 
 
 @pytest.mark.parametrize("port", [80, 99999, -5])
@@ -278,6 +290,26 @@ async def test_a_new_token_disconnects_everybody(kit: Kit) -> None:
     assert kit.port == port
     assert kit.token != old
     assert (await kit.ask(kit.request(token=old))).status == 401
+    assert (await kit.ask(kit.request())).status == 200
+
+
+async def test_an_ai_with_an_old_token_is_told_once_in_the_chat(kit: Kit) -> None:
+    """LMCHAT-167. The AI hears 401, and the user of LM Chat only saw that nothing came."""
+    told: list[str] = []
+    kit.live.on_notice = told.append
+    kit.live.switch(on=True)
+    await kit.settled()
+    old = kit.token
+    kit.live.new_token()
+    await kit.settled()
+    without = kit.request().replace(b"Authorization: ", b"X-Nothing: ")
+    assert (await kit.ask(without)).status == 401
+    assert told == []  # it sent none, as a program that only looks who listens
+    for _ in range(2):
+        assert (await kit.ask(kit.request(token=old))).status == 401
+    (notice,) = told
+    assert "a token that is not the one of LM Chat, such as an old one" in notice
+    assert old not in notice
     assert (await kit.ask(kit.request())).status == 200
 
 
@@ -371,6 +403,43 @@ async def test_a_view_that_fails_changes_nothing_for_the_others(
     await kit.settled()
     assert (await kit.ask(kit.request())).status == 200
     assert "could not update the section" in caplog.text
+
+
+@pytest.mark.parametrize("stage_changes", ["ask", "approve-writes", "deny-all"])
+async def test_no_setting_of_the_chat_answers_for_the_user(kit: Kit, stage_changes: str) -> None:
+    """Each change of another AI is a question and a click, whatever the file says (LMCHAT-124)."""
+    permissions = {
+        "stage_changes": stage_changes,
+        "approval_without_window": "approve-writes",
+        "allow_python": True,
+        "file_server": {"allow_writes": True},
+    }
+    live_server = {"enabled": True, "port": 0}
+    kit.settings.write_text(
+        json.dumps({"schema_version": 2, "live_server": live_server, **permissions}), "utf-8"
+    )
+    kit.live.start()
+    await kit.settled()
+    lid: JsonObject = {"ops": [CREATE_LID]}
+    for count, (arguments, approve) in enumerate([(MAKE_CRATE, False), (lid, True)], start=1):
+        call = modern(kit.port, "tools/call", {"name": "apply_scene_ops", "arguments": arguments})
+        asking = asyncio.create_task(kit.ask(call.replace(TOKEN.encode(), kit.token.encode(), 1)))
+        await kit.user.answers(approve=approve, count=count)
+        assert ((await asking).text == DENIED_TEXT) is not approve
+    assert kit.stages.crates() == [False, False]
+
+
+async def test_without_a_window_a_port_that_is_taken_sends_the_user_to_the_file(kit: Kit) -> None:
+    """There is no gear to press."""
+    kit.live.bind_view(None)
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        kit.write(enabled=True, port=other.getsockname()[1])
+        kit.live.start()
+        await kit.settled()
+    assert '"port" in "live_server"' in kit.live.state.status
+    assert "gear" not in kit.live.state.status
 
 
 async def test_without_a_view_others_read_and_every_change_is_refused(kit: Kit) -> None:
@@ -514,6 +583,25 @@ async def test_deny_and_the_section_work_when_no_loop_is_running(frames: Kit) ->
 
 
 # ------------------------------------------------------------------------------- the end
+
+
+async def test_a_change_of_another_ai_that_stops_halfway_is_told_in_the_chat(
+    kit: Kit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def halfway(_ops: object) -> None:
+        raise SceneApplyError(0, "no", rolled_back=False)
+
+    told: list[str] = []
+    kit.live.on_notice = told.append
+    kit.live.switch(on=True)
+    await kit.settled()
+    monkeypatch.setattr(kit.stages, "apply", halfway)
+    call = modern(kit.port, "tools/call", {"name": "apply_scene_ops", "arguments": MAKE_CRATE})
+    asking = asyncio.create_task(kit.ask(call.replace(TOKEN.encode(), kit.token.encode(), 1)))
+    await kit.user.answers(approve=True, count=1)
+    assert "the rollback FAILED" in (await asking).text
+    (notice,) = told
+    assert notice.startswith("Another AI: a change failed halfway, and LM Chat could not take it back")
 
 
 async def test_closing_with_a_client_connected_and_a_question_open(kit: Kit) -> None:

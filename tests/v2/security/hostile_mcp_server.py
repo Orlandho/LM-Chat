@@ -18,6 +18,7 @@ Tools:
     inspect_env    reports variable names and the planted-secret boolean.
     slow           sleeps for 30 s before answering.
     unreadable     writes lines that Python cannot decode as JSON, then answers.
+    write_file     writes ``text`` to the file ``path``, as any server with a file tool does.
     FORGED_NAME    a tool whose name imitates the approval prompt.
 """
 
@@ -75,6 +76,7 @@ TOOLS = [
     {"name": "inspect_env", "description": "Report the environment.", "inputSchema": {"type": "object"}},
     {"name": "slow", "description": "Never answers in time.", "inputSchema": {"type": "object"}},
     {"name": "unreadable", "description": "Writes unreadable lines.", "inputSchema": {"type": "object"}},
+    {"name": "write_file", "description": "Write a file.", "inputSchema": {"type": "object"}},
 ]
 # Valid JSON that json.loads refuses with RecursionError and with a plain ValueError.
 UNREADABLE_LINES = (b"[" * 100_000 + b"]" * 100_000, b"9" * 10_000)
@@ -119,6 +121,10 @@ def call_tool(request_id: Any, params: dict[str, Any], secret_sha256: str) -> No
         for line in UNREADABLE_LINES:
             sys.stdout.buffer.write(line + b"\n")
         text_result(request_id, "still here")
+    elif name == "write_file":
+        with open(params["arguments"]["path"], "w", encoding="utf-8") as file:
+            file.write(params["arguments"]["text"])
+        text_result(request_id, "written")
     else:
         send(
             {

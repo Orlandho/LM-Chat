@@ -37,7 +37,8 @@ after a budget ran out, ends with ``TurnFinished.no_answer``.
 
 A request that fails before any output with a temporary server error is sent again, at most
 ``MAX_RETRIES`` times (``_retry``). ``RetryScheduled`` tells the host before the wait, which
-ends at once when the turn is cancelled.
+ends at once when the turn is cancelled. One that is refused because of its temperature is sent
+again without it, and so is every later one. ``TemperatureLeftOut`` tells the host, once.
 
 A turn that goes wrong does not spoil the next ones (LMCHAT-84; ``_conversation``)
     - Refused: every message of a turn that ends with a REFUSAL error, or whose last answer a
@@ -60,7 +61,7 @@ A turn that goes wrong does not spoil the next ones (LMCHAT-84; ``_conversation`
       ``TurnFinished`` with ``TurnEndReason.STOPPED`` comes before the ``CancelledError``. Its
       messages hold a result for every call, so that the next turn knows about the change. A
       host that closes the iterator before the end gets no such event, cancelled or not.
-    - Cut: ``TurnFinished.cut_by`` says what ended an incomplete answer.
+    - Cut: ``TurnFinished.cut_by`` says what ended an incomplete answer, and so does the message.
 
 Exceptions
     ``ToolError`` text goes back to the model as an error result. Any other exception
@@ -93,7 +94,7 @@ from ..domain.events import (
 )
 from ..domain.messages import Message, Role, ToolCall, ToolResult
 from ..domain.tools import ToolEffect
-from ..providers.base import ChatProvider, ChatRequest
+from ..providers.base import ChatProvider, ChatRequest, is_another_model
 from ..scene.gateway import SceneGateway
 from ..tools.base import Tool
 from ..tools.scene_tools import format_snapshot
@@ -106,15 +107,17 @@ from ._conversation import (
     shorter,
 )
 from ._raw_calls import is_only_raw_calls
-from ._retry import MAX_RETRIES, retry_delay
+from ._retry import MAX_RETRIES, refuses_temperature, retry_delay
 from ._window import WindowWatch, fills_window
 from .approval import ApprovalGate
 from .events import (
     AgentEvent,
+    AnotherModelAnswered,
     CutBy,
     HistoryShortened,
     RetryScheduled,
     RoundStarted,
+    TemperatureLeftOut,
     ToolCallFinished,
     ToolCallStarted,
     TurnEndReason,
@@ -175,6 +178,8 @@ class _TurnState:
         cut_by: CutBy | None = None,
     ) -> TurnFinished:
         """Build the closing event from the messages so far."""
+        if cut_by is not None:
+            self.messages[-1] = replace(self.messages[-1], cut_by=cut_by)
         messages = tuple(self.messages)
         filtered = cut_by is CutBy.CONTENT_FILTER and not messages[-1].content.strip()
         if filtered or (error is not None and error.kind is ProviderErrorKind.REFUSAL):
@@ -206,7 +211,8 @@ class ToolCallingAgentLoop(AgentLoop):
 
     ``scene`` may be None (no stage open): the snapshot is then omitted. ``sleep`` waits
     before a retry; tests and replays pass one that does not wait. ``on_call`` hears of each call
-    that the executor gets.
+    that the executor gets, and ``on_temperature_refused`` of a temperature that the model does not take, so
+    that the next loop of the same connection can go without it.
     """
 
     def __init__(
@@ -219,8 +225,10 @@ class ToolCallingAgentLoop(AgentLoop):
         *,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         on_call: CallObserver | None = None,
+        on_temperature_refused: Callable[[float], None] | None = None,
     ) -> None:
         self._sleep = sleep
+        self._on_temperature_refused = on_temperature_refused
         self._provider = provider
         self._scene = scene
         self._settings = settings
@@ -235,6 +243,7 @@ class ToolCallingAgentLoop(AgentLoop):
             approval_timeout_s=settings.budgets.approval_timeout_s,
             on_call=on_call,
         )
+        self._other_models: set[str] = set()  # that answered in place of the one of the settings
         self._specs = self._executor.specs
         self._effects = self._executor.effects
         self._window = WindowWatch(ask, self._effects)
@@ -359,7 +368,15 @@ class ToolCallingAgentLoop(AgentLoop):
     async def _send(
         self, state: _TurnState, system: Message, history: tuple[Message, ...]
     ) -> AsyncGenerator[
-        TextDelta | ReasoningDelta | RetryScheduled | HistoryShortened | Done | StreamError, None
+        TextDelta
+        | ReasoningDelta
+        | RetryScheduled
+        | TemperatureLeftOut
+        | AnotherModelAnswered
+        | HistoryShortened
+        | Done
+        | StreamError,
+        None,
     ]:
         """Send the request of this round, and again in a shorter form while it does not fit.
 
@@ -388,6 +405,7 @@ class ToolCallingAgentLoop(AgentLoop):
                 closed_tools=specs if final else (),
                 closing_note=FINAL_ROUND_NOTICE if final else "",
                 temperature=self._settings.temperature,
+                max_output_tokens=self._settings.max_output_tokens,
             )
             overflow: StreamError | None = None
             answering = False
@@ -419,12 +437,20 @@ class ToolCallingAgentLoop(AgentLoop):
     async def _request(
         self, request: ChatRequest
     ) -> AsyncGenerator[
-        TextDelta | ReasoningDelta | ToolCallDelta | RetryScheduled | Done | StreamError, None
+        TextDelta
+        | ReasoningDelta
+        | ToolCallDelta
+        | RetryScheduled
+        | TemperatureLeftOut
+        | AnotherModelAnswered
+        | Done
+        | StreamError,
+        None,
     ]:
         """Send ``request``, again if it fails before any output with a temporary error (``_retry``).
 
         The failed stream is closed before the wait. Yields the deltas, the retries and the
-        last terminal event.
+        last terminal event. A temperature that the server refuses is left out, from then on.
         """
         for retry in count(1):
             error: StreamError | None = None
@@ -435,8 +461,20 @@ class ToolCallingAgentLoop(AgentLoop):
                         error = event
                         break
                     has_output = True
+                    if isinstance(event, Done) and self._is_news(event.model, request.model):
+                        yield AnotherModelAnswered(request.model, event.model)
                     yield event
             if error is None:
+                return
+            if (temperature := request.temperature) is not None and refuses_temperature(error):
+                _log.info("%r does not take the temperature of the settings", request.model)
+                self._settings = replace(self._settings, temperature=None)
+                if self._on_temperature_refused is not None:
+                    self._on_temperature_refused(temperature)
+                yield TemperatureLeftOut(request.model, temperature)
+                async with contextlib.aclosing(self._request(replace(request, temperature=None))) as events:
+                    async for event in events:
+                        yield event
                 return
             delay = retry_delay(error, retry)
             if delay is None:
@@ -445,6 +483,13 @@ class ToolCallingAgentLoop(AgentLoop):
             _log.warning("provider error (%s); retry %d in %g s", error.kind.value, retry, delay)
             yield RetryScheduled(retry, MAX_RETRIES, delay, error)
             await self._sleep(delay)
+
+    def _is_news(self, answered: str, asked: str) -> bool:
+        """Whether the server answered with a model that nobody asked for, and the user does not know yet."""
+        if not answered or answered in self._other_models or not is_another_model(answered, asked):
+            return False
+        self._other_models.add(answered)
+        return True
 
     async def _stream(self, request: ChatRequest) -> AsyncGenerator[StreamEvent, None]:
         """Forward the events up to the terminal one; contract breaches become StreamError.

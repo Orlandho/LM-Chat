@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import math
 import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TypeAlias
@@ -141,6 +142,26 @@ class MovePrim:
 SceneOp: TypeAlias = (
     CreatePrim | DeletePrims | SetTransform | SetAttribute | BindMaterial | GroupPrims | MovePrim
 )
+
+
+@dataclass(frozen=True, slots=True)
+class OldValue:
+    """What is there now, in the place of one field of an operation.
+
+    ``value`` has the form that the operation takes, so the two can be compared. It is None when there is
+    nothing. A long text or list is cut: ``value`` is its start, and ``length`` how many characters or numbers
+    there are in all. ``length`` is 0 when ``value`` is whole.
+    """
+
+    value: AttrValue | None
+    length: int = 0
+
+
+ValuesBefore: TypeAlias = Mapping[str, OldValue]
+"""What one operation takes the place of, by the name of its field: ``translate``, ``rotate_xyz_deg``,
+``scale``, ``value`` or ``material_path``. ``path`` and ``name`` are there, with None, only when there is no
+such prim or attribute. A field that is not there is not known: say nothing about it.
+"""
 
 
 @dataclass(frozen=True, slots=True)

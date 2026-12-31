@@ -94,7 +94,8 @@ async def test_the_state_changes_when_the_model_goes_off_and_when_it_returns() -
 @pytest.mark.parametrize(
     ("script", "connection"),
     [
-        (Script(body='{"data": []}'), ModelState.CONNECTED),
+        (Script(body='{"data": [{"id": "m-1"}]}'), ModelState.CONNECTED),
+        (Script(body='{"data": []}'), ModelState.NO_MODEL),
         (Script(status=401, body="wrong\nkey sk-fake"), ModelState.NOT_CONNECTED),
         (Script(status=429, body="wait"), ModelState.NOT_CONNECTED),
         (Script(status=503, body="down"), ModelState.NOT_CONNECTED),
@@ -157,6 +158,14 @@ async def test_each_mcp_server_runs_or_not(tmp_path: Path) -> None:
             await crash.run({})
         status = await probe.ask(turn_running=False, unsaved_changes=False)
         assert status.mcp_servers == (("notes", False), ("bad", False))
+
+
+def test_an_mcp_server_that_is_still_starting_has_a_name_of_its_own_in_json() -> None:
+    """It does not run, so a program that knows only ``mcp_servers`` is told no lie (LMCHAT-65)."""
+    servers = (("fast", True), ("slow", False))
+    status = AgentStatus(ModelState.CONNECTED, mcp_servers=servers, mcp_servers_starting=("slow",)).to_json()
+    assert status["mcp_servers"] == {"fast": True, "slow": False}
+    assert status["mcp_servers_starting"] == ["slow"]
 
 
 def test_the_names_of_the_state_in_json_do_not_change() -> None:

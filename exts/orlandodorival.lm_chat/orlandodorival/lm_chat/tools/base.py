@@ -43,6 +43,16 @@ class Tool(Protocol):
         """
         return ""
 
+    def changes(self, arguments: JsonObject) -> tuple[str, ...]:
+        """One line for each change that ``run`` would make, with what there is now, for the user.
+
+        Empty when the tool has nothing better than ``preview``, as this default says. Else a host shows them
+        in place of all but the first line of ``preview`` (``ApprovalRequest``), and calls this once, when it
+        shows the call. The model never gets them. Must not change anything, and must not raise: the question
+        matters more.
+        """
+        return ()
+
     async def run(self, arguments: JsonObject) -> str:
         """Execute the tool and return the text sent back to the model.
 

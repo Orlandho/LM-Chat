@@ -9,4 +9,4 @@ Kit loads the extension from ``orlandodorival.lm_chat.kit.extension`` (see
 ``CITATION.cff`` and the package ``__init__``.
 """
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"

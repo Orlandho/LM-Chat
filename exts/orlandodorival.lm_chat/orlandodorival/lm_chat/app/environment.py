@@ -16,7 +16,8 @@ both, and a server or a container needs no file:
     LM_CHAT_ACTIVITY_DETAIL true adds the texts of errors to that
 
 Order: a command-line option, then the variable, then the file, then the built-in default. An empty
-or blank variable counts as not set. API keys have their own variables (``app.settings``).
+or blank variable counts as not set. API keys have their own variables (``app.settings``), then come the keys
+saved in the window (``app.provider_keys``), which ``load_settings`` adds, then those of the settings file.
 
 ``LM_CHAT_BASE_URL`` and ``LM_CHAT_MODEL`` belong to the profile that the environment and the file
 choose. When ``--provider`` chooses another one they are left out, with a warning: the address would
@@ -29,11 +30,11 @@ those of the activity log: with a value that is not valid, the first is the defa
 second is off, with a warning, whatever the file says.
 
 ``LM_CHAT_BASE_URL`` also takes the key of its profile to that address. That is what a gateway needs,
-and it is the user's decision; the CLI shows the address at the start. No message shows a value
-that can hold a password.
+and it is the user's decision; the CLI shows the address at the start. A key saved in the window does not
+go along: it is only for the server that it was saved for. No message shows a value that can hold a password.
 
-The result builds the agent and is never written: ``SettingsStore.save`` would put into the user's
-file what holds only for this process.
+The result builds the agent and is never written: what holds only for this process has no place in the
+user's file. ``SettingsStore.change`` starts from the file for that reason.
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ from urllib.parse import urlsplit
 
 from ..domain.errors import ConfigError
 from ._files import NoHomeError
+from .provider_keys import ProviderKeys
 from .settings import (
     SETTINGS_PATH_VARIABLE,
     AppSettings,
@@ -57,6 +59,7 @@ from .settings import (
     approval_rule,
     default_settings,
 )
+from .settings_file import warn
 
 __all__ = [
     "ACTIVITY_DETAIL_VARIABLE",
@@ -67,6 +70,7 @@ __all__ = [
     "PROVIDER_VARIABLE",
     "NoHomeError",
     "apply_environment",
+    "checked_address",
     "load_settings",
     "profile_key",
     "variable",
@@ -104,6 +108,10 @@ def profile_key(name: str) -> str:
     return _ALIASES.get(key, key)
 
 
+def _has(profiles: Sequence[ProviderProfile], name: str) -> bool:
+    return any(profile_key(profile.name) == profile_key(name) for profile in profiles)
+
+
 def _find_profile(profiles: Sequence[ProviderProfile], name: str) -> ProviderProfile | None:
     wanted = profile_key(name)
     return next((p for p in (*profiles, *default_settings().profiles) if profile_key(p.name) == wanted), None)
@@ -113,8 +121,11 @@ def _select(settings: AppSettings, name: str, source: str = "") -> AppSettings:
     """``settings`` with the profile called ``name`` active: one of its own, else the built-in one.
 
     Raises:
-        ConfigError: there is no such profile. The message starts with ``source``.
+        ConfigError: there is no such profile, or it has a mistake. The first message starts with ``source``.
     """
+    for skipped, _why in settings.skipped_profiles:
+        if profile_key(skipped) == profile_key(name) and not _has(settings.profiles, name):
+            settings.profile(skipped)  # says why. The built-in one with that name can be another server
     found = _find_profile(settings.profiles, name)
     if found is None:
         names = sorted({p.name for p in (*settings.profiles, *default_settings().profiles)})
@@ -129,11 +140,14 @@ def variable(name: str, environ: Mapping[str, str]) -> str:
     return environ.get(name, "").strip()
 
 
-def _checked_base_url(value: str) -> str:
+def checked_address(value: str, name: str) -> str:
     """``value``, if it is an address with a host. The error does not show it: it can hold a password.
 
     An ``@`` after the host is refused: in ``http://bob:12/pw@gw/v1`` the ``/`` of the password ends the host,
     so ``bob`` would get the request and the rest of the password would pass for a path.
+
+    Raises:
+        ConfigError: it is not one. The message starts with ``name``, what the user calls it.
     """
     late_at = False
     try:
@@ -144,13 +158,12 @@ def _checked_base_url(value: str) -> str:
         valid = False
     if late_at:
         raise ConfigError(
-            f"{BASE_URL_VARIABLE} has an @ after its host: in a user or a password, write the characters "
+            f"{name} has an @ after its host: in a user or a password, write the characters "
             "@, /, ? and # as %40, %2F, %3F and %23, and after the host, write @ as %40"
         )
     if not valid:
         raise ConfigError(
-            f"{BASE_URL_VARIABLE} must be an http:// or https:// address with a host, "
-            "such as http://localhost:1234/v1"
+            f"{name} must be an http:// or https:// address with a host, such as http://localhost:1234/v1"
         )
     return value
 
@@ -161,7 +174,7 @@ def _with_activity(settings: AppSettings, environ: Mapping[str, str]) -> AppSett
         settings = replace(settings, activity_log=activity_log(style, ACTIVITY_LOG_VARIABLE))
     if detail := variable(ACTIVITY_DETAIL_VARIABLE, environ):
         if detail not in ("true", "false"):
-            _LOG.warning("settings: %s must be 'true' or 'false'; it stays off", ACTIVITY_DETAIL_VARIABLE)
+            warn("settings: %s must be 'true' or 'false'; it stays off", ACTIVITY_DETAIL_VARIABLE)
         settings = replace(settings, activity_detail=detail == "true")
     return settings
 
@@ -192,18 +205,21 @@ def apply_environment(
         return chosen
     profile = chosen.profile()
     if provider is not None:
-        owner = _find_profile(settings.profiles, named) if named else settings.profile()
+        active = settings.profile() if settings.has_profile else None
+        owner = _find_profile(settings.profiles, named) if named else active
         if owner is None or owner.name != profile.name:
             unused = " and ".join(
                 name for name, value in ((BASE_URL_VARIABLE, base_url), (MODEL_VARIABLE, model)) if value
             )
-            _LOG.warning(
+            warn(
                 "settings: %s not used, because the provider asked for, %r, is another one",
                 unused,
                 profile.name,
             )
             return chosen
-    config = replace(profile.config, base_url=_checked_base_url(base_url)) if base_url else profile.config
+    config = profile.config
+    if base_url:
+        config = replace(config, base_url=checked_address(base_url, BASE_URL_VARIABLE))
     changed = replace(profile, config=config, default_model=model or profile.default_model)
     return replace(chosen, profiles=tuple(changed if p is profile else p for p in chosen.profiles))
 
@@ -211,28 +227,35 @@ def apply_environment(
 def load_settings(
     path: Path | None = None, environ: Mapping[str, str] | None = None, *, provider: str | None = None
 ) -> AppSettings:
-    """The settings file with the environment over it. Nothing is written.
+    """The settings file with the environment over it, and the saved keys. Nothing is written.
+
+    What is wrong with the file, and does not keep it from being used, is a warning in the log, or goes to who
+    asks with ``settings_file.problems``. The log says so too when the key that was saved for the active
+    profile cannot be used, and no other one is there (``KeyStatus.problem``).
 
     ``path``: the file that the host was given, else ``default_settings_path``. A user with no
-    home folder has no such file: the built-in settings are used, with a warning in the log.
+    home folder has no such file: the built-in settings are used, with a warning. So it is when the variable
+    names a file that does not exist.
     ``provider``: see ``apply_environment``.
 
     Raises:
-        ConfigError: the file cannot be read, or a variable or ``provider`` is not valid.
+        ConfigError: the file cannot be read, a variable or ``provider`` is not valid, or the profile that
+            they choose has a mistake.
     """
     try:
         store = SettingsStore(path)
     except NoHomeError as error:
-        _LOG.warning(
-            "settings: %s: no settings file was looked for, and the built-in settings are used", error
+        warn("settings: %s: no settings file was looked for, and the built-in settings are used", error)
+        return apply_environment(default_settings(), environ, provider=provider)
+    loaded = store.load()
+    if path is None and variable(SETTINGS_PATH_VARIABLE, os.environ) and not store.path.is_file():
+        warn(
+            "settings: %s names a file that does not exist, and the built-in settings are used: %s",
+            SETTINGS_PATH_VARIABLE,
+            store.path,
         )
-        loaded = default_settings()
-    else:
-        loaded = store.load()
-        if path is None and variable(SETTINGS_PATH_VARIABLE, os.environ) and not store.path.is_file():
-            _LOG.warning(
-                "settings: %s names a file that does not exist, and the built-in settings are used: %s",
-                SETTINGS_PATH_VARIABLE,
-                store.path,
-            )
-    return apply_environment(loaded, environ, provider=provider)
+    # Last, because ``provider`` can bring a built-in profile that the file does not have.
+    settings = ProviderKeys(store).add_to(apply_environment(loaded, environ, provider=provider))
+    if problem := settings.profile().key_status(environ).problem:
+        _LOG.warning("settings: %s", problem)
+    return settings

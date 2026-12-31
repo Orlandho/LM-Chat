@@ -13,4 +13,6 @@ Modules:
 
 This is the only layer that imports the MCP Python SDK (package ``mcp``), an optional
 extra. The Kit extension neither needs nor imports it. This ``__init__`` imports nothing.
+Of ``app``, only ``main`` imports something, and only ``app.settings_file``: the handlers
+know nothing of the settings, so no message of a client reaches them.
 """

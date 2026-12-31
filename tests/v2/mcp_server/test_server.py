@@ -471,6 +471,21 @@ async def test_a_write_needs_the_flag_even_if_the_list_of_tools_let_it_through(
     assert server.unsaved_changes == 0
 
 
+async def test_the_gate_too_refuses_once_the_user_does_not_allow_changes_any_more(
+    file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    says = {"allowed": True}
+    server = StageServer(UsdFileStage.open(file), allow_writes=True, still_allowed=lambda: says["allowed"])
+    monkeypatch.setattr(StageServer, "tool_names", ("apply_scene_ops",))
+    told: list[str] = []
+    async with Client(server.server) as client:
+        for says["allowed"] in (True, False, True):  # it does not come back
+            told.append(text_of(await client.call_tool("apply_scene_ops", {"ops": [CREATE_CRATE]})))
+    assert told[0].startswith("applied 1 op(s)")
+    assert told[1:] == [AUTO_DENIED_TEXT] * 2
+    assert server.unsaved_changes == 1
+
+
 @pytest.mark.parametrize("effect", [ToolEffect.WRITE, ToolEffect.EXTERNAL])
 @pytest.mark.parametrize("allow_writes", [False, True])
 async def test_the_flag_approves_writes_and_nothing_else(allow_writes: bool, effect: ToolEffect) -> None:

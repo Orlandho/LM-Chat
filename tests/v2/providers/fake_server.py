@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypeVar, cast
@@ -133,6 +134,17 @@ async def collect(provider: ChatProvider, request: ChatRequest, limit_s: float =
         return [event async for event in provider.stream(request)]
 
     return await asyncio.wait_for(run(), limit_s)
+
+
+def nobody() -> str:
+    """The address of this computer, with a port, where nobody listens now: a connection is refused.
+
+    The port is closed again before it is used. macOS does not answer at one that a program holds without
+    listening, so a test that expects a refusal would wait for its time limit there.
+    """
+    with socket.socket() as port:
+        port.bind(("127.0.0.1", 0))
+        return f"127.0.0.1:{port.getsockname()[1]}"
 
 
 def terminal_of(events: list[StreamEvent]) -> Done | StreamError:

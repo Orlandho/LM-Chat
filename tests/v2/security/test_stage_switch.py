@@ -28,6 +28,7 @@ from orlandodorival.lm_chat.domain import (
     SceneSnapshot,
     SnapshotLimits,
     ToolEffect,
+    ValuesBefore,
 )
 from orlandodorival.lm_chat.scene.gateway import SceneGateway
 from orlandodorival.lm_chat.tools.run_python import CodeExecutor, ExecutionOutcome, RunPythonTool
@@ -67,6 +68,9 @@ class OpenStage(SceneGateway):
 
     def layer_stack(self) -> LayerStackReport:
         return self._gateway.layer_stack()
+
+    def values_before(self, ops: Sequence[SceneOp]) -> tuple[ValuesBefore, ...]:
+        return self._gateway.values_before(ops)
 
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
         return self._gateway.apply(ops)

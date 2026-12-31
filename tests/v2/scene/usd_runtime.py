@@ -29,6 +29,7 @@ _SCENE_MODULES = (
     f"{_PACKAGE}.usd_values",
     f"{_PACKAGE}.usd_network",
     f"{_PACKAGE}.usd_read",
+    f"{_PACKAGE}.usd_before",
     f"{_PACKAGE}.usd_reparent",
     f"{_PACKAGE}.usd_gateway",
 )
@@ -40,6 +41,7 @@ _PXR_MODULES = (
     "pxr.Tf",
     "pxr.Usd",
     "pxr.UsdGeom",
+    "pxr.UsdLux",
     "pxr.UsdShade",
     "pxr.Vt",
 )

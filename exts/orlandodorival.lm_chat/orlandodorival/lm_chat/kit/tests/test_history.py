@@ -6,7 +6,8 @@ They run in a real Kit process (``scripts/run_kit_tests.ps1``), not in pytest. T
 run starts the extension with chat history off (``config/extension.toml``); each test
 here turns it on with ``LM_CHAT_STORAGE_PATH`` pointing at a temporary folder, restarts
 the extension, and restores both afterwards, so the user's history is never read or
-written. The headless logic (``app.sessions``, ``app.history``) is covered by pytest.
+written. ``LM_CHAT_SETTINGS_PATH`` points at another one, because ``save_history`` of the user's
+settings file has a say too. The headless logic (``app.sessions``, ``app.history``) is covered by pytest.
 """
 
 from __future__ import annotations
@@ -42,10 +43,11 @@ from ...agent.events import (
     TurnFinished,
 )
 from ...agent.tool_calling_loop import ToolCallingAgentLoop
-from ...app.chat import ChatController
-from ...app.history import QUARANTINE_DIR, STORAGE_PATH_VARIABLE, ChatSession, HistoryStore
+from ...app import chat as chat_module
+from ...app.chat import IMPORT_NOTE, ChatController
+from ...app.history import EXPORTS_DIR, QUARANTINE_DIR, STORAGE_PATH_VARIABLE, ChatSession, HistoryStore
 from ...app.sessions import SessionManager
-from ...app.settings import AppSettings, ProviderProfile
+from ...app.settings import SETTINGS_PATH_VARIABLE, AppSettings, ProviderProfile
 from ...domain.errors import ConfigError, ProviderErrorKind
 from ...domain.events import Done, FinishReason, StreamError, StreamEvent, TextDelta, ToolCallDelta
 from ...domain.messages import Message, Role, ToolCall
@@ -59,14 +61,19 @@ from .test_smoke import FakeServiceFactory, RecordingTool, ScriptedProvider
 
 _T = TypeVar("_T")
 
-_FRAME = f"{WINDOW_TITLE}//Frame/**/CollapsableFrame[*].identifier=='lm_chat_saved_chats'"
+_CHATS = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_chats'"
 _NEW = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_new'"
 _REFRESH = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_refresh'"
 _SEND = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_send'"
-_STOP = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_stop'"
+_EXPORT = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_export'"
+_EXPORTED = f"{WINDOW_TITLE}//Frame/**/StringField[*].identifier=='lm_chat_exported'"
+_OPEN_FOLDER = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_open_folder'"
+_IMPORT = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_import'"
+_IMPORT_FILE = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_import_file'"
 _DISCARD = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_discard'"
 _KEEP = f"{WINDOW_TITLE}//Frame/**/Button[*].identifier=='lm_chat_keep'"
 _FAKE_KEY = "sk-lmchat-kit-test-placeholder"
+_VARIABLES = (STORAGE_PATH_VARIABLE, SETTINGS_PATH_VARIABLE)
 
 
 def _button(kind: str, session_id: str) -> str:
@@ -110,10 +117,11 @@ async def _restart(extension: LMChatExtension) -> None:
     extension.on_shutdown()
     await asyncio.wait_for(_require(extension.closing, "release task"), timeout=10)
     await ui_test.human_delay()
-    if _window_open(WINDOW_TITLE):
-        raise AssertionError("the old LM-Chat window is still open after shutdown")
-    extension.on_startup(ext_id)
+    still_open = _window_open(WINDOW_TITLE)
+    extension.on_startup(ext_id)  # also if this test fails: the next ones need it
     await ui_test.human_delay()
+    if still_open:
+        raise AssertionError("the old LM-Chat window is still open after shutdown")
 
 
 class TestSavedChats(omni.kit.test.AsyncTestCase):
@@ -122,8 +130,10 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
     async def setUp(self) -> None:
         """Turn chat history on, in a new temporary folder, and restart the extension."""
         self._folder = Path(tempfile.mkdtemp(prefix="lm_chat_history_"))
-        self._previous = os.environ.get(STORAGE_PATH_VARIABLE)
+        self._settings_folder = Path(tempfile.mkdtemp(prefix="lm_chat_settings_"))
+        self._previous = {name: os.environ.get(name) for name in _VARIABLES}
         os.environ[STORAGE_PATH_VARIABLE] = str(self._folder)
+        os.environ[SETTINGS_PATH_VARIABLE] = str(self._settings_folder / "settings.json")
         carb.settings.get_settings().set_bool(SAVE_HISTORY_SETTING, True)
         self._extension = _require(get_extension(), "running extension")
         await _restart(self._extension)
@@ -137,13 +147,15 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         if task is not None:
             await asyncio.gather(task, return_exceptions=True)
         carb.settings.get_settings().set_bool(SAVE_HISTORY_SETTING, False)
-        if self._previous is None:
-            os.environ.pop(STORAGE_PATH_VARIABLE, None)
-        else:
-            os.environ[STORAGE_PATH_VARIABLE] = self._previous
+        for name, value in self._previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
         await _restart(extension)
         self.assertIsNone(extension.controller.sessions)
         shutil.rmtree(self._folder, ignore_errors=True)
+        shutil.rmtree(self._settings_folder, ignore_errors=True)
 
     def _files(self) -> list[Path]:
         """The chat files, those of 2.0 (``.json``) included."""
@@ -158,8 +170,10 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         await asyncio.wait_for(turn, timeout=10)
 
     async def _open_saved_chats(self) -> None:
-        ui_test.find(_FRAME).widget.collapsed = False
+        self.assertFalse(self._extension.window.saved_chats_shown())
+        await ui_test.find(_CHATS).click()
         await ui_test.human_delay()
+        self.assertTrue(self._extension.window.saved_chats_shown())
 
     async def test_a_chat_is_saved_and_restored_after_a_reload(self) -> None:
         """A finished turn is written to the folder; a restart shows it again."""
@@ -183,6 +197,17 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         await self._chat("Are you there?")
         self.assertEqual([f.name for f in self._files()], [files[0].name])
         self.assertEqual(len(controller.history), 4)
+
+    async def test_the_settings_file_can_turn_the_saved_chats_off_too(self) -> None:
+        """``save_history`` ``false``: no list of chats, and a finished turn writes no file."""
+        settings = self._settings_folder / "settings.json"
+        settings.write_text('{"save_history": false}', encoding="utf-8")
+        await _restart(self._extension)
+        self.assertIsNone(self._extension.controller.sessions)
+        self.assertIsNone(ui_test.find(_CHATS))
+        await self._connect(ScriptedProvider([_answer("Hello back.")]))
+        await self._chat("Hello")
+        self.assertEqual(self._files(), [])
 
     async def test_list_open_new_filter_and_delete(self) -> None:
         """The saved-chats list opens, filters and deletes chats; New chat starts an empty one."""
@@ -254,8 +279,64 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         self.assertFalse(extension.approval.remembers_writes)
         self.assertFalse(extension.window.session_approval_shown())
 
+    async def test_a_chat_is_exported_and_imported_with_the_buttons(self) -> None:
+        """Export shows the path of the file, and Import adds its chat as another one and opens it."""
+        await self._connect(ScriptedProvider([_answer("A1")]))
+        await self._chat("Make a table")
+        window, controller = self._extension.window, self._extension.controller
+        await self._open_saved_chats()
+        self.assertEqual(window.exported_path(), "")
+        await ui_test.find(_EXPORT).click()
+        await ui_test.human_delay()
+        (file,) = (self._folder / EXPORTS_DIR).iterdir()
+        self.assertEqual(window.exported_path(), str(file))
+        self.assertIn(str(file), window.transcript()[-1][1])
+        self.assertEqual(ui_test.find(_EXPORTED).widget.model.get_value_as_string(), str(file))
+        with patch.object(chat_module, "show_folder", return_value=True) as show_folder:
+            await ui_test.find(_OPEN_FOLDER).click()
+        show_folder.assert_called_once_with(file.parent)
+
+        (exported,) = window.listed_sessions()
+        self.assertFalse(window.import_shown())
+        await ui_test.find(_IMPORT).click()
+        await ui_test.human_delay()
+        self.assertTrue(window.import_shown())
+        window.set_import_path(f'"{file}"')  # as Windows copies a path
+        await ui_test.find(_IMPORT_FILE).click()
+        await ui_test.human_delay()
+        self.assertFalse(window.import_shown())
+        self.assertEqual(len(window.listed_sessions()), 2)
+        imported = _require(controller.sessions, "saved chats").current.id
+        self.assertNotEqual(imported, exported)
+        self.assertIn(imported, window.listed_sessions())
+        self.assertEqual(controller.history, (Message.user("Make a table"), Message.assistant("A1")))
+        self.assertEqual(window.transcript()[-1], ("notice", IMPORT_NOTE))
+
+    async def test_a_file_that_is_no_chat_is_not_imported(self) -> None:
+        """A notice says why, and the path stays there to correct it."""
+        file = self._settings_folder / "package.json"
+        file.write_text('{"name": "web"}', encoding="utf-8")
+        window = self._extension.window
+        await self._open_saved_chats()
+        await ui_test.find(_IMPORT).click()
+        await ui_test.human_delay()
+        window.set_import_path(str(file))
+        await ui_test.find(_IMPORT_FILE).click()
+        await ui_test.human_delay()
+        problem = "No chat was imported. package.json: it is not a chat of LM Chat."
+        self.assertIn(("notice", problem), window.transcript())
+        self.assertTrue(window.import_shown())
+        self.assertEqual(window.import_path(), str(file))
+        self.assertEqual(window.listed_sessions(), ())
+        self.assertEqual(self._files(), [])
+
+        await ui_test.find(_IMPORT).click()  # a second click takes the question away
+        await ui_test.human_delay()
+        self.assertFalse(window.import_shown())
+        self.assertEqual(window.import_path(), "")
+
     async def test_chats_cannot_change_while_a_turn_runs(self) -> None:
-        """New chat, Open and Delete are refused until the turn ends."""
+        """New chat, Open, Delete, Export and Import are refused until the turn ends."""
         await self._connect(ScriptedProvider([_answer("Saved.")]))
         await self._chat("Keep me")
         saved = self._extension.window.listed_sessions()[0]
@@ -268,6 +349,8 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
         self.assertFalse(controller.new_chat())
         self.assertFalse(controller.open_session(saved))
         self.assertFalse(controller.delete_session(saved))
+        self.assertIsNone(controller.export_chat())
+        self.assertFalse(controller.import_chat(str(self._files()[0])))
         self.assertIn("Stop the running turn", controller.status)
         self.assertEqual(len(self._files()), 1)
 
@@ -278,13 +361,16 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
 
     async def test_a_corrupt_file_is_quarantined_with_a_notice(self) -> None:
         """A broken file is moved aside at startup; the window shows why and keeps working."""
-        (self._folder / "broken.json").write_text("{ not json", encoding="utf-8")
+        # A damaged file is moved only if its name is one that LM Chat gives: another one can be of anybody.
+        (self._folder / f"{'d' * 32}.json").write_text("{ not json", encoding="utf-8")
+        (self._folder / "tsconfig.json").write_text("{ // not a chat\n}", encoding="utf-8")
         await _restart(self._extension)
 
         notices = [text for kind, text in self._extension.window.transcript() if kind == "notice"]
         self.assertEqual(len(notices), 1, notices)
         self.assertIn("could not be read and was moved to", notices[0])
-        self.assertEqual(self._files(), [])
+        self.assertEqual([f.name for f in self._files()], ["tsconfig.json"])
+        (self._folder / "tsconfig.json").unlink()
         moved = list((self._folder / QUARANTINE_DIR).glob("*.json"))
         self.assertEqual([p.read_text(encoding="utf-8") for p in moved], ["{ not json"])
         self.assertIn(moved[0].name, notices[0])
@@ -617,6 +703,9 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
             finally:
                 logger.disabled = False
 
+        async def stop() -> None:
+            controller.stop()  # its button is not there, because nothing runs
+
         async def filter_the_list() -> None:
             window.set_session_filter("other")
             window.set_session_filter("")
@@ -630,7 +719,7 @@ class TestSavedChats(omni.kit.test.AsyncTestCase):
             ("reconnect", partial(reconnect, hanging)),
             ("send, then stop", send_and_stop),
             ("send, then crash", send_and_crash),
-            ("stop", partial(click, _STOP)),
+            ("stop", stop),
             ("first click on delete", partial(click, _button("delete", other))),
         ]
         with self._disk_full():

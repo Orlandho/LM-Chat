@@ -16,12 +16,10 @@ No error, log line or ``repr`` of this module has the token.
 from __future__ import annotations
 
 import logging
-import os
-import sys
 from pathlib import Path
 
 from ..live_server.security import new_token
-from ._files import FILE_MODE, CorruptFileError, read_json_object, write_json_atomic
+from ._files import CorruptFileError, read_json_object, was_open_to_others, write_json_atomic
 from .settings import default_settings_path
 
 _LOG = logging.getLogger(__name__)
@@ -57,7 +55,7 @@ class TokenStore:
             ConfigError: the file cannot be read or written.
         """
         token = self.read()
-        if token is not None and self._is_open_to_others():
+        if token is not None and was_open_to_others(self._path):
             _LOG.warning("other users of this computer could read %s, so its token is not used", self._path)
             token = None
         return token or self.renew()
@@ -72,22 +70,3 @@ class TokenStore:
         write_json_atomic(self._path, {_FIELD: token})
         _LOG.info("made a new token for the MCP server, in %s", self._path)
         return token
-
-    def _is_open_to_others(self) -> bool:
-        """Whether the permissions let other users read or write the file, where they mean something.
-
-        In Windows the folder of the user's profile says who can. Some file systems keep no permissions, such
-        as one of Windows in WSL: there every file looks open, and a new one would too.
-        """
-        if sys.platform == "win32":
-            return False
-        try:
-            found = self._path.stat()
-            if not found.st_mode & 0o077:
-                return False
-            if found.st_uid != os.geteuid():
-                return True
-            self._path.chmod(FILE_MODE)
-            return not self._path.stat().st_mode & 0o077
-        except OSError:
-            return False

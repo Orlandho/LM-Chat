@@ -1,6 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""The lines that connect Claude Code and Codex to the MCP server for the open stage.
+"""The lines that connect other AIs to the MCP servers of LM Chat.
+
+``setup_lines`` is for the server of the open stage, and ``file_setup_lines`` for the one of a USD file, which
+the other AI starts itself (docs/MCP_SERVER.md).
 
 Checked with Claude Code 2.1.358 and Codex 0.180.0 on 2026-12-24:
 
@@ -16,9 +19,14 @@ The address is 127.0.0.1 and not ``localhost``, which can stand for the IPv6 add
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 
 SERVER_NAME = "lm-chat-live"  # as the client shows it; ``mcp_server/`` is "lm-chat" in the documentation
+FILE_SERVER_NAME = "lm-chat"
+FILE_COMMAND = "lmchat-mcp"  # of the Python package (pyproject.toml)
+STAGE_PLACE = "<path-to>/scene.usda"
 TOKEN_VARIABLE = "LM_CHAT_MCP_TOKEN"  # noqa: S105 - the name of a variable
 # Where the token goes until the user asks to see it. The signs make a line that is pasted like this fail.
 HIDDEN_TOKEN = "<press-Show-the-token>"  # noqa: S105 - no token
@@ -56,3 +64,19 @@ def setup_lines(url: str, token: str | None, *, windows: bool) -> SetupLines:
         variable,
         note,
     )
+
+
+def file_setup_lines(settings: Path | None = None) -> tuple[str, str]:
+    """For the MCP server for a USD file: the line of Claude Code, and the JSON of Claude Desktop and others.
+
+    The user puts the scene in the place of ``STAGE_PLACE``. ``settings`` is the settings file if it is not
+    the usual one: these programs give a server only a few variables, so it would not know
+    (docs/MCP_SERVER.md).
+    """
+    args = ["--stage", STAGE_PLACE]
+    line = f'claude mcp add --transport stdio {FILE_SERVER_NAME} -- {FILE_COMMAND} --stage "{STAGE_PLACE}"'
+    if settings is not None:
+        args += ["--settings", str(settings)]
+        line += f' --settings "{settings}"'
+    servers = {"mcpServers": {FILE_SERVER_NAME: {"command": FILE_COMMAND, "args": args}}}
+    return line, json.dumps(servers, indent=2, ensure_ascii=False)

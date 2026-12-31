@@ -112,6 +112,7 @@ def known_secrets(settings: AppSettings, environ: Mapping[str, str] | None = Non
     for profile in settings.profiles:
         config = profile.config
         found += [config.api_key, *(env.get(name, "").strip() for name in profile.api_key_env)]
+        found += [] if profile.saved_key is None else [profile.saved_key.key]
         found += (*named_secrets(config.extra_headers), *url_secrets(config.base_url))
     for server in settings.mcp_servers:
         found += server.secrets

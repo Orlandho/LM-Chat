@@ -9,5 +9,8 @@ repos:
     hooks:
       - id: check-yaml
       - id: check-toml
+      # The code that an AI wrote stays as it was.
       - id: end-of-file-fixer
+        exclude: ^examples/.*\.py\.txt$
       - id: trailing-whitespace
+        exclude: ^examples/.*\.py\.txt$

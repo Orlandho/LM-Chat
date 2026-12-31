@@ -5,7 +5,8 @@
 
 LM Chat lets a language model read an OpenUSD scene and change it through typed tool calls
 that the user approves. It is for people who work with USD scenes in NVIDIA Omniverse Kit or
-as plain files.
+as plain files. The model can also animate a scene, or program how it reacts, with Python code: LM Chat
+shows you the code and asks before each run.
 
 The same Python core runs as a chat window inside Kit, as a command-line tool on a USD file,
 and as an MCP server for other AI clients. A separate TypeScript agent calls the OpenAI,
@@ -18,9 +19,9 @@ you> Add a 1 m cube named Crate at (0, 0, 0.5)
 
 [approval] apply_scene_ops (WRITE): changes the stage in memory; the file is written only when you save
   2 scene op(s), applied all or nothing as one undo step:
-  1. create_prim /World/Crate (Cube)
-  2. set_transform /World/Crate translate=(0, 0, 0.5) scale=(0.5, 0.5, 0.5)
-Approve? [y]es / [N]o / [a]ll stage changes this session: y
+  1. Create /World/Crate (Cube)
+  2. Set /World/Crate: translate to (0, 0, 0.5), scale to (0.5, 0.5, 0.5)
+Approve apply_scene_ops? [y]es / [N]o / [a]ll stage changes this session: y
 -> apply_scene_ops [write] {"ops": [...]}
 <- apply_scene_ops ok: applied 2 op(s) as one undo step; created: /World/Crate
 Added /World/Crate, a 1 m cube at (0, 0, 0.5).
@@ -35,7 +36,7 @@ release. What has not been done yet is in [Status and limits](#status-and-limits
 |---|---|---|
 | **Agent with tools.** A streaming loop with budgets for tool rounds, repairs of invalid calls and calls per round. The loop, not the prompt, asks the user before each call that changes the scene or acts outside it; only scene changes can be accepted in advance. | [`tool_calling_loop.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/agent/tool_calling_loop.py), [`tool_executor.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/agent/tool_executor.py) | [`tests/v2/agent/`](tests/v2/agent), [live CLI runs](docs/acceptance/cli-lm-studio.md) |
 | **OpenAI, Anthropic and Gemini APIs.** Streaming and parallel tool calls. Signed or encrypted reasoning is sent back where the API needs it. Official SDKs in TypeScript; plain HTTP in Python, because Kit bundles its own packages. The TypeScript agent uses OpenAI's Responses API. The OpenAI adapter in Python uses Chat Completions, so it also serves LM Studio and Ollama; with current OpenAI models it uses tools [without reasoning](docs/CONFIGURATION.md#providers), and models that take tools only in the Responses API do not work with it. | Python: [`providers/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/providers); TypeScript: [`src/providers/`](ts/agent/src/providers) | Python: [`tests/v2/providers/`](tests/v2/providers); TypeScript: [`tests/providers/`](ts/agent/tests/providers). Live with Claude, Gemini and a local model, not with OpenAI: [live runs](#live-runs) |
-| **MCP server.** The scene tools on the official Python SDK. Read-only unless started with `--allow-writes`; never writes the input file. | [`mcp_server/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/mcp_server) | [`tests/v2/mcp_server/`](tests/v2/mcp_server), [end-to-end tests](ts/agent/tests/lm-chat-server.e2e.ts) with the TypeScript agent, [live with Claude and Gemini](ts/agent/README.md#live-edit-runs) |
+| **MCP server.** The scene tools on the official Python SDK. Read-only unless you allow changes, with `--allow-writes` or in the settings; never writes the input file. | [`mcp_server/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/mcp_server) | [`tests/v2/mcp_server/`](tests/v2/mcp_server), [end-to-end tests](ts/agent/tests/lm-chat-server.e2e.ts) with the TypeScript agent, [live with Claude and Gemini](ts/agent/README.md#live-edit-runs) |
 | **MCP server for the open stage.** Claude Code, Codex or another AI on the same computer works on the stage that is open in Omniverse. Off by default; the user approves each change in Omniverse, and each one is one undo step. | [`live_server/`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/live_server) | [`tests/v2/live_server/`](tests/v2/live_server), [`test_live_server.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/kit/tests/test_live_server.py) in Kit, [tried with Claude Code](docs/QA_MATRIX.md) |
 | **MCP client for Kit.** Own stdio client, because the official SDK conflicts with packages Kit bundles. | [`tools/mcp.py`](exts/orlandodorival.lm_chat/orlandodorival/lm_chat/tools/mcp.py) | [`test_mcp.py`](tests/v2/tools/test_mcp.py) |
 | **TypeScript agent.** The same loop design in strict TypeScript, with approval and an MCP client. | [`ts/agent/`](ts/agent/README.md) | [`ts/agent/tests/`](ts/agent/tests), run in [CI](https://github.com/Orlandho/LM-Chat/actions/workflows/test.yml) with a coverage gate |
@@ -66,22 +67,23 @@ this repository, failures included. In the 1 of 5, two attempts failed before th
 
 ### Test counts
 
-Measured in [CI](https://github.com/Orlandho/LM-Chat/actions/runs/51628917117) on Linux at commit
-`5036c76` (2026-12-24), the code of 2.1.0:
+Measured in [CI](https://github.com/Orlandho/LM-Chat/actions/runs/52900967632) on Linux at commit
+`095c7ac` (2026-12-31), the code of 2.2.0:
 
 | Suite | Result | Reproduce |
 |---|---|---|
-| Python | 4,986 passed, 3 skipped; 97.2% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
+| Python | 7,380 passed, 4 skipped; 97.3% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
 | TypeScript | 287 passed, 1 skipped; 96.7% of lines | `npm run check` in `ts/agent` |
 | TypeScript agent with the MCP server | 26 passed | `npm run test:e2e` in `ts/agent` |
 
-On Windows, in the same run, 4,930 Python tests passed and 59 were skipped, nearly all because they check
+On Windows, in the same run, 7,315 Python tests passed and 69 were skipped, nearly all because they check
 signals, processes, links or file permissions of Linux, or the Linux script of the Kit tests.
 
 The Kit tests need a Kit SDK, so CI does not run them;
 [`scripts/run_kit_tests.ps1`](scripts/run_kit_tests.ps1) does. On the
-maintainer's machine, at the same commit, the 118 passed on Kit 110.4.1 and 110.4.2. On 107.3.7,
-117 passed and one was skipped: it needs the limit of undo steps that newer Kit versions have.
+maintainer's machine, at the same commit, 192 of the 193 passed on Kit 107.3.7, and 191 on 110.4.1 and on
+110.4.2. The others were skipped, because that Kit does not have what they test
+([which ones](docs/QA_MATRIX.md)).
 
 ## Architecture
 
@@ -108,8 +110,8 @@ flowchart LR
 - In the Python package, only `kit/` imports Omniverse modules and only `scene/` imports
   `pxr`, so everything outside `kit/` runs and is tested without Omniverse.
   [Tests check these import rules](tests/v2/test_import_boundaries.py) on every module.
-- Not drawn: `run_python`, an external tool that runs code the user has approved. It is off by
-  default in Kit and in the CLI, and never offered by the MCP server.
+- Not drawn: `run_python`, an external tool that runs code the user has approved. From 2.2.0 on it is on by
+  default in the Kit window and in the CLI on a terminal, and it asks before each run. The MCP servers never offer it.
 
 More detail: [architecture overview](docs/architecture/overview.md) and the decision record,
 [ADR-006](docs/architecture/ADR-006-core-v2.md).
@@ -241,15 +243,16 @@ This page is about version 2. The releases up to v1.2.0 are the old v1 code.
 
 Not done yet:
 
-- A ZIP built from the code of 2.1.0 opens in clean Kit SDKs 107.3.7 and 110.4.2, without a visible window
+- A ZIP of 2.2.0, built on 2026-12-25, before the last corrections, opens in clean Kit SDKs 107.3.7 and 110.4.2
   ([QA matrix](docs/QA_MATRIX.md)). It has not been tried in a full Kit app such as USD Composer.
 - The [live runs](#live-runs) are few: they show that a path works, not how often. The
   [evaluation](#evaluation-results) has three runs per scenario and model.
-- Most of what is new in 2.1.0 was tried in Omniverse on Windows, with clicks and keys sent by a script, not by a
-  person ([what was tried](docs/QA_MATRIX.md)). The rest was not, for example an MCP server that goes down and
+- Most of what is new in 2.1.0 and 2.2.0 was tried in Omniverse on Windows, with clicks and keys sent by a script, not
+  by a person ([what was tried](docs/QA_MATRIX.md)). The rest was not, for example an MCP server that goes down and
   comes back. Codex has used the server for the open stage only outside Omniverse.
-- LM Chat has not run in Omniverse on Linux. The command line and the MCP server for a USD file run on Linux, but they
-  do not use Omniverse.
+- In Omniverse on Linux, LM Chat has only been started, without a window and without a graphics card, and has opened
+  a scene. Nobody has used its chat there. The command line and the MCP server for a USD file run on Linux, but
+  they do not use Omniverse.
 - The MCP server for a USD file was tried with Claude Code on Windows: a read, an edit and its undo. Codex and Claude
   Desktop have not been tried with it.
 - The MCP client has been used inside Kit with LM Chat's own server and with a small test server; not with
@@ -265,12 +268,16 @@ Limits of the design:
 
 - Prompt injection can still steer the model. The control is the approval of each call, not
   the untrusted-data wrapper.
-- `run_python` is off by default ([turn it on in Kit](docs/CONFIGURATION.md#python-code-in-kit)). It is
-  not a sandbox and has no timeout. Approved code runs with the full rights of its process, and in Kit
-  Ctrl+Z does not undo everything that it can change.
-- The Kit window has no settings screen or model picker.
+- `run_python` is on by default from 2.2.0 on, and asks before each run
+  ([how to turn it off](docs/CONFIGURATION.md#turn-python-off-or-on)). It is not a sandbox and has no timeout.
+  Approved code runs with the full rights of its process, and in Kit Ctrl+Z does not undo everything that it can
+  change. Turn it off if you will not read the code
+  ([why it is on, and what that costs](docs/SECURITY_MODEL.md#why-python-is-on-by-default-and-what-that-costs)).
+- The Kit window has its settings behind a gear, new in 2.2.0, with the choice of the provider and the model. What was
+  tried of it is in the [QA matrix](docs/QA_MATRIX.md). Before, the only way was the
+  [settings file](docs/CONFIGURATION.md#settings-file-and-keys).
 - When LM Chat is the MCP server for a USD file, asking the user before a call is the client's job. The server
-  is read-only unless it is started with `--allow-writes`.
+  is read-only unless it is started with `--allow-writes`, or the settings file allows changes.
 - MCP works over stdio only, except the server for the open stage, which listens on this computer only.
 
 ## Use LM Chat in Omniverse Kit
@@ -303,7 +310,11 @@ Limits of the design:
    `--enable omni.kit.uiapp --enable omni.ui`. If the SDK does not have `omni.kit.uiapp`, Kit downloads it
    from NVIDIA's extension registry, so the first start needs internet access.
 3. The **LM Chat** window opens and connects to the provider in
-   [your settings](docs/CONFIGURATION.md), LM Studio by default.
+   [your settings](docs/CONFIGURATION.md), LM Studio by default. If you close it, **Window > LM Chat** opens it
+   again.
+
+**Chats** has the saved chats. There, **Export this chat** writes the open one to a file, and **Import a chat** adds
+the chat of such a file, also from another computer: [how](docs/CONFIGURATION.md#export-and-import-a-chat).
 
 The CLI and the MCP server also run from the ZIP, on Python 3.11 to 3.14 with `usd-core` and, for the CLI,
 `aiohttp` or, for the server, `mcp`. Set `PYTHONPATH` to the inner folder, `orlandodorival.lm_chat`.
@@ -329,6 +340,7 @@ in the LM Chat window, and you approve each change there:
 ## Documentation
 
 - [For reviewers](docs/REVIEWERS.md): the files that show the key decisions.
+- [Example scenes](examples/README.md): scenes to open in Omniverse, with their code.
 - [Linux server](docs/LINUX_SERVER.md): install, run as a service, use over SSH, and Docker.
 - [Security model](docs/SECURITY_MODEL.md): what is protected and what is not.
 - [QA matrix](docs/QA_MATRIX.md): what is tested, where, and what is manual.

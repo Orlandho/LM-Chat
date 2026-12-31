@@ -17,7 +17,7 @@ from orlandodorival.lm_chat.agent import (
     TurnEndReason,
     TurnFinished,
 )
-from orlandodorival.lm_chat.agent.events import retry_text
+from orlandodorival.lm_chat.agent.events import TemperatureLeftOut, left_out_text, retry_text
 from orlandodorival.lm_chat.domain import (
     Message,
     ProviderErrorKind,
@@ -34,7 +34,9 @@ BUSY = StreamError(ProviderErrorKind.SERVER, "HTTP 529: Overloaded.", status=529
 LIMITED = StreamError(ProviderErrorKind.RATE_LIMIT, "slow down", 429, retryable=True, retry_after_s=37.0)
 
 
-async def _run(*scripts: Script) -> tuple[list[AgentEvent], FakeProvider, list[float]]:
+async def _run(
+    *scripts: Script, temperature: float | None = None
+) -> tuple[list[AgentEvent], FakeProvider, list[float]]:
     provider = FakeProvider(*scripts)
     waits: list[float] = []
 
@@ -43,7 +45,8 @@ async def _run(*scripts: Script) -> tuple[list[AgentEvent], FakeProvider, list[f
         waits.append(seconds)
 
     tools = [FakeTool("read")]
-    loop = ToolCallingAgentLoop(provider, tools, FakeGate(), None, AgentSettings("m", "p"), sleep=sleep)
+    settings = AgentSettings("m", "p", temperature=temperature)
+    loop = ToolCallingAgentLoop(provider, tools, FakeGate(), None, settings, sleep=sleep)
     events = [event async for event in loop.run_turn((), Message.user("hi"))]
     return events, provider, waits
 
@@ -142,3 +145,33 @@ async def test_cancelling_the_turn_ends_the_wait() -> None:
 def test_the_text_for_the_user() -> None:
     expected = "Provider error (server): HTTP 529: Overloaded. Trying again in 2 s (1 of 2)."
     assert retry_text(RetryScheduled(1, 2, 2.0, BUSY)) == expected
+
+
+NO_TEMPERATURE = StreamError(
+    ProviderErrorKind.BAD_REQUEST,
+    "HTTP 400: Unsupported value: 'temperature' does not support 0.3",
+    status=400,
+)
+
+
+async def test_a_temperature_that_the_model_refuses_is_left_out() -> None:
+    call = tool_round(("c1", "read", "{}"))
+    events, provider, waits = await _run([NO_TEMPERATURE], [BUSY], call, text_round("ok"), temperature=0.3)
+    assert _end(events).reason is TurnEndReason.COMPLETED
+    assert [request.temperature for request in provider.requests] == [0.3, None, None, None]
+    assert waits == [2.0]  # that of the server that was busy
+    (told,) = [event for event in events if isinstance(event, TemperatureLeftOut)]
+    assert told == TemperatureLeftOut("m", 0.3)
+    assert left_out_text(told) == (
+        'The model "m" does not take the temperature of the settings, 0.3, so it is not used.'
+    )
+
+
+@pytest.mark.parametrize(
+    ("error", "temperature"),
+    [(NO_TEMPERATURE, None), (StreamError(ProviderErrorKind.BAD_REQUEST, "bad", status=400), 0.3)],
+    ids=["none was sent", "another reason"],
+)
+async def test_another_refusal_ends_the_turn(error: StreamError, temperature: float | None) -> None:
+    events, provider, _waits = await _run([error], temperature=temperature)
+    assert (_end(events).error, len(provider.requests)) == (error, 1)

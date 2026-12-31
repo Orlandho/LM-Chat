@@ -35,6 +35,7 @@ from orlandodorival.lm_chat.domain.scene import (
     GroupPrims,
     MissingAsset,
     MovePrim,
+    OldValue,
     PrimDetail,
     PrimQuery,
     SceneOp,
@@ -202,6 +203,50 @@ class TestKitSceneGateway(omni.kit.test.AsyncTestCase):
         self.assertEqual(values["size"], "4")
         self.assertEqual(cube.material_binding, _RED)
         self.assertEqual(self._gateway.describe_prim(f"{_ROOT}/Ball").type_name, "Sphere")
+
+    async def test_the_values_before_are_the_ones_that_each_op_replaces(self) -> None:
+        """What is said about a batch before it runs is there when each op has its turn, or it is not said.
+
+        Kit's commands do more than the op says. For example, they add all parts of a transform together.
+        """
+        turned, blue, ball, group = (f"{_ROOT}/{name}" for name in ("Camera", "Looks/Blue", "Ball", "Group"))
+        _add_yxz_camera(turned, (20.0, -50.0, 130.0))
+        self._gateway.apply(
+            [
+                SetTransform(_CUBE, translate=(1.0, 2.0, 3.0)),
+                SetAttribute(_CUBE, "size", 4.0),
+                BindMaterial(_CUBE, _RED),
+            ]
+        )
+        ops: tuple[SceneOp, ...] = (
+            SetTransform(_CUBE, translate=(0.0, 85.0, 0.0)),
+            SetTransform(_CUBE, translate=(0.0, 95.0, 0.0), scale=(2.0, 2.0, 2.0)),
+            SetAttribute(_CUBE, "size", 5.0),
+            SetAttribute(_CUBE, "size", 6.0),
+            SetTransform(turned, rotate_xyz_deg=(0.0, 90.0, 0.0)),
+            SetTransform(_SPHERE, translate=(0.0, 1.0, 0.0)),
+            SetTransform(_SPHERE, rotate_xyz_deg=(0.0, 90.0, 0.0), scale=(2.0, 2.0, 2.0)),
+            CreatePrim(blue, "Material"),
+            BindMaterial(_CUBE, blue),
+            BindMaterial(_CUBE, _RED),
+            MovePrim(_SPHERE, ball),
+            SetTransform(ball, translate=(0.0, 2.0, 0.0)),
+            GroupPrims((_CUBE,)),
+            SetTransform(group, translate=(0.0, 1.0, 0.0)),
+            SetAttribute(f"{group}/Cube", "size", 7.0),
+        )
+        scene, steps = self._scene(), len(_undo_stack())
+        said = self._gateway.values_before(ops)
+        self.assertEqual((self._scene(), len(_undo_stack())), (scene, steps))
+        self.assertEqual(said[0], {"translate": OldValue((1.0, 2.0, 3.0))})
+        self.assertEqual(said[1]["translate"], OldValue((0.0, 85.0, 0.0)))
+        self.assertEqual(said[2:4], ({"value": OldValue(4.0)}, {"value": OldValue(5.0)}))
+        self.assertEqual(said[8], {"material_path": OldValue(_RED)})
+        for op, values in zip(ops, said, strict=True):
+            [there] = self._gateway.values_before([op])
+            for field, value in values.items():
+                self.assertEqual(value, there.get(field), msg=f"{field} of {op!r}")
+            self._gateway.apply([op])
 
     async def test_one_undo_reverts_a_whole_batch(self) -> None:
         """A successful batch is a single undo step."""

@@ -32,8 +32,9 @@ Clicks
     A question can take the place of another, or come up under the mouse, right when the user clicks. So
     clicks count only after ``GUARD_TICKS`` ticks of ``TICK_SECONDS``, about half a second. It counts ticks
     and not the time since the question came up, because Omniverse can stand still for seconds: a click
-    from that time was meant for something else. A click also names its question, by number, and one for
-    an earlier question does nothing. Closing the question says no, at any time.
+    from that time was meant for something else. Such a click can still be on its way at the first tick after
+    that, so one more tick has to pass then, once for each question. A click also names its question, by
+    number, and one for an earlier question does nothing. Closing the question says no, at any time.
 
 A question that goes away without an answer says why, in the same place, until the user closes that notice
 or the next question comes, which then says it too.
@@ -59,6 +60,8 @@ _LOG = logging.getLogger(__name__)
 
 TICK_SECONDS = 0.25
 GUARD_TICKS = 2
+_LATE_SECONDS = 1.5 * TICK_SECONDS
+"""A tick that takes longer than this: Omniverse stood still."""
 MAX_IN_A_ROW = 3
 PAUSE_SECONDS = 120.0
 MAX_SHOWN_CHARS = 20_000  # as the arguments of a call to an MCP tool in the chat (``tools.mcp``)
@@ -87,15 +90,18 @@ class NotAsked(Enum):
 class Question:
     """What to show about one change. Every text is ready to show, with hidden characters as escapes.
 
-    ``who`` says how the other AI calls itself, and that it is not verified. ``summary`` is
-    ``Tool.preview``, as in the prompt of the chat, and ``arguments`` the same in full. ``warning`` is
-    ``Tool.must_ask``, and ``before`` why the last question went away. Both can be empty.
+    ``who`` says how the other AI calls itself, and that it is not verified. ``changes`` has the same lines as
+    the card of the chat, one for each change, and then ``summary`` is what goes above them: how many there
+    are, and which ones delete. If it is empty, ``summary`` is the whole preview. ``arguments`` is the call as
+    it came. ``warning`` is ``Tool.must_ask``, and ``before`` why the last question went away. Both can be
+    empty.
     """
 
     number: int
     who: str
     tool_name: str
     summary: str
+    changes: tuple[str, ...]
     arguments: str
     warning: str
     before: str
@@ -137,6 +143,7 @@ class _Open:
         self.deadline = deadline
         self.answer: asyncio.Future[ApprovalDecision] = asyncio.get_running_loop().create_future()
         self.ticks = 0
+        self.passed_over = False  # one tick that came late was not counted
 
 
 def name_of(client: LiveClient) -> str:
@@ -285,12 +292,17 @@ class Questions(ApprovalGate):
             if progress != said and self.view is not None:
                 said = progress
                 self.view.show_progress(*progress)
+            start = self._clock.time()
             tick = asyncio.ensure_future(self._clock.sleep(TICK_SECONDS))
             try:
                 await asyncio.wait({shown.answer, tick}, return_when=asyncio.FIRST_COMPLETED)
             finally:
                 tick.cancel()
-            shown.ticks += 1
+            late = self._clock.time() - start > _LATE_SECONDS
+            if late and shown.ticks == GUARD_TICKS - 1 and not shown.passed_over:
+                shown.passed_over = True
+            else:
+                shown.ticks += 1
         return shown.answer.result()
 
     @staticmethod
@@ -323,11 +335,13 @@ class Questions(ApprovalGate):
 
 
 def _question(number: int, request: ApprovalRequest, call: LiveCall, before: str) -> Question:
+    changes = request.changes()
     return Question(
         number,
         f"It calls itself {name_of(call.client)}. LM Chat cannot check that: any program can use any name.",
         request.tool_name,
-        request.summary,
+        request.summary.partition("\n")[0] if changes else request.summary,
+        changes,
         reveal_hidden(json.dumps(call.arguments, indent=2, ensure_ascii=False)),
         f"Look closely: {request.must_ask}." if request.must_ask else "",
         f"The question before this one went away. {before}" if before else "",

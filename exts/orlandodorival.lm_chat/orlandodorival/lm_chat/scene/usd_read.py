@@ -352,7 +352,7 @@ def validate_op(stage: Usd.Stage, op: SceneOp) -> None:
             path is taken, or the material is not a ``UsdShade.Material``).
     """
     for path in _op_paths(op):
-        problem = _path_fault(path)
+        problem = path_fault(path)
         if problem or not Sdf.Path(path).IsPrimPath():
             raise ValueError(f"not a valid prim path: {path!r} {problem}".rstrip())
     match op:
@@ -514,7 +514,7 @@ def _transform_specs_in_layer(layer: Sdf.Layer, prim_path: Sdf.Path) -> tuple[st
     return (str(missing),)
 
 
-def _path_fault(path: str) -> str:
+def path_fault(path: str) -> str:
     """Why ``path`` cannot be the path of a prim; empty if it can. To ask before USD gets a path from outside.
 
     USD reads a path inside another one (``/A.r[/B]``) by recursion: thousands of them, one in the other, end
@@ -527,7 +527,7 @@ def _path_fault(path: str) -> str:
 
 
 def _prim_or_raise(stage: Usd.Stage, path: str) -> Usd.Prim:
-    if has_control_characters(path) or _path_fault(path):  # USD would ignore the text after a newline
+    if has_control_characters(path) or path_fault(path):  # USD would ignore the text after a newline
         raise PrimNotFoundError(path)
     prim = stage.GetPseudoRoot() if path == "/" else stage.GetPrimAtPath(path)
     if not prim:

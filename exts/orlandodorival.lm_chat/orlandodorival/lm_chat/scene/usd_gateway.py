@@ -42,11 +42,13 @@ from ..domain.scene import (
     SetAttribute,
     SetTransform,
     SnapshotLimits,
+    ValuesBefore,
 )
 from ..domain.values import Vec3
 from .gateway import SceneGateway
 from .layer_history import Edits, LayerHistory, StageReport
 from .session_argument import error_text, without_session_argument
+from .usd_before import values_before
 from .usd_read import (
     audit_missing_assets,
     build_snapshot,
@@ -103,6 +105,10 @@ class UsdSceneGateway(SceneGateway):
     def layer_stack(self) -> LayerStackReport:
         """See ``SceneGateway.layer_stack``."""
         return layer_stack(self._stage)
+
+    def values_before(self, ops: Sequence[SceneOp]) -> tuple[ValuesBefore, ...]:
+        """See ``SceneGateway.values_before``."""
+        return values_before(self._stage, ops, self._stage.GetRootLayer())
 
     def apply(self, ops: Sequence[SceneOp]) -> ApplyResult:
         """See ``SceneGateway.apply``.

@@ -1,22 +1,25 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Orlando Dorival
 # SPDX-License-Identifier: Apache-2.0
-"""The section "Other AIs (MCP)" of the window: the switch, the state and the token of the server. Kit-free.
+"""The MCP server for the open stage, as the user has it: on or off, its state and its token. Kit-free.
 
-``LiveController`` puts together the MCP server for the open stage (``live_server``), its settings
-(``app.settings``) and its token (``app.live_token``). What there is to show goes to a ``LiveView``. In Kit
-that is ``kit.live``, which only draws and passes the clicks on. With no view the server can run too: other
+``LiveController`` puts together that server (``live_server``), its settings (``app.settings``) and its token
+(``app.live_token``). The user sees it in two places. The settings panel has the switch, the port, the token
+and the lines to paste (``app.settings_panel``, tab MCP). A ``LiveView``, in Kit ``kit.live``, asks about each
+change, and says in the header of the chat that the server is on. With no view the server can run too: other
 AIs read the stage, and every change is refused, because there is nobody to ask.
 
-    - Off by default. The switch is saved in the settings file, so the server starts with Omniverse from
-      then on. If it cannot be saved, it holds for this time, and the window says so.
+    - Off by default. The choice is in the settings file, so the server starts with Omniverse from then on.
+      The button of a question that turns it off writes it there too. If it cannot be saved, it holds for
+      this time, and the panel says so.
     - The server follows the switch in one task, which looks again after each step. So clicks that come
       while it starts or closes are not lost, and there are never two servers.
-    - A server that cannot start, for example because its port is taken, is a message in the section.
+    - A server that cannot start, for example because its port is taken, is a message in the panel, and in
+      the chat. The header does not say then that the server is on (LMCHAT-167).
       Nothing of this module raises into the window, the chat or the start of the extension.
     - The token is shown only after the user asks for it. A new one closes the server and starts it again,
       which ends every connection.
     - The log has a line for each call of another AI, as for those of the chat (``app.activity``), because the
-      section shows only the last ones. The settings for it are read when the server starts.
+      panel shows only the last ones. The settings for it are read when the server starts.
 """
 
 from __future__ import annotations
@@ -29,8 +32,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from ..agent.tool_executor import CallObserver, CallReport
+from ..agent.events import halfway_text
+from ..agent.tool_executor import CallObserver, CallReport, OutcomeKind
 from ..domain.errors import ConfigError
+from ..domain.messages import ToolResult
 from ..live_server.host import SceneHost
 from ..live_server.limits import Limits
 from ..live_server.port import Clock, LiveServerError, SystemClock
@@ -44,30 +49,40 @@ from .compose import activity_record
 from .environment import load_settings
 from .live_setup import SetupLines, setup_lines
 from .live_token import TOKEN_FILE, TokenStore
-from .settings import LIVE_SERVER_PORT, ActivityLog, SettingsStore, default_settings
+from .settings import LIVE_SERVER_PORT, ActivityLog, LiveServerSettings, SettingsStore, default_settings
 
 __all__ = ["LiveController", "LiveState", "LiveView"]
 
 _LOG = logging.getLogger(__name__)
 
 _OFF = "Off. No other AI can reach the stage."
-_PORT_HINT = 'The port is "port" in "live_server", in the settings file. Then turn this off and on.'
+_PORT_IN_THE_WINDOW = "Choose another port: press the gear, and open the tab MCP."
+_PORT_IN_THE_FILE = (
+    'Choose another port in the settings file, "port" in "live_server", and start Omniverse again.'
+)
 _PAUSED = (
     f"The last {MAX_IN_A_ROW} questions brought no approval, so for {PAUSE_SECONDS / 60:g} minutes other AIs "
     "are refused without asking you."
+)
+_REFUSED_AI = (
+    "A program on this computer asked for the open stage with a token that is not the one of LM Chat, such "
+    "as an old one, and was refused. If it is an AI of yours, copy its lines again from the tab MCP of the "
+    "settings."
 )
 _REMEMBERED = "A change that you said no to is refused without asking you again."
 
 
 @dataclass(frozen=True, slots=True)
 class LiveState:
-    """What the section shows. ``clients`` and ``calls`` have one line for each.
+    """What the settings panel shows. ``clients`` and ``calls`` have one line for each.
 
     ``refusals`` says why other AIs are refused without a question, next to a button for
-    ``LiveController.ask_again``; empty when they are not.
+    ``LiveController.ask_again``; empty when they are not. ``on`` is what the user chose, and ``failed``
+    whether the server does not run all the same.
     """
 
     on: bool
+    failed: bool
     status: str
     clients: tuple[str, ...]
     calls: tuple[str, ...]
@@ -80,7 +95,7 @@ class LiveView(QuestionView, Protocol):
     """What the controller tells the window. All calls happen on the main thread."""
 
     def show_live(self, state: LiveState) -> None:
-        """Show ``state`` in the section."""
+        """Say whether other AIs can reach the stage. The settings panel shows the rest of ``state``."""
         ...
 
 
@@ -117,8 +132,13 @@ class LiveController:
         self._restart = False  # the running server has an old token
         self._error = ""  # why the server is not running although it is on
         self._note = ""  # what else went wrong
+        self._told_of_token = False  # since the server started
         self._token: str | None = None  # only while the user looks at it
         self._closed = False
+        self.on_change: Callable[[], None] | None = None
+        """Called when ``state`` may be another one, for the settings panel, which shows it too."""
+        self.on_notice: Callable[[str], None] | None = None
+        """Called with what the user has to know at once, for the chat."""
 
     # ------------------------------------------------------------------ for the window
 
@@ -139,10 +159,11 @@ class LiveController:
 
     @property
     def state(self) -> LiveState:
-        """What the section shows now."""
+        """What there is to show now."""
         address = self.url or f"http://{LOOPBACK}:{self._port}{PATH}"
         return LiveState(
             self._on,
+            self._on and bool(self._error),
             "\n".join(line for line in (self._status(), self._note) if line),
             self._host.clients if self._server else (),
             self._host.calls,
@@ -182,6 +203,19 @@ class LiveController:
             _LOG.warning("LM Chat could not save that the MCP server is %s: %s", "on" if on else "off", error)
             self._note = f"This could not be saved, so the next Omniverse starts with the old choice: {error}"
         self._turn(on=on)
+
+    def follow(self, wanted: LiveServerSettings) -> None:
+        """The user turned the server on or off, or gave it another port, and the settings file has it.
+
+        Only for a click of the user, as ``switch``. With another port, a server that runs starts again there,
+        and every AI needs the new address.
+        """
+        if self._closed:
+            return
+        self._note = ""
+        self._restart = self._restart or wanted.port != self._port
+        self._port = wanted.port
+        self._turn(on=wanted.enabled)
 
     def ask_again(self) -> None:
         """The user wants to be asked again about what they said no to."""
@@ -225,6 +259,7 @@ class LiveController:
         self._closed = True
         self._host.questions.close()
         self._view = None
+        self.on_change = self.on_notice = None
         self._token = None
         self._on = False
         return self._follow()
@@ -263,15 +298,22 @@ class LiveController:
     async def _open(self) -> None:
         self._restart = False  # before the token is read: a newer one starts the server again
         self._host.forget()
+        self._told_of_token = False
         try:
             self._record = self._new_record()
             token = self._tokens().read_or_make()
             server = LiveServer(
-                self._host, token=token, port=self._port, limits=self._limits, clock=self._clock
+                self._host,
+                token=token,
+                port=self._port,
+                limits=self._limits,
+                clock=self._clock,
+                on_wrong_token=self._wrong_token,
             )
             await server.start()
         except LiveServerError as error:
-            self._error = f"{error} {_PORT_HINT}"
+            hint = _PORT_IN_THE_FILE if self._view is None else _PORT_IN_THE_WINDOW
+            self._error = f"{error} {hint}"
         except ConfigError as error:
             self._error = f"The token of the server: {error}"
         except Exception:
@@ -282,6 +324,7 @@ class LiveController:
             _LOG.info("LM Chat serves the open stage to other AIs at %s", server.url)
             return
         _LOG.warning("the MCP server for the open stage is not running: %s", self._error)
+        self._notice(f"Other AIs cannot reach the open stage: their server is not running. {self._error}")
 
     def _new_record(self) -> CallObserver | None:
         """What writes the line of each call, as the settings and the environment say."""
@@ -294,6 +337,16 @@ class LiveController:
     def _call_ended(self, report: CallReport) -> None:
         if self._record is not None:
             self._record(report)
+        outcome = report.outcome
+        result = ToolResult("", outcome.call.name, outcome.text, is_error=outcome.kind is not OutcomeKind.OK)
+        if text := halfway_text(result):
+            self._notice(f"Another AI: {text[:1].lower()}{text[1:]}")
+
+    def _wrong_token(self) -> None:
+        """A client was refused. Once is enough: it can try again all day, and any program can do it."""
+        if not self._told_of_token:
+            self._told_of_token = True
+            self._notice(_REFUSED_AI)
 
     def _tokens(self) -> TokenStore:
         """The file of the token. Raises NoHomeError."""
@@ -315,11 +368,16 @@ class LiveController:
             return ""
         return _PAUSED if self.questions.paused_for > 0 else _REMEMBERED
 
+    def _notice(self, text: str) -> None:
+        if self.on_notice is not None:
+            self.on_notice(text)
+
     def _show(self) -> None:
         """Boundary of the window: what it cannot show must not end a call, or the start of LM Chat."""
-        if self._view is None:
-            return
         try:
-            self._view.show_live(self.state)
+            if self._view is not None:
+                self._view.show_live(self.state)
+            if self.on_change is not None:
+                self.on_change()
         except Exception:
             _LOG.exception("LM Chat could not update the section for other AIs")

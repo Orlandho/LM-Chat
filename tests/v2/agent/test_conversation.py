@@ -175,6 +175,50 @@ def test_every_form_of_a_conversation_is_valid_and_tells_every_change(seed: int)
         assert sizes[0] > sizes[1] >= sizes[2]
 
 
+def _edited(rng: random.Random, history: Messages) -> Messages:
+    """``history`` as somebody can leave the file: calls and results gone or twice, texts empty."""
+    messages: list[Message] = []
+    for message in history:
+        kind = rng.randrange(4)
+        if message.role is Role.USER:
+            messages.append(replace(message, content=" \n") if kind == 0 else message)
+        elif kind:
+            messages += (message, message) if kind == 1 and message.tool_result else (message,)
+    return tuple(messages)
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_a_chat_that_was_edited_by_hand_gives_a_valid_request(seed: int) -> None:
+    rng = random.Random(seed)  # noqa: S311 - not for security
+    history = _edited(rng, tuple(m for _ in range(8) for m in _random_turn(rng, [])))
+    for fit in STEPS:
+        messages = conversation(history, NOW, fit, EFFECTS)
+        _assert_valid(messages)
+        assert all(m.content.strip() for m in messages if m.role is Role.USER)
+
+
+def test_the_work_for_the_calls_of_an_imported_chat_grows_with_their_number_only() -> None:
+    """One answer can have thousands of them there, and each request looks for their results."""
+    compared = 0
+
+    class Id(str):
+        __slots__ = ()
+        __hash__ = str.__hash__
+
+        def __eq__(self, other: object) -> bool:
+            nonlocal compared
+            compared += 1
+            return str.__eq__(self, other)
+
+    count = 300
+    calls = tuple(ToolCall(Id(f"c{i}"), "read", "{}") for i in range(count))
+    results = [Message.tool(ToolResult(Id(call.id), "read", call.id)) for call in reversed(calls)]
+    history = (Message.user("q"), Message.assistant("", calls), *results)
+    messages = conversation(history, NOW, Fit(), EFFECTS)
+    _assert_valid(messages)
+    assert compared < 20 * count
+
+
 @pytest.mark.parametrize("turns", [1, 200, 20_000])
 @pytest.mark.parametrize("length", [1, 100_000])
 def test_the_outline_of_any_history_is_bounded(turns: int, length: int) -> None:

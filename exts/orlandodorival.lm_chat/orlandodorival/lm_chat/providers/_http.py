@@ -13,22 +13,26 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 from collections.abc import AsyncGenerator, Iterable, Mapping
 from contextlib import aclosing
+from dataclasses import replace
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from http import HTTPStatus
 from typing import Any, Protocol, cast
 from urllib.parse import urljoin, urlsplit
 
 import aiohttp
 
-from ..domain.errors import ProviderError, ProviderErrorKind
+from ..domain.errors import ProviderError, ProviderErrorCause, ProviderErrorKind
 from ..domain.events import Done, StreamError, StreamEvent, Usage
 from ..domain.redaction import redact, url_secrets
 from ..domain.values import JsonObject
 from ._proxy import Proxy, ProxyError, proxy_for
 from ._sse import SseEvent, SseProtocolError, iter_sse
-from .base import ProviderConfig
+from .base import CUT_OFF, ProviderConfig
 
 _LOG = logging.getLogger(__name__)
 
@@ -88,6 +92,10 @@ _CONTEXT_MARKERS = (
 _REFUSAL_CODES = ("content_filter", "invalid_prompt")
 _REFUSAL_TEXT = "invalid prompt: your prompt was flagged as potentially violating our usage policy"
 
+# LM Studio says with 400, and not with 404, that it does not have the model, or that none is loaded:
+# https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/619 (read on 2026-12-30).
+_NO_SUCH_MODEL = "model_not_found"
+
 # Gemini answers an invalid key with 400 (https://firebase.google.com/docs/ai-logic/error-codes)
 # or 401 (seen live), so the status alone is not enough.
 _INVALID_KEY_MARKERS = ("api key not valid", "api_key_invalid")
@@ -95,13 +103,19 @@ _INVALID_KEY_MARKERS = ("api key not valid", "api_key_invalid")
 # A 429 can also mean that a spend cap or the balance is used up; waiting a moment does not
 # help then. The codes are from https://platform.claude.com/docs/en/api/errors and
 # https://developers.openai.com/api/docs/guides/error-codes. Gemini documents no code for
-# it, so the last ones match the wording; a wrong match only means no retry.
-_MONEY_MARKERS = (
+# it, so the others match the wording.
+_MONEY_CODES = (
     "enforced_spend_limit_reached",
     "insufficient_quota",
     "credit_balance_exhausted",
     "spend_limit_exceeded",
     "organization_usage_limit_exceeded",
+    # Anthropic, 400: "Your credit balance is too low to access the Anthropic API."
+    "credit balance is too low",
+)
+# A server that does not accept a request can quote it, with what the user wrote. So these count only where
+# the request itself was fine.
+_MONEY_MARKERS = (
     "spend cap",
     "spending cap",
     "spend limit",
@@ -110,6 +124,27 @@ _MONEY_MARKERS = (
     "prepaid credits",
     "prepayment credits",
 )
+
+# The model cannot call tools, and every message of LM Chat offers some. Nobody has a code for it, so these
+# match the wording: Ollama, 400, "... does not support tools"; Gemini and Vertex AI, 400, "Function calling
+# is not enabled for ..." and "... does not support function calling"; OpenRouter, 404, "No endpoints found
+# that support tool use" and "... that support the provided 'tool_choice' value"
+# (https://github.com/BerriAI/litellm/issues/61835); vLLM, 400, '"auto" tool choice requires
+# --enable-auto-tool-choice ...' (https://github.com/anomalyco/opencode/issues/35432). Read on 2026-12-30.
+_NO_TOOLS_MARKERS = (
+    "does not support tool",
+    "does not support function call",
+    "function calling is not enabled",
+    "found that support tool use",
+    "support the provided 'tool_choice'",
+    "requires --enable-auto-tool-choice",
+)
+_MAY_BE_ABOUT_TOOLS = (ProviderErrorKind.BAD_REQUEST, ProviderErrorKind.NOT_FOUND)
+# OpenAI knows the key, and the key may not do this. Its code is ``missing_scope``, and the text "Missing
+# scopes: api.model.read". It comes with 401 or with 403 (https://community.openai.com/t/760242 and
+# https://community.openai.com/t/1371602, read on 2026-12-31).
+_NOT_ALLOWED_MARKERS = ("missing_scope", "missing scopes:")
+_ENDED = "stream ended before"  # the adapters say it of bytes that end without the end of the answer
 _STATUS = re.compile(r"[45][0-9]{2}")  # some servers put the HTTP status in ``error.code``
 _SECONDS = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,9})?")
 
@@ -132,6 +167,7 @@ class HttpFailure(Exception):
         self.retryable = retryable
         self.usage: Usage | None = None  # set by a parser that rejects a finished response
         self.retry_after_s: float | None = None
+        self.cause: ProviderErrorCause | None = None
 
 
 def protocol_failure(message: str) -> HttpFailure:
@@ -159,12 +195,19 @@ def to_stream_error(failure: HttpFailure) -> StreamError:
         retryable=failure.retryable,
         usage=failure.usage,
         retry_after_s=failure.retry_after_s,
+        cause=failure.cause,
     )
 
 
 def to_provider_error(failure: HttpFailure) -> ProviderError:
     """Convert a failure into the exception raised by ``list_models``."""
-    return ProviderError(failure.kind, failure.message, status=failure.status, retryable=failure.retryable)
+    return ProviderError(
+        failure.kind,
+        failure.message,
+        status=failure.status,
+        retryable=failure.retryable,
+        cause=failure.cause,
+    )
 
 
 def parse_event_json(data: str) -> JsonObject:
@@ -233,8 +276,11 @@ def failure_from_error_payload(error: object, secrets: tuple[str, ...]) -> HttpF
         kind, retryable = ProviderErrorKind.SERVER, True
     else:
         kind, retryable = ProviderErrorKind.UNKNOWN, False
-    retryable = retryable and not _is_out_of_money(json.dumps(obj))
-    return HttpFailure(kind, text or "the server reported an error mid-stream", retryable=retryable)
+    cause = _cause(kind, json.dumps(obj))
+    retryable = retryable and cause is not ProviderErrorCause.NO_CREDIT
+    failure = HttpFailure(kind, text or "the server reported an error mid-stream", retryable=retryable)
+    failure.cause = cause
+    return failure
 
 
 def secrets_of(config: ProviderConfig) -> tuple[str, ...]:
@@ -263,19 +309,45 @@ def looks_like_invalid_key(text: str) -> bool:
     return any(marker in lowered for marker in _INVALID_KEY_MARKERS)
 
 
-def _is_out_of_money(body: str) -> bool:
-    """True when an error body says that a spend cap or the balance is used up."""
+def _cause(kind: ProviderErrorKind, body: str) -> ProviderErrorCause | None:
+    """What an error body says beyond ``kind`` (``ProviderErrorCause``)."""
     lowered = body.lower()
-    return any(marker in lowered for marker in _MONEY_MARKERS)
+    words = _MONEY_CODES if kind is ProviderErrorKind.BAD_REQUEST else (*_MONEY_CODES, *_MONEY_MARKERS)
+    if any(marker in lowered for marker in words):
+        return ProviderErrorCause.NO_CREDIT
+    if kind is ProviderErrorKind.AUTH and any(marker in lowered for marker in _NOT_ALLOWED_MARKERS):
+        return ProviderErrorCause.NOT_ALLOWED
+    if kind in _MAY_BE_ABOUT_TOOLS and any(marker in lowered for marker in _NO_TOOLS_MARKERS):
+        return ProviderErrorCause.NO_TOOLS
+    return None
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _seconds_until(date: str) -> float | None:
+    """The whole seconds until an HTTP date, rounded up. None for a past date or text that is not a date."""
+    try:
+        when = parsedate_to_datetime(date)
+    except (ValueError, OverflowError):
+        return None
+    if when.tzinfo is None:  # the old asctime format has no zone; HTTP dates are in UTC
+        when = when.replace(tzinfo=UTC)
+    seconds = math.ceil((when - _utc_now()).total_seconds())
+    return float(seconds) if seconds > 0 else None
 
 
 def _retry_after(header: str, body: str) -> float | None:
     """The wait in seconds from ``Retry-After``, or from a ``google.rpc.RetryInfo`` in a Gemini body.
 
-    That one looks like ``"retryDelay": "37s"``. A date in the header is ignored.
+    That one looks like ``"retryDelay": "37s"``. The header holds seconds or a date.
     """
     if _SECONDS.fullmatch(header):
         return float(header)
+    wait = _seconds_until(header)
+    if wait is not None:
+        return wait
     try:
         parsed: object = json.loads(body)
     except (ValueError, RecursionError):
@@ -297,7 +369,7 @@ def failure_from_status(
     """Classify a non-2xx response (table in the work breakdown, piece (a)).
 
     ``retry_after`` and ``should_retry`` are the ``Retry-After`` and ``x-should-retry``
-    headers. A wait in seconds also goes into the message; "false" means no retry.
+    headers. The wait also goes into the message; "false" means no retry.
     """
     if status < HTTPStatus.BAD_REQUEST:  # a redirect; its body can hold a full URL, so it is not shown
         text = f"HTTP {status}: the server sent a redirect, which is not followed; check the base URL"
@@ -311,17 +383,21 @@ def failure_from_status(
         broken = status >= HTTPStatus.INTERNAL_SERVER_ERROR  # includes Anthropic 529 (overloaded)
         if status == HTTPStatus.BAD_REQUEST and looks_like_refusal(_error_in(body)):
             kind = ProviderErrorKind.REFUSAL
+        elif status == HTTPStatus.BAD_REQUEST and as_dict(_error_in(body)).get("code") == _NO_SUCH_MODEL:
+            kind = ProviderErrorKind.NOT_FOUND
         elif looks_like_context_overflow(_blamed_part(body) if broken else body, outright=broken):
             # With a 5xx too: LM Studio can wrap this error in a 500, which would be sent again as it
             # is and fail again (a third party says so: https://kingy.ai/ai-fix-finder/fix-lmstudio-context-500/).
             kind = ProviderErrorKind.CONTEXT_LENGTH
         else:
             kind = ProviderErrorKind.SERVER if broken else ProviderErrorKind.BAD_REQUEST
-    retryable = kind in _RETRYABLE and should_retry.lower() != "false" and not _is_out_of_money(body)
+    cause = ProviderErrorCause.NO_CREDIT if status == HTTPStatus.PAYMENT_REQUIRED else _cause(kind, body)
+    may_retry = should_retry.lower() != "false" and cause is not ProviderErrorCause.NO_CREDIT
     wait = _retry_after(retry_after, body)
     note = "" if wait is None else f" (retry after {wait:g} s)"
+    retryable = kind in _RETRYABLE and may_retry
     failure = HttpFailure(kind, f"HTTP {status}{note}{suffix}", status=status, retryable=retryable)
-    failure.retry_after_s = wait
+    failure.retry_after_s, failure.cause = wait, cause
     return failure
 
 
@@ -534,14 +610,30 @@ class HttpClient:
         Raises:
             HttpFailure: transport failure, non-2xx status, or a body that is not a JSON object.
         """
+        return await self._json("GET", path, params=params)
+
+    async def post_json(self, path: str, body: JsonObject) -> JsonObject:
+        """POST ``body`` as JSON and return the JSON object that comes back whole. Raises as ``get_json``."""
+        return await self._json("POST", path, data=json.dumps(body))
+
+    async def _json(
+        self, method: str, path: str, params: Mapping[str, str] | None = None, data: str | None = None
+    ) -> JsonObject:
         timeout = aiohttp.ClientTimeout(
             total=self._config.request_timeout_s, connect=self._config.connect_timeout_s
         )
-        headers = {"Accept": "application/json", **self._headers}
+        content_type = {} if data is None else {"Content-Type": "application/json"}
+        headers = {**content_type, "Accept": "application/json", **self._headers}
         routed = self._routed(headers)
         try:
-            async with self._get_session().get(
-                self.url(path), params=params, timeout=timeout, allow_redirects=False, **routed
+            async with self._get_session().request(
+                method,
+                self.url(path),
+                params=params,
+                data=data,
+                timeout=timeout,
+                allow_redirects=False,
+                **routed,
             ) as response:
                 if response.status >= HTTPStatus.MULTIPLE_CHOICES:
                     raise await self._status_failure(response)
@@ -620,12 +712,14 @@ async def stream_events(
     ``CancelledError`` and early close release the connection and propagate.
     """
     response: aiohttp.ClientResponse | None = None
-    fully_read = False
+    fully_read = began = False
     generation = http.generation
     try:
         response = await http.open_stream(path, body)
+        began = response.content_type == "text/event-stream"  # else it may be no server of models
         async with aclosing(iter_sse(response.content.iter_any())) as events:
             async for sse in events:
+                began = True
                 for event in parser.feed(sse):
                     yield event
                     if isinstance(event, Done | StreamError):
@@ -637,7 +731,9 @@ async def stream_events(
         if http.generation != generation:
             yield StreamError(ProviderErrorKind.NETWORK, "the provider was closed during the request")
         else:
-            yield to_stream_error(_failure_of(exc, config))
+            error = to_stream_error(_failure_of(exc, config))
+            lost = began and (_ENDED in error.message or not isinstance(exc, HttpFailure | SseProtocolError))
+            yield _cut_off(error) if lost else error
     finally:
         if response is not None:
             http.forget(response)
@@ -645,6 +741,11 @@ async def stream_events(
                 response.release()
             else:
                 response.close()
+
+
+def _cut_off(error: StreamError) -> StreamError:
+    """``error``, which ended an answer that had begun, with words that say so (``was_cut_off``)."""
+    return replace(error, message=f"{CUT_OFF}: {error.message}")
 
 
 def _failure_of(exc: Exception, config: ProviderConfig) -> HttpFailure:

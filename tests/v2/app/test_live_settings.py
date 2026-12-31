@@ -83,12 +83,6 @@ def test_it_is_off_without_a_file_and_in_files_from_before(store: SettingsStore)
     assert store.live_server() == store.load().live_server == OFF
 
 
-def test_save_keeps_it(store: SettingsStore) -> None:
-    settings = replace(default_settings(), live_server=LiveServerSettings(enabled=True, port=5000))
-    store.save(settings)
-    assert store.load() == settings
-
-
 def test_the_switch_makes_a_file_that_keeps_the_defaults(store: SettingsStore) -> None:
     assert store.switch_live_server(on=True) == ON
     assert written(store) == {"schema_version": 2, "live_server": {"enabled": True, "port": 28411}}
@@ -134,17 +128,18 @@ def test_the_switch_changes_nothing_else_of_the_file(store: SettingsStore) -> No
 
 def test_the_switch_does_not_turn_python_on(store: SettingsStore) -> None:
     """The field twice is off. Writing only the last one back would turn it on."""
-    write(store, '{"allow_python_in_kit": false, "allow_python_in_kit": true, "schema_version": 2}')
-    assert store.load().allow_python_in_kit is False
-    store.switch_live_server(on=True)
-    assert store.load().allow_python_in_kit is False
-    assert written(store)["allow_python_in_kit"] is False
+    for name in ("allow_python_in_kit", "allow_python"):
+        write(store, f'{{"{name}": false, "{name}": true, "schema_version": 2}}')
+        for _ in range(2):
+            assert not store.load().allow_python
+            store.switch_live_server(on=True)
+        assert written(store)[name] is False
 
 
 def test_the_switch_works_in_a_file_with_the_usual_comma_missing(store: SettingsStore) -> None:
-    write(store, '{"allow_python_in_kit": true "schema_version": 2}')
+    write(store, '{"allow_python_in_kit": false "schema_version": 2}')
     store.switch_live_server(on=True)
-    assert (store.load().allow_python_in_kit, store.load().live_server) == (True, ON)
+    assert (store.load().allow_python, store.load().live_server) == (False, ON)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows makes links only for an administrator")

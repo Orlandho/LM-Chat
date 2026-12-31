@@ -234,7 +234,7 @@ def test_a_file_that_is_not_ours_or_is_newer_stays_where_it_is(tmp_path: Path) -
     (tmp_path / "newer.jsonl").write_text('{"schema_version": 4}\n?\n', encoding="utf-8")
     (tmp_path / "notes.jsonl").write_text('{"note": 1}\n', encoding="utf-8")
     store = HistoryStore(tmp_path)
-    assert store.scan() == SessionScan((), unreadable=("newer.jsonl", "notes.jsonl"))
+    assert store.scan() == SessionScan((), unreadable=("newer.jsonl",))
     with pytest.raises(ConfigError, match="newer version of LM-Chat") as error:
         store.load("newer")
     assert not isinstance(error.value, CorruptFileError)
@@ -861,9 +861,9 @@ def test_a_missing_or_damaged_index_changes_nothing(tmp_path: Path, damage: str)
         "empty": b"",
         "cut": good[: len(good) // 2],
         "not ours": b"[1, 2]",
-        "version": good.replace(b'"version": 1', b'"version": 2'),
+        "version": good.replace(b'"version": 2', b'"version": 1'),
         "title": good.replace(b"Question 0", b"Question 9"),
-        "entry": json.dumps({"version": 1, "check": check, "files": entry}).encode("ascii"),
+        "entry": json.dumps({"version": 2, "check": check, "files": entry}).encode("ascii"),
     }
     if damage == "missing":
         index.unlink()

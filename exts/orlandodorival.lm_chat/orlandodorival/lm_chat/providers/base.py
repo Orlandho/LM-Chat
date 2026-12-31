@@ -4,18 +4,27 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import re
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from ipaddress import ip_address
 from typing import Protocol
 from urllib.parse import urlsplit
 
-from ..domain.events import StreamEvent
+from ..domain.errors import ProviderError
+from ..domain.events import StreamError, StreamEvent
 from ..domain.messages import Message, Role
 from ..domain.tools import ToolChoice, ToolChoiceMode, ToolSpec
 
 ASSUMED_WINDOW = 32_000
 """Tokens. A model with less refuses what is too long for it, and the request then goes shorter."""
+CUT_OFF = "the answer was cut off"
+"""How the text of a ``StreamError`` starts that ended an answer which had begun (``was_cut_off``)."""
+_LM_STUDIO_VARIANT = re.compile(r"@[^/@]*$|:\d+$")
+"""How LM Studio marks one of several files of a model, or one of several times that it is loaded."""
+_USUAL_PORTS = {"http": 80, "https": 443}
+_OWN_NAMES = (".localhost", ".local", ".lan", ".internal", ".home.arpa")
 
 
 class ProviderKind(StrEnum):
@@ -42,6 +51,46 @@ def redact_url(url: str) -> str:
         host = f"[{host}]"  # IPv6 literal
     netloc = f"{host}:{port}" if port else host
     return f"{parts.scheme}://{netloc}{parts.path}"
+
+
+def server_origin(url: str) -> str:
+    """The server of an http(s) ``url`` as ``scheme://host[:port]``, without the usual port; "" if not valid.
+
+    Two addresses with the same origin reach the same server, which is what a saved key is bound to. So a host
+    with a character that another reader of the address could take for its end counts as not valid.
+    """
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
+        return ""
+    if parts.scheme not in _USUAL_PORTS or not host or not all(c.isalnum() or c in "-._:" for c in host):
+        return ""
+    if ":" in host:
+        host = f"[{host}]"  # IPv6 literal
+    return f"{parts.scheme}://{host}" + ("" if port in (None, _USUAL_PORTS[parts.scheme]) else f":{port}")
+
+
+def was_cut_off(error: ProviderError | StreamError) -> bool:
+    """Whether ``error`` ended an answer that had begun, so its server was there and has the model."""
+    return error.message.startswith(CUT_OFF)
+
+
+def is_own_server(url: str) -> bool:
+    """Whether ``url`` is a server of the user or of their network, and not one of the internet.
+
+    By its name only, so that nobody is asked: this computer, a private address, or a name that no public
+    server has, as ``gpu`` or ``gpu.local``.
+    """
+    try:
+        host = (urlsplit(url).hostname or "").rstrip(".").lower()
+    except ValueError:
+        return False
+    try:
+        address = ip_address(host.partition("%")[0])
+    except ValueError:
+        return bool(host) and ("." not in host or host.endswith(_OWN_NAMES))
+    return address.is_loopback or address.is_private or address.is_link_local
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -78,11 +127,42 @@ class ProviderConfig:
 
 @dataclass(frozen=True, slots=True)
 class ModelInfo:
-    """One entry of the provider model catalog."""
+    """One entry of the provider model catalog.
+
+    ``in_lm_studio`` and ``in_ollama``: it says that the server is that program.
+    """
 
     id: str
     display_name: str | None = None
     context_length: int | None = None
+    in_lm_studio: bool = False
+    in_ollama: bool = False
+
+
+def is_listed(models: Sequence[ModelInfo], model: str) -> bool:
+    """Whether ``model`` is one of ``models``, by any of the names that its server takes for it."""
+    name = model.casefold()
+    names = {entry.id.casefold() for entry in models}
+    if name in names or f"{name}:latest" in names:  # Ollama adds that tag to a name without one
+        return True
+    if not any(entry.in_lm_studio for entry in models):
+        return False
+    return _short_name(name) in {_short_name(other) for other in names}
+
+
+def _short_name(name: str) -> str:
+    """``name`` in LM Studio without its author, and without what tells one copy from another."""
+    return _LM_STUDIO_VARIANT.sub("", name).rpartition("/")[2]
+
+
+def is_another_model(answered: str, asked: str) -> bool:
+    """Whether LM Studio answered with another model than the one that was asked for, for certain.
+
+    It answers any name with the model that it has loaded, if that is the only one, and says its name. That
+    can be longer or shorter than the one asked for, as that of a file is.
+    """
+    one, other = _short_name(answered.casefold()), _short_name(asked.casefold())
+    return not (one.startswith(other) or other.startswith(one))
 
 
 @dataclass(frozen=True, slots=True)

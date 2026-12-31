@@ -1,0 +1,89 @@
+#usda 1.0
+(
+    endTimeCode = 100
+    metersPerUnit = 0.01
+    startTimeCode = 0
+    timeCodesPerSecond = 60
+    upAxis = "Y"
+)
+
+def "World"
+{
+    def PhysicsScene "PhysicsScene"
+    {
+    }
+
+    def Cube "Ground" (
+        prepend apiSchemas = ["PhysicsCollisionAPI"]
+    )
+    {
+    }
+
+    def Cube "Domino1" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsRigidBodyAPI"]
+    )
+    {
+        float3[] extent = [(-1, -1, -1), (1, 1, 1)]
+        double3 xformOp:rotateXYZ = (0, 0, 0)
+        double3 xformOp:scale = (20, 100, 50)
+        double3 xformOp:translate = (10, 50, 25)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Cube "Domino2" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsRigidBodyAPI"]
+    )
+    {
+        float3[] extent = [(-1, -1, -1), (1, 1, 1)]
+        double3 xformOp:rotateXYZ = (0, 0, 0)
+        double3 xformOp:scale = (20, 100, 50)
+        double3 xformOp:translate = (90, 50, 25)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Cube "Domino3" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsRigidBodyAPI"]
+    )
+    {
+        float3[] extent = [(-1, -1, -1), (1, 1, 1)]
+        double3 xformOp:rotateXYZ = (0, 0, 0)
+        double3 xformOp:scale = (20, 100, 50)
+        double3 xformOp:translate = (170, 50, 25)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Cube "Domino4" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsRigidBodyAPI"]
+    )
+    {
+        float3[] extent = [(-1, -1, -1), (1, 1, 1)]
+        double3 xformOp:rotateXYZ = (0, 0, 0)
+        double3 xformOp:scale = (20, 100, 50)
+        double3 xformOp:translate = (250, 50, 25)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Cube "Domino5" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsRigidBodyAPI"]
+    )
+    {
+        float3[] extent = [(-1, -1, -1), (1, 1, 1)]
+        double3 xformOp:rotateXYZ = (0, 0, 0)
+        double3 xformOp:scale = (20, 100, 50)
+        double3 xformOp:translate = (330, 50, 25)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Cube "Ramp"
+    {
+        float3[] extent = [(-1, -1, -1), (1, 1, 1)]
+        double3 xformOp:rotateXYZ = (0, 0, 0)
+        double3 xformOp:scale = (50, 23.299999237060547, 10)
+        double3 xformOp:translate = (-65, 61.65, 25)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    }
+
+    def Sphere "Ball"
+    {
+    }
+}

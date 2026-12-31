@@ -21,7 +21,7 @@ sudo PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install \
   https://github.com/Orlandho/LM-Chat/releases/download/vX.Y.Z/omni_lm_chat-X.Y.Z-py3-none-any.whl
 ```
 
-- **Newest code,** or before 2.1.0 is out: `git+https://github.com/Orlandho/LM-Chat.git@develop` in place
+- **Newest code,** not released yet: `git+https://github.com/Orlandho/LM-Chat.git@develop` in place
   of the address. It needs `git`.
 - **Only for you,** without `sudo`: leave out the two `PIPX_` variables. The commands are then in
   `~/.local/bin`, which may not be in the `PATH` of a service or of SSH: write their full path there.
@@ -90,10 +90,11 @@ tried with the client of the MCP Python SDK, not yet with Claude Desktop or Clau
 
 **Whoever can start the server has the rights of its user:** it opens any scene that this user can read.
 Keep it behind SSH, and do not put a program in front of it that opens a port. For somebody who only needs
-one scene, use a key that can only start this command, in `~/.ssh/authorized_keys` on the server:
+one scene, use a key that can only start this command, in `~/.ssh/authorized_keys` on the server. With
+`--read-only` it stays so whatever the [settings file](MCP_SERVER.md#for-a-usd-file) of that user says:
 
 ```text
-restrict,command="/usr/local/bin/lmchat-mcp --stage /srv/scenes/scene.usda" ssh-ed25519 AAAA... name
+restrict,command="/usr/local/bin/lmchat-mcp --stage /srv/scenes/scene.usda --read-only" ssh-ed25519 AAAA... name
 ```
 
 ## Run the command line as a service
@@ -154,7 +155,9 @@ journalctl -u lm-chat.service
 ```
 
 - The scene must be readable by every user, or by a group that you add with `SupplementaryGroups=`.
-- Nobody is there to approve changes, so they are denied. To let the model change a copy, add
+- Nobody is there to approve changes, so they are denied, unless the settings file has
+  [`stage_changes`](CONFIGURATION.md#stage-changes-without-asking) `approve-writes`: `--ask` in the command keeps them
+  denied then too. To let the model change a copy, add
   `StateDirectory=lm-chat` to the unit and
   `--approve-writes --save-as /var/lib/lm-chat/out.usda --overwrite` to the command.
 - A turn that fails makes the unit fail: see the [exit codes](CLI.md).

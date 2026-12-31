@@ -26,6 +26,7 @@ class UsdApi:
     Usd: ModuleType
     UsdGeom: ModuleType
     UsdShade: ModuleType
+    UsdLux: ModuleType
     Sdf: ModuleType
     Gf: ModuleType
     Tf: ModuleType
@@ -34,6 +35,7 @@ class UsdApi:
     network: ModuleType
     read: ModuleType
     values: ModuleType
+    before: ModuleType
     gateway: ModuleType
 
     def new_world(self) -> Any:  # noqa: ANN401 - a pxr Usd.Stage; pxr has no stubs
@@ -72,6 +74,7 @@ def usd(_real_usd: usd_runtime.UsdRuntime) -> UsdApi:
         Usd=module("pxr.Usd"),
         UsdGeom=module("pxr.UsdGeom"),
         UsdShade=module("pxr.UsdShade"),
+        UsdLux=module("pxr.UsdLux"),
         Sdf=module("pxr.Sdf"),
         Gf=module("pxr.Gf"),
         Tf=module("pxr.Tf"),
@@ -80,5 +83,6 @@ def usd(_real_usd: usd_runtime.UsdRuntime) -> UsdApi:
         network=module("orlandodorival.lm_chat.scene.usd_network"),
         read=module("orlandodorival.lm_chat.scene.usd_read"),
         values=module("orlandodorival.lm_chat.scene.usd_values"),
+        before=module("orlandodorival.lm_chat.scene.usd_before"),
         gateway=module("orlandodorival.lm_chat.scene.usd_gateway"),
     )

@@ -20,20 +20,31 @@ either, for the same reason: ``report_unsaved`` says how many changes are lost.
 An existing file other than the stage file is replaced only with ``--overwrite`` (the
 option, or ``/save --overwrite FILE``), or when this session wrote it and nothing else
 has changed it since.
+
+Before each message the console calls ``before_turn``, with which ``cli.main`` looks whether the settings
+changed (LMCHAT-126). If it raises, the message is not sent, and the object ``not_sent`` of ``--json`` has it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from enum import Enum
 from pathlib import Path
 from typing import Any, TextIO, TypeVar
 
-from ..agent.events import AgentEvent, ToolCallFinished, ToolCallStarted, TurnEndReason
+from ..agent.events import (
+    AgentEvent,
+    ToolCallFinished,
+    ToolCallStarted,
+    TurnEndReason,
+    TurnFinished,
+    halfway_text,
+)
 from ..app.status import AgentStatus, ModelState
 from ..domain.errors import LMChatError, SceneError
+from ..domain.messages import Role
 from ..domain.tools import ToolEffect
 from ..domain.values import JsonValue
 from ..scene.stopping import UnsavedChanges, changes_were
@@ -44,13 +55,14 @@ from .session import StageSession
 from .terminal import LineReader
 
 T = TypeVar("T")
+BeforeTurn = Callable[[], Coroutine[Any, Any, None]]
 
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
 EXIT_INCOMPLETE = 3
 """A ``--prompt`` turn used up a budget (even if the model then answered), or ended with a tool
-call written as text instead of an answer."""
+call written as text instead of an answer, or said and did nothing at all."""
 EXIT_INTERRUPTED = 130
 
 HELP_TEXT = """\
@@ -68,7 +80,7 @@ class TurnOutcome(Enum):
     """How a turn ended, from the CLI's point of view."""
 
     ANSWERED = "answered"
-    INCOMPLETE = "incomplete"  # a budget ran out, or a tool call written as text
+    INCOMPLETE = "incomplete"  # a budget ran out, a tool call written as text, or nothing at all
     FAILED = "failed"
     INTERRUPTED = "interrupted"
 
@@ -87,6 +99,7 @@ class _Mark(Enum):
 
 OVERWRITE_FLAG = "--overwrite"
 PROMPT = "\nyou> "
+_SLOW = "[The model has sent nothing for a while: it can be busy, or still loading. Ctrl-C ends the wait.]"
 _PYTHON_TOOL = "run_python"  # the only EXTERNAL tool that can change the stage
 _QUOTES = "\"'"
 
@@ -105,19 +118,33 @@ def _unquoted(text: str) -> str:
 _CONNECTION_TEXTS = {
     ModelState.CONNECTED: "connected",
     ModelState.NOT_CONNECTED: "not connected",
-    ModelState.UNKNOWN: "not known: its server gives no list of models",
+    ModelState.NO_MODEL: "not ready",
+    ModelState.UNKNOWN: "not known",
 }
 
 
 def status_text(status: AgentStatus) -> str:
     """``status`` for a person, one thing on each line."""
+    model = f"Model {one_line(status.model)}".rstrip()
     why = f" ({status.why})" if status.why else ""
-    servers = [f"{one_line(name)} {'runs' if runs else 'does not run'}" for name, runs in status.mcp_servers]
+    not_yet = status.mcp_servers_starting
+    servers = [
+        f"{one_line(name)} {'runs' if runs else 'is still starting' if name in not_yet else 'does not run'}"
+        for name, runs in status.mcp_servers
+    ]
     unsaved = {True: "yes", False: "no", None: "not known"}[status.unsaved_changes]
     return (
-        f"Model {one_line(status.model)}: {_CONNECTION_TEXTS[status.connection]}{why}\n"
+        f"{model}: {_CONNECTION_TEXTS[status.connection]}{why}\n"
         f"MCP servers: {', '.join(servers) or 'none'}\n"
         f"Changes not saved: {unsaved}"
+    )
+
+
+def _did_nothing(finished: TurnFinished) -> bool:
+    """Whether the turn has no text and no call of a tool: the model ended it at once."""
+    return not any(
+        message.role is not Role.USER and (message.content.strip() or message.tool_calls)
+        for message in finished.new_messages
     )
 
 
@@ -135,6 +162,7 @@ class Console:
         save_as: Path | None = None,
         overwrite: bool = False,
         prompt: str = PROMPT,
+        before_turn: BeforeTurn | None = None,
     ) -> None:
         self._session = session
         self._reader = reader
@@ -144,6 +172,7 @@ class Console:
         self._save_as = save_as
         self._overwrite = overwrite
         self._prompt_text = prompt
+        self._before_turn = before_turn
         self._written: dict[Path, tuple[int, int]] = {}  # files this session exported, with their stamps
         self._exported: tuple[str, Path] | None = None  # the content last exported, and where
         self._current: asyncio.Future[Any] | None = None
@@ -152,6 +181,8 @@ class Console:
         self._unsaved = UnsavedChanges()
         self._before_turns: list[int] = []  # ``_unsaved.made`` when each of those turns started
         self._can_change = False  # whether the running tool call can change the stage
+        self._told_slow = False  # in this turn
+        session.on_slow_answer = self._answer_is_slow
 
     # ------------------------------------------------------------------ Ctrl-C
 
@@ -189,10 +220,19 @@ class Console:
 
     # ------------------------------------------------------------------ turns
 
+    def _answer_is_slow(self) -> None:
+        """One line for a turn is enough: each of its requests can be slow."""
+        if not self._told_slow:
+            self._told_slow = True
+            self._sink.notice("model", _SLOW)
+
     async def turn(self, text: str) -> TurnOutcome:
         """Run one turn for ``text``; the sink prints it as it goes."""
+        if self._before_turn is not None and (outcome := await self._not_started(self._before_turn, text)):
+            return outcome
         self._marks.append(_Mark.NEUTRAL)
         self._before_turns.append(self._unsaved.made)
+        self._told_slow = False
         try:
             finished = await self._guarded(self._session.ask(text, self._handle))
         except _Interrupted:
@@ -208,18 +248,36 @@ class Console:
         if finished.reason is TurnEndReason.PROVIDER_ERROR:
             return TurnOutcome.FAILED
         self._marks[-1] = _Mark.ACCEPTED
-        if finished.no_answer or finished.reason is not TurnEndReason.COMPLETED:
+        if finished.no_answer or finished.reason is not TurnEndReason.COMPLETED or _did_nothing(finished):
             return TurnOutcome.INCOMPLETE
         return TurnOutcome.ANSWERED
+
+    async def _not_started(self, before_turn: BeforeTurn, text: str) -> TurnOutcome | None:
+        """Call ``before_turn``. None: the turn for ``text`` can start. Else how it ended."""
+        try:
+            await self._guarded(before_turn())
+        except _Interrupted:
+            self._sink.notice("not_sent", "[the message was not sent]", text=text)
+            return TurnOutcome.INTERRUPTED
+        except LMChatError as error:
+            message = f"lmchat: error: {str(error).rstrip('.')}. The message was not sent; send it again."
+            self._sink.notice("not_sent", message, text=text)
+            return TurnOutcome.FAILED
+        return None
 
     def _handle(self, event: AgentEvent) -> None:
         """Count the calls that changed the stage, and pass every event on."""
         if isinstance(event, ToolCallStarted):
             self._can_change = event.effect is ToolEffect.WRITE or event.call.name == _PYTHON_TOOL
         elif isinstance(event, ToolCallFinished):
-            if self._can_change and not event.result.is_error:
+            halfway = halfway_text(event.result)
+            if self._can_change and (halfway or not event.result.is_error):
                 self._unsaved.add()
             self._can_change = False  # a call that is refused finishes without having started
+            self._sink.handle(event)
+            if halfway:
+                self._sink.notice("error", f"[{halfway} /undo reverts the whole turn.]")
+            return
         self._sink.handle(event)
 
     async def run_prompts(self, prompts: Sequence[str]) -> int:

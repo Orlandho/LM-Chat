@@ -49,7 +49,8 @@ FILE_MODE = 0o600
 STALE_TEMP_AGE_S = 60.0  # a write takes milliseconds: an older temporary file was abandoned
 TAIL_BYTES = 4096  # how much of the end of a file ``FileEnd`` holds
 # The names write_atomic uses. Up to 2.0.1 they had no random part, and up to 2.0.2 all were ``.json``.
-_TEMP_NAME = re.compile(r"\..+\.(?:json|jsonl|cache)\.\d+(?:\.[0-9a-f]{32})?\.tmp")
+_TEMP_NAME = re.compile(r"\..+\.(?:json|jsonl|cache)\.\d+\.[0-9a-f]{32}\.tmp")
+_OLD_TEMP_NAME = re.compile(r"\..+\.json\.\d+\.tmp")
 
 
 class CorruptFileError(ConfigError):
@@ -121,10 +122,35 @@ def content_digest(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
+UNREADABLE = "unreadable"
+"""What ``file_digest`` gives for a file that is there and cannot be read now. No digest is like it."""
+
+
+def file_digest(path: Path) -> str | None:
+    """The digest of what ``path`` holds now, None if there is no file, or ``UNREADABLE``.
+
+    For who asks often whether a file changed: it logs nothing. Who reads the file next says what is wrong.
+    """
+    try:
+        return content_digest(retry_while_locked(path.read_bytes))
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return UNREADABLE
+
+
 def _reason(action: str, path: Path, exc: OSError) -> str:
     reason = exc.strerror or str(exc)
     _LOG.warning("cannot %s %s: %s", action, path, reason)
     return f"cannot {action} {path.name}: {reason}"
+
+
+def home_path(path: Path) -> str:
+    """``path`` for a text that hosts show: with ``~`` for the home folder, whose name can be the user's."""
+    try:
+        return f"~/{path.relative_to(Path.home()).as_posix()}"
+    except (ValueError, RuntimeError):  # elsewhere, or this user has no home folder
+        return str(path)
 
 
 def file_error(action: str, path: Path, exc: OSError) -> ConfigError:
@@ -336,19 +362,42 @@ def _take_back(path: Path, line: bytes, end: FileEnd) -> None:
             handle.truncate(end.size)
 
 
-def remove_stale_temp_files(directory: Path) -> int:
+def was_open_to_others(path: Path) -> bool:
+    """Whether the permissions let other users read or write the file, where they mean something.
+
+    If the file is of this user, it is closed to the others again. In Windows the folder of the user's
+    profile says who can. Some file systems keep no permissions, such as one of Windows in WSL: there every
+    file looks open, and a new one would too.
+    """
+    if sys.platform == "win32":
+        return False
+    try:
+        found = path.stat()
+        if not found.st_mode & 0o077:
+            return False
+        if found.st_uid != os.geteuid():
+            return True
+        path.chmod(FILE_MODE)
+        return not path.stat().st_mode & 0o077
+    except OSError:
+        return False
+
+
+def remove_stale_temp_files(directory: Path, old_names: re.Pattern[str] = _OLD_TEMP_NAME) -> int:
     """Delete temporary files that interrupted writes left in ``directory``; return how many.
 
     Only files named as ``write_atomic`` names them, and older than
     ``STALE_TEMP_AGE_S``: a younger one can be a write of another process. A file that
-    cannot be deleted is left for the next time.
+    cannot be deleted is left for the next time. ``old_names``: which names of up to 2.0.1 count. Other
+    programs can use names like those, so who shares a folder with them has to be more exact.
     """
     removed = 0
     limit = time.time() - STALE_TEMP_AGE_S
     with contextlib.suppress(OSError):
         for path in list(directory.glob(".*.tmp")):
             with contextlib.suppress(OSError):
-                if _TEMP_NAME.fullmatch(path.name) and path.is_file() and path.stat().st_mtime < limit:
+                ours = _TEMP_NAME.fullmatch(path.name) or old_names.fullmatch(path.name)
+                if ours and path.is_file() and path.stat().st_mtime < limit:
                     path.unlink()
                     removed += 1
     return removed

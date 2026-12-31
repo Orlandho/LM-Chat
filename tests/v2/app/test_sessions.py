@@ -39,6 +39,7 @@ from ..agent.fakes import FakeGate, FakeProvider, text_round, tool_round
 from ..tools.fake_scene import FakeScene
 from .held_store import HeldStore
 
+DAMAGED = "d" * 32  # an id as LM Chat gives them: a damaged file with another name can be of anybody
 FIRST = (Message.user("Make a red cube"), Message.assistant("Done."))
 SECOND = (*FIRST, Message.user("Now a sphere"), Message.assistant("Done again."))
 
@@ -699,7 +700,7 @@ def test_a_chat_whose_file_was_quarantined_is_saved_again(folder: Path, by_us: b
 
 def test_exit_ignores_the_quarantined_file_of_another_chat(folder: Path) -> None:
     ours, theirs, path = _two_hosts(folder)
-    (folder / f"{path.stem}x.json").write_bytes(b"{damaged")
+    (folder / f"{DAMAGED}.json").write_bytes(b"{damaged")
     assert theirs.refresh() is not None
     assert theirs.delete(path.stem)
     ours.record_at_exit(UNSAVED)
@@ -819,9 +820,9 @@ def test_leaving_a_chat_whose_file_is_locked_fails_and_makes_no_copy(
 def test_restore_quarantines_a_corrupt_file_and_restores_the_newest_good_one(folder: Path) -> None:
     good = _manager(folder)
     good.record(FIRST)
-    (folder / "broken.json").write_text("{not json", encoding="utf-8")
+    (folder / f"{DAMAGED}.json").write_text("{not json", encoding="utf-8")
     invalid = {"schema_version": 2, "messages": [{"role": "tool", "content": "no result"}]}
-    (folder / "invalid.json").write_text(json.dumps(invalid), encoding="utf-8")
+    (folder / f"{'e' * 32}.json").write_text(json.dumps(invalid), encoding="utf-8")
 
     manager = _manager(folder)
     notice = manager.restore_latest()
@@ -832,14 +833,14 @@ def test_restore_quarantines_a_corrupt_file_and_restores_the_newest_good_one(fol
     assert str(folder / QUARANTINE_DIR) in notice
     assert _json_files(folder) == [f"{good.current.id}.jsonl"]
     moved = _quarantined(folder)
-    assert [p.name.split(".")[0] for p in moved] == ["broken", "invalid"]
+    assert [p.name.split(".")[0] for p in moved] == [DAMAGED, "e" * 32]
     assert notice.endswith(f": {moved[0].name}, {moved[1].name}.")  # as they are named there
     assert moved[0].read_text(encoding="utf-8") == "{not json"  # kept unchanged
     assert manager.restore_latest() is None  # nothing left to report
 
 
 def test_restore_with_only_corrupt_files_starts_a_new_chat(folder: Path) -> None:
-    (folder / "broken.json").write_text("[]", encoding="utf-8")
+    (folder / f"{DAMAGED}.json").write_text("[]", encoding="utf-8")
     manager = _manager(folder)
     notice = manager.restore_latest()
     moved = _quarantined(folder)[0]
@@ -903,7 +904,7 @@ def test_a_v1_chat_goes_on_in_a_new_file_and_its_own_never_changes(folder: Path)
 
 
 def test_restore_deletes_abandoned_temporary_files(folder: Path) -> None:
-    stale = folder / ".abc.json.123.tmp"
+    stale = folder / f".{DAMAGED}.json.123.tmp"
     stale.write_text("{", encoding="utf-8")
     os.utime(stale, (0, 0))
     assert _manager(folder).restore_latest() is None
@@ -911,7 +912,7 @@ def test_restore_deletes_abandoned_temporary_files(folder: Path) -> None:
 
 
 def test_unreadable_files_are_skipped_and_left_in_place(folder: Path) -> None:
-    (folder / "newer.json").write_text('{"schema_version": 3}', encoding="utf-8")
+    (folder / "newer.json").write_text('{"schema_version": 3, "messages": []}', encoding="utf-8")
     manager = _manager(folder)
     notice = manager.restore_latest()
     name = _json_files(folder)[0]
@@ -931,21 +932,21 @@ class _NoQuarantine(HistoryStore):
 
 
 def test_a_corrupt_file_that_cannot_be_moved_is_reported_as_skipped(folder: Path) -> None:
-    (folder / "broken.json").write_text("{", encoding="utf-8")
+    (folder / f"{DAMAGED}.json").write_text("{", encoding="utf-8")
     store = _NoQuarantine(folder, ConfigError("locked"))
     notice = _manager(folder, store).restore_latest()
-    assert notice == "1 chat history file could not be read and was skipped: broken.json."
-    assert _json_files(folder) == ["broken.json"]
+    assert notice == "1 chat history file could not be read and was skipped: " + f"{DAMAGED}.json."
+    assert _json_files(folder) == [f"{DAMAGED}.json"]
 
 
 def test_a_corrupt_file_deleted_before_the_move_is_ignored(folder: Path) -> None:
-    (folder / "broken.json").write_text("{", encoding="utf-8")
-    store = _NoQuarantine(folder, KeyError("broken.json"))
+    (folder / f"{DAMAGED}.json").write_text("{", encoding="utf-8")
+    store = _NoQuarantine(folder, KeyError(f"{DAMAGED}.json"))
     assert _manager(folder, store).restore_latest() is None
 
 
 class _Unlistable(HistoryStore):
-    def scan(self) -> SessionScan:
+    def scan(self, limit_s: float | None = None) -> SessionScan:
         raise ConfigError("cannot list the folder: Access is denied")
 
 
@@ -1031,20 +1032,20 @@ def test_open_a_corrupt_session_quarantines_it(folder: Path) -> None:
 
 
 def test_open_an_unreadable_session_raises_and_leaves_it(folder: Path) -> None:
-    (folder / "newer.json").write_text('{"schema_version": 3}', encoding="utf-8")
+    (folder / "newer.json").write_text('{"schema_version": 3, "messages": []}', encoding="utf-8")
     with pytest.raises(ConfigError, match=r"could not be opened: .*newer version of LM-Chat"):
         _manager(folder).open("newer")
     assert _json_files(folder) == ["newer.json"]
 
 
 def test_a_corrupt_session_that_cannot_be_moved_is_still_reported(folder: Path) -> None:
-    (folder / "broken.json").write_text("{", encoding="utf-8")
+    (folder / f"{DAMAGED}.json").write_text("{", encoding="utf-8")
     manager = _manager(folder, _NoQuarantine(folder, ConfigError("locked")))
     with pytest.raises(ConfigError, match="could not be read: locked"):
-        manager.open("broken")
-    manager = _manager(folder, _NoQuarantine(folder, KeyError("broken.json")))
+        manager.open(DAMAGED)
+    manager = _manager(folder, _NoQuarantine(folder, KeyError(f"{DAMAGED}.json")))
     with pytest.raises(ConfigError, match="no longer exists"):
-        manager.open("broken")
+        manager.open(DAMAGED)
 
 
 def test_delete_another_session(folder: Path) -> None:

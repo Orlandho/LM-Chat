@@ -9,8 +9,11 @@ from enum import StrEnum
 from typing import TypeAlias
 
 from ..domain.events import ReasoningDelta, StreamError, TextDelta
-from ..domain.messages import Message, Role, ToolCall, ToolResult
+from ..domain.messages import CutBy, Message, Role, ToolCall, ToolResult
 from ..domain.tools import ToolEffect
+from ..tools._text import quote_line
+
+_MAX_NAME = 80
 
 
 class TurnEndReason(StrEnum):
@@ -21,14 +24,6 @@ class TurnEndReason(StrEnum):
     REPAIR_BUDGET_EXHAUSTED = "repair_budget_exhausted"
     PROVIDER_ERROR = "provider_error"
     STOPPED = "stopped"
-
-
-class CutBy(StrEnum):
-    """What ended the last answer of a turn before the model had finished it."""
-
-    OUTPUT_LIMIT = "output_limit"
-    CONTENT_FILTER = "content_filter"
-    CONTEXT_WINDOW = "context_window"
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +53,43 @@ def retry_text(event: RetryScheduled) -> str:
         f"Provider error ({event.error.kind.value}): {event.error.message.rstrip('.')}. "
         f"Trying again in {event.delay_s:g} s ({event.retry} of {event.max_retries})."
     )
+
+
+@dataclass(frozen=True, slots=True)
+class TemperatureLeftOut:
+    """``model`` refused the request of this round because of ``temperature``, which is in the settings.
+
+    It is sent again without it, and so is every later request of the connection.
+    """
+
+    model: str
+    temperature: float
+
+
+def left_out_text(event: TemperatureLeftOut) -> str:
+    """What the hosts show for ``event``."""
+    model = quote_line(event.model, _MAX_NAME)
+    return (
+        f"The model {model} does not take the temperature of the settings, {event.temperature:g}, so it is "
+        "not used."
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class AnotherModelAnswered:
+    """The server used ``answered`` in place of ``model``, which the request asked for.
+
+    LM Studio does, when it has one model loaded and not that one. It is told once for each ``answered``.
+    """
+
+    model: str
+    answered: str
+
+
+def another_model_text(event: AnotherModelAnswered) -> str:
+    """What the hosts show for ``event``."""
+    model, answered = (quote_line(name, _MAX_NAME) for name in (event.model, event.answered))
+    return f"The server answered with the model {answered}, and not with {model}, which the settings name."
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,7 +172,8 @@ class TurnFinished:
     it is kept for the reader only.
     STOPPED comes just before the ``CancelledError`` of a cancelled turn, and only if a call
     that can change something had started: ``new_messages`` tells the model about it.
-    ``cut_by`` says why the last answer is incomplete; None when nothing says that it is.
+    ``cut_by`` says why the last answer is incomplete; None when nothing says that it is. That message has
+    it too, for a saved chat.
     ``no_answer`` is True when the turn ended without an error but its last message is no
     answer: only tool calls written as text, or nothing after a budget ran out. That
     message stays in ``new_messages`` as received; hosts show ``NO_ANSWER_TEXT`` with it.
@@ -167,11 +200,35 @@ UNFINISHED_TEXT = (
     "This turn did not finish: it was stopped, LM Chat was closed, or the provider failed. What it had "
     "changed by then stays, unless you undid it."
 )
+LONGEST_ANSWER = '"Longest answer" on the tab Model of the settings (max_output_tokens in the settings file)'
+"""Where the user can change the limit of one answer, in the window and without it."""
 CUT_TEXTS = {
-    CutBy.OUTPUT_LIMIT: "The answer is incomplete: it reached the output token limit.",
+    CutBy.OUTPUT_LIMIT: (
+        "The answer is incomplete: it reached the token limit for one answer, which you can change with "
+        f"{LONGEST_ANSWER}."
+    ),
     CutBy.CONTENT_FILTER: "The answer is incomplete: a content filter of the provider stopped it.",
     CutBy.CONTEXT_WINDOW: "The answer is incomplete: it filled the model's context window.",
 }
+
+
+HALFWAY_TEXT = (
+    "A change failed halfway, and LM Chat could not take it back, so the stage may be partly changed. "
+    "Look at it before you go on."
+)
+_ROLLBACK_FAILED = "rollback FAILED"
+"""The tools that change the stage, and those that run Python on it, say this in their error."""
+_MCP_TOOL = "mcp__"  # one of another program, which says what it wants
+
+
+def halfway_text(result: ToolResult) -> str:
+    """What a host shows after a call that failed and left something changed; else "".
+
+    A failed call changes nothing, as a rule, so nobody would look at the stage after one (LMCHAT-167).
+    """
+    if not result.is_error or result.tool_name.startswith(_MCP_TOOL):
+        return ""
+    return HALFWAY_TEXT if _ROLLBACK_FAILED in result.content else ""
 
 
 def answer_notice(event: TurnFinished) -> str | None:
@@ -195,12 +252,18 @@ def answer_notice(event: TurnFinished) -> str | None:
 def saved_turn_notice(last: Message) -> str | None:
     """What a host shows under a turn of a saved chat that ends with ``last``; None if nothing is special.
 
-    A turn that finished ends with an answer. One that was interrupted has a tool result or the
-    user's own message at its end, so the file needs no mark, and chats saved before have it too.
+    A turn that finished ends with an answer, which says if it was cut. One that was interrupted has a tool
+    result or the user's own message at its end, so the file needs no mark, and chats saved before have it
+    too.
     """
+    notices: list[str] = []
+    if last.cut_by is not None:
+        notices.append(CUT_TEXTS[last.cut_by])
     if last.unsent:
-        return UNSENT_TEXT
-    return None if last.role is Role.ASSISTANT else UNFINISHED_TEXT
+        notices.append(UNSENT_TEXT)
+    elif last.role is not Role.ASSISTANT:
+        notices.append(UNFINISHED_TEXT)
+    return " ".join(notices) or None
 
 
 AgentEvent: TypeAlias = (
@@ -208,6 +271,8 @@ AgentEvent: TypeAlias = (
     | ReasoningDelta
     | RoundStarted
     | RetryScheduled
+    | TemperatureLeftOut
+    | AnotherModelAnswered
     | HistoryShortened
     | ToolCallStarted
     | ToolCallFinished
