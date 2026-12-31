@@ -11,7 +11,7 @@ This document establishes the universal development laws, architectural invarian
 
 - **Name:** LM Chat (repository `LM-Chat`)
 - **NVIDIA Omniverse Extension ID:** `orlandodorival.lm_chat`
-- **Target Runtime:** NVIDIA Omniverse Kit SDK. The Kit test suite passed on Kit 107.3.7, 110.4.1 and 110.4.2 at 5036c76 (2026-12-24, 118 tests), the code of 2.1.0 ([QA matrix](docs/QA_MATRIX.md)). Other versions are not tested. Never ask which Kit version is running: look for what the code needs, and when it is missing, say what (see the docstring of `kit/extension.py`).
+- **Target Runtime:** NVIDIA Omniverse Kit SDK. The Kit test suite passed on Kit 107.3.7, 110.4.1 and 110.4.2 at 095c7ac (2026-12-31, 193 tests), the code of 2.2.0 ([QA matrix](docs/QA_MATRIX.md)). Other versions are not tested. Never ask which Kit version is running: look for what the code needs, and when it is missing, say what (see the docstring of `kit/extension.py`).
 - **Primary Interface:** Native `omni.ui` dockable chat window (GUI).
 - **Secondary Interface:** The v2 command-line host (`orlandodorival.lm_chat.cli`, run with `python -m orlandodorival.lm_chat.cli --stage <file.usda>`): the same agent loop on a USD file with usd-core, without Kit. It never imports `omni` or `carb`, and reaches `pxr` only through `scene/`. The v1 terminal CLI was removed with the rest of v1.
 - **Philosophy:** *"Mejor que sobre a que falte"* — We prioritize depth, maximum cognitive reasoning, and bulletproof engineering over hasty, incomplete shortcuts.
@@ -153,5 +153,5 @@ To guarantee that `LM-Chat` remains permanently at the cutting edge of Spatial a
    - Before drafting implementation plans, modifying provider catalogs, or implementing protocol handlers, agents **MUST** execute live web searches (`search_web`) or query upstream official API endpoints (`/v1/models`, `/api/tags`, official docs) to verify the actual state of the art. This file names no models, because such a list ages. The default models are in `evals/__main__.py` (`PRESETS`) and `ts/agent/src/providers/index.ts` (`DEFAULT_MODELS`); the provider profiles are in `app/settings.py` (`default_settings`).
 
 3. **Software Architecture Invariant (Dynamic Self-Updating Systems):**
-   - Every provider adapter of the Python core must be able to ask its provider for the available models (`list_models` in `providers/base.py`), so that users do not depend on a hardcoded list. A profile without a model uses the first one listed.
+   - Every provider adapter of the Python core must be able to ask its provider for the available models (`list_models` in `providers/base.py`), so that users do not depend on a hardcoded list. A profile without a model uses the first one listed that can chat, as far as its name tells.
 

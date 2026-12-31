@@ -67,22 +67,23 @@ this repository, failures included. In the 1 of 5, two attempts failed before th
 
 ### Test counts
 
-Measured in [CI](https://github.com/Orlandho/LM-Chat/actions/runs/51628917117) on Linux at commit
-`5036c76` (2026-12-24), the code of 2.1.0:
+Measured in [CI](https://github.com/Orlandho/LM-Chat/actions/runs/52900967632) on Linux at commit
+`095c7ac` (2026-12-31), the code of 2.2.0:
 
 | Suite | Result | Reproduce |
 |---|---|---|
-| Python | 4,986 passed, 3 skipped; 97.2% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
+| Python | 7,380 passed, 4 skipped; 97.3% coverage of `evals/` and the package without `kit/`, branches included | `python -m pytest --cov` |
 | TypeScript | 287 passed, 1 skipped; 96.7% of lines | `npm run check` in `ts/agent` |
 | TypeScript agent with the MCP server | 26 passed | `npm run test:e2e` in `ts/agent` |
 
-On Windows, in the same run, 4,930 Python tests passed and 59 were skipped, nearly all because they check
+On Windows, in the same run, 7,315 Python tests passed and 69 were skipped, nearly all because they check
 signals, processes, links or file permissions of Linux, or the Linux script of the Kit tests.
 
 The Kit tests need a Kit SDK, so CI does not run them;
 [`scripts/run_kit_tests.ps1`](scripts/run_kit_tests.ps1) does. On the
-maintainer's machine, at the same commit, the 118 passed on Kit 110.4.1 and 110.4.2. On 107.3.7,
-117 passed and one was skipped: it needs the limit of undo steps that newer Kit versions have.
+maintainer's machine, at the same commit, 192 of the 193 passed on Kit 107.3.7, and 191 on 110.4.1 and on
+110.4.2. The others were skipped, because that Kit does not have what they test
+([which ones](docs/QA_MATRIX.md)).
 
 ## Architecture
 
@@ -242,15 +243,16 @@ This page is about version 2. The releases up to v1.2.0 are the old v1 code.
 
 Not done yet:
 
-- A ZIP built from the code of 2.1.0 opens in clean Kit SDKs 107.3.7 and 110.4.2, without a visible window
+- A ZIP of 2.2.0, built on 2026-12-25, before the last corrections, opens in clean Kit SDKs 107.3.7 and 110.4.2
   ([QA matrix](docs/QA_MATRIX.md)). It has not been tried in a full Kit app such as USD Composer.
 - The [live runs](#live-runs) are few: they show that a path works, not how often. The
   [evaluation](#evaluation-results) has three runs per scenario and model.
-- Most of what is new in 2.1.0 was tried in Omniverse on Windows, with clicks and keys sent by a script, not by a
-  person ([what was tried](docs/QA_MATRIX.md)). The rest was not, for example an MCP server that goes down and
+- Most of what is new in 2.1.0 and 2.2.0 was tried in Omniverse on Windows, with clicks and keys sent by a script, not
+  by a person ([what was tried](docs/QA_MATRIX.md)). The rest was not, for example an MCP server that goes down and
   comes back. Codex has used the server for the open stage only outside Omniverse.
-- LM Chat has not run in Omniverse on Linux. The command line and the MCP server for a USD file run on Linux, but they
-  do not use Omniverse.
+- In Omniverse on Linux, LM Chat has only been started, without a window and without a graphics card, and has opened
+  a scene. Nobody has used its chat there. The command line and the MCP server for a USD file run on Linux, but
+  they do not use Omniverse.
 - The MCP server for a USD file was tried with Claude Code on Windows: a read, an edit and its undo. Codex and Claude
   Desktop have not been tried with it.
 - The MCP client has been used inside Kit with LM Chat's own server and with a small test server; not with
