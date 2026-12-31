@@ -34,9 +34,17 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, TextIO, TypeVar
 
-from ..agent.events import AgentEvent, ToolCallFinished, ToolCallStarted, TurnEndReason, halfway_text
+from ..agent.events import (
+    AgentEvent,
+    ToolCallFinished,
+    ToolCallStarted,
+    TurnEndReason,
+    TurnFinished,
+    halfway_text,
+)
 from ..app.status import AgentStatus, ModelState
 from ..domain.errors import LMChatError, SceneError
+from ..domain.messages import Role
 from ..domain.tools import ToolEffect
 from ..domain.values import JsonValue
 from ..scene.stopping import UnsavedChanges, changes_were
@@ -54,7 +62,7 @@ EXIT_ERROR = 1
 EXIT_USAGE = 2
 EXIT_INCOMPLETE = 3
 """A ``--prompt`` turn used up a budget (even if the model then answered), or ended with a tool
-call written as text instead of an answer."""
+call written as text instead of an answer, or said and did nothing at all."""
 EXIT_INTERRUPTED = 130
 
 HELP_TEXT = """\
@@ -72,7 +80,7 @@ class TurnOutcome(Enum):
     """How a turn ended, from the CLI's point of view."""
 
     ANSWERED = "answered"
-    INCOMPLETE = "incomplete"  # a budget ran out, or a tool call written as text
+    INCOMPLETE = "incomplete"  # a budget ran out, a tool call written as text, or nothing at all
     FAILED = "failed"
     INTERRUPTED = "interrupted"
 
@@ -128,6 +136,14 @@ def status_text(status: AgentStatus) -> str:
         f"{model}: {_CONNECTION_TEXTS[status.connection]}{why}\n"
         f"MCP servers: {', '.join(servers) or 'none'}\n"
         f"Changes not saved: {unsaved}"
+    )
+
+
+def _did_nothing(finished: TurnFinished) -> bool:
+    """Whether the turn has no text and no call of a tool: the model ended it at once."""
+    return not any(
+        message.role is not Role.USER and (message.content.strip() or message.tool_calls)
+        for message in finished.new_messages
     )
 
 
@@ -222,7 +238,7 @@ class Console:
         if finished.reason is TurnEndReason.PROVIDER_ERROR:
             return TurnOutcome.FAILED
         self._marks[-1] = _Mark.ACCEPTED
-        if finished.no_answer or finished.reason is not TurnEndReason.COMPLETED:
+        if finished.no_answer or finished.reason is not TurnEndReason.COMPLETED or _did_nothing(finished):
             return TurnOutcome.INCOMPLETE
         return TurnOutcome.ANSWERED
 

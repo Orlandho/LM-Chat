@@ -383,7 +383,8 @@ class HistoryStore:
         try:
             if not self._directory.is_dir():
                 return SessionScan(())
-            paths = sorted(p for suffix in (_OLD, _LINES) for p in self._directory.glob(f"*{suffix}"))
+            # Not ``glob``: that finds nothing in a folder that this user cannot read, and says nothing.
+            paths = sorted(p for p in self._directory.iterdir() if p.name.endswith((_OLD, _LINES)))
         except OSError as exc:
             raise file_error("list", self._directory, exc) from exc
         known = read_index(self._directory)

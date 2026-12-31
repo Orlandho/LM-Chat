@@ -27,15 +27,22 @@ from orlandodorival.lm_chat.app.status import (
     StatusProbe,
     why_not_listed,
 )
-from orlandodorival.lm_chat.domain import Message, ProviderError, ProviderErrorKind, StreamError, StreamEvent
+from orlandodorival.lm_chat.domain import (
+    Message,
+    ProviderError,
+    ProviderErrorKind,
+    StreamError,
+    StreamEvent,
+    TextDelta,
+)
 from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
-from orlandodorival.lm_chat.providers.base import ModelInfo, is_own_server
+from orlandodorival.lm_chat.providers.base import CUT_OFF, ModelInfo, is_own_server
 from orlandodorival.lm_chat.providers.openai_compat import OpenAICompatProvider
 
 from ..agent.fakes import FakeProvider, text_round
 from ..providers.fake_server import FakeServer, Script
 from .test_connection import DOWN, TIMEOUT_S, Host, Model
-from .test_ready import Named, _card, _connect, _state  # pyright: ignore[reportPrivateUsage]
+from .test_ready import KEEPS_TRYING, Named, _card, _connect, _state  # pyright: ignore[reportPrivateUsage]
 
 READY = "Ready. P: m-1"
 OFF = ProviderError(ProviderErrorKind.NETWORK, DOWN, retryable=True)
@@ -255,6 +262,27 @@ async def test_a_turn_that_fails_because_the_model_is_gone_says_so_at_once() -> 
     assert host.controller.status == GONE
     card = _card(host.view)  # one card, and not one for the turn and one for the server
     assert card.text.startswith('localhost:1234 does not have the model "m-1": choose another one')
+    assert card.retry is Retry.MESSAGE
+    await host.close()
+
+
+@pytest.mark.parametrize("off", [False, True])
+async def test_an_answer_that_stops_halfway_says_that(off: bool) -> None:
+    """The server was there, so its address is right. The list says whether it still is."""
+
+    async def half() -> AsyncIterator[StreamEvent]:
+        model.error = OFF if off else None
+        yield TextDelta("The robot has")
+        yield StreamError(ProviderErrorKind.NETWORK, f"{CUT_OFF}: cannot reach it", retryable=True)
+
+    host, model = Host(), Model(half)
+    await _connect(host, Named(model.client))
+    await host.chat("Hi")
+    await _spin()
+    stopped = 'The answer of the model "m-1" stopped halfway'
+    assert host.controller.status == (KEEPS_TRYING if off else f"{stopped}.")
+    card = _card(host.view)
+    assert card.text.startswith("Nobody answered at localhost:1234" if off else stopped)
     assert card.retry is Retry.MESSAGE
     await host.close()
 

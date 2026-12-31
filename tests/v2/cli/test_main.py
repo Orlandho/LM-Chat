@@ -735,6 +735,14 @@ def test_an_empty_answer_after_a_tool_result_is_said_and_succeeds(tmp_path: Path
     assert run.out.getvalue().endswith("[The model ended the turn without a final answer.]\n")
 
 
+def test_a_turn_that_says_and_does_nothing_is_no_success(tmp_path: Path) -> None:
+    """A script took the exit code for an answer (LMCHAT-167)."""
+    run = Run(tmp_path, FakeProvider(text_round(" "), text_round("Hi.")))
+    assert run("--prompt", "Look", "--prompt", "And now?") == EXIT_INCOMPLETE
+    assert "[The model ended the turn without a final answer.]" in run.out.getvalue()
+    assert "Hi." in run.out.getvalue()
+
+
 def test_a_budget_stop_exits_with_3_even_with_an_answer(tmp_path: Path) -> None:
     run = Run(tmp_path, FakeProvider(tool_round(LOOK), text_round("Only /World was checked.")))
 

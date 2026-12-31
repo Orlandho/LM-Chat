@@ -15,17 +15,18 @@ server can quote a part of the key.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from http import HTTPStatus
 
 from ..domain.errors import ProviderError, ProviderErrorKind
 from ..domain.events import StreamError
-from ..providers.base import ChatProvider, ProviderConfig, server_origin
+from ..providers.base import ChatProvider, ModelInfo, ProviderConfig, server_origin
 from ..providers.presets import create_provider
 from ..tools._text import one_line
 from .settings import shown_server
-from .status import has_no_list, is_listed, never_got_there
+from .status import can_chat, is_listed, is_no_word_on_the_model, never_got_there
 
 CHECK_TIMEOUT_S = 15.0
 """For the whole question. A local server that is busy with an answer, or loads a model, can take a while."""
@@ -87,6 +88,10 @@ async def check_server(
         return failed_check(error, host, has_key=bool(config.api_key))
     finally:
         await provider.aclose()
+    return _of_the_list(listed, model, host)
+
+
+def _of_the_list(listed: Sequence[ModelInfo], model: str, host: str) -> ServerCheck:
     models = tuple(entry.id for entry in listed)
     in_lm_studio = any(entry.in_lm_studio for entry in listed)
     if not models:
@@ -94,7 +99,11 @@ async def check_server(
             Found.NO_SUCH_MODEL, f"{host} answers, but it lists no models. Load one there first."
         )
     if not model:
-        first = one_line(models[0])[:_MAX_NAME]
+        chats = [name for name in models if can_chat(name)]
+        if not chats:
+            text = f"{host} answers, but it lists no models that can chat. Load one there first."
+            return ServerCheck(Found.NO_SUCH_MODEL, text, models, in_lm_studio)
+        first = one_line(chats[0])[:_MAX_NAME]
         text = f"Connected to {host}. Without a name, LM Chat uses the first model, {first}."
         return ServerCheck(Found.MODEL, text, models, in_lm_studio)
     if is_listed(listed, model):
@@ -107,7 +116,7 @@ async def check_server(
 def failed_check(error: ProviderError, host: str, *, has_key: bool) -> ServerCheck:
     """What ``error``, from the server at ``host``, means for the user."""
     status = "" if error.status is None else f" (HTTP {error.status})"
-    if error.kind is ProviderErrorKind.AUTH:
+    if error.kind is ProviderErrorKind.AUTH and error.status != HTTPStatus.FORBIDDEN:
         text = f"{host} refused the key{status}." if has_key else f"{host} wants a key{status}."
         return ServerCheck(Found.KEY_REFUSED, text)
     if error.kind is ProviderErrorKind.TIMEOUT and error.status is None:
@@ -115,7 +124,7 @@ def failed_check(error: ProviderError, host: str, *, has_key: bool) -> ServerChe
     if error.kind is ProviderErrorKind.NETWORK:
         silent = f"Nobody answers at {host}. Look at the address, and whether the server runs."
         return ServerCheck(Found.NO_ANSWER, no_way_text(error, host) or silent)
-    if has_no_list(error) and not never_got_there(error):
+    if is_no_word_on_the_model(error):
         text = f"{host} answers, but gives no list of models{status}, so nobody knows yet if the model works."
         return ServerCheck(Found.NO_LIST, text)
     if never_got_there(error):

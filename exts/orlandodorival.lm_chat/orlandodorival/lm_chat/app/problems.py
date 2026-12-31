@@ -31,7 +31,7 @@ from ..agent.earlier_tries import EarlierTries
 from ..agent.events import TurnEndReason, TurnFinished
 from ..domain.errors import ConfigError, ProviderError, ProviderErrorKind
 from ..domain.events import StreamError
-from ..providers.base import is_own_server
+from ..providers.base import is_own_server, was_cut_off
 from ..tools._text import one_line, quote_line, reveal_hidden
 from ..tools.mcp import McpServerState
 from .model_check import host_of, is_about_the_proxy, no_way_text
@@ -164,6 +164,10 @@ _SENTENCES: Mapping[ProviderErrorKind, str] = MappingProxyType(
 )
 _NO_KEY = "{Host} wants a key, and there is none."
 _NO_MONEY = "{Host} wants a payment before it answers."
+_NOT_ALLOWED = (
+    "{Host} does not allow this request for {model}: look there at what your key and your account may use."
+)
+_CUT_OFF = "The answer of {model} stopped halfway: {host} ended the connection, or sent nothing more."
 _REDIRECT = "{Host} sent the request on to another address, so look at the one in the settings."
 _NO_MODELS = "{Host} answered, but it has no model: load one there first."
 _MODEL_MISSING = "{Host} does not have {model}: choose another one in the settings, or load it there."
@@ -295,12 +299,16 @@ def _names(servers: Sequence[McpServerState]) -> str:
 
 def _sentence(error: ProviderError | StreamError, server: ModelServer) -> str:
     text = _SENTENCES[error.kind]
-    if error.kind is ProviderErrorKind.NETWORK:
+    if was_cut_off(error):
+        text = _CUT_OFF
+    elif error.kind is ProviderErrorKind.NETWORK:
         if special := no_way_text(error, server.host or "the server of the model"):
             return special
     elif error.kind is ProviderErrorKind.AUTH:
         if error.status == HTTPStatus.PAYMENT_REQUIRED:
             text = _NO_MONEY
+        elif error.status == HTTPStatus.FORBIDDEN:
+            text = _NOT_ALLOWED
         elif server.host and not server.has_key:
             text = _NO_KEY
     elif error.kind is ProviderErrorKind.UNKNOWN and _is_redirect(error):
@@ -323,6 +331,8 @@ def _filled(text: str, server: ModelServer) -> str:
 
 
 def _fix(error: ProviderError | StreamError) -> Tab | None:
+    if was_cut_off(error) and error.kind is not ProviderErrorKind.TIMEOUT:
+        return None
     if error.kind is ProviderErrorKind.AUTH and error.status == HTTPStatus.PAYMENT_REQUIRED:
         return None
     if error.kind is ProviderErrorKind.NETWORK and is_about_the_proxy(error):

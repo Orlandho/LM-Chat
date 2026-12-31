@@ -55,12 +55,9 @@ from ..tools.run_python import CodeExecutor, RunPythonTool
 from ..tools.scene_tools import make_scene_tools
 from .activity import ActivityRecord, known_secrets
 from .settings import ActivityLog, AppSettings, ProviderProfile
-from .status import NoModelsError, StatusProbe
+from .status import NoModelsError, StatusProbe, can_chat
 
 _LOG = logging.getLogger(__name__)
-
-_NO_CHAT = ("embed", "rerank", "minilm", "bge-", "whisper", "tts", "moderation")
-"""In the name of a model that cannot chat. LM Studio and Ollama list those that they have too."""
 
 
 def kit_system_prompt(*, python: bool, window: bool = True) -> str:
@@ -220,7 +217,7 @@ async def choose_model(provider: ChatProvider, profile: ProviderProfile) -> str:
     if profile.default_model:
         return profile.default_model
     models = await provider.list_models()
-    chats = [entry.id for entry in models if not any(word in entry.id.lower() for word in _NO_CHAT)]
+    chats = [entry.id for entry in models if can_chat(entry.id)]
     if not chats:
         what = "lists no models that can chat" if models else "lists no models"
         raise NoModelsError(f"provider profile {profile.name!r} {what}")

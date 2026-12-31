@@ -34,7 +34,7 @@ from http import HTTPStatus
 from ..domain.errors import ConfigError, LMChatError, ProviderError, ProviderErrorKind
 from ..domain.events import StreamError
 from ..domain.values import JsonObject
-from ..providers.base import ChatProvider, ModelInfo
+from ..providers.base import ChatProvider, ModelInfo, was_cut_off
 from ..tools._text import quote_line
 from ..tools.mcp import McpHub, McpServerState
 from .activity import short_line
@@ -53,6 +53,8 @@ _NO_LIST = frozenset(
 _LM_STUDIO_VARIANT = re.compile(r"@[^/@]*$|:\d+$")
 """How LM Studio marks one of several files of a model, or one of several times that it is loaded."""
 _MAX_NAME = 80
+_NO_CHAT = ("embed", "rerank", "minilm", "bge-", "whisper", "tts", "moderation")
+"""In the name of a model that cannot chat. LM Studio and Ollama list those that they have too."""
 
 
 class NoModelsError(ConfigError):
@@ -88,11 +90,19 @@ def is_no_word_on_the_model(error: ProviderError) -> bool:
 def is_unreachable(error: ProviderError | StreamError) -> bool:
     """Whether ``error`` says that nobody answered: the server is off, or it is not at that address.
 
-    Any answer, also a refusal or an error of the server, says that it is there.
+    Any answer, also a refusal or an error of the server, says that it is there. So does half an answer: then
+    nobody knows whether it still is.
     """
+    if was_cut_off(error):
+        return False
     if error.kind is ProviderErrorKind.TIMEOUT:
         return error.status is None  # else a server that is there waited in vain for another one
     return error.kind is ProviderErrorKind.NETWORK
+
+
+def can_chat(model: str) -> bool:
+    """Whether ``model`` can, as far as its name says. Some servers list those for search and speech too."""
+    return not any(word in model.casefold() for word in _NO_CHAT)
 
 
 def is_listed(models: Sequence[ModelInfo], model: str) -> bool:

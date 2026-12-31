@@ -100,6 +100,7 @@ from ..agent.loop import AgentLoop
 from ..domain.errors import ConfigError
 from ..domain.events import StreamError
 from ..domain.messages import Message, Role
+from ..providers.base import was_cut_off
 from .chat_files import show_folder, too_large_to_import
 from .history import SessionSummary
 from .problems import END_NOTICES, ModelServer, Problem, Retry, bug_problem, turn_problem
@@ -953,7 +954,8 @@ class ChatController:
             self.after_turn(None if end is None else end.error)
         problem = None if end is None else turn_problem(end, self._server, message.tries)
         if problem is not None and problem.about:  # it is about the server, and not about this message
-            self._no_answer = f"No answer to your last message: {problem.short}."
+            half = end is not None and end.error is not None and was_cut_off(end.error)
+            self._no_answer = f"{'' if half else 'No answer to your last message: '}{problem.short}."
         else:
             self._doubt = ""
         self._turn_is_over(message, problem)

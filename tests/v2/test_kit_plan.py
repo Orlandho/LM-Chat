@@ -117,6 +117,9 @@ class PlanView(LogView):
     def turn_stopped(self) -> None:
         self.plan.turn_stopped()
 
+    def show_notice(self, text: str) -> None:
+        self.plan.notice(text)
+
     def show_messages(self, messages: Sequence[Message]) -> None:
         self.plan.show_messages(messages)
 
@@ -259,8 +262,9 @@ async def test_the_user_is_told_of_a_change_that_stopped_halfway() -> None:
     paper, _ = await _chat(*scripts, text_round("Done."), tools=tools)
     assert paper.lines() == [
         "card: Make the table higher",
-        "steps: Changed the stage, tried to use docs, 2 steps, 2 failed",
+        "steps: Changed the stage, 1 step, 1 failed",
         f"text: Note: {HALFWAY_TEXT}",
+        "steps: Tried to use docs, 1 step, 1 failed",
         "text: Done.",
     ]
 

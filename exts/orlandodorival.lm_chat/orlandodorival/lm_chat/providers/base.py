@@ -11,12 +11,15 @@ from ipaddress import ip_address
 from typing import Protocol
 from urllib.parse import urlsplit
 
-from ..domain.events import StreamEvent
+from ..domain.errors import ProviderError
+from ..domain.events import StreamError, StreamEvent
 from ..domain.messages import Message, Role
 from ..domain.tools import ToolChoice, ToolChoiceMode, ToolSpec
 
 ASSUMED_WINDOW = 32_000
 """Tokens. A model with less refuses what is too long for it, and the request then goes shorter."""
+CUT_OFF = "the answer was cut off"
+"""How the text of a ``StreamError`` starts that ended an answer which had begun (``was_cut_off``)."""
 _USUAL_PORTS = {"http": 80, "https": 443}
 _OWN_NAMES = (".localhost", ".local", ".lan", ".internal", ".home.arpa")
 
@@ -63,6 +66,11 @@ def server_origin(url: str) -> str:
     if ":" in host:
         host = f"[{host}]"  # IPv6 literal
     return f"{parts.scheme}://{host}" + ("" if port in (None, _USUAL_PORTS[parts.scheme]) else f":{port}")
+
+
+def was_cut_off(error: ProviderError | StreamError) -> bool:
+    """Whether ``error`` ended an answer that had begun, so its server was there and has the model."""
+    return error.message.startswith(CUT_OFF)
 
 
 def is_own_server(url: str) -> bool:

@@ -17,6 +17,7 @@ import math
 import re
 from collections.abc import AsyncGenerator, Iterable, Mapping
 from contextlib import aclosing
+from dataclasses import replace
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from http import HTTPStatus
@@ -31,7 +32,7 @@ from ..domain.redaction import redact, url_secrets
 from ..domain.values import JsonObject
 from ._proxy import Proxy, ProxyError, proxy_for
 from ._sse import SseEvent, SseProtocolError, iter_sse
-from .base import ProviderConfig
+from .base import CUT_OFF, ProviderConfig
 
 _LOG = logging.getLogger(__name__)
 
@@ -117,6 +118,7 @@ _MONEY_MARKERS = (
     "prepaid credits",
     "prepayment credits",
 )
+_ENDED = "stream ended before"  # the adapters say it of bytes that end without the end of the answer
 _STATUS = re.compile(r"[45][0-9]{2}")  # some servers put the HTTP status in ``error.code``
 _SECONDS = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,9})?")
 
@@ -664,12 +666,14 @@ async def stream_events(
     ``CancelledError`` and early close release the connection and propagate.
     """
     response: aiohttp.ClientResponse | None = None
-    fully_read = False
+    fully_read = began = False
     generation = http.generation
     try:
         response = await http.open_stream(path, body)
+        began = response.content_type == "text/event-stream"  # else it may be no server of models
         async with aclosing(iter_sse(response.content.iter_any())) as events:
             async for sse in events:
+                began = True
                 for event in parser.feed(sse):
                     yield event
                     if isinstance(event, Done | StreamError):
@@ -681,7 +685,9 @@ async def stream_events(
         if http.generation != generation:
             yield StreamError(ProviderErrorKind.NETWORK, "the provider was closed during the request")
         else:
-            yield to_stream_error(_failure_of(exc, config))
+            error = to_stream_error(_failure_of(exc, config))
+            lost = began and (_ENDED in error.message or not isinstance(exc, HttpFailure | SseProtocolError))
+            yield _cut_off(error) if lost else error
     finally:
         if response is not None:
             http.forget(response)
@@ -689,6 +695,11 @@ async def stream_events(
                 response.release()
             else:
                 response.close()
+
+
+def _cut_off(error: StreamError) -> StreamError:
+    """``error``, which ended an answer that had begun, with words that say so (``was_cut_off``)."""
+    return replace(error, message=f"{CUT_OFF}: {error.message}")
 
 
 def _failure_of(exc: Exception, config: ProviderConfig) -> HttpFailure:

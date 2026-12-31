@@ -35,6 +35,7 @@ from orlandodorival.lm_chat.domain import (
     ToolEffect,
 )
 from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
+from orlandodorival.lm_chat.providers.base import CUT_OFF
 from orlandodorival.lm_chat.tools.mcp import McpServerState
 
 HOST, MODEL = "gpu.example:8000", "qwen-3"
@@ -134,6 +135,24 @@ def test_the_settings_say_that_a_provider_is_not_there() -> None:
             Tab.MODEL,
         ),
         (StreamError(KIND.AUTH, SAID, 402), SERVER, f"{HOST} wants a payment before it answers.", None),
+        (
+            StreamError(KIND.AUTH, SAID, 403),
+            SERVER,
+            f'{HOST} does not allow this request for the model "{MODEL}": look there',
+            Tab.MODEL,
+        ),
+        (
+            StreamError(KIND.PROTOCOL, f"{CUT_OFF}: stream ended before the response was complete"),
+            SERVER,
+            f'The answer of the model "{MODEL}" stopped halfway: {HOST} ended the connection',
+            None,
+        ),
+        (
+            StreamError(KIND.TIMEOUT, f"{CUT_OFF}: request to {HOST} timed out"),
+            SERVER,
+            f'The answer of the model "{MODEL}" stopped halfway: {HOST} ended the connection',
+            Tab.MODEL,  # how long to wait is there
+        ),
         (
             StreamError(KIND.NETWORK, f"cannot reach {HOST} (ClientConnectorError)"),
             SERVER,

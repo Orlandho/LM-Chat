@@ -272,7 +272,7 @@ def test_a_failed_action_shows_the_name_and_logs_the_path(
     store.save(SESSION)
     cases: list[tuple[object, str, Callable[[], object], str]] = [
         (Path, "read_bytes", lambda: store.load("abc-123"), "read abc-123.jsonl"),
-        (Path, "glob", store.scan, "list sessions"),
+        (Path, "iterdir", store.scan, "list sessions"),
         (os, "replace", lambda: store.quarantine("abc-123.jsonl"), "move abc-123.jsonl"),
         (Path, "unlink", lambda: store.delete("abc-123"), "delete abc-123.jsonl"),
     ]
@@ -400,10 +400,10 @@ def test_quarantine_reports_a_failed_move(tmp_path: Path, monkeypatch: pytest.Mo
 def test_a_folder_that_cannot_be_listed_is_a_config_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def denied(_self: Path, _pattern: str) -> list[Path]:
+    def denied(_self: Path) -> list[Path]:
         raise PermissionError(13, "Access is denied")
 
-    monkeypatch.setattr(Path, "glob", denied)
+    monkeypatch.setattr(Path, "iterdir", denied)
     with pytest.raises(ConfigError, match="Access is denied"):
         HistoryStore(tmp_path).scan()
 
