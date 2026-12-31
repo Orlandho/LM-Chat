@@ -1,0 +1,59 @@
+# ===== Code 1 of 2 =====
+import omni.timeline
+import math
+import builtins
+
+def on_update(event):
+    if omni.timeline.get_timeline_interface().is_playing():
+        visitor_prim = stage.GetPrimAtPath("/World/Visitor")
+        if visitor_prim.IsValid():
+            translate = visitor_prim.GetAttribute("xformOp:translate")
+            if translate.IsValid():
+                x, y, z = translate.Get()
+                # Move Z between 400 and 40
+                time = omni.timeline.get_timeline_interface().get_time_seconds()
+                new_z = 220 + 180 * math.sin(time * 2.0)
+                translate.Set((x, y, new_z))
+
+# Using the specific method requested by the user
+# Note: If this method doesn't exist, I might need to fallback to observe_event
+try:
+    stream = omni.kit.app.get_app().get_update_event_stream()
+    builtins.visitor_subscription = stream.create_subscription_to_pop(on_update)
+    print("Connected successfully.")
+except AttributeError:
+    # Fallback to the standard event dispatcher if the requested method is unavailable
+    from carb.eventdispatcher import get_eventdispatcher
+    builtins.visitor_subscription = get_eventdispatcher().observe_event(
+        event_name=omni.kit.app.GLOBAL_EVENT_UPDATE, on_event=on_update
+    )
+    print("Connected using get_eventdispatcher (create_subscription_to_pop not found).")
+
+# ===== Code 2 of 2 =====
+import omni.kit.app, omni.timeline
+from carb.eventdispatcher import get_eventdispatcher
+
+visitor_path = "/World/Visitor"
+door_path = "/World/Door"
+
+visitor_translate = stage.GetPrimAtPath(visitor_path).GetAttribute("xformOp:translate")
+door_translate = stage.GetPrimAtPath(door_path).GetAttribute("xformOp:translate")
+
+def door_update(event):
+    if omni.timeline.get_timeline_interface().is_playing():
+        v_x, v_y, v_z = visitor_translate.Get()
+        d_x, d_y, d_z = door_translate.Get()
+        
+        dist_z = abs(v_z - d_z)
+        
+        if dist_z < 150:
+            new_x = d_x + 1.0
+        else:
+            new_x = d_x - 1.0
+            
+        door_translate.Set((new_x, d_y, d_z))
+
+omni.lm_chat_step = get_eventdispatcher().observe_event(
+    event_name=omni.kit.app.GLOBAL_EVENT_UPDATE, on_event=door_update)
+
+print("door_update connected.")

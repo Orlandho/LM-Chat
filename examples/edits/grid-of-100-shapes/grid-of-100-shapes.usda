@@ -1,0 +1,610 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "World"
+{
+    def Sphere "Obj_001"
+    {
+        double radius = 0.9
+        double3 xformOp:translate = (3, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_002"
+    {
+        double radius = 1.6
+        double3 xformOp:translate = (6, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_003"
+    {
+        double radius = 2.3
+        double3 xformOp:translate = (9, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_004"
+    {
+        double size = 0.7
+        double3 xformOp:translate = (12, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_005"
+    {
+        double radius = 1.4
+        double3 xformOp:translate = (15, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_006"
+    {
+        double radius = 2.1
+        double3 xformOp:translate = (18, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_007"
+    {
+        double radius = 0.5
+        double3 xformOp:translate = (21, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_008"
+    {
+        double size = 1.2
+        double3 xformOp:translate = (24, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_009"
+    {
+        double radius = 1.9
+        double3 xformOp:translate = (27, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_010"
+    {
+        double radius = 0.3
+        double3 xformOp:translate = (0, 3, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_011"
+    {
+        double radius = 1
+        double3 xformOp:translate = (3, 3, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_012"
+    {
+        double size = 1.7
+        double3 xformOp:translate = (6, 3, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_013"
+    {
+        double radius = 2.4
+        double3 xformOp:translate = (9, 3, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_014"
+    {
+        double radius = 0.8
+        double3 xformOp:translate = (12, 3, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_015"
+    {
+        double radius = 1.5
+        double3 xformOp:translate = (15, 3, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_016"
+    {
+        double size = 2.2
+        double3 xformOp:translate = (18, 3, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_017"
+    {
+        double radius = 0.6
+        double3 xformOp:translate = (21, 3, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_018"
+    {
+        double radius = 1.3
+        double3 xformOp:translate = (24, 3, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_019"
+    {
+        double radius = 2
+        double3 xformOp:translate = (27, 3, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_020"
+    {
+        double size = 0.4
+        double3 xformOp:translate = (0, 6, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_021"
+    {
+        double radius = 1.1
+        double3 xformOp:translate = (3, 6, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_022"
+    {
+        double radius = 1.8
+        double3 xformOp:translate = (6, 6, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_023"
+    {
+        double radius = 0.2
+        double3 xformOp:translate = (9, 6, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_024"
+    {
+        double size = 0.9
+        double3 xformOp:translate = (12, 6, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_025"
+    {
+        double radius = 1.6
+        double3 xformOp:translate = (15, 6, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_026"
+    {
+        double radius = 2.3
+        double3 xformOp:translate = (18, 6, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_027"
+    {
+        double radius = 0.7
+        double3 xformOp:translate = (21, 6, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_028"
+    {
+        double size = 1.4
+        double3 xformOp:translate = (24, 6, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_029"
+    {
+        double radius = 2.1
+        double3 xformOp:translate = (27, 6, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_030"
+    {
+        double radius = 0.5
+        double3 xformOp:translate = (0, 9, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_031"
+    {
+        double radius = 1.2
+        double3 xformOp:translate = (3, 9, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_032"
+    {
+        double size = 1.9
+        double3 xformOp:translate = (6, 9, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_033"
+    {
+        double radius = 0.3
+        double3 xformOp:translate = (9, 9, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_034"
+    {
+        double radius = 1
+        double3 xformOp:translate = (12, 9, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_035"
+    {
+        double radius = 1.7
+        double3 xformOp:translate = (15, 9, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_036"
+    {
+        double size = 2.4
+        double3 xformOp:translate = (18, 9, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_037"
+    {
+        double radius = 0.8
+        double3 xformOp:translate = (21, 9, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_038"
+    {
+        double radius = 1.5
+        double3 xformOp:translate = (24, 9, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_039"
+    {
+        double radius = 2.2
+        double3 xformOp:translate = (27, 9, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_040"
+    {
+        double size = 0.6
+        double3 xformOp:translate = (0, 12, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_041"
+    {
+        double radius = 1.3
+        double3 xformOp:translate = (3, 12, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_042"
+    {
+        double radius = 2
+        double3 xformOp:translate = (6, 12, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_043"
+    {
+        double radius = 0.4
+        double3 xformOp:translate = (9, 12, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_044"
+    {
+        double size = 1.1
+        double3 xformOp:translate = (12, 12, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_045"
+    {
+        double radius = 1.8
+        double3 xformOp:translate = (15, 12, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_046"
+    {
+        double radius = 0.2
+        double3 xformOp:translate = (18, 12, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_047"
+    {
+        double radius = 0.9
+        double3 xformOp:translate = (21, 12, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_048"
+    {
+        double size = 1.6
+        double3 xformOp:translate = (24, 12, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_049"
+    {
+        double radius = 2.3
+        double3 xformOp:translate = (27, 12, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_050"
+    {
+        double radius = 0.7
+        double3 xformOp:translate = (0, 15, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_051"
+    {
+        double radius = 1.4
+        double3 xformOp:translate = (3, 15, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_052"
+    {
+        double size = 2.1
+        double3 xformOp:translate = (6, 15, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_053"
+    {
+        double radius = 0.5
+        double3 xformOp:translate = (9, 15, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_054"
+    {
+        double radius = 1.2
+        double3 xformOp:translate = (12, 15, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_055"
+    {
+        double radius = 1.9
+        double3 xformOp:translate = (15, 15, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_056"
+    {
+        double size = 0.3
+        double3 xformOp:translate = (18, 15, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_057"
+    {
+        double radius = 1
+        double3 xformOp:translate = (21, 15, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_058"
+    {
+        double radius = 1.7
+        double3 xformOp:translate = (24, 15, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_059"
+    {
+        double radius = 2.4
+        double3 xformOp:translate = (27, 15, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_060"
+    {
+        double size = 0.8
+        double3 xformOp:translate = (0, 18, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_061"
+    {
+        double radius = 1.5
+        double3 xformOp:translate = (3, 18, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_062"
+    {
+        double radius = 2.2
+        double3 xformOp:translate = (6, 18, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_063"
+    {
+        double radius = 0.6
+        double3 xformOp:translate = (9, 18, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_064"
+    {
+        double size = 1.3
+        double3 xformOp:translate = (12, 18, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_065"
+    {
+        double radius = 2
+        double3 xformOp:translate = (15, 18, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_066"
+    {
+        double radius = 0.4
+        double3 xformOp:translate = (18, 18, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_067"
+    {
+        double radius = 1.1
+        double3 xformOp:translate = (21, 18, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_068"
+    {
+        double size = 1.8
+        double3 xformOp:translate = (24, 18, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_069"
+    {
+        double radius = 0.2
+        double3 xformOp:translate = (27, 18, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_070"
+    {
+        double radius = 0.9
+        double3 xformOp:translate = (0, 21, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_071"
+    {
+        double radius = 1.6
+        double3 xformOp:translate = (3, 21, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_072"
+    {
+        double size = 2.3
+        double3 xformOp:translate = (6, 21, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_073"
+    {
+        double radius = 0.7
+        double3 xformOp:translate = (9, 21, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_074"
+    {
+        double radius = 1.4
+        double3 xformOp:translate = (12, 21, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_075"
+    {
+        double radius = 2.1
+        double3 xformOp:translate = (15, 21, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_076"
+    {
+        double size = 0.5
+        double3 xformOp:translate = (18, 21, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_077"
+    {
+        double radius = 1.2
+        double3 xformOp:translate = (21, 21, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_078"
+    {
+        double radius = 1.9
+        double3 xformOp:translate = (24, 21, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_079"
+    {
+        double radius = 0.3
+        double3 xformOp:translate = (27, 21, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_080"
+    {
+        double size = 1
+        double3 xformOp:translate = (0, 24, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_081"
+    {
+        double radius = 1.7
+        double3 xformOp:translate = (3, 24, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_082"
+    {
+        double radius = 2.4
+        double3 xformOp:translate = (6, 24, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_083"
+    {
+        double radius = 0.8
+        double3 xformOp:translate = (9, 24, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_084"
+    {
+        double size = 1.5
+        double3 xformOp:translate = (12, 24, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_085"
+    {
+        double radius = 2.2
+        double3 xformOp:translate = (15, 24, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_086"
+    {
+        double radius = 0.6
+        double3 xformOp:translate = (18, 24, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_087"
+    {
+        double radius = 1.3
+        double3 xformOp:translate = (21, 24, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_088"
+    {
+        double size = 2
+        double3 xformOp:translate = (24, 24, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_089"
+    {
+        double radius = 0.4
+        double3 xformOp:translate = (27, 24, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_090"
+    {
+        double radius = 1.1
+        double3 xformOp:translate = (0, 27, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_091"
+    {
+        double radius = 1.8
+        double3 xformOp:translate = (3, 27, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_092"
+    {
+        double size = 0.2
+        double3 xformOp:translate = (6, 27, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_093"
+    {
+        double radius = 0.9
+        double3 xformOp:translate = (9, 27, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_094"
+    {
+        double radius = 1.6
+        double3 xformOp:translate = (12, 27, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_095"
+    {
+        double radius = 2.3
+        double3 xformOp:translate = (15, 27, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_096"
+    {
+        double size = 0.7
+        double3 xformOp:translate = (18, 27, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Sphere "Obj_097"
+    {
+        double radius = 1.4
+        double3 xformOp:translate = (21, 27, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cylinder "Obj_098"
+    {
+        double radius = 2.1
+        double3 xformOp:translate = (24, 27, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cone "Obj_099"
+    {
+        double radius = 0.5
+        double3 xformOp:translate = (27, 27, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def Cube "Obj_100"
+    {
+        double size = 1.2
+        double3 xformOp:translate = (0, 30, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}

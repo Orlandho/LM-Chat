@@ -1,0 +1,56 @@
+#usda 1.0
+(
+    endTimeCode = 100
+    metersPerUnit = 0.01
+    startTimeCode = 0
+    timeCodesPerSecond = 60
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def PhysicsScene "PhysicsScene"
+    {
+        vector3f physics:gravityDirection = (0, -1, 0)
+        float physics:gravityMagnitude = 981
+    }
+
+    def Cube "Ground"
+    {
+        double size = 1
+        float3 xformOp:scale = (2000, 10, 2000)
+        double3 xformOp:translate = (0, -5, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Cube "Domino1"
+    {
+        double size = 1
+    }
+
+    def Cube "Ramp" (
+        prepend apiSchemas = ["PhysicsCollisionAPI"]
+    )
+    {
+        double size = 1
+        float xformOp:rotateZ = -25
+        float3 xformOp:scale = (360, 10, 100)
+        double3 xformOp:translate = (-230, 80, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:scale"]
+    }
+
+    def Sphere "Ball" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+    )
+    {
+        float physics:mass = 10
+        double radius = 30
+        double3 xformOp:translate = (-360, 190, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def DistantLight "Light"
+    {
+        float inputs:intensity = 1000
+    }
+}
