@@ -4,7 +4,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import re
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from ipaddress import ip_address
@@ -20,6 +21,8 @@ ASSUMED_WINDOW = 32_000
 """Tokens. A model with less refuses what is too long for it, and the request then goes shorter."""
 CUT_OFF = "the answer was cut off"
 """How the text of a ``StreamError`` starts that ended an answer which had begun (``was_cut_off``)."""
+_LM_STUDIO_VARIANT = re.compile(r"@[^/@]*$|:\d+$")
+"""How LM Studio marks one of several files of a model, or one of several times that it is loaded."""
 _USUAL_PORTS = {"http": 80, "https": 443}
 _OWN_NAMES = (".localhost", ".local", ".lan", ".internal", ".home.arpa")
 
@@ -134,6 +137,32 @@ class ModelInfo:
     context_length: int | None = None
     in_lm_studio: bool = False
     in_ollama: bool = False
+
+
+def is_listed(models: Sequence[ModelInfo], model: str) -> bool:
+    """Whether ``model`` is one of ``models``, by any of the names that its server takes for it."""
+    name = model.casefold()
+    names = {entry.id.casefold() for entry in models}
+    if name in names or f"{name}:latest" in names:  # Ollama adds that tag to a name without one
+        return True
+    if not any(entry.in_lm_studio for entry in models):
+        return False
+    return _short_name(name) in {_short_name(other) for other in names}
+
+
+def _short_name(name: str) -> str:
+    """``name`` in LM Studio without its author, and without what tells one copy from another."""
+    return _LM_STUDIO_VARIANT.sub("", name).rpartition("/")[2]
+
+
+def is_another_model(answered: str, asked: str) -> bool:
+    """Whether LM Studio answered with another model than the one that was asked for, for certain.
+
+    It answers any name with the model that it has loaded, if that is the only one, and says its name. That
+    can be longer or shorter than the one asked for, as that of a file is.
+    """
+    one, other = _short_name(answered.casefold()), _short_name(asked.casefold())
+    return not (one.startswith(other) or other.startswith(one))
 
 
 @dataclass(frozen=True, slots=True)

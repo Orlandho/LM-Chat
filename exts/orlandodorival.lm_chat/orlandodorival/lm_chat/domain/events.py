@@ -89,12 +89,14 @@ class Done:
 
     ``message`` is the complete assistant message: all text, all tool calls in order
     and all reasoning blocks with their signatures. It is the only source the agent
-    uses to update the conversation.
+    uses to update the conversation. ``model`` is the one that answered, if the server is known to say it as
+    it is (LM Studio), else "".
     """
 
     message: Message
     finish_reason: FinishReason
     usage: Usage | None = None
+    model: str = ""
 
 
 @dataclass(frozen=True, slots=True)

@@ -31,6 +31,7 @@ import asyncio
 import contextlib
 from collections.abc import Callable, Coroutine, Sequence
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Any, TextIO, TypeVar
 
@@ -99,6 +100,7 @@ class _Mark(Enum):
 
 OVERWRITE_FLAG = "--overwrite"
 PROMPT = "\nyou> "
+_SLOW = "[No answer yet: the server may still be loading the model. Ctrl-C ends the wait.]"
 _PYTHON_TOOL = "run_python"  # the only EXTERNAL tool that can change the stage
 _QUOTES = "\"'"
 
@@ -180,6 +182,7 @@ class Console:
         self._unsaved = UnsavedChanges()
         self._before_turns: list[int] = []  # ``_unsaved.made`` when each of those turns started
         self._can_change = False  # whether the running tool call can change the stage
+        session.on_slow_answer = partial(sink.notice, "model", _SLOW)
 
     # ------------------------------------------------------------------ Ctrl-C
 

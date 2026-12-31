@@ -15,10 +15,12 @@ from itertools import pairwise
 
 import pytest
 
+from orlandodorival.lm_chat.app.chat import SLOW, THINKING
 from orlandodorival.lm_chat.app.compose import choose_model
 from orlandodorival.lm_chat.app.connection import WATCH_WAIT_S, Connection
 from orlandodorival.lm_chat.app.panel_state import Tab
 from orlandodorival.lm_chat.app.problems import Retry
+from orlandodorival.lm_chat.app.slow_answer import SlowAnswers
 from orlandodorival.lm_chat.app.status import (
     Doubt,
     ModelMissingError,
@@ -34,6 +36,7 @@ from orlandodorival.lm_chat.domain import (
     StreamError,
     StreamEvent,
     TextDelta,
+    ToolCallDelta,
 )
 from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.providers.base import CUT_OFF, ModelInfo, is_own_server
@@ -41,6 +44,7 @@ from orlandodorival.lm_chat.providers.openai_compat import OpenAICompatProvider
 
 from ..agent.fakes import FakeProvider, text_round
 from ..providers.fake_server import FakeServer, Script
+from .test_chat import RecordingView
 from .test_connection import DOWN, TIMEOUT_S, Host, Model
 from .test_ready import KEEPS_TRYING, Named, _card, _connect, _state  # pyright: ignore[reportPrivateUsage]
 
@@ -324,6 +328,57 @@ async def test_without_any_model_left_it_waits_for_one() -> None:
     await host.chat("Hi")
     await _spin()
     assert host.controller.status == EMPTY
+    await host.close()
+
+
+# While the model takes its time
+
+
+async def test_a_model_that_takes_long_to_start_is_told_until_it_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LM Studio can load a model for two minutes with the first message."""
+    loaded, told = asyncio.Event(), asyncio.Event()
+
+    async def loads() -> AsyncIterator[StreamEvent]:
+        await loaded.wait()
+        yield ToolCallDelta(0, "c1", "tool", "")
+        await asyncio.sleep(0.1)  # a long call of a tool comes: that is no silence
+        for event in text_round("Hello."):
+            yield event
+
+    class View(RecordingView):
+        def set_status(self, text: str) -> None:
+            super().set_status(text)
+            if text == SLOW:
+                told.set()
+
+    monkeypatch.setattr(SlowAnswers.__init__, "__kwdefaults__", {"wait_s": 0.05})
+    host, model = Host(View()), Model(loads, text_round("Again."))
+    await _connect(host, Named(model.client))
+    turn = host.send("Hi")
+    await asyncio.wait_for(told.wait(), TIMEOUT_S)
+    loaded.set()
+    await asyncio.wait_for(turn, TIMEOUT_S)
+    await host.chat("And again")
+    assert host.view.statuses[-6:] == [THINKING, SLOW, THINKING, READY, THINKING, READY]
+    await host.close()
+
+
+async def test_nothing_is_told_after_the_user_stops_a_slow_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def never() -> AsyncIterator[StreamEvent]:
+        await asyncio.Event().wait()
+        yield TextDelta("")
+
+    monkeypatch.setattr(SlowAnswers.__init__, "__kwdefaults__", {"wait_s": 0.02})
+    host, model = Host(), Model(never)
+    await _connect(host, Named(model.client))
+    turn = host.send("Hi")
+    await _spin()
+    host.controller.stop()
+    await asyncio.wait([turn], timeout=TIMEOUT_S)
+    await asyncio.sleep(0.05)
+    assert host.controller.status == "Stopped."
     await host.close()
 
 

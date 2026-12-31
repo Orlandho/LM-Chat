@@ -45,6 +45,7 @@ from typing import NamedTuple, Protocol
 
 from ..agent.events import (
     AgentEvent,
+    AnotherModelAnswered,
     HistoryShortened,
     RetryScheduled,
     RoundStarted,
@@ -52,6 +53,7 @@ from ..agent.events import (
     ToolCallFinished,
     ToolCallStarted,
     TurnFinished,
+    another_model_text,
     answer_notice,
     left_out_text,
     retry_text,
@@ -335,6 +337,8 @@ class TranscriptPlan:
             self.notice(retry_text(event))
         elif isinstance(event, TemperatureLeftOut):
             self.notice(left_out_text(event))
+        elif isinstance(event, AnotherModelAnswered):
+            self.notice(another_model_text(event))
         elif isinstance(event, HistoryShortened):
             self._round_over()  # what the request that did not fit had shown stays above the notice
             self.notice(shortened_text(event))

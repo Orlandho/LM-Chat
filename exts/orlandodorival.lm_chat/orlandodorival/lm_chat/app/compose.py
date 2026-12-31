@@ -55,6 +55,7 @@ from ..tools.run_python import CodeExecutor, RunPythonTool
 from ..tools.scene_tools import make_scene_tools
 from .activity import ActivityRecord, known_secrets
 from .settings import ActivityLog, AppSettings, ProviderProfile
+from .slow_answer import SlowAnswers
 from .status import NoModelsError, StatusProbe, can_chat
 
 _LOG = logging.getLogger(__name__)
@@ -141,6 +142,8 @@ class Services:
 
     ``refuses_temperature`` says whether the model refused that temperature of the profile with that name,
     since this connection was made. Such a one is not sent again, with other settings neither.
+
+    ``slow_answers`` tells the host that sets its ``on_slow`` when the model takes long to start an answer.
     """
 
     loop: AgentLoop
@@ -154,6 +157,7 @@ class Services:
     unasked: bool = False
     with_settings: Callable[[AppSettings], Services] | None = None
     refuses_temperature: Callable[[str, float], bool] = lambda _profile, _temperature: False
+    slow_answers: SlowAnswers = field(default_factory=SlowAnswers)
 
     @property
     def tool_names(self) -> tuple[str, ...]:
@@ -377,6 +381,7 @@ class _Connected:
     notice: str
     unasked: bool
     refused_temperatures: set[float] = field(default_factory=set[float])
+    slow_answers: SlowAnswers = field(default_factory=SlowAnswers)
 
     def services(self, settings: AppSettings) -> Services:
         """See ``Services.with_settings``."""
@@ -392,7 +397,7 @@ class _Connected:
         )
         gate = self.approval or RuleApproval(settings.approval_without_window)
         record = activity_record(settings, self.model, self.activity_log, self.environ)
-        watched = record.watch_provider(self.provider)
+        watched = record.watch_provider(self.slow_answers.watch(self.provider))
 
         def build_loop(tools: Sequence[Tool]) -> AgentLoop:
             is_refused = agent_settings.temperature in refused
@@ -428,4 +433,5 @@ class _Connected:
             unasked=self.unasked,
             with_settings=self.services,
             refuses_temperature=lambda name, value: name == profile.name and value in refused,
+            slow_answers=self.slow_answers,
         )

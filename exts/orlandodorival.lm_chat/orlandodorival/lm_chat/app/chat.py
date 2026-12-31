@@ -113,6 +113,7 @@ __all__ = [
     "END_NOTICES",
     "EXPORT_NOTE",
     "IMPORT_NOTE",
+    "SLOW",
     "THINKING",
     "ChatController",
     "ChatView",
@@ -132,6 +133,9 @@ CONNECTING = "Connecting..."
 
 THINKING = "Thinking..."
 """The status while a turn runs."""
+
+SLOW = "Thinking... No answer yet: the server may still be loading the model."
+"""The same, once the model has said nothing for a while (``app.slow_answer``)."""
 
 EXPORT_NOTE = "It has all that you and the scene said in this chat, and none of the keys of your settings."
 """What an exported file has: the user may be about to send it to somebody."""
@@ -941,6 +945,11 @@ class ChatController:
         self._in_turn = True
         self._show_problems()
         self.set_status(THINKING)
+
+    def answer_is_slow(self, is_slow: bool) -> None:
+        """The model has said nothing yet, for a while. False: now it did."""
+        if self._in_turn:
+            self.set_status(SLOW if is_slow else THINKING)
 
     def _turn_is_over(self, message: _Sent, problem: Problem | None) -> None:
         """How the last turn, which the user did not stop, left things."""

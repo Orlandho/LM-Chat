@@ -22,11 +22,11 @@ from http import HTTPStatus
 
 from ..domain.errors import ProviderError, ProviderErrorKind
 from ..domain.events import StreamError
-from ..providers.base import ChatProvider, ModelInfo, ProviderConfig, server_origin
+from ..providers.base import ChatProvider, ModelInfo, ProviderConfig, is_listed, server_origin
 from ..providers.presets import create_provider
 from ..tools._text import one_line
 from .settings import shown_server
-from .status import can_chat, is_listed, is_no_word_on_the_model, never_got_there
+from .status import can_chat, is_no_word_on_the_model, never_got_there
 
 CHECK_TIMEOUT_S = 15.0
 """For the whole question. A local server that is busy with an answer, or loads a model, can take a while."""

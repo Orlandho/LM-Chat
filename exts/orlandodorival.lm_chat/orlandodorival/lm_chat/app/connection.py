@@ -143,6 +143,7 @@ async def _release(ending: Sequence[asyncio.Task[None] | None], services: Servic
     """Wait until the tasks of ``ending`` have ended, then close ``services``."""
     await asyncio.gather(*(task for task in ending if task is not None), return_exceptions=True)
     if services is not None:
+        services.slow_answers.on_slow = None
         await close_resources(services.resources)
 
 
@@ -302,6 +303,7 @@ class Connection:
 
     def _use(self, services: Services) -> None:
         self._services = services
+        services.slow_answers.on_slow = self._controller.answer_is_slow
         self._controller.attach(
             services.loop,
             services.description,

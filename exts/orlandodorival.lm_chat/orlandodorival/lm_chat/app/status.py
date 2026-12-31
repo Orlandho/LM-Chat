@@ -25,7 +25,6 @@ The host adds what only it knows: whether a turn runs, and whether there are cha
 from __future__ import annotations
 
 import asyncio
-import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -34,7 +33,7 @@ from http import HTTPStatus
 from ..domain.errors import ConfigError, LMChatError, ProviderError, ProviderErrorKind
 from ..domain.events import StreamError
 from ..domain.values import JsonObject
-from ..providers.base import ChatProvider, ModelInfo, was_cut_off
+from ..providers.base import ChatProvider, ModelInfo, is_listed, was_cut_off
 from ..tools._text import quote_line
 from ..tools.mcp import McpHub, McpServerState
 from .activity import short_line
@@ -50,8 +49,6 @@ _NO_LIST = frozenset(
         ProviderErrorKind.UNKNOWN,
     }
 )
-_LM_STUDIO_VARIANT = re.compile(r"@[^/@]*$|:\d+$")
-"""How LM Studio marks one of several files of a model, or one of several times that it is loaded."""
 _MAX_NAME = 80
 _NO_CHAT = ("embed", "rerank", "minilm", "bge-", "whisper", "tts", "moderation")
 """In the name of a model that cannot chat. LM Studio and Ollama list those that they have too."""
@@ -103,22 +100,6 @@ def is_unreachable(error: ProviderError | StreamError) -> bool:
 def can_chat(model: str) -> bool:
     """Whether ``model`` can, as far as its name says. Some servers list those for search and speech too."""
     return not any(word in model.casefold() for word in _NO_CHAT)
-
-
-def is_listed(models: Sequence[ModelInfo], model: str) -> bool:
-    """Whether ``model`` is one of ``models``, by any of the names that its server takes for it."""
-    name = model.casefold()
-    names = {entry.id.casefold() for entry in models}
-    if name in names or f"{name}:latest" in names:  # Ollama adds that tag to a name without one
-        return True
-    if not any(entry.in_lm_studio for entry in models):
-        return False
-    return _short_name(name) in {_short_name(other) for other in names}
-
-
-def _short_name(name: str) -> str:
-    """``name`` in LM Studio without its author, and without what tells one copy from another."""
-    return _LM_STUDIO_VARIANT.sub("", name).rpartition("/")[2]
 
 
 def why_not_listed(

@@ -25,6 +25,7 @@ import pytest
 from orlandodorival.lm_chat.agent import CutBy, HistoryShortened
 from orlandodorival.lm_chat.agent.events import CUT_TEXTS, LONGEST_ANSWER, UNSENT_TEXT, shortened_text
 from orlandodorival.lm_chat.app.activity import ACTIVITY_LOGGER
+from orlandodorival.lm_chat.app.slow_answer import SlowAnswers
 from orlandodorival.lm_chat.cli import main as cli_main
 from orlandodorival.lm_chat.cli.console import (
     EXIT_ERROR,
@@ -582,6 +583,38 @@ def test_an_error_of_the_server_is_said_in_plain_words_too(tmp_path: Path) -> No
         "127.0.0.1:9 wants a key, and there is none.",
         "[provider error (auth): HTTP 401: no]",
     ]
+
+
+def test_a_model_that_takes_long_to_start_is_said_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def slow() -> AsyncIterator[StreamEvent]:
+        await asyncio.sleep(0.2)
+        for event in text_round("Hi."):
+            yield event
+
+    monkeypatch.setattr(SlowAnswers.__init__, "__kwdefaults__", {"wait_s": 0.02})
+    run = Run(tmp_path, FakeProvider(slow))
+    assert run("--prompt", "Hello") == EXIT_OK
+    assert run.err.getvalue().count("[No answer yet: the server may still be loading the model.") == 1
+
+
+def test_an_answer_of_another_model_is_said_once(tmp_path: Path) -> None:
+    """LM Studio answers any name with the only model that it has loaded (LMCHAT-167)."""
+
+    def by_gemma(text: str) -> list[StreamEvent]:
+        return [Done(Message.assistant(text), FinishReason.STOP, model="google/gemma-3-1b:2")]
+
+    prompts = ("--prompt", "Who are you?", "--prompt", "And now?")
+    run = Run(tmp_path, FakeProvider(by_gemma("One."), by_gemma("Two.")))
+    assert run(*prompts) == EXIT_OK
+    said = '[The server answered with the model "google/gemma-3-1b:2", and not with "m-1", which the settings'
+    assert run.err.getvalue().count(said) == 1
+
+    run = Run(tmp_path, FakeProvider(by_gemma("One."), by_gemma("Two.")))
+    assert run("--json", *prompts) == EXIT_OK
+    told = [line for line in run.json_lines() if line["type"] == "another_model_answered"]
+    assert told == [{"type": "another_model_answered", "model": "m-1", "answered": "google/gemma-3-1b:2"}]
 
 
 def test_provider_error_in_json(tmp_path: Path) -> None:

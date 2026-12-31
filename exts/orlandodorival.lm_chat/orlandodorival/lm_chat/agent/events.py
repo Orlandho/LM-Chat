@@ -76,6 +76,23 @@ def left_out_text(event: TemperatureLeftOut) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class AnotherModelAnswered:
+    """The server used ``answered`` in place of ``model``, which the request asked for.
+
+    LM Studio does, when it has one model loaded and not that one. It is told once for each ``answered``.
+    """
+
+    model: str
+    answered: str
+
+
+def another_model_text(event: AnotherModelAnswered) -> str:
+    """What the hosts show for ``event``."""
+    model, answered = (quote_line(name, _MAX_NAME) for name in (event.model, event.answered))
+    return f"The server answered with the model {answered}, and not with {model}, which the settings name."
+
+
+@dataclass(frozen=True, slots=True)
 class HistoryShortened:
     """The request of this round did not fit the model's context window (``error``).
 
@@ -255,6 +272,7 @@ AgentEvent: TypeAlias = (
     | RoundStarted
     | RetryScheduled
     | TemperatureLeftOut
+    | AnotherModelAnswered
     | HistoryShortened
     | ToolCallStarted
     | ToolCallFinished

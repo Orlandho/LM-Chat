@@ -96,6 +96,8 @@ class AgentLoop(Protocol):
            more is left out than before. A call never goes without its result.
         10. A request that the model refuses because of its temperature is sent again without it, after
            TemperatureLeftOut, and so is every later one.
+        11. An answer of another model than the one that was asked for, if the server says it, comes after
+           AnotherModelAnswered, once for each such model.
     """
 
     def run_turn(self, history: Sequence[Message], user_message: Message) -> AsyncIterator[AgentEvent]:

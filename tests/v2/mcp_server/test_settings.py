@@ -246,9 +246,7 @@ def test_a_file_to_save_to_without_permission_to_change_is_a_usage_error_as_befo
     assert done.returncode == 2
     said = "error: --save-to needs --allow-writes, or allow_writes of file_server in the settings"
     if text is not None and not text.endswith("}}"):  # the user did allow it, so that is not what is wrong
-        said = (
-            "error: --save-to needs permission to change the stage, and there is none: the settings file"
-        )
+        said = "error: --save-to needs permission to change the stage, and there is none: the settings file"
     assert said in done.stderr
 
 

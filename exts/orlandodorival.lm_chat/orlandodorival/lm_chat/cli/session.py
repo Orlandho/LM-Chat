@@ -52,6 +52,7 @@ from ..agent.events import AgentEvent, TurnFinished
 from ..agent.loop import AgentLoop
 from ..app.compose import AsyncClosable, ProviderFactory, Services, Sleep, build_services, close_resources
 from ..app.settings import AppSettings
+from ..app.slow_answer import SlowAnswers
 from ..app.status import AgentStatus, Look, ModelState, StatusProbe
 from ..domain.errors import ConfigError, LMChatError
 from ..domain.messages import Message, Role
@@ -204,6 +205,7 @@ class StageSession:
         status: StatusProbe | None = None,
         with_settings: Callable[[AppSettings], Services] | None = None,
         connect: Connect | None = None,
+        slow_answers: SlowAnswers | None = None,
     ) -> None:
         self._loop = loop
         self._stage = stage
@@ -216,6 +218,10 @@ class StageSession:
         self._status = status
         self._with_settings = with_settings
         self._connect = connect
+        self.on_slow_answer: Callable[[], None] | None = None
+        """Called when the model has said nothing for a while (``app.slow_answer``)."""
+        if slow_answers is not None:
+            slow_answers.on_slow = self._answer_is_slow
         self._connected = True
         self._running: AsyncIterator[AgentEvent] | None = None  # the turn that runs
         self._history: list[Message] = []
@@ -352,7 +358,12 @@ class StageSession:
         await close_resources(self._resources)
         self._resources = ()  # not before: closing is idempotent, and it can be cancelled
 
+    def _answer_is_slow(self, is_slow: bool) -> None:
+        if is_slow and self.on_slow_answer is not None:
+            self.on_slow_answer()
+
     def _use(self, services: Services) -> None:
+        services.slow_answers.on_slow = self._answer_is_slow
         self._loop = services.loop
         self._description = services.description
         self._model = services.model
@@ -495,4 +506,5 @@ async def open_session(
         status=services.status,
         with_settings=services.with_settings,
         connect=connect,
+        slow_answers=services.slow_answers,
     )

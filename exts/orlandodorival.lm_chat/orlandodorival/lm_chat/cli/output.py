@@ -18,6 +18,8 @@ script can follow a turn. Every object has a ``type``:
   ``turn_finished``): the request failed before any output and is sent again after the wait;
 - ``temperature_left_out``: ``model`` and ``temperature``: the model does not take the temperature of the
   settings, so the request is sent again without it, and so are the later ones;
+- ``another_model_answered``: ``model``, which the settings name, and ``answered``, which the server used
+  in its place. LM Studio does that when it has another one loaded;
 - ``history_shortened``: ``step`` and ``error`` (as above): the request did not fit the
   model's context window and is sent again with the earlier turns as an outline (``step`` 1),
   or also with long tool results of this turn cut (2). The later requests of the turn too.
@@ -67,6 +69,7 @@ from ..agent.approval import ApprovalDecision, ApprovalRequest
 from ..agent.events import (
     LONGEST_ANSWER,
     AgentEvent,
+    AnotherModelAnswered,
     HistoryShortened,
     RetryScheduled,
     RoundStarted,
@@ -75,6 +78,7 @@ from ..agent.events import (
     ToolCallStarted,
     TurnEndReason,
     TurnFinished,
+    another_model_text,
     answer_notice,
     left_out_text,
     retry_text,
@@ -149,6 +153,8 @@ class TextOutput(EventSink):
                 self.notice("retry", f"[{retry_text(event)}]")
             case TemperatureLeftOut():
                 self.notice("temperature", f"[{left_out_text(event)}]")
+            case AnotherModelAnswered():
+                self.notice("another_model", f"[{another_model_text(event)}]")
             case HistoryShortened():
                 self.notice("shortened", f"[{shortened_text(event)}]")
             case TurnFinished():
@@ -231,6 +237,8 @@ def event_json(event: AgentEvent) -> JsonObject:
             }
         case TemperatureLeftOut(model=model, temperature=temperature):
             payload = {"type": "temperature_left_out", "model": model, "temperature": temperature}
+        case AnotherModelAnswered(model=model, answered=answered):
+            payload = {"type": "another_model_answered", "model": model, "answered": answered}
         case HistoryShortened(step=step, error=error, results=results, turns=turns):
             payload = {
                 "type": "history_shortened",
