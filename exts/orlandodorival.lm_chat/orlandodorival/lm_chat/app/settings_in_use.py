@@ -102,6 +102,7 @@ FELT: Mapping[str, Felt] = MappingProxyType(
         "live_server": Felt.ELSEWHERE,  # its switch in the window (``app.live``)
         "file_server": Felt.ELSEWHERE,  # the MCP server for a file (``settings_file.FileServerInUse``)
         "skipped_mcp_servers": Felt.ELSEWHERE,  # what ``load`` could not use
+        "skipped_profiles": Felt.ELSEWHERE,  # the same, and why the active profile cannot be used
     }
 )
 """Every field of ``AppSettings``. One that is missing here never changes in a program that is open."""
@@ -306,19 +307,26 @@ _LIMITS_OF_A_PROFILE: dict[str, Any] = {
 
 def _connection(
     settings: AppSettings, environ: Mapping[str, str] | None
-) -> tuple[ProviderProfile, bool, tuple[McpServerConfig, ...]]:
+) -> tuple[ProviderProfile | None, bool, tuple[McpServerConfig, ...]]:
     """What a connection is made of (``app.compose``). Another one is needed if this is different."""
     return _model(settings, environ), settings.allow_python, _running(settings)
 
 
-def _model(settings: AppSettings, environ: Mapping[str, str] | None) -> ProviderProfile:
-    """The active profile without its limits, and with only the key that is sent, wherever it comes from."""
+def _model(settings: AppSettings, environ: Mapping[str, str] | None) -> ProviderProfile | None:
+    """The active profile without its limits, and with only the key that is sent, wherever it comes from.
+
+    None if it cannot be used, as in the file before the click that corrects it.
+    """
+    if not settings.has_profile:
+        return None
     profile = settings.profile()
     config = profile.resolved_config(environ)
     return replace(profile, config=config, api_key_env=(), saved_key=None, **_LIMITS_OF_A_PROFILE)
 
 
 def _news(old: AppSettings, new: AppSettings, environ: Mapping[str, str] | None) -> str:
+    if not (old.has_profile and new.has_profile):
+        return ""
     before, after = old.profile(), new.profile()
     texts: list[str] = []
     if _model(old, environ) != _model(new, environ):
@@ -419,7 +427,7 @@ class SettingsInUse:
         self._now: AppSettings | None = None  # what the files said when they could last be read
         self._seen: tuple[str | None, str | None] | None = None  # None: nobody has asked for the settings yet
         self._broken = False  # the file cannot be read, and the user was told so once
-        self._error = ""  # why the settings cannot be used, although the files can be read
+        self._error: ConfigError | None = None  # why they cannot be used, although the files can be read
         self._clicks: tuple[Click, ...] = ()  # since the last look
         self._waiting: tuple[Waiting, ...] = ()
         self._told: frozenset[object] = frozenset()
@@ -431,8 +439,8 @@ class SettingsInUse:
         Raises:
             ConfigError: they cannot be used.
         """
-        if self._error:
-            raise ConfigError(self._error)
+        if self._error is not None:
+            raise type(self._error)(str(self._error))
         if self._settings is None:
             self._seen = self._digests()  # first: a change that comes meanwhile is seen at the next look
             self._settings = self._now = self._load()
@@ -466,9 +474,10 @@ class SettingsInUse:
         except ConfigError as error:
             if seen[0] != UNREADABLE and not isinstance(error, CorruptFileError):
                 # The file can be read, and does not fit the environment or the command line, as when the
-                # profile that they name is gone. Nobody knows what the user wants, so no message is sent.
+                # profile that they name is gone, or its provider has a mistake. Nobody knows what the user
+                # wants, so no message is sent.
                 self._seen = (UNREADABLE, None)  # the next look reads it again
-                self._error = str(error)
+                self._error = error
                 return SettingsChange(reconnect=True)
             if not self._broken:  # told once until it can be read, also if its problem changes
                 problem = f"{error}. LM Chat goes on with the settings that it had."
@@ -482,7 +491,7 @@ class SettingsInUse:
             return None
         found = compare(before, now, self._clicks, asks=self._asks, environ=self._environ)
         self._settings, self._waiting, self._clicks = found.settings, found.waiting, ()
-        again, self._error = bool(self._error), ""
+        again, self._error = self._error is not None, None
         told, self._told = self._told, frozenset({found.problem, *(item.key for item in found.waiting)})
         notices = [*filter(None, [problem]), *found.lost, *filter(None, [found.news])]
         if found.problem and found.problem not in told:

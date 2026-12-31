@@ -215,7 +215,7 @@ def connection_problem(
     if isinstance(error, NoModelsError):
         text = _filled(_NO_MODELS, server)
     elif isinstance(error, NoProfileError):
-        text = "The settings name a provider that they do not have."
+        text = "LM Chat sends nothing, because it cannot use the provider that the settings name."
     elif isinstance(error, ConfigError):
         text = "LM Chat cannot use its settings."
     else:

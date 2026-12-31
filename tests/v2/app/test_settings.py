@@ -605,7 +605,7 @@ def test_tolerant_v2_load(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> N
         settings = SettingsStore(path).load()
     assert [p.name for p in settings.profiles] == ["Good"]
     assert settings.profile("Good").config.base_url == "http://h/v1"
-    assert settings.active_profile == "Good"
+    assert settings.active_profile == "Missing"
     assert settings.mcp_servers == (McpServerConfig("s", "c"),)
     assert settings.budgets == AgentBudgets()
     assert "newer" in caplog.text

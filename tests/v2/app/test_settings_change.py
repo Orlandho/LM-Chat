@@ -460,17 +460,15 @@ def test_profile_changes_keep_what_is_not_known_and_lose_what_is_back(store: Set
 
 
 def test_an_added_profile_does_not_become_active_by_accident(store: SettingsStore) -> None:
-    """The file names no active profile, or one that it does not have, so the first one is in use."""
+    """The file names no active profile, so the first one is in use, and stays so."""
     _write(store, {"schema_version": 2, "profile_changes": {"LM Studio": None}})
     assert store.load().active_profile == "Ollama"
     settings = store.change(lambda s: s.with_profile(default_settings().profile("LM Studio"))).settings
     assert settings == replace(default_settings(), active_profile="Ollama")
     assert _written(store) == {"schema_version": 2, "active_profile": "Ollama"}
-    _write(store, {"schema_version": 2, "active_profile": "New"})
-    assert store.load().active_profile == "LM Studio"
-    assert store.change(lambda s: s.with_profile(NEW_PROFILE)).settings.active_profile == "LM Studio"
-    both = store.change(lambda s: replace(s, active_profile="New")).settings
-    assert both.profile() == NEW_PROFILE
+    _write(store, {"schema_version": 2, "active_profile": "New"})  # the user chose it, and it is not there
+    assert not store.load().has_profile
+    assert store.change(lambda s: s.with_profile(NEW_PROFILE)).settings.profile() == NEW_PROFILE
 
 
 # Version 1
@@ -521,7 +519,7 @@ def test_a_v1_file_with_no_profile_of_its_own_gets_no_copy_of_the_built_in_ones(
     assert _written(store) == {
         **v1,
         "schema_version": 2,
-        "active_profile": "LM Studio",
+        "active_profile": "x",
         "profile_changes": {"OpenAI": {"default_model": "m"}},
     }
 

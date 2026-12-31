@@ -98,7 +98,7 @@ def test_no_kind_of_error_is_forgotten() -> None:
     ("error", "fix", "text"),
     [
         (NoModelsError("lists no models"), Tab.MODEL, f"{HOST} answered, but it has no model"),
-        (NoProfileError("not defined"), Tab.MODEL, "a provider that they do not have"),
+        (NoProfileError("not defined"), Tab.MODEL, "it cannot use the provider that the settings name"),
         (ConfigError("settings.json is not valid JSON"), None, "cannot use its settings"),
         (RuntimeError("a bug"), None, "could not start"),
     ],

@@ -141,6 +141,7 @@ ELSEWHERE_IN_THE_PANEL = {
 }
 NO_SETTING = {
     "skipped_mcp_servers": "what is wrong in the file; the tab General says it",
+    "skipped_profiles": "the same, and the provider row says it of the one in use",
     "profile.config.extra_headers": "it is in no file",
 }
 
