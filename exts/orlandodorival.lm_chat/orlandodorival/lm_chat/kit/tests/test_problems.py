@@ -262,10 +262,25 @@ class TestProblemCards(omni.kit.test.AsyncTestCase):
         self.assertGreater(scroll.scroll_y_max, 0)
         self._window.show_messages([])
         await ui_test.human_delay(10)
-        self.assertLessEqual(scroll.scroll_y_max, 1)
+        self.assertLessEqual(ui_test.find(_SCROLL).widget.scroll_y_max, 1)
         self._window.show_problems([Problem(_LONG[:200], "detail", Tab.MODEL, Retry.SERVER)])
         await ui_test.human_delay(20)
         self._assert_in_sight(_widgets(_CARD)[0])
+
+    async def test_a_card_that_was_there_before_new_is_in_sight_after_it(self) -> None:
+        """LMCHAT-167: the server is still off after New. The card is all that the chat has, at its top."""
+        problem = Problem(_LONG[:200], "detail", Tab.MODEL, Retry.SERVER)
+        self._window.show_messages([Message.user(_LONG), Message.assistant(_LONG)] * 20)
+        self._window.show_problems([problem])
+        await ui_test.human_delay(20)
+        self.assertGreater(ui_test.find(_SCROLL).widget.scroll_y_max, 1000)
+        await ui_test.find(_path("Button", "lm_chat_new")).click()
+        await ui_test.human_delay(30)
+        self.assertEqual(self._window.transcript(), ())
+        self.assertLessEqual(ui_test.find(_SCROLL).widget.scroll_y_max, 1)
+        self.assertEqual(_texts("lm_chat_problem_text"), [problem.text])
+        self._assert_in_sight(_widgets(_CARD)[0])
+        self._assert_in_sight(_widgets(_TRY_AGAIN)[0])
 
     async def test_the_buttons_of_a_card_stay_in_sight(self) -> None:
         """When it comes up in a narrow window, when its details unfold, and when the window changes."""

@@ -310,6 +310,10 @@ def _copies_nothing(_text: str) -> bool:
     return False
 
 
+def _tries_nothing(_problem: Problem) -> None:
+    pass
+
+
 class _TranscriptCanvas(Canvas):
     """Draws the items of the chat, in the current omni.ui container. ``width`` is for the folded lines.
 
@@ -326,37 +330,66 @@ class _TranscriptCanvas(Canvas):
         on_fix: Callable[[Tab], None] | None,
         copy: Callable[[str], bool],
     ) -> None:
+        self._try_again = try_again
+        self._on_fix = on_fix
         self._copy = copy
         self._copied: _Text | None = None
-        self._scroll = ui.ScrollingFrame(
-            horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
-            identifier="lm_chat_transcript_scroll",
-        )
-        with self._scroll, _margins():
-            content = cast(Any, ui.VStack(height=0, spacing=10))
-        next_frame = cast(Any, omni.kit.app.get_app().next_update_async)
-        self._into_sight = IntoSight(cast(Any, self._scroll), content, next_frame)
-        with content:
-            # Always there, and empty. With nothing visible in it, a stack keeps the room that it had: after
-            # New, the chat went on as far down as the one before (LMCHAT-167).
-            ui.VStack(height=0)
-            self._column = ui.VStack(height=0, spacing=10, identifier="lm_chat_transcript")
-            self.problems = ProblemCards(try_again, on_fix, self._bring_problem)
-            self._card_room = ui.VStack(height=0, visible=False)
         self._width = width
         self._drawn: dict[Item, _Text | _Fold] = {}
         self._card: ApprovalCard | None = None
         self.card_in_sight = True
         """Whether a line that comes above the card brings it into sight again. Not while the user reads."""
+        self._emptied: asyncio.Handle | None = None
+        self._place = ui.VStack()
+        self._build()
+
+    def _build(self) -> None:
+        """Draw a chat with nothing in it, and its scroll."""
+        with self._place:
+            self._scroll = ui.ScrollingFrame(
+                horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
+                identifier="lm_chat_transcript_scroll",
+            )
+        with self._scroll, _margins():
+            content = cast(Any, ui.VStack(height=0, spacing=10))
+        next_frame = cast(Any, omni.kit.app.get_app().next_update_async)
+        self._into_sight = IntoSight(cast(Any, self._scroll), content, next_frame)
+        with content:
+            # Always there, and empty. With nothing visible in it, a stack keeps the room that it had, as that
+            # of a card that is gone (LMCHAT-167).
+            ui.VStack(height=0)
+            self._column = ui.VStack(height=0, spacing=10, identifier="lm_chat_transcript")
+            self.problems = ProblemCards(self._try_again, self._on_fix, self._bring_problem)
+            self._card_room = ui.VStack(height=0, visible=False)
 
     def clear(self) -> None:
-        """See ``Canvas.clear``."""
+        """See ``Canvas.clear``. If nothing else comes, the chat gets a new scroll (``_start_again``)."""
         self._column.clear()
         self._column.visible = False  # else omni.ui may keep the room of what was there
         for drawn in self._drawn.values():
             drawn.destroy()
         self._drawn.clear()
         self._copied = None
+        if self._emptied is None:
+            self._emptied = asyncio.get_event_loop().call_soon(self._start_again)
+
+    def _start_again(self) -> None:
+        """Draw the empty chat anew, with the cards about problems that are still there.
+
+        After a click on New, there was nothing in the chat, but omni.ui still let the user scroll as far as
+        in the one before (LMCHAT-167). A new scroll has nothing to keep. It does not come at once, as in
+        ``ProblemCards.show``: omni.ui is still drawing when a click comes.
+        """
+        self._emptied = None
+        if self._drawn or self._card is not None:
+            return
+        problems = self.problems.shown
+        self._into_sight.stop()
+        self.problems.destroy()
+        self._place.clear()
+        self._build()
+        if problems:
+            self.problems.show(problems)
 
     def add(self, item: Item) -> None:
         """See ``Canvas.add``."""
@@ -394,7 +427,10 @@ class _TranscriptCanvas(Canvas):
         self.hide_card()
         self.problems.destroy()
         self.clear()
-        self._copy = _copies_nothing
+        if self._emptied is not None:
+            self._emptied.cancel()
+            self._emptied = None
+        self._copy, self._try_again, self._on_fix = _copies_nothing, _tries_nothing, None
 
     def set_width(self, width: float) -> None:
         """Fit the folded lines in ``width``. The other texts take more lines, or fewer, in the next frames.

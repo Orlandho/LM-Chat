@@ -72,9 +72,9 @@ class ProblemCards:
         self._column = ui.VStack(height=0, spacing=10)
 
     @property
-    def shown(self) -> bool:
-        """Whether there is a card."""
-        return bool(self._problems)
+    def shown(self) -> tuple[Problem, ...]:
+        """The problems that have a card."""
+        return self._problems
 
     def show(self, problems: Sequence[Problem]) -> None:
         """Draw ``problems`` in place of what was there, and scroll to the end.
@@ -105,8 +105,8 @@ class ProblemCards:
     def _draw(self) -> None:
         self._drawing = None
         self._column.clear()
-        self._column.visible = self.shown  # else omni.ui may keep the room of the cards that were there
-        self._is_new = self.shown
+        self._column.visible = bool(self._problems)  # else omni.ui may keep the room of the cards before
+        self._is_new = bool(self._problems)
         with self._column:
             for number, problem in enumerate(self._problems):
                 self._draw_card(number, problem)

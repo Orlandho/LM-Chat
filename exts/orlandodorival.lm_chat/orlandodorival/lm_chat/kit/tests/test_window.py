@@ -66,6 +66,7 @@ def _path(kind: str, identifier: str) -> str:
     return f"{_TITLE}//Frame/**/{kind}[*].identifier=='{identifier}'"
 
 
+_SCROLL = _path("ScrollingFrame", "lm_chat_transcript_scroll")
 _FOLD = _path("CollapsableFrame", "lm_chat_fold")
 _PROMPT = _path("StringField", "lm_chat_prompt")
 _APPROVE = _path("Button", "lm_chat_approval_approve")
@@ -93,9 +94,13 @@ class _YesGate(ApprovalGate):
         return ApprovalDecision.APPROVED
 
 
+def _widgets_at(path: str) -> list[Any]:
+    return [found.widget for found in ui_test.find_all(path)]
+
+
 def _widgets(kind: str) -> list[Any]:
     """Every widget of the type ``kind`` in the window."""
-    return [found.widget for found in ui_test.find_all(f"{_TITLE}//Frame/**/{kind}[*]")]
+    return _widgets_at(f"{_TITLE}//Frame/**/{kind}[*]")
 
 
 def _folds() -> list[Any]:
@@ -285,11 +290,47 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         """Nothing to scroll to is left, as after "New"."""
         self._window.show_messages([Message.user(_LONG), Message.assistant(_LONG)] * 6)
         await ui_test.human_delay(20)
-        scroll = ui_test.find(_path("ScrollingFrame", "lm_chat_transcript_scroll")).widget
+        scroll = ui_test.find(_SCROLL).widget
         self.assertGreater(scroll.scroll_y_max, 100)
         self._window.show_messages([])
         await ui_test.human_delay(20)
+        self._assert_nothing_to_scroll_to()
+
+    def _assert_nothing_to_scroll_to(self) -> None:
+        (scroll,) = _widgets_at(_SCROLL)
+        self.assertGreater(scroll.computed_height, 100)  # it has its room in the window
         self.assertLessEqual(scroll.scroll_y_max, 1)
+        self.assertLessEqual(scroll.scroll_y, 1)
+
+    async def test_a_click_on_new_leaves_no_room_of_a_long_chat(self) -> None:
+        """LMCHAT-167: the empty chat kept the scroll bar of a long one, though the test above passed.
+
+        The user was at the end of it. What they send next is at the top, and can be seen.
+        """
+        handle = ui.Workspace.get_window(_TITLE)
+        long_chat = [Message.user(_LONG), Message.assistant(f"{_LONG}\n\n" * 4)] * 12
+        for width in (_NARROW, 520, _NARROW):
+            with self.subTest(width=width):
+                handle.width = width
+                self._window.show_messages(long_chat)
+                await ui_test.human_delay(20)
+                (scroll,) = _widgets_at(_SCROLL)
+                self.assertGreater(scroll.scroll_y_max, 2000)
+                scroll.scroll_y = scroll.scroll_y_max
+                await ui_test.human_delay(10)
+                await ui_test.find(_path("Button", "lm_chat_new")).click()
+                await ui_test.human_delay(20)
+                self.assertEqual(self._window.transcript(), ())
+                self._assert_nothing_to_scroll_to()
+
+                self._window.show_messages([Message.user("Hello")])
+                await ui_test.human_delay(20)
+                self._assert_nothing_to_scroll_to()
+                (scroll,) = _widgets_at(_SCROLL)
+                (sent,) = (label for label in _widgets("Label") if label.text == "Hello")
+                self.assertGreater(sent.computed_height, 0)
+                self.assertGreaterEqual(sent.screen_position_y, scroll.screen_position_y - 1)
+                self.assertLess(sent.screen_position_y, scroll.screen_position_y + 100)
 
     async def test_copy_takes_the_whole_text_of_one_message(self) -> None:
         """Only after a click. A small button says which one was copied last, until its text goes on."""
@@ -478,7 +519,7 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
 
     def _top_and_bottom(self, widget: Any) -> tuple[float, float]:  # noqa: ANN401 - omni has no stubs
         """How far ``widget`` is inside the part of the chat that can be seen, above and below."""
-        scroll = ui_test.find(_path("ScrollingFrame", "lm_chat_transcript_scroll")).widget
+        scroll = ui_test.find(_SCROLL).widget
         top = widget.screen_position_y - scroll.screen_position_y
         return top, scroll.computed_height - top - widget.computed_height
 
@@ -565,7 +606,7 @@ class TestWindowLook(omni.kit.test.AsyncTestCase):
         task = await self._ask(_batch(1), *[_text_round(_LONG * 4)] * 3)
         self.assertEqual(self._window.status_text(), WAITING)
         self.assertFalse(self._window.way_back_shown())
-        scroll = ui_test.find(_path("ScrollingFrame", "lm_chat_transcript_scroll")).widget
+        scroll = ui_test.find(_SCROLL).widget
         scroll.scroll_y = 0
         self.assertTrue(await _wait_until(self._window.way_back_shown, frames=3000))
         await ui_test.human_delay()
