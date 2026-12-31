@@ -64,6 +64,11 @@ _PAUSED = (
     f"The last {MAX_IN_A_ROW} questions brought no approval, so for {PAUSE_SECONDS / 60:g} minutes other AIs "
     "are refused without asking you."
 )
+_REFUSED_AI = (
+    "A program on this computer asked for the open stage with a token that is not the one of LM Chat, such "
+    "as an old one, and was refused. If it is an AI of yours, copy its lines again from the tab MCP of the "
+    "settings."
+)
 _REMEMBERED = "A change that you said no to is refused without asking you again."
 
 
@@ -127,6 +132,7 @@ class LiveController:
         self._restart = False  # the running server has an old token
         self._error = ""  # why the server is not running although it is on
         self._note = ""  # what else went wrong
+        self._told_of_token = False  # since the server started
         self._token: str | None = None  # only while the user looks at it
         self._closed = False
         self.on_change: Callable[[], None] | None = None
@@ -292,11 +298,17 @@ class LiveController:
     async def _open(self) -> None:
         self._restart = False  # before the token is read: a newer one starts the server again
         self._host.forget()
+        self._told_of_token = False
         try:
             self._record = self._new_record()
             token = self._tokens().read_or_make()
             server = LiveServer(
-                self._host, token=token, port=self._port, limits=self._limits, clock=self._clock
+                self._host,
+                token=token,
+                port=self._port,
+                limits=self._limits,
+                clock=self._clock,
+                on_wrong_token=self._wrong_token,
             )
             await server.start()
         except LiveServerError as error:
@@ -329,6 +341,12 @@ class LiveController:
         result = ToolResult("", outcome.call.name, outcome.text, is_error=outcome.kind is not OutcomeKind.OK)
         if text := halfway_text(result):
             self._notice(f"Another AI: {text[:1].lower()}{text[1:]}")
+
+    def _wrong_token(self) -> None:
+        """A client was refused. Once is enough: it can try again all day, and any program can do it."""
+        if not self._told_of_token:
+            self._told_of_token = True
+            self._notice(_REFUSED_AI)
 
     def _tokens(self) -> TokenStore:
         """The file of the token. Raises NoHomeError."""

@@ -501,6 +501,50 @@ def test_a_file_that_was_wrong_at_the_start_is_another_try_once_it_changes(store
     assert in_use.settings.stage_changes is StageChanges.APPROVE_WRITES
 
 
+def test_a_window_says_once_what_it_does_not_understand_in_the_file(
+    store: SettingsStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """LMCHAT-167. Until 2.2.0 only the log said it, and nobody who works in a window reads that."""
+    _write(store, budgets="many", live_server={"port": "\n1"})
+    in_use = SettingsInUse(store.path, environ={}, has_gear=True)
+    assert in_use.settings.budgets == AgentBudgets()
+    texts = (
+        "'budgets' is not an object; using the defaults",
+        "'port' of 'live_server' must be a whole number; 28411 is used",
+    )
+    assert [record.getMessage() for record in caplog.records] == [f"settings: {text}" for text in texts]
+    (notice,) = _notices(in_use)
+    assert notice.splitlines() == [
+        "2 things in the settings are not right:",
+        *(f"- {text}" for text in texts),
+    ]
+    assert _notices(in_use) == ()
+
+    _write(store, budgets="many", mcp_start_timeout_s="soon")
+    (notice,) = _notices(in_use)  # not the one that the user knows
+    assert notice == (
+        "Something in the settings is not right: 'mcp_start_timeout_s' must be a number of seconds above 0, "
+        "without quotes; 60 is used."
+    )
+    _write(store)
+    assert _notices(in_use) == ()
+
+    names = [{"name": f"s\n{number}"} for number in range(5)]  # none has its command
+    _write(store, mcp_servers=names)
+    (notice,) = _notices(in_use)
+    first, *shown, more = notice.splitlines()
+    assert (first, len(shown), more) == ("5 things in the settings are not right:", 3, "- 2 more, in the log")
+
+
+def test_without_a_window_only_the_log_says_what_is_not_right(
+    store: SettingsStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """It is on the screen of who uses the command line."""
+    _write(store, budgets="many")
+    assert _notices(_program(store)) == ()
+    assert len(caplog.records) == 1
+
+
 # What goes over the file
 
 

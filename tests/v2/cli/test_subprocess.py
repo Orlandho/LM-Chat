@@ -255,8 +255,8 @@ async def test_python_m_uses_the_key_saved_in_the_window(tmp_path: Path, same_se
     lines = err.splitlines()
     assert f"LM-Chat CLI | Local: m-1 | key: {'saved' if same_server else 'none'}" in lines
     warning = (
-        "settings: The saved key of 'Local' is for https://models.example, so it is not sent to "
-        f"{url.removesuffix('/v1')}; save the key again if it is for this server."
+        "lmchat: WARNING: settings: The saved key of 'Local' is for https://models.example, "
+        f"so it is not sent to {url.removesuffix('/v1')}; save the key again if it is for this server."
     )
     assert lines.count(warning) == (0 if same_server else 1)
     assert '"model": "m-1"' in err  # the record of the turn

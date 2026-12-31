@@ -293,6 +293,26 @@ async def test_a_new_token_disconnects_everybody(kit: Kit) -> None:
     assert (await kit.ask(kit.request())).status == 200
 
 
+async def test_an_ai_with_an_old_token_is_told_once_in_the_chat(kit: Kit) -> None:
+    """LMCHAT-167. The AI hears 401, and the user of LM Chat only saw that nothing came."""
+    told: list[str] = []
+    kit.live.on_notice = told.append
+    kit.live.switch(on=True)
+    await kit.settled()
+    old = kit.token
+    kit.live.new_token()
+    await kit.settled()
+    without = kit.request().replace(b"Authorization: ", b"X-Nothing: ")
+    assert (await kit.ask(without)).status == 401
+    assert told == []  # it sent none, as a program that only looks who listens
+    for _ in range(2):
+        assert (await kit.ask(kit.request(token=old))).status == 401
+    (notice,) = told
+    assert "a token that is not the one of LM Chat, such as an old one" in notice
+    assert old not in notice
+    assert (await kit.ask(kit.request())).status == 200
+
+
 async def test_a_new_token_during_the_start_is_the_one_that_counts(kit: Kit) -> None:
     kit.live.switch(on=True)
     for turns in range(4):

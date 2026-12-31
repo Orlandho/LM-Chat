@@ -38,7 +38,7 @@ from orlandodorival.lm_chat.providers import ProviderConfig, ProviderKind
 from orlandodorival.lm_chat.providers.presets import create_provider
 from orlandodorival.lm_chat.tools.mcp import McpHub, McpServerConfig, McpServerState, kill_all_now
 
-from ..agent.fakes import FakeGate, text_round
+from ..agent.fakes import FakeGate, text_round, tool_round
 from ..providers.fake_server import FakeServer, Script, nobody
 from ..tools.test_mcp import SERVER, has_ended
 from .test_chat import Hang, RecordingView
@@ -571,6 +571,41 @@ async def test_an_mcp_server_that_does_not_start_is_a_card(tmp_path: Path) -> No
     services = host.connection.services
     assert services is not None
     assert "mcp__notes__echo" in services.tool_names
+    await host.close()
+
+
+async def test_an_mcp_server_that_stops_after_its_start_is_a_card_until_it_runs_again(tmp_path: Path) -> None:
+    """LMCHAT-167. The next call of one of its tools starts it again, if it can."""
+    script = tmp_path / "server.py"
+    shutil.copy(SERVER, script)
+    config = McpServerConfig("notes", sys.executable, ("-I", str(script), "modern", str(tmp_path / "pid")))
+    crash, echo = tool_round(("c1", "mcp__notes__crash", "{}")), tool_round(("c2", "mcp__notes__echo", "{}"))
+    said = text_round("Hello.")
+    host, model = Host(stop_at=inf), Model(crash, said, echo, said, crash, said, echo, said)
+    changes: list[tuple[McpServerState, ...]] = []
+    await _connect(host, Named(model.client, servers=[config]))
+    services = host.connection.services
+    assert services is not None
+    assert services.status is not None
+    status = services.status
+    host.connection.on_mcp_servers = lambda: changes.append(status.mcp_servers)
+    assert host.view.problems == ()
+    await host.chat("Hi")
+    card = _card(host.view)
+    assert card.text == 'The MCP server "notes" stopped, and LM Chat starts it again when the AI needs it.'
+    assert (card.fix, card.retry) == (Tab.MCP, Retry.CONNECTION)
+    await host.chat("Use it")
+    assert host.view.problems == ()
+
+    await host.chat("Hi")
+    script.unlink()
+    await host.chat("Use it")
+    card = _card(host.view)
+    assert card.text == (
+        'The MCP server "notes" stopped, and could not be started again, so the AI goes on without its tools.'
+    )
+    assert card.detail.startswith("notes: could not be restarted: ")
+    assert [state.runs for (state,) in changes] == [False, True, False, False]  # the settings show it too
     await host.close()
 
 

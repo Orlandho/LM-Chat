@@ -44,8 +44,8 @@ A model that is not there yet (LMCHAT-105)
     it connects again, which chooses another one, and a notice says so.
 
 What is wrong is told in a card too (``app.problems``): why there is no connection, and which MCP servers did
-not start. "Try again" on it comes back to ``_try_again``. A server that is still starting is no problem yet:
-the status says it after "Ready", until that start ends (LMCHAT-65).
+not start, or stopped since (LMCHAT-167). "Try again" on it comes back to ``_try_again``. A server that is
+still starting is no problem yet: the status says it after "Ready", until that start ends (LMCHAT-65).
 
 Settings that change while the window is open (LMCHAT-126)
     ``ServiceFactory.in_use`` has the settings that a graph is built with, if they are those of the user.
@@ -184,6 +184,7 @@ class Connection:
         self._reason = ""  # that of the last try
         self._answers = False  # the server of the model did, and has it, when anybody last heard of it
         self._heard = 0  # how many times a turn got an answer
+        self._mcp_down: set[tuple[str, str]] = set()  # the MCP servers that did not run, and why
         self._clicked_in_turn = False  # so the approvals may not be those of ``in_use``
         self._closing: asyncio.Task[None] | None = None
         self.on_mcp_servers: Callable[[], None] | None = None
@@ -287,7 +288,7 @@ class Connection:
         if services.notice:
             self._controller.notify(services.notice)
         if services.status is not None:
-            self._controller.show_mcp_problem(mcp_problem(services.status.mcp_servers))
+            self._look_at_mcp(is_news=True)
             services.status.on_late_start(self._mcp_server_started)
         self._tell_mcp_servers()
         self._follow()  # also for a message that waits: its turn has not begun
@@ -321,8 +322,26 @@ class Connection:
         status = None if self._services is None else self._services.status
         if status is not None:
             self._controller.show_mcp_starting(mcp_starting_text(status.mcp_servers))
-            self._controller.show_mcp_problem(mcp_problem(status.mcp_servers), is_news=not runs)
+            self._look_at_mcp(is_news=not runs)
             self._tell_mcp_servers()
+
+    def _look_at_mcp(self, *, is_news: bool | None = None) -> None:
+        """Show which MCP servers do not run.
+
+        ``is_news`` None: only if one went down since the last look, or did not come back when it was tried.
+        """
+        status = None if self._services is None else self._services.status
+        if status is None:
+            return
+        servers = status.mcp_servers
+        down = {(one.name, one.problem) for one in servers if not one.runs and not one.starting}
+        before, self._mcp_down = self._mcp_down, down
+        if is_news is None:
+            if down == before:
+                return
+            is_news = not down <= before
+            self._tell_mcp_servers()
+        self._controller.show_mcp_problem(mcp_problem(servers), is_news=is_news)
 
     def _tell_mcp_servers(self) -> None:
         if self.on_mcp_servers is not None:
@@ -374,6 +393,8 @@ class Connection:
         while True:
             await self._sleep(WATCH_WAIT_S)
             came_back, was_seen = not was_seen, is_seen()
+            if was_seen and not self._controller.busy:
+                self._look_at_mcp()  # it asks nobody
             if was_seen and (came_back or self._server.is_own):
                 await self._look_twice()
 
@@ -414,6 +435,7 @@ class Connection:
 
     def _after_turn(self, error: StreamError | None) -> None:
         """A turn ended, with the ``error`` of the server if it failed."""
+        self._look_at_mcp()  # one can have stopped, or not have come back
         if error is not None and is_unreachable(error):
             lost = ProviderError(error.kind, error.message, status=error.status, retryable=error.retryable)
             self._failed(lost, try_again=error.retryable)

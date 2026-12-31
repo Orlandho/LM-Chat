@@ -202,6 +202,7 @@ _CHANGED = (
     "This turn had already {what} before the error: that stays, and if you try again, the AI is told not to "
     "do it twice."
 )
+_STARTS_AGAIN = "LM Chat starts it again when the AI needs it"
 _KEEPS_TRYING = "LM Chat keeps trying by itself."
 
 
@@ -264,13 +265,21 @@ def doubt_text(doubt: Doubt, server: ModelServer) -> str:
 
 
 def mcp_problem(servers: Iterable[McpServerState]) -> Problem | None:
-    """The card for the MCP servers that failed to start. None if all of them run, or are still starting."""
+    """The card for the MCP servers that do not run. None if all of them run, or are still starting.
+
+    One that ran has tools, and is started again by the next call of one (``tools.mcp``).
+    """
     down = [server for server in servers if not server.runs and not server.starting]
     if not down:
         return None
     names = _names(down)
-    if len(down) == 1:
+    if len(down) == 1 and down[0].tools:
+        again = "could not be started again, so the AI goes on without its tools"
+        text = f"The MCP server {names} stopped, and " + (again if down[0].problem else _STARTS_AGAIN) + "."
+    elif len(down) == 1:
         text = f"The MCP server {names} did not start, so the AI goes on without its tools."
+    elif any(server.tools for server in down):
+        text = f"{len(down)} MCP servers do not run, so the AI goes on without their tools: {names}."
     else:
         text = f"{len(down)} MCP servers did not start, so the AI goes on without their tools: {names}."
     detail = "\n".join(f"{one_line(server.name)}: {server.problem or 'it does not run'}" for server in down)

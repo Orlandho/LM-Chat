@@ -271,6 +271,19 @@ def test_the_mcp_servers_that_did_not_start() -> None:
     assert len(many.detail.splitlines()) == 7
 
 
+def test_the_mcp_servers_that_stopped() -> None:
+    """They have tools, so they ran."""
+    up, down = McpServerState("up", True, 3), McpServerState("down", False, 0, "skipped: why")
+    stopped = McpServerState("notes", False, 2)
+    one = mcp_problem((up, stopped))
+    assert one is not None
+    assert one.text == 'The MCP server "notes" stopped, and LM Chat starts it again when the AI needs it.'
+    assert one.detail == "notes: it does not run"
+    both = mcp_problem((up, stopped, down))
+    assert both is not None
+    assert both.text == '2 MCP servers do not run, so the AI goes on without their tools: "notes", "down".'
+
+
 def test_an_mcp_server_that_is_still_starting_is_no_problem() -> None:
     up, down = McpServerState("up", True, 3), McpServerState("down", False, 0, "skipped: why")
     slow = McpServerState("slow\n", False, 0, starting=True)

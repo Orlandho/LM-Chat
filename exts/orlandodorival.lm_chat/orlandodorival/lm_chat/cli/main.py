@@ -535,7 +535,8 @@ def main(
     if on_main_thread:
         let_signals_stop_the_start()
     env = os.environ if environ is None else environ
-    prepared = _prepare(options, env, err)
+    with _warnings_shown(err):
+        prepared = _prepare(options, env, err)
     if isinstance(prepared, int):
         return prepared
     in_use, stage = prepared
